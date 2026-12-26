@@ -36,6 +36,11 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           "Document/Git/URL/Feishu/Notion ingestion and async agentic compilation",
       },
       {
+        name: "External Sync",
+        description:
+          "Pluggable external platform connectors (GitHub, GitLab, Feishu, Lark & custom plugins) with incremental sync-to-OKF compilation",
+      },
+      {
         name: "Retrieval & Q&A",
         description:
           "Hybrid BM25+vector section search, exact section read & Claude Agent SDK Q&A",
@@ -339,6 +344,28 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           },
         },
       },
+      "/api/v1/workspaces/{wsId}/overview": {
+        get: {
+          tags: ["Workspaces"],
+          summary:
+            "Get workspace project overview with aggregated KPI summary and per-KB stats (viewer+)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Workspace overview with summary KPIs and KB stats",
+            },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
       "/api/v1/workspaces/{wsId}/members": {
         post: {
           tags: ["Workspaces"],
@@ -378,6 +405,31 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: {
             "200": { description: "Role updated" },
             "404": errorResponse,
+          },
+        },
+        delete: {
+          tags: ["Workspaces"],
+          summary:
+            "Remove workspace member (admin/owner; prevents removing last owner)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "memberId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Member removed" },
+            "403": errorResponse,
+            "404": errorResponse,
+            "409": errorResponse,
           },
         },
       },
@@ -863,6 +915,238 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             "Grounded Q&A powered by Claude Agent SDK (JSON or SSE stream)",
           responses: {
             "200": { description: "Answer JSON or text/event-stream" },
+          },
+        },
+      },
+      "/api/v1/connectors/plugins": {
+        get: {
+          tags: ["External Sync"],
+          summary:
+            "List registered external connector plugins and their schema-driven configFields",
+          responses: {
+            "200": { description: "Registered connector plugin manifests" },
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections": {
+        get: {
+          tags: ["External Sync"],
+          summary: "List external sync connections for a KB (paginated)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Masked sync connections and pagination" },
+            "404": errorResponse,
+          },
+        },
+        post: {
+          tags: ["External Sync"],
+          summary:
+            "Create an external sync connection (editor+, credentials AES-256-GCM encrypted, Idempotency-Key supported)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "Idempotency-Key",
+              in: "header",
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "Sync connection created (secrets masked)" },
+            "400": errorResponse,
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections/test": {
+        post: {
+          tags: ["External Sync"],
+          summary: "Test draft connector credentials before saving (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Connection test result" },
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections/browse": {
+        post: {
+          tags: ["External Sync"],
+          summary:
+            "Browse remote resources using draft connector credentials (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Remote resources list" },
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections/{connId}": {
+        patch: {
+          tags: ["External Sync"],
+          summary:
+            "Update sync connection config, status, or schedule (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "connId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated sync connection" },
+            "404": errorResponse,
+          },
+        },
+        delete: {
+          tags: ["External Sync"],
+          summary: "Delete an external sync connection (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "connId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Deleted" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections/{connId}/test": {
+        post: {
+          tags: ["External Sync"],
+          summary: "Test a saved external sync connection (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "connId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Connection test result" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections/{connId}/browse": {
+        post: {
+          tags: ["External Sync"],
+          summary: "Browse remote resources for a saved connection (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "connId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Remote resources list" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections/{connId}/run": {
+        post: {
+          tags: ["External Sync"],
+          summary:
+            "Trigger an external sync run with automatic Claims drift check and OKF v0.3 compile (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "connId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Sync run log and optional spawned compileJob",
+            },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sync-connections/{connId}/logs": {
+        get: {
+          tags: ["External Sync"],
+          summary: "List paginated run logs for an external sync connection",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "connId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Sync run logs and pagination" },
+            "404": errorResponse,
           },
         },
       },

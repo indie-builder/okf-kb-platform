@@ -3,9 +3,12 @@ import { isDeepStrictEqual } from "node:util";
 import {
   DOCUMENT_EVIDENCE_PREFIX,
   formatDocumentEvidenceResource,
+  formatExternalEvidenceResource,
   formatRepositoryEvidenceResource,
   formatWebEvidenceResource,
+  isExternalEvidenceUri,
   parseDocumentEvidenceResource,
+  parseExternalEvidenceResource,
   parseRepositoryEvidenceResource,
   parseWebEvidenceResource,
   REPOSITORY_EVIDENCE_PREFIX,
@@ -64,6 +67,13 @@ export function toPageLevelEvidenceResource(resource: string): string {
   }
   if (resource.startsWith(WEB_EVIDENCE_PREFIX)) {
     return formatWebEvidenceResource(parseWebEvidenceResource(resource));
+  }
+  if (isExternalEvidenceUri(resource)) {
+    const parsed = parseExternalEvidenceResource(resource);
+    return formatExternalEvidenceResource({
+      scheme: parsed.scheme,
+      locator: parsed.locator,
+    });
   }
   return resource.split("#", 1)[0];
 }

@@ -25,6 +25,15 @@ export const CODE_CLAIMS_SCHEMA_VERSION = 1;
 export const REPOSITORY_EVIDENCE_PREFIX = "repo://";
 export const DOCUMENT_EVIDENCE_PREFIX = "doc://";
 export const WEB_EVIDENCE_PREFIX = "web://";
+export const BUILTIN_EXTERNAL_EVIDENCE_SCHEMES = [
+  "github",
+  "gitlab",
+  "feishu",
+  "lark",
+] as const;
+
+const CORE_EVIDENCE_SCHEMES = new Set(["repo", "doc", "web"]);
+const EXTERNAL_URI_SCHEME_PATTERN = /^([a-z][a-z0-9+.-]*):\/\//iu;
 
 const RANGE_CONTEXT_LINE_COUNT = 3;
 const LINE_RANGE_VERSION_PREFIX = "repo-lines-v1:sha256:";
@@ -121,6 +130,31 @@ export interface WebSnapshotProvider {
   getSnapshot(url: string): Promise<WebSnapshotContent | null>;
 }
 
+export interface ExternalEvidenceResource {
+  scheme: string;
+  locator: string;
+  fragment?: string;
+  uri: string;
+}
+
+export interface ExternalEvidenceContent {
+  content: string;
+  contentHash?: string;
+  sourceVersion?: string;
+}
+
+export interface ExternalSourceProvider {
+  getExternalResource(
+    uri: string,
+    parsed: ExternalEvidenceResource,
+  ): Promise<ExternalEvidenceContent | null>;
+}
+
+export interface ExternalEvidenceResolverOptions {
+  provider: ExternalSourceProvider;
+  allowedSchemes?: readonly string[];
+}
+
 export interface RepositoryEvidenceResolverOptions {
   rootDir: string;
   isIgnored?: (relativePath: string) => boolean;
@@ -130,6 +164,7 @@ export interface CompositeEvidenceResolverOptions {
   repository?: EvidenceResolver;
   document?: EvidenceResolver;
   web?: EvidenceResolver;
+  external?: EvidenceResolver;
   customResolvers?: ReadonlyMap<string, EvidenceResolver>;
 }
 
@@ -415,6 +450,87 @@ export function formatWebEvidenceResource(
   return `${WEB_EVIDENCE_PREFIX}${parsed.url}`;
 }
 
+export function isExternalEvidenceUri(
+  resource: string,
+  allowedSchemes?: ReadonlySet<string>,
+): boolean {
+  const match = EXTERNAL_URI_SCHEME_PATTERN.exec(resource);
+  if (!match) return false;
+  const scheme = match[1].toLowerCase();
+  if (CORE_EVIDENCE_SCHEMES.has(scheme)) return false;
+  return allowedSchemes ? allowedSchemes.has(scheme) : true;
+}
+
+export function parseExternalEvidenceResource(
+  resource: string,
+  options?: { allowedSchemes?: ReadonlySet<string> },
+): ExternalEvidenceResource {
+  const match = EXTERNAL_URI_SCHEME_PATTERN.exec(resource);
+  if (!match) {
+    throw new EvidenceResourceError(
+      `Unsupported external evidence resource: ${resource}`,
+    );
+  }
+  const scheme = match[1].toLowerCase();
+  if (CORE_EVIDENCE_SCHEMES.has(scheme)) {
+    throw new EvidenceResourceError(
+      `Core evidence scheme "${scheme}://" cannot be parsed as an external resource: ${resource}`,
+    );
+  }
+  if (options?.allowedSchemes && !options.allowedSchemes.has(scheme)) {
+    throw new EvidenceResourceError(
+      `External evidence scheme "${scheme}://" is not allowed: ${resource}`,
+    );
+  }
+
+  const body = resource.slice(match[0].length);
+  const fragmentIndex = body.indexOf("#");
+  const locator = (
+    fragmentIndex === -1 ? body : body.slice(0, fragmentIndex)
+  ).trim();
+  const fragment =
+    fragmentIndex === -1 ? undefined : body.slice(fragmentIndex + 1).trim();
+
+  if (fragment?.includes("#")) {
+    throw new EvidenceResourceError(
+      `External evidence contains an unescaped fragment delimiter: ${resource}`,
+    );
+  }
+  if (
+    !locator ||
+    containsControlCharacter(locator) ||
+    (fragment !== undefined && containsControlCharacter(fragment))
+  ) {
+    throw new EvidenceResourceError(
+      `External evidence locator or fragment is invalid: ${resource}`,
+    );
+  }
+
+  const normalizedFragment =
+    fragment && fragment.length > 0 ? fragment : undefined;
+  const uri = normalizedFragment
+    ? `${scheme}://${locator}#${normalizedFragment}`
+    : `${scheme}://${locator}`;
+
+  return {
+    scheme,
+    locator,
+    ...(normalizedFragment ? { fragment: normalizedFragment } : {}),
+    uri,
+  };
+}
+
+export function formatExternalEvidenceResource(resource: {
+  scheme: string;
+  locator: string;
+  fragment?: string;
+}): string {
+  const raw = resource.fragment
+    ? `${resource.scheme.toLowerCase()}://${resource.locator}#${resource.fragment}`
+    : `${resource.scheme.toLowerCase()}://${resource.locator}`;
+  return parseExternalEvidenceResource(raw).uri;
+}
+
 export class RepositoryEvidenceResolver implements EvidenceResolver {
   private readonly rootDir: string;
   private realRootDirPromise?: Promise<string>;
@@ -597,8 +713,76 @@ export class WebEvidenceResolver implements EvidenceResolver {
   }
 }
 
+export class ExternalEvidenceResolver implements EvidenceResolver {
+  private readonly provider: ExternalSourceProvider;
+  private readonly allowedSchemes?: ReadonlySet<string>;
+
+  constructor(
+    providerOrOptions: ExternalSourceProvider | ExternalEvidenceResolverOptions,
+  ) {
+    if ("provider" in providerOrOptions) {
+      this.provider = providerOrOptions.provider;
+      this.allowedSchemes = providerOrOptions.allowedSchemes
+        ? new Set(
+            providerOrOptions.allowedSchemes.map((scheme) =>
+              scheme.toLowerCase(),
+            ),
+          )
+        : undefined;
+    } else {
+      this.provider = providerOrOptions;
+    }
+  }
+
+  async resolve(resource: string): Promise<ResolvedEvidence | null> {
+    const parsed = parseExternalEvidenceResource(resource, {
+      allowedSchemes: this.allowedSchemes,
+    });
+    const baseUri = formatExternalEvidenceResource({
+      scheme: parsed.scheme,
+      locator: parsed.locator,
+    });
+    const resolved =
+      (await this.provider.getExternalResource(parsed.uri, parsed)) ??
+      (parsed.fragment
+        ? await this.provider.getExternalResource(baseUri, {
+            scheme: parsed.scheme,
+            locator: parsed.locator,
+            uri: baseUri,
+          })
+        : null);
+    if (!resolved) return null;
+
+    let content = resolved.content;
+    if (parsed.fragment) {
+      const lineMatch = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(parsed.fragment);
+      if (lineMatch) {
+        const startLine = Number(lineMatch[1]);
+        const endLine = Number(lineMatch[2] ?? lineMatch[1]);
+        const lines = splitSourceLines(resolved.content);
+        const span = toSourceLineSpan(startLine, endLine, lines.length);
+        if (!span) return null;
+        content = getLineRangeContent(lines, span);
+      }
+    }
+
+    const digest =
+      parsed.fragment && content !== resolved.content
+        ? hashText(content)
+        : (resolved.contentHash ?? hashText(content));
+    return {
+      evidence: {
+        resource: parsed.uri,
+        version: `${parsed.scheme}-v1:sha256:${digest}`,
+      },
+      content,
+    };
+  }
+}
+
 export class CompositeEvidenceResolver implements EvidenceResolver {
   private readonly resolvers: Map<string, EvidenceResolver>;
+  private readonly external?: EvidenceResolver;
 
   constructor(options: CompositeEvidenceResolverOptions) {
     this.resolvers = new Map<string, EvidenceResolver>();
@@ -611,6 +795,7 @@ export class CompositeEvidenceResolver implements EvidenceResolver {
     if (options.web) {
       this.resolvers.set(WEB_EVIDENCE_PREFIX, options.web);
     }
+    this.external = options.external;
     for (const [prefix, resolver] of options.customResolvers ?? []) {
       this.resolvers.set(prefix, resolver);
     }
@@ -624,6 +809,9 @@ export class CompositeEvidenceResolver implements EvidenceResolver {
       if (resource.startsWith(prefix)) {
         return resolver.resolve(resource, previousVersion);
       }
+    }
+    if (this.external && isExternalEvidenceUri(resource)) {
+      return this.external.resolve(resource, previousVersion);
     }
     throw new EvidenceResourceError(
       `No evidence resolver configured for resource: ${resource}`,

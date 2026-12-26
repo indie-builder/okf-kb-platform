@@ -1,5 +1,8 @@
 import {
   AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  BookOpen,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -12,6 +15,9 @@ import {
   GitCommitHorizontal,
   History,
   Link2,
+  ListTree,
+  Maximize2,
+  Minimize2,
   RotateCcw,
   Save,
   Search,
@@ -19,11 +25,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   deletePage,
   exportOkf,
   getClaims,
+  getGraph,
   getPageContent,
   getPageDiff,
   getPageHistory,
@@ -87,9 +94,11 @@ import type {
   PageClaims,
   PageDiff,
   PageRevision,
+  WikiNode,
 } from "@/types";
 import {
   colorForType,
+  extractMarkdownToc,
   formatRelativeTime,
   normalizeWikiPath,
 } from "@/utils/markdown";
@@ -99,6 +108,9 @@ interface WikiViewProps {
   kb: KnowledgeBase;
   requestedPath?: string;
   requestedSection?: string;
+  immersive?: boolean;
+  onToggleImmersive?: () => void;
+  onOpenSearch?: () => void;
   onPathChange?: (path: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -222,7 +234,7 @@ function createNewPageTemplate(title: string, type: string): string {
   return `---
 type: ${type}
 title: ${title}
-description: Concise summary of ${title}.
+description: ${title} 的简要概述。
 tags:
   - ${type.toLowerCase()}
 status: draft
@@ -230,13 +242,13 @@ status: draft
 
 # ${title}
 
-## Overview
+## 概述
 
-Describe the key concepts, architecture, or operational guidelines here.
+在此描述核心概念、系统架构或操作规范。
 
-## Details
+## 详细说明
 
-Add grounded references and links to related pages.
+补充可验证的来源引用与相关概念页链接。
 `;
 }
 
@@ -245,10 +257,16 @@ export function WikiView({
   kb,
   requestedPath,
   requestedSection,
+  immersive = false,
+  onToggleImmersive,
+  onOpenSearch,
   onPathChange,
   onNotify,
 }: WikiViewProps) {
   const [pages, setPages] = useState<OkfPageSummary[]>([]);
+  const [graphNodes, setGraphNodes] = useState<Map<string, WikiNode>>(
+    () => new Map(),
+  );
   const [loadingPages, setLoadingPages] = useState(true);
   const [treeFilter, setTreeFilter] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<string[]>([]);
@@ -287,15 +305,44 @@ export function WikiView({
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
 
+  const readerScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!immersive || !onToggleImmersive) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || historyOpen) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
+        return;
+      }
+      event.preventDefault();
+      onToggleImmersive();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [immersive, historyOpen, onToggleImmersive]);
+
   const loadPagesList = useCallback(async () => {
     setLoadingPages(true);
     try {
-      const [pageList, claimsData] = await Promise.all([
+      const [pageList, claimsData, graphData] = await Promise.all([
         listPages(config, kb.id),
         getClaims(config, kb.id).catch(() => ({ pages: {}, issues: [] })),
+        getGraph(config, kb.id).catch(() => null),
       ]);
       setPages(pageList);
       setKbIssues(claimsData.issues ?? []);
+      setGraphNodes(
+        new Map((graphData?.nodes ?? []).map((node) => [node.id, node])),
+      );
       setExpandedDirs(collectFolderIds(buildPageTree(pageList)));
       setSelectedPath((prev) => {
         if (
@@ -320,7 +367,7 @@ export function WikiView({
       });
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : "Failed to load KB pages",
+        err instanceof Error ? err.message : "加载 OKF 文档列表失败",
         "error",
       );
     } finally {
@@ -359,7 +406,7 @@ export function WikiView({
         onPathChange?.(res.page.path);
       } catch (err) {
         setPageError(
-          err instanceof Error ? err.message : "Failed to load page content",
+          err instanceof Error ? err.message : "加载 OKF 文档内容失败",
         );
         setCurrentPage(null);
       } finally {
@@ -390,6 +437,11 @@ export function WikiView({
     [pages],
   );
 
+  const tocItems = useMemo(
+    () => (currentPage ? extractMarkdownToc(currentPage.markdown) : []),
+    [currentPage],
+  );
+
   const displayClaims = useMemo(
     () =>
       currentPage
@@ -409,6 +461,22 @@ export function WikiView({
     [currentPage, kbIssues],
   );
 
+  const { relatedLinks, relatedBacklinks } = useMemo(() => {
+    if (!currentPage) return { relatedLinks: [], relatedBacklinks: [] };
+    const cleanId = normalizeWikiPath(currentPage.path).replace(/\.md$/i, "");
+    const node = graphNodes.get(cleanId);
+    if (!node) return { relatedLinks: [], relatedBacklinks: [] };
+    const toLinkItem = (id: string) => ({
+      id,
+      title: graphNodes.get(id)?.title ?? id,
+      path: id.endsWith(".md") ? id : `${id}.md`,
+    });
+    return {
+      relatedLinks: node.links.map(toLinkItem),
+      relatedBacklinks: node.backlinks.map(toLinkItem),
+    };
+  }, [currentPage, graphNodes]);
+
   const revisionOptions = useMemo(
     () =>
       revisions.map((r) => ({
@@ -417,6 +485,29 @@ export function WikiView({
       })),
     [revisions],
   );
+
+  const scrollToHeading = (slug: string) => {
+    setActiveSection(slug);
+    const root = readerScrollRef.current;
+    if (!root) return;
+    const el = root.querySelector<HTMLElement>(`[id="${CSS.escape(slug)}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.add("md-anchor-highlight");
+      window.setTimeout(() => {
+        el.classList.remove("md-anchor-highlight");
+      }, 1800);
+    }
+  };
+
+  const navigateToRelatedPage = (targetPath: string) => {
+    const clean = normalizeWikiPath(targetPath);
+    const found = pages.find((p) => normalizeWikiPath(p.path) === clean);
+    setSelectedPath(found ? found.path : clean);
+    setActiveSection(undefined);
+    setMode("read");
+    readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   const handleSave = async () => {
     if (!currentPage) return;
@@ -434,16 +525,13 @@ export function WikiView({
       setMode("read");
       onNotify(
         res.repaired
-          ? "Page saved with OKF frontmatter auto-repair and Git commit"
-          : "Page saved and committed to Git",
+          ? "已保存并自动修复 OKF Frontmatter，且已提交至 Git"
+          : "文档已保存并提交至 Git",
         "success",
       );
       await loadPagesList();
     } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "Failed to save page",
-        "error",
-      );
+      onNotify(err instanceof Error ? err.message : "保存文档失败", "error");
     } finally {
       setSaving(false);
     }
@@ -473,12 +561,9 @@ export function WikiView({
       setCurrentPage(res.page);
       setDraftMarkdown(res.page.markdown);
       setMode("edit");
-      onNotify(`Created ${res.page.path}`, "success");
+      onNotify(`已新建 OKF 页面 ${res.page.path}`, "success");
     } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "Failed to create page",
-        "error",
-      );
+      onNotify(err instanceof Error ? err.message : "创建页面失败", "error");
     } finally {
       setSaving(false);
     }
@@ -488,15 +573,12 @@ export function WikiView({
     if (!currentPage) return;
     try {
       await deletePage(config, kb.id, currentPage.path);
-      onNotify(`Deleted ${currentPage.path}`, "info");
+      onNotify(`已删除页面 ${currentPage.path}`, "info");
       setSelectedPath("");
       setCurrentPage(null);
       await loadPagesList();
     } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "Failed to delete page",
-        "error",
-      );
+      onNotify(err instanceof Error ? err.message : "删除页面失败", "error");
     }
   };
 
@@ -512,12 +594,9 @@ export function WikiView({
       a.download = `${kb.slug || kb.id}-okf-v${bundle.okfVersion}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      onNotify(`Exported ${bundle.files.length} OKF files`, "success");
+      onNotify(`已导出 ${bundle.files.length} 个 OKF v0.3 文件`, "success");
     } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "Failed to export OKF bundle",
-        "error",
-      );
+      onNotify(err instanceof Error ? err.message : "导出 OKF 包失败", "error");
     }
   };
 
@@ -541,7 +620,7 @@ export function WikiView({
       }
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : "Failed to load Git history",
+        err instanceof Error ? err.message : "加载 Git 历史失败",
         "error",
       );
     } finally {
@@ -582,11 +661,11 @@ export function WikiView({
       setCurrentPage(restored);
       setDraftMarkdown(restored.markdown);
       setMode("read");
-      onNotify(`Rolled back to ${sha.slice(0, 8)}`, "success");
+      onNotify(`已回滚至版本 ${sha.slice(0, 8)}`, "success");
       await loadPagesList();
       await openHistoryDrawer();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Rollback failed", "error");
+      onNotify(err instanceof Error ? err.message : "回滚版本失败", "error");
     } finally {
       setRollingBack(false);
     }
@@ -632,8 +711,8 @@ export function WikiView({
                     className={cn(
                       "rounded px-1 py-0.5 text-[11px] font-medium",
                       page.status === "deprecated"
-                        ? "bg-[#fef2f2] text-[#b91c1c]"
-                        : "bg-[#fffbeb] text-[#b45309]",
+                        ? "bg-[#FEF3F2] text-[#B42318]"
+                        : "bg-[#FFF7E6] text-[#9A4A00]",
                     )}
                   >
                     {page.status}
@@ -649,8 +728,26 @@ export function WikiView({
 
   return (
     <div className="flex min-h-0 flex-1 bg-card max-[860px]:flex-col">
-      <aside className="flex w-[276px] shrink-0 flex-col border-r border-border bg-background max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
-        <div className="flex flex-col gap-2 border-b border-border p-3">
+      <aside className="flex w-[240px] shrink-0 flex-col border-r border-border bg-[#FAFAFB] max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
+        <div className="flex flex-col gap-2 border-b border-border p-2.5">
+          {immersive && (
+            <div className="mb-0.5 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <BookOpen
+                  size={14}
+                  className="shrink-0 text-[#3782FF]"
+                  aria-hidden="true"
+                />
+                <span className="truncate text-[13px] font-semibold text-foreground">
+                  {kb.name}
+                </span>
+              </div>
+              <Badge variant="accent" className="shrink-0">
+                OKF v0.3
+              </Badge>
+            </div>
+          )}
+
           <InputGroup>
             <Search
               size={13}
@@ -658,12 +755,12 @@ export function WikiView({
               aria-hidden="true"
             />
             <Input
-              aria-label="Filter OKF pages"
+              aria-label="筛选 OKF 文档"
               value={treeFilter}
               onValueChange={setTreeFilter}
-              placeholder="Filter OKF pages..."
+              placeholder="筛选 OKF 文档..."
             />
-            <InputClear aria-label="Clear OKF page filter">
+            <InputClear aria-label="清空文档筛选">
               <X size={12} aria-hidden="true" />
             </InputClear>
           </InputGroup>
@@ -674,13 +771,13 @@ export function WikiView({
               onClick={() => setCreatingPage((prev) => !prev)}
             >
               <FilePlus2 size={13} aria-hidden="true" />
-              New page
+              新建页面
             </Button>
             <Button
               variant="outline"
               size="icon-sm"
               onClick={handleExportOkf}
-              aria-label="Export OKF v0.3 JSON bundle"
+              aria-label="导出 OKF v0.3 JSON 包"
             >
               <Download size={14} aria-hidden="true" />
             </Button>
@@ -693,7 +790,7 @@ export function WikiView({
             onSubmit={handleCreatePage}
           >
             <Field name="newPagePath">
-              <FieldLabel className="text-xs">New page path</FieldLabel>
+              <FieldLabel className="text-xs">页面路径</FieldLabel>
               <Input
                 value={newPagePath}
                 onValueChange={setNewPagePath}
@@ -702,16 +799,16 @@ export function WikiView({
               />
             </Field>
             <Field name="newPageTitle">
-              <FieldLabel className="text-xs">New page title</FieldLabel>
+              <FieldLabel className="text-xs">页面标题（可选）</FieldLabel>
               <Input
                 value={newPageTitle}
                 onValueChange={setNewPageTitle}
-                placeholder="Page title (optional)"
+                placeholder="认证与鉴权架构"
               />
             </Field>
             <div className="flex items-end gap-1.5">
               <Field name="newPageType" className="min-w-0 flex-1">
-                <FieldLabel className="text-xs">OKF type</FieldLabel>
+                <FieldLabel className="text-xs">OKF 类型</FieldLabel>
                 <Select
                   items={OKF_PAGE_TYPES}
                   value={newPageType}
@@ -732,7 +829,7 @@ export function WikiView({
                 </Select>
               </Field>
               <Button type="submit" size="sm" disabled={saving}>
-                Create page
+                创建页面
               </Button>
             </div>
           </form>
@@ -741,21 +838,19 @@ export function WikiView({
         <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-2 pb-5">
           {loadingPages ? (
             <div className="py-7 text-center text-[13px] text-muted-foreground">
-              Loading OKF pages...
+              正在加载 OKF 文档目录...
             </div>
           ) : filteredPages.length === 0 ? (
             <div className="flex flex-col items-center gap-2 px-4 py-7 text-center text-muted-foreground">
               <FileText size={20} aria-hidden="true" />
-              <p className="m-0 text-[13px]">
-                No pages in this knowledge base yet.
-              </p>
+              <p className="m-0 text-[13px]">当前知识库尚无 OKF 文档。</p>
               <p className="m-0 text-xs">
-                Create a page above or ingest sources and run Compile.
+                可直接点击上方「新建页面」，或前往「资料与数据源」接入资料并编译。
               </p>
             </div>
           ) : (
             <Tree
-              aria-label="OKF wiki pages"
+              aria-label="OKF 知识文档目录树"
               value={selectedPath || null}
               expanded={expandedDirs}
               onExpandedChange={setExpandedDirs}
@@ -774,106 +869,154 @@ export function WikiView({
       </aside>
 
       <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
-        {currentPage && (
-          <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-2">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="font-mono text-[13px] font-medium text-foreground">
-                {currentPage.path}
-              </span>
-              <span
-                className="text-xs font-semibold"
-                style={{ color: colorForType(currentPage.type, allTypes) }}
-              >
-                {currentPage.type}
-              </span>
-              {currentPage.status && (
-                <Badge
-                  variant={
-                    currentPage.status === "stable"
-                      ? "success"
-                      : currentPage.status === "deprecated"
-                        ? "destructive"
-                        : "warning"
-                  }
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {currentPage ? (
+              <>
+                <span className="truncate font-mono text-xs font-medium text-foreground">
+                  {currentPage.path}
+                </span>
+                <span
+                  className="shrink-0 text-xs font-semibold"
+                  style={{ color: colorForType(currentPage.type, allTypes) }}
                 >
-                  {currentPage.status}
-                </Badge>
-              )}
-              {pageDriftCount > 0 && (
-                <Badge variant="warning">
-                  <AlertTriangle size={12} aria-hidden="true" />
-                  {pageDriftCount} drift{" "}
-                  {pageDriftCount === 1 ? "issue" : "issues"}
-                </Badge>
-              )}
-            </div>
+                  {currentPage.type}
+                </span>
+                {currentPage.status && (
+                  <Badge
+                    variant={
+                      currentPage.status === "stable"
+                        ? "success"
+                        : currentPage.status === "deprecated"
+                          ? "destructive"
+                          : "warning"
+                    }
+                  >
+                    {currentPage.status}
+                  </Badge>
+                )}
+                {pageDriftCount > 0 && (
+                  <Badge variant="warning">
+                    <AlertTriangle size={11} aria-hidden="true" />
+                    {pageDriftCount} 项漂移
+                  </Badge>
+                )}
+              </>
+            ) : (
+              <span className="text-xs font-medium text-muted-foreground">
+                {kb.name} · OKF 知识文档
+              </span>
+            )}
+          </div>
 
-            <div className="flex items-center gap-2">
-              <SegmentedControl
-                aria-label="Wiki document mode"
-                value={mode}
-                onValueChange={(val) => {
-                  if (val === "read" || val === "edit") {
-                    if (val === "edit") setDraftMarkdown(currentPage.markdown);
-                    setMode(val);
-                  }
-                }}
-              >
-                <SegmentedControlItem value="read">
-                  <Eye size={13} aria-hidden="true" />
-                  Read
-                </SegmentedControlItem>
-                <SegmentedControlItem value="edit">
-                  <Edit3 size={13} aria-hidden="true" />
-                  Edit
-                </SegmentedControlItem>
-              </SegmentedControl>
-
-              <Button variant="outline" size="sm" onClick={openHistoryDrawer}>
-                <History size={14} aria-hidden="true" />
-                History & Diff
+          <div className="flex shrink-0 items-center gap-1.5">
+            {immersive && onOpenSearch && (
+              <Button variant="outline" size="xs" onClick={onOpenSearch}>
+                <Search size={12} aria-hidden="true" />
+                检索
+                <kbd className="rounded border border-border bg-background px-1 font-mono text-[10px] text-muted-foreground">
+                  ⌘K
+                </kbd>
               </Button>
+            )}
 
+            {currentPage && (
+              <>
+                <SegmentedControl
+                  aria-label="OKF 文档阅读或编辑模式"
+                  value={mode}
+                  onValueChange={(val) => {
+                    if (val === "read" || val === "edit") {
+                      if (val === "edit")
+                        setDraftMarkdown(currentPage.markdown);
+                      setMode(val);
+                    }
+                  }}
+                >
+                  <SegmentedControlItem value="read">
+                    <Eye size={12} aria-hidden="true" />
+                    阅读
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="edit">
+                    <Edit3 size={12} aria-hidden="true" />
+                    编辑
+                  </SegmentedControlItem>
+                </SegmentedControl>
+
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void openHistoryDrawer()}
+                >
+                  <History size={13} aria-hidden="true" />
+                  历史与 Diff
+                </Button>
+              </>
+            )}
+
+            {onToggleImmersive && (
+              <Button
+                variant={immersive ? "default" : "outline"}
+                size="xs"
+                onClick={onToggleImmersive}
+                aria-pressed={immersive}
+              >
+                {immersive ? (
+                  <>
+                    <Minimize2 size={12} aria-hidden="true" />
+                    退出沉浸
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 size={12} aria-hidden="true" />
+                    沉浸阅读
+                  </>
+                )}
+              </Button>
+            )}
+
+            {currentPage && !immersive && (
               <AlertDialog>
                 <AlertDialogTrigger
-                  aria-label={`Delete page ${currentPage.path}`}
+                  aria-label={`删除页面 ${currentPage.path}`}
                   className={cn(
-                    buttonVariants({ variant: "outline", size: "icon" }),
+                    buttonVariants({ variant: "ghost", size: "icon-sm" }),
+                    "text-muted-foreground hover:text-[#B42318]",
                   )}
                 >
-                  <Trash2 size={15} aria-hidden="true" />
+                  <Trash2 size={13} aria-hidden="true" />
                 </AlertDialogTrigger>
                 <AlertDialogBackdrop />
                 <AlertDialogContent>
-                  <AlertDialogTitle>Delete OKF page?</AlertDialogTitle>
+                  <AlertDialogTitle>确认删除该 OKF 页面？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    This removes {currentPage.path} from {kb.name} and commits
-                    the deletion to Git history.
+                    将从「{kb.name}」移除 {currentPage.path}，并把删除变更提交至
+                    Git 历史。
                   </AlertDialogDescription>
                   <div className="flex justify-end gap-2">
-                    <AlertDialogClose>Cancel</AlertDialogClose>
+                    <AlertDialogClose>取消</AlertDialogClose>
                     <AlertDialogClose
                       value="confirm"
                       destructive
-                      data-agent-confirm={`Deletes page ${currentPage.path} from ${kb.name}`}
+                      data-agent-confirm={`删除知识库 ${kb.name} 中的页面 ${currentPage.path}`}
                       onClick={() => void handleDeletePage()}
                     >
-                      Delete page permanently
+                      永久删除页面
                     </AlertDialogClose>
                   </div>
                 </AlertDialogContent>
               </AlertDialog>
-            </div>
+            )}
           </div>
-        )}
+        </div>
 
         {loadingPage ? (
           <div className="flex flex-1 items-center justify-center text-[13px] text-muted-foreground">
-            Loading OKF page...
+            正在加载 OKF 文档...
           </div>
         ) : pageError ? (
           <div className="p-6">
-            <div className="rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-[13px] text-[#b91c1c]">
+            <div className="rounded-xl border border-[#fecdca] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]">
               {pageError}
             </div>
           </div>
@@ -881,110 +1024,268 @@ export function WikiView({
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-muted-foreground">
             <FileText size={28} aria-hidden="true" />
             <h3 className="m-0 text-[15px] font-semibold text-foreground">
-              Select or create an OKF page
+              选择或新建一篇 OKF 文档
             </h3>
-            <p className="m-0 text-[13px]">
-              Pages use OKF v0.3 frontmatter with Git revision history and
-              grounded claims.
+            <p className="m-0 max-w-md text-[13px]">
+              每篇文档均遵循 OKF v0.3 规范，自带 Git 版本历史、Grounded Claims
+              溯源与结构化章节索引。
             </p>
           </div>
         ) : mode === "read" ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-10 pt-8 pb-16 max-[860px]:px-5">
-            <article className="mx-auto max-w-[78ch]">
-              <header className="mb-6 border-b border-border pb-5">
-                <h1 className="m-0 mb-2 text-[28px] font-bold leading-tight tracking-tight text-foreground">
-                  {currentPage.title}
-                </h1>
-                {currentPage.description && (
-                  <p className="m-0 mb-4 text-[15px] leading-relaxed text-muted-foreground">
-                    {currentPage.description}
-                  </p>
-                )}
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div
+              ref={readerScrollRef}
+              className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pt-8 pb-20 max-[860px]:px-5"
+            >
+              <article className="mx-auto max-w-[72ch]">
+                <header className="mb-6 border-b border-border pb-5">
+                  <h1 className="m-0 mb-2 text-[28px] font-bold leading-tight tracking-tight text-foreground">
+                    {currentPage.title}
+                  </h1>
+                  {currentPage.description && (
+                    <p className="m-0 text-[15px] leading-relaxed text-muted-foreground">
+                      {currentPage.description}
+                    </p>
+                  )}
 
-                <dl className="m-0 mb-3 grid grid-cols-4 gap-3 rounded-lg border border-border bg-background px-3.5 py-3 max-[1120px]:grid-cols-2">
-                  <div>
-                    <dt className="mb-0.5 text-xs text-muted-foreground">
-                      Type
-                    </dt>
-                    <dd className="m-0 text-[13px] font-medium text-foreground">
-                      {currentPage.type}
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground xl:hidden">
+                    <Badge variant="secondary">{currentPage.type}</Badge>
+                    <span className="font-mono tabular-nums">
+                      {currentPage.versionHash.slice(0, 12)}
+                    </span>
+                    {currentPage.verified.length > 0 && (
+                      <Badge variant="success">已验证</Badge>
+                    )}
+                    {currentPage.tags.map((tag) => (
+                      <span key={tag} className="font-medium text-[#1B5FD6]">
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                </header>
+
+                {validation &&
+                  ((validation.issues && validation.issues.length > 0) ||
+                    (validation.errors && validation.errors.length > 0) ||
+                    (validation.warnings &&
+                      validation.warnings.length > 0)) && (
+                    <div className="mb-5 rounded-xl border border-[#fcd99b] bg-[#FFF7E6] px-4 py-2.5 text-[13px] text-[#9A4A00]">
+                      <strong>OKF v0.3 校验提示：</strong>{" "}
+                      {[
+                        ...(validation.issues?.map((i) =>
+                          i.line ? `L${i.line}: ${i.message}` : i.message,
+                        ) ?? []),
+                        ...(validation.errors ?? []),
+                        ...(validation.warnings ?? []),
+                      ].join(" | ")}
+                    </div>
+                  )}
+
+                <MarkdownView
+                  markdown={currentPage.markdown}
+                  currentPath={currentPage.path}
+                  activeSection={activeSection}
+                  onNavigateWiki={(targetPath, targetSection) => {
+                    const clean = normalizeWikiPath(targetPath);
+                    const found = pages.find(
+                      (p) => normalizeWikiPath(p.path) === clean,
+                    );
+                    setSelectedPath(found ? found.path : clean);
+                    setActiveSection(targetSection);
+                  }}
+                />
+
+                {displayClaims.length > 0 && (
+                  <section
+                    id="okf-grounded-claims"
+                    className="mt-10 scroll-mt-6 border-t border-border pt-6"
+                  >
+                    <div className="mb-3.5 flex items-center justify-between">
+                      <h2 className="m-0 text-base font-bold text-foreground">
+                        Grounded Claims ({displayClaims.length})
+                      </h2>
+                      {pageDriftCount === 0 ? (
+                        <Badge variant="success">
+                          <CheckCircle2 size={12} aria-hidden="true" />
+                          全部证据已校验
+                        </Badge>
+                      ) : (
+                        <Badge variant="warning">
+                          <AlertTriangle size={12} aria-hidden="true" />
+                          {pageDriftCount} 项漂移
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-2.5">
+                      {displayClaims.map((claim) => (
+                        <div
+                          key={claim.id}
+                          className="rounded-xl border border-border bg-background p-3.5"
+                        >
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <code className="rounded-lg border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">
+                              {claim.id}
+                            </code>
+                            {claim.issue ? (
+                              <Badge
+                                variant={
+                                  claim.issue.kind === "unresolved"
+                                    ? "destructive"
+                                    : "warning"
+                                }
+                              >
+                                {claim.issue.kind}
+                              </Badge>
+                            ) : (
+                              <Badge variant="success">已验证</Badge>
+                            )}
+                          </div>
+                          <p className="m-0 mb-2 text-sm text-foreground">
+                            {claim.statement}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {claim.evidence.map((ref) => (
+                              <code
+                                key={ref}
+                                className="rounded-lg border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground"
+                              >
+                                {ref}
+                              </code>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </article>
+            </div>
+
+            <aside
+              aria-label="文档属性与本页大纲"
+              className="hidden w-[252px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-border bg-[#FAFAFB] px-4 py-5 xl:flex"
+            >
+              <div className="flex flex-col gap-2">
+                <div className="text-[11px] font-semibold text-muted-foreground">
+                  文档属性
+                </div>
+                <dl className="m-0 flex flex-col divide-y divide-border/70 text-xs">
+                  <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
+                    <dt className="text-muted-foreground">状态</dt>
+                    <dd className="m-0 flex justify-end">
+                      <Badge
+                        variant={
+                          currentPage.status === "stable"
+                            ? "success"
+                            : currentPage.status === "deprecated"
+                              ? "destructive"
+                              : "warning"
+                        }
+                      >
+                        {currentPage.status || "stable"}
+                      </Badge>
                     </dd>
                   </div>
-                  <div>
-                    <dt className="mb-0.5 text-xs text-muted-foreground">
-                      Verified
-                    </dt>
-                    <dd className="m-0 text-[13px] font-medium text-foreground">
-                      {currentPage.verified.length > 0 ? (
-                        <span className="inline-flex items-center gap-1 text-[#007A33]">
+
+                  <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
+                    <dt className="text-muted-foreground">类型</dt>
+                    <dd className="m-0 flex items-center justify-end gap-1.5 font-medium text-foreground">
+                      <span
+                        className="size-2 rounded-full"
+                        style={{
+                          backgroundColor: colorForType(
+                            currentPage.type,
+                            allTypes,
+                          ),
+                        }}
+                        aria-hidden="true"
+                      />
+                      <span>{currentPage.type}</span>
+                    </dd>
+                  </div>
+
+                  <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
+                    <dt className="text-muted-foreground">校验</dt>
+                    <dd className="m-0 flex items-center justify-end gap-1 text-right">
+                      {displayClaims.length > 0 ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          className="h-5 px-1.5 text-[11px]"
+                          onClick={() => scrollToHeading("okf-grounded-claims")}
+                        >
+                          {pageDriftCount > 0 ? (
+                            <span className="font-medium text-[#9A4A00]">
+                              {pageDriftCount} 漂移 / {displayClaims.length}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
+                              <CheckCircle2
+                                size={11}
+                                className="text-[#00C352]"
+                                aria-hidden="true"
+                              />
+                              {displayClaims.length} 条已验
+                            </span>
+                          )}
+                        </Button>
+                      ) : currentPage.verified.length > 0 ? (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
                           <CheckCircle2
-                            size={13}
+                            size={11}
                             className="text-[#00C352]"
                             aria-hidden="true"
                           />
-                          {currentPage.verified
-                            .map(
-                              (v) =>
-                                `${v.by}${v.at ? ` (${formatRelativeTime(v.at)})` : ""}`,
-                            )
-                            .join(", ")}
+                          {currentPage.verified[0].by}
                         </span>
                       ) : (
-                        <span className="text-muted-foreground">
-                          Unverified
-                        </span>
+                        <span className="text-muted-foreground">待核验</span>
                       )}
                     </dd>
                   </div>
-                  <div>
-                    <dt className="mb-0.5 text-xs text-muted-foreground">
-                      Generated
-                    </dt>
-                    <dd className="m-0 text-[13px] font-medium text-foreground">
+
+                  <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
+                    <dt className="text-muted-foreground">来源</dt>
+                    <dd className="m-0 truncate text-right font-medium text-foreground">
                       {currentPage.generated
-                        ? `${currentPage.generated.by}${currentPage.generated.at ? ` (${formatRelativeTime(currentPage.generated.at)})` : ""}`
-                        : "Manual"}
+                        ? currentPage.generated.by
+                        : "人工编写"}
                     </dd>
                   </div>
-                  <div>
-                    <dt className="mb-0.5 text-xs text-muted-foreground">
-                      Version hash
-                    </dt>
-                    <dd className="m-0 font-mono text-xs tabular-nums text-foreground">
+
+                  <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
+                    <dt className="text-muted-foreground">版本</dt>
+                    <dd className="m-0 text-right font-mono text-[11px] tabular-nums text-foreground">
                       {currentPage.versionHash.slice(0, 12)}
                     </dd>
                   </div>
                 </dl>
 
                 {currentPage.tags.length > 0 && (
-                  <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
-                    <span className="min-w-[68px] shrink-0 text-muted-foreground">
-                      Tags
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentPage.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="text-[13px] font-medium text-primary"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {currentPage.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-md bg-[#E6F0FF] px-1.5 py-0.5 text-[11px] font-medium text-[#1B5FD6]"
+                      >
+                        #{tag}
+                      </span>
+                    ))}
                   </div>
                 )}
 
                 {currentPage.sources.length > 0 && (
-                  <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
-                    <span className="inline-flex min-w-[68px] shrink-0 items-center gap-1 text-muted-foreground">
-                      <Link2 size={12} aria-hidden="true" />
-                      Sources
+                  <div className="flex flex-col gap-1 pt-1">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <Link2 size={11} aria-hidden="true" />
+                      证据源 ({currentPage.sources.length})
                     </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentPage.sources.map((src) => (
+                    <div className="flex flex-col gap-1">
+                      {currentPage.sources.slice(0, 4).map((src) => (
                         <code
                           key={`${src.id ?? ""}-${src.resource}`}
-                          className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-slate-700"
+                          className="truncate rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                          title={src.resource}
                         >
                           {src.resource}
                         </code>
@@ -992,122 +1293,130 @@ export function WikiView({
                     </div>
                   </div>
                 )}
-              </header>
+              </div>
 
-              {validation &&
-                ((validation.issues && validation.issues.length > 0) ||
-                  (validation.errors && validation.errors.length > 0) ||
-                  (validation.warnings && validation.warnings.length > 0)) && (
-                  <div className="mb-4 rounded-lg border border-[#fde68a] bg-[#fffbeb] px-3.5 py-2.5 text-[13px] text-[#b45309]">
-                    <strong>OKF validation notices:</strong>{" "}
-                    {[
-                      ...(validation.issues?.map((i) =>
-                        i.line ? `L${i.line}: ${i.message}` : i.message,
-                      ) ?? []),
-                      ...(validation.errors ?? []),
-                      ...(validation.warnings ?? []),
-                    ].join(" | ")}
-                  </div>
-                )}
+              <Separator />
 
-              <MarkdownView
-                markdown={currentPage.markdown}
-                currentPath={currentPage.path}
-                activeSection={activeSection}
-                onNavigateWiki={(targetPath, targetSection) => {
-                  const clean = normalizeWikiPath(targetPath);
-                  const found = pages.find(
-                    (p) => normalizeWikiPath(p.path) === clean,
-                  );
-                  setSelectedPath(found ? found.path : clean);
-                  setActiveSection(targetSection);
-                }}
-              />
-
-              {displayClaims.length > 0 && (
-                <section className="mt-9 border-t border-border pt-6">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h2 className="m-0 text-base font-bold text-foreground">
-                      Grounded claims ({displayClaims.length})
-                    </h2>
-                    {pageDriftCount === 0 ? (
-                      <Badge variant="success">
-                        <CheckCircle2 size={12} aria-hidden="true" />
-                        All grounded
-                      </Badge>
-                    ) : (
-                      <Badge variant="warning">
-                        <AlertTriangle size={12} aria-hidden="true" />
-                        {pageDriftCount} drifted
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2.5">
-                    {displayClaims.map((claim) => (
-                      <div
-                        key={claim.id}
-                        className="rounded-lg border border-border bg-background p-3.5"
-                      >
-                        <div className="mb-1.5 flex items-center justify-between gap-2">
-                          <code className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-slate-700">
-                            {claim.id}
-                          </code>
-                          {claim.issue ? (
-                            <Badge
-                              variant={
-                                claim.issue.kind === "unresolved"
-                                  ? "destructive"
-                                  : "warning"
-                              }
-                            >
-                              {claim.issue.kind}
-                            </Badge>
-                          ) : (
-                            <Badge variant="success">Verified</Badge>
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+                  <ListTree
+                    size={12}
+                    className="text-[#3782FF]"
+                    aria-hidden="true"
+                  />
+                  <span>本页大纲</span>
+                </div>
+                {tocItems.length === 0 ? (
+                  <p className="m-0 text-xs text-muted-foreground">
+                    暂无 H2 / H3 章节标题
+                  </p>
+                ) : (
+                  <nav
+                    aria-label="文档章节大纲"
+                    className="flex flex-col gap-0.5"
+                  >
+                    {tocItems.map((item) => {
+                      const active = activeSection === item.slug;
+                      return (
+                        <Button
+                          key={item.slug}
+                          variant="ghost"
+                          className={cn(
+                            "h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-xs leading-snug font-normal whitespace-normal text-muted-foreground hover:bg-secondary hover:text-foreground",
+                            item.depth === 3 && "pl-4 text-[11.5px]",
+                            active &&
+                              "bg-[#E6F0FF] font-semibold text-[#1B5FD6] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]",
                           )}
+                          onClick={() => scrollToHeading(item.slug)}
+                        >
+                          <span className="line-clamp-2">{item.text}</span>
+                        </Button>
+                      );
+                    })}
+                  </nav>
+                )}
+              </div>
+
+              {(relatedLinks.length > 0 || relatedBacklinks.length > 0) && (
+                <>
+                  <Separator />
+                  <div className="flex flex-col gap-3">
+                    {relatedLinks.length > 0 && (
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+                          <ArrowUpRight
+                            size={12}
+                            className="text-[#3782FF]"
+                            aria-hidden="true"
+                          />
+                          <span>关联文档 ({relatedLinks.length})</span>
                         </div>
-                        <p className="m-0 mb-2 text-sm text-foreground">
-                          {claim.statement}
-                        </p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {claim.evidence.map((ref) => (
-                            <code
-                              key={ref}
-                              className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-slate-700"
+                        <div className="flex flex-col gap-0.5">
+                          {relatedLinks.map((item) => (
+                            <Button
+                              key={item.id}
+                              variant="ghost"
+                              className="h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-xs font-normal text-muted-foreground hover:bg-secondary hover:text-[#1B5FD6]"
+                              onClick={() => navigateToRelatedPage(item.path)}
                             >
-                              {ref}
-                            </code>
+                              <span className="truncate">{item.title}</span>
+                            </Button>
                           ))}
                         </div>
                       </div>
-                    ))}
+                    )}
+
+                    {relatedBacklinks.length > 0 && (
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+                          <ArrowDownLeft
+                            size={12}
+                            className="text-[#00C352]"
+                            aria-hidden="true"
+                          />
+                          <span>反向引用 ({relatedBacklinks.length})</span>
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          {relatedBacklinks.map((item) => (
+                            <Button
+                              key={item.id}
+                              variant="ghost"
+                              className="h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-xs font-normal text-muted-foreground hover:bg-secondary hover:text-[#1B5FD6]"
+                              onClick={() => navigateToRelatedPage(item.path)}
+                            >
+                              <span className="truncate">{item.title}</span>
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </section>
+                </>
               )}
-            </article>
+            </aside>
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="flex items-center gap-2.5 border-b border-border bg-background px-4 py-2.5">
               <Input
-                aria-label="Git commit message"
+                aria-label="Git 提交说明"
                 className="flex-1"
                 value={commitMessage}
                 onValueChange={setCommitMessage}
-                placeholder={`Commit message (default: Update ${currentPage.path})`}
+                placeholder={`Git 提交说明（默认：Update ${currentPage.path}）`}
               />
               <Button size="sm" onClick={handleSave} disabled={saving}>
                 <Save size={14} aria-hidden="true" />
-                {saving ? "Validating & committing..." : "Save & commit"}
+                {saving ? "校验并提交中..." : "保存并提交 Git"}
               </Button>
             </div>
             <div className="grid min-h-0 flex-1 grid-cols-2 max-[1120px]:grid-cols-1">
               <div className="flex min-h-0 flex-col border-r border-border max-[1120px]:border-r-0 max-[1120px]:border-b">
                 <div className="border-b border-border bg-background px-3.5 py-2 text-xs font-semibold text-muted-foreground">
-                  Markdown + OKF frontmatter
+                  Markdown 与 OKF v0.3 Frontmatter
                 </div>
                 <Textarea
-                  aria-label="OKF Markdown source"
+                  aria-label="OKF Markdown 源码"
                   className="min-h-0 flex-1 resize-none rounded-none border-0 p-4 font-mono text-[13px] leading-relaxed focus-visible:ring-0"
                   value={draftMarkdown}
                   onValueChange={setDraftMarkdown}
@@ -1116,7 +1425,7 @@ export function WikiView({
               </div>
               <div className="flex min-h-0 flex-col">
                 <div className="border-b border-border bg-background px-3.5 py-2 text-xs font-semibold text-muted-foreground">
-                  Live preview
+                  实时渲染预览
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
                   <MarkdownView
@@ -1136,14 +1445,14 @@ export function WikiView({
         <DrawerContent initialFocus="content">
           <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
             <div className="min-w-0 flex-1">
-              <DrawerTitle>Git History & Unified Diff</DrawerTitle>
+              <DrawerTitle>Git 版本历史与 Diff</DrawerTitle>
               <DrawerDescription className="truncate">
                 {currentPage?.path ?? ""}
               </DrawerDescription>
             </div>
             <DrawerClose
-              aria-label="Close Git history drawer"
-              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              aria-label="关闭 Git 历史抽屉"
+              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <X size={16} aria-hidden="true" />
             </DrawerClose>
@@ -1152,15 +1461,15 @@ export function WikiView({
           <div className="grid min-h-0 flex-1 grid-cols-[280px_1fr] max-[860px]:grid-cols-1">
             <div className="flex min-h-0 flex-col border-r border-border bg-background max-[860px]:border-r-0 max-[860px]:border-b">
               <div className="border-b border-border px-3.5 py-2.5 text-xs font-semibold text-muted-foreground">
-                Revisions ({revisions.length})
+                提交记录 ({revisions.length})
               </div>
               {loadingHistory ? (
                 <div className="py-7 text-center text-[13px] text-muted-foreground">
-                  Loading Git log...
+                  正在加载 Git 日志...
                 </div>
               ) : revisions.length === 0 ? (
                 <div className="py-7 text-center text-[13px] text-muted-foreground">
-                  No Git commits recorded yet for this page.
+                  该页面尚无 Git 提交记录。
                 </div>
               ) : (
                 <ul className="m-0 flex list-none flex-col gap-1.5 overflow-y-auto p-2">
@@ -1172,9 +1481,9 @@ export function WikiView({
                       <li
                         key={rev.sha}
                         className={cn(
-                          "flex flex-col gap-1.5 rounded-lg border bg-card p-2.5",
+                          "flex flex-col gap-1.5 rounded-xl border bg-card p-2.5",
                           isTarget
-                            ? "border-primary bg-accent"
+                            ? "border-[#3782FF] bg-[#E6F0FF]"
                             : "border-border",
                         )}
                       >
@@ -1187,7 +1496,7 @@ export function WikiView({
                           }}
                         >
                           <div className="flex items-center justify-between text-xs">
-                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-primary">
+                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#1B5FD6]">
                               <GitCommitHorizontal
                                 size={13}
                                 aria-hidden="true"
@@ -1220,26 +1529,26 @@ export function WikiView({
                               )}
                             >
                               <RotateCcw size={12} aria-hidden="true" />
-                              Rollback {rev.sha.slice(0, 7)}
+                              回滚至 {rev.sha.slice(0, 7)}
                             </AlertDialogTrigger>
                             <AlertDialogBackdrop />
                             <AlertDialogContent>
                               <AlertDialogTitle>
-                                Roll back to {rev.sha.slice(0, 8)}?
+                                确认回滚至版本 {rev.sha.slice(0, 8)}？
                               </AlertDialogTitle>
                               <AlertDialogDescription>
-                                Restores {currentPage.path} to commit{" "}
-                                {rev.sha.slice(0, 8)} ({rev.message}) as a new
-                                Git commit.
+                                将把 {currentPage.path} 恢复为提交{" "}
+                                {rev.sha.slice(0, 8)}（{rev.message}
+                                ）的内容，并生成一条新的 Git 提交记录。
                               </AlertDialogDescription>
                               <div className="flex justify-end gap-2">
-                                <AlertDialogClose>Cancel</AlertDialogClose>
+                                <AlertDialogClose>取消</AlertDialogClose>
                                 <AlertDialogClose
                                   value="confirm"
-                                  data-agent-confirm={`Rolls back ${currentPage.path} to revision ${rev.sha.slice(0, 8)}`}
+                                  data-agent-confirm={`将页面 ${currentPage.path} 回滚至版本 ${rev.sha.slice(0, 8)}`}
                                   onClick={() => void handleRollback(rev.sha)}
                                 >
-                                  Confirm rollback
+                                  确认回滚
                                 </AlertDialogClose>
                               </div>
                             </AlertDialogContent>
@@ -1262,7 +1571,7 @@ export function WikiView({
                       if (typeof val === "string" && val) setFromSha(val);
                     }}
                   >
-                    <SelectLabel>From</SelectLabel>
+                    <SelectLabel>基线</SelectLabel>
                     <SelectTrigger className="w-[180px]">
                       <SelectValue />
                     </SelectTrigger>
@@ -1284,7 +1593,7 @@ export function WikiView({
                       if (typeof val === "string" && val) setToSha(val);
                     }}
                   >
-                    <SelectLabel>To</SelectLabel>
+                    <SelectLabel>目标</SelectLabel>
                     <SelectTrigger className="w-[180px]">
                       <SelectValue />
                     </SelectTrigger>
@@ -1311,16 +1620,16 @@ export function WikiView({
               <div className="min-h-0 flex-1 overflow-auto bg-background">
                 {loadingDiff ? (
                   <div className="py-7 text-center text-[13px] text-muted-foreground">
-                    Computing diff...
+                    正在计算差异...
                   </div>
                 ) : !diff ? (
                   <div className="py-7 text-center text-[13px] text-muted-foreground">
-                    Select two revisions to inspect changes.
+                    请选择两个版本以查看变更差异。
                   </div>
                 ) : !diff.unifiedDiff.trim() ? (
                   <div className="py-7 text-center text-[13px] text-muted-foreground">
-                    No line differences between {diff.fromSha.slice(0, 8)} and{" "}
-                    {diff.toSha.slice(0, 8)}.
+                    版本 {diff.fromSha.slice(0, 8)} 与 {diff.toSha.slice(0, 8)}{" "}
+                    无内容差异。
                   </div>
                 ) : (
                   <pre className="m-0 py-3 font-mono text-xs leading-relaxed">
@@ -1331,12 +1640,13 @@ export function WikiView({
                           "whitespace-pre px-3.5 font-semibold text-muted-foreground";
                       } else if (line.startsWith("@@")) {
                         cls =
-                          "whitespace-pre bg-sky-100 px-3.5 font-semibold text-sky-900";
+                          "whitespace-pre bg-[#E6F0FF] px-3.5 font-semibold text-[#1B5FD6]";
                       } else if (line.startsWith("+")) {
                         cls =
-                          "whitespace-pre bg-emerald-100 px-3.5 text-emerald-950";
+                          "whitespace-pre bg-[#E6F9EE] px-3.5 text-[#007A33]";
                       } else if (line.startsWith("-")) {
-                        cls = "whitespace-pre bg-red-100 px-3.5 text-red-950";
+                        cls =
+                          "whitespace-pre bg-[#FEF3F2] px-3.5 text-[#B42318]";
                       }
                       return (
                         <div

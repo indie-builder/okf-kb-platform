@@ -89,6 +89,7 @@ Every Knowledge Base persists its authored Markdown concepts in a dedicated Git 
    - `repo://path#Lx-Ly` — SHA-256 content hash plus surrounding context anchors enabling automatic line-range relocation across edits.
    - `doc://sourceId#page-N` — SHA-256 hash of the parsed document or specific page.
    - `web://url` — SHA-256 hash of the captured web snapshot.
+   - `<scheme>://<locator>[#<fragment>]` (`github://`, `gitlab://`, `feishu://`, `lark://`, or any custom connector plugin URI scheme) — resolved via `ExternalEvidenceResolver` with optional `#Lx-Ly` line slicing and canonical page-level projection into OKF `sources`.
 4. **Deterministic Finalization**:
    - `repairOkfFrontmatter` validates and repairs OKF v0.3 frontmatter while preserving producer extensions.
    - `synchronizeClaimSources` projects page-level `sources` into frontmatter without overwriting human-authored entries.
@@ -157,3 +158,18 @@ Every hot path is engineered to avoid redundant disk I/O, repeated Git subproces
   - `services/docreader` defaults to C/C++ **PyMuPDF** and scales horizontally across cores via `DOCREADER_WORKERS`.
   - `apps/web`'s Canvas 2D knowledge graph auto-sleeps its `requestAnimationFrame` physics loop once layout energy converges (0% idle CPU on large graphs), waking immediately on user interaction.
   - Reproducible cold vs. warm vs. `304` measurements on a 300-page / 1,200-section KB are automated via `bun run bench` (`make bench`).
+
+## External Data Source Sync -> OKF v0.3 Compilation Pipeline
+
+External knowledge systems integrate into OKF Knowledge Bases through a pluggable **`ConnectorPluginRegistry`** without modifying core tables, UI forms, or Grounded Claims logic:
+
+1. **Pluggable Connector Architecture (`ConnectorPlugin` & Manifests)**:
+   - Built-in plugins (`github`, `gitlab`, `feishu`, `lark`) and optional dynamically loaded ESM plugin modules (`CONNECTOR_PLUGIN_MODULES`) each declare a `ConnectorPluginManifest` (`id`, `name`, `category`, `uriScheme`, `capabilities`, `configFields`) exposed via `GET /api/v1/connectors/plugins`.
+   - `ExternalConnectorTypeSchema` and `external_sync_connections.type` are open identifiers (`^[a-z0-9][a-z0-9_-]*$`), letting CLI (`okfkb sync add <type>`) and Web UI render forms dynamically for new third-party or internal plugins.
+   - Connector credentials (`token`, `appSecret`, `accessToken`) are encrypted at rest with **AES-256-GCM** (key derived from `CREDENTIAL_ENCRYPTION_KEY || API_KEY_SECRET`) and always masked to `configSummary` (`hasToken`, `hasAppSecret`) on API responses.
+2. **Incremental Sync, Dedup & Deletion Handling**:
+   - Manual, scheduled (`every:15m`, `every:1h`, `every:6h`, `every:24h`, or 5-field cron via `CompileWorker` with optional Redis lock), or webhook triggers run `fetchChanges(config, cursor, syncMode)` inside `withSpan("sync.external", ...)`.
+   - Unchanged files are skipped by SHA-256 `contentHash`; added/updated documents upsert deterministically by `(kb_id, external_uri)` into `data_sources` + `ObjectStore` + LangChain chunks; removed items are pruned when `syncDeletions` is enabled.
+3. **Claims Drift Preflight & Automatic OKF v0.3 Compilation**:
+   - After syncing changes, `runClaimsPreflight` evaluates existing Grounded Claims through `CompositeEvidenceResolver` + `ExternalEvidenceResolver` across `github://`, `gitlab://`, `feishu://`, `lark://`, and custom plugin URIs.
+   - When `autoCompile` is enabled and any items changed or drift issues were detected, the sync service automatically enqueues an incremental (or initial full) OKF v0.3 compile job (`compileJobId` recorded on `sync_run_logs`). The Claude Agent SDK compiler + OKF finalizer updates pages, projects canonical external URIs into OKF `sources`, stamps `verified`/`generated`, commits atomically to Git, re-indexes FTS5/Trigram/ParadeDB sections, and rotates `headSha` cache keys.

@@ -41,12 +41,12 @@ export function ProvenanceDrawer({
         <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <DrawerTitle className="truncate">
-              {data?.title ?? data?.page ?? "Section provenance"}
+              {data?.title ?? data?.page ?? "章节溯源与证据"}
             </DrawerTitle>
             <DrawerDescription className="truncate">
               {data
                 ? `${data.page}${data.sections[0]?.section ? `#${data.sections[0].section}` : ""}`
-                : "Inspect full H2 section and grounded evidence"}
+                : "查看完整 H2 章节内容与 Grounded Claims 证据"}
             </DrawerDescription>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -60,11 +60,11 @@ export function ProvenanceDrawer({
                 }}
               >
                 <ExternalLink size={14} aria-hidden="true" />
-                Open in Wiki
+                在文档中打开
               </Button>
             )}
             <DrawerClose
-              aria-label="Close provenance drawer"
+              aria-label="关闭溯源抽屉"
               className="inline-flex size-8 cursor-pointer items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <X size={16} aria-hidden="true" />
@@ -75,7 +75,7 @@ export function ProvenanceDrawer({
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {loading && (
             <div className="py-12 text-center text-[13px] text-muted-foreground">
-              Loading full section and provenance...
+              正在加载完整章节与溯源证据...
             </div>
           )}
           {error && (
@@ -120,12 +120,12 @@ export function ProvenanceDrawer({
                       <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
                         <Link2 size={14} aria-hidden="true" />
                         <span>
-                          OKF Sources ({data.provenance.sources.length})
+                          OKF 证据源 ({data.provenance.sources.length})
                         </span>
                       </div>
                       {data.provenance.sources.length === 0 ? (
                         <p className="m-0 text-[13px] text-muted-foreground">
-                          No source entries declared on this page.
+                          该页面未声明外部证据源条目。
                         </p>
                       ) : (
                         <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -157,7 +157,7 @@ export function ProvenanceDrawer({
                       </div>
                       {data.provenance.claims.length === 0 ? (
                         <p className="m-0 text-[13px] text-muted-foreground">
-                          No grounded claims linked to this page yet.
+                          该页面尚未关联 Grounded Claims。
                         </p>
                       ) : (
                         <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
@@ -170,7 +170,7 @@ export function ProvenanceDrawer({
                                 <code className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-slate-700">
                                   {claim.id}
                                 </code>
-                                <Badge variant="success">Grounded</Badge>
+                                <Badge variant="success">已校验</Badge>
                               </div>
                               {claim.statement && (
                                 <p className="m-0 mb-2 text-sm text-foreground">

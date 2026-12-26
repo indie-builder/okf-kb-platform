@@ -19,6 +19,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   HealthCheckStatus,
@@ -30,6 +31,7 @@ interface ConnectionPopoverProps {
   health: HealthReadyResponse | null;
   healthError: string | null;
   checkingHealth: boolean;
+  tone?: "default" | "sidebar";
   onSave: (next: ApiConfig) => void;
   onRecheck: () => void;
 }
@@ -38,29 +40,31 @@ function renderProbeBadge(probe?: HealthCheckStatus) {
   if (!probe) {
     return (
       <span className="font-mono text-[11px] font-semibold text-muted-foreground">
-        Unknown
+        未知
       </span>
     );
   }
   if (probe.configured === false) {
     return (
       <span className="font-mono text-[11px] font-semibold text-muted-foreground">
-        Not configured
+        未启用
       </span>
     );
   }
   const latency =
     probe.latencyMs !== undefined ? ` (${Math.round(probe.latencyMs)}ms)` : "";
+  const extra = probe.backend ? ` ${probe.backend}` : "";
   return probe.ok ? (
     <span className="font-mono text-[11px] font-semibold tabular-nums text-[#007A33]">
-      Ready{latency}
+      正常{extra}
+      {latency}
     </span>
   ) : (
     <span
       className="font-mono text-[11px] font-semibold tabular-nums text-[#B42318]"
       title={probe.detail}
     >
-      Down{latency}
+      异常{latency}
     </span>
   );
 }
@@ -70,6 +74,7 @@ export function ConnectionPopover({
   health,
   healthError,
   checkingHealth,
+  tone = "default",
   onSave,
   onRecheck,
 }: ConnectionPopoverProps) {
@@ -99,57 +104,74 @@ export function ConnectionPopover({
   return (
     <Popover open={open} onOpenChange={(next) => setOpen(next)}>
       <PopoverTrigger
-        aria-label="API connection and readiness"
-        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] border border-border bg-background px-2.5 text-[13px] font-medium text-foreground/80 outline-none transition-[border-color,background-color,color] duration-150 hover:border-input hover:bg-card hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label="服务连接与就绪状态"
+        className={cn(
+          "inline-flex cursor-pointer items-center justify-between gap-2 rounded-[10px] border px-2.5 text-[13px] font-medium outline-none transition-[border-color,background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+          tone === "sidebar"
+            ? "h-9 w-full border-[#303032] bg-[#161617] text-white/85 hover:border-[#3E3E3F] hover:bg-[#1C1C1D] hover:text-white"
+            : "h-8 border-border bg-background text-foreground/80 hover:border-input hover:bg-card hover:text-foreground",
+        )}
       >
-        <span
-          className={
-            isHealthy
-              ? "size-2 shrink-0 rounded-full bg-[#00C352]"
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <span
+            className={
+              isHealthy
+                ? "size-2 shrink-0 rounded-full bg-[#00C352]"
+                : isDegraded
+                  ? "size-2 shrink-0 rounded-full bg-[#F59E0B]"
+                  : healthError
+                    ? "size-2 shrink-0 rounded-full bg-[#D92D20]"
+                    : "size-2 shrink-0 rounded-full bg-[#F59E0B]"
+            }
+            aria-hidden="true"
+          />
+          <span className="truncate">
+            {isHealthy
+              ? "服务就绪"
               : isDegraded
-                ? "size-2 shrink-0 rounded-full bg-[#F59E0B]"
+                ? "服务降级"
                 : healthError
-                  ? "size-2 shrink-0 rounded-full bg-[#D92D20]"
-                  : "size-2 shrink-0 rounded-full bg-[#F59E0B]"
-          }
-          aria-hidden="true"
-        />
-        <KeyRound size={13} aria-hidden="true" />
-        <span>
-          {config.apiKey
-            ? `${config.apiKey.slice(0, 12)}...`
-            : "Local Dev Auth"}
+                  ? "连接异常"
+                  : "检测中..."}
+          </span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] opacity-70">
+          <KeyRound size={11} aria-hidden="true" />
+          {health?.storageMode ?? "api"}
         </span>
       </PopoverTrigger>
 
-      <PopoverContent align="end">
+      <PopoverContent
+        align={tone === "sidebar" ? "start" : "end"}
+        side={tone === "sidebar" ? "top" : "bottom"}
+      >
         <div className="flex items-center justify-between gap-2">
           <PopoverTitle>
             <Server size={14} aria-hidden="true" />
-            <span>API Connection & Readiness</span>
+            <span>服务连接与健康探针</span>
           </PopoverTitle>
           <PopoverClose
-            aria-label="Close API connection panel"
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+            aria-label="关闭服务连接面板"
+            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
             <X size={14} aria-hidden="true" />
           </PopoverClose>
         </div>
 
-        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-xs">
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2 text-xs">
           <div className="min-w-0">
             <div className="text-muted-foreground">
-              Server ({health?.runtime ?? "bun"} · role: {health?.role ?? "all"}{" "}
-              · {health?.storageMode ?? "sqlite"})
+              {health?.runtime ?? "bun"} · role: {health?.role ?? "all"} ·{" "}
+              {health?.storageMode ?? "sqlite"}
             </div>
             <div className="mt-1">
               {isHealthy ? (
-                <Badge variant="success">Ready</Badge>
+                <Badge variant="success">就绪 (Ready)</Badge>
               ) : isDegraded ? (
-                <Badge variant="warning">Degraded</Badge>
+                <Badge variant="warning">部分降级 (Degraded)</Badge>
               ) : (
                 <Badge variant="destructive">
-                  {healthError ?? "Checking..."}
+                  {healthError ?? "检测中..."}
                 </Badge>
               )}
             </div>
@@ -159,7 +181,7 @@ export function ConnectionPopover({
             size="icon-sm"
             onClick={onRecheck}
             disabled={checkingHealth}
-            aria-label="Recheck readiness probes"
+            aria-label="重新检测服务探针"
           >
             <RefreshCw
               size={13}
@@ -170,21 +192,29 @@ export function ConnectionPopover({
         </div>
 
         {health?.checks && (
-          <div className="flex flex-col gap-1.5 rounded-md border border-border bg-background px-2.5 py-2 text-xs">
+          <div className="flex flex-col gap-1.5 rounded-xl border border-border bg-background px-3 py-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="font-medium text-slate-700">Database</span>
+              <span className="font-medium text-foreground/80">Database</span>
               {renderProbeBadge(health.checks.database)}
             </div>
             <div className="flex items-center justify-between">
-              <span className="font-medium text-slate-700">Redis</span>
+              <span className="font-medium text-foreground/80">Redis</span>
               {renderProbeBadge(health.checks.redis)}
             </div>
             <div className="flex items-center justify-between">
-              <span className="font-medium text-slate-700">
+              <span className="font-medium text-foreground/80">
                 Python Docreader
               </span>
               {renderProbeBadge(health.checks.docreader)}
             </div>
+            {health.checks.objectStore && (
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-foreground/80">
+                  ObjectStore
+                </span>
+                {renderProbeBadge(health.checks.objectStore)}
+              </div>
+            )}
           </div>
         )}
 
@@ -198,7 +228,7 @@ export function ConnectionPopover({
             }
           >
             <ExternalLink size={12} aria-hidden="true" />
-            OpenAPI Explorer (/docs)
+            OpenAPI 3.1 文档 (/docs)
           </Button>
           <Button
             variant="link"
@@ -215,8 +245,8 @@ export function ConnectionPopover({
         <Separator />
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-2.5">
-          <Field name="apiKey">
-            <FieldLabel>API key</FieldLabel>
+          <Field name="popoverApiKey">
+            <FieldLabel>API Key 鉴权密钥</FieldLabel>
             <Input
               type="password"
               data-agent-secret
@@ -225,10 +255,8 @@ export function ConnectionPopover({
               placeholder="okf_dev_local_key"
             />
           </Field>
-          <Field name="serverUrl">
-            <FieldLabel>
-              Server URL override (blank = same-origin proxy)
-            </FieldLabel>
+          <Field name="popoverServerUrl">
+            <FieldLabel>服务端地址覆盖（留空走同源代理）</FieldLabel>
             <Input
               type="text"
               value={serverUrl}
@@ -245,11 +273,11 @@ export function ConnectionPopover({
                 setServerUrl("");
               }}
             >
-              Reset defaults
+              恢复默认
             </Button>
             <Button type="submit" size="sm">
               <Check size={14} aria-hidden="true" />
-              Apply connection
+              保存连接
             </Button>
           </div>
         </form>

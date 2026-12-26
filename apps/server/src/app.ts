@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { loadConfig, type ServerConfig } from "./config.js";
+import { createConnectorPluginRegistry } from "./connectors/external/index.js";
 import { createDatabaseStore, type DatabaseStore } from "./db/index.js";
 import { JobQueue } from "./jobs/queue.js";
 import { CompileWorker } from "./jobs/worker.js";
@@ -24,6 +25,7 @@ import { createEmbeddingProvider } from "./rag/embeddings.js";
 import { SectionIndexer } from "./rag/indexer.js";
 import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
+import { createSyncRoutes } from "./routes/sync.js";
 import { createWorkspaceRoutes } from "./routes/workspaces.js";
 import {
   type AppVariables,
@@ -35,6 +37,7 @@ import { errorMessage, normalizeError } from "./services/errors.js";
 import { KbService } from "./services/kb-service.js";
 import { createObjectStore } from "./services/object-store.js";
 import { StorageManager } from "./services/storage-manager.js";
+import { SyncService } from "./services/sync-service.js";
 
 export interface HealthCheckStatus {
   ok: boolean;
@@ -51,6 +54,7 @@ export interface ServerRuntime {
   metrics: MetricsRegistry;
   db: DatabaseStore;
   kbService: KbService;
+  syncService: SyncService;
   jobQueue: JobQueue;
   worker: CompileWorker | null;
   close(): Promise<void>;
@@ -111,10 +115,26 @@ export async function createServerRuntime(
     metrics,
   });
 
+  const connectorRegistry = await createConnectorPluginRegistry(
+    config.connectorPluginModules,
+    logger,
+  );
+  const syncService = new SyncService({
+    db,
+    config,
+    registry: connectorRegistry,
+    storageManager,
+    claimsService,
+    kbService,
+    jobQueue,
+    logger,
+  });
+
   let worker: CompileWorker | null = null;
   if (config.serverRole === "all" || config.serverRole === "worker") {
     worker = new CompileWorker({
       kbService,
+      syncService,
       jobQueue,
       logger,
       pollMs: config.workerPollMs,
@@ -311,6 +331,7 @@ export async function createServerRuntime(
   apiV1.use("*", idempotencyMiddleware);
   apiV1.route("/", createWorkspaceRoutes(kbService));
   apiV1.route("/", createKbRoutes(kbService));
+  apiV1.route("/", createSyncRoutes(syncService));
   apiV1.route("/", createRetrievalRoutes(kbService));
 
   app.route("/api/v1", apiV1);
@@ -331,6 +352,7 @@ export async function createServerRuntime(
     metrics,
     db,
     kbService,
+    syncService,
     jobQueue,
     worker,
     async close() {

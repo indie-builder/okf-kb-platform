@@ -3,7 +3,11 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-const apiTarget = process.env.VITE_API_PROXY_TARGET ?? "http://localhost:3100";
+const apiTarget =
+  process.env.OKF_API_URL ||
+  process.env.API_URL ||
+  process.env.VITE_API_PROXY_TARGET ||
+  "http://127.0.0.1:3100";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -13,7 +17,9 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: Number(process.env.PORT) || 5173,
+    host: process.env.HOST || undefined,
+    allowedHosts: true,
     proxy: {
       "/api": {
         target: apiTarget,

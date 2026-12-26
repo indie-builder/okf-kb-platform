@@ -20,6 +20,7 @@ import {
   finalizeGeneratedProvenance,
   FsOkfStorage,
   hashConceptBody,
+  isExternalEvidenceUri,
   listWikiConceptPaths,
   normalizeVirtualPath,
   OKF_VERSION,
@@ -143,6 +144,31 @@ export interface AskParams {
   maxTurns?: number;
   mode?: "auto" | "claude-agent-sdk" | "fallback";
   history?: KbQaMessage[];
+}
+
+export interface WorkspaceKbStats {
+  pageCount: number;
+  sourceCount: number;
+  claimIssueCount: number;
+  lastJobStatus: string | null;
+  lastCompiledAt: string | null;
+}
+
+export interface WorkspaceKbOverviewItem extends KnowledgeBase {
+  stats: WorkspaceKbStats;
+}
+
+export interface WorkspaceOverview {
+  workspace: Workspace;
+  summary: {
+    kbCount: number;
+    totalSources: number;
+    totalPages: number;
+    totalClaimIssues: number;
+    memberCount: number;
+    apiKeyCount: number;
+  };
+  kbs: WorkspaceKbOverviewItem[];
 }
 
 export class KbService {
@@ -349,6 +375,104 @@ export class KbService {
     return { workspace, members };
   }
 
+  async getWorkspaceOverview(
+    auth: AuthContext,
+    wsId: string,
+  ): Promise<WorkspaceOverview> {
+    assertWorkspaceAccess(auth, wsId, "viewer");
+    const workspace = await this.db.getWorkspace(wsId);
+    if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+
+    const [kbs, members, apiKeys] = await Promise.all([
+      this.db.listKnowledgeBases(wsId),
+      this.db.listWorkspaceMembers(wsId),
+      this.db.listApiKeys(wsId),
+    ]);
+
+    const kbItems: WorkspaceKbOverviewItem[] = await Promise.all(
+      kbs.map(async (kb) => {
+        const [pages, sources, jobs, persistedClaims] = await Promise.all([
+          this.getCachedPagesForKb(kb),
+          this.db.listDataSources(kb.id),
+          this.db.listCompileJobs(kb.id),
+          this.db.listKbPageClaims(kb.id),
+        ]);
+
+        let claimIssueCount = 0;
+        if (persistedClaims.size > 0) {
+          const versionTag = await this.getKbVersionTag(kb);
+          const sourcesDigest = new Bun.CryptoHasher("sha256")
+            .update(
+              sources
+                .map((s) => `${s.id}:${s.contentHash ?? ""}:${s.updatedAt}`)
+                .join("|"),
+            )
+            .digest("hex")
+            .slice(0, 16);
+          const claimsDigest = new Bun.CryptoHasher("sha256")
+            .update(
+              Array.from(persistedClaims.entries())
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([p, c]) => `${p}:${c.pageVersion}:${c.claims.length}`)
+                .join("|"),
+            )
+            .digest("hex")
+            .slice(0, 16);
+          claimIssueCount = await this.cache.getOrSet(
+            `claims-issues-count:${kb.id}:${versionTag}:${sourcesDigest}:${claimsDigest}`,
+            async () => {
+              const inspected = await this.claimsService.inspectKbClaims(
+                kb.id,
+                pages.map((p) => p.path),
+              );
+              return inspected.issues.length;
+            },
+          );
+        }
+
+        const latestJob = jobs[0] ?? null;
+        const latestCompleteJob =
+          jobs.find((job) => job.status === "complete") ?? null;
+        const pageCount = pages.length;
+
+        return {
+          ...kb,
+          pageCount,
+          stats: {
+            pageCount,
+            sourceCount: sources.length,
+            claimIssueCount,
+            lastJobStatus: latestJob ? latestJob.status : null,
+            lastCompiledAt: latestCompleteJob
+              ? (latestCompleteJob.finishedAt ?? latestCompleteJob.updatedAt)
+              : null,
+          },
+        };
+      }),
+    );
+
+    const summary = {
+      kbCount: kbItems.length,
+      totalSources: kbItems.reduce(
+        (sum, item) => sum + item.stats.sourceCount,
+        0,
+      ),
+      totalPages: kbItems.reduce((sum, item) => sum + item.stats.pageCount, 0),
+      totalClaimIssues: kbItems.reduce(
+        (sum, item) => sum + item.stats.claimIssueCount,
+        0,
+      ),
+      memberCount: members.length,
+      apiKeyCount: apiKeys.length,
+    };
+
+    return {
+      workspace,
+      summary,
+      kbs: kbItems,
+    };
+  }
+
   async addWorkspaceMember(
     auth: AuthContext,
     wsId: string,
@@ -404,6 +528,40 @@ export class KbService {
       { role: updated.role },
     );
     return updated;
+  }
+
+  async removeWorkspaceMember(
+    auth: AuthContext,
+    wsId: string,
+    memberId: string,
+  ): Promise<void> {
+    assertWorkspaceAccess(auth, wsId, "admin");
+    const workspace = await this.db.getWorkspace(wsId);
+    if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+    const members = await this.db.listWorkspaceMembers(wsId);
+    const target = members.find((member) => member.id === memberId);
+    if (!target) throw notFound(`Member "${memberId}" not found.`);
+
+    if (target.role === "owner") {
+      const ownerCount = members.filter(
+        (member) => member.role === "owner",
+      ).length;
+      if (ownerCount <= 1) {
+        throw conflict("Cannot remove the last owner of a workspace.");
+      }
+    }
+
+    const deleted = await this.db.deleteWorkspaceMember(wsId, memberId);
+    if (!deleted) throw notFound(`Member "${memberId}" not found.`);
+
+    await this.recordAudit(
+      auth,
+      wsId,
+      "member.remove",
+      "workspace_member",
+      target.id,
+      { email: target.email, role: target.role },
+    );
   }
 
   async listApiKeys(auth: AuthContext, wsId: string): Promise<ApiKey[]> {
@@ -562,10 +720,16 @@ export class KbService {
 
   async listPages(auth: AuthContext, kbId: string): Promise<OkfPageSummary[]> {
     const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+    return this.getCachedPagesForKb(kb);
+  }
+
+  private async getCachedPagesForKb(
+    kb: KnowledgeBase,
+  ): Promise<OkfPageSummary[]> {
     const versionTag = await this.getKbVersionTag(kb);
-    const cacheKey = `pages:${kbId}:${versionTag}`;
+    const cacheKey = `pages:${kb.id}:${versionTag}`;
     return this.cache.getOrSet(cacheKey, async () => {
-      const storage = this.storageManager.getKbStorage(kbId);
+      const storage = this.storageManager.getKbStorage(kb.id);
       const paths = await listWikiConceptPaths(storage, "/");
       return Promise.all(
         paths.map(async (virtualPath) => {
@@ -1326,6 +1490,24 @@ export class KbService {
         "/",
       );
       const sources = await this.db.listDataSources(kb.id);
+      const externalUriBySourceId = new Map<string, string>();
+      for (const source of sources) {
+        const candidate =
+          typeof source.metadata.externalUri === "string"
+            ? source.metadata.externalUri
+            : source.uri;
+        if (candidate && isExternalEvidenceUri(candidate)) {
+          externalUriBySourceId.set(source.id, candidate.replace(/#.*$/u, ""));
+        }
+      }
+
+      const mapEvidenceResource = (resource: string): string => {
+        const docMatch = /^doc:\/\/([^/#]+)(#.*)?$/u.exec(resource);
+        if (!docMatch) return resource;
+        const sourceId = decodeURIComponent(docMatch[1] ?? "");
+        const externalBase = externalUriBySourceId.get(sourceId);
+        return externalBase ? `${externalBase}${docMatch[2] ?? ""}` : resource;
+      };
 
       const { descriptors, contentReaders } =
         await this.buildCompilerSourceCatalog(kb.id, sources);
@@ -1417,6 +1599,9 @@ export class KbService {
           }
           for (const proposed of input.claims ?? []) {
             if (proposed.evidence.length === 0) continue;
+            const mappedEvidence = proposed.evidence.map((ev) => ({
+              resource: mapEvidenceResource(ev.resource),
+            }));
             const duplicateId = existingByStatement.get(
               proposed.statement.trim(),
             );
@@ -1426,17 +1611,13 @@ export class KbService {
                 op: "update",
                 id: duplicateId,
                 statement: proposed.statement,
-                evidence: proposed.evidence.map((ev) => ({
-                  resource: ev.resource,
-                })),
+                evidence: mappedEvidence,
               });
             } else if (!duplicateId) {
               operations.push({
                 op: "add",
                 statement: proposed.statement,
-                evidence: proposed.evidence.map((ev) => ({
-                  resource: ev.resource,
-                })),
+                evidence: mappedEvidence,
               });
             }
           }

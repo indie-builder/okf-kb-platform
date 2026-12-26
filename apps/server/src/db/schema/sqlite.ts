@@ -89,11 +89,15 @@ export const dataSources = sqliteTable(
     metadataJson: text("metadata_json").notNull(),
     lastSyncedAt: text("last_synced_at"),
     error: text("error"),
+    externalConnectionId: text("external_connection_id"),
+    externalUri: text("external_uri"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
     index("idx_data_sources_kb_sha256").on(table.kbId, table.contentHash),
+    index("idx_data_sources_kb_ext_uri").on(table.kbId, table.externalUri),
+    index("idx_data_sources_ext_conn").on(table.externalConnectionId),
   ],
 );
 
@@ -230,6 +234,73 @@ export const auditLogs = sqliteTable(
   ],
 );
 
+export const externalSyncConnections = sqliteTable(
+  "external_sync_connections",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    type: text("type").notNull(),
+    status: text("status").notNull().default("active"),
+    syncMode: text("sync_mode").notNull().default("incremental"),
+    syncSchedule: text("sync_schedule"),
+    autoCompile: integer("auto_compile").notNull().default(1),
+    syncDeletions: integer("sync_deletions").notNull().default(0),
+    encryptedConfig: text("encrypted_config").notNull(),
+    lastSyncAt: text("last_sync_at"),
+    lastSyncStatus: text("last_sync_status"),
+    lastSyncCursorJson: text("last_sync_cursor_json"),
+    lastSyncSummaryJson: text("last_sync_summary_json"),
+    errorMessage: text("error_message"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_ext_sync_conn_kb").on(table.kbId, table.createdAt),
+    index("idx_ext_sync_conn_sched").on(table.status, table.syncSchedule),
+  ],
+);
+
+export const syncRunLogs = sqliteTable(
+  "sync_run_logs",
+  {
+    id: text("id").primaryKey(),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => externalSyncConnections.id, { onDelete: "cascade" }),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    status: text("status").notNull(),
+    trigger: text("trigger").notNull(),
+    syncMode: text("sync_mode").notNull(),
+    itemsAdded: integer("items_added").notNull().default(0),
+    itemsUpdated: integer("items_updated").notNull().default(0),
+    itemsDeleted: integer("items_deleted").notNull().default(0),
+    itemsSkipped: integer("items_skipped").notNull().default(0),
+    compileJobId: text("compile_job_id"),
+    driftIssueCount: integer("drift_issue_count").notNull().default(0),
+    errorMessage: text("error_message"),
+    traceId: text("trace_id"),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+  },
+  (table) => [
+    index("idx_sync_run_logs_conn_started").on(
+      table.connectionId,
+      table.startedAt,
+    ),
+  ],
+);
+
 export const sqliteSchema = {
   workspaces,
   workspaceMembers,
@@ -243,4 +314,6 @@ export const sqliteSchema = {
   pageClaims,
   sectionEmbeddings,
   auditLogs,
+  externalSyncConnections,
+  syncRunLogs,
 };

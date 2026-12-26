@@ -1,4 +1,4 @@
-.PHONY: help dev dev-server dev-worker dev-web dev-docreader build build-cli-bin typecheck fmt fmt-check lint check migrate test-e2e bench up up-prod down logs clean
+.PHONY: help dev dev-server dev-worker dev-web dev-docreader dev-portless build build-cli-bin typecheck fmt fmt-check lint check migrate test-e2e bench up up-prod up-portless down logs clean portless-list portless-doctor
 
 COMPOSE := docker compose
 COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
@@ -7,30 +7,34 @@ help:
 	@echo "OKF Knowledge Base Platform - Makefile targets (Bun 1.5 native)"
 	@echo ""
 	@echo "Development:"
-	@echo "  make dev            Run Bun API server + Web UI together"
-	@echo "  make dev-server     Run Bun API server (SERVER_ROLE=all)"
-	@echo "  make dev-worker     Run Bun background worker (SERVER_ROLE=worker)"
-	@echo "  make dev-web        Run Vite Web UI dev server via Bun"
-	@echo "  make dev-docreader  Run Python FastAPI docreader service (:8090)"
+	@echo "  make dev             Run Bun API server + Web UI together"
+	@echo "  make dev-server      Run Bun API server (SERVER_ROLE=all)"
+	@echo "  make dev-worker      Run Bun background worker (SERVER_ROLE=worker)"
+	@echo "  make dev-web         Run Vite Web UI dev server via Bun"
+	@echo "  make dev-docreader   Run Python FastAPI docreader service (:8090)"
+	@echo "  make dev-portless    Run Web, API & Docreader at named .localhost URLs via portless"
+	@echo "  make portless-list   List active portless .localhost routes"
+	@echo "  make portless-doctor Check local portless proxy & CA health"
 	@echo ""
 	@echo "Quality & Build:"
-	@echo "  make fmt            Format repository with Bun 1.5 (bun fmt)"
-	@echo "  make fmt-check      Verify formatting without modifying files"
-	@echo "  make lint           Lint packages and apps with Bun 1.5 (bun lint)"
-	@echo "  make typecheck      Typecheck all workspace packages and apps"
-	@echo "  make build          Build all workspace packages and apps"
-	@echo "  make build-cli-bin  Compile standalone okfkb binary (bun compile)"
-	@echo "  make check          Run fmt:check, lint, typecheck, and build"
-	@echo "  make migrate        Apply versioned SQL database migrations"
-	@echo "  make test-e2e       Run end-to-end test suite (bun test tests/e2e)"
-	@echo "  make bench          Run 300-page cold/warm/304 performance benchmark"
+	@echo "  make fmt             Format repository with Bun 1.5 (bun fmt)"
+	@echo "  make fmt-check       Verify formatting without modifying files"
+	@echo "  make lint            Lint packages and apps with Bun 1.5 (bun lint)"
+	@echo "  make typecheck       Typecheck all workspace packages and apps"
+	@echo "  make build           Build all workspace packages and apps"
+	@echo "  make build-cli-bin   Compile standalone okfkb binary (bun compile)"
+	@echo "  make check           Run fmt:check, lint, typecheck, and build"
+	@echo "  make migrate         Apply versioned SQL database migrations"
+	@echo "  make test-e2e        Run end-to-end test suite (bun test tests/e2e)"
+	@echo "  make bench           Run 300-page cold/warm/304 performance benchmark"
 	@echo ""
 	@echo "Docker Compose:"
-	@echo "  make up             Start full stack (default single-process server)"
-	@echo "  make up-prod        Start production topology (split API + Worker + ParadeDB + Redis)"
-	@echo "  make down           Stop and remove Docker Compose containers"
-	@echo "  make logs           Tail Docker Compose service logs"
-	@echo "  make clean          Remove build artifacts (dist/ and *.tsbuildinfo)"
+	@echo "  make up              Start full stack (default single-process server)"
+	@echo "  make up-prod         Start production topology (split API + Worker + ParadeDB + Redis)"
+	@echo "  make up-portless     Start Docker Compose behind portless .localhost routes"
+	@echo "  make down            Stop and remove Docker Compose containers"
+	@echo "  make logs            Tail Docker Compose service logs"
+	@echo "  make clean           Remove build artifacts (dist/ and *.tsbuildinfo)"
 
 dev:
 	@trap 'kill 0' INT TERM; \
@@ -58,6 +62,15 @@ dev-docreader:
 		--with python-pptx \
 		--with pypdf \
 		uvicorn app.main:app --host 0.0.0.0 --port 8090 --reload
+
+dev-portless:
+	bun run dev:portless
+
+portless-list:
+	portless list
+
+portless-doctor:
+	portless doctor
 
 fmt:
 	bun run fmt
@@ -94,6 +107,9 @@ up:
 
 up-prod:
 	$(COMPOSE_PROD) up -d --build
+
+up-portless:
+	portless compose up
 
 down:
 	$(COMPOSE_PROD) down

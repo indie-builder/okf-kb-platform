@@ -137,7 +137,7 @@ export function GraphView({
       );
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : "Failed to load knowledge graph",
+        err instanceof Error ? err.message : "加载知识图谱失败",
         "error",
       );
     } finally {
@@ -161,7 +161,7 @@ export function GraphView({
 
   const typeFilterItems = useMemo(
     () => [
-      { value: ALL_TYPES_VALUE, label: "All OKF types" },
+      { value: ALL_TYPES_VALUE, label: "全部 OKF 类型" },
       ...(graph?.types ?? []).map((t) => ({ value: t, label: t })),
     ],
     [graph],
@@ -752,12 +752,12 @@ export function GraphView({
               aria-hidden="true"
             />
             <Input
-              aria-label="Filter graph nodes"
+              aria-label="筛选图谱节点"
               value={searchQuery}
               onValueChange={setSearchQuery}
-              placeholder="Filter nodes by title or tag..."
+              placeholder="按标题或标签筛选节点..."
             />
-            <InputClear aria-label="Clear graph node filter">
+            <InputClear aria-label="清空节点筛选">
               <X size={12} aria-hidden="true" />
             </InputClear>
           </InputGroup>
@@ -770,7 +770,7 @@ export function GraphView({
             }}
           >
             <SelectTrigger
-              aria-label="Filter graph by OKF type"
+              aria-label="按 OKF 类型筛选图谱"
               className="w-[164px]"
             >
               <SelectValue />
@@ -792,13 +792,13 @@ export function GraphView({
                     variant="outline"
                     size="icon-sm"
                     onClick={() => zoomBy(1.22)}
-                    aria-label="Zoom in graph"
+                    aria-label="放大图谱"
                   >
                     <ZoomIn size={14} aria-hidden="true" />
                   </Button>
                 }
               />
-              <TooltipContent>Zoom in</TooltipContent>
+              <TooltipContent>放大</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -808,13 +808,13 @@ export function GraphView({
                     variant="outline"
                     size="icon-sm"
                     onClick={() => zoomBy(0.82)}
-                    aria-label="Zoom out graph"
+                    aria-label="缩小图谱"
                   >
                     <ZoomOut size={14} aria-hidden="true" />
                   </Button>
                 }
               />
-              <TooltipContent>Zoom out</TooltipContent>
+              <TooltipContent>缩小</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -824,13 +824,13 @@ export function GraphView({
                     variant="outline"
                     size="icon-sm"
                     onClick={fitView}
-                    aria-label="Fit graph to view"
+                    aria-label="自适应画布"
                   >
                     <Maximize2 size={14} aria-hidden="true" />
                   </Button>
                 }
               />
-              <TooltipContent>Fit graph to view</TooltipContent>
+              <TooltipContent>自适应画布</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -842,13 +842,13 @@ export function GraphView({
                     onClick={() => {
                       if (graph) initSimulation(graph);
                     }}
-                    aria-label="Re-layout force graph"
+                    aria-label="重新计算力导向布局"
                   >
                     <RefreshCw size={14} aria-hidden="true" />
                   </Button>
                 }
               />
-              <TooltipContent>Re-layout force graph</TooltipContent>
+              <TooltipContent>重新布局</TooltipContent>
             </Tooltip>
 
             <Tooltip>
@@ -858,7 +858,7 @@ export function GraphView({
                     variant="outline"
                     size="icon-sm"
                     onClick={() => setDarkCanvas((d) => !d)}
-                    aria-label="Toggle light or dark graph canvas"
+                    aria-label="切换明暗图谱画布"
                   >
                     {darkCanvas ? (
                       <Sun size={14} aria-hidden="true" />
@@ -869,9 +869,7 @@ export function GraphView({
                 }
               />
               <TooltipContent>
-                {darkCanvas
-                  ? "Switch to light canvas"
-                  : "Switch to dark canvas"}
+                {darkCanvas ? "切换浅色画布" : "切换深色画布"}
               </TooltipContent>
             </Tooltip>
           </div>
@@ -879,16 +877,15 @@ export function GraphView({
 
         {loading ? (
           <div className="flex h-full items-center justify-center text-[13px] text-slate-400">
-            Building OKF knowledge graph...
+            正在构建 OKF 知识图谱...
           </div>
         ) : !graph || graph.nodes.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-slate-400">
             <h3 className="m-0 text-[15px] font-semibold text-slate-100">
-              No pages to graph yet
+              当前知识库尚无图谱节点
             </h3>
             <p className="m-0 text-[13px]">
-              Add or compile OKF pages with Markdown links to visualize the
-              knowledge graph.
+              新增或编译包含页面互链的 OKF 文档后，将自动呈现知识拓扑关系。
             </p>
           </div>
         ) : (
@@ -924,8 +921,8 @@ export function GraphView({
                 <div className="mt-0.5 flex justify-between gap-2.5 text-xs text-white/70">
                   <span>{hoveredInfo.node.type}</span>
                   <span className="tabular-nums">
-                    {hoveredInfo.node.links.length} out /{" "}
-                    {hoveredInfo.node.backlinks.length} in
+                    出链 {hoveredInfo.node.links.length} / 入链{" "}
+                    {hoveredInfo.node.backlinks.length}
                   </span>
                 </div>
               </div>
@@ -933,10 +930,10 @@ export function GraphView({
 
             <div className="absolute bottom-3 left-3 z-4 flex max-w-[calc(100%-24px)] flex-col gap-1.5">
               <div className="inline-flex w-fit items-center gap-3 rounded-lg border border-[#303032] bg-[#161617]/90 px-2.5 py-1 text-xs tabular-nums text-white/75">
-                <span>Drag nodes to reposition</span>
-                <span>Scroll to zoom</span>
+                <span>拖拽节点调整位置</span>
+                <span>滚轮缩放画布</span>
                 <span>
-                  {graph.nodes.length} nodes / {graph.edges.length} edges
+                  {graph.nodes.length} 节点 / {graph.edges.length} 关联边
                 </span>
               </div>
               {graph.types.length > 0 && (
@@ -1004,13 +1001,13 @@ export function GraphView({
                 onClick={() => onOpenInWiki(`${selectedNode.id}.md`)}
               >
                 <ExternalLink size={13} aria-hidden="true" />
-                Open in Wiki
+                在文档中打开
               </Button>
               <Button
                 variant="outline"
                 size="icon-sm"
                 onClick={() => setSelectedId(null)}
-                aria-label="Close graph node reader"
+                aria-label="关闭节点详情侧栏"
               >
                 <X size={14} aria-hidden="true" />
               </Button>
@@ -1031,7 +1028,7 @@ export function GraphView({
                   <div className="flex flex-col gap-1.5">
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground">
                       <ArrowRight size={12} aria-hidden="true" />
-                      Links ({selectedNode.links.length})
+                      关联页面 ({selectedNode.links.length})
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {selectedNode.links.map((id) => (
@@ -1052,7 +1049,7 @@ export function GraphView({
                   <div className="flex flex-col gap-1.5">
                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground">
                       <ArrowLeft size={12} aria-hidden="true" />
-                      Backlinks ({selectedNode.backlinks.length})
+                      反向引用 ({selectedNode.backlinks.length})
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {selectedNode.backlinks.map((id) => (

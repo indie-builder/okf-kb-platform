@@ -49,6 +49,14 @@ export function createWorkspaceRoutes(kbService: KbService) {
     return c.json(data);
   });
 
+  routes.get("/workspaces/:wsId/overview", async (c) => {
+    const overview = await kbService.getWorkspaceOverview(
+      c.get("auth"),
+      c.req.param("wsId"),
+    );
+    return c.json(overview);
+  });
+
   routes.post("/workspaces/:wsId/members", async (c) => {
     const body = await parseJsonBody(c.req.raw);
     const parsed = AddWorkspaceMemberInputSchema.parse(body);
@@ -70,6 +78,15 @@ export function createWorkspaceRoutes(kbService: KbService) {
       parsed.role,
     );
     return c.json({ member });
+  });
+
+  routes.delete("/workspaces/:wsId/members/:memberId", async (c) => {
+    await kbService.removeWorkspaceMember(
+      c.get("auth"),
+      c.req.param("wsId"),
+      c.req.param("memberId"),
+    );
+    return c.json({ deleted: true });
   });
 
   routes.get("/workspaces/:wsId/api-keys", async (c) => {

@@ -1,14 +1,20 @@
 import type {
+  AddWorkspaceMemberInput,
   ApiConfig,
   ApiKey,
   AuditLog,
   AuditLogListResponse,
+  BrowseSyncResourcesInput,
+  BrowseSyncResourcesResponse,
   CompileJob,
+  ConnectorPluginManifest,
   CreateApiKeyInput,
   CreateKnowledgeBaseInput,
+  CreateSyncConnectionInput,
   CreateWorkspaceInput,
   DataSource,
   DataSourceType,
+  ExternalSyncConnection,
   GroundingIssue,
   HealthReadyResponse,
   HealthResponse,
@@ -26,9 +32,21 @@ import type {
   PageContentResponse,
   PageDiff,
   PageRevision,
+  RbacRole,
+  SyncConnectionListResponse,
+  SyncMode,
+  SyncRunLogListResponse,
+  TestSyncConnectionInput,
+  TestSyncConnectionResponse,
+  TriggerSyncRunResponse,
+  UpdateKnowledgeBaseInput,
+  UpdateSyncConnectionInput,
   UpsertPageResponse,
   WikiGraph,
   Workspace,
+  WorkspaceDetailResponse,
+  WorkspaceMember,
+  WorkspaceOverview,
 } from "./types";
 
 export class ApiClientError extends Error {
@@ -330,6 +348,104 @@ export async function createWorkspace(
   return data.workspace ?? (data as Workspace);
 }
 
+export async function getWorkspaceOverview(
+  config: ApiConfig,
+  workspaceId: string,
+): Promise<WorkspaceOverview> {
+  try {
+    return await requestJson<WorkspaceOverview>(
+      config,
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/overview`,
+    );
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 404) {
+      const [detail, kbs, keys] = await Promise.all([
+        getWorkspaceWithMembers(config, workspaceId),
+        listKbs(config, workspaceId),
+        listApiKeys(config, workspaceId).catch(() => []),
+      ]);
+      const enriched = kbs.map((kb) => ({
+        ...kb,
+        stats: {
+          pageCount: kb.pageCount ?? 0,
+          sourceCount: 0,
+          claimIssueCount: 0,
+          lastJobStatus: null,
+          lastCompiledAt: null,
+        },
+      }));
+      return {
+        workspace: detail.workspace,
+        summary: {
+          kbCount: enriched.length,
+          totalSources: 0,
+          totalPages: enriched.reduce((sum, k) => sum + k.stats.pageCount, 0),
+          totalClaimIssues: 0,
+          memberCount: detail.members.length,
+          apiKeyCount: keys.length,
+        },
+        kbs: enriched,
+      };
+    }
+    throw err;
+  }
+}
+
+export async function getWorkspaceWithMembers(
+  config: ApiConfig,
+  workspaceId: string,
+): Promise<WorkspaceDetailResponse> {
+  return requestJson<WorkspaceDetailResponse>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+  );
+}
+
+export async function addWorkspaceMember(
+  config: ApiConfig,
+  workspaceId: string,
+  input: AddWorkspaceMemberInput,
+): Promise<WorkspaceMember> {
+  const data = await requestJson<
+    { member?: WorkspaceMember } & Partial<WorkspaceMember>
+  >(config, `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return data.member ?? (data as WorkspaceMember);
+}
+
+export async function updateWorkspaceMemberRole(
+  config: ApiConfig,
+  workspaceId: string,
+  memberId: string,
+  role: RbacRole,
+): Promise<WorkspaceMember> {
+  const data = await requestJson<
+    { member?: WorkspaceMember } & Partial<WorkspaceMember>
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    },
+  );
+  return data.member ?? (data as WorkspaceMember);
+}
+
+export async function removeWorkspaceMember(
+  config: ApiConfig,
+  workspaceId: string,
+  memberId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export async function listApiKeys(
   config: ApiConfig,
   workspaceId: string,
@@ -392,6 +508,20 @@ export async function createKb(
     { kb?: KnowledgeBase } & Partial<KnowledgeBase>
   >(config, `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/kbs`, {
     method: "POST",
+    body: JSON.stringify(input),
+  });
+  return data.kb ?? (data as KnowledgeBase);
+}
+
+export async function updateKb(
+  config: ApiConfig,
+  kbId: string,
+  input: UpdateKnowledgeBaseInput,
+): Promise<KnowledgeBase> {
+  const data = await requestJson<
+    { kb?: KnowledgeBase } & Partial<KnowledgeBase>
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}`, {
+    method: "PATCH",
     body: JSON.stringify(input),
   });
   return data.kb ?? (data as KnowledgeBase);
@@ -718,7 +848,8 @@ function parseSseDataBlock(block: string): KbAskStreamEvent | null {
 export async function streamAsk(
   config: ApiConfig,
   input: {
-    kbId: string;
+    kbId?: string;
+    kbIds?: string[];
     workspaceId?: string;
     question: string;
     conversationHistory?: KbAskMessage[];
@@ -727,6 +858,24 @@ export async function streamAsk(
   signal?: AbortSignal,
 ): Promise<void> {
   const url = `${resolveBaseUrl(config)}/api/v1/ask`;
+  const effectiveKbIds =
+    input.kbIds && input.kbIds.length > 0
+      ? input.kbIds
+      : input.kbId
+        ? [input.kbId]
+        : undefined;
+  const payload: Record<string, unknown> = {
+    workspaceId: input.workspaceId,
+    question: input.question,
+    stream: true,
+    conversationHistory: input.conversationHistory,
+  };
+  if (effectiveKbIds && effectiveKbIds.length === 1) {
+    payload.kbId = effectiveKbIds[0];
+    payload.kbIds = effectiveKbIds;
+  } else if (effectiveKbIds && effectiveKbIds.length > 1) {
+    payload.kbIds = effectiveKbIds;
+  }
   const response = await fetch(url, {
     method: "POST",
     signal,
@@ -734,14 +883,7 @@ export async function streamAsk(
       "Content-Type": "application/json",
       Accept: "text/event-stream",
     }),
-    body: JSON.stringify({
-      kbId: input.kbId,
-      kbIds: [input.kbId],
-      workspaceId: input.workspaceId,
-      question: input.question,
-      stream: true,
-      conversationHistory: input.conversationHistory,
-    }),
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {
@@ -820,4 +962,167 @@ export async function streamAsk(
     const event = parseSseDataBlock(trailing);
     if (event) onEvent(event);
   }
+}
+
+export async function listConnectorPlugins(
+  config: ApiConfig,
+): Promise<ConnectorPluginManifest[]> {
+  const data = await requestJson<
+    { plugins?: ConnectorPluginManifest[] } | ConnectorPluginManifest[]
+  >(config, "/api/v1/connectors/plugins");
+  return Array.isArray(data) ? data : (data.plugins ?? []);
+}
+
+export async function listSyncConnections(
+  config: ApiConfig,
+  kbId: string,
+  options: { page?: number; pageSize?: number } = {},
+): Promise<SyncConnectionListResponse> {
+  const params = new URLSearchParams();
+  if (options.page !== undefined) params.set("page", String(options.page));
+  if (options.pageSize !== undefined) {
+    params.set("pageSize", String(options.pageSize));
+  }
+  const qs = params.toString();
+  const data = await requestJson<
+    SyncConnectionListResponse | ExternalSyncConnection[]
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return { connections: data };
+  }
+  return {
+    connections: data.connections ?? [],
+    pagination: data.pagination,
+  };
+}
+
+export async function createSyncConnection(
+  config: ApiConfig,
+  kbId: string,
+  input: CreateSyncConnectionInput,
+): Promise<ExternalSyncConnection> {
+  const data = await requestJson<
+    { connection?: ExternalSyncConnection } & Partial<ExternalSyncConnection>
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return data.connection ?? (data as ExternalSyncConnection);
+}
+
+export async function updateSyncConnection(
+  config: ApiConfig,
+  kbId: string,
+  connId: string,
+  input: UpdateSyncConnectionInput,
+): Promise<ExternalSyncConnection> {
+  const data = await requestJson<
+    { connection?: ExternalSyncConnection } & Partial<ExternalSyncConnection>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.connection ?? (data as ExternalSyncConnection);
+}
+
+export async function deleteSyncConnection(
+  config: ApiConfig,
+  kbId: string,
+  connId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function testSyncConnectionDraft(
+  config: ApiConfig,
+  kbId: string,
+  input: TestSyncConnectionInput,
+): Promise<TestSyncConnectionResponse> {
+  return requestJson<TestSyncConnectionResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/test`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function testSyncConnection(
+  config: ApiConfig,
+  kbId: string,
+  connId: string,
+): Promise<TestSyncConnectionResponse> {
+  return requestJson<TestSyncConnectionResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}/test`,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    },
+  );
+}
+
+export async function browseSyncResources(
+  config: ApiConfig,
+  kbId: string,
+  input: BrowseSyncResourcesInput,
+): Promise<BrowseSyncResourcesResponse> {
+  return requestJson<BrowseSyncResourcesResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/browse`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function runSyncConnection(
+  config: ApiConfig,
+  kbId: string,
+  connId: string,
+  mode?: SyncMode,
+): Promise<TriggerSyncRunResponse> {
+  return requestJson<TriggerSyncRunResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}/run`,
+    {
+      method: "POST",
+      body: JSON.stringify(mode ? { syncMode: mode } : {}),
+    },
+  );
+}
+
+export async function listSyncLogs(
+  config: ApiConfig,
+  kbId: string,
+  connId: string,
+  options: { page?: number; pageSize?: number } = {},
+): Promise<SyncRunLogListResponse> {
+  const params = new URLSearchParams();
+  if (options.page !== undefined) params.set("page", String(options.page));
+  if (options.pageSize !== undefined) {
+    params.set("pageSize", String(options.pageSize));
+  }
+  const qs = params.toString();
+  const data = await requestJson<SyncRunLogListResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}/logs${qs ? `?${qs}` : ""}`,
+  );
+  return {
+    logs: data.logs ?? [],
+    pagination: data.pagination,
+  };
 }

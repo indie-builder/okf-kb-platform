@@ -98,11 +98,15 @@ export const dataSources = pgTable(
       .default({}),
     lastSyncedAt: text("last_synced_at"),
     error: text("error"),
+    externalConnectionId: text("external_connection_id"),
+    externalUri: text("external_uri"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
     index("idx_data_sources_kb_sha256").on(table.kbId, table.contentHash),
+    index("idx_data_sources_kb_ext_uri").on(table.kbId, table.externalUri),
+    index("idx_data_sources_ext_conn").on(table.externalConnectionId),
   ],
 );
 
@@ -260,6 +264,77 @@ export const auditLogs = pgTable(
   ],
 );
 
+export const externalSyncConnections = pgTable(
+  "external_sync_connections",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    type: text("type").notNull(),
+    status: text("status").notNull().default("active"),
+    syncMode: text("sync_mode").notNull().default("incremental"),
+    syncSchedule: text("sync_schedule"),
+    autoCompile: boolean("auto_compile").notNull().default(true),
+    syncDeletions: boolean("sync_deletions").notNull().default(false),
+    encryptedConfig: text("encrypted_config").notNull(),
+    lastSyncAt: text("last_sync_at"),
+    lastSyncStatus: text("last_sync_status"),
+    lastSyncCursorJson: jsonb("last_sync_cursor_json").$type<
+      Record<string, unknown>
+    >(),
+    lastSyncSummaryJson: jsonb("last_sync_summary_json").$type<
+      Record<string, unknown>
+    >(),
+    errorMessage: text("error_message"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_ext_sync_conn_kb").on(table.kbId, table.createdAt),
+    index("idx_ext_sync_conn_sched").on(table.status, table.syncSchedule),
+  ],
+);
+
+export const syncRunLogs = pgTable(
+  "sync_run_logs",
+  {
+    id: text("id").primaryKey(),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => externalSyncConnections.id, { onDelete: "cascade" }),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    status: text("status").notNull(),
+    trigger: text("trigger").notNull(),
+    syncMode: text("sync_mode").notNull(),
+    itemsAdded: integer("items_added").notNull().default(0),
+    itemsUpdated: integer("items_updated").notNull().default(0),
+    itemsDeleted: integer("items_deleted").notNull().default(0),
+    itemsSkipped: integer("items_skipped").notNull().default(0),
+    compileJobId: text("compile_job_id"),
+    driftIssueCount: integer("drift_issue_count").notNull().default(0),
+    errorMessage: text("error_message"),
+    traceId: text("trace_id"),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+  },
+  (table) => [
+    index("idx_sync_run_logs_conn_started").on(
+      table.connectionId,
+      table.startedAt,
+    ),
+  ],
+);
+
 export const postgresSchema = {
   workspaces,
   workspaceMembers,
@@ -273,4 +348,6 @@ export const postgresSchema = {
   pageClaims,
   wikiSections,
   auditLogs,
+  externalSyncConnections,
+  syncRunLogs,
 };

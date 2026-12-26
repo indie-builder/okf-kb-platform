@@ -80,17 +80,19 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 
 ### Workspaces, Members, API Keys, and Audit Logs
 
-| Method & Path                                      | Description                                                                   |
-| -------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `GET /api/v1/workspaces`                           | List workspaces accessible to caller.                                         |
-| `POST /api/v1/workspaces`                          | Create workspace (`{ name, slug?, description? }`).                           |
-| `GET /api/v1/workspaces/:wsId`                     | Get workspace metadata and member list.                                       |
-| `POST /api/v1/workspaces/:wsId/members`            | Add workspace member (`{ email, role, name?, userId? }`).                     |
-| `PATCH /api/v1/workspaces/:wsId/members/:memberId` | Update member RBAC role (`{ role }`).                                         |
-| `GET /api/v1/workspaces/:wsId/api-keys`            | List workspace API keys (masked prefixes).                                    |
-| `POST /api/v1/workspaces/:wsId/api-keys`           | Issue API key (`{ name, role?, scopes?, expiresAt? }`); secret returned once. |
-| `DELETE /api/v1/workspaces/:wsId/api-keys/:keyId`  | Revoke API key.                                                               |
-| `GET /api/v1/workspaces/:wsId/audit-logs?limit=50` | List workspace governance audit events (`admin`/`owner`).                     |
+| Method & Path                                       | Description                                                                   |
+| --------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `GET /api/v1/workspaces`                            | List workspaces accessible to caller.                                         |
+| `POST /api/v1/workspaces`                           | Create workspace (`{ name, slug?, description? }`).                           |
+| `GET /api/v1/workspaces/:wsId`                      | Get workspace metadata and member list.                                       |
+| `GET /api/v1/workspaces/:wsId/overview`             | Project console overview: summary KPIs and per-KB stats (`viewer`+).          |
+| `POST /api/v1/workspaces/:wsId/members`             | Add workspace member (`{ email, role, name?, userId? }`).                     |
+| `PATCH /api/v1/workspaces/:wsId/members/:memberId`  | Update member RBAC role (`{ role }`).                                         |
+| `DELETE /api/v1/workspaces/:wsId/members/:memberId` | Remove workspace member (`admin`+, prevents removing last `owner`).           |
+| `GET /api/v1/workspaces/:wsId/api-keys`             | List workspace API keys (masked prefixes).                                    |
+| `POST /api/v1/workspaces/:wsId/api-keys`            | Issue API key (`{ name, role?, scopes?, expiresAt? }`); secret returned once. |
+| `DELETE /api/v1/workspaces/:wsId/api-keys/:keyId`   | Revoke API key.                                                               |
+| `GET /api/v1/workspaces/:wsId/audit-logs?limit=50`  | List workspace governance audit events (`admin`/`owner`).                     |
 
 ### Knowledge Bases
 
@@ -128,6 +130,22 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 | `POST /api/v1/kbs/:kbId/compile`                | Enqueue asynchronous OKF wiki compile job (`{ mode?: "full"\|"incremental", sourceIds?, language? }`, returns `202 { job }`).                                          |
 | `GET /api/v1/kbs/:kbId/jobs`                    | List compile/sync jobs for a KB.                                                                                                                                       |
 | `GET /api/v1/jobs/:jobId`                       | Poll individual compile job status (`pending` -> `planning` -> `generating` -> `finalizing` -> `complete` \| `failed`).                                                |
+
+### External Data Source Sync & Connector Plugins
+
+| Method & Path                                            | Description                                                                                                                                                    |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/connectors/plugins`                         | List all registered `ConnectorPlugin` manifests (built-in `github`, `gitlab`, `feishu`, `lark` + dynamic `CONNECTOR_PLUGIN_MODULES`) and their `configFields`. |
+| `GET /api/v1/kbs/:kbId/sync-connections`                 | List external sync connections for a KB (paginated, secrets masked in `configSummary`).                                                                        |
+| `POST /api/v1/kbs/:kbId/sync-connections`                | Create an external sync connection (`editor`+, supports `Idempotency-Key`, encrypts credentials at rest via AES-256-GCM).                                      |
+| `PATCH /api/v1/kbs/:kbId/sync-connections/:connId`       | Update connection config, schedule (`every:1h` / cron), `status`, `autoCompile`, or `syncDeletions` (`editor`+).                                               |
+| `DELETE /api/v1/kbs/:kbId/sync-connections/:connId`      | Delete an external sync connection (`editor`+).                                                                                                                |
+| `POST /api/v1/kbs/:kbId/sync-connections/test`           | Test unsaved connector credentials/connectivity against the plugin (`{ type, config }`).                                                                       |
+| `POST /api/v1/kbs/:kbId/sync-connections/:connId/test`   | Test a saved connection's live connectivity.                                                                                                                   |
+| `POST /api/v1/kbs/:kbId/sync-connections/browse`         | Browse remote repos, projects, Wiki spaces, or Drive folders for an unsaved config (`{ type, config, parentId? }`).                                            |
+| `POST /api/v1/kbs/:kbId/sync-connections/:connId/browse` | Browse remote resources for a saved connection (`{ parentId? }`).                                                                                              |
+| `POST /api/v1/kbs/:kbId/sync-connections/:connId/run`    | Trigger incremental or full sync (`{ syncMode? }`, `editor`+); runs drift preflight and auto-enqueues OKF compile job (`{ syncRun, compileJob }`).             |
+| `GET /api/v1/kbs/:kbId/sync-connections/:connId/logs`    | List paginated `SyncRunLog` execution history (`itemsAdded/Updated/Deleted/Skipped`, `compileJobId`, `driftIssueCount`, `traceId`).                            |
 
 ### Hybrid Retrieval & Streaming Q&A
 
@@ -179,8 +197,15 @@ okfkb audit [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order as
 okfkb workspace list [--page <n>] [--page-size <n>] [--sort-order asc|desc] | create <name> [--slug <slug>] [--use] | use <wsId>
 okfkb kb list [--page <n>] [--page-size <n>] [--sort-order asc|desc] | create <name> [--mode docs|code|hybrid] | use <kbId> | pages | claims | graph
 
-# Ingest, compile, and export
+# Ingest, external sync, compile, and export
 okfkb push <fileOrDir> [--kb <kbId>] [--compile]
+okfkb sync plugins [--json]
+okfkb sync list [--kb <kbId>] [--page <n>] [--page-size <n>] [--json]
+okfkb sync add <type> --name <name> [--kb <kbId>] [--owner <o> --repo <r> | --project-id <id> | --space-id <s>] [--token <t>] [--schedule <expr>] [--config-json '<json>'] [--set key=value]
+okfkb sync test <connId> [--kb <kbId>]
+okfkb sync run <connId> [--kb <kbId>] [--mode incremental|full] [--wait]
+okfkb sync logs <connId> [--kb <kbId>] [--page <n>] [--page-size <n>] [--json]
+okfkb sync delete <connId> [--kb <kbId>]
 okfkb compile [--kb <kbId>] [--mode full|incremental] [--wait]
 okfkb pull <outDir> [--kb <kbId>] [--format okf]
 

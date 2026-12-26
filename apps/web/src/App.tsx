@@ -1,19 +1,32 @@
 import {
-  BookOpen,
-  Database,
+  Activity,
+  ChevronDown,
+  ChevronRight,
   FolderKanban,
-  Menu,
-  Network,
+  MessageSquareText,
+  PanelLeft,
   Plus,
   Search,
-  Settings,
-  Workflow,
+  Shield,
+  SquarePen,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { createKb, getHealthReady, listKbs, listWorkspaces } from "@/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createKb,
+  createWorkspace,
+  getHealthReady,
+  listKbs,
+  listWorkspaces,
+} from "@/api";
+import { CommandSearchDialog } from "@/components/CommandSearchDialog";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogBackdrop,
@@ -28,36 +41,43 @@ import {
   Select,
   SelectContent,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { notifyToast, Toaster } from "@/components/ui/toast";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
+  type AppRoute,
+  buildAppUrl,
+  type GovernanceTab,
+  type KbDetailTab,
+  parseAppRoute,
+} from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   HealthReadyResponse,
   KnowledgeBase,
   KnowledgeBaseMode,
-  PageNavigationTarget,
-  ViewTab,
   Workspace,
 } from "@/types";
-import { GraphView } from "@/views/GraphView";
-import { SearchAskView } from "@/views/SearchAskView";
-import { SettingsView } from "@/views/SettingsView";
-import { SourcesJobsView } from "@/views/SourcesJobsView";
-import { WikiView } from "@/views/WikiView";
+import { CrossKbChatView } from "@/views/CrossKbChatView";
+import { KnowledgeBaseDetailView } from "@/views/KnowledgeBaseDetailView";
+import { KnowledgeBaseListView } from "@/views/KnowledgeBaseListView";
+import { ProjectGovernanceView } from "@/views/ProjectGovernanceView";
+import { SystemMonitorView } from "@/views/SystemMonitorView";
 
 const STORAGE_CONFIG_KEY = "okf_kb_api_config_v1";
 const STORAGE_WS_KEY = "okf_kb_active_workspace_v1";
-const STORAGE_KB_KEY = "okf_kb_active_kb_v1";
 
 const KB_MODE_ITEMS = [
-  { value: "hybrid", label: "hybrid" },
-  { value: "docs", label: "docs" },
-  { value: "code", label: "code" },
+  { value: "hybrid", label: "混合库 (hybrid)" },
+  { value: "docs", label: "文档库 (docs)" },
+  { value: "code", label: "代码库 (code)" },
 ];
 
 function loadInitialConfig(): ApiConfig {
@@ -79,32 +99,175 @@ function loadInitialConfig(): ApiConfig {
   }
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
 export function App() {
   const [config, setConfig] = useState<ApiConfig>(() => loadInitialConfig());
   const [health, setHealth] = useState<HealthReadyResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
 
+  const [route, setRoute] = useState<AppRoute>(() =>
+    parseAppRoute(
+      window.location.pathname,
+      window.location.search,
+      window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
+    ),
+  );
+
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
-    () => window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
-  );
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
-  const [activeKbId, setActiveKbId] = useState<string>(
-    () => window.localStorage.getItem(STORAGE_KB_KEY) ?? "",
-  );
-  const [loadingShell, setLoadingShell] = useState(true);
+  const [overviewTick, setOverviewTick] = useState(0);
 
-  const [activeTab, setActiveTab] = useState<ViewTab>("wiki");
-  const [navTarget, setNavTarget] = useState<PageNavigationTarget | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [kbTreeOpen, setKbTreeOpen] = useState(true);
+  const [cmdSearchOpen, setCmdSearchOpen] = useState(false);
+  const [immersiveReader, setImmersiveReader] = useState(false);
 
-  const [quickCreateKbOpen, setQuickCreateKbOpen] = useState(false);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [newProjectDesc, setNewProjectDesc] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+
+  const [createKbOpen, setCreateKbOpen] = useState(false);
   const [newKbName, setNewKbName] = useState("");
   const [newKbMode, setNewKbMode] = useState<KnowledgeBaseMode>("hybrid");
-  const [newKbLang, setNewKbLang] = useState("en");
+  const [newKbLang, setNewKbLang] = useState("zh-CN");
   const [newKbDesc, setNewKbDesc] = useState("");
   const [creatingKb, setCreatingKb] = useState(false);
+
+  const gChordTimerRef = useRef<number | null>(null);
+  const gChordActiveRef = useRef(false);
+
+  const navigate = useCallback((next: AppRoute, replace = false) => {
+    const nextUrl = buildAppUrl(next);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      if (replace) {
+        window.history.replaceState(null, "", nextUrl);
+      } else {
+        window.history.pushState(null, "", nextUrl);
+      }
+    }
+    if (next.section !== "kb-detail" || next.kbTab !== "wiki") {
+      setImmersiveReader(false);
+    }
+    setRoute(next);
+  }, []);
+
+  useEffect(() => {
+    const canonical = buildAppUrl(route);
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (window.location.pathname === "/" || current === "/") {
+      window.history.replaceState(null, "", canonical);
+    }
+  }, [route]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(
+        parseAppRoute(
+          window.location.pathname,
+          window.location.search,
+          window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
+        ),
+      );
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    const clearChord = () => {
+      gChordActiveRef.current = false;
+      if (gChordTimerRef.current !== null) {
+        window.clearTimeout(gChordTimerRef.current);
+        gChordTimerRef.current = null;
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableElement(event.target)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (
+        createProjectOpen ||
+        createKbOpen ||
+        cmdSearchOpen ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
+      ) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+
+      if (gChordActiveRef.current) {
+        clearChord();
+        if (key === "k") {
+          event.preventDefault();
+          navigate({ section: "kbs", wsId: route.wsId });
+          return;
+        }
+        if (key === "c") {
+          event.preventDefault();
+          navigate({ section: "chat", wsId: route.wsId });
+          return;
+        }
+        if (key === "g") {
+          event.preventDefault();
+          navigate({
+            section: "governance",
+            wsId: route.wsId,
+            govTab: "members",
+          });
+          return;
+        }
+        if (key === "s") {
+          event.preventDefault();
+          navigate({ section: "system", wsId: route.wsId });
+          return;
+        }
+      }
+
+      if (event.key === "[") {
+        event.preventDefault();
+        if (window.innerWidth <= 860) {
+          setSidebarOpen((prev) => !prev);
+        } else {
+          setSidebarCollapsed((prev) => !prev);
+        }
+        return;
+      }
+
+      if (key === "c" && !event.shiftKey) {
+        event.preventDefault();
+        setCreateKbOpen(true);
+        return;
+      }
+
+      if (key === "g" && !event.shiftKey) {
+        gChordActiveRef.current = true;
+        if (gChordTimerRef.current !== null) {
+          window.clearTimeout(gChordTimerRef.current);
+        }
+        gChordTimerRef.current = window.setTimeout(() => {
+          gChordActiveRef.current = false;
+          gChordTimerRef.current = null;
+        }, 800);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      clearChord();
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [createProjectOpen, createKbOpen, cmdSearchOpen, navigate, route.wsId]);
 
   const notify = useCallback(
     (message: string, tone: "info" | "success" | "error" = "info") => {
@@ -121,7 +284,7 @@ export function App() {
       setHealthError(null);
     } catch (err) {
       setHealth(null);
-      setHealthError(err instanceof Error ? err.message : "Server unreachable");
+      setHealthError(err instanceof Error ? err.message : "服务连接失败");
     } finally {
       setCheckingHealth(false);
     }
@@ -131,40 +294,31 @@ export function App() {
     try {
       const list = await listWorkspaces(config);
       setWorkspaces(list);
-      setActiveWorkspaceId((prev) => {
-        if (list.some((w) => w.id === prev)) return prev;
-        const defaultWs = list.find((w) => w.id === "ws-default");
-        return defaultWs?.id ?? list[0]?.id ?? "ws-default";
-      });
+      if (list.length > 0 && !list.some((w) => w.id === route.wsId)) {
+        const fallback = list.find((w) => w.id === "ws-default") ?? list[0];
+        navigate({ section: "kbs", wsId: fallback.id }, true);
+      }
     } catch (err) {
-      notify(
-        err instanceof Error ? err.message : "Failed to load workspaces",
-        "error",
-      );
-    } finally {
-      setLoadingShell(false);
+      notify(err instanceof Error ? err.message : "加载项目列表失败", "error");
     }
-  }, [config, notify]);
+  }, [config, notify, route.wsId, navigate]);
 
   const reloadKbs = useCallback(async () => {
-    if (!activeWorkspaceId) {
+    if (!route.wsId) {
       setKbs([]);
       return;
     }
     try {
-      const list = await listKbs(config, activeWorkspaceId);
+      const list = await listKbs(config, route.wsId);
       setKbs(list);
-      setActiveKbId((prev) => {
-        if (list.some((k) => k.id === prev)) return prev;
-        return list[0]?.id ?? "";
-      });
+      setOverviewTick((n) => n + 1);
     } catch (err) {
       notify(
-        err instanceof Error ? err.message : "Failed to load knowledge bases",
+        err instanceof Error ? err.message : "加载知识库列表失败",
         "error",
       );
     }
-  }, [activeWorkspaceId, config, notify]);
+  }, [config, route.wsId, notify]);
 
   useEffect(() => {
     void runHealthCheck();
@@ -172,46 +326,59 @@ export function App() {
   }, [runHealthCheck, reloadWorkspaces]);
 
   useEffect(() => {
-    if (activeWorkspaceId) {
-      window.localStorage.setItem(STORAGE_WS_KEY, activeWorkspaceId);
+    if (route.wsId) {
+      window.localStorage.setItem(STORAGE_WS_KEY, route.wsId);
       void reloadKbs();
     }
-  }, [activeWorkspaceId, reloadKbs]);
-
-  useEffect(() => {
-    if (activeKbId) {
-      window.localStorage.setItem(STORAGE_KB_KEY, activeKbId);
-    }
-  }, [activeKbId]);
+  }, [route.wsId, reloadKbs]);
 
   const activeWorkspace = useMemo(
-    () =>
-      workspaces.find((w) => w.id === activeWorkspaceId) ??
-      workspaces[0] ??
-      null,
-    [workspaces, activeWorkspaceId],
+    () => workspaces.find((w) => w.id === route.wsId) ?? workspaces[0] ?? null,
+    [workspaces, route.wsId],
   );
 
   const workspaceItems = useMemo(
     () =>
       workspaces.length > 0
         ? workspaces.map((ws) => ({ value: ws.id, label: ws.name }))
-        : [{ value: "ws-default", label: "ws-default" }],
-    [workspaces],
+        : [{ value: route.wsId || "ws-default", label: "默认项目" }],
+    [workspaces, route.wsId],
   );
 
-  const activeKb = useMemo(
-    () => kbs.find((k) => k.id === activeKbId) ?? kbs[0] ?? null,
-    [kbs, activeKbId],
-  );
+  const activeDetailKb = useMemo(() => {
+    if (route.section !== "kb-detail") return null;
+    return kbs.find((k) => k.id === route.kbId) ?? null;
+  }, [route, kbs]);
 
   const handleSaveConfig = (next: ApiConfig) => {
     setConfig(next);
     window.localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(next));
-    notify("Updated API connection settings", "success");
+    notify("已更新 API 连接配置", "success");
   };
 
-  const handleQuickCreateKb = async (event: React.FormEvent) => {
+  const handleCreateProject = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!newProjectName.trim()) return;
+    setCreatingProject(true);
+    try {
+      const ws = await createWorkspace(config, {
+        name: newProjectName.trim(),
+        description: newProjectDesc.trim() || undefined,
+      });
+      setNewProjectName("");
+      setNewProjectDesc("");
+      setCreateProjectOpen(false);
+      await reloadWorkspaces();
+      navigate({ section: "kbs", wsId: ws.id });
+      notify(`已新建项目「${ws.name}」`, "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "新建项目失败", "error");
+    } finally {
+      setCreatingProject(false);
+    }
+  };
+
+  const handleCreateKb = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!activeWorkspace || !newKbName.trim()) return;
     setCreatingKb(true);
@@ -219,81 +386,168 @@ export function App() {
       const created = await createKb(config, activeWorkspace.id, {
         name: newKbName.trim(),
         mode: newKbMode,
-        language: newKbLang.trim() || "en",
+        language: newKbLang.trim() || "zh-CN",
         description: newKbDesc.trim() || undefined,
       });
       setNewKbName("");
       setNewKbDesc("");
-      setQuickCreateKbOpen(false);
+      setCreateKbOpen(false);
       await reloadKbs();
-      setActiveKbId(created.id);
-      setActiveTab("sources");
-      notify(`Created knowledge base "${created.name}"`, "success");
+      navigate({
+        section: "kb-detail",
+        wsId: activeWorkspace.id,
+        kbId: created.id,
+        kbTab: "sources",
+      });
+      notify(`已创建知识库「${created.name}」`, "success");
     } catch (err) {
-      notify(
-        err instanceof Error ? err.message : "Failed to create knowledge base",
-        "error",
-      );
+      notify(err instanceof Error ? err.message : "创建知识库失败", "error");
     } finally {
       setCreatingKb(false);
     }
   };
 
-  const openWikiTarget = useCallback(
-    (targetKbId: string, page: string, section?: string) => {
-      if (targetKbId && targetKbId !== activeKbId) {
-        setActiveKbId(targetKbId);
-      }
-      setNavTarget({ kbId: targetKbId, page, section });
-      setActiveTab("wiki");
-    },
-    [activeKbId],
+  const switchWorkspace = (wsId: string) => {
+    navigate({ section: "kbs", wsId });
+    setSidebarOpen(false);
+  };
+
+  const openKbPageFromAnywhere = (
+    kbId: string,
+    page: string,
+    section?: string,
+  ) => {
+    navigate({
+      section: "kb-detail",
+      wsId: route.wsId,
+      kbId,
+      kbTab: "wiki",
+      page,
+      pageSection: section,
+    });
+  };
+
+  const toggleSidebar = () => {
+    if (window.innerWidth <= 860) {
+      setSidebarOpen((prev) => !prev);
+    } else {
+      setSidebarCollapsed((prev) => !prev);
+    }
+  };
+
+  const sidebarToggleButton = (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={toggleSidebar}
+            aria-label={sidebarCollapsed ? "展开左侧栏" : "收起左侧栏"}
+          >
+            <PanelLeft size={15} aria-hidden="true" />
+          </Button>
+        }
+      />
+      <TooltipContent>
+        <span className="inline-flex items-center gap-1.5">
+          <span>{sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}</span>
+          <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
+            [
+          </kbd>
+        </span>
+      </TooltipContent>
+    </Tooltip>
   );
 
-  const primaryTabs: Array<{
-    id: ViewTab;
+  const navItems: Array<{
+    key: "kbs" | "chat" | "governance" | "system";
     label: string;
+    shortcut: string;
     icon: React.ReactNode;
+    active: boolean;
+    onClick: () => void;
   }> = [
     {
-      id: "wiki",
-      label: "Wiki & OKF Editor",
-      icon: <BookOpen size={14} aria-hidden="true" />,
+      key: "kbs",
+      label: "知识库体系",
+      shortcut: "G K",
+      icon: <FolderKanban size={15} aria-hidden="true" />,
+      active: route.section === "kbs",
+      onClick: () => {
+        navigate({ section: "kbs", wsId: route.wsId });
+        setSidebarOpen(false);
+      },
     },
     {
-      id: "graph",
-      label: "Knowledge Graph",
-      icon: <Network size={14} aria-hidden="true" />,
+      key: "chat",
+      label: "跨库智能问答",
+      shortcut: "G C",
+      icon: <MessageSquareText size={15} aria-hidden="true" />,
+      active: route.section === "chat",
+      onClick: () => {
+        navigate({ section: "chat", wsId: route.wsId });
+        setSidebarOpen(false);
+      },
     },
     {
-      id: "search",
-      label: "Search & Agent Q&A",
-      icon: <Search size={14} aria-hidden="true" />,
+      key: "governance",
+      label: "项目治理",
+      shortcut: "G G",
+      icon: <Shield size={15} aria-hidden="true" />,
+      active: route.section === "governance",
+      onClick: () => {
+        navigate({
+          section: "governance",
+          wsId: route.wsId,
+          govTab: "members",
+        });
+        setSidebarOpen(false);
+      },
     },
     {
-      id: "sources",
-      label: "Sources & Jobs",
-      icon: <FolderKanban size={14} aria-hidden="true" />,
+      key: "system",
+      label: "系统与监控",
+      shortcut: "G S",
+      icon: <Activity size={15} aria-hidden="true" />,
+      active: route.section === "system",
+      onClick: () => {
+        navigate({ section: "system", wsId: route.wsId });
+        setSidebarOpen(false);
+      },
     },
   ];
 
+  const isImmersive =
+    immersiveReader &&
+    route.section === "kb-detail" &&
+    route.kbTab === "wiki" &&
+    activeDetailKb !== null;
+
   return (
-    <div className="flex h-full w-full overflow-hidden bg-background">
-      <aside
-        className={cn(
-          "flex h-full w-[252px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-transform duration-200 max-[860px]:fixed max-[860px]:inset-y-0 max-[860px]:left-0 max-[860px]:z-35",
-          sidebarOpen
-            ? "max-[860px]:translate-x-0"
-            : "max-[860px]:-translate-x-full",
-        )}
-      >
-        <div className="flex h-[52px] items-center justify-between border-b border-sidebar-border px-4">
-          <div className="flex items-center gap-2.5">
+    <div
+      className={cn(
+        "flex h-full w-full overflow-hidden",
+        isImmersive ? "bg-card" : "bg-[#0F0F10]",
+      )}
+    >
+      {!isImmersive && !sidebarCollapsed && (
+        <aside
+          data-chrome="dark"
+          className={cn(
+            "flex h-full w-[232px] shrink-0 flex-col bg-[#0F0F10] text-sidebar-foreground transition-transform duration-150 max-[860px]:fixed max-[860px]:inset-y-0 max-[860px]:left-0 max-[860px]:z-35 max-[860px]:border-r max-[860px]:border-[#262626]",
+            sidebarOpen
+              ? "max-[860px]:translate-x-0"
+              : "max-[860px]:-translate-x-full",
+          )}
+        >
+          <div className="flex h-11 shrink-0 items-center gap-1.5 px-2.5 pt-1">
             <svg
-              width="26"
-              height="26"
+              width="20"
+              height="20"
               viewBox="0 0 32 32"
               fill="none"
+              className="shrink-0"
               aria-hidden="true"
             >
               <rect
@@ -321,213 +575,212 @@ export function App() {
                 strokeLinecap="round"
               />
             </svg>
-            <div className="flex items-baseline gap-2">
-              <span className="text-[15px] font-semibold tracking-tight text-white">
-                OKF-KB
-              </span>
-              <span className="font-mono text-[11px] text-sidebar-muted">
-                v0.3
-              </span>
-            </div>
-          </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="hidden text-sidebar-muted hover:bg-sidebar-elevated hover:text-white max-[860px]:inline-flex"
-            onClick={() => setSidebarOpen(false)}
-            aria-label="Close navigation sidebar"
-          >
-            <X size={16} aria-hidden="true" />
-          </Button>
-        </div>
 
-        <div className="px-3 pt-3.5 pb-2.5">
-          <Select
-            items={workspaceItems}
-            value={activeWorkspace?.id ?? "ws-default"}
-            onValueChange={(val) => {
-              if (typeof val === "string" && val) setActiveWorkspaceId(val);
-            }}
-          >
-            <div className="mb-2 flex items-center justify-between px-1.5">
-              <SelectLabel className="text-xs font-semibold text-sidebar-muted">
-                Workspace
-              </SelectLabel>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="size-6 border border-sidebar-border text-sidebar-muted hover:bg-sidebar-elevated hover:text-white"
-                onClick={() => {
-                  setActiveTab("settings");
-                  setSidebarOpen(false);
+            <div className="min-w-0 flex-1">
+              <Select
+                items={workspaceItems}
+                value={activeWorkspace?.id ?? route.wsId}
+                onValueChange={(val) => {
+                  if (typeof val === "string" && val) switchWorkspace(val);
                 }}
-                aria-label="Manage workspaces"
               >
-                <Plus size={13} aria-hidden="true" />
-              </Button>
+                <SelectTrigger
+                  tone="sidebar"
+                  aria-label="切换当前项目"
+                  className="h-7 border-transparent bg-transparent px-1.5 text-[13px] font-semibold hover:bg-[#1C1C1D]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {workspaceItems.map((ws) => (
+                    <SelectItem key={ws.value} value={ws.value}>
+                      {ws.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-            <SelectTrigger tone="sidebar">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {workspaceItems.map((ws) => (
-                <SelectItem key={ws.value} value={ws.value}>
-                  {ws.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
 
-        <div className="flex min-h-0 flex-1 flex-col border-t border-sidebar-border px-3 pt-3.5 pb-2.5">
-          <div className="mb-2 flex items-center justify-between px-1.5">
-            <span className="text-xs font-semibold text-sidebar-muted">
-              Knowledge bases
-            </span>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                    onClick={() => setCmdSearchOpen(true)}
+                    aria-label="全局跨库检索"
+                  >
+                    <Search size={14} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>
+                <span className="inline-flex items-center gap-1.5">
+                  <span>跨库检索</span>
+                  <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
+                    ⌘K
+                  </kbd>
+                </span>
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-7 border border-[#303032] bg-[#161617] text-white hover:bg-[#262626]"
+                    onClick={() => setCreateKbOpen(true)}
+                    aria-label="新建知识库"
+                  >
+                    <SquarePen size={13} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>
+                <span className="inline-flex items-center gap-1.5">
+                  <span>新建知识库</span>
+                  <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
+                    C
+                  </kbd>
+                </span>
+              </TooltipContent>
+            </Tooltip>
+
             <Button
               variant="ghost"
               size="icon-sm"
-              className="size-6 border border-sidebar-border text-sidebar-muted hover:bg-sidebar-elevated hover:text-white"
-              onClick={() => setQuickCreateKbOpen(true)}
-              aria-label="New knowledge base"
+              className="hidden size-7 text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="关闭侧边栏"
             >
-              <Plus size={13} aria-hidden="true" />
+              <X size={15} aria-hidden="true" />
             </Button>
           </div>
 
-          <div className="flex flex-1 flex-col gap-0.5 overflow-y-auto">
-            {loadingShell ? (
-              <div className="px-2 py-3 text-[13px] text-sidebar-muted">
-                Connecting...
-              </div>
-            ) : kbs.length === 0 ? (
-              <div className="flex flex-col gap-2 px-2 py-3 text-[13px] text-sidebar-muted">
-                <span>No knowledge bases yet.</span>
+          <nav
+            aria-label="项目主导航"
+            className="flex flex-col gap-0.5 px-2 pt-2"
+          >
+            {navItems.map((item) => (
+              <Tooltip key={item.key}>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      className={cn(
+                        "h-7 w-full justify-start gap-2 rounded-lg border border-transparent px-2 text-[13px] font-medium text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                        item.active &&
+                          "border-[#303032] bg-[#1C1C1D] text-white [&>svg]:text-[#3782FF]",
+                      )}
+                      onClick={item.onClick}
+                    >
+                      {item.icon}
+                      <span className="min-w-0 flex-1 truncate text-left">
+                        {item.label}
+                      </span>
+                    </Button>
+                  }
+                />
+                <TooltipContent side="right">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{item.label}</span>
+                    <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
+                      {item.shortcut}
+                    </kbd>
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            ))}
+          </nav>
+
+          <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden px-2">
+            <Collapsible
+              open={kbTreeOpen}
+              onOpenChange={setKbTreeOpen}
+              className="flex min-h-0 flex-1 flex-col border-0 bg-transparent"
+            >
+              <div className="flex items-center justify-between gap-1 px-1 py-1">
+                <CollapsibleTrigger className="flex-1 rounded-md px-1 py-0.5 text-[11px] font-medium text-white/55 hover:bg-[#1C1C1D] hover:text-white/90">
+                  {kbTreeOpen ? (
+                    <ChevronDown size={12} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={12} aria-hidden="true" />
+                  )}
+                  <span>项目知识库</span>
+                  <span className="ml-1 font-mono text-[10px] tabular-nums text-white/40">
+                    {kbs.length}
+                  </span>
+                </CollapsibleTrigger>
                 <Button
-                  variant="link"
-                  size="xs"
-                  className="h-auto justify-start px-0 text-sky-400"
-                  onClick={() => setQuickCreateKbOpen(true)}
+                  variant="ghost"
+                  size="icon-sm"
+                  className="size-5 text-white/50 hover:bg-[#1C1C1D] hover:text-white"
+                  onClick={() => setCreateProjectOpen(true)}
+                  aria-label="新建项目"
                 >
-                  Create your first KB
+                  <Plus size={12} aria-hidden="true" />
                 </Button>
               </div>
-            ) : (
-              kbs.map((kb) => {
-                const selected =
-                  kb.id === activeKb?.id && activeTab !== "settings";
-                return (
-                  <Button
-                    key={kb.id}
-                    variant="ghost"
-                    className={cn(
-                      "h-auto w-full items-start justify-start gap-2.5 rounded-[10px] border border-transparent px-2.5 py-2 text-left text-sidebar-muted hover:bg-[#262626] hover:text-white",
-                      selected && "border-[#303032] bg-[#1C1C1D] text-white",
-                    )}
-                    onClick={() => {
-                      setActiveKbId(kb.id);
-                      if (activeTab === "settings") setActiveTab("wiki");
-                      setSidebarOpen(false);
-                    }}
-                  >
-                    <Database
-                      size={14}
-                      className={cn(
-                        "mt-0.5 shrink-0",
-                        selected ? "text-[#3782FF]" : "text-sidebar-muted",
-                      )}
-                      aria-hidden="true"
-                    />
-                    <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-[13px] font-medium">
-                        {kb.name}
-                      </span>
-                      <span className="text-xs font-normal tabular-nums text-sidebar-muted">
-                        {kb.mode}
-                        {kb.pageCount !== undefined
-                          ? ` · ${kb.pageCount} pages`
-                          : ""}
-                      </span>
-                    </span>
-                  </Button>
-                );
-              })
-            )}
-          </div>
-        </div>
 
-        <div className="border-t border-sidebar-border p-2.5">
-          <Button
-            variant="ghost"
-            className={cn(
-              "w-full justify-start gap-2.5 rounded-[10px] border border-transparent px-2.5 text-[13px] font-medium text-sidebar-muted hover:bg-[#262626] hover:text-white",
-              activeTab === "settings" &&
-                "border-[#303032] bg-[#1C1C1D] text-white",
-            )}
-            onClick={() => {
-              setActiveTab("settings");
-              setSidebarOpen(false);
-            }}
-          >
-            <Settings size={15} aria-hidden="true" />
-            <span>MCP, CLI & Settings</span>
-          </Button>
-        </div>
-      </aside>
-
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-border bg-card px-4 max-[860px]:gap-2 max-[860px]:px-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="hidden max-[860px]:inline-flex"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation sidebar"
-            >
-              <Menu size={18} aria-hidden="true" />
-            </Button>
-
-            <div className="flex min-w-0 items-baseline gap-2">
-              <span className="truncate text-sm font-semibold text-foreground">
-                {activeTab === "settings"
-                  ? "Workspace Settings"
-                  : (activeKb?.name ?? "No Knowledge Base")}
-              </span>
-              {activeKb && activeTab !== "settings" && (
-                <span className="font-mono text-xs text-muted-foreground">
-                  {activeKb.mode}
-                </span>
-              )}
-            </div>
+              <CollapsiblePanel className="min-h-0 flex-1 overflow-y-auto border-0 bg-transparent p-0">
+                {kbs.length === 0 ? (
+                  <div className="px-2 py-2 text-xs text-white/40">
+                    暂无知识库
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-0.5 pt-0.5 pb-2">
+                    {kbs.map((kb) => {
+                      const isActiveKb =
+                        route.section === "kb-detail" && route.kbId === kb.id;
+                      const pageCount = kb.pageCount ?? 0;
+                      return (
+                        <Button
+                          key={kb.id}
+                          variant="ghost"
+                          className={cn(
+                            "h-7 w-full justify-start gap-2 rounded-lg border border-transparent px-2 text-[13px] font-normal text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                            isActiveKb &&
+                              "border-[#303032] bg-[#1C1C1D] font-medium text-white",
+                          )}
+                          onClick={() => {
+                            navigate({
+                              section: "kb-detail",
+                              wsId: route.wsId,
+                              kbId: kb.id,
+                              kbTab: pageCount > 0 ? "wiki" : "sources",
+                            });
+                            setSidebarOpen(false);
+                          }}
+                        >
+                          <span
+                            className="size-1.5 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor:
+                                pageCount > 0 ? "#00C352" : "#3782FF",
+                            }}
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 flex-1 truncate text-left">
+                            {kb.name}
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums text-white/45">
+                            {pageCount}
+                          </span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )}
+              </CollapsiblePanel>
+            </Collapsible>
           </div>
 
-          <Tabs
-            className="h-full overflow-x-auto"
-            value={activeTab === "settings" ? null : activeTab}
-            onValueChange={(next) => {
-              if (
-                next === "wiki" ||
-                next === "graph" ||
-                next === "search" ||
-                next === "sources"
-              ) {
-                setActiveTab(next);
-              }
-            }}
-          >
-            <TabsList variant="underline" aria-label="Knowledge base views">
-              {primaryTabs.map((tab) => (
-                <TabsTab key={tab.id} value={tab.id} variant="underline">
-                  {tab.icon}
-                  <span>{tab.label}</span>
-                </TabsTab>
-              ))}
-            </TabsList>
-          </Tabs>
-
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-col gap-1.5 border-t border-[#1E1E20] px-2.5 py-2.5">
             <ConnectionPopover
+              tone="sidebar"
               config={config}
               health={health}
               healthError={healthError}
@@ -535,188 +788,240 @@ export function App() {
               onSave={handleSaveConfig}
               onRecheck={() => void runHealthCheck()}
             />
-            <Button
-              variant={activeTab === "settings" ? "secondary" : "outline"}
-              size="sm"
-              onClick={() => setActiveTab("settings")}
-            >
-              <Workflow size={13} aria-hidden="true" />
-              <span>MCP / CLI</span>
-            </Button>
-          </div>
-        </header>
-
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {activeTab === "settings" ? (
-            <SettingsView
-              config={config}
-              workspaces={workspaces}
-              activeWorkspace={activeWorkspace}
-              kbs={kbs}
-              activeKb={activeKb}
-              onSelectWorkspace={(wsId) => setActiveWorkspaceId(wsId)}
-              onSelectKb={(kbId) => setActiveKbId(kbId)}
-              onReloadWorkspaces={reloadWorkspaces}
-              onReloadKbs={reloadKbs}
-              onNotify={notify}
-            />
-          ) : !activeKb ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <div className="flex w-full max-w-md flex-col gap-4 rounded-xl border border-border bg-card p-7">
-                <Database
-                  size={26}
-                  className="text-primary"
-                  aria-hidden="true"
-                />
-                <h1 className="m-0 text-[22px] font-bold tracking-tight text-foreground">
-                  Create a knowledge base
-                </h1>
-                <p className="m-0 text-[13px] text-muted-foreground">
-                  Organize documents, code repositories, and grounded OKF v0.3
-                  wiki pages inside{" "}
-                  <strong className="text-foreground">
-                    {activeWorkspace?.name ?? "ws-default"}
-                  </strong>
-                  .
-                </p>
-                <form
-                  className="flex flex-col gap-3"
-                  onSubmit={handleQuickCreateKb}
-                >
-                  <Field name="onboardingKbName">
-                    <FieldLabel>Knowledge base name</FieldLabel>
-                    <Input
-                      value={newKbName}
-                      onValueChange={setNewKbName}
-                      placeholder="Product Architecture"
-                      required
-                    />
-                  </Field>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <Field name="onboardingKbMode">
-                      <FieldLabel>Mode</FieldLabel>
-                      <Select
-                        items={KB_MODE_ITEMS}
-                        value={newKbMode}
-                        onValueChange={(val) => {
-                          if (
-                            val === "hybrid" ||
-                            val === "docs" ||
-                            val === "code"
-                          ) {
-                            setNewKbMode(val);
-                          }
-                        }}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {KB_MODE_ITEMS.map((item) => (
-                            <SelectItem key={item.value} value={item.value}>
-                              {item.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <Field name="onboardingKbLang">
-                      <FieldLabel>Language</FieldLabel>
-                      <Input
-                        value={newKbLang}
-                        onValueChange={setNewKbLang}
-                        placeholder="en"
-                      />
-                    </Field>
-                  </div>
-                  <Button type="submit" disabled={creatingKb}>
-                    <Plus size={15} aria-hidden="true" />
-                    {creatingKb ? "Creating..." : "Create knowledge base"}
-                  </Button>
-                </form>
-              </div>
+            <div className="flex items-center justify-between px-1 text-[11px] text-white/45">
+              <span className="font-mono">OKF v0.3</span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="rounded border border-[#303032] bg-[#161617] px-1 py-0.5 font-mono text-[10px] text-white/65">
+                  ⌘K
+                </kbd>
+                <kbd className="rounded border border-[#303032] bg-[#161617] px-1 py-0.5 font-mono text-[10px] text-white/65">
+                  [
+                </kbd>
+              </span>
             </div>
-          ) : activeTab === "wiki" ? (
-            <WikiView
-              key={activeKb.id}
-              config={config}
-              kb={activeKb}
-              requestedPath={
-                !navTarget?.kbId || navTarget.kbId === activeKb.id
-                  ? navTarget?.page
-                  : undefined
-              }
-              requestedSection={
-                !navTarget?.kbId || navTarget.kbId === activeKb.id
-                  ? navTarget?.section
-                  : undefined
-              }
-              onNotify={notify}
-            />
-          ) : activeTab === "graph" ? (
-            <GraphView
-              key={activeKb.id}
-              config={config}
-              kb={activeKb}
-              onOpenInWiki={(pagePath, section) =>
-                openWikiTarget(activeKb.id, pagePath, section)
-              }
-              onNotify={notify}
-            />
-          ) : activeTab === "search" ? (
-            <SearchAskView
-              key={activeKb.id}
+          </div>
+        </aside>
+      )}
+
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card",
+          !isImmersive &&
+            cn(
+              "my-2 mr-2 rounded-xl border border-[#262626] shadow-sm max-[860px]:m-0 max-[860px]:rounded-none max-[860px]:border-0",
+              sidebarCollapsed ? "ml-2" : "ml-0",
+            ),
+        )}
+      >
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {route.section === "kbs" ? (
+            <KnowledgeBaseListView
               config={config}
               workspace={activeWorkspace}
-              kb={activeKb}
-              onOpenInWiki={openWikiTarget}
+              refreshTick={overviewTick}
+              sidebarToggle={sidebarToggleButton}
+              onOpenCreateKb={() => setCreateKbOpen(true)}
+              onEnterKb={(kbId, tab) =>
+                navigate({
+                  section: "kb-detail",
+                  wsId: route.wsId,
+                  kbId,
+                  kbTab: tab ?? "wiki",
+                })
+              }
+              onKbsChanged={reloadKbs}
+              onNotify={notify}
+            />
+          ) : route.section === "kb-detail" ? (
+            activeDetailKb ? (
+              <KnowledgeBaseDetailView
+                config={config}
+                workspace={activeWorkspace}
+                kb={activeDetailKb}
+                activeTab={route.kbTab}
+                requestedPage={route.page}
+                requestedSection={route.pageSection}
+                immersive={isImmersive}
+                sidebarToggle={sidebarToggleButton}
+                onToggleImmersive={() => setImmersiveReader((prev) => !prev)}
+                onOpenSearch={() => setCmdSearchOpen(true)}
+                onChangeTab={(kbTab: KbDetailTab) =>
+                  navigate({
+                    ...route,
+                    kbTab,
+                    page: kbTab === "wiki" ? route.page : undefined,
+                    pageSection:
+                      kbTab === "wiki" ? route.pageSection : undefined,
+                  })
+                }
+                onBackToList={() =>
+                  navigate({ section: "kbs", wsId: route.wsId })
+                }
+                onOpenWikiPage={(page, section) =>
+                  navigate({
+                    section: "kb-detail",
+                    wsId: route.wsId,
+                    kbId: activeDetailKb.id,
+                    kbTab: "wiki",
+                    page,
+                    pageSection: section,
+                  })
+                }
+                onKbUpdated={reloadKbs}
+                onKbDeleted={async () => {
+                  await reloadKbs();
+                  navigate({ section: "kbs", wsId: route.wsId });
+                }}
+                onNotify={notify}
+              />
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                <p className="m-0 text-sm text-muted-foreground">
+                  正在加载知识库，或该知识库已不存在。
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => navigate({ section: "kbs", wsId: route.wsId })}
+                >
+                  返回知识库列表
+                </Button>
+              </div>
+            )
+          ) : route.section === "chat" ? (
+            <CrossKbChatView
+              config={config}
+              workspace={activeWorkspace}
+              kbs={kbs}
+              sidebarToggle={sidebarToggleButton}
+              onJumpToCitation={openKbPageFromAnywhere}
+              onNotify={notify}
+            />
+          ) : route.section === "governance" ? (
+            <ProjectGovernanceView
+              config={config}
+              workspace={activeWorkspace}
+              kbs={kbs}
+              activeTab={route.govTab}
+              sidebarToggle={sidebarToggleButton}
+              onChangeTab={(govTab: GovernanceTab) =>
+                navigate({
+                  section: "governance",
+                  wsId: route.wsId,
+                  govTab,
+                })
+              }
               onNotify={notify}
             />
           ) : (
-            <SourcesJobsView
-              key={activeKb.id}
+            <SystemMonitorView
               config={config}
-              kb={activeKb}
-              onOpenInWiki={(pagePath) => openWikiTarget(activeKb.id, pagePath)}
-              onKbUpdated={() => void reloadKbs()}
+              health={health}
+              healthError={healthError}
+              checkingHealth={checkingHealth}
+              workspaces={workspaces}
+              activeWorkspaceId={route.wsId}
+              sidebarToggle={sidebarToggleButton}
+              onSaveConfig={handleSaveConfig}
+              onRecheckHealth={() => void runHealthCheck()}
+              onSelectWorkspace={switchWorkspace}
+              onReloadWorkspaces={reloadWorkspaces}
               onNotify={notify}
             />
           )}
         </main>
       </div>
 
-      <Dialog open={quickCreateKbOpen} onOpenChange={setQuickCreateKbOpen}>
+      <CommandSearchDialog
+        open={cmdSearchOpen}
+        onOpenChange={setCmdSearchOpen}
+        config={config}
+        workspace={activeWorkspace}
+        onSelectHit={openKbPageFromAnywhere}
+      />
+
+      <Dialog open={createProjectOpen} onOpenChange={setCreateProjectOpen}>
         <DialogBackdrop />
         <DialogContent>
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <DialogTitle>New Knowledge Base</DialogTitle>
+              <DialogTitle>新建项目</DialogTitle>
               <DialogDescription>
-                Create an OKF v0.3 knowledge base in{" "}
-                {activeWorkspace?.name ?? "ws-default"}.
+                以项目（Workspace）为边界隔离知识库体系、团队 RBAC 成员与 API
+                密钥。
               </DialogDescription>
             </div>
             <DialogClose
-              aria-label="Close new knowledge base dialog"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              aria-label="关闭新建项目弹窗"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <X size={15} aria-hidden="true" />
             </DialogClose>
           </div>
 
-          <form className="flex flex-col gap-3" onSubmit={handleQuickCreateKb}>
+          <form className="flex flex-col gap-3" onSubmit={handleCreateProject}>
+            <Field name="newProjectName">
+              <FieldLabel>项目名称</FieldLabel>
+              <Input
+                value={newProjectName}
+                onValueChange={setNewProjectName}
+                placeholder="例如：支付核心研发平台"
+                required
+              />
+            </Field>
+            <Field name="newProjectDesc">
+              <FieldLabel>项目描述（可选）</FieldLabel>
+              <Input
+                value={newProjectDesc}
+                onValueChange={setNewProjectDesc}
+                placeholder="沉淀架构设计、API 文档与核心代码知识库"
+              />
+            </Field>
+            <div className="mt-1 flex items-center justify-end gap-2">
+              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                取消
+              </DialogClose>
+              <Button type="submit" size="sm" disabled={creatingProject}>
+                <Plus size={14} aria-hidden="true" />
+                {creatingProject ? "创建中..." : "创建项目"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={createKbOpen} onOpenChange={setCreateKbOpen}>
+        <DialogBackdrop />
+        <DialogContent>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <DialogTitle>新建知识库</DialogTitle>
+              <DialogDescription>
+                在项目「{activeWorkspace?.name ?? "默认项目"}」下新建一个 OKF
+                v0.3 知识库。
+              </DialogDescription>
+            </div>
+            <DialogClose
+              aria-label="关闭新建知识库弹窗"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X size={15} aria-hidden="true" />
+            </DialogClose>
+          </div>
+
+          <form className="flex flex-col gap-3" onSubmit={handleCreateKb}>
             <Field name="modalKbName">
-              <FieldLabel>Modal knowledge base name</FieldLabel>
+              <FieldLabel>知识库名称</FieldLabel>
               <Input
                 value={newKbName}
                 onValueChange={setNewKbName}
-                placeholder="Engineering Docs"
+                placeholder="例如：支付网关架构与接口规范"
                 required
               />
             </Field>
             <div className="grid grid-cols-2 gap-2.5">
               <Field name="modalKbMode">
-                <FieldLabel>Modal KB mode</FieldLabel>
+                <FieldLabel>知识库类型</FieldLabel>
                 <Select
                   items={KB_MODE_ITEMS}
                   value={newKbMode}
@@ -739,29 +1044,29 @@ export function App() {
                 </Select>
               </Field>
               <Field name="modalKbLang">
-                <FieldLabel>Modal KB language</FieldLabel>
+                <FieldLabel>知识库语言</FieldLabel>
                 <Input
                   value={newKbLang}
                   onValueChange={setNewKbLang}
-                  placeholder="en"
+                  placeholder="zh-CN / en"
                 />
               </Field>
             </div>
             <Field name="modalKbDesc">
-              <FieldLabel>Modal KB description</FieldLabel>
+              <FieldLabel>知识库描述（可选）</FieldLabel>
               <Input
                 value={newKbDesc}
                 onValueChange={setNewKbDesc}
-                placeholder="Docs, specifications, and code references"
+                placeholder="涵盖文档、代码仓与运维手册"
               />
             </Field>
             <div className="mt-1 flex items-center justify-end gap-2">
-              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md px-3 text-[13px] font-medium text-slate-700 hover:bg-secondary">
-                Cancel
+              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                取消
               </DialogClose>
               <Button type="submit" size="sm" disabled={creatingKb}>
                 <Plus size={14} aria-hidden="true" />
-                {creatingKb ? "Creating..." : "Create KB"}
+                {creatingKb ? "创建中..." : "立即创建"}
               </Button>
             </div>
           </form>

@@ -9,6 +9,11 @@ import type {
   KnowledgeBase,
   PageClaims,
   RbacRole,
+  SyncConnectionStatus,
+  SyncMode,
+  SyncRunLog,
+  SyncRunStatus,
+  SyncTrigger,
   Workspace,
   WorkspaceMember,
 } from "@okf-kb/shared";
@@ -36,12 +41,14 @@ import {
   compileJobOptions,
   compileJobs,
   dataSources,
+  externalSyncConnections,
   kbRuns,
   knowledgeBases,
   pageClaims,
   sectionEmbeddings,
   sourceChunks,
   sqliteSchema,
+  syncRunLogs,
   workspaceMembers,
   workspaces,
 } from "./schema/sqlite.js";
@@ -56,6 +63,7 @@ import type {
   SectionSearchQuery,
   SourceChunkRecord,
   StoredApiKeyRecord,
+  StoredSyncConnection,
 } from "./types.js";
 
 type SqliteOrm = BunSQLiteDatabase<typeof sqliteSchema>;
@@ -274,6 +282,23 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return { ...existing, role, updatedAt };
   }
 
+  async deleteWorkspaceMember(
+    workspaceId: string,
+    memberId: string,
+  ): Promise<boolean> {
+    const deleted = this.db()
+      .delete(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.id, memberId),
+        ),
+      )
+      .returning({ id: workspaceMembers.id })
+      .all();
+    return deleted.length > 0;
+  }
+
   async listApiKeys(workspaceId: string): Promise<ApiKey[]> {
     const rows = this.db()
       .select()
@@ -481,7 +506,51 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return row ? mapDataSource(row) : null;
   }
 
+  async findDataSourceByExternalUri(
+    kbId: string,
+    externalUri: string,
+  ): Promise<DataSource | null> {
+    const row = this.db()
+      .select()
+      .from(dataSources)
+      .where(
+        and(
+          eq(dataSources.kbId, kbId),
+          eq(dataSources.externalUri, externalUri),
+        ),
+      )
+      .limit(1)
+      .get();
+    return row ? mapDataSource(row) : null;
+  }
+
+  async listDataSourcesByExternalConnection(
+    kbId: string,
+    connectionId: string,
+  ): Promise<DataSource[]> {
+    const rows = this.db()
+      .select()
+      .from(dataSources)
+      .where(
+        and(
+          eq(dataSources.kbId, kbId),
+          eq(dataSources.externalConnectionId, connectionId),
+        ),
+      )
+      .orderBy(desc(dataSources.createdAt))
+      .all();
+    return rows.map(mapDataSource);
+  }
+
   async upsertDataSource(source: DataSource): Promise<DataSource> {
+    const externalConnectionId =
+      typeof source.metadata.externalConnectionId === "string"
+        ? source.metadata.externalConnectionId
+        : null;
+    const externalUri =
+      typeof source.metadata.externalUri === "string"
+        ? source.metadata.externalUri
+        : null;
     const values = {
       id: source.id,
       kbId: source.kbId,
@@ -494,6 +563,8 @@ export class SqliteDatabaseStore implements DatabaseStore {
       metadataJson: JSON.stringify(source.metadata),
       lastSyncedAt: source.lastSyncedAt ?? null,
       error: source.error ?? null,
+      externalConnectionId,
+      externalUri,
       createdAt: source.createdAt,
       updatedAt: source.updatedAt,
     };
@@ -512,6 +583,8 @@ export class SqliteDatabaseStore implements DatabaseStore {
           metadataJson: values.metadataJson,
           lastSyncedAt: values.lastSyncedAt,
           error: values.error,
+          externalConnectionId: values.externalConnectionId,
+          externalUri: values.externalUri,
           updatedAt: values.updatedAt,
         },
       })
@@ -955,6 +1028,208 @@ export class SqliteDatabaseStore implements DatabaseStore {
         )
         .run();
     });
+  }
+
+  async listExternalSyncConnections(
+    kbId?: string,
+  ): Promise<StoredSyncConnection[]> {
+    const rows = kbId
+      ? this.db()
+          .select()
+          .from(externalSyncConnections)
+          .where(eq(externalSyncConnections.kbId, kbId))
+          .orderBy(desc(externalSyncConnections.createdAt))
+          .all()
+      : this.db()
+          .select()
+          .from(externalSyncConnections)
+          .orderBy(desc(externalSyncConnections.createdAt))
+          .all();
+    return rows.map(mapSyncConnection);
+  }
+
+  async listScheduledSyncConnections(): Promise<StoredSyncConnection[]> {
+    const rows = this.db()
+      .select()
+      .from(externalSyncConnections)
+      .where(
+        and(
+          eq(externalSyncConnections.status, "active"),
+          isNotNull(externalSyncConnections.syncSchedule),
+        ),
+      )
+      .orderBy(asc(externalSyncConnections.createdAt))
+      .all();
+    return rows.map(mapSyncConnection);
+  }
+
+  async getExternalSyncConnection(
+    kbId: string,
+    connectionId: string,
+  ): Promise<StoredSyncConnection | null> {
+    const row = this.db()
+      .select()
+      .from(externalSyncConnections)
+      .where(
+        and(
+          eq(externalSyncConnections.kbId, kbId),
+          eq(externalSyncConnections.id, connectionId),
+        ),
+      )
+      .get();
+    return row ? mapSyncConnection(row) : null;
+  }
+
+  async getExternalSyncConnectionById(
+    connectionId: string,
+  ): Promise<StoredSyncConnection | null> {
+    const row = this.db()
+      .select()
+      .from(externalSyncConnections)
+      .where(eq(externalSyncConnections.id, connectionId))
+      .get();
+    return row ? mapSyncConnection(row) : null;
+  }
+
+  async upsertExternalSyncConnection(
+    record: StoredSyncConnection,
+  ): Promise<StoredSyncConnection> {
+    const values = {
+      id: record.id,
+      workspaceId: record.workspaceId,
+      kbId: record.kbId,
+      name: record.name,
+      type: record.type,
+      status: record.status,
+      syncMode: record.syncMode,
+      syncSchedule: record.syncSchedule,
+      autoCompile: record.autoCompile ? 1 : 0,
+      syncDeletions: record.syncDeletions ? 1 : 0,
+      encryptedConfig: record.encryptedConfig,
+      lastSyncAt: record.lastSyncAt,
+      lastSyncStatus: record.lastSyncStatus,
+      lastSyncCursorJson: record.lastSyncCursor
+        ? JSON.stringify(record.lastSyncCursor)
+        : null,
+      lastSyncSummaryJson: record.lastSyncSummary
+        ? JSON.stringify(record.lastSyncSummary)
+        : null,
+      errorMessage: record.errorMessage,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+    this.db()
+      .insert(externalSyncConnections)
+      .values(values)
+      .onConflictDoUpdate({
+        target: externalSyncConnections.id,
+        set: {
+          name: values.name,
+          status: values.status,
+          syncMode: values.syncMode,
+          syncSchedule: values.syncSchedule,
+          autoCompile: values.autoCompile,
+          syncDeletions: values.syncDeletions,
+          encryptedConfig: values.encryptedConfig,
+          lastSyncAt: values.lastSyncAt,
+          lastSyncStatus: values.lastSyncStatus,
+          lastSyncCursorJson: values.lastSyncCursorJson,
+          lastSyncSummaryJson: values.lastSyncSummaryJson,
+          errorMessage: values.errorMessage,
+          updatedAt: values.updatedAt,
+        },
+      })
+      .run();
+    return record;
+  }
+
+  async deleteExternalSyncConnection(
+    kbId: string,
+    connectionId: string,
+  ): Promise<boolean> {
+    const deleted = this.db()
+      .delete(externalSyncConnections)
+      .where(
+        and(
+          eq(externalSyncConnections.kbId, kbId),
+          eq(externalSyncConnections.id, connectionId),
+        ),
+      )
+      .returning({ id: externalSyncConnections.id })
+      .all();
+    return deleted.length > 0;
+  }
+
+  async createSyncRunLog(log: SyncRunLog): Promise<SyncRunLog> {
+    this.db()
+      .insert(syncRunLogs)
+      .values({
+        id: log.id,
+        connectionId: log.connectionId,
+        kbId: log.kbId,
+        workspaceId: log.workspaceId,
+        status: log.status,
+        trigger: log.trigger,
+        syncMode: log.syncMode,
+        itemsAdded: log.itemsAdded,
+        itemsUpdated: log.itemsUpdated,
+        itemsDeleted: log.itemsDeleted,
+        itemsSkipped: log.itemsSkipped,
+        compileJobId: log.compileJobId,
+        driftIssueCount: log.driftIssueCount,
+        errorMessage: log.errorMessage,
+        traceId: log.traceId,
+        startedAt: log.startedAt,
+        finishedAt: log.finishedAt,
+      })
+      .run();
+    return log;
+  }
+
+  async updateSyncRunLog(log: SyncRunLog): Promise<SyncRunLog> {
+    this.db()
+      .update(syncRunLogs)
+      .set({
+        status: log.status,
+        itemsAdded: log.itemsAdded,
+        itemsUpdated: log.itemsUpdated,
+        itemsDeleted: log.itemsDeleted,
+        itemsSkipped: log.itemsSkipped,
+        compileJobId: log.compileJobId,
+        driftIssueCount: log.driftIssueCount,
+        errorMessage: log.errorMessage,
+        finishedAt: log.finishedAt,
+      })
+      .where(eq(syncRunLogs.id, log.id))
+      .run();
+    return log;
+  }
+
+  async listSyncRunLogs(
+    connectionId: string,
+    limit: number,
+    offset = 0,
+  ): Promise<SyncRunLog[]> {
+    const bounded = Math.max(1, Math.min(200, Math.trunc(limit)));
+    const safeOffset = Math.max(0, Math.trunc(offset));
+    const rows = this.db()
+      .select()
+      .from(syncRunLogs)
+      .where(eq(syncRunLogs.connectionId, connectionId))
+      .orderBy(desc(syncRunLogs.startedAt), desc(sql`rowid`))
+      .limit(bounded)
+      .offset(safeOffset)
+      .all();
+    return rows.map(mapSyncRunLog);
+  }
+
+  async countSyncRunLogs(connectionId: string): Promise<number> {
+    const row = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(syncRunLogs)
+      .where(eq(syncRunLogs.connectionId, connectionId))
+      .get();
+    return Number(row?.count ?? 0);
   }
 
   async deleteKbSections(kbId: string): Promise<void> {
@@ -1443,6 +1718,13 @@ function mapKnowledgeBase(
 }
 
 function mapDataSource(row: typeof dataSources.$inferSelect): DataSource {
+  const metadata = safeJsonParse<Record<string, unknown>>(row.metadataJson, {});
+  if (row.externalConnectionId && !metadata.externalConnectionId) {
+    metadata.externalConnectionId = row.externalConnectionId;
+  }
+  if (row.externalUri && !metadata.externalUri) {
+    metadata.externalUri = row.externalUri;
+  }
   return {
     id: row.id,
     kbId: row.kbId,
@@ -1452,11 +1734,62 @@ function mapDataSource(row: typeof dataSources.$inferSelect): DataSource {
     status: row.status as DataSource["status"],
     config: safeJsonParse<Record<string, unknown>>(row.configJson, {}),
     ...(row.contentHash ? { contentHash: row.contentHash } : {}),
-    metadata: safeJsonParse<Record<string, unknown>>(row.metadataJson, {}),
+    metadata,
     ...(row.lastSyncedAt ? { lastSyncedAt: row.lastSyncedAt } : {}),
     ...(row.error ? { error: row.error } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+function mapSyncConnection(
+  row: typeof externalSyncConnections.$inferSelect,
+): StoredSyncConnection {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    kbId: row.kbId,
+    name: row.name,
+    type: row.type,
+    status: row.status as SyncConnectionStatus,
+    syncMode: row.syncMode as SyncMode,
+    syncSchedule: row.syncSchedule ?? null,
+    autoCompile: row.autoCompile === 1,
+    syncDeletions: row.syncDeletions === 1,
+    encryptedConfig: row.encryptedConfig,
+    lastSyncAt: row.lastSyncAt ?? null,
+    lastSyncStatus: (row.lastSyncStatus as SyncRunStatus | null) ?? null,
+    lastSyncCursor: row.lastSyncCursorJson
+      ? safeJsonParse<Record<string, unknown>>(row.lastSyncCursorJson, {})
+      : null,
+    lastSyncSummary: row.lastSyncSummaryJson
+      ? safeJsonParse<Record<string, unknown>>(row.lastSyncSummaryJson, {})
+      : null,
+    errorMessage: row.errorMessage ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapSyncRunLog(row: typeof syncRunLogs.$inferSelect): SyncRunLog {
+  return {
+    id: row.id,
+    connectionId: row.connectionId,
+    kbId: row.kbId,
+    workspaceId: row.workspaceId,
+    status: row.status as SyncRunStatus,
+    trigger: row.trigger as SyncTrigger,
+    syncMode: row.syncMode as SyncMode,
+    itemsAdded: row.itemsAdded,
+    itemsUpdated: row.itemsUpdated,
+    itemsDeleted: row.itemsDeleted,
+    itemsSkipped: row.itemsSkipped,
+    compileJobId: row.compileJobId ?? null,
+    driftIssueCount: row.driftIssueCount,
+    errorMessage: row.errorMessage ?? null,
+    traceId: row.traceId ?? null,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt ?? null,
   };
 }
 

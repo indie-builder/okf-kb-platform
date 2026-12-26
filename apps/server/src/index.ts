@@ -8,11 +8,13 @@ let httpServer: ReturnType<typeof Bun.serve> | null = null;
 
 if (config.serverRole !== "worker") {
   httpServer = Bun.serve({
+    ...(config.host ? { hostname: config.host } : {}),
     port: config.port,
     fetch: runtime.app.fetch,
     idleTimeout: 120,
   });
   runtime.logger.info("server_started", {
+    host: httpServer.hostname,
     port: httpServer.port,
     runtime: "bun",
     role: config.serverRole,
@@ -22,12 +24,14 @@ if (config.serverRole !== "worker") {
   });
 } else if (config.workerHealthPort) {
   httpServer = Bun.serve({
+    ...(config.host ? { hostname: config.host } : {}),
     port: config.workerHealthPort,
     fetch: runtime.app.fetch,
     idleTimeout: 30,
   });
   runtime.logger.info("worker_started", {
     role: config.serverRole,
+    host: httpServer.hostname,
     healthPort: httpServer.port,
     storageMode: config.storageMode,
     dataDir: config.dataDir,

@@ -27,6 +27,38 @@ bun --cwd apps/cli run start -- doctor
 
 Interactive OpenAPI documentation is available at `http://localhost:3100/docs` (spec at `/openapi.json`).
 
+### Portless Named `.localhost` Dev Workflow
+
+The repository ships a root `portless.json` mapping stable `.localhost` hostnames via `portless` (`0.19.0+`):
+
+| Service          | Portless Name      | Example URL (`portless get <name>`)                 |
+| ---------------- | ------------------ | --------------------------------------------------- |
+| Web UI           | `okf-kb`           | `https://okf-kb.localhost` (or `:1355` in HTTP)     |
+| Bun API & MCP    | `api.okf-kb`       | `https://api.okf-kb.localhost` (or `:1355` in HTTP) |
+| Python Docreader | `docreader.okf-kb` | `https://docreader.okf-kb.localhost` (or `:1355`)   |
+
+Start all three services together (automatically wiring `DOCREADER_URL`, `OKF_API_URL`, and `NODE_EXTRA_CA_CERTS` from `portless env`):
+
+```bash
+# Single command booting docreader.okf-kb, api.okf-kb, and okf-kb
+make dev-portless
+# or individually:
+bun run dev:portless:docreader
+bun run dev:portless:server
+bun run dev:portless:web
+
+# Point okfkb CLI at the portless API route
+okfkb login --server "$(portless get api.okf-kb)" --api-key okf_dev_local_key
+
+# Inspect routes & proxy health, or run Docker Compose behind portless
+make portless-list
+make portless-doctor
+make up-portless
+
+# Bypass portless proxy and run directly on localhost ports (5173 / 3100 / 8090)
+PORTLESS=0 bun run dev:portless
+```
+
 ## 2. Docker Compose — Default Single-Process Stack
 
 Both `docker/server.Dockerfile` and `docker/web.Dockerfile` (builder stage) use **`oven/bun:1.5`**. The default compose stack launches ParadeDB (`paradedb/paradedb:latest` with `pg_search` + `pgvector`), Redis 7, Python `docreader`, Bun `server` (`SERVER_ROLE=all`, non-root `bun` user), and Nginx-served Web UI (`:8080`):

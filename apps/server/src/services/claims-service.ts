@@ -6,6 +6,8 @@ import {
   DOCUMENT_EVIDENCE_PREFIX,
   DocumentEvidenceResolver,
   EvidenceResourceError,
+  ExternalEvidenceResolver,
+  isExternalEvidenceUri,
   listWikiConceptPaths,
   RepositoryEvidenceResolver,
   runClaimsPreflight,
@@ -138,9 +140,23 @@ export class ClaimsService {
     );
 
     const urlSources = new Map<string, string>();
+    const externalSources = new Map<string, string>();
     for (const source of sources) {
       if (source.type === "url" && source.uri) {
-        urlSources.set(source.uri, source.id);
+        urlSources.set(source.uri.replace(/#.*$/u, ""), source.id);
+      }
+      const candidates = [
+        source.uri,
+        typeof source.metadata.externalUri === "string"
+          ? source.metadata.externalUri
+          : undefined,
+      ];
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        const clean = candidate.replace(/#.*$/u, "");
+        if (isExternalEvidenceUri(clean)) {
+          externalSources.set(clean, source.id);
+        }
       }
     }
 
@@ -180,22 +196,50 @@ export class ClaimsService {
       },
     });
 
+    const externalResolver = new ExternalEvidenceResolver({
+      provider: {
+        getExternalResource: async (uri) => {
+          const clean = uri.replace(/#.*$/u, "");
+          const sourceId = externalSources.get(clean);
+          if (!sourceId) return null;
+          const stored = await this.storageManager.readSourceDocument(
+            kbId,
+            sourceId,
+          );
+          if (!stored) return null;
+          return {
+            content: stored.markdown,
+            contentHash: stored.contentHash,
+          };
+        },
+      },
+    });
+
     return new CompositeEvidenceResolver({
       document: docResolver,
       web: webResolver,
+      external: externalResolver,
       ...(repoRoots.length > 0
         ? { repository: new MultiRepositoryEvidenceResolver(repoRoots) }
         : {}),
     });
   }
 
-  async inspectKbClaims(kbId: string): Promise<{
+  async inspectKbClaims(
+    kbId: string,
+    knownPages?: readonly string[],
+  ): Promise<{
     pages: InspectedPageClaimsEntry[];
     issues: GroundingIssue[];
   }> {
-    const storage = this.storageManager.getKbStorage(kbId);
-    const rawConceptPaths = await listWikiConceptPaths(storage, "/");
-    const existingPages = rawConceptPaths.map((p) => p.replace(/^\/+/u, ""));
+    const existingPages = knownPages
+      ? knownPages.map((p) => p.replace(/^\/+/u, ""))
+      : (
+          await listWikiConceptPaths(
+            this.storageManager.getKbStorage(kbId),
+            "/",
+          )
+        ).map((p) => p.replace(/^\/+/u, ""));
     const persistedClaims = await this.db.listKbPageClaims(kbId);
     const resolver = await this.createEvidenceResolver(kbId);
 

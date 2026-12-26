@@ -7,6 +7,10 @@ import type {
   KnowledgeBase,
   PageClaims,
   RbacRole,
+  SyncConnectionStatus,
+  SyncMode,
+  SyncRunLog,
+  SyncRunStatus,
   Workspace,
   WorkspaceMember,
 } from "@okf-kb/shared";
@@ -112,6 +116,27 @@ export interface KbRunRecord {
   finishedAt?: string;
 }
 
+export interface StoredSyncConnection {
+  id: string;
+  workspaceId: string;
+  kbId: string;
+  name: string;
+  type: string;
+  status: SyncConnectionStatus;
+  syncMode: SyncMode;
+  syncSchedule: string | null;
+  autoCompile: boolean;
+  syncDeletions: boolean;
+  encryptedConfig: string;
+  lastSyncAt: string | null;
+  lastSyncStatus: SyncRunStatus | null;
+  lastSyncCursor: Record<string, unknown> | null;
+  lastSyncSummary: Record<string, unknown> | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DatabaseStore {
   init(): Promise<MigrationResult>;
   close(): Promise<void>;
@@ -138,6 +163,10 @@ export interface DatabaseStore {
     role: RbacRole,
     updatedAt: string,
   ): Promise<WorkspaceMember | null>;
+  deleteWorkspaceMember(
+    workspaceId: string,
+    memberId: string,
+  ): Promise<boolean>;
 
   listApiKeys(workspaceId: string): Promise<ApiKey[]>;
   getApiKeyByHash(keyHash: string): Promise<StoredApiKeyRecord | null>;
@@ -169,6 +198,14 @@ export interface DatabaseStore {
     kbId: string,
     contentHash: string,
   ): Promise<DataSource | null>;
+  findDataSourceByExternalUri(
+    kbId: string,
+    externalUri: string,
+  ): Promise<DataSource | null>;
+  listDataSourcesByExternalConnection(
+    kbId: string,
+    connectionId: string,
+  ): Promise<DataSource[]>;
   upsertDataSource(source: DataSource): Promise<DataSource>;
   deleteDataSource(kbId: string, sourceId: string): Promise<boolean>;
   replaceSourceChunks(
@@ -233,4 +270,30 @@ export interface DatabaseStore {
   deletePageSections(kbId: string, page: string): Promise<void>;
   deleteKbSections(kbId: string): Promise<void>;
   searchSections(query: SectionSearchQuery): Promise<IndexedSectionHit[]>;
+
+  listExternalSyncConnections(kbId?: string): Promise<StoredSyncConnection[]>;
+  listScheduledSyncConnections(): Promise<StoredSyncConnection[]>;
+  getExternalSyncConnection(
+    kbId: string,
+    connectionId: string,
+  ): Promise<StoredSyncConnection | null>;
+  getExternalSyncConnectionById(
+    connectionId: string,
+  ): Promise<StoredSyncConnection | null>;
+  upsertExternalSyncConnection(
+    record: StoredSyncConnection,
+  ): Promise<StoredSyncConnection>;
+  deleteExternalSyncConnection(
+    kbId: string,
+    connectionId: string,
+  ): Promise<boolean>;
+
+  createSyncRunLog(log: SyncRunLog): Promise<SyncRunLog>;
+  updateSyncRunLog(log: SyncRunLog): Promise<SyncRunLog>;
+  listSyncRunLogs(
+    connectionId: string,
+    limit: number,
+    offset?: number,
+  ): Promise<SyncRunLog[]>;
+  countSyncRunLogs(connectionId: string): Promise<number>;
 }

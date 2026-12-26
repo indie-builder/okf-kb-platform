@@ -13,6 +13,7 @@ const INSECURE_PLACEHOLDER_SECRETS = new Set([
 
 export interface ServerConfig {
   nodeEnv: string;
+  host?: string;
   port: number;
   storageMode: StorageMode;
   serverRole: ServerRole;
@@ -47,6 +48,8 @@ export interface ServerConfig {
   openaiBaseUrl?: string;
   embeddingModel: string;
   apiKeySecret: string;
+  credentialEncryptionKey: string;
+  connectorPluginModules: string[];
   authRequired: boolean;
   devApiKey: string;
 }
@@ -101,6 +104,7 @@ const optionalPort = z.preprocess((value) => {
 const EnvSchema = z
   .object({
     NODE_ENV: z.string().trim().default("development"),
+    HOST: optionalNonEmpty,
     PORT: intInRange(3100, 1, 65535),
     STORAGE_MODE: z.preprocess(
       (v) =>
@@ -167,6 +171,8 @@ const EnvSchema = z
           : DEFAULT_DEV_API_KEY_SECRET,
       z.string().min(1),
     ),
+    CREDENTIAL_ENCRYPTION_KEY: optionalNonEmpty,
+    CONNECTOR_PLUGIN_MODULES: optionalNonEmpty,
     AUTH_REQUIRED: booleanFlag(false),
     DEV_API_KEY: z.preprocess(
       (v) =>
@@ -220,6 +226,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   return {
     nodeEnv: data.NODE_ENV,
+    host: data.HOST,
     port: data.PORT,
     storageMode: data.STORAGE_MODE,
     serverRole: data.SERVER_ROLE,
@@ -254,6 +261,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     openaiBaseUrl: data.OPENAI_BASE_URL,
     embeddingModel: data.EMBEDDING_MODEL,
     apiKeySecret: data.API_KEY_SECRET,
+    credentialEncryptionKey:
+      data.CREDENTIAL_ENCRYPTION_KEY ?? data.API_KEY_SECRET,
+    connectorPluginModules: data.CONNECTOR_PLUGIN_MODULES
+      ? data.CONNECTOR_PLUGIN_MODULES.split(",")
+          .map((spec) => spec.trim())
+          .filter(Boolean)
+      : [],
     authRequired: data.AUTH_REQUIRED,
     devApiKey: data.DEV_API_KEY,
   };

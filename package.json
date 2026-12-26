@@ -25,6 +25,10 @@
     "start:server": "bun --filter @okf-kb/server start",
     "dev:web": "bun --filter @okf-kb/web dev",
     "dev:cli": "bun --filter @okf-kb/cli dev",
+    "dev:portless": "bun run scripts/dev-portless.ts",
+    "dev:portless:server": "portless api.okf-kb bun --cwd apps/server run dev",
+    "dev:portless:web": "sh -c 'OKF_API_URL=\"$(portless get api.okf-kb)\" portless okf-kb bun --cwd apps/web run dev'",
+    "dev:portless:docreader": "sh -c 'cd services/docreader && portless docreader.okf-kb sh -c \"exec uv run --no-project --with fastapi --with uvicorn --with python-multipart --with beautifulsoup4 --with python-docx --with openpyxl --with python-pptx --with pypdf uvicorn app.main:app --host \\\"\\${HOST:-127.0.0.1}\\\" --port \\\"\\${PORT:-8090}\\\" --reload\"'",
     "test": "bun run test:e2e",
     "test:e2e": "bun test tests/e2e",
     "bench": "bun run scripts/bench.ts"

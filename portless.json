@@ -1,0 +1,18 @@
+{
+  "apps": {
+    "apps/web": {
+      "name": "okf-kb",
+      "script": "dev"
+    },
+    "apps/server": {
+      "name": "api.okf-kb",
+      "script": "dev"
+    },
+    "apps/cli": {
+      "proxy": false
+    },
+    "services/docreader": {
+      "name": "docreader.okf-kb"
+    }
+  }
+}

@@ -25,7 +25,8 @@ okf-kb-platform/
 ├── docker/              # Non-root multi-stage oven/bun:1.5 Dockerfiles, Nginx proxy, ParadeDB init SQL
 ├── docs/                # Architecture, API/MCP, and deployment guides
 ├── bunfig.toml          # Bun 1.5 workspace formatter, linter, and installer config
-└── Makefile             # Unified dev, fmt/lint/check, migrate, e2e, and Docker Compose workflows
+├── portless.json        # Named .localhost dev routing (okf-kb, api.okf-kb, docreader.okf-kb)
+└── Makefile             # Unified dev, portless, fmt/lint/check, migrate, e2e, and Docker Compose workflows
 ```
 
 ## Quickstart
@@ -45,9 +46,17 @@ make dev          # start Bun API server (:3100) + Web UI (:5173)
 Optional local workflows:
 
 ```bash
+make dev-portless   # Run Web, API & Docreader at named .localhost URLs (okf-kb / api.okf-kb / docreader.okf-kb)
 make dev-docreader  # Python FastAPI docreader (:8090)
 make dev-worker     # Dedicated background compile worker (SERVER_ROLE=worker)
 make build-cli-bin  # Compile standalone dist/okfkb binary via bun compile
+```
+
+With **Portless** (`portless.json`), services run at stable `.localhost` URLs without port collisions (use `PORTLESS=0 bun run dev:portless` to bypass the proxy):
+
+```bash
+make dev-portless
+okfkb login --server "$(portless get api.okf-kb)" --api-key okf_dev_local_key
 ```
 
 ### Docker Compose (ParadeDB + Redis + Docreader + Bun 1.5 + Nginx)

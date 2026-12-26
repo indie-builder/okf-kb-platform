@@ -1,15 +1,25 @@
 export type {
+  AddWorkspaceMemberInput,
   ApiKey,
+  BrowseSyncResourcesInput,
+  BrowseSyncResourcesResponse,
   Claim,
   ClaimEvidence,
   CompileJob,
   CompileJobStatus,
+  ConnectorConfigField,
+  ConnectorPluginCategory,
+  ConnectorPluginManifest,
   CreateApiKeyInput,
   CreateKnowledgeBaseInput,
+  CreateSyncConnectionInput,
   CreateWorkspaceInput,
   DataSource,
   DataSourceStatus,
   DataSourceType,
+  ExternalResourceItem,
+  ExternalSyncConfigInput,
+  ExternalSyncConnection,
   GroundingIssue,
   InspectedClaim,
   KbAskMessage,
@@ -30,8 +40,25 @@ export type {
   PageDiff,
   PageRevision,
   RbacRole,
+  SyncConnectionListResponse,
+  SyncConnectionStatus,
+  SyncMode,
+  SyncRunLog,
+  SyncRunLogListResponse,
+  SyncRunStatus,
+  TestSyncConnectionInput,
+  TestSyncConnectionResponse,
+  TriggerSyncRunInput,
+  UpdateKnowledgeBaseInput,
+  UpdateSyncConnectionInput,
   Workspace,
+  WorkspaceMember,
 } from "@okf-kb/shared";
+
+export interface TriggerSyncRunResponse {
+  syncRun: import("@okf-kb/shared").SyncRunLog;
+  compileJob?: import("@okf-kb/shared").CompileJob | null;
+}
 
 export interface WikiNode {
   id: string;
@@ -116,6 +143,8 @@ export interface HealthCheckStatus {
   configured?: boolean;
   latencyMs?: number;
   url?: string;
+  backend?: string;
+  bucket?: string;
   detail?: string;
 }
 
@@ -129,7 +158,40 @@ export interface HealthReadyResponse {
     database?: HealthCheckStatus;
     redis?: HealthCheckStatus;
     docreader?: HealthCheckStatus;
+    objectStore?: HealthCheckStatus;
   };
+}
+
+export interface KbStats {
+  pageCount: number;
+  sourceCount: number;
+  claimIssueCount: number;
+  lastJobStatus: string | null;
+  lastCompiledAt: string | null;
+}
+
+export type KbWithStats = import("@okf-kb/shared").KnowledgeBase & {
+  stats: KbStats;
+};
+
+export interface WorkspaceOverviewSummary {
+  kbCount: number;
+  totalSources: number;
+  totalPages: number;
+  totalClaimIssues: number;
+  memberCount: number;
+  apiKeyCount: number;
+}
+
+export interface WorkspaceOverview {
+  workspace: import("@okf-kb/shared").Workspace;
+  summary: WorkspaceOverviewSummary;
+  kbs: KbWithStats[];
+}
+
+export interface WorkspaceDetailResponse {
+  workspace: import("@okf-kb/shared").Workspace;
+  members: import("@okf-kb/shared").WorkspaceMember[];
 }
 
 export interface PaginationMeta {

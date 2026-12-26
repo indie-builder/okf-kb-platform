@@ -160,6 +160,31 @@ export class JobQueue {
     }
   }
 
+  async acquireNamedLock(
+    lockKey: string,
+    ttlMs: number,
+  ): Promise<(() => Promise<void>) | null> {
+    const client = this.getRedisClient();
+    if (!client) {
+      return async () => undefined;
+    }
+    const token = randomUUID();
+    try {
+      const acquired = await client.set(lockKey, token, "NX", "PX", ttlMs);
+      if (!acquired) return null;
+      return async () => {
+        const active = this.getRedisClient();
+        if (!active) return;
+        const current = await active.get(lockKey).catch(() => null);
+        if (current === token) {
+          await active.del(lockKey).catch(() => undefined);
+        }
+      };
+    } catch {
+      return async () => undefined;
+    }
+  }
+
   private async acquireLock(
     kbId: string,
     jobId: string,

@@ -175,6 +175,33 @@ function runCli(
   };
 }
 
+async function runCliAsync(
+  args: string[],
+  configDir: string,
+  cwd: string,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) env[k] = v;
+  }
+  env.OKFKB_CONFIG_DIR = configDir;
+  env.NO_COLOR = "1";
+
+  const proc = Bun.spawn(["node", CLI_BIN, ...args], {
+    cwd,
+    env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`Expected JSON object, got ${typeof value}`);
@@ -243,6 +270,7 @@ describe("OKF-KB platform system E2E", () => {
       "0002_audit_logs",
       "0003_audit_trace_id",
       "0004_performance_indexes",
+      "0005_external_sync",
     ]);
     expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
 
@@ -266,6 +294,7 @@ describe("OKF-KB platform system E2E", () => {
       "0002_audit_logs",
       "0003_audit_trace_id",
       "0004_performance_indexes",
+      "0005_external_sync",
     ]);
 
     const port = reservePort();
@@ -326,6 +355,8 @@ describe("OKF-KB platform system E2E", () => {
     expect(paths["/health/ready"]).toBeDefined();
     expect(paths["/api/v1/search"]).toBeDefined();
     expect(paths["/api/v1/workspaces/{wsId}/audit-logs"]).toBeDefined();
+    expect(paths["/api/v1/workspaces/{wsId}/overview"]).toBeDefined();
+    expect(paths["/api/v1/workspaces/{wsId}/members/{memberId}"]).toBeDefined();
     expect(paths["/mcp"]).toBeDefined();
 
     const docs = await apiRequest(baseUrl, "/docs", { apiKey: "" });
@@ -1061,4 +1092,502 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
     const badConfigErr = new TextDecoder().decode(badConfigRun.stderr);
     expect(badConfigErr).toContain("DATABASE_URL");
   });
+
+  test("project console overview KPIs and workspace member add/update/remove lifecycle", async () => {
+    const overview = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/overview",
+    );
+    expect(overview.status).toBe(200);
+    expect(asRecord(overview.json?.workspace).id).toBe("ws-default");
+    const summary = asRecord(overview.json?.summary);
+    expect(Number(summary.kbCount)).toBeGreaterThanOrEqual(1);
+    expect(Number(summary.totalPages)).toBeGreaterThanOrEqual(2);
+    expect(Number(summary.totalSources)).toBeGreaterThanOrEqual(2);
+    expect(Number(summary.memberCount)).toBeGreaterThanOrEqual(1);
+
+    const overviewKbs = asArray(overview.json?.kbs).map(asRecord);
+    const mainKb = overviewKbs.find((entry) => entry.id === kbId);
+    expect(mainKb).toBeDefined();
+    const kbStats = asRecord(mainKb?.stats);
+    expect(Number(kbStats.pageCount)).toBeGreaterThanOrEqual(2);
+    expect(Number(kbStats.sourceCount)).toBeGreaterThanOrEqual(2);
+    expect(kbStats.lastJobStatus).toBe("complete");
+
+    const wsDetails = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default",
+    );
+    expect(wsDetails.status).toBe(200);
+    const existingMembers = asArray(wsDetails.json?.members).map(asRecord);
+    const soleOwner = existingMembers.find((m) => m.role === "owner");
+    expect(soleOwner).toBeDefined();
+
+    const deleteLastOwner = await apiRequest(
+      baseUrl,
+      `/api/v1/workspaces/ws-default/members/${String(soleOwner?.id)}`,
+      { method: "DELETE" },
+    );
+    expect(deleteLastOwner.status).toBe(409);
+    expect(asRecord(deleteLastOwner.json?.error).code).toBe("conflict");
+
+    const addMember = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/members",
+      {
+        method: "POST",
+        body: {
+          email: "e2e-editor@okf-kb.local",
+          name: "E2E Editor",
+          role: "editor",
+        },
+      },
+    );
+    expect(addMember.status).toBe(201);
+    const memberId = String(asRecord(addMember.json?.member).id);
+
+    const updateRole = await apiRequest(
+      baseUrl,
+      `/api/v1/workspaces/ws-default/members/${memberId}`,
+      {
+        method: "PATCH",
+        body: { role: "admin" },
+      },
+    );
+    expect(updateRole.status).toBe(200);
+    expect(asRecord(updateRole.json?.member).role).toBe("admin");
+
+    const removeMember = await apiRequest(
+      baseUrl,
+      `/api/v1/workspaces/ws-default/members/${memberId}`,
+      { method: "DELETE" },
+    );
+    expect(removeMember.status).toBe(200);
+    expect(removeMember.json?.deleted).toBe(true);
+
+    const auditAfterRemove = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/audit-logs?page=1&pageSize=20&sortOrder=desc",
+    );
+    expect(auditAfterRemove.status).toBe(200);
+    const removeAudit = asArray(auditAfterRemove.json?.logs)
+      .map(asRecord)
+      .find(
+        (entry) =>
+          entry.action === "member.remove" && entry.resourceId === memberId,
+      );
+    expect(removeAudit).toBeDefined();
+  });
+
+  test("pluggable external sync (GitHub + GitLab + Feishu) -> auto OKF v0.3 compile -> canonical external sources", async () => {
+    const mockUpstream = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === "/repos/acme/payments-docs") {
+          return Response.json({
+            id: 42,
+            name: "payments-docs",
+            full_name: "acme/payments-docs",
+            default_branch: "main",
+            html_url: "https://github.com/acme/payments-docs",
+          });
+        }
+        if (pathname === "/repos/acme/payments-docs/commits/main") {
+          return Response.json({ sha: "abc123def456" });
+        }
+        if (pathname === "/repos/acme/payments-docs/git/trees/abc123def456") {
+          return Response.json({
+            sha: "abc123def456",
+            truncated: false,
+            tree: [
+              {
+                path: "docs/settlement.md",
+                type: "blob",
+                sha: "blob-settlement-1",
+                size: 240,
+              },
+            ],
+          });
+        }
+        if (
+          pathname === "/repos/acme/payments-docs/contents/docs/settlement.md"
+        ) {
+          const markdown =
+            "# Cross-Border Settlement\n\n## Clearing Window\n\nCross-border clearing batches settle every T+1 business day with idempotent ledger entries.\n";
+          return Response.json({
+            path: "docs/settlement.md",
+            sha: "blob-settlement-1",
+            encoding: "base64",
+            content: Buffer.from(markdown, "utf8").toString("base64"),
+          });
+        }
+        if (pathname === "/api/v4/projects/9001") {
+          return Response.json({
+            id: 9001,
+            name: "risk-engine",
+            path_with_namespace: "core/risk-engine",
+            default_branch: "main",
+            web_url: "https://gitlab.internal/core/risk-engine",
+          });
+        }
+        if (pathname === "/api/v4/projects/9001/repository/branches/main") {
+          return Response.json({
+            name: "main",
+            commit: { id: "glcommit789" },
+          });
+        }
+        if (pathname === "/api/v4/projects/9001/repository/tree") {
+          return Response.json([
+            {
+              id: "glblob1",
+              name: "fraud-rules.md",
+              type: "blob",
+              path: "docs/fraud-rules.md",
+            },
+          ]);
+        }
+        if (
+          decodeURIComponent(pathname) ===
+          "/api/v4/projects/9001/repository/files/docs/fraud-rules.md/raw"
+        ) {
+          return new Response(
+            "# Risk Engine Rules\n\n## Velocity Limits\n\nGitLab velocity guardrails reject burst transactions exceeding merchant thresholds.\n",
+            { status: 200, headers: { "Content-Type": "text/plain" } },
+          );
+        }
+        if (pathname === "/open-apis/auth/v3/tenant_access_token/internal") {
+          return Response.json({
+            code: 0,
+            tenant_access_token: "t-mock-feishu-token",
+            expire: 7200,
+          });
+        }
+        if (pathname === "/open-apis/wiki/v2/spaces") {
+          return Response.json({
+            code: 0,
+            data: {
+              items: [
+                {
+                  space_id: "spc_ops_01",
+                  name: "Ops Handbook",
+                  description: "Internal operations handbook",
+                },
+              ],
+              has_more: false,
+            },
+          });
+        }
+        if (pathname === "/open-apis/wiki/v2/spaces/spc_ops_01/nodes") {
+          return Response.json({
+            code: 0,
+            data: {
+              items: [
+                {
+                  space_id: "spc_ops_01",
+                  node_token: "nod_kyc_01",
+                  obj_token: "doc_kyc_01",
+                  obj_type: "docx",
+                  has_child: false,
+                  title: "商户入网审核规范",
+                  obj_edit_time: "1735200000",
+                },
+              ],
+              has_more: false,
+            },
+          });
+        }
+        if (pathname === "/open-apis/docx/v1/documents/doc_kyc_01/blocks") {
+          return Response.json({
+            code: 0,
+            data: {
+              items: [
+                {
+                  block_id: "b1",
+                  block_type: 1,
+                  children: ["b2", "b3"],
+                  page: {
+                    elements: [{ text_run: { content: "商户入网审核规范" } }],
+                  },
+                },
+                {
+                  block_id: "b2",
+                  parent_id: "b1",
+                  block_type: 4,
+                  heading2: {
+                    elements: [{ text_run: { content: "风控复核流程" } }],
+                  },
+                },
+                {
+                  block_id: "b3",
+                  parent_id: "b1",
+                  block_type: 2,
+                  text: {
+                    elements: [
+                      {
+                        text_run: {
+                          content:
+                            "所有跨境商户在开通结算通道前必须完成合规风控复核与材料归档。",
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+              has_more: false,
+            },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    try {
+      const upstreamOrigin = `http://127.0.0.1:${mockUpstream.port}`;
+      const pluginsRes = await apiRequest(
+        baseUrl,
+        "/api/v1/connectors/plugins",
+      );
+      expect(pluginsRes.status).toBe(200);
+      const pluginIds = asArray(pluginsRes.json?.plugins)
+        .map((p) => String(asRecord(p).id))
+        .sort();
+      expect(pluginIds).toEqual(["feishu", "github", "gitlab", "lark"]);
+
+      const cliPlugins = await runCliAsync(
+        ["sync", "plugins", "--json"],
+        cliConfigDir,
+        rootTmpDir,
+      );
+      expect(cliPlugins.exitCode).toBe(0);
+      const cliPluginsJson = JSON.parse(cliPlugins.stdout) as Record<
+        string,
+        unknown
+      >;
+      expect(asArray(cliPluginsJson.plugins)).toHaveLength(4);
+
+      const syncKbRes = await apiRequest(
+        baseUrl,
+        "/api/v1/workspaces/ws-default/kbs",
+        {
+          method: "POST",
+          body: { name: "External Sync KB", mode: "docs" },
+        },
+      );
+      expect(syncKbRes.status).toBe(201);
+      const syncKbId = String(asRecord(syncKbRes.json?.kb).id);
+
+      const ghSecret = "ghp_super_secret_e2e_token_999";
+      const glSecret = "glpat_super_secret_e2e_888";
+      const fsSecret = "feishu_app_secret_e2e_777";
+
+      const addGh = await runCliAsync(
+        [
+          "sync",
+          "add",
+          "github",
+          "--kb",
+          syncKbId,
+          "--name",
+          "Acme Payments GitHub",
+          "--base-url",
+          upstreamOrigin,
+          "--owner",
+          "acme",
+          "--repo",
+          "payments-docs",
+          "--branch",
+          "main",
+          "--path",
+          "docs/",
+          "--token",
+          ghSecret,
+          "--json",
+        ],
+        cliConfigDir,
+        rootTmpDir,
+      );
+      expect(addGh.exitCode).toBe(0);
+      expect(addGh.stdout).not.toContain(ghSecret);
+      const ghConn = asRecord(
+        (JSON.parse(addGh.stdout) as Record<string, unknown>).connection ??
+          JSON.parse(addGh.stdout),
+      );
+      const ghConnId = String(ghConn.id);
+      expect(asRecord(ghConn.configSummary).hasToken).toBe(true);
+
+      const addGl = await runCliAsync(
+        [
+          "sync",
+          "add",
+          "gitlab",
+          "--kb",
+          syncKbId,
+          "--name",
+          "Risk Engine GitLab",
+          "--base-url",
+          upstreamOrigin,
+          "--project-id",
+          "9001",
+          "--branch",
+          "main",
+          "--path",
+          "docs/",
+          "--token",
+          glSecret,
+          "--json",
+        ],
+        cliConfigDir,
+        rootTmpDir,
+      );
+      expect(addGl.exitCode).toBe(0);
+      expect(addGl.stdout).not.toContain(glSecret);
+      const glConn = asRecord(
+        (JSON.parse(addGl.stdout) as Record<string, unknown>).connection ??
+          JSON.parse(addGl.stdout),
+      );
+      const glConnId = String(glConn.id);
+      expect(asRecord(glConn.configSummary).hasToken).toBe(true);
+
+      const addFs = await runCliAsync(
+        [
+          "sync",
+          "add",
+          "feishu",
+          "--kb",
+          syncKbId,
+          "--name",
+          "Ops Handbook Feishu",
+          "--base-url",
+          upstreamOrigin,
+          "--space-id",
+          "spc_ops_01",
+          "--app-id",
+          "cli_mock_app",
+          "--app-secret",
+          fsSecret,
+          "--json",
+        ],
+        cliConfigDir,
+        rootTmpDir,
+      );
+      expect(addFs.exitCode).toBe(0);
+      expect(addFs.stdout).not.toContain(fsSecret);
+      const fsConn = asRecord(
+        (JSON.parse(addFs.stdout) as Record<string, unknown>).connection ??
+          JSON.parse(addFs.stdout),
+      );
+      const fsConnId = String(fsConn.id);
+      expect(asRecord(fsConn.configSummary).hasAppSecret).toBe(true);
+
+      const listRes = await runCliAsync(
+        ["sync", "list", "--kb", syncKbId, "--json"],
+        cliConfigDir,
+        rootTmpDir,
+      );
+      expect(listRes.exitCode).toBe(0);
+      expect(listRes.stdout).not.toContain(ghSecret);
+      expect(listRes.stdout).not.toContain(glSecret);
+      expect(listRes.stdout).not.toContain(fsSecret);
+      const listedConns = asArray(
+        (JSON.parse(listRes.stdout) as Record<string, unknown>).connections,
+      );
+      expect(listedConns).toHaveLength(3);
+
+      for (const connId of [ghConnId, glConnId, fsConnId]) {
+        const testRes = await runCliAsync(
+          ["sync", "test", connId, "--kb", syncKbId, "--json"],
+          cliConfigDir,
+          rootTmpDir,
+        );
+        expect(testRes.exitCode).toBe(0);
+        expect((JSON.parse(testRes.stdout) as Record<string, unknown>).ok).toBe(
+          true,
+        );
+
+        const runRes = await runCliAsync(
+          ["sync", "run", connId, "--kb", syncKbId, "--wait", "--json"],
+          cliConfigDir,
+          rootTmpDir,
+        );
+        expect(runRes.exitCode).toBe(0);
+        const syncRun = asRecord(
+          (JSON.parse(runRes.stdout) as Record<string, unknown>).syncRun,
+        );
+        expect(syncRun.status).toBe("success");
+        expect(Number(syncRun.itemsAdded)).toBe(1);
+        expect(typeof syncRun.compileJobId).toBe("string");
+      }
+
+      const exportSynced = await apiRequest(
+        baseUrl,
+        `/api/v1/kbs/${syncKbId}/export/okf`,
+      );
+      expect(exportSynced.status).toBe(200);
+      const allExportedText = asArray(exportSynced.json?.files)
+        .map((f) => String(asRecord(f).content))
+        .join("\n");
+      expect(allExportedText).toContain(
+        "github://acme/payments-docs@main/docs/settlement.md",
+      );
+      expect(allExportedText).toContain(
+        `gitlab://127.0.0.1:${mockUpstream.port}/9001@main/docs/fraud-rules.md`,
+      );
+      expect(allExportedText).toContain("feishu://spc_ops_01/nod_kyc_01");
+
+      for (const query of [
+        "Clearing Window",
+        "Velocity Limits",
+        "风控复核流程",
+      ]) {
+        const searchSynced = await apiRequest(baseUrl, "/api/v1/search", {
+          method: "POST",
+          body: { kbId: syncKbId, query },
+        });
+        expect(searchSynced.status).toBe(200);
+        expect(asArray(searchSynced.json?.results).length).toBeGreaterThan(0);
+      }
+
+      const noopRun = await runCliAsync(
+        [
+          "sync",
+          "run",
+          ghConnId,
+          "--kb",
+          syncKbId,
+          "--mode",
+          "incremental",
+          "--json",
+        ],
+        cliConfigDir,
+        rootTmpDir,
+      );
+      expect(noopRun.exitCode).toBe(0);
+      const noopSyncRun = asRecord(
+        (JSON.parse(noopRun.stdout) as Record<string, unknown>).syncRun,
+      );
+      expect(Number(noopSyncRun.itemsAdded)).toBe(0);
+      expect(Number(noopSyncRun.itemsUpdated)).toBe(0);
+
+      const logsRes = await runCliAsync(
+        ["sync", "logs", ghConnId, "--kb", syncKbId, "--json"],
+        cliConfigDir,
+        rootTmpDir,
+      );
+      expect(logsRes.exitCode).toBe(0);
+      const logsJson = JSON.parse(logsRes.stdout) as Record<string, unknown>;
+      expect(asArray(logsJson.logs).length).toBeGreaterThanOrEqual(2);
+
+      for (const connId of [ghConnId, glConnId, fsConnId]) {
+        const delRes = await runCliAsync(
+          ["sync", "delete", connId, "--kb", syncKbId],
+          cliConfigDir,
+          rootTmpDir,
+        );
+        expect(delRes.exitCode).toBe(0);
+      }
+    } finally {
+      mockUpstream.stop(true);
+    }
+  }, 45_000);
 });

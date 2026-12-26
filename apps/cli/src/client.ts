@@ -1,7 +1,9 @@
 import {
   ClaimSchema,
   CompileJobSchema,
+  ConnectorPluginListResponseSchema,
   DataSourceSchema,
+  ExternalSyncConnectionSchema,
   GroundingIssueSchema,
   KbReadResponseSchema,
   KbSearchResponseSchema,
@@ -9,13 +11,20 @@ import {
   OkfPageSummarySchema,
   PageClaimsSchema,
   RbacRoleSchema,
+  SyncConnectionListResponseSchema,
+  SyncRunLogListResponseSchema,
+  SyncRunLogSchema,
+  TestSyncConnectionResponseSchema,
   WorkspaceSchema,
   type Claim,
   type CompileJob,
+  type ConnectorPluginManifest,
   type CreateDataSourceInput,
   type CreateKnowledgeBaseInput,
+  type CreateSyncConnectionInput,
   type CreateWorkspaceInput,
   type DataSource,
+  type ExternalSyncConnection,
   type GroundingIssue,
   type KbAskStreamEvent,
   type KbCitation,
@@ -25,6 +34,11 @@ import {
   type KbSearchResponse,
   type KnowledgeBase,
   type OkfPageSummary,
+  type SyncConnectionListResponse,
+  type SyncRunLog,
+  type SyncRunLogListResponse,
+  type TestSyncConnectionResponse,
+  type TriggerSyncRunInput,
   type Workspace,
 } from "@okf-kb/shared";
 import { z } from "zod";
@@ -173,6 +187,23 @@ const SourceEnvelopeSchema = z.object({
 
 const JobEnvelopeSchema = z.object({
   job: CompileJobSchema,
+});
+
+const SyncConnectionEnvelopeSchema = z.object({
+  connection: ExternalSyncConnectionSchema,
+});
+
+const TriggerSyncRunResponseSchema = z.object({
+  syncRun: SyncRunLogSchema,
+  compileJob: CompileJobSchema.nullable().optional(),
+});
+
+export type TriggerSyncRunResponse = z.infer<
+  typeof TriggerSyncRunResponseSchema
+>;
+
+const DeletedEnvelopeSchema = z.object({
+  deleted: z.boolean(),
 });
 
 const PagesEnvelopeSchema = z.object({
@@ -1006,6 +1037,98 @@ export class OkfKbClient {
       { method: "GET" },
     );
   }
+
+  async listConnectorPlugins(): Promise<ConnectorPluginManifest[]> {
+    const data = await this.requestJson(
+      "/api/v1/connectors/plugins",
+      ConnectorPluginListResponseSchema,
+      { method: "GET" },
+    );
+    return data.plugins;
+  }
+
+  async listSyncConnectionsPage(
+    kbId: string,
+    params?: ListPaginationParams,
+  ): Promise<SyncConnectionListResponse> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections${query}`,
+      SyncConnectionListResponseSchema,
+      { method: "GET" },
+    );
+  }
+
+  async createSyncConnection(
+    kbId: string,
+    input: CreateSyncConnectionInput,
+  ): Promise<ExternalSyncConnection> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections`,
+      SyncConnectionEnvelopeSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.connection;
+  }
+
+  async testSyncConnection(
+    kbId: string,
+    connId: string,
+  ): Promise<TestSyncConnectionResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}/test`,
+      TestSyncConnectionResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      },
+    );
+  }
+
+  async runSyncConnection(
+    kbId: string,
+    connId: string,
+    input: TriggerSyncRunInput = {},
+  ): Promise<TriggerSyncRunResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}/run`,
+      TriggerSyncRunResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async listSyncLogsPage(
+    kbId: string,
+    connId: string,
+    params?: ListPaginationParams,
+  ): Promise<SyncRunLogListResponse> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}/logs${query}`,
+      SyncRunLogListResponseSchema,
+      { method: "GET" },
+    );
+  }
+
+  async deleteSyncConnection(
+    kbId: string,
+    connId: string,
+  ): Promise<{ deleted: boolean }> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}`,
+      DeletedEnvelopeSchema,
+      { method: "DELETE" },
+    );
+  }
 }
 
-export type { KbCitation };
+export type { KbCitation, SyncRunLog };

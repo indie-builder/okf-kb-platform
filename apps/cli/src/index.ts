@@ -12,6 +12,7 @@ import { pullCommand } from "./commands/pull.js";
 import { pushCommand } from "./commands/push.js";
 import { readCommand } from "./commands/read.js";
 import { searchCommand } from "./commands/search.js";
+import { syncCommand } from "./commands/sync.js";
 import { workspaceCommand } from "./commands/workspace.js";
 
 const CLI_VERSION = "0.1.0";
@@ -42,6 +43,8 @@ Commands:
              Stream agent tool calls, answer tokens, and citations from /api/v1/ask
   pull       <outDir> [--kb <kbId>] [--format okf]
              Export and validate a full OKF v0.3 directory tree via @okf-kb/okf-core
+  sync       plugins | list | add <type> | test <connId> | run <connId> | logs <connId> | delete <connId>
+             Manage external connector sync pipelines (GitHub, GitLab, Feishu/Lark, custom plugins)
   mcp        install <claude|cursor|codex|antigravity> [--dry-run] [--project <path>]
              serve (local stdio-to-Remote-HTTP MCP bridge to <serverUrl>/mcp)
 
@@ -73,6 +76,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   read: readCommand,
   ask: askCommand,
   pull: pullCommand,
+  sync: syncCommand,
   mcp: mcpCommand,
 };
 

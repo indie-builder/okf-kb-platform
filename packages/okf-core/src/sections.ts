@@ -302,7 +302,7 @@ function extractSourcePaths(fields: Record<string, unknown>): string[] {
     if (typeof resource !== "string" || !resource.trim()) return [];
     return [
       resource
-        .replace(/^(?:repo|doc|web):\/\//u, "")
+        .replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "")
         .split("#", 1)[0]
         .replaceAll("\\", "/")
         .replace(/^\.\//u, "")

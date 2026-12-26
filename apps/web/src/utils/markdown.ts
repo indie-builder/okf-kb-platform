@@ -93,6 +93,53 @@ function isSafeUrl(href: string): boolean {
   return true;
 }
 
+export interface MarkdownTocItem {
+  depth: 2 | 3;
+  text: string;
+  slug: string;
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+export function extractMarkdownToc(markdown: string): MarkdownTocItem[] {
+  const body = stripFrontmatter(markdown);
+  const seenSlugs = new Map<string, number>();
+  const items: MarkdownTocItem[] = [];
+  const renderer = new Renderer();
+
+  renderer.heading = function ({ tokens, depth }) {
+    const html = this.parser.parseInline(tokens);
+    const plain = html.replace(/<[^>]+>/g, "");
+    const base = slugifyHeading(plain) || `section-${depth}`;
+    const count = seenSlugs.get(base) ?? 0;
+    seenSlugs.set(base, count + 1);
+    const slug = count === 0 ? base : `${base}-${count}`;
+    if (depth === 2 || depth === 3) {
+      items.push({
+        depth,
+        text: decodeHtmlEntities(plain).trim(),
+        slug,
+      });
+    }
+    return "";
+  };
+
+  const instance = new Marked({
+    gfm: true,
+    breaks: false,
+    renderer,
+  });
+  instance.parse(body, { async: false });
+  return items;
+}
+
 export function renderMarkdownHtml(markdown: string): string {
   const body = stripFrontmatter(markdown);
   const seenSlugs = new Map<string, number>();
@@ -174,13 +221,13 @@ export function resolveRelativeWikiPath(
 }
 
 export function formatRelativeTime(iso?: string): string {
-  if (!iso) return "Never";
+  if (!iso) return "从未";
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return iso;
   const diffSec = Math.floor((Date.now() - time) / 1000);
-  if (diffSec < 60) return "Just now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)}d ago`;
-  return new Date(time).toLocaleDateString();
+  if (diffSec < 60) return "刚刚";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
+  return new Date(time).toLocaleDateString("zh-CN");
 }
