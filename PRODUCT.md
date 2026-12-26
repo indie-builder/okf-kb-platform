@@ -16,7 +16,7 @@ Users operate in high-ambient-light office and engineering workstations across d
 
 OKF-KB unifies enterprise knowledge operations and direct reading under a signature **「B 端知识治理 + 一键沉浸文档阅读」(Operate + Read Dual-Surface)** architecture modeled on a three-level Project-centric B-end Console:
 
-- **Level 1 — 项目维度（Project = Workspace）**: Persistent dark-carbon (`#0F0F10`) project sidebar with Project Switcher, New Project modal, global `⌘K` cross-KB search trigger, live `/health/ready` status indicator, and 4 project-level spaces:
+- **Level 1 — 项目维度（Project = Workspace）**: Persistent dark-carbon (`#0F0F10`) collapsible project sidebar (`232px` ⇄ `56px` icon rail) with Project Switcher, New KB/Project modals, collapsible project KB tree, live `/health/ready` status indicator, and 4 project-level spaces:
   1. `知识库体系` (`/projects/:wsId/kbs`, default landing view)
   2. `跨库智能问答` (`/projects/:wsId/chat`, multi-KB Claude Agent SDK streaming chat with KB scope checkboxes & clickable citations)
   3. `项目治理` (`/projects/:wsId/governance`, tabbed RBAC members, one-time API keys, MCP/CLI quickstart, and paginated Audit Logs)
@@ -25,7 +25,7 @@ OKF-KB unifies enterprise knowledge operations and direct reading under a signat
 - **Level 3 — 单知识库工作台（`KnowledgeBaseDetailView`, `/projects/:wsId/kbs/:kbId`）**: Scoped breadcrumb + 5-tab workbench putting **`OKF 知识文档` (Tab #1)** first, followed by `资料与数据源` (#2), `知识图谱` (#3), `检索实验室` (#4), and `知识库设置` (#5).
 
 1. **Operate Mode** (Project Sidebar, KB Overview Grid, Sources & Compile Jobs, Cross-KB Agent Q&A, Single-KB Search Lab, Knowledge Graph, Governance & System Monitor): Task completion, scannability, dense operational tables, transparent subsystem health (`/health/ready`), and predictable keyboard-first controls lead.
-2. **Read Mode & Immersive Focus Mode** (3-Column Editorial OKF Docs Portal, Provenance Drawer, Graph Node Reader): Calm, high-contrast reading column (`74ch` max measure, `15px` prose, `1.72` line-height) framed by Left OKF Directory Tree (`272px`), structured OKF v0.3 metadata (`type`, `status`, `verified`, `generated`, `sources`, and Grounded Claims), and Right Compact On-This-Page Outline Rail (`244px`, extracted H2/H3 TOC + Claims summary + Related/Backlink pages). One-click **「沉浸阅读」** (with `Esc` exit) hides the outer B-end sidebar and KB detail header chrome, turning any KB into a pure distraction-free documentation portal.
+2. **Read Mode & Immersive Focus Mode** (3-Column Editorial OKF Docs Portal, Provenance Drawer, Graph Node Reader): Calm, high-contrast reading column (`72ch` max measure, `15px` prose, `1.72` line-height) framed by an independently collapsible Left OKF Directory Tree (`240px`) and Right Linear Property Inspector & Outline Rail (`252px`, structured OKF v0.3 metadata + extracted H2/H3 TOC + Claims summary + Related/Backlink pages). One-click **「沉浸阅读」** hides the outer B-end sidebar and KB detail header chrome, turning any KB into a pure distraction-free documentation portal.
 
 ## Core Capabilities & Durable Invariants
 

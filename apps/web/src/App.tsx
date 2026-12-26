@@ -4,14 +4,14 @@ import {
   ChevronRight,
   FolderKanban,
   MessageSquareText,
-  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
-  Search,
   Shield,
   SquarePen,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   createKb,
   createWorkspace,
@@ -19,7 +19,6 @@ import {
   listKbs,
   listWorkspaces,
 } from "@/api";
-import { CommandSearchDialog } from "@/components/CommandSearchDialog";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
 import { Button } from "@/components/ui/button";
 import {
@@ -73,6 +72,15 @@ import { SystemMonitorView } from "@/views/SystemMonitorView";
 
 const STORAGE_CONFIG_KEY = "okf_kb_api_config_v1";
 const STORAGE_WS_KEY = "okf_kb_active_workspace_v1";
+const STORAGE_SIDEBAR_KEY = "okf_kb_sidebar_collapsed_v1";
+
+function loadInitialSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(STORAGE_SIDEBAR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 const KB_MODE_ITEMS = [
   { value: "hybrid", label: "混合库 (hybrid)" },
@@ -99,13 +107,6 @@ function loadInitialConfig(): ApiConfig {
   }
 }
 
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
-
 export function App() {
   const [config, setConfig] = useState<ApiConfig>(() => loadInitialConfig());
   const [health, setHealth] = useState<HealthReadyResponse | null>(null);
@@ -125,9 +126,10 @@ export function App() {
   const [overviewTick, setOverviewTick] = useState(0);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    loadInitialSidebarCollapsed(),
+  );
   const [kbTreeOpen, setKbTreeOpen] = useState(true);
-  const [cmdSearchOpen, setCmdSearchOpen] = useState(false);
   const [immersiveReader, setImmersiveReader] = useState(false);
 
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -141,9 +143,6 @@ export function App() {
   const [newKbLang, setNewKbLang] = useState("zh-CN");
   const [newKbDesc, setNewKbDesc] = useState("");
   const [creatingKb, setCreatingKb] = useState(false);
-
-  const gChordTimerRef = useRef<number | null>(null);
-  const gChordActiveRef = useRef(false);
 
   const navigate = useCallback((next: AppRoute, replace = false) => {
     const nextUrl = buildAppUrl(next);
@@ -182,92 +181,6 @@ export function App() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
-
-  useEffect(() => {
-    const clearChord = () => {
-      gChordActiveRef.current = false;
-      if (gChordTimerRef.current !== null) {
-        window.clearTimeout(gChordTimerRef.current);
-        gChordTimerRef.current = null;
-      }
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isEditableElement(event.target)) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (
-        createProjectOpen ||
-        createKbOpen ||
-        cmdSearchOpen ||
-        document.querySelector('[role="dialog"], [role="alertdialog"]')
-      ) {
-        return;
-      }
-
-      const key = event.key.toLowerCase();
-
-      if (gChordActiveRef.current) {
-        clearChord();
-        if (key === "k") {
-          event.preventDefault();
-          navigate({ section: "kbs", wsId: route.wsId });
-          return;
-        }
-        if (key === "c") {
-          event.preventDefault();
-          navigate({ section: "chat", wsId: route.wsId });
-          return;
-        }
-        if (key === "g") {
-          event.preventDefault();
-          navigate({
-            section: "governance",
-            wsId: route.wsId,
-            govTab: "members",
-          });
-          return;
-        }
-        if (key === "s") {
-          event.preventDefault();
-          navigate({ section: "system", wsId: route.wsId });
-          return;
-        }
-      }
-
-      if (event.key === "[") {
-        event.preventDefault();
-        if (window.innerWidth <= 860) {
-          setSidebarOpen((prev) => !prev);
-        } else {
-          setSidebarCollapsed((prev) => !prev);
-        }
-        return;
-      }
-
-      if (key === "c" && !event.shiftKey) {
-        event.preventDefault();
-        setCreateKbOpen(true);
-        return;
-      }
-
-      if (key === "g" && !event.shiftKey) {
-        gChordActiveRef.current = true;
-        if (gChordTimerRef.current !== null) {
-          window.clearTimeout(gChordTimerRef.current);
-        }
-        gChordTimerRef.current = window.setTimeout(() => {
-          gChordActiveRef.current = false;
-          gChordTimerRef.current = null;
-        }, 800);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      clearChord();
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [createProjectOpen, createKbOpen, cmdSearchOpen, navigate, route.wsId]);
 
   const notify = useCallback(
     (message: string, tone: "info" | "success" | "error" = "info") => {
@@ -427,6 +340,17 @@ export function App() {
     });
   };
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_SIDEBAR_KEY,
+        sidebarCollapsed ? "1" : "0",
+      );
+    } catch {
+      return;
+    }
+  }, [sidebarCollapsed]);
+
   const toggleSidebar = () => {
     if (window.innerWidth <= 860) {
       setSidebarOpen((prev) => !prev);
@@ -443,19 +367,19 @@ export function App() {
             variant="ghost"
             size="icon-sm"
             onClick={toggleSidebar}
-            aria-label={sidebarCollapsed ? "展开左侧栏" : "收起左侧栏"}
+            aria-label={sidebarCollapsed ? "展开左侧菜单栏" : "收起左侧菜单栏"}
+            aria-expanded={!sidebarCollapsed}
           >
-            <PanelLeft size={15} aria-hidden="true" />
+            {sidebarCollapsed ? (
+              <PanelLeftOpen size={15} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={15} aria-hidden="true" />
+            )}
           </Button>
         }
       />
       <TooltipContent>
-        <span className="inline-flex items-center gap-1.5">
-          <span>{sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}</span>
-          <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
-            [
-          </kbd>
-        </span>
+        {sidebarCollapsed ? "展开左侧菜单" : "收起左侧菜单"}
       </TooltipContent>
     </Tooltip>
   );
@@ -463,7 +387,6 @@ export function App() {
   const navItems: Array<{
     key: "kbs" | "chat" | "governance" | "system";
     label: string;
-    shortcut: string;
     icon: React.ReactNode;
     active: boolean;
     onClick: () => void;
@@ -471,7 +394,6 @@ export function App() {
     {
       key: "kbs",
       label: "知识库体系",
-      shortcut: "G K",
       icon: <FolderKanban size={15} aria-hidden="true" />,
       active: route.section === "kbs",
       onClick: () => {
@@ -482,7 +404,6 @@ export function App() {
     {
       key: "chat",
       label: "跨库智能问答",
-      shortcut: "G C",
       icon: <MessageSquareText size={15} aria-hidden="true" />,
       active: route.section === "chat",
       onClick: () => {
@@ -493,7 +414,6 @@ export function App() {
     {
       key: "governance",
       label: "项目治理",
-      shortcut: "G G",
       icon: <Shield size={15} aria-hidden="true" />,
       active: route.section === "governance",
       onClick: () => {
@@ -508,7 +428,6 @@ export function App() {
     {
       key: "system",
       label: "系统与监控",
-      shortcut: "G S",
       icon: <Activity size={15} aria-hidden="true" />,
       active: route.section === "system",
       onClick: () => {
@@ -531,273 +450,364 @@ export function App() {
         isImmersive ? "bg-card" : "bg-[#0F0F10]",
       )}
     >
-      {!isImmersive && !sidebarCollapsed && (
+      {!isImmersive && (
         <aside
           data-chrome="dark"
           className={cn(
-            "flex h-full w-[232px] shrink-0 flex-col bg-[#0F0F10] text-sidebar-foreground transition-transform duration-150 max-[860px]:fixed max-[860px]:inset-y-0 max-[860px]:left-0 max-[860px]:z-35 max-[860px]:border-r max-[860px]:border-[#262626]",
+            "flex h-full shrink-0 flex-col bg-[#0F0F10] text-sidebar-foreground transition-[width,transform] duration-150 ease-out max-[860px]:fixed max-[860px]:inset-y-0 max-[860px]:left-0 max-[860px]:z-35 max-[860px]:w-[232px] max-[860px]:border-r max-[860px]:border-[#262626]",
+            sidebarCollapsed ? "min-[861px]:w-[56px]" : "min-[861px]:w-[232px]",
             sidebarOpen
               ? "max-[860px]:translate-x-0"
               : "max-[860px]:-translate-x-full",
           )}
         >
-          <div className="flex h-11 shrink-0 items-center gap-1.5 px-2.5 pt-1">
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 32 32"
-              fill="none"
-              className="shrink-0"
-              aria-hidden="true"
-            >
-              <rect
-                width="32"
-                height="32"
-                rx="8"
-                fill="#161617"
-                stroke="#303032"
-                strokeWidth="1.2"
-              />
-              <rect
-                x="6.5"
-                y="7.5"
-                width="7.5"
-                height="17"
-                rx="2.5"
-                fill="#3782FF"
-              />
-              <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
-              <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
-              <path
-                d="M14 11.5H17.5M14 20.5H17.5"
-                stroke="#3E3E3F"
-                strokeWidth="1.65"
-                strokeLinecap="round"
-              />
-            </svg>
-
-            <div className="min-w-0 flex-1">
-              <Select
-                items={workspaceItems}
-                value={activeWorkspace?.id ?? route.wsId}
-                onValueChange={(val) => {
-                  if (typeof val === "string" && val) switchWorkspace(val);
-                }}
-              >
-                <SelectTrigger
-                  tone="sidebar"
-                  aria-label="切换当前项目"
-                  className="h-7 border-transparent bg-transparent px-1.5 text-[13px] font-semibold hover:bg-[#1C1C1D]"
+          {sidebarCollapsed ? (
+            <div className="hidden h-full flex-col items-center py-2 min-[861px]:flex">
+              <div className="flex h-9 w-full items-center justify-center">
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 32 32"
+                  fill="none"
+                  aria-hidden="true"
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {workspaceItems.map((ws) => (
-                    <SelectItem key={ws.value} value={ws.value}>
-                      {ws.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                  <rect
+                    width="32"
+                    height="32"
+                    rx="8"
+                    fill="#161617"
+                    stroke="#303032"
+                    strokeWidth="1.2"
+                  />
+                  <rect
+                    x="6.5"
+                    y="7.5"
+                    width="7.5"
+                    height="17"
+                    rx="2.5"
+                    fill="#3782FF"
+                  />
+                  <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
+                  <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
+                  <path
+                    d="M14 11.5H17.5M14 20.5H17.5"
+                    stroke="#3E3E3F"
+                    strokeWidth="1.65"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
+
+              <div className="mt-1 flex flex-col items-center gap-1.5">
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-8 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                        onClick={() => setSidebarCollapsed(false)}
+                        aria-label="展开侧边菜单"
+                      >
+                        <PanelLeftOpen size={15} aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent side="right">展开菜单栏</TooltipContent>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-8 border border-[#303032] bg-[#161617] text-white hover:bg-[#262626]"
+                        onClick={() => setCreateKbOpen(true)}
+                        aria-label="新建知识库"
+                      >
+                        <SquarePen size={14} aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent side="right">新建知识库</TooltipContent>
+                </Tooltip>
+              </div>
+
+              <div className="my-2.5 h-px w-6 bg-[#262626]" />
+
+              <nav
+                aria-label="折叠导航菜单"
+                className="flex flex-1 flex-col items-center gap-1"
+              >
+                {navItems.map((item) => (
+                  <Tooltip key={item.key}>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={item.label}
+                          className={cn(
+                            "size-8 rounded-lg border border-transparent text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                            item.active &&
+                              "border-[#303032] bg-[#1C1C1D] text-white [&>svg]:text-[#3782FF]",
+                          )}
+                          onClick={item.onClick}
+                        >
+                          {item.icon}
+                        </Button>
+                      }
+                    />
+                    <TooltipContent side="right">{item.label}</TooltipContent>
+                  </Tooltip>
+                ))}
+              </nav>
+
+              <div className="flex flex-col items-center gap-2 pt-2">
+                <ConnectionPopover
+                  tone="sidebar"
+                  compact
+                  config={config}
+                  health={health}
+                  healthError={healthError}
+                  checkingHealth={checkingHealth}
+                  onSave={handleSaveConfig}
+                  onRecheck={() => void runHealthCheck()}
+                />
+              </div>
             </div>
+          ) : null}
 
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                    onClick={() => setCmdSearchOpen(true)}
-                    aria-label="全局跨库检索"
-                  >
-                    <Search size={14} aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <TooltipContent>
-                <span className="inline-flex items-center gap-1.5">
-                  <span>跨库检索</span>
-                  <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
-                    ⌘K
-                  </kbd>
-                </span>
-              </TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-7 border border-[#303032] bg-[#161617] text-white hover:bg-[#262626]"
-                    onClick={() => setCreateKbOpen(true)}
-                    aria-label="新建知识库"
-                  >
-                    <SquarePen size={13} aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <TooltipContent>
-                <span className="inline-flex items-center gap-1.5">
-                  <span>新建知识库</span>
-                  <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
-                    C
-                  </kbd>
-                </span>
-              </TooltipContent>
-            </Tooltip>
-
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="hidden size-7 text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
-              onClick={() => setSidebarOpen(false)}
-              aria-label="关闭侧边栏"
-            >
-              <X size={15} aria-hidden="true" />
-            </Button>
-          </div>
-
-          <nav
-            aria-label="项目主导航"
-            className="flex flex-col gap-0.5 px-2 pt-2"
+          <div
+            className={cn(
+              "flex h-full flex-col",
+              sidebarCollapsed && "min-[861px]:hidden",
+            )}
           >
-            {navItems.map((item) => (
-              <Tooltip key={item.key}>
+            <div className="flex h-11 shrink-0 items-center gap-1 px-2.5 pt-1">
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 32 32"
+                fill="none"
+                className="shrink-0"
+                aria-hidden="true"
+              >
+                <rect
+                  width="32"
+                  height="32"
+                  rx="8"
+                  fill="#161617"
+                  stroke="#303032"
+                  strokeWidth="1.2"
+                />
+                <rect
+                  x="6.5"
+                  y="7.5"
+                  width="7.5"
+                  height="17"
+                  rx="2.5"
+                  fill="#3782FF"
+                />
+                <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
+                <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
+                <path
+                  d="M14 11.5H17.5M14 20.5H17.5"
+                  stroke="#3E3E3F"
+                  strokeWidth="1.65"
+                  strokeLinecap="round"
+                />
+              </svg>
+
+              <div className="min-w-0 flex-1">
+                <Select
+                  items={workspaceItems}
+                  value={activeWorkspace?.id ?? route.wsId}
+                  onValueChange={(val) => {
+                    if (typeof val === "string" && val) switchWorkspace(val);
+                  }}
+                >
+                  <SelectTrigger
+                    tone="sidebar"
+                    aria-label="切换当前项目"
+                    className="h-7 border-transparent bg-transparent px-1.5 text-[13px] font-semibold hover:bg-[#1C1C1D]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {workspaceItems.map((ws) => (
+                      <SelectItem key={ws.value} value={ws.value}>
+                        {ws.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <Tooltip>
                 <TooltipTrigger
                   render={
                     <Button
                       variant="ghost"
-                      className={cn(
-                        "h-7 w-full justify-start gap-2 rounded-lg border border-transparent px-2 text-[13px] font-medium text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                        item.active &&
-                          "border-[#303032] bg-[#1C1C1D] text-white [&>svg]:text-[#3782FF]",
-                      )}
-                      onClick={item.onClick}
+                      size="icon-sm"
+                      className="size-7 border border-[#303032] bg-[#161617] text-white hover:bg-[#262626]"
+                      onClick={() => setCreateKbOpen(true)}
+                      aria-label="新建知识库"
                     >
-                      {item.icon}
-                      <span className="min-w-0 flex-1 truncate text-left">
-                        {item.label}
-                      </span>
+                      <SquarePen size={13} aria-hidden="true" />
                     </Button>
                   }
                 />
-                <TooltipContent side="right">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span>{item.label}</span>
-                    <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
-                      {item.shortcut}
-                    </kbd>
-                  </span>
-                </TooltipContent>
+                <TooltipContent>新建知识库</TooltipContent>
               </Tooltip>
-            ))}
-          </nav>
 
-          <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden px-2">
-            <Collapsible
-              open={kbTreeOpen}
-              onOpenChange={setKbTreeOpen}
-              className="flex min-h-0 flex-1 flex-col border-0 bg-transparent"
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
+                      onClick={() => setSidebarCollapsed(true)}
+                      aria-label="收起侧边菜单"
+                    >
+                      <PanelLeftClose size={14} aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <TooltipContent>收起菜单栏</TooltipContent>
+              </Tooltip>
+
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="hidden size-7 text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
+                onClick={() => setSidebarOpen(false)}
+                aria-label="关闭侧边栏"
+              >
+                <X size={15} aria-hidden="true" />
+              </Button>
+            </div>
+
+            <nav
+              aria-label="项目主导航"
+              className="flex flex-col gap-0.5 px-2 pt-2"
             >
-              <div className="flex items-center justify-between gap-1 px-1 py-1">
-                <CollapsibleTrigger className="flex-1 rounded-md px-1 py-0.5 text-[11px] font-medium text-white/55 hover:bg-[#1C1C1D] hover:text-white/90">
-                  {kbTreeOpen ? (
-                    <ChevronDown size={12} aria-hidden="true" />
-                  ) : (
-                    <ChevronRight size={12} aria-hidden="true" />
-                  )}
-                  <span>项目知识库</span>
-                  <span className="ml-1 font-mono text-[10px] tabular-nums text-white/40">
-                    {kbs.length}
-                  </span>
-                </CollapsibleTrigger>
+              {navItems.map((item) => (
                 <Button
+                  key={item.key}
                   variant="ghost"
-                  size="icon-sm"
-                  className="size-5 text-white/50 hover:bg-[#1C1C1D] hover:text-white"
-                  onClick={() => setCreateProjectOpen(true)}
-                  aria-label="新建项目"
+                  className={cn(
+                    "h-7 w-full justify-start gap-2 rounded-lg border border-transparent px-2 text-[13px] font-medium text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                    item.active &&
+                      "border-[#303032] bg-[#1C1C1D] text-white [&>svg]:text-[#3782FF]",
+                  )}
+                  onClick={item.onClick}
                 >
-                  <Plus size={12} aria-hidden="true" />
+                  {item.icon}
+                  <span className="min-w-0 flex-1 truncate text-left">
+                    {item.label}
+                  </span>
                 </Button>
-              </div>
+              ))}
+            </nav>
 
-              <CollapsiblePanel className="min-h-0 flex-1 overflow-y-auto border-0 bg-transparent p-0">
-                {kbs.length === 0 ? (
-                  <div className="px-2 py-2 text-xs text-white/40">
-                    暂无知识库
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-0.5 pt-0.5 pb-2">
-                    {kbs.map((kb) => {
-                      const isActiveKb =
-                        route.section === "kb-detail" && route.kbId === kb.id;
-                      const pageCount = kb.pageCount ?? 0;
-                      return (
-                        <Button
-                          key={kb.id}
-                          variant="ghost"
-                          className={cn(
-                            "h-7 w-full justify-start gap-2 rounded-lg border border-transparent px-2 text-[13px] font-normal text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                            isActiveKb &&
-                              "border-[#303032] bg-[#1C1C1D] font-medium text-white",
-                          )}
-                          onClick={() => {
-                            navigate({
-                              section: "kb-detail",
-                              wsId: route.wsId,
-                              kbId: kb.id,
-                              kbTab: pageCount > 0 ? "wiki" : "sources",
-                            });
-                            setSidebarOpen(false);
-                          }}
-                        >
-                          <span
-                            className="size-1.5 shrink-0 rounded-full"
-                            style={{
-                              backgroundColor:
-                                pageCount > 0 ? "#00C352" : "#3782FF",
+            <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden px-2">
+              <Collapsible
+                open={kbTreeOpen}
+                onOpenChange={setKbTreeOpen}
+                className="flex min-h-0 flex-1 flex-col border-0 bg-transparent"
+              >
+                <div className="flex items-center justify-between gap-1 px-1 py-1">
+                  <CollapsibleTrigger className="flex-1 rounded-md px-1 py-0.5 text-[11px] font-medium text-white/55 hover:bg-[#1C1C1D] hover:text-white/90">
+                    {kbTreeOpen ? (
+                      <ChevronDown size={12} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={12} aria-hidden="true" />
+                    )}
+                    <span>项目知识库</span>
+                    <span className="ml-1 font-mono text-[10px] tabular-nums text-white/40">
+                      {kbs.length}
+                    </span>
+                  </CollapsibleTrigger>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-5 text-white/50 hover:bg-[#1C1C1D] hover:text-white"
+                    onClick={() => setCreateProjectOpen(true)}
+                    aria-label="新建项目"
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                  </Button>
+                </div>
+
+                <CollapsiblePanel className="min-h-0 flex-1 overflow-y-auto border-0 bg-transparent p-0">
+                  {kbs.length === 0 ? (
+                    <div className="px-2 py-2 text-xs text-white/40">
+                      暂无知识库
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-0.5 pt-0.5 pb-2">
+                      {kbs.map((kb) => {
+                        const isActiveKb =
+                          route.section === "kb-detail" && route.kbId === kb.id;
+                        const pageCount = kb.pageCount ?? 0;
+                        return (
+                          <Button
+                            key={kb.id}
+                            variant="ghost"
+                            className={cn(
+                              "h-7 w-full justify-start gap-2 rounded-lg border border-transparent px-2 text-[13px] font-normal text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                              isActiveKb &&
+                                "border-[#303032] bg-[#1C1C1D] font-medium text-white",
+                            )}
+                            onClick={() => {
+                              navigate({
+                                section: "kb-detail",
+                                wsId: route.wsId,
+                                kbId: kb.id,
+                                kbTab: pageCount > 0 ? "wiki" : "sources",
+                              });
+                              setSidebarOpen(false);
                             }}
-                            aria-hidden="true"
-                          />
-                          <span className="min-w-0 flex-1 truncate text-left">
-                            {kb.name}
-                          </span>
-                          <span className="font-mono text-[11px] tabular-nums text-white/45">
-                            {pageCount}
-                          </span>
-                        </Button>
-                      );
-                    })}
-                  </div>
-                )}
-              </CollapsiblePanel>
-            </Collapsible>
-          </div>
+                          >
+                            <span
+                              className="size-1.5 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor:
+                                  pageCount > 0 ? "#00C352" : "#3782FF",
+                              }}
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 flex-1 truncate text-left">
+                              {kb.name}
+                            </span>
+                            <span className="font-mono text-[11px] tabular-nums text-white/45">
+                              {pageCount}
+                            </span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </CollapsiblePanel>
+              </Collapsible>
+            </div>
 
-          <div className="flex flex-col gap-1.5 border-t border-[#1E1E20] px-2.5 py-2.5">
-            <ConnectionPopover
-              tone="sidebar"
-              config={config}
-              health={health}
-              healthError={healthError}
-              checkingHealth={checkingHealth}
-              onSave={handleSaveConfig}
-              onRecheck={() => void runHealthCheck()}
-            />
-            <div className="flex items-center justify-between px-1 text-[11px] text-white/45">
-              <span className="font-mono">OKF v0.3</span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="rounded border border-[#303032] bg-[#161617] px-1 py-0.5 font-mono text-[10px] text-white/65">
-                  ⌘K
-                </kbd>
-                <kbd className="rounded border border-[#303032] bg-[#161617] px-1 py-0.5 font-mono text-[10px] text-white/65">
-                  [
-                </kbd>
-              </span>
+            <div className="flex flex-col gap-1.5 border-t border-[#1E1E20] px-2.5 py-2.5">
+              <ConnectionPopover
+                tone="sidebar"
+                config={config}
+                health={health}
+                healthError={healthError}
+                checkingHealth={checkingHealth}
+                onSave={handleSaveConfig}
+                onRecheck={() => void runHealthCheck()}
+              />
+              <div className="flex items-center justify-between px-1 text-[11px] text-white/45">
+                <span className="font-mono">OKF-KB · v0.3</span>
+              </div>
             </div>
           </div>
         </aside>
@@ -807,10 +817,7 @@ export function App() {
         className={cn(
           "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card",
           !isImmersive &&
-            cn(
-              "my-2 mr-2 rounded-xl border border-[#262626] shadow-sm max-[860px]:m-0 max-[860px]:rounded-none max-[860px]:border-0",
-              sidebarCollapsed ? "ml-2" : "ml-0",
-            ),
+            "my-2 mr-2 ml-0 rounded-xl border border-[#262626] shadow-sm max-[860px]:m-0 max-[860px]:rounded-none max-[860px]:border-0",
         )}
       >
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -844,7 +851,6 @@ export function App() {
                 immersive={isImmersive}
                 sidebarToggle={sidebarToggleButton}
                 onToggleImmersive={() => setImmersiveReader((prev) => !prev)}
-                onOpenSearch={() => setCmdSearchOpen(true)}
                 onChangeTab={(kbTab: KbDetailTab) =>
                   navigate({
                     ...route,
@@ -931,14 +937,6 @@ export function App() {
           )}
         </main>
       </div>
-
-      <CommandSearchDialog
-        open={cmdSearchOpen}
-        onOpenChange={setCmdSearchOpen}
-        config={config}
-        workspace={activeWorkspace}
-        onSelectHit={openKbPageFromAnywhere}
-      />
 
       <Dialog open={createProjectOpen} onOpenChange={setCreateProjectOpen}>
         <DialogBackdrop />

@@ -32,6 +32,7 @@ interface ConnectionPopoverProps {
   healthError: string | null;
   checkingHealth: boolean;
   tone?: "default" | "sidebar";
+  compact?: boolean;
   onSave: (next: ApiConfig) => void;
   onRecheck: () => void;
 }
@@ -75,6 +76,7 @@ export function ConnectionPopover({
   healthError,
   checkingHealth,
   tone = "default",
+  compact = false,
   onSave,
   onRecheck,
 }: ConnectionPopoverProps) {
@@ -106,10 +108,12 @@ export function ConnectionPopover({
       <PopoverTrigger
         aria-label="服务连接与就绪状态"
         className={cn(
-          "inline-flex cursor-pointer items-center justify-between gap-2 rounded-[10px] border px-2.5 text-[13px] font-medium outline-none transition-[border-color,background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-          tone === "sidebar"
-            ? "h-9 w-full border-[#303032] bg-[#161617] text-white/85 hover:border-[#3E3E3F] hover:bg-[#1C1C1D] hover:text-white"
-            : "h-8 border-border bg-background text-foreground/80 hover:border-input hover:bg-card hover:text-foreground",
+          "inline-flex cursor-pointer items-center rounded-[10px] border text-[13px] font-medium outline-none transition-[border-color,background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+          compact
+            ? "size-8 justify-center border-[#303032] bg-[#161617] text-white/85 hover:border-[#3E3E3F] hover:bg-[#1C1C1D]"
+            : tone === "sidebar"
+              ? "h-8 w-full justify-between gap-2 border-[#303032] bg-[#161617] px-2.5 text-white/85 hover:border-[#3E3E3F] hover:bg-[#1C1C1D] hover:text-white"
+              : "h-8 justify-between gap-2 border-border bg-background px-2.5 text-foreground/80 hover:border-input hover:bg-card hover:text-foreground",
         )}
       >
         <span className="inline-flex min-w-0 items-center gap-2">
@@ -125,25 +129,29 @@ export function ConnectionPopover({
             }
             aria-hidden="true"
           />
-          <span className="truncate">
-            {isHealthy
-              ? "服务就绪"
-              : isDegraded
-                ? "服务降级"
-                : healthError
-                  ? "连接异常"
-                  : "检测中..."}
+          {!compact && (
+            <span className="truncate">
+              {isHealthy
+                ? "服务就绪"
+                : isDegraded
+                  ? "服务降级"
+                  : healthError
+                    ? "连接异常"
+                    : "检测中..."}
+            </span>
+          )}
+        </span>
+        {!compact && (
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] opacity-70">
+            <KeyRound size={11} aria-hidden="true" />
+            {health?.storageMode ?? "api"}
           </span>
-        </span>
-        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] opacity-70">
-          <KeyRound size={11} aria-hidden="true" />
-          {health?.storageMode ?? "api"}
-        </span>
+        )}
       </PopoverTrigger>
 
       <PopoverContent
-        align={tone === "sidebar" ? "start" : "end"}
-        side={tone === "sidebar" ? "top" : "bottom"}
+        align={compact ? "end" : tone === "sidebar" ? "start" : "end"}
+        side={compact ? "right" : tone === "sidebar" ? "top" : "bottom"}
       >
         <div className="flex items-center justify-between gap-2">
           <PopoverTitle>

@@ -214,24 +214,23 @@ A restrained monochromatic carbon-and-white ledger punctuated by calibrated Paye
 
 Full-viewport application shell (`height: 100%`, `overflow: hidden`) framed by `#0F0F10` dark carbon and driven by clean History API routes (`/projects/:wsId/kbs`, `/projects/:wsId/kbs/:kbId`, `/projects/:wsId/chat`, `/projects/:wsId/governance`, `/projects/:wsId/system`) with independent scroll regions per work pane:
 
-- **Outer Frame & Inset Floating Canvas**: Outer full-viewport `#0F0F10` frame holds a slim collapsible `232px` sidebar on the left and a floating **inset rounded workspace surface** (`my-2 mr-2 rounded-xl border border-[#262626] bg-[#FFFFFF] shadow-sm`) on the right. In **「沉浸阅读」 (Immersive Reader Focus Mode)**, the sidebar and outer margins collapse away so the OKF Docs Portal occupies 100% of the viewport cleanly.
-- **Level 1 Slim Collapsible Project Sidebar (`232px`, toggle via `[` or header button)**:
-  - Compact `44px` top row combining OKF-KB mark, Project Switcher (`@ui-sdk/react/select`), and two `28x28` quick triggers (`⌘K` Search + `C` New KB).
-  - Tight `28px`-row navigation items (`知识库体系`, `跨库智能问答`, `项目治理`, `系统与监控`) with `G K/C/G/S` keyboard chords.
+- **Outer Frame & Inset Floating Canvas**: Outer full-viewport `#0F0F10` frame holds a smooth click-to-collapse sidebar (`232px` expanded ⇄ `56px` icon rail, persisted in `localStorage`) on the left and a floating **inset rounded workspace surface** (`my-2 mr-2 ml-0 rounded-xl border border-[#262626] bg-[#FFFFFF] shadow-sm`) on the right. In **「沉浸阅读」 (Immersive Reader Focus Mode)**, the sidebar and outer margins collapse away so the OKF Docs Portal occupies 100% of the viewport cleanly.
+- **Level 1 Slim Collapsible Project Sidebar (`232px` ⇄ `56px` Icon Rail)**:
+  - Compact `44px` top row combining OKF-KB mark, Project Switcher (`@ui-sdk/react/select`), New KB button, and `PanelLeftClose`/`PanelLeftOpen` collapse/expand toggle.
+  - Tight `28px`-row navigation items (`知识库体系`, `跨库智能问答`, `项目治理`, `系统与监控`); when collapsed to `56px`, switches smoothly to a centered icon rail with right-side `@ui-sdk/react/tooltip` labels.
   - **Collapsible Project KB Tree (`@ui-sdk/react/collapsible`)**: Direct 1-click access to every Knowledge Base in the active project with `#00C352`/`#3782FF` status dots and tabular page counts.
-  - Compact footer hosting `/health/ready` `ConnectionPopover` + `⌘K` / `[` shortcut hints.
-- **Unified `44px` (`h-11`) Single-Line Top Context Bar**: Every view shares one compact `44px` border-bottom header hosting the sidebar toggle, breadcrumb/title, inline sub-tabs or view switchers, and at most one primary `#256FE8`/`#3782FF` `h-7` CTA.
+  - Compact footer hosting `/health/ready` `ConnectionPopover` (full pill when expanded, compact health-dot trigger when collapsed).
+- **Unified `44px` (`h-11`) Single-Line Top Context Bar**: Every view shares one compact `44px` border-bottom header hosting the sidebar collapse/expand button, breadcrumb/title, inline sub-tabs or view switchers, and at most one primary `#256FE8`/`#3782FF` `h-7` CTA.
 - **Level 2 Linear High-Density KB List (default) + Card Grid Toggle (`KnowledgeBaseListView`)**:
   - Sleek single-line inline telemetry bar (`bg-[#FAFAFB] border-b border-[#E7E7E7]`): `N 知识库 · M 可读文档 · K 数据源 · J Claims 漂移` + inline filter input & mode segmented filter.
   - **Default Linear List View**: `44px` rows separated by `1px` `#E7E7E7` hairlines (`hover:bg-[#F6F8FB]`) showing status dot, mode icon, KB name, 1-line description, hover/focus-revealed quick actions (`阅读文档`, `管理资料`, `编译`, `导出`, `删除`), and right-aligned tabular metadata (`N 文档 · M 源 · OKF v0.3 · updated`). Card Grid remains available via the `卡片` toggle.
 - **Level 3 Single-KB Workbench (`KnowledgeBaseDetailView`)**: Unified `44px` header integrating back link, KB breadcrumb, inline 5-tab navigation (`OKF 文档` #1, `资料与同步` #2, `知识图谱` #3, `检索实验` #4, `设置` #5), export, and compile actions.
 - **Work Panes**:
-  - **OKF 知识文档 (3-Column Docs Portal + Linear Property Inspector)**: `240px` left OKF directory tree (`bg-[#FAFAFB]`) + `72ch` calm center reading column + `252px` right **Linear Property Inspector Rail** (`>= 1280px`, `bg-[#FAFAFB]`) displaying key-value property rows (`状态`, `类型`, `校验`, `来源`, `版本`, `标签`, `证据源`) above `1px` hairlines separating **本页大纲 (H2/H3 TOC)** and **关联文档 / 反向引用**. Edit mode uses a 50/50 split editor + live preview above `1120px`.
+  - **OKF 知识文档 (3-Column Docs Portal + Linear Property Inspector)**: Independently collapsible `240px` left OKF directory tree (`bg-[#FAFAFB]`, toolbar `目录树` toggle) + `72ch` calm center reading column + independently collapsible `252px` right **Linear Property Inspector Rail** (`>= 1024px`, `bg-[#FAFAFB]`, toolbar `属性/大纲` toggle) displaying key-value property rows (`状态`, `类型`, `校验`, `来源`, `版本`, `标签`, `证据源`) above `1px` hairlines separating **本页大纲 (H2/H3 TOC)** and **关联文档 / 反向引用**. Edit mode uses a 50/50 split editor + live preview above `1120px`.
   - **资料与同步 (`SourcesJobsView` + `ExternalSyncPanel`)**: 3-tab workbench (`手动接入与数据源`, `外部平台同步` powered dynamically by `/api/v1/connectors/plugins`, and `编译任务与漂移`).
   - **知识图谱 (`GraphView`)**: Full-bleed Canvas 2D stage + `440px` (`360px` <= `1120px`) side-by-side Markdown reader.
   - **检索实验室 (`KbSearchLabView`) & 跨库智能问答 (`CrossKbChatView`)**: Single-KB Hybrid/BM25/Vector search with `ProvenanceDrawer`, and multi-KB streaming Claude Agent SDK chat with `256px` KB scope & session rail.
   - **项目治理 (`ProjectGovernanceView`) & 系统与监控 (`SystemMonitorView`)**: Inline 44px headers over RBAC members, one-time API keys, MCP/CLI quickstart, paginated Audit Logs, and `/health/ready` 5-probe monitor.
-- **Keyboard-First Shortcuts**: `⌘K`/`Ctrl+K` global cross-KB search, `[` toggle sidebar, `C` create KB, `Esc` exit immersive reader, and `G` then `K`/`C`/`G`/`S` section chords (all ignored inside editable inputs/dialogs).
 - **Spacing Rhythm**: `4px` base step (`44px` context headers and list rows, `28px` sidebar items, `8px` control gaps, `16px-20px` card padding).
 
 ## Elevation & Depth

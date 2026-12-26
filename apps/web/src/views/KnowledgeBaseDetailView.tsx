@@ -58,7 +58,6 @@ interface KnowledgeBaseDetailViewProps {
   immersive: boolean;
   sidebarToggle?: React.ReactNode;
   onToggleImmersive: () => void;
-  onOpenSearch: () => void;
   onChangeTab: (tab: KbDetailTab) => void;
   onBackToList: () => void;
   onOpenWikiPage: (page: string, section?: string) => void;
@@ -83,7 +82,6 @@ export function KnowledgeBaseDetailView({
   immersive,
   sidebarToggle,
   onToggleImmersive,
-  onOpenSearch,
   onChangeTab,
   onBackToList,
   onOpenWikiPage,
@@ -297,7 +295,6 @@ export function KnowledgeBaseDetailView({
             requestedSection={requestedSection}
             immersive={immersive}
             onToggleImmersive={onToggleImmersive}
-            onOpenSearch={onOpenSearch}
             onNotify={onNotify}
           />
         ) : activeTab === "sources" ? (

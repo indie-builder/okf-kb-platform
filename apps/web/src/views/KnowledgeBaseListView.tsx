@@ -39,11 +39,6 @@ import {
   SegmentedControlItem,
 } from "@/components/ui/segmented-control";
 import { Separator } from "@/components/ui/separator";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import type { KbDetailTab } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
@@ -250,24 +245,10 @@ export function KnowledgeBaseListView({
             />
           </Button>
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button size="xs" className="px-2.5" onClick={onOpenCreateKb}>
-                  <Plus size={13} aria-hidden="true" />
-                  新建知识库
-                </Button>
-              }
-            />
-            <TooltipContent>
-              <span className="inline-flex items-center gap-1.5">
-                <span>创建知识库</span>
-                <kbd className="rounded border border-[#3E3E3F] bg-[#1C1C1D] px-1 font-mono text-[10px]">
-                  C
-                </kbd>
-              </span>
-            </TooltipContent>
-          </Tooltip>
+          <Button size="xs" className="px-2.5" onClick={onOpenCreateKb}>
+            <Plus size={13} aria-hidden="true" />
+            新建知识库
+          </Button>
         </div>
       </header>
 
