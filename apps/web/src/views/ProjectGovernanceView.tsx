@@ -5,9 +5,10 @@ import {
   Copy,
   Ellipsis,
   KeyRound,
+  MoreHorizontal,
   Plus,
   RefreshCw,
-  Shield,
+  ScrollText,
   Terminal,
   Trash2,
   UserPlus,
@@ -27,17 +28,28 @@ import {
   updateWorkspaceMemberRole,
 } from "@/api";
 import {
+  PageHeader,
+  PageSettingBody,
+  PageSettingRow,
+  PageSettingSection,
+  PageShell,
+} from "@/components/layout/PageShell";
+import {
   AlertDialog,
   AlertDialogBackdrop,
   AlertDialogClose,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogBackdrop,
@@ -58,23 +70,17 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control";
+import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import type { GovernanceTab } from "@/lib/router";
-import { cn } from "@/lib/utils";
+import type { GovernanceSubView } from "@/lib/router";
 import type {
   ApiConfig,
   ApiKey,
@@ -85,14 +91,13 @@ import type {
   Workspace,
   WorkspaceMember,
 } from "@/types";
-import { formatRelativeTime } from "@/utils/markdown";
+import { formatRelativeTime, localizeAuditAction } from "@/utils/markdown";
 
 interface ProjectGovernanceViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
   kbs: KnowledgeBase[];
-  activeTab: GovernanceTab;
-  onChangeTab: (tab: GovernanceTab) => void;
+  activeView: GovernanceSubView;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -112,6 +117,12 @@ const ROLE_ITEMS = [
   { value: "viewer", label: "只读成员" },
 ];
 
+const PAGE_SIZE_ITEMS = [
+  { value: "25", label: "25 条/页" },
+  { value: "50", label: "50 条/页" },
+  { value: "100", label: "100 条/页" },
+];
+
 function initialsForMember(member: WorkspaceMember): string {
   const source = (member.name || member.email || member.userId).trim();
   if (!source) return "?";
@@ -122,18 +133,11 @@ function initialsForMember(member: WorkspaceMember): string {
   return source.slice(0, 2).toUpperCase();
 }
 
-const PAGE_SIZE_ITEMS = [
-  { value: "25", label: "25 条/页" },
-  { value: "50", label: "50 条/页" },
-  { value: "100", label: "100 条/页" },
-];
-
 export function ProjectGovernanceView({
   config,
   workspace,
   kbs,
-  activeTab,
-  onChangeTab,
+  activeView,
   onNotify,
 }: ProjectGovernanceViewProps) {
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
@@ -142,6 +146,8 @@ export function ProjectGovernanceView({
   const [memberEmail, setMemberEmail] = useState("");
   const [memberName, setMemberName] = useState("");
   const [memberRole, setMemberRole] = useState<RbacRole>("editor");
+  const [pendingRemoveMember, setPendingRemoveMember] =
+    useState<WorkspaceMember | null>(null);
 
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
@@ -149,6 +155,7 @@ export function ProjectGovernanceView({
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("");
   const [keyRole, setKeyRole] = useState<RbacRole>("editor");
+  const [pendingRevokeKey, setPendingRevokeKey] = useState<ApiKey | null>(null);
 
   const [mcpClient, setMcpClient] = useState<McpClientKind>("claude-code");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -344,7 +351,10 @@ okfkb mcp install cursor --dry-run`;
       await updateWorkspaceMemberRole(config, workspace.id, member.id, role);
       await loadMembers();
       void loadAudit();
-      onNotify(`已将 ${member.email} 角色调整为 ${role}`, "success");
+      onNotify(
+        `已将 ${member.email} 角色调整为 ${ROLE_LABELS[role] ?? role}`,
+        "success",
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "更新角色失败", "error");
     }
@@ -402,622 +412,572 @@ okfkb mcp install cursor --dry-run`;
   const totalPages = Math.max(1, auditPagination?.totalPages ?? 1);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="shrink-0 border-b border-border bg-card">
-        <div className="mx-auto max-w-[1360px] px-7 pt-5 pb-3 max-[860px]:px-4">
-          <h1 className="m-0 text-xl font-bold tracking-tight text-foreground">
-            项目治理 · {workspace?.name ?? "默认项目"}
-          </h1>
-          <p className="m-0 mt-1 text-[13px] text-muted-foreground">
-            管理当前项目的 RBAC 成员权限、API 密钥、Remote MCP / CLI
-            接入配置及全链路可追踪审计日志。
-          </p>
-        </div>
+    <PageShell>
+      {activeView === "members" ? (
+        <>
+          <PageHeader
+            icon={<Users size={16} />}
+            title="成员与权限 (RBAC)"
+            count={members.length}
+            meta={
+              <span className="text-[12px] text-[#6B7280]">
+                {workspace?.name ?? "默认项目"}
+              </span>
+            }
+            actions={
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={loadingMembers}
+                  onClick={() => void loadMembers()}
+                >
+                  <RefreshCw
+                    size={13}
+                    className={loadingMembers ? "animate-spin" : ""}
+                    aria-hidden="true"
+                  />
+                  刷新
+                </Button>
+                <Button size="sm" onClick={() => setAddMemberOpen(true)}>
+                  <UserPlus size={14} aria-hidden="true" />
+                  添加成员
+                </Button>
+              </>
+            }
+          />
 
-        <div className="mx-auto max-w-[1360px] px-7 max-[860px]:px-4">
-          <Tabs
-            className="h-11 overflow-x-auto"
-            value={activeTab}
-            onValueChange={(val) => {
-              if (
-                val === "members" ||
-                val === "keys" ||
-                val === "mcp" ||
-                val === "audit"
-              ) {
-                onChangeTab(val);
-              }
-            }}
-          >
-            <TabsList variant="underline" aria-label="项目治理导航">
-              <TabsTab value="members" variant="underline">
-                <Users size={14} aria-hidden="true" />
-                成员与权限 (RBAC)
-              </TabsTab>
-              <TabsTab value="keys" variant="underline">
-                <KeyRound size={14} aria-hidden="true" />
-                API 密钥
-              </TabsTab>
-              <TabsTab value="mcp" variant="underline">
-                <Workflow size={14} aria-hidden="true" />
-                MCP 与 CLI 接入
-              </TabsTab>
-              <TabsTab value="audit" variant="underline">
-                <Shield size={14} aria-hidden="true" />
-                审计日志
-              </TabsTab>
-            </TabsList>
-          </Tabs>
-        </div>
-      </header>
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6 max-[860px]:px-4">
-        <div className="mx-auto max-w-[1360px]">
-          <Tabs value={activeTab}>
-            <TabsPanel value="members">
-              <Card>
-                <CardHeader>
-                  <div className="inline-flex items-center gap-2">
-                    <Users size={15} aria-hidden="true" />
-                    <CardTitle>
-                      项目成员与 RBAC 角色 ({members.length})
-                    </CardTitle>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={loadingMembers}
-                      onClick={() => void loadMembers()}
-                    >
-                      <RefreshCw
-                        size={13}
-                        className={loadingMembers ? "animate-spin" : ""}
-                        aria-hidden="true"
-                      />
-                      刷新
-                    </Button>
-                    <Button size="sm" onClick={() => setAddMemberOpen(true)}>
-                      <UserPlus size={14} aria-hidden="true" />
-                      添加成员
-                    </Button>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  {loadingMembers ? (
-                    <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      正在加载项目成员...
-                    </div>
-                  ) : members.length === 0 ? (
-                    <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      当前项目暂无显式成员记录，点击右上角「添加成员」即可分配
-                      RBAC 权限。
-                    </div>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>成员</TableHead>
-                          <TableHead>邮箱</TableHead>
-                          <TableHead>RBAC 角色</TableHead>
-                          <TableHead>加入时间</TableHead>
-                          <TableHead className="text-right">操作</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {members.map((member) => (
-                          <TableRow key={member.id}>
-                            <TableCell>
-                              <div className="flex items-center gap-2.5">
-                                <span
-                                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[#E6F0FF] font-mono text-xs font-semibold text-[#1B5FD6]"
-                                  aria-hidden="true"
-                                >
-                                  {initialsForMember(member)}
-                                </span>
-                                <span className="font-semibold text-foreground">
-                                  {member.name || member.userId}
-                                </span>
-                              </div>
-                            </TableCell>
-                            <TableCell className="font-mono text-xs text-muted-foreground">
-                              {member.email}
-                            </TableCell>
-                            <TableCell>
-                              <Select
-                                items={ROLE_ITEMS}
-                                value={member.role}
-                                onValueChange={(val) => {
-                                  if (
-                                    val === "owner" ||
-                                    val === "admin" ||
-                                    val === "editor" ||
-                                    val === "viewer"
-                                  ) {
-                                    void handleRoleChange(member, val);
-                                  }
-                                }}
-                              >
-                                <SelectTrigger
-                                  aria-label={`修改 ${member.email} 的角色`}
-                                  className="w-[152px]"
-                                >
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {ROLE_ITEMS.map((item) => (
-                                    <SelectItem
-                                      key={item.value}
-                                      value={item.value}
-                                    >
-                                      {item.label}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </TableCell>
-                            <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
-                              {formatRelativeTime(member.createdAt)}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <AlertDialog>
-                                <AlertDialogTrigger
-                                  aria-label={`移除成员 ${member.email}`}
-                                  className={cn(
-                                    buttonVariants({
-                                      variant: "outline",
-                                      size: "icon-sm",
-                                    }),
-                                  )}
-                                >
-                                  <Trash2 size={13} aria-hidden="true" />
-                                </AlertDialogTrigger>
-                                <AlertDialogBackdrop />
-                                <AlertDialogContent>
-                                  <AlertDialogTitle>
-                                    移除成员「{member.email}」？
-                                  </AlertDialogTitle>
-                                  <AlertDialogDescription>
-                                    该成员将失去当前项目的访问权限（系统自动保护最后一位
-                                    owner 不被误删）。
-                                  </AlertDialogDescription>
-                                  <div className="flex justify-end gap-2">
-                                    <AlertDialogClose>取消</AlertDialogClose>
-                                    <AlertDialogClose
-                                      value="confirm"
-                                      destructive
-                                      data-agent-confirm={`从项目中移除成员 ${member.email}`}
-                                      onClick={() =>
-                                        void handleRemoveMember(member)
-                                      }
-                                    >
-                                      确认移除
-                                    </AlertDialogClose>
-                                  </div>
-                                </AlertDialogContent>
-                              </AlertDialog>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsPanel>
-
-            <TabsPanel value="keys">
-              <Card>
-                <CardHeader>
-                  <div className="inline-flex items-center gap-2">
-                    <KeyRound size={15} aria-hidden="true" />
-                    <CardTitle>项目 API 密钥 ({apiKeys.length})</CardTitle>
-                  </div>
-                  <Button size="sm" onClick={() => setCreateKeyOpen(true)}>
-                    <Plus size={14} aria-hidden="true" />
-                    创建 API 密钥
-                  </Button>
-                </CardHeader>
-                <CardContent>
-                  {createdSecret && (
-                    <div
-                      data-agent-hidden
-                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#9be8ba] bg-[#E6F9EE] px-4 py-3 text-[13px] text-[#007A33]"
-                    >
-                      <div className="min-w-0 break-all">
-                        <strong>新密钥明文（仅展示一次，请立即保存）：</strong>{" "}
-                        <code className="rounded border border-[#9be8ba] bg-white px-1.5 py-0.5 font-mono text-xs text-foreground">
-                          {createdSecret}
-                        </code>
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => void copyText("secret", createdSecret)}
-                      >
-                        <Copy size={12} aria-hidden="true" />
-                        复制密钥
-                      </Button>
-                    </div>
-                  )}
-
-                  {loadingKeys ? (
-                    <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      正在加载 API 密钥...
-                    </div>
-                  ) : apiKeys.length === 0 ? (
-                    <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      当前项目尚未创建 API 密钥，点击右上角「创建 API
-                      密钥」生成。
-                    </div>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>名称</TableHead>
-                          <TableHead>前缀</TableHead>
-                          <TableHead>权限角色</TableHead>
-                          <TableHead>创建时间</TableHead>
-                          <TableHead className="text-right">吊销</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {apiKeys.map((key) => (
-                          <TableRow key={key.id}>
-                            <TableCell className="font-semibold text-foreground">
-                              {key.name}
-                            </TableCell>
-                            <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
-                              {key.prefix}...
-                            </TableCell>
-                            <TableCell>
-                              <Badge variant="success">
-                                {ROLE_LABELS[key.role] ?? key.role}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
-                              {formatRelativeTime(key.createdAt)}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <AlertDialog>
-                                <AlertDialogTrigger
-                                  aria-label={`吊销密钥 ${key.name}`}
-                                  className={cn(
-                                    buttonVariants({
-                                      variant: "outline",
-                                      size: "icon-sm",
-                                    }),
-                                  )}
-                                >
-                                  <Trash2 size={13} aria-hidden="true" />
-                                </AlertDialogTrigger>
-                                <AlertDialogBackdrop />
-                                <AlertDialogContent>
-                                  <AlertDialogTitle>
-                                    吊销 API 密钥「{key.name}」？
-                                  </AlertDialogTitle>
-                                  <AlertDialogDescription>
-                                    吊销后使用 {key.prefix}...
-                                    的客户端将立即失去 REST 与 MCP 访问权限。
-                                  </AlertDialogDescription>
-                                  <div className="flex justify-end gap-2">
-                                    <AlertDialogClose>取消</AlertDialogClose>
-                                    <AlertDialogClose
-                                      value="confirm"
-                                      destructive
-                                      data-agent-confirm={`永久吊销 API 密钥 ${key.name}`}
-                                      onClick={() => void handleRevokeKey(key)}
-                                    >
-                                      确认吊销
-                                    </AlertDialogClose>
-                                  </div>
-                                </AlertDialogContent>
-                              </AlertDialog>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsPanel>
-
-            <TabsPanel value="mcp">
-              <div className="grid grid-cols-2 items-start gap-5 max-[1120px]:grid-cols-1">
-                <Card>
-                  <CardHeader>
-                    <div className="inline-flex items-center gap-2">
-                      <Workflow size={15} aria-hidden="true" />
-                      <CardTitle>Remote Streamable HTTP MCP 接入</CardTitle>
-                    </div>
-                    <Tabs
-                      value={mcpClient}
-                      onValueChange={(val) => {
-                        if (
-                          val === "claude-code" ||
-                          val === "cursor" ||
-                          val === "codex" ||
-                          val === "antigravity"
-                        ) {
-                          setMcpClient(val);
-                        }
-                      }}
-                    >
-                      <TabsList aria-label="MCP 客户端配置格式">
-                        <TabsTab value="claude-code">Claude Code</TabsTab>
-                        <TabsTab value="cursor">Cursor</TabsTab>
-                        <TabsTab value="codex">Codex</TabsTab>
-                        <TabsTab value="antigravity">Antigravity</TabsTab>
-                      </TabsList>
-                    </Tabs>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="m-0 text-[13px] text-muted-foreground">
-                      直接连接{" "}
-                      <code className="rounded-md border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-foreground">
-                        {mcpUrl}
-                      </code>
-                      ，自动获得全部 13 个 OKF 检索、问答与协作编纂 MCP 工具。
-                    </p>
-                    <div className="relative">
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        className="absolute top-2.5 right-2.5"
-                        onClick={() => void copyText("mcp", mcpSnippet)}
-                      >
-                        {copiedId === "mcp" ? (
-                          <Check size={12} aria-hidden="true" />
-                        ) : (
-                          <Copy size={12} aria-hidden="true" />
-                        )}
-                        {copiedId === "mcp" ? "已复制" : "复制配置"}
-                      </Button>
-                      <pre className="m-0 overflow-x-auto rounded-xl border border-[#303032] bg-[#0F0F10] px-4 py-3.5 font-mono text-xs leading-relaxed text-[#F3F4F6]">
-                        {mcpSnippet}
-                      </pre>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <div className="inline-flex items-center gap-2">
-                      <Terminal size={15} aria-hidden="true" />
-                      <CardTitle>okfkb CLI 快速命令</CardTitle>
-                    </div>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => void copyText("cli", cliSnippet)}
-                    >
-                      {copiedId === "cli" ? (
-                        <Check size={12} aria-hidden="true" />
-                      ) : (
-                        <Copy size={12} aria-hidden="true" />
-                      )}
-                      {copiedId === "cli" ? "已复制" : "复制命令"}
-                    </Button>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="m-0 text-[13px] text-muted-foreground">
-                      已预填当前项目 ID 与 API
-                      Key，可直接推送本地目录、执行混合检索、拉取 OKF v0.3
-                      或查看审计记录。
-                    </p>
-                    <pre className="m-0 overflow-x-auto rounded-xl border border-[#303032] bg-[#0F0F10] px-4 py-3.5 font-mono text-xs leading-relaxed text-[#F3F4F6]">
-                      {cliSnippet}
-                    </pre>
-                  </CardContent>
-                </Card>
+          <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+            {loadingMembers ? (
+              <div className="py-12 text-center text-[13px] text-[#6B7280]">
+                正在加载项目成员...
               </div>
-            </TabsPanel>
-
-            <TabsPanel value="audit">
-              <Card>
-                <CardHeader>
-                  <div className="inline-flex items-center gap-2">
-                    <Shield size={15} aria-hidden="true" />
-                    <CardTitle>
-                      项目审计日志（{workspace?.name ?? "默认项目"}）
-                    </CardTitle>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Select
-                      items={PAGE_SIZE_ITEMS}
-                      value={String(auditPageSize)}
-                      onValueChange={(val) => {
-                        if (typeof val === "string" && val) {
-                          setAuditPageSize(Number(val));
-                          setAuditPage(1);
-                        }
-                      }}
+            ) : members.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[#6B7280]">
+                当前项目暂无显式成员记录，点击右上角「添加成员」即可分配 RBAC
+                权限。
+              </div>
+            ) : (
+              <div className="flex flex-col">
+                <div className="grid grid-cols-[minmax(180px,1.2fr)_minmax(200px,1.3fr)_172px_120px_72px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[860px]:hidden">
+                  <span>成员</span>
+                  <span>邮箱</span>
+                  <span>RBAC 角色</span>
+                  <span>加入时间</span>
+                  <span className="text-right">操作</span>
+                </div>
+                <div className="divide-y divide-[#ECEEF2]">
+                  {members.map((member) => (
+                    <div
+                      key={member.id}
+                      className="grid min-h-[52px] grid-cols-[minmax(180px,1.2fr)_minmax(200px,1.3fr)_172px_120px_72px] items-center gap-3 px-6 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC] max-[860px]:flex max-[860px]:flex-wrap max-[860px]:px-4"
                     >
-                      <SelectTrigger
-                        aria-label="审计日志每页条数"
-                        className="w-[118px]"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {PAGE_SIZE_ITEMS.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => void loadAudit()}
-                      disabled={loadingAudit}
-                    >
-                      <RefreshCw
-                        size={12}
-                        className={loadingAudit ? "animate-spin" : ""}
-                        aria-hidden="true"
-                      />
-                      刷新日志
-                    </Button>
-                  </div>
-                </CardHeader>
-
-                <CardContent>
-                  {auditError && (
-                    <div className="rounded-xl border border-[#fecdca] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]">
-                      {auditError}
-                    </div>
-                  )}
-
-                  {loadingAudit ? (
-                    <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      正在加载审计日志...
-                    </div>
-                  ) : auditLogs.length === 0 ? (
-                    <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      当前项目暂无治理审计记录。
-                    </div>
-                  ) : (
-                    <>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>时间</TableHead>
-                            <TableHead>动作</TableHead>
-                            <TableHead>目标资源</TableHead>
-                            <TableHead>操作角色</TableHead>
-                            <TableHead>Request ID</TableHead>
-                            <TableHead>Trace ID</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {auditLogs.map((log) => {
-                            const traceId = log.traceId?.trim() || null;
-                            const copyKey = `trace-${log.id}`;
-                            return (
-                              <TableRow key={log.id}>
-                                <TableCell
-                                  className="font-mono text-xs tabular-nums text-muted-foreground"
-                                  title={log.createdAt}
-                                >
-                                  {formatRelativeTime(log.createdAt)}
-                                </TableCell>
-                                <TableCell>
-                                  <code className="rounded-md border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-foreground">
-                                    {log.action}
-                                  </code>
-                                </TableCell>
-                                <TableCell>
-                                  <span className="font-semibold text-foreground">
-                                    {log.resourceType}
-                                  </span>
-                                  {log.resourceId && (
-                                    <span className="font-mono text-xs text-muted-foreground">
-                                      {" "}
-                                      / {log.resourceId}
-                                    </span>
-                                  )}
-                                </TableCell>
-                                <TableCell>
-                                  <Badge variant="success">
-                                    {ROLE_LABELS[log.actorRole] ??
-                                      log.actorRole}
-                                  </Badge>
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
-                                  {log.requestId ?? "-"}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums">
-                                  {traceId ? (
-                                    <Button
-                                      variant="outline"
-                                      size="xs"
-                                      className="h-6 gap-1.5 px-1.5 font-mono text-xs"
-                                      title={`${traceId}（点击复制）`}
-                                      aria-label={`复制 Trace ID ${traceId.slice(0, 12)}`}
-                                      onClick={() =>
-                                        void copyText(copyKey, traceId)
-                                      }
-                                    >
-                                      <span>{traceId.slice(0, 12)}</span>
-                                      {copiedId === copyKey ? (
-                                        <Check size={11} aria-hidden="true" />
-                                      ) : (
-                                        <Copy size={11} aria-hidden="true" />
-                                      )}
-                                    </Button>
-                                  ) : (
-                                    "-"
-                                  )}
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-                        <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                          第 {auditPagination?.page ?? auditPage} / {totalPages}{" "}
-                          页 · 共 {auditPagination?.total ?? auditLogs.length}{" "}
-                          条
-                        </span>
-
-                        <Pagination
-                          aria-label="审计日志分页导航"
-                          page={auditPage}
-                          pageCount={totalPages}
-                          disabled={loadingAudit}
-                          onPageChange={(nextPage) => setAuditPage(nextPage)}
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[#E6F0FF] font-mono text-[11px] font-semibold text-[#1B5FD6]"
+                          aria-hidden="true"
                         >
-                          <PaginationList>
-                            {({ items }) => (
-                              <>
-                                <PaginationItem>
-                                  <PaginationPrevious>
-                                    <ChevronLeft size={13} aria-hidden="true" />
-                                    上一页
-                                  </PaginationPrevious>
-                                </PaginationItem>
-                                {items.map((item) => (
-                                  <PaginationItem key={item}>
-                                    {typeof item === "number" ? (
-                                      <PaginationLink page={item} />
-                                    ) : (
-                                      <PaginationEllipsis>
-                                        <Ellipsis
-                                          size={13}
-                                          aria-hidden="true"
-                                        />
-                                      </PaginationEllipsis>
-                                    )}
-                                  </PaginationItem>
-                                ))}
-                                <PaginationItem>
-                                  <PaginationNext>
-                                    下一页
-                                    <ChevronRight
-                                      size={13}
-                                      aria-hidden="true"
-                                    />
-                                  </PaginationNext>
-                                </PaginationItem>
-                              </>
-                            )}
-                          </PaginationList>
-                        </Pagination>
+                          {initialsForMember(member)}
+                        </span>
+                        <span className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                          {member.name || member.userId}
+                        </span>
                       </div>
+
+                      <div className="truncate font-mono text-[12px] text-[#6B7280]">
+                        {member.email}
+                      </div>
+
+                      <div>
+                        <Select
+                          items={ROLE_ITEMS}
+                          value={member.role}
+                          onValueChange={(val) => {
+                            if (
+                              val === "owner" ||
+                              val === "admin" ||
+                              val === "editor" ||
+                              val === "viewer"
+                            ) {
+                              void handleRoleChange(member, val);
+                            }
+                          }}
+                        >
+                          <SelectTrigger
+                            aria-label={`修改 ${member.email} 的角色`}
+                            className="h-8 w-[148px]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {ROLE_ITEMS.map((item) => (
+                              <SelectItem key={item.value} value={item.value}>
+                                {item.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                        {formatRelativeTime(member.createdAt)}
+                      </div>
+
+                      <div className="flex justify-end">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            aria-label={`更多操作 ${member.email}`}
+                          >
+                            <MoreHorizontal size={15} aria-hidden="true" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent>
+                            <DropdownMenuItem
+                              destructive
+                              onSelect={() => setPendingRemoveMember(member)}
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                              移除成员
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      ) : activeView === "api-keys" ? (
+        <>
+          <PageHeader
+            icon={<KeyRound size={16} />}
+            title="API 密钥"
+            count={apiKeys.length}
+            meta={
+              <span className="text-[12px] text-[#6B7280]">
+                {workspace?.name ?? "默认项目"} · REST / MCP / CLI 鉴权凭据
+              </span>
+            }
+            actions={
+              <Button size="sm" onClick={() => setCreateKeyOpen(true)}>
+                <Plus size={14} aria-hidden="true" />
+                创建 API 密钥
+              </Button>
+            }
+          />
+
+          {createdSecret && (
+            <div
+              data-agent-hidden
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#9be8ba] bg-[#E6F9EE] px-6 py-3 text-[13px] text-[#007A33]"
+            >
+              <div className="min-w-0 break-all">
+                <strong>新密钥明文（仅展示一次，请立即保存）：</strong>{" "}
+                <code className="rounded border border-[#9be8ba] bg-white px-1.5 py-0.5 font-mono text-xs text-[#0F0F10]">
+                  {createdSecret}
+                </code>
+              </div>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => void copyText("secret", createdSecret)}
+              >
+                <Copy size={12} aria-hidden="true" />
+                复制密钥
+              </Button>
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+            {loadingKeys ? (
+              <div className="py-12 text-center text-[13px] text-[#6B7280]">
+                正在加载 API 密钥...
+              </div>
+            ) : apiKeys.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[#6B7280]">
+                当前项目尚未创建 API 密钥，点击右上角「创建 API 密钥」生成。
+              </div>
+            ) : (
+              <div className="flex flex-col">
+                <div className="grid grid-cols-[minmax(200px,1.5fr)_160px_120px_130px_72px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[860px]:hidden">
+                  <span>密钥名称</span>
+                  <span>密钥前缀</span>
+                  <span>权限角色</span>
+                  <span>创建时间</span>
+                  <span className="text-right">操作</span>
+                </div>
+                <div className="divide-y divide-[#ECEEF2]">
+                  {apiKeys.map((key) => (
+                    <div
+                      key={key.id}
+                      className="grid min-h-[50px] grid-cols-[minmax(200px,1.5fr)_160px_120px_130px_72px] items-center gap-3 px-6 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC] max-[860px]:flex max-[860px]:flex-wrap max-[860px]:px-4"
+                    >
+                      <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                        {key.name}
+                      </div>
+                      <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                        {key.prefix}...
+                      </div>
+                      <div>
+                        <Badge variant="success">
+                          {ROLE_LABELS[key.role] ?? key.role}
+                        </Badge>
+                      </div>
+                      <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                        {formatRelativeTime(key.createdAt)}
+                      </div>
+                      <div className="flex justify-end">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            aria-label={`更多操作 ${key.name}`}
+                          >
+                            <MoreHorizontal size={15} aria-hidden="true" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent>
+                            <DropdownMenuItem
+                              destructive
+                              onSelect={() => setPendingRevokeKey(key)}
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                              吊销密钥
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      ) : activeView === "integrations" ? (
+        <>
+          <PageHeader
+            icon={<Workflow size={16} />}
+            title="MCP 与 CLI 接入"
+            meta={
+              <span className="text-[12px] text-[#6B7280]">
+                {workspace?.name ?? "默认项目"} · Remote Streamable HTTP MCP &
+                okfkb
+              </span>
+            }
+          />
+
+          <PageSettingBody>
+            <PageSettingSection
+              title="Remote Streamable HTTP MCP 接入"
+              description="连接任意支持 MCP 的 AI 编程工具或 Agent，自动获得全部 13 个 OKF 检索、问答与协作编纂工具。"
+            >
+              <PageSettingRow
+                label="MCP 服务端点"
+                description="支持 Streamable HTTP 协议及 Bearer API Key 鉴权。"
+              >
+                <div className="flex items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 font-mono text-[12px] text-[#0F0F10]">
+                    {mcpUrl}
+                  </code>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void copyText("mcp-url", mcpUrl)}
+                  >
+                    {copiedId === "mcp-url" ? (
+                      <Check size={13} aria-hidden="true" />
+                    ) : (
+                      <Copy size={13} aria-hidden="true" />
+                    )}
+                    {copiedId === "mcp-url" ? "已复制" : "复制"}
+                  </Button>
+                </div>
+              </PageSettingRow>
+
+              <PageSettingRow
+                label="客户端配置格式"
+                description="选择您的 IDE 或 Agent 客户端，生成开箱即用的配置片段。"
+              >
+                <SegmentedControl
+                  aria-label="MCP 客户端配置格式"
+                  value={mcpClient}
+                  onValueChange={(val) => {
+                    if (
+                      val === "claude-code" ||
+                      val === "cursor" ||
+                      val === "codex" ||
+                      val === "antigravity"
+                    ) {
+                      setMcpClient(val);
+                    }
+                  }}
+                >
+                  <SegmentedControlItem value="claude-code">
+                    Claude Code
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="cursor">
+                    Cursor
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="codex">
+                    Codex
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="antigravity">
+                    Antigravity
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              </PageSettingRow>
+
+              <div className="pt-4">
+                <div className="relative">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="absolute top-2.5 right-2.5"
+                    onClick={() => void copyText("mcp", mcpSnippet)}
+                  >
+                    {copiedId === "mcp" ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                    {copiedId === "mcp" ? "已复制" : "复制配置"}
+                  </Button>
+                  <pre className="m-0 overflow-x-auto rounded-xl border border-[#303032] bg-[#0F0F10] px-4 py-3.5 font-mono text-xs leading-relaxed text-[#F3F4F6]">
+                    {mcpSnippet}
+                  </pre>
+                </div>
+              </div>
+            </PageSettingSection>
+
+            <PageSettingSection
+              title="okfkb CLI 快速命令"
+              description="已预填当前项目 ID 与 API Key，可直接推送本地目录、执行混合检索、拉取 OKF v0.3 或查看审计记录。"
+              actions={
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void copyText("cli", cliSnippet)}
+                >
+                  {copiedId === "cli" ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Terminal size={12} aria-hidden="true" />
+                  )}
+                  {copiedId === "cli" ? "已复制" : "复制命令"}
+                </Button>
+              }
+            >
+              <div className="pt-4">
+                <pre className="m-0 overflow-x-auto rounded-xl border border-[#303032] bg-[#0F0F10] px-4 py-3.5 font-mono text-xs leading-relaxed text-[#F3F4F6]">
+                  {cliSnippet}
+                </pre>
+              </div>
+            </PageSettingSection>
+          </PageSettingBody>
+        </>
+      ) : (
+        <>
+          <PageHeader
+            icon={<ScrollText size={16} />}
+            title="审计日志"
+            count={auditPagination?.total ?? auditLogs.length}
+            meta={
+              <span className="text-[12px] text-[#6B7280]">
+                {workspace?.name ?? "默认项目"} · 全链路 Request ID & Trace ID
+              </span>
+            }
+            actions={
+              <>
+                <Select
+                  items={PAGE_SIZE_ITEMS}
+                  value={String(auditPageSize)}
+                  onValueChange={(val) => {
+                    if (typeof val === "string" && val) {
+                      setAuditPageSize(Number(val));
+                      setAuditPage(1);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label="审计日志每页条数"
+                    className="h-8 w-[112px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PAGE_SIZE_ITEMS.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void loadAudit()}
+                  disabled={loadingAudit}
+                >
+                  <RefreshCw
+                    size={13}
+                    className={loadingAudit ? "animate-spin" : ""}
+                    aria-hidden="true"
+                  />
+                  刷新
+                </Button>
+              </>
+            }
+          />
+
+          {auditError && (
+            <div className="shrink-0 border-b border-[#fecdca] bg-[#FEF3F2] px-6 py-2.5 text-[13px] text-[#B42318]">
+              {auditError}
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+            {loadingAudit ? (
+              <div className="py-12 text-center text-[13px] text-[#6B7280]">
+                正在加载审计日志...
+              </div>
+            ) : auditLogs.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[#6B7280]">
+                当前项目暂无治理审计记录。
+              </div>
+            ) : (
+              <div className="flex flex-col">
+                <div className="grid grid-cols-[110px_minmax(190px,1.2fr)_minmax(180px,1.2fr)_92px_130px_136px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[1080px]:hidden">
+                  <span>时间</span>
+                  <span>操作动作</span>
+                  <span>目标资源</span>
+                  <span>角色</span>
+                  <span>Request ID</span>
+                  <span className="text-right">Trace ID</span>
+                </div>
+                <div className="divide-y divide-[#ECEEF2]">
+                  {auditLogs.map((log) => {
+                    const traceId = log.traceId?.trim() || null;
+                    const copyKey = `trace-${log.id}`;
+                    return (
+                      <div
+                        key={log.id}
+                        className="grid min-h-[48px] grid-cols-[110px_minmax(190px,1.2fr)_minmax(180px,1.2fr)_92px_130px_136px] items-center gap-3 px-6 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC] max-[1080px]:flex max-[1080px]:flex-wrap max-[860px]:px-4"
+                      >
+                        <div
+                          className="font-mono text-[12px] tabular-nums text-[#6B7280]"
+                          title={log.createdAt}
+                        >
+                          {formatRelativeTime(log.createdAt)}
+                        </div>
+
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate text-[13px] font-medium text-[#0F0F10]">
+                            {localizeAuditAction(log.action)}
+                          </span>
+                          <code className="hidden rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[10.5px] text-[#6B7280] xl:inline">
+                            {log.action}
+                          </code>
+                        </div>
+
+                        <div className="truncate text-[12.5px]">
+                          <span className="font-medium text-[#0F0F10]">
+                            {log.resourceType}
+                          </span>
+                          {log.resourceId && (
+                            <span className="font-mono text-[11.5px] text-[#6B7280]">
+                              {" / "}
+                              {log.resourceId}
+                            </span>
+                          )}
+                        </div>
+
+                        <div>
+                          <Badge variant="success">
+                            {ROLE_LABELS[log.actorRole] ?? log.actorRole}
+                          </Badge>
+                        </div>
+
+                        <div className="truncate font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                          {log.requestId ?? "-"}
+                        </div>
+
+                        <div className="flex justify-end font-mono text-[11.5px] tabular-nums">
+                          {traceId ? (
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              className="h-6 gap-1.5 px-1.5 font-mono text-[11px]"
+                              title={`${traceId}（点击复制）`}
+                              aria-label={`复制 Trace ID ${traceId.slice(0, 12)}`}
+                              onClick={() => void copyText(copyKey, traceId)}
+                            >
+                              <span>{traceId.slice(0, 12)}</span>
+                              {copiedId === copyKey ? (
+                                <Check size={11} aria-hidden="true" />
+                              ) : (
+                                <Copy size={11} aria-hidden="true" />
+                              )}
+                            </Button>
+                          ) : (
+                            <span className="text-[#9CA3AF]">-</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {auditLogs.length > 0 && (
+            <div className="flex h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#EAECEF] bg-[#FAFAFB] px-6 max-[860px]:h-auto max-[860px]:px-4 max-[860px]:py-2">
+              <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                第 {auditPagination?.page ?? auditPage} / {totalPages} 页 · 共{" "}
+                {auditPagination?.total ?? auditLogs.length} 条
+              </span>
+
+              <Pagination
+                aria-label="审计日志分页导航"
+                page={auditPage}
+                pageCount={totalPages}
+                disabled={loadingAudit}
+                onPageChange={(nextPage) => setAuditPage(nextPage)}
+              >
+                <PaginationList>
+                  {({ items }) => (
+                    <>
+                      <PaginationItem>
+                        <PaginationPrevious>
+                          <ChevronLeft size={13} aria-hidden="true" />
+                          上一页
+                        </PaginationPrevious>
+                      </PaginationItem>
+                      {items.map((item) => (
+                        <PaginationItem key={item}>
+                          {typeof item === "number" ? (
+                            <PaginationLink page={item} />
+                          ) : (
+                            <PaginationEllipsis>
+                              <Ellipsis size={13} aria-hidden="true" />
+                            </PaginationEllipsis>
+                          )}
+                        </PaginationItem>
+                      ))}
+                      <PaginationItem>
+                        <PaginationNext>
+                          下一页
+                          <ChevronRight size={13} aria-hidden="true" />
+                        </PaginationNext>
+                      </PaginationItem>
                     </>
                   )}
-                </CardContent>
-              </Card>
-            </TabsPanel>
-          </Tabs>
-        </div>
-      </div>
+                </PaginationList>
+              </Pagination>
+            </div>
+          )}
+        </>
+      )}
 
       <Dialog open={addMemberOpen} onOpenChange={setAddMemberOpen}>
         <DialogBackdrop />
@@ -1164,6 +1124,71 @@ okfkb mcp install cursor --dry-run`;
           </form>
         </DialogContent>
       </Dialog>
-    </div>
+
+      <AlertDialog
+        open={pendingRemoveMember !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemoveMember(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>
+            移除成员「{pendingRemoveMember?.email ?? ""}」？
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            该成员将失去当前项目的访问权限（系统自动保护最后一位所有者不被误删）。
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose>取消</AlertDialogClose>
+            <AlertDialogClose
+              value="confirm"
+              destructive
+              data-agent-confirm={`从项目中移除成员 ${pendingRemoveMember?.email ?? ""}`}
+              onClick={() => {
+                const target = pendingRemoveMember;
+                setPendingRemoveMember(null);
+                if (target) void handleRemoveMember(target);
+              }}
+            >
+              确认移除
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={pendingRevokeKey !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRevokeKey(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>
+            吊销 API 密钥「{pendingRevokeKey?.name ?? ""}」？
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            吊销后使用 {pendingRevokeKey?.prefix ?? ""}... 的客户端将立即失去
+            REST 与 MCP 访问权限。
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose>取消</AlertDialogClose>
+            <AlertDialogClose
+              value="confirm"
+              destructive
+              data-agent-confirm={`永久吊销 API 密钥 ${pendingRevokeKey?.name ?? ""}`}
+              onClick={() => {
+                const target = pendingRevokeKey;
+                setPendingRevokeKey(null);
+                if (target) void handleRevokeKey(target);
+              }}
+            >
+              确认吊销
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+    </PageShell>
   );
 }

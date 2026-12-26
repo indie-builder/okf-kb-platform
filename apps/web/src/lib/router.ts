@@ -1,28 +1,53 @@
-export type KbDetailTab = "wiki" | "sources" | "graph" | "search" | "settings";
-export type GovernanceTab = "members" | "keys" | "mcp" | "audit";
+export type KbSubView =
+  "wiki" | "graph" | "sources" | "sync" | "jobs" | "search" | "settings";
+
+export type GovernanceSubView =
+  "members" | "api-keys" | "integrations" | "audit";
 
 export type AppRoute =
   | { section: "kbs"; wsId: string }
   | {
-      section: "kb-detail";
+      section: "kb";
       wsId: string;
       kbId: string;
-      kbTab: KbDetailTab;
+      kbView: KbSubView;
       page?: string;
       pageSection?: string;
     }
   | { section: "chat"; wsId: string }
-  | { section: "governance"; wsId: string; govTab: GovernanceTab }
+  | { section: "governance"; wsId: string; govView: GovernanceSubView }
   | { section: "system"; wsId: string };
 
-const KB_TABS = new Set<KbDetailTab>([
+const KB_VIEWS = new Set<KbSubView>([
   "wiki",
-  "sources",
   "graph",
+  "sources",
+  "sync",
+  "jobs",
   "search",
   "settings",
 ]);
-const GOV_TABS = new Set<GovernanceTab>(["members", "keys", "mcp", "audit"]);
+
+const GOV_VIEWS = new Set<GovernanceSubView>([
+  "members",
+  "api-keys",
+  "integrations",
+  "audit",
+]);
+
+function normalizeKbView(raw: string | null | undefined): KbSubView {
+  if (!raw) return "wiki";
+  return KB_VIEWS.has(raw as KbSubView) ? (raw as KbSubView) : "wiki";
+}
+
+function normalizeGovView(raw: string | null | undefined): GovernanceSubView {
+  if (!raw) return "members";
+  if (raw === "keys") return "api-keys";
+  if (raw === "mcp") return "integrations";
+  return GOV_VIEWS.has(raw as GovernanceSubView)
+    ? (raw as GovernanceSubView)
+    : "members";
+}
 
 export function parseAppRoute(
   pathname: string,
@@ -40,23 +65,19 @@ export function parseAppRoute(
     const sub = segments[2];
     if (sub === "kbs" && segments[3]) {
       const kbId = segments[3];
-      const rawTab = params.get("tab") ?? "wiki";
-      const kbTab: KbDetailTab = KB_TABS.has(rawTab as KbDetailTab)
-        ? (rawTab as KbDetailTab)
-        : "wiki";
-      const page = params.get("page") || undefined;
-      const pageSection = params.get("section") || undefined;
-      return { section: "kb-detail", wsId, kbId, kbTab, page, pageSection };
+      const kbView = normalizeKbView(segments[4] ?? params.get("tab"));
+      const page =
+        kbView === "wiki" ? params.get("page") || undefined : undefined;
+      const pageSection =
+        kbView === "wiki" ? params.get("section") || undefined : undefined;
+      return { section: "kb", wsId, kbId, kbView, page, pageSection };
     }
     if (sub === "chat") {
       return { section: "chat", wsId };
     }
     if (sub === "governance") {
-      const rawTab = params.get("tab") ?? "members";
-      const govTab: GovernanceTab = GOV_TABS.has(rawTab as GovernanceTab)
-        ? (rawTab as GovernanceTab)
-        : "members";
-      return { section: "governance", wsId, govTab };
+      const govView = normalizeGovView(segments[3] ?? params.get("tab"));
+      return { section: "governance", wsId, govView };
     }
     if (sub === "system") {
       return { section: "system", wsId };
@@ -79,17 +100,16 @@ export function buildAppUrl(route: AppRoute): string {
     return `/projects/${ws}/system`;
   }
   if (route.section === "governance") {
-    const query =
-      route.govTab === "members"
-        ? ""
-        : `?tab=${encodeURIComponent(route.govTab)}`;
-    return `/projects/${ws}/governance${query}`;
+    return `/projects/${ws}/governance/${route.govView}`;
   }
   const kb = encodeURIComponent(route.kbId);
+  const basePath = `/projects/${ws}/kbs/${kb}/${route.kbView}`;
+  if (route.kbView !== "wiki") {
+    return basePath;
+  }
   const params = new URLSearchParams();
-  if (route.kbTab !== "wiki") params.set("tab", route.kbTab);
   if (route.page) params.set("page", route.page);
   if (route.pageSection) params.set("section", route.pageSection);
   const qs = params.toString();
-  return `/projects/${ws}/kbs/${kb}${qs ? `?${qs}` : ""}`;
+  return `${basePath}${qs ? `?${qs}` : ""}`;
 }

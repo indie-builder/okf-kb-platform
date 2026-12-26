@@ -6,6 +6,8 @@ import {
   ChevronRight,
   Loader2,
   MessageSquarePlus,
+  MessageSquareText,
+  MoreHorizontal,
   Send,
   Square,
   Trash2,
@@ -13,8 +15,17 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { readKbSections, streamAsk } from "@/api";
+import { PageHeader, PageShell } from "@/components/layout/PageShell";
 import { MarkdownView } from "@/components/MarkdownView";
 import { ProvenanceDrawer } from "@/components/ProvenanceDrawer";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,6 +34,12 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -125,6 +142,8 @@ export function CrossKbChatView({
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerError, setDrawerError] = useState<string | null>(null);
   const [drawerData, setDrawerData] = useState<KbReadResponse | null>(null);
+  const [pendingDeleteSession, setPendingDeleteSession] =
+    useState<ChatSession | null>(null);
 
   useEffect(() => {
     const loaded = loadSessions(wsId);
@@ -417,31 +436,29 @@ export function CrossKbChatView({
       : `已选 ${selectedKbIds.length} 个知识库`;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="shrink-0 border-b border-border bg-card px-7 py-4 max-[860px]:px-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="m-0 text-lg font-bold tracking-tight text-foreground">
-                跨库智能问答 · {workspace?.name ?? "默认项目"}
-              </h1>
-              <Badge variant="accent">{scopeSummary}</Badge>
-            </div>
-            <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">
-              跨多个 OKF v0.3
-              知识库进行混合检索与推理，透明呈现检索工具调用轨迹与可溯源章节引用。
-            </p>
-          </div>
+    <PageShell>
+      <PageHeader
+        icon={<MessageSquareText size={16} />}
+        title="跨库智能问答"
+        meta={
+          <>
+            <Badge variant="accent">{scopeSummary}</Badge>
+            <span className="text-[12px] text-[#6B7280]">
+              {workspace?.name ?? "默认项目"}
+            </span>
+          </>
+        }
+        actions={
           <Button size="sm" disabled={asking} onClick={handleNewSession}>
             <MessageSquarePlus size={14} aria-hidden="true" />
             新建对话
           </Button>
-        </div>
-      </header>
+        }
+      />
 
-      <div className="flex min-h-0 flex-1 overflow-hidden bg-card max-[860px]:flex-col">
-        <aside className="flex w-[276px] shrink-0 flex-col border-r border-border bg-background max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
-          <div className="flex flex-col gap-2 border-b border-border px-4 py-3.5">
+      <div className="flex min-h-0 flex-1 overflow-hidden bg-white max-[860px]:flex-col">
+        <aside className="flex w-[252px] shrink-0 flex-col border-r border-[#EAECEF] bg-[#FAFAFB] max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
+          <div className="flex flex-col gap-2 border-b border-[#EAECEF] px-4 py-3.5">
             <div className="text-xs font-semibold text-muted-foreground">
               知识库检索范围
             </div>
@@ -517,15 +534,23 @@ export function CrossKbChatView({
                             {session.title}
                           </span>
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="size-6 text-muted-foreground hover:text-destructive"
-                          aria-label={`删除会话 ${session.title}`}
-                          onClick={() => handleDeleteSession(session.id)}
-                        >
-                          <Trash2 size={12} aria-hidden="true" />
-                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            className="size-6"
+                            aria-label={`更多会话操作 ${session.title}`}
+                          >
+                            <MoreHorizontal size={13} aria-hidden="true" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent>
+                            <DropdownMenuItem
+                              destructive
+                              onSelect={() => setPendingDeleteSession(session)}
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                              删除会话
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     );
                   })}
@@ -535,7 +560,7 @@ export function CrossKbChatView({
           </div>
         </aside>
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-6">
             {turns.length === 0 ? (
               <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center gap-5 py-10 text-center">
@@ -790,7 +815,39 @@ export function CrossKbChatView({
             onJumpToCitation(kbId, page, section)
           }
         />
+
+        <AlertDialog
+          open={pendingDeleteSession !== null}
+          onOpenChange={(open) => {
+            if (!open) setPendingDeleteSession(null);
+          }}
+        >
+          <AlertDialogBackdrop />
+          <AlertDialogContent>
+            <AlertDialogTitle>
+              删除会话「{pendingDeleteSession?.title ?? ""}」？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              将从当前浏览器本地记录中移除该历史问答会话，无法恢复。
+            </AlertDialogDescription>
+            <div className="flex justify-end gap-2">
+              <AlertDialogClose>取消</AlertDialogClose>
+              <AlertDialogClose
+                value="confirm"
+                destructive
+                data-agent-confirm={`删除本地跨库问答会话 ${pendingDeleteSession?.title ?? ""}`}
+                onClick={() => {
+                  const target = pendingDeleteSession;
+                  setPendingDeleteSession(null);
+                  if (target) handleDeleteSession(target.id);
+                }}
+              >
+                确认删除
+              </AlertDialogClose>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
-    </div>
+    </PageShell>
   );
 }

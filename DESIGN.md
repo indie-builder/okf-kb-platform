@@ -210,28 +210,27 @@ A restrained monochromatic carbon-and-white ledger punctuated by calibrated Paye
 
 ## Layout
 
-**PayerMax Precision Knowledge Console — Classic Flush B-End Shell paired with Dual-Surface Readable Docs Portal.**
+**PayerMax Precision Knowledge Console — Flush Dark-Carbon Contextual Drill-Down Sidebar paired with Project-Wide Unified Linear Content Architecture.**
 
-Full-viewport application shell (`height: 100%`, `overflow: hidden`) on a `#F5F7FA` cool-gray workspace ground with crisp `#FFFFFF` (`border-[#E5E7EB]`, single-declared elevation) product surfaces and clean History API routes (`/projects/:wsId/kbs`, `/projects/:wsId/kbs/:kbId`, `/projects/:wsId/chat`, `/projects/:wsId/governance`, `/projects/:wsId/system`):
+Full-viewport application shell (`height: 100%`, `overflow: hidden`) pairing a flush `#0F0F10` dark-carbon left navigation rail (`border-r border-[#262626]`) with a crisp pure `#FFFFFF` right content surface (`#FAFAFB` secondary toolbars and rails, `#EAECEF` / `#ECEEF2` 1px hairlines) and canonical hierarchical History API routes (`/projects/:wsId/kbs`, `/projects/:wsId/kbs/:kbId/{wiki,graph,sources,sync,jobs,search,settings}`, `/projects/:wsId/chat`, `/projects/:wsId/governance/{members,api-keys,integrations,audit}`, `/projects/:wsId/system`):
 
-- **Classic Flush Full-Height Shell**: Full-height dark-carbon (`#0F0F10`) left navigation rail flush to the viewport edge (`border-r border-[#262626]`) directly adjoining the `#F5F7FA` main workspace. Collapses away cleanly in **「沉浸阅读」 (Immersive Reader Focus Mode)** so the OKF Docs Portal fills 100% of the viewport.
-- **Level 1 Grouped Click-to-Collapse Project Sidebar (`240px` ⇄ `64px` Icon Rail)**:
-  - Owns the single desktop `PanelLeftClose`/`PanelLeftOpen` collapse control (zero duplicate toggles in desktop page headers; persisted in `localStorage` `okf_kb_sidebar_collapsed_v1`).
-  - Expanded (`240px`): `56px` brand header (`OKF-KB v0.3`), Project Switcher (`@ui-sdk/react/select`) + New Project button, grouped navigation sections (**工作台**: `知识库体系`, `跨库智能问答`; **管理与治理**: `项目治理`, `系统与监控`) with soft cobalt active tint (`bg-[#3782FF]/14` + `#3782FF` icon, zero one-sided vertical bar), and `/health/ready` `ConnectionPopover` footer.
-  - Collapsed (`64px` icon rail): centered OKF-KB emblem, `PanelLeftOpen` expand button, icon-only module buttons with right-side `@ui-sdk/react/tooltip` labels, and compact health-dot `ConnectionPopover`.
-- **Level 2 Project Knowledge Workspace (`KnowledgeBaseListView`)**:
-  - Breathable `px-7 py-5` white header (`#FFFFFF`) with project title, ID pill, Refresh, and primary `新建知识库` CTA.
-  - **Unified 4-Column Horizontal Metrics Bar** (`rounded-2xl border bg-white divide-x`) replacing empty giant KPI cards — each cell pairs a tabular number with contextual copy.
-  - Filter toolbar (`卡片 / 列表` toggle defaulting to `卡片`) over crisp flat KB cards (**zero nested gray cards**) with `40x40` tinted icons, subtle status dots, top-right quiet actions (`编译`/`导出`/`删除`), inline bottom metadata, prominent **「阅读文档」** & **「管理资料」** actions, plus a dashed **「+ 新建知识库」** card.
-  - Live 2-column **「项目动态与快捷入口」** section below (recent 5 Chinese-formatted audit events + 3 direct-navigation cards for External Sync, MCP/CLI, and Cross-KB Chat).
-- **Level 3 Single-KB Workbench (`KnowledgeBaseDetailView`)**: Compact 2-row workbench header (Row 1: `← 知识库体系` / KB name + mode pill + `导出 OKF` + single primary `编译 OKF`; Row 2: underline 5-tab bar putting `OKF 知识文档` first).
-- **Work Panes**:
-  - **OKF 知识文档 (`WikiView`)**: 3-column readable Docs Portal with independently collapsible `260px` left directory tree (single search + `+` header), `74ch` calm reading column (auto-deduplicated single H1 + clean inline meta row, zero raw machine boxes), and `260px` right TOC / Related Links / OKF Provenance & Claims rail + **「沉浸阅读」**.
-  - **资料与数据源 (`SourcesJobsView` + `ExternalSyncPanel`)**: Clean 3-tab segmented switch (`资料库`, `外部平台同步`, `编译任务与漂移`); focal localized Data Sources Table with modal **「+ 添加资料」** (`上传本地文件`/`粘贴 Markdown`/`抓取网页`, empty-state inline drop zone) and schema-driven `/api/v1/connectors/plugins` External Sync Panel.
-  - **知识图谱 (`GraphView`)**: Tuned non-overlapping Canvas 2D force physics with dark/light rounded pill label backings, localized Chinese type legends, and right node reader / **「知识枢纽概览」** side panel.
-  - **跨库智能问答 (`CrossKbChatView`) & 检索实验室 (`KbSearchLabView`)**: Productized empty state with 3 clickable starter prompt cards, centered `max-w-3xl` streaming chat with floating rounded composer card, and single-KB retrieval tester with `ProvenanceDrawer`.
-  - **项目治理 (`ProjectGovernanceView`) & 系统与监控 (`SystemMonitorView`)**: Modal-driven **「+ 添加成员」** & **「+ 创建 API 密钥」** dialogs, avatar initials & Chinese RBAC role labels, dark `#0F0F10` MCP/CLI code blocks, paginated Audit Logs, and `/health/ready` 5-probe monitor.
-- **Spacing Rhythm**: `4px` base step (`8px` control gaps, `12px` form rows, `20px` card padding, `20px` grid gutters, `28px` workspace horizontal margins).
+- **Three-State Contextual Drill-Down Sidebar (`240px` ⇄ `64px` Icon Rail)**:
+  - Owns the single desktop `PanelLeftClose`/`PanelLeftOpen` collapse control (zero duplicate toggles in page headers; persisted in `localStorage` `okf_kb_sidebar_collapsed_v1`). Zero `⌘K` / keyboard-shortcut clutter.
+  - **State A — Primary Sidebar** (`/kbs`, `/chat`, `/system`): `52px` brand header (`OKF-KB v0.3`), Project Switcher (`@ui-sdk/react/select`) + New Project button, grouped sections (**工作台**: `知识库体系`, `跨库智能问答`; **管理与治理**: `项目治理` with drill-down chevron, `系统与监控`) with soft cobalt active tint (`bg-[#3782FF]/14` + `#3782FF` icon), and `/health/ready` `ConnectionPopover` footer.
+  - **State B — Knowledge Base Secondary Sidebar** (`/kbs/:kbId/:kbView`): `52px` `← 返回知识库体系` bar, dark `#161617` KB identity card (mode icon, KB name, `{mode} · {pageCount} 篇文档`), 3 grouped menu sections (**知识内容**: `OKF 知识文档`, `知识图谱`; **采集与维护**: `资料库` with live count, `外部平台同步` with live count, `编译与漂移监控` with live job spinner or amber drift count; **调优与配置**: `检索实验室`, `知识库设置`), and footer primary `编译 OKF` + dark outline `导出 OKF`.
+  - **State C — Governance Secondary Sidebar** (`/governance/:govView`): `52px` `← 返回工作台` bar, dark `#161617` governance identity card (`项目治理` · workspace name), 3 grouped sections (**访问控制**: `成员与权限 (RBAC)`, `API 密钥`; **开放接入**: `MCP 与 CLI 接入`; **安全合规**: `审计日志`), and `ConnectionPopover` footer.
+  - **Collapsed `64px` Icon Rail Parity**: In States B & C, renders centered `ArrowLeft` back button + `PanelLeftOpen` expand button + secondary icon buttons with right-side `@ui-sdk/react/tooltip` labels + compact `Play`/`Download` or health-dot footer. Collapses away completely in **「沉浸阅读」 (Immersive Reader Focus Mode)**.
+- **Project-Wide Unified Linear Content Primitives (`apps/web/src/components/layout/PageShell.tsx`)**:
+  - Zero nested horizontal tab bars anywhere in the content area and zero outer gray boxes wrapping tables.
+  - **`PageShell`**: Full-height pure `#FFFFFF` flex column (`flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white`).
+  - **`PageHeader`**: Strictly fixed **`52px`** (`h-[52px] border-b border-[#EAECEF] bg-white px-6`) across ALL 12 views — left `16px` icon + `15px font-semibold` title + inline count pill/meta; right consistent `h-8` controls with at most one primary cobalt CTA.
+  - **`PageToolbar`**: Strictly fixed **`44px`** (`h-[44px] border-b border-[#EAECEF] bg-[#FAFAFB] px-6`) for search, filter pills, inline tabular telemetry, and view toggles.
+  - **`PageSettingBody` / `PageSettingSection` / `PageSettingRow`**: Centered `max-w-[840px]` Linear Settings horizontal 2-column rows (`grid-cols-[minmax(200px,280px)_1fr]`) separated by `1px solid #F1F2F4` hairlines.
+- **Three Canonical Content Patterns Across All 12 Views**:
+  - **Pattern A — Edge-to-Edge Hairline Lists & Tables** (`KnowledgeBaseListView`, `SourcesJobsView` `sources` & `jobs`, `ProjectGovernanceView` `members`, `api-keys`, `audit`): Pure `#FFFFFF` full-bleed rows (`48px–56px` height, `1px solid #ECEEF2` dividers, `#F8FAFC` hover), compact sticky pagination footer on Audit Logs, and Card-default (`卡片 | 列表`) KB overview with a quiet header `MCP 接入` action, `配置外部同步` inside each KB's `···` menu, and a compact hairline recent-events strip (showing a 3-step onboarding progression only when the project has zero KBs).
+  - **Pattern B — Full-Height Master-Detail Split Panes** (`WikiView`, `KbSearchLabView`, `CrossKbChatView`, `GraphView`): `1px solid #EAECEF` vertical dividers with `#FAFAFB` secondary rails — 3-pane OKF Docs Portal (`252px` tree | `74ch` reader | `264px` TOC & provenance rail), 2-pane Search Lab (`44%` ranked H2 hits | `56%` live Markdown & Grounded Claims preview), 2-pane Cross-KB Chat (`252px` scope/sessions rail | `max-w-3xl` stream & floating composer), and 2-pane Knowledge Graph (Canvas 2D physics | `300px`/`420px` hub overview & node reader).
+  - **Pattern C — Linear Settings Horizontal Rows** (`KnowledgeBaseDetailView` `settings`, `SourcesJobsView` `sync` + `ExternalSyncPanel`, `ProjectGovernanceView` `integrations`, `SystemMonitorView`): Clean horizontal rows & plugin directory rows separated by `1px` dividers with zero floating card cages around forms.
+- **Spacing Rhythm**: `4px` base step (`8px` control gaps, `12px` form rows, `16px–24px` section horizontal padding, strictly fixed `52px` headers and `44px` toolbars).
 
 ## Elevation & Depth
 
@@ -272,6 +271,11 @@ Generous fintech curvature scaled to container hierarchy:
 - Interactive UI transitions run `150ms-180ms` using `cubic-bezier(0.22, 1, 0.36, 1)` on explicit properties (`background-color`, `border-color`, `color`, `opacity`, `transform`), honoring `@media (prefers-reduced-motion: reduce)`.
 - **Signature Component (Knowledge Graph)**: Pure React/TS Canvas 2D force-directed physics (`GraphView.tsx`) tracking average kinetic energy (`ENERGY_EPSILON = 0.02`) and consecutive settled frames (`SETTLE_FRAME_LIMIT = 12`). Once converged, the `requestAnimationFrame` loop terminates cleanly (`0%` idle CPU even on 500-1,000 node graphs) and wakes on demand for pointer drag, pan, zoom, hover, click, resize, filter, or re-layout. Node colors map OKF types to `#3782FF` (`Overview`), `#00C352` (`Reference`), `#4A7FF3` (`Section`), `#256FE8` (`Architecture`), `#7C3AED` (`Concept`), `#F59E0B` (`Tutorial`), and `#D92D20` (`Runbook`).
 
+### 操作层级与高危二次确认规范
+
+- **主操作外露，次要与高危操作一律收拢至 `···` (`MoreHorizontal`) 更多菜单**：卡片、表格行与工具栏上严禁出现裸露的删除 / 垃圾桶 / 吊销 / 移除按钮。所有次要操作（如编译、导出、测试连接、同步日志、暂停/启用）与全部高危操作统一收纳进基于 `@ui-sdk/react/menu` 封装的 `DropdownMenu`（`apps/web/src/components/ui/dropdown-menu.tsx`），并在常规项与高危项之间使用 `DropdownMenuSeparator` 明确分隔。
+- **高危操作强制二步确认（`···` 菜单 -> `AlertDialog` 确认框）**：点击任何高危菜单项（删除知识库、删除 OKF 页面、删除资料、删除同步连接、移除项目成员、吊销 API 密钥、回滚历史版本、删除本地会话）均须弹出 `@ui-sdk/react/alert-dialog` 二次确认框，明确标出目标资源名称与影响范围，并在确认按钮上标注 `data-agent-confirm="<plain human impact>"`。
+
 ### Accessibility & Agent-Ready Rules
 
 - Browser bridge initialized in `apps/web/src/lib/agent.ts` via `createAgent` and WebMCP `registerTools` (`@ui-sdk/react/agent`).
@@ -287,6 +291,9 @@ Generous fintech curvature scaled to container hierarchy:
 - **Do** import every headless primitive from its per-component entry (`@ui-sdk/react/select`, `@ui-sdk/react/tree`, `@ui-sdk/react/drawer`) and compose via `apps/web/src/components/ui/*`.
 - **Do** use `#256FE8` / `#1B5FD6` for blue text/solid fills carrying small white copy, `#3782FF` for focus rings/underlines/graph accents, and `#00C352` / `#007A33` strictly for verified or healthy states.
 - **Do** use `JetBrains Mono` with `tabular-nums` for commit SHAs, latencies, scores, pagination counters, `requestId`, and `traceId`.
+- **Do** always default to Card view (`卡片`, `"grid"`) and place `卡片` first in the switcher (`卡片 | 列表`) whenever any view provides a Card vs Table/List toggle (e.g., `KnowledgeBaseListView`).
+- **Do** keep every `<SelectItem>` and toolbar filter dropdown option as a single crisp label (e.g., `全部类型` / `混合库` / `文档库` / `代码库`, `混合检索` / `关键词检索` / `语义检索`, `仅手动` / `每 15 分钟` / `每小时` / `每 6 小时` / `每天` / `自定义周期`, `所有者` / `管理员` / `编辑者` / `只读成员`), stripping auxiliary descriptions, secondary badges, and parenthetical English/code explanations inside dropdown menus.
+- **Do** consolidate search-bar filter enums into clean `<Select>` dropdowns inside `PageToolbar` instead of sprawling radio-pill trails.
 - **Do** wrap every destructive action in `AlertDialog` with `data-agent-confirm` on the confirming close button.
 
 ### Don't:

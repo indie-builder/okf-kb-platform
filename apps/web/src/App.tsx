@@ -1,21 +1,46 @@
 import {
   Activity,
+  ArrowLeft,
+  BookOpen,
+  ChevronRight,
+  Code2,
+  Database,
+  Download,
+  FileText,
   FolderKanban,
+  KeyRound,
+  Layers,
+  Loader2,
   Menu,
   MessageSquareText,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Play,
+  Plug,
   Plus,
+  ScrollText,
+  Search,
+  Settings,
   Shield,
+  Users,
+  Workflow,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   createKb,
   createWorkspace,
+  exportOkf,
+  getClaims,
   getHealthReady,
+  listJobs,
   listKbs,
+  listPages,
+  listSources,
+  listSyncConnections,
   listWorkspaces,
+  triggerCompile,
 } from "@/api";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
 import { Button } from "@/components/ui/button";
@@ -46,16 +71,22 @@ import {
 import {
   type AppRoute,
   buildAppUrl,
-  type GovernanceTab,
-  type KbDetailTab,
+  type GovernanceSubView,
+  type KbSubView,
   parseAppRoute,
 } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
+  CompileJob,
+  CompileJobStatus,
+  DataSource,
   HealthReadyResponse,
+  KbClaimsResponse,
   KnowledgeBase,
   KnowledgeBaseMode,
+  OkfPageSummary,
+  SyncConnectionListResponse,
   Workspace,
 } from "@/types";
 import { CrossKbChatView } from "@/views/CrossKbChatView";
@@ -69,10 +100,91 @@ const STORAGE_WS_KEY = "okf_kb_active_workspace_v1";
 const STORAGE_SIDEBAR_KEY = "okf_kb_sidebar_collapsed_v1";
 
 const KB_MODE_ITEMS = [
-  { value: "hybrid", label: "混合库 (hybrid)" },
-  { value: "docs", label: "文档库 (docs)" },
-  { value: "code", label: "代码库 (code)" },
+  { value: "hybrid", label: "混合库" },
+  { value: "docs", label: "文档库" },
+  { value: "code", label: "代码库" },
 ];
+
+const KB_MODE_LABELS: Record<KnowledgeBaseMode, string> = {
+  hybrid: "混合库",
+  docs: "文档库",
+  code: "代码库",
+};
+
+const ACTIVE_JOB_STATUSES = new Set<CompileJobStatus>([
+  "pending",
+  "planning",
+  "generating",
+  "finalizing",
+]);
+
+interface ActiveKbMeta {
+  pageCount: number;
+  sourceCount: number;
+  syncCount: number;
+  driftCount: number;
+  hasActiveJob: boolean;
+}
+
+const EMPTY_KB_META: ActiveKbMeta = {
+  pageCount: 0,
+  sourceCount: 0,
+  syncCount: 0,
+  driftCount: 0,
+  hasActiveJob: false,
+};
+
+function BrandEmblem() {
+  return (
+    <svg
+      width="26"
+      height="26"
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect
+        width="32"
+        height="32"
+        rx="8"
+        fill="#161617"
+        stroke="#303032"
+        strokeWidth="1.2"
+      />
+      <rect x="6.5" y="7.5" width="7.5" height="17" rx="2.5" fill="#3782FF" />
+      <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
+      <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
+      <path
+        d="M14 11.5H17.5M14 20.5H17.5"
+        stroke="#3E3E3F"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function SidebarKbModeIcon({ mode }: { mode: KnowledgeBaseMode }) {
+  if (mode === "docs") {
+    return (
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#00C352]/15 text-[#00C352]">
+        <FileText size={15} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (mode === "code") {
+    return (
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
+        <Code2 size={15} aria-hidden="true" />
+      </span>
+    );
+  }
+  return (
+    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
+      <Layers size={15} aria-hidden="true" />
+    </span>
+  );
+}
 
 function loadInitialConfig(): ApiConfig {
   const fallback: ApiConfig = {
@@ -119,6 +231,10 @@ export function App() {
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
   const [overviewTick, setOverviewTick] = useState(0);
 
+  const [kbMeta, setKbMeta] = useState<ActiveKbMeta>(EMPTY_KB_META);
+  const [kbBadgeTick, setKbBadgeTick] = useState(0);
+  const [compilingActiveKb, setCompilingActiveKb] = useState(false);
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     loadInitialSidebarCollapsed(),
@@ -147,7 +263,7 @@ export function App() {
         window.history.pushState(null, "", nextUrl);
       }
     }
-    if (next.section !== "kb-detail" || next.kbTab !== "wiki") {
+    if (next.section !== "kb" || next.kbView !== "wiki") {
       setImmersiveReader(false);
     }
     setRoute(next);
@@ -156,7 +272,7 @@ export function App() {
   useEffect(() => {
     const canonical = buildAppUrl(route);
     const current = `${window.location.pathname}${window.location.search}`;
-    if (window.location.pathname === "/" || current === "/") {
+    if (current !== canonical) {
       window.history.replaceState(null, "", canonical);
     }
   }, [route]);
@@ -237,6 +353,42 @@ export function App() {
     }
   }, [config, route.wsId, notify]);
 
+  const activeKbId = route.section === "kb" ? route.kbId : null;
+
+  useEffect(() => {
+    if (!activeKbId) {
+      setKbMeta(EMPTY_KB_META);
+      return;
+    }
+    let cancelled = false;
+    const loadKbMeta = async () => {
+      const [pages, sources, syncRes, claims, jobs] = await Promise.all([
+        listPages(config, activeKbId).catch((): OkfPageSummary[] => []),
+        listSources(config, activeKbId).catch((): DataSource[] => []),
+        listSyncConnections(config, activeKbId, { page: 1, pageSize: 1 }).catch(
+          (): SyncConnectionListResponse => ({ connections: [] }),
+        ),
+        getClaims(config, activeKbId).catch((): KbClaimsResponse => ({
+          pages: {},
+          issues: [],
+        })),
+        listJobs(config, activeKbId).catch((): CompileJob[] => []),
+      ]);
+      if (cancelled) return;
+      setKbMeta({
+        pageCount: pages.length,
+        sourceCount: sources.length,
+        syncCount: syncRes.pagination?.total ?? syncRes.connections.length,
+        driftCount: claims.issues?.length ?? 0,
+        hasActiveJob: jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status)),
+      });
+    };
+    void loadKbMeta();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeKbId, config, kbBadgeTick]);
+
   useEffect(() => {
     void runHealthCheck();
     void reloadWorkspaces();
@@ -263,9 +415,56 @@ export function App() {
   );
 
   const activeDetailKb = useMemo(() => {
-    if (route.section !== "kb-detail") return null;
+    if (route.section !== "kb") return null;
     return kbs.find((k) => k.id === route.kbId) ?? null;
   }, [route, kbs]);
+
+  const refreshKbBadges = useCallback(() => {
+    setKbBadgeTick((n) => n + 1);
+  }, []);
+
+  const handleCompileActiveKb = async () => {
+    if (!activeDetailKb) return;
+    setCompilingActiveKb(true);
+    try {
+      await triggerCompile(config, activeDetailKb.id, {
+        mode: "incremental",
+        language: activeDetailKb.language,
+      });
+      refreshKbBadges();
+      notify(`已触发「${activeDetailKb.name}」OKF v0.3 编译任务`, "success");
+      navigate({
+        section: "kb",
+        wsId: route.wsId,
+        kbId: activeDetailKb.id,
+        kbView: "jobs",
+      });
+      setSidebarOpen(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "触发编译失败", "error");
+    } finally {
+      setCompilingActiveKb(false);
+    }
+  };
+
+  const handleExportActiveKb = async () => {
+    if (!activeDetailKb) return;
+    try {
+      const bundle = await exportOkf(config, activeDetailKb.id);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeDetailKb.slug || activeDetailKb.id}-okf-v${bundle.okfVersion}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify(`已导出 ${bundle.files.length} 个 OKF v0.3 文件`, "success");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "导出 OKF 包失败", "error");
+    }
+  };
 
   const handleSaveConfig = (next: ApiConfig) => {
     setConfig(next);
@@ -311,10 +510,10 @@ export function App() {
       setCreateKbOpen(false);
       await reloadKbs();
       navigate({
-        section: "kb-detail",
+        section: "kb",
         wsId: activeWorkspace.id,
         kbId: created.id,
-        kbTab: "sources",
+        kbView: "sources",
       });
       notify(`已创建知识库「${created.name}」`, "success");
     } catch (err) {
@@ -335,22 +534,45 @@ export function App() {
     section?: string,
   ) => {
     navigate({
-      section: "kb-detail",
+      section: "kb",
       wsId: route.wsId,
       kbId,
-      kbTab: "wiki",
+      kbView: "wiki",
       page,
       pageSection: section,
     });
   };
 
-  const navGroups: Array<{
+  const navigateKbView = (kbView: KbSubView) => {
+    if (route.section !== "kb") return;
+    navigate({
+      section: "kb",
+      wsId: route.wsId,
+      kbId: route.kbId,
+      kbView,
+      page: kbView === "wiki" ? route.page : undefined,
+      pageSection: kbView === "wiki" ? route.pageSection : undefined,
+    });
+    setSidebarOpen(false);
+  };
+
+  const navigateGovView = (govView: GovernanceSubView) => {
+    navigate({
+      section: "governance",
+      wsId: route.wsId,
+      govView,
+    });
+    setSidebarOpen(false);
+  };
+
+  const primaryNavGroups: Array<{
     label: string;
     items: Array<{
       key: "kbs" | "chat" | "governance" | "system";
       label: string;
       icon: React.ReactNode;
       active: boolean;
+      drillDown?: boolean;
       onClick: () => void;
     }>;
   }> = [
@@ -361,7 +583,7 @@ export function App() {
           key: "kbs",
           label: "知识库体系",
           icon: <FolderKanban size={17} aria-hidden="true" />,
-          active: route.section === "kbs" || route.section === "kb-detail",
+          active: route.section === "kbs",
           onClick: () => {
             navigate({ section: "kbs", wsId: route.wsId });
             setSidebarOpen(false);
@@ -387,14 +609,8 @@ export function App() {
           label: "项目治理",
           icon: <Shield size={17} aria-hidden="true" />,
           active: route.section === "governance",
-          onClick: () => {
-            navigate({
-              section: "governance",
-              wsId: route.wsId,
-              govTab: "members",
-            });
-            setSidebarOpen(false);
-          },
+          drillDown: true,
+          onClick: () => navigateGovView("members"),
         },
         {
           key: "system",
@@ -410,16 +626,163 @@ export function App() {
     },
   ];
 
-  const flatNavItems = navGroups.flatMap((group) => group.items);
+  const kbNavGroups: Array<{
+    label: string;
+    items: Array<{
+      key: KbSubView;
+      label: string;
+      icon: React.ReactNode;
+      badge?: React.ReactNode;
+      dotTone?: "blue" | "amber";
+    }>;
+  }> = [
+    {
+      label: "知识内容",
+      items: [
+        {
+          key: "wiki",
+          label: "OKF 知识文档",
+          icon: <BookOpen size={16} aria-hidden="true" />,
+        },
+        {
+          key: "graph",
+          label: "知识图谱",
+          icon: <Network size={16} aria-hidden="true" />,
+        },
+      ],
+    },
+    {
+      label: "采集与维护",
+      items: [
+        {
+          key: "sources",
+          label: "资料库",
+          icon: <Database size={16} aria-hidden="true" />,
+          badge:
+            kbMeta.sourceCount > 0 ? (
+              <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
+                {kbMeta.sourceCount}
+              </span>
+            ) : undefined,
+        },
+        {
+          key: "sync",
+          label: "外部平台同步",
+          icon: <Plug size={16} aria-hidden="true" />,
+          badge:
+            kbMeta.syncCount > 0 ? (
+              <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
+                {kbMeta.syncCount}
+              </span>
+            ) : undefined,
+        },
+        {
+          key: "jobs",
+          label: "编译与漂移监控",
+          icon: <Activity size={16} aria-hidden="true" />,
+          dotTone: kbMeta.hasActiveJob
+            ? "blue"
+            : kbMeta.driftCount > 0
+              ? "amber"
+              : undefined,
+          badge: kbMeta.hasActiveJob ? (
+            <Loader2
+              size={12}
+              className="ml-auto animate-spin text-[#3782FF]"
+              aria-hidden="true"
+            />
+          ) : kbMeta.driftCount > 0 ? (
+            <span className="ml-auto rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#F59E0B]">
+              {kbMeta.driftCount}
+            </span>
+          ) : undefined,
+        },
+      ],
+    },
+    {
+      label: "调优与配置",
+      items: [
+        {
+          key: "search",
+          label: "检索实验室",
+          icon: <Search size={16} aria-hidden="true" />,
+        },
+        {
+          key: "settings",
+          label: "知识库设置",
+          icon: <Settings size={16} aria-hidden="true" />,
+        },
+      ],
+    },
+  ];
+
+  const govNavGroups: Array<{
+    label: string;
+    items: Array<{
+      key: GovernanceSubView;
+      label: string;
+      icon: React.ReactNode;
+    }>;
+  }> = [
+    {
+      label: "访问控制",
+      items: [
+        {
+          key: "members",
+          label: "成员与权限 (RBAC)",
+          icon: <Users size={16} aria-hidden="true" />,
+        },
+        {
+          key: "api-keys",
+          label: "API 密钥",
+          icon: <KeyRound size={16} aria-hidden="true" />,
+        },
+      ],
+    },
+    {
+      label: "开放接入",
+      items: [
+        {
+          key: "integrations",
+          label: "MCP 与 CLI 接入",
+          icon: <Workflow size={16} aria-hidden="true" />,
+        },
+      ],
+    },
+    {
+      label: "安全合规",
+      items: [
+        {
+          key: "audit",
+          label: "审计日志",
+          icon: <ScrollText size={16} aria-hidden="true" />,
+        },
+      ],
+    },
+  ];
+
+  const sidebarMode: "primary" | "kb" | "governance" =
+    route.section === "kb"
+      ? "kb"
+      : route.section === "governance"
+        ? "governance"
+        : "primary";
 
   const isImmersive =
     immersiveReader &&
-    route.section === "kb-detail" &&
-    route.kbTab === "wiki" &&
+    route.section === "kb" &&
+    route.kbView === "wiki" &&
     activeDetailKb !== null;
 
+  const mobileBarTitle =
+    route.section === "kb"
+      ? (activeDetailKb?.name ?? "知识库")
+      : route.section === "governance"
+        ? "项目治理"
+        : (activeWorkspace?.name ?? "OKF-KB");
+
   return (
-    <div className="flex h-full w-full overflow-hidden bg-background">
+    <div className="flex h-full w-full overflow-hidden bg-white">
       {!isImmersive && (
         <aside
           data-chrome="dark"
@@ -433,42 +796,36 @@ export function App() {
         >
           {sidebarCollapsed ? (
             <div className="hidden h-full flex-col items-center py-3 min-[861px]:flex">
-              <div className="flex h-10 w-full items-center justify-center">
-                <svg
-                  width="26"
-                  height="26"
-                  viewBox="0 0 32 32"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <rect
-                    width="32"
-                    height="32"
-                    rx="8"
-                    fill="#161617"
-                    stroke="#303032"
-                    strokeWidth="1.2"
+              {sidebarMode === "primary" ? (
+                <div className="flex h-9 w-full items-center justify-center">
+                  <BrandEmblem />
+                </div>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-9 rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white"
+                        onClick={() =>
+                          navigate({ section: "kbs", wsId: route.wsId })
+                        }
+                        aria-label={
+                          sidebarMode === "kb" ? "返回知识库体系" : "返回工作台"
+                        }
+                      >
+                        <ArrowLeft size={16} aria-hidden="true" />
+                      </Button>
+                    }
                   />
-                  <rect
-                    x="6.5"
-                    y="7.5"
-                    width="7.5"
-                    height="17"
-                    rx="2.5"
-                    fill="#3782FF"
-                  />
-                  <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
-                  <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
-                  <path
-                    d="M14 11.5H17.5M14 20.5H17.5"
-                    stroke="#3E3E3F"
-                    strokeWidth="1.65"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </div>
+                  <TooltipContent side="right">
+                    {sidebarMode === "kb" ? "返回知识库体系" : "返回工作台"}
+                  </TooltipContent>
+                </Tooltip>
+              )}
 
-              <div className="mt-2 flex flex-col items-center">
+              <div className="mt-1.5 flex flex-col items-center">
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -487,47 +844,175 @@ export function App() {
                 </Tooltip>
               </div>
 
-              <div className="my-3 h-px w-8 bg-[#262626]" />
+              <div className="my-2.5 h-px w-8 bg-[#262626]" />
 
-              <nav
-                aria-label="项目主导航"
-                className="flex flex-1 flex-col items-center gap-1.5"
-              >
-                {flatNavItems.map((item) => (
-                  <Tooltip key={item.key}>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label={item.label}
-                          className={cn(
-                            "size-10 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                            item.active &&
-                              "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
-                          )}
-                          onClick={item.onClick}
-                        >
-                          {item.icon}
-                        </Button>
-                      }
-                    />
-                    <TooltipContent side="right">{item.label}</TooltipContent>
-                  </Tooltip>
-                ))}
-              </nav>
+              {sidebarMode === "primary" ? (
+                <nav
+                  aria-label="项目主导航"
+                  className="flex flex-1 flex-col items-center gap-1.5"
+                >
+                  {primaryNavGroups
+                    .flatMap((g) => g.items)
+                    .map((item) => (
+                      <Tooltip key={item.key}>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={item.label}
+                              className={cn(
+                                "size-10 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                                item.active &&
+                                  "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                              )}
+                              onClick={item.onClick}
+                            >
+                              {item.icon}
+                            </Button>
+                          }
+                        />
+                        <TooltipContent side="right">
+                          {item.label}
+                        </TooltipContent>
+                      </Tooltip>
+                    ))}
+                </nav>
+              ) : sidebarMode === "kb" ? (
+                <nav
+                  aria-label="知识库二级导航"
+                  className="flex flex-1 flex-col items-center gap-1"
+                >
+                  {kbNavGroups
+                    .flatMap((g) => g.items)
+                    .map((item) => {
+                      const active =
+                        route.section === "kb" && route.kbView === item.key;
+                      return (
+                        <Tooltip key={item.key}>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={item.label}
+                                className={cn(
+                                  "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                                  active &&
+                                    "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                                )}
+                                onClick={() => navigateKbView(item.key)}
+                              >
+                                {item.icon}
+                                {item.dotTone && (
+                                  <span
+                                    className={cn(
+                                      "absolute top-1.5 right-1.5 size-1.5 rounded-full",
+                                      item.dotTone === "blue"
+                                        ? "bg-[#3782FF]"
+                                        : "bg-[#F59E0B]",
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </Button>
+                            }
+                          />
+                          <TooltipContent side="right">
+                            {item.label}
+                          </TooltipContent>
+                        </Tooltip>
+                      );
+                    })}
+                </nav>
+              ) : (
+                <nav
+                  aria-label="项目治理二级导航"
+                  className="flex flex-1 flex-col items-center gap-1.5"
+                >
+                  {govNavGroups
+                    .flatMap((g) => g.items)
+                    .map((item) => {
+                      const active =
+                        route.section === "governance" &&
+                        route.govView === item.key;
+                      return (
+                        <Tooltip key={item.key}>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={item.label}
+                                className={cn(
+                                  "size-10 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                                  active &&
+                                    "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                                )}
+                                onClick={() => navigateGovView(item.key)}
+                              >
+                                {item.icon}
+                              </Button>
+                            }
+                          />
+                          <TooltipContent side="right">
+                            {item.label}
+                          </TooltipContent>
+                        </Tooltip>
+                      );
+                    })}
+                </nav>
+              )}
 
-              <div className="flex flex-col items-center border-t border-[#262626] pt-3">
-                <ConnectionPopover
-                  tone="sidebar"
-                  compact
-                  config={config}
-                  health={health}
-                  healthError={healthError}
-                  checkingHealth={checkingHealth}
-                  onSave={handleSaveConfig}
-                  onRecheck={() => void runHealthCheck()}
-                />
+              <div className="flex flex-col items-center gap-1.5 border-t border-[#262626] pt-3">
+                {sidebarMode === "kb" ? (
+                  <>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            size="icon"
+                            className="size-9 rounded-[10px]"
+                            disabled={compilingActiveKb || !activeDetailKb}
+                            onClick={() => void handleCompileActiveKb()}
+                            aria-label="编译 OKF"
+                          >
+                            <Play size={14} aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      <TooltipContent side="right">编译 OKF</TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                            disabled={!activeDetailKb}
+                            onClick={() => void handleExportActiveKb()}
+                            aria-label="导出 OKF"
+                          >
+                            <Download size={14} aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      <TooltipContent side="right">导出 OKF</TooltipContent>
+                    </Tooltip>
+                  </>
+                ) : (
+                  <ConnectionPopover
+                    tone="sidebar"
+                    compact
+                    config={config}
+                    health={health}
+                    healthError={healthError}
+                    checkingHealth={checkingHealth}
+                    onSave={handleSaveConfig}
+                    onRecheck={() => void runHealthCheck()}
+                  />
+                )}
               </div>
             </div>
           ) : null}
@@ -538,168 +1023,376 @@ export function App() {
               sidebarCollapsed && "min-[861px]:hidden",
             )}
           >
-            <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
-              <div className="flex items-center gap-2.5">
-                <svg
-                  width="26"
-                  height="26"
-                  viewBox="0 0 32 32"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <rect
-                    width="32"
-                    height="32"
-                    rx="8"
-                    fill="#161617"
-                    stroke="#303032"
-                    strokeWidth="1.2"
-                  />
-                  <rect
-                    x="6.5"
-                    y="7.5"
-                    width="7.5"
-                    height="17"
-                    rx="2.5"
-                    fill="#3782FF"
-                  />
-                  <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
-                  <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
-                  <path
-                    d="M14 11.5H17.5M14 20.5H17.5"
-                    stroke="#3E3E3F"
-                    strokeWidth="1.65"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <div className="flex items-baseline gap-2">
-                  <span className="text-[15px] font-semibold tracking-tight text-white">
-                    OKF-KB
-                  </span>
-                  <span className="font-mono text-[11px] text-white/50">
-                    v0.3
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1">
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
-                        onClick={() => setSidebarCollapsed(true)}
-                        aria-label="收起左侧菜单栏"
-                      >
-                        <PanelLeftClose size={15} aria-hidden="true" />
-                      </Button>
-                    }
-                  />
-                  <TooltipContent>收起菜单栏</TooltipContent>
-                </Tooltip>
-
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="hidden text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
-                  onClick={() => setSidebarOpen(false)}
-                  aria-label="关闭侧边导航栏"
-                >
-                  <X size={16} aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-
-            <div className="border-b border-sidebar-border px-3.5 py-3.5">
-              <Select
-                items={workspaceItems}
-                value={activeWorkspace?.id ?? route.wsId}
-                onValueChange={(val) => {
-                  if (typeof val === "string" && val) switchWorkspace(val);
-                }}
-              >
-                <div className="mb-2 flex items-center justify-between px-0.5">
-                  <SelectLabel className="text-xs font-medium text-white/55">
-                    当前项目
-                  </SelectLabel>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="size-6 border border-[#303032] text-sidebar-muted hover:bg-[#262626] hover:text-white"
-                          onClick={() => setCreateProjectOpen(true)}
-                          aria-label="新建项目"
-                        >
-                          <Plus size={13} aria-hidden="true" />
-                        </Button>
-                      }
-                    />
-                    <TooltipContent>新建项目</TooltipContent>
-                  </Tooltip>
-                </div>
-                <SelectTrigger tone="sidebar">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {workspaceItems.map((ws) => (
-                    <SelectItem key={ws.value} value={ws.value}>
-                      {ws.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <nav
-              aria-label="项目主导航"
-              className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
-            >
-              {navGroups.map((group) => (
-                <div key={group.label} className="flex flex-col gap-1">
-                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                    {group.label}
+            {sidebarMode === "primary" ? (
+              <>
+                <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
+                  <div className="flex items-center gap-2.5">
+                    <BrandEmblem />
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-[15px] font-semibold tracking-tight text-white">
+                        OKF-KB
+                      </span>
+                      <span className="font-mono text-[11px] text-white/50">
+                        v0.3
+                      </span>
+                    </div>
                   </div>
-                  {group.items.map((item) => (
-                    <Button
-                      key={item.key}
-                      variant="ghost"
-                      className={cn(
-                        "h-10 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-sm font-medium text-white/72 hover:bg-[#1C1C1D] hover:text-white",
-                        item.active &&
-                          "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
-                      )}
-                      onClick={item.onClick}
-                    >
-                      {item.icon}
-                      <span>{item.label}</span>
-                    </Button>
-                  ))}
-                </div>
-              ))}
-            </nav>
 
-            <div className="border-t border-sidebar-border p-3.5">
-              <ConnectionPopover
-                tone="sidebar"
-                config={config}
-                health={health}
-                healthError={healthError}
-                checkingHealth={checkingHealth}
-                onSave={handleSaveConfig}
-                onRecheck={() => void runHealthCheck()}
-              />
-            </div>
+                  <div className="flex items-center gap-1">
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
+                            onClick={() => setSidebarCollapsed(true)}
+                            aria-label="收起左侧菜单栏"
+                          >
+                            <PanelLeftClose size={15} aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      <TooltipContent>收起菜单栏</TooltipContent>
+                    </Tooltip>
+
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="hidden text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
+                      onClick={() => setSidebarOpen(false)}
+                      aria-label="关闭侧边导航栏"
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="border-b border-sidebar-border px-3.5 py-3.5">
+                  <Select
+                    items={workspaceItems}
+                    value={activeWorkspace?.id ?? route.wsId}
+                    onValueChange={(val) => {
+                      if (typeof val === "string" && val) switchWorkspace(val);
+                    }}
+                  >
+                    <div className="mb-2 flex items-center justify-between px-0.5">
+                      <SelectLabel className="text-xs font-medium text-white/55">
+                        当前项目
+                      </SelectLabel>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              className="size-6 border border-[#303032] text-sidebar-muted hover:bg-[#262626] hover:text-white"
+                              onClick={() => setCreateProjectOpen(true)}
+                              aria-label="新建项目"
+                            >
+                              <Plus size={13} aria-hidden="true" />
+                            </Button>
+                          }
+                        />
+                        <TooltipContent>新建项目</TooltipContent>
+                      </Tooltip>
+                    </div>
+                    <SelectTrigger tone="sidebar">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {workspaceItems.map((ws) => (
+                        <SelectItem key={ws.value} value={ws.value}>
+                          {ws.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <nav
+                  aria-label="项目主导航"
+                  className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
+                >
+                  {primaryNavGroups.map((group) => (
+                    <div key={group.label} className="flex flex-col gap-1">
+                      <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                        {group.label}
+                      </div>
+                      {group.items.map((item) => (
+                        <Button
+                          key={item.key}
+                          variant="ghost"
+                          className={cn(
+                            "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                            item.active &&
+                              "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
+                          )}
+                          onClick={item.onClick}
+                        >
+                          {item.icon}
+                          <span className="truncate">{item.label}</span>
+                          {item.drillDown && (
+                            <ChevronRight
+                              size={14}
+                              className="ml-auto shrink-0 text-white/35"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </Button>
+                      ))}
+                    </div>
+                  ))}
+                </nav>
+
+                <div className="border-t border-sidebar-border p-3.5">
+                  <ConnectionPopover
+                    tone="sidebar"
+                    config={config}
+                    health={health}
+                    healthError={healthError}
+                    checkingHealth={checkingHealth}
+                    onSave={handleSaveConfig}
+                    onRecheck={() => void runHealthCheck()}
+                  />
+                </div>
+              </>
+            ) : sidebarMode === "kb" ? (
+              <>
+                <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
+                    onClick={() => {
+                      navigate({ section: "kbs", wsId: route.wsId });
+                      setSidebarOpen(false);
+                    }}
+                  >
+                    <ArrowLeft size={14} aria-hidden="true" />
+                    <span>返回知识库体系</span>
+                  </Button>
+
+                  <div className="flex items-center gap-1">
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
+                            onClick={() => setSidebarCollapsed(true)}
+                            aria-label="收起左侧菜单栏"
+                          >
+                            <PanelLeftClose size={15} aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      <TooltipContent>收起菜单栏</TooltipContent>
+                    </Tooltip>
+
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="hidden text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
+                      onClick={() => setSidebarOpen(false)}
+                      aria-label="关闭侧边导航栏"
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="border-b border-sidebar-border px-3.5 py-3">
+                  <div className="flex items-center gap-2.5 rounded-xl border border-[#262626] bg-[#161617] p-2.5">
+                    <SidebarKbModeIcon
+                      mode={activeDetailKb?.mode ?? "hybrid"}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-semibold text-white">
+                        {activeDetailKb?.name ?? "加载知识库..."}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-white/50">
+                        {activeDetailKb
+                          ? `${KB_MODE_LABELS[activeDetailKb.mode]} · ${kbMeta.pageCount} 篇文档`
+                          : route.section === "kb"
+                            ? route.kbId
+                            : ""}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <nav
+                  aria-label="知识库二级导航"
+                  className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
+                >
+                  {kbNavGroups.map((group) => (
+                    <div key={group.label} className="flex flex-col gap-1">
+                      <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                        {group.label}
+                      </div>
+                      {group.items.map((item) => {
+                        const active =
+                          route.section === "kb" && route.kbView === item.key;
+                        return (
+                          <Button
+                            key={item.key}
+                            variant="ghost"
+                            className={cn(
+                              "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                              active &&
+                                "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
+                            )}
+                            onClick={() => navigateKbView(item.key)}
+                          >
+                            {item.icon}
+                            <span className="truncate">{item.label}</span>
+                            {item.badge}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </nav>
+
+                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
+                  <Button
+                    size="sm"
+                    className="w-full"
+                    disabled={compilingActiveKb || !activeDetailKb}
+                    onClick={() => void handleCompileActiveKb()}
+                  >
+                    <Play size={13} aria-hidden="true" />
+                    {compilingActiveKb ? "排队编译中..." : "编译 OKF"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="w-full border border-[#303032] bg-[#161617] text-white/80 hover:bg-[#1C1C1D] hover:text-white"
+                    disabled={!activeDetailKb}
+                    onClick={() => void handleExportActiveKb()}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    导出 OKF
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
+                    onClick={() => {
+                      navigate({ section: "kbs", wsId: route.wsId });
+                      setSidebarOpen(false);
+                    }}
+                  >
+                    <ArrowLeft size={14} aria-hidden="true" />
+                    <span>返回工作台</span>
+                  </Button>
+
+                  <div className="flex items-center gap-1">
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
+                            onClick={() => setSidebarCollapsed(true)}
+                            aria-label="收起左侧菜单栏"
+                          >
+                            <PanelLeftClose size={15} aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      <TooltipContent>收起菜单栏</TooltipContent>
+                    </Tooltip>
+
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="hidden text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
+                      onClick={() => setSidebarOpen(false)}
+                      aria-label="关闭侧边导航栏"
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="border-b border-sidebar-border px-3.5 py-3">
+                  <div className="flex items-center gap-2.5 rounded-xl border border-[#262626] bg-[#161617] p-2.5">
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
+                      <Shield size={15} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-semibold text-white">
+                        项目治理
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-white/50">
+                        {activeWorkspace?.name ?? "默认项目"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <nav
+                  aria-label="项目治理二级导航"
+                  className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
+                >
+                  {govNavGroups.map((group) => (
+                    <div key={group.label} className="flex flex-col gap-1">
+                      <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                        {group.label}
+                      </div>
+                      {group.items.map((item) => {
+                        const active =
+                          route.section === "governance" &&
+                          route.govView === item.key;
+                        return (
+                          <Button
+                            key={item.key}
+                            variant="ghost"
+                            className={cn(
+                              "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                              active &&
+                                "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
+                            )}
+                            onClick={() => navigateGovView(item.key)}
+                          >
+                            {item.icon}
+                            <span className="truncate">{item.label}</span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </nav>
+
+                <div className="border-t border-sidebar-border p-3.5">
+                  <ConnectionPopover
+                    tone="sidebar"
+                    config={config}
+                    health={health}
+                    healthError={healthError}
+                    checkingHealth={checkingHealth}
+                    onSave={handleSaveConfig}
+                    onRecheck={() => void runHealthCheck()}
+                  />
+                </div>
+              </>
+            )}
           </div>
         </aside>
       )}
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
         {!isImmersive && (
-          <div className="hidden h-12 shrink-0 items-center justify-between border-b border-border bg-card px-3.5 max-[860px]:flex">
+          <div className="hidden h-[52px] shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -708,84 +1401,74 @@ export function App() {
             >
               <Menu size={18} aria-hidden="true" />
             </Button>
-            <span className="truncate text-sm font-semibold text-foreground">
-              {activeWorkspace?.name ?? "OKF-KB"}
+            <span className="truncate text-[14px] font-semibold text-[#0F0F10]">
+              {mobileBarTitle}
             </span>
             <span className="size-7" aria-hidden="true" />
           </div>
         )}
 
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
           {route.section === "kbs" ? (
             <KnowledgeBaseListView
               config={config}
               workspace={activeWorkspace}
               refreshTick={overviewTick}
               onOpenCreateKb={() => setCreateKbOpen(true)}
-              onEnterKb={(kbId, tab) =>
+              onEnterKb={(kbId, view) =>
                 navigate({
-                  section: "kb-detail",
+                  section: "kb",
                   wsId: route.wsId,
                   kbId,
-                  kbTab: tab ?? "wiki",
+                  kbView: view ?? "wiki",
                 })
-              }
-              onNavigateToChat={() =>
-                navigate({ section: "chat", wsId: route.wsId })
               }
               onNavigateToMcp={() =>
                 navigate({
                   section: "governance",
                   wsId: route.wsId,
-                  govTab: "mcp",
+                  govView: "integrations",
                 })
               }
               onKbsChanged={reloadKbs}
               onNotify={notify}
             />
-          ) : route.section === "kb-detail" ? (
+          ) : route.section === "kb" ? (
             activeDetailKb ? (
               <KnowledgeBaseDetailView
                 config={config}
                 workspace={activeWorkspace}
                 kb={activeDetailKb}
-                activeTab={route.kbTab}
+                activeView={route.kbView}
                 requestedPage={route.page}
                 requestedSection={route.pageSection}
                 immersive={isImmersive}
                 onToggleImmersive={() => setImmersiveReader((prev) => !prev)}
-                onChangeTab={(kbTab: KbDetailTab) =>
-                  navigate({
-                    ...route,
-                    kbTab,
-                    page: kbTab === "wiki" ? route.page : undefined,
-                    pageSection:
-                      kbTab === "wiki" ? route.pageSection : undefined,
-                  })
-                }
-                onBackToList={() =>
-                  navigate({ section: "kbs", wsId: route.wsId })
-                }
+                onNavigateView={navigateKbView}
                 onOpenWikiPage={(page, section) =>
                   navigate({
-                    section: "kb-detail",
+                    section: "kb",
                     wsId: route.wsId,
                     kbId: activeDetailKb.id,
-                    kbTab: "wiki",
+                    kbView: "wiki",
                     page,
                     pageSection: section,
                   })
                 }
-                onKbUpdated={reloadKbs}
+                onKbUpdated={async () => {
+                  await reloadKbs();
+                  refreshKbBadges();
+                }}
                 onKbDeleted={async () => {
                   await reloadKbs();
                   navigate({ section: "kbs", wsId: route.wsId });
                 }}
+                onBadgesChanged={refreshKbBadges}
                 onNotify={notify}
               />
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-                <p className="m-0 text-sm text-muted-foreground">
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
+                <p className="m-0 text-sm text-[#6B7280]">
                   正在加载知识库，或该知识库已不存在。
                 </p>
                 <Button
@@ -810,14 +1493,7 @@ export function App() {
               config={config}
               workspace={activeWorkspace}
               kbs={kbs}
-              activeTab={route.govTab}
-              onChangeTab={(govTab: GovernanceTab) =>
-                navigate({
-                  section: "governance",
-                  wsId: route.wsId,
-                  govTab,
-                })
-              }
+              activeView={route.govView}
               onNotify={notify}
             />
           ) : (

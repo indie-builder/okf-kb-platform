@@ -14,15 +14,18 @@ Users operate in high-ambient-light office and engineering workstations across d
 
 ## Core Surface Modes & Information Architecture
 
-OKF-KB unifies enterprise knowledge operations and direct reading under a signature **「B 端知识治理 + 一键沉浸文档阅读」(Operate + Read Dual-Surface)** architecture modeled on a three-level Project-centric B-end Console:
+OKF-KB unifies enterprise knowledge operations and direct reading under a signature **「B 端知识治理 + 一键沉浸文档阅读」(Operate + Read Dual-Surface)** architecture pairing a **Three-State Contextual Drill-Down Sidebar (`Primary ⇄ KB Secondary / Governance Secondary`)** with a **Project-Wide Unified Linear Content Architecture (`PageShell` — fixed `52px` `PageHeader` + `44px` `PageToolbar`, zero nested horizontal tabs)**:
 
-- **Level 1 — 项目维度（Project = Workspace）**: Persistent flush dark-carbon (`#0F0F10`) collapsible project sidebar (`240px` ⇄ `64px` icon rail) with Project Switcher, New Project modal, live `/health/ready` status indicator, and grouped navigation (`工作台` & `管理与治理`):
-  1. `知识库体系` (`/projects/:wsId/kbs`, default landing view)
-  2. `跨库智能问答` (`/projects/:wsId/chat`, multi-KB Claude Agent SDK streaming chat with KB scope checkboxes & clickable citations)
-  3. `项目治理` (`/projects/:wsId/governance`, tabbed RBAC members, one-time API keys, MCP/CLI quickstart, and paginated Audit Logs)
-  4. `系统与监控` (`/projects/:wsId/system`, `/health/ready` subsystem probe cards, `/docs` & `/openapi.json` links, connection config, and workspace list)
-- **Level 2 — 知识库体系总览（`KnowledgeBaseListView`）**: Unified 4-column horizontal metrics bar (`知识库规模`, `可读 OKF 文档`, `已接入数据源`, `Claims 证据校验`), keyword + mode filters, flat spacious KB cards with two direct actions (**「阅读文档」** -> `?tab=wiki` and **「管理资料」** -> `?tab=sources`) plus dashed **「+ 新建知识库」** card, and live 2-column **「项目动态与快捷入口」** workspace section.
-- **Level 3 — 单知识库工作台（`KnowledgeBaseDetailView`, `/projects/:wsId/kbs/:kbId`）**: Scoped breadcrumb + 5-tab workbench putting **`OKF 知识文档` (Tab #1)** first, followed by `资料与数据源` (#2), `知识图谱` (#3), `检索实验室` (#4), and `知识库设置` (#5).
+- **State A — Primary Project Sidebar（Project = Workspace）**: Persistent flush dark-carbon (`#0F0F10`) collapsible sidebar (`240px` ⇄ `64px` icon rail) with Project Switcher, New Project modal, live `/health/ready` status indicator, and grouped navigation (`工作台` & `管理与治理`):
+  1. `知识库体系` (`/projects/:wsId/kbs`, default landing view — crisp card grid defaulting to `卡片` with `卡片 | 列表` toggle, header `MCP 接入` shortcut, `配置外部同步` inside each KB's `···` menu, inline telemetry, and compact recent audit events)
+  2. `跨库智能问答` (`/projects/:wsId/chat`, Master-Detail multi-KB Claude Agent SDK streaming chat with `252px` KB scope & sessions rail + clickable citations)
+  3. `项目治理` (`/projects/:wsId/governance/members`, drills smoothly into State C Governance Secondary Sidebar)
+  4. `系统与监控` (`/projects/:wsId/system`, Linear Settings horizontal rows for `/health/ready` subsystem probes, `/docs` & `/openapi.json` links, connection config, and workspace list)
+- **State B — Knowledge Base Secondary Sidebar (`/projects/:wsId/kbs/:kbId/:kbView`)**: Entering any KB switches the left `#0F0F10` sidebar to a dedicated KB drill-down menu (`← 返回知识库体系` + KB identity card + footer `编译 OKF` / `导出 OKF`) organizing all 7 single-KB pages with zero nested horizontal tabs:
+  - **知识内容**: `OKF 知识文档` (`/wiki`), `知识图谱` (`/graph`)
+  - **采集与维护**: `资料库` (`/sources`), `外部平台同步` (`/sync`), `编译与漂移监控` (`/jobs`)
+  - **调优与配置**: `检索实验室` (`/search`, Master-Detail live split preview), `知识库设置` (`/settings`, Linear Settings rows)
+- **State C — Governance Secondary Sidebar (`/projects/:wsId/governance/:govView`)**: Entering Project Governance switches the left sidebar to `← 返回工作台` + 4 dedicated views: `成员与权限 (RBAC)` (`/members`), `API 密钥` (`/api-keys`), `MCP 与 CLI 接入` (`/integrations`), and `审计日志` (`/audit`).
 
 1. **Operate Mode** (Project Sidebar, KB Overview Grid, Sources & Compile Jobs, Cross-KB Agent Q&A, Single-KB Search Lab, Knowledge Graph, Governance & System Monitor): Task completion, scannability, dense operational tables, transparent subsystem health (`/health/ready`), and predictable keyboard-first controls lead.
 2. **Read Mode & Immersive Focus Mode** (3-Column Editorial OKF Docs Portal, Provenance Drawer, Graph Node Reader): Calm, high-contrast reading column (`74ch` max measure, `15px` prose, `1.72` line-height) framed by an independently collapsible Left OKF Directory Tree (`268px`) and Right On-This-Page Outline Rail (`248px`, extracted H2/H3 TOC + Claims summary + Related/Backlink pages). One-click **「沉浸阅读」** hides the outer B-end sidebar and KB detail header chrome, turning any KB into a pure distraction-free documentation portal.

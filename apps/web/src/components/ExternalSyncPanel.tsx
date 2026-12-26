@@ -11,6 +11,7 @@ import {
   History,
   KeyRound,
   Loader2,
+  MoreHorizontal,
   Pause,
   Pencil,
   Play,
@@ -21,7 +22,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   browseSyncResources,
   createSyncConnection,
@@ -41,11 +42,9 @@ import {
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -63,6 +62,13 @@ import {
   DrawerDescription,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -122,12 +128,12 @@ interface ExternalSyncPanelProps {
 type FieldFormValue = string | boolean;
 
 const SCHEDULE_PRESETS = [
-  { value: "manual", label: "仅手动触发" },
-  { value: "every:15m", label: "每 15 分钟 (every:15m)" },
-  { value: "every:1h", label: "每小时 (every:1h)" },
-  { value: "every:6h", label: "每 6 小时 (every:6h)" },
-  { value: "every:24h", label: "每天 (every:24h)" },
-  { value: "custom", label: "自定义 Cron 表达式" },
+  { value: "manual", label: "仅手动" },
+  { value: "every:15m", label: "每 15 分钟" },
+  { value: "every:1h", label: "每小时" },
+  { value: "every:6h", label: "每 6 小时" },
+  { value: "every:24h", label: "每天" },
+  { value: "custom", label: "自定义周期" },
 ];
 
 const KNOWN_PRESET_VALUES = new Set(
@@ -312,9 +318,9 @@ function extractLastSyncCounts(
 }
 
 function formatScheduleLabel(schedule: string | null): string {
-  if (!schedule) return "手动触发";
+  if (!schedule) return "仅手动";
   const preset = SCHEDULE_PRESETS.find((p) => p.value === schedule);
-  return preset ? preset.label.split(" (")[0] : `Cron: ${schedule}`;
+  return preset ? preset.label : `Cron: ${schedule}`;
 }
 
 export function ExternalSyncPanel({
@@ -365,6 +371,8 @@ export function ExternalSyncPanel({
   const [runningConnId, setRunningConnId] = useState<string | null>(null);
   const [testingConnId, setTestingConnId] = useState<string | null>(null);
   const [togglingConnId, setTogglingConnId] = useState<string | null>(null);
+  const [pendingDeleteConn, setPendingDeleteConn] =
+    useState<ExternalSyncConnection | null>(null);
 
   const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
   const [logsConn, setLogsConn] = useState<ExternalSyncConnection | null>(null);
@@ -374,6 +382,9 @@ export function ExternalSyncPanel({
   >(undefined);
   const [logsPage, setLogsPage] = useState(1);
   const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const onConnectionsCountChangeRef = useRef(onConnectionsCountChange);
+  onConnectionsCountChangeRef.current = onConnectionsCountChange;
 
   const pluginById = useMemo(
     () => new Map(plugins.map((p) => [p.id, p])),
@@ -396,7 +407,7 @@ export function ExternalSyncPanel({
         setPlugins(pluginList);
         setConnections(connRes.connections);
         setConnPagination(connRes.pagination);
-        onConnectionsCountChange?.(
+        onConnectionsCountChangeRef.current?.(
           connRes.pagination?.total ?? connRes.connections.length,
         );
       } catch (err) {
@@ -408,7 +419,7 @@ export function ExternalSyncPanel({
         setLoading(false);
       }
     },
-    [config, kb.id, connPage, onConnectionsCountChange, onNotify],
+    [config, kb.id, connPage, onNotify],
   );
 
   useEffect(() => {
@@ -875,125 +886,134 @@ export function ExternalSyncPanel({
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-0.5">
-            <CardTitle>外部平台连接器插件 ({plugins.length})</CardTitle>
-            <p className="m-0 text-xs text-muted-foreground">
-              由服务端{" "}
-              <code className="font-mono">/api/v1/connectors/plugins</code>{" "}
-              动态发现，支持增量拉取、凭据 AES-256-GCM 加密与同步后自动编译 OKF
-              v0.3。
-            </p>
+    <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-9 px-8 py-7 max-[860px]:px-4 max-[860px]:py-5">
+        <section className="flex flex-col">
+          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#EAECEF] pb-3">
+            <div className="min-w-0">
+              <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                外部平台连接器插件 ({plugins.length})
+              </h2>
+              <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
+                由服务端{" "}
+                <code className="font-mono text-[11.5px]">
+                  /api/v1/connectors/plugins
+                </code>{" "}
+                动态发现，支持增量拉取、凭据 AES-256-GCM 加密与同步后自动编译
+                OKF v0.3。
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => void loadData(connPage)}
+              disabled={loading}
+            >
+              <RefreshCw
+                size={12}
+                className={loading ? "animate-spin" : ""}
+                aria-hidden="true"
+              />
+              刷新插件与连接
+            </Button>
           </div>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => void loadData(connPage)}
-            disabled={loading}
-          >
-            <RefreshCw
-              size={12}
-              className={loading ? "animate-spin" : ""}
-              aria-hidden="true"
-            />
-            刷新插件与连接
-          </Button>
-        </CardHeader>
-        <CardContent>
+
           {loading && plugins.length === 0 ? (
-            <div className="grid grid-cols-4 gap-3 max-[1120px]:grid-cols-2 max-[640px]:grid-cols-1">
+            <div className="divide-y divide-[#ECEEF2]">
               {["p1", "p2", "p3", "p4"].map((id) => (
                 <div
                   key={id}
-                  className="h-[156px] animate-pulse rounded-xl border border-border bg-background p-4"
-                />
+                  className="flex h-[64px] animate-pulse items-center gap-4 py-3"
+                >
+                  <div className="size-8 rounded-lg bg-[#F3F4F6]" />
+                  <div className="h-4 w-48 rounded bg-[#F3F4F6]" />
+                  <div className="ml-auto h-7 w-20 rounded-lg bg-[#F3F4F6]" />
+                </div>
               ))}
             </div>
           ) : plugins.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-muted-foreground">
+            <div className="py-10 text-center text-[13px] text-[#6B7280]">
               当前服务端尚未注册外部平台连接器插件。
             </div>
           ) : (
-            <div className="grid grid-cols-4 gap-3.5 max-[1280px]:grid-cols-2 max-[640px]:grid-cols-1">
+            <div className="divide-y divide-[#ECEEF2]">
               {plugins.map((plugin) => (
                 <div
                   key={plugin.id}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-background p-4 transition-[border-color] duration-150 hover:border-[#b8d4ff]"
+                  className="flex flex-wrap items-center justify-between gap-4 py-3.5 transition-colors duration-100 hover:bg-[#F8FAFC]"
                 >
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
-                          <CategoryIcon category={plugin.category} />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-foreground">
-                            {plugin.name}
-                          </div>
-                          <div className="font-mono text-[11px] text-muted-foreground">
-                            {plugin.uriScheme}://
-                          </div>
-                        </div>
-                      </div>
-                      <Badge variant="secondary">
-                        {CATEGORY_LABELS[plugin.category]}
-                      </Badge>
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-[#EAECEF] bg-[#FAFAFB]">
+                      <CategoryIcon category={plugin.category} />
                     </div>
-
-                    <p className="m-0 line-clamp-2 min-h-[34px] text-xs leading-relaxed text-muted-foreground">
-                      {plugin.description}
-                    </p>
-
-                    <div className="flex flex-wrap gap-1">
-                      {plugin.capabilities.incremental && (
-                        <Badge variant="accent">增量同步</Badge>
-                      )}
-                      {plugin.capabilities.browse && (
-                        <Badge variant="secondary">浏览资源</Badge>
-                      )}
-                      {plugin.capabilities.deletions && (
-                        <Badge variant="secondary">删除同步</Badge>
-                      )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13.5px] font-semibold text-[#0F0F10]">
+                          {plugin.name}
+                        </span>
+                        <code className="rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11px] text-[#6B7280]">
+                          {plugin.uriScheme}://
+                        </code>
+                        <Badge variant="secondary">
+                          {CATEGORY_LABELS[plugin.category]}
+                        </Badge>
+                        {plugin.capabilities.incremental && (
+                          <Badge variant="accent">增量同步</Badge>
+                        )}
+                        {plugin.capabilities.browse && (
+                          <Badge variant="secondary">浏览资源</Badge>
+                        )}
+                        {plugin.capabilities.deletions && (
+                          <Badge variant="secondary">删除同步</Badge>
+                        )}
+                      </div>
+                      <p className="m-0 mt-1 text-[12.5px] leading-relaxed text-[#6B7280]">
+                        {plugin.description}
+                      </p>
                     </div>
                   </div>
 
                   <Button
+                    variant="outline"
                     size="xs"
-                    className="w-full"
+                    className="shrink-0"
                     onClick={() => openCreateDialog(plugin)}
                   >
                     <Plug size={12} aria-hidden="true" />
-                    接入平台
+                    接入
                   </Button>
                 </div>
               ))}
             </div>
           )}
-        </CardContent>
-      </Card>
+        </section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            已配置的同步连接 ({connPagination?.total ?? connections.length})
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
+        <section className="flex flex-col">
+          <div className="flex items-end justify-between gap-3 border-b border-[#EAECEF] pb-3">
+            <div>
+              <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                已配置的同步连接 ({connPagination?.total ?? connections.length})
+              </h2>
+              <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
+                按定时策略或手动触发增量拉取，同步完成后自动触发 OKF v0.3
+                知识编译与证据校验。
+              </p>
+            </div>
+          </div>
+
           {connections.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 py-8 text-center text-muted-foreground">
-              <Plug size={22} aria-hidden="true" />
-              <p className="m-0 text-[13px] font-medium text-foreground">
+            <div className="flex flex-col items-center gap-2 py-10 text-center text-[#6B7280]">
+              <Plug size={20} aria-hidden="true" />
+              <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
                 当前知识库尚未配置外部平台同步连接
               </p>
-              <p className="m-0 max-w-md text-xs">
-                点击上方任意连接器插件卡片的「接入平台」，即可定时增量同步代码仓或飞书/Lark
+              <p className="m-0 max-w-md text-[12px]">
+                点击上方任意连接器右侧的「接入」，即可定时增量同步代码仓或飞书/Lark
                 知识空间，并自动编译为可验证的 OKF v0.3 文档。
               </p>
             </div>
           ) : (
-            <div className="flex flex-col gap-3">
+            <div className="divide-y divide-[#ECEEF2]">
               {connections.map((conn) => {
                 const plugin = pluginById.get(conn.type);
                 const targets = summarizeConnectionTarget(conn);
@@ -1008,18 +1028,18 @@ export function ExternalSyncPanel({
                 return (
                   <div
                     key={conn.id}
-                    className="flex flex-col gap-3 rounded-xl border border-border bg-background p-4"
+                    className="flex flex-col gap-2.5 py-4 transition-colors duration-100 hover:bg-[#F8FAFC]"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold text-foreground">
+                          <span className="text-[13.5px] font-semibold text-[#0F0F10]">
                             {conn.name}
                           </span>
                           <Badge variant="accent">
                             {plugin?.name ?? conn.type}
                           </Badge>
-                          <code className="rounded-lg border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                          <code className="rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11px] text-[#6B7280]">
                             {plugin?.uriScheme ?? conn.type}://
                           </code>
                           <Badge
@@ -1049,11 +1069,11 @@ export function ExternalSyncPanel({
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#6B7280]">
                           {targets.map((seg) => (
                             <code
                               key={seg}
-                              className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                              className="rounded border border-[#EAECEF] bg-[#FAFAFB] px-1.5 py-0.5 font-mono text-[11px] text-[#0F0F10]"
                             >
                               {seg}
                             </code>
@@ -1061,13 +1081,13 @@ export function ExternalSyncPanel({
                           {hasSecret && (
                             <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
                               <KeyRound size={11} aria-hidden="true" />
-                              已加密配置凭据
+                              已加密凭据
                             </span>
                           )}
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <Button
                           size="xs"
                           disabled={isRunning}
@@ -1084,94 +1104,69 @@ export function ExternalSyncPanel({
                           )}
                           {isRunning ? "同步中..." : "立即同步并整理 OKF"}
                         </Button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          disabled={isTesting}
-                          onClick={() => void handleTestExisting(conn)}
-                        >
-                          <Wrench size={12} aria-hidden="true" />
-                          {isTesting ? "测试中..." : "测试"}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          disabled={isToggling}
-                          onClick={() => void handleToggleStatus(conn)}
-                        >
-                          {conn.status === "paused" ? (
-                            <>
-                              <Play size={12} aria-hidden="true" />
-                              启用
-                            </>
-                          ) : (
-                            <>
-                              <Pause size={12} aria-hidden="true" />
-                              暂停
-                            </>
-                          )}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => openLogsDrawer(conn)}
-                        >
-                          <ScrollText size={12} aria-hidden="true" />
-                          同步日志
-                        </Button>
-                        {plugin && (
-                          <Button
-                            variant="outline"
-                            size="icon-sm"
-                            onClick={() => openEditDialog(conn)}
-                            aria-label={`编辑同步连接 ${conn.name}`}
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            aria-label={`更多同步操作 ${conn.name}`}
                           >
-                            <Pencil size={12} aria-hidden="true" />
-                          </Button>
-                        )}
-                        <AlertDialog>
-                          <AlertDialogTrigger
-                            aria-label={`删除同步连接 ${conn.name}`}
-                            className={cn(
-                              buttonVariants({
-                                variant: "outline",
-                                size: "icon-sm",
-                              }),
-                            )}
-                          >
-                            <Trash2 size={12} aria-hidden="true" />
-                          </AlertDialogTrigger>
-                          <AlertDialogBackdrop />
-                          <AlertDialogContent>
-                            <AlertDialogTitle>
-                              确认删除同步连接「{conn.name}」？
-                            </AlertDialogTitle>
-                            <AlertDialogDescription>
-                              将停止「{conn.name}
-                              」的后续自动同步并删除已保存的加密连接凭据。已生成的
-                              OKF 文档不会被删除。
-                            </AlertDialogDescription>
-                            <div className="flex justify-end gap-2">
-                              <AlertDialogClose>取消</AlertDialogClose>
-                              <AlertDialogClose
-                                value="confirm"
-                                destructive
-                                data-agent-confirm={`删除知识库 ${kb.name} 的外部同步连接 ${conn.name}`}
-                                onClick={() => void handleDeleteConn(conn)}
+                            <MoreHorizontal size={15} aria-hidden="true" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent>
+                            <DropdownMenuItem
+                              disabled={isTesting}
+                              onSelect={() => void handleTestExisting(conn)}
+                            >
+                              <Wrench size={13} aria-hidden="true" />
+                              {isTesting ? "测试中..." : "测试连接"}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() => openLogsDrawer(conn)}
+                            >
+                              <ScrollText size={13} aria-hidden="true" />
+                              同步日志
+                            </DropdownMenuItem>
+                            {plugin && (
+                              <DropdownMenuItem
+                                onSelect={() => openEditDialog(conn)}
                               >
-                                确认删除
-                              </AlertDialogClose>
-                            </div>
-                          </AlertDialogContent>
-                        </AlertDialog>
+                                <Pencil size={13} aria-hidden="true" />
+                                编辑配置
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem
+                              disabled={isToggling}
+                              onSelect={() => void handleToggleStatus(conn)}
+                            >
+                              {conn.status === "paused" ? (
+                                <>
+                                  <Play size={13} aria-hidden="true" />
+                                  启用同步
+                                </>
+                              ) : (
+                                <>
+                                  <Pause size={13} aria-hidden="true" />
+                                  暂停同步
+                                </>
+                              )}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              destructive
+                              onSelect={() => setPendingDeleteConn(conn)}
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                              删除连接
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-2.5 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6B7280]">
                       <div className="flex flex-wrap items-center gap-3">
                         <span>
                           同步模式：
-                          <span className="font-medium text-foreground">
+                          <span className="font-medium text-[#0F0F10]">
                             {conn.syncMode === "incremental"
                               ? "增量同步"
                               : "全量同步"}
@@ -1179,7 +1174,7 @@ export function ExternalSyncPanel({
                         </span>
                         <span>
                           最近同步：
-                          <span className="font-mono tabular-nums text-foreground">
+                          <span className="font-mono tabular-nums text-[#0F0F10]">
                             {formatRelativeTime(conn.lastSyncAt ?? undefined)}
                           </span>
                         </span>
@@ -1197,13 +1192,13 @@ export function ExternalSyncPanel({
                           </Badge>
                         )}
                         {counts && (
-                          <span className="font-mono tabular-nums text-foreground">
+                          <span className="font-mono tabular-nums text-[#0F0F10]">
                             +{counts.added} 新增 · ~{counts.updated} 更新 · -
                             {counts.deleted} 删除
                           </span>
                         )}
                       </div>
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="font-mono text-[11px] text-[#9CA3AF]">
                         {conn.id}
                       </span>
                     </div>
@@ -1223,8 +1218,8 @@ export function ExternalSyncPanel({
               })}
 
               {connPagination && connPagination.totalPages > 1 && (
-                <div className="flex items-center justify-between pt-2">
-                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                <div className="flex items-center justify-between pt-4">
+                  <span className="font-mono text-xs tabular-nums text-[#6B7280]">
                     第 {connPagination.page} / {connPagination.totalPages} 页 ·
                     共 {connPagination.total} 条
                   </span>
@@ -1252,8 +1247,8 @@ export function ExternalSyncPanel({
               )}
             </div>
           )}
-        </CardContent>
-      </Card>
+        </section>
+      </div>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogBackdrop />
@@ -1785,6 +1780,40 @@ export function ExternalSyncPanel({
           </div>
         </DrawerContent>
       </Drawer>
+
+      <AlertDialog
+        open={pendingDeleteConn !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteConn(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>
+            确认删除同步连接「{pendingDeleteConn?.name ?? ""}」？
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            将停止「{pendingDeleteConn?.name ?? ""}
+            」的后续自动同步并删除已保存的加密连接凭据。已生成的 OKF
+            文档不会被删除。
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose>取消</AlertDialogClose>
+            <AlertDialogClose
+              value="confirm"
+              destructive
+              data-agent-confirm={`删除知识库 ${kb.name} 的外部同步连接 ${pendingDeleteConn?.name ?? ""}`}
+              onClick={() => {
+                const target = pendingDeleteConn;
+                setPendingDeleteConn(null);
+                if (target) void handleDeleteConn(target);
+              }}
+            >
+              确认删除
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
