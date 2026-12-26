@@ -1,0 +1,28 @@
+{
+  "name": "@okf-kb/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "okfkb": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b && chmod +x dist/index.js",
+    "build:bin": "bun compile ./src/index.ts --outfile ./dist/okfkb",
+    "typecheck": "tsc --noEmit",
+    "start": "bun ./dist/index.js",
+    "dev": "bun run ./src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@okf-kb/okf-core": "workspace:*",
+    "@okf-kb/shared": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.3"
+  }
+}

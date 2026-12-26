@@ -1,0 +1,159 @@
+export type {
+  ApiKey,
+  Claim,
+  ClaimEvidence,
+  CompileJob,
+  CompileJobStatus,
+  CreateApiKeyInput,
+  CreateKnowledgeBaseInput,
+  CreateWorkspaceInput,
+  DataSource,
+  DataSourceStatus,
+  DataSourceType,
+  GroundingIssue,
+  InspectedClaim,
+  KbAskMessage,
+  KbAskStreamEvent,
+  KbCitation,
+  KbReadProvenance,
+  KbReadResponse,
+  KbSearchMode,
+  KbSearchResponse,
+  KbSearchResult,
+  KnowledgeBase,
+  KnowledgeBaseMode,
+  OkfActorEvent,
+  OkfPage,
+  OkfPageSummary,
+  OkfSource,
+  PageClaims,
+  PageDiff,
+  PageRevision,
+  RbacRole,
+  Workspace,
+} from "@okf-kb/shared";
+
+export interface WikiNode {
+  id: string;
+  title: string;
+  type: string;
+  description: string;
+  tags: string[];
+  body: string;
+  size: number;
+  links: string[];
+  backlinks: string[];
+}
+
+export interface WikiEdge {
+  source: string;
+  target: string;
+}
+
+export interface WikiGraph {
+  root: string;
+  generatedAt: string;
+  types: string[];
+  nodes: WikiNode[];
+  edges: WikiEdge[];
+}
+
+export interface FrontmatterIssue {
+  code: string;
+  line?: number;
+  message: string;
+}
+
+export interface OkfValidationResult {
+  valid?: boolean;
+  issues?: FrontmatterIssue[];
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface PageContentResponse {
+  page: import("@okf-kb/shared").OkfPage;
+  claims?:
+    | import("@okf-kb/shared").PageClaims
+    | import("@okf-kb/shared").InspectedClaim[];
+  validation?: OkfValidationResult;
+}
+
+export interface UpsertPageResponse {
+  page: import("@okf-kb/shared").OkfPage;
+  validation?: OkfValidationResult;
+  repaired?: boolean;
+}
+
+export interface KbClaimsPageEntry {
+  page: string;
+  claims?: import("@okf-kb/shared").Claim[];
+  verification?: import("@okf-kb/shared").OkfActorEvent;
+  issues?: import("@okf-kb/shared").GroundingIssue[];
+}
+
+export interface KbClaimsResponse {
+  pages:
+    Record<string, import("@okf-kb/shared").PageClaims> | KbClaimsPageEntry[];
+  issues: import("@okf-kb/shared").GroundingIssue[];
+}
+
+export interface OkfExportResponse {
+  okfVersion: string;
+  kbId: string;
+  files: Array<{ path: string; content: string }>;
+}
+
+export interface HealthResponse {
+  status: string;
+  runtime?: string;
+  storageMode?: string;
+  version?: string;
+}
+
+export interface HealthCheckStatus {
+  ok: boolean;
+  configured?: boolean;
+  latencyMs?: number;
+  url?: string;
+  detail?: string;
+}
+
+export interface HealthReadyResponse {
+  status: "ok" | "degraded";
+  runtime?: string;
+  role?: "all" | "api" | "worker";
+  storageMode?: "sqlite" | "postgres";
+  version?: string;
+  checks?: {
+    database?: HealthCheckStatus;
+    redis?: HealthCheckStatus;
+    docreader?: HealthCheckStatus;
+  };
+}
+
+export interface AuditLog {
+  id: string;
+  workspaceId: string;
+  actorKeyId: string | null;
+  actorRole: import("@okf-kb/shared").RbacRole;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  requestId: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ApiConfig {
+  apiKey: string;
+  serverUrl: string;
+}
+
+export type ViewTab = "wiki" | "graph" | "search" | "sources" | "settings";
+
+export interface PageNavigationTarget {
+  kbId?: string;
+  page: string;
+  section?: string;
+}

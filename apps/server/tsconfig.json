@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": ["bun", "node"]
+  },
+  "references": [
+    { "path": "../../packages/shared" },
+    { "path": "../../packages/okf-core" },
+    { "path": "../../packages/agent-runtime" }
+  ],
+  "include": ["src/**/*.ts"]
+}

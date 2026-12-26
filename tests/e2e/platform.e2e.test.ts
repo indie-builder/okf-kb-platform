@@ -1,0 +1,860 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  FsOkfStorage,
+  listWikiConceptPaths,
+  validateOkfFrontmatter,
+} from "../../packages/okf-core/dist/index.js";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "../..");
+const SERVER_DIR = path.join(REPO_ROOT, "apps/server");
+const CLI_BIN = path.join(REPO_ROOT, "apps/cli/dist/index.js");
+const DEV_API_KEY = "okf_dev_e2e_key";
+
+interface SpawnedProcess {
+  proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  label: string;
+}
+
+const activeProcesses: SpawnedProcess[] = [];
+const tempDirs: string[] = [];
+
+function createTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function reservePort(): number {
+  const probe = Bun.serve({
+    port: 0,
+    fetch() {
+      return new Response("ok");
+    },
+  });
+  const port = probe.port;
+  if (typeof port !== "number") {
+    throw new Error("Failed to allocate an ephemeral TCP port");
+  }
+  probe.stop(true);
+  return port;
+}
+
+function spawnServer(options: {
+  label: string;
+  dataDir: string;
+  role: "all" | "api" | "worker";
+  port?: number;
+  extraEnv?: Record<string, string>;
+}): Bun.Subprocess<"ignore", "pipe", "pipe"> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) env[k] = v;
+  }
+  env.DATA_DIR = options.dataDir;
+  env.SERVER_ROLE = options.role;
+  env.DEV_API_KEY = DEV_API_KEY;
+  env.LOG_LEVEL = "warn";
+  env.ANTHROPIC_API_KEY = "";
+  env.OPENAI_API_KEY = "";
+  env.DOCREADER_URL = "";
+  env.REDIS_URL = "";
+  if (options.port !== undefined) {
+    env.PORT = String(options.port);
+  }
+  if (options.extraEnv) {
+    Object.assign(env, options.extraEnv);
+  }
+
+  const proc = Bun.spawn(["bun", "run", "src/index.ts"], {
+    cwd: SERVER_DIR,
+    env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  activeProcesses.push({ proc, label: options.label });
+  return proc;
+}
+
+async function stopProcess(
+  proc: Bun.Subprocess<"ignore" | "pipe", "pipe", "pipe">,
+): Promise<void> {
+  if (proc.exitCode !== null) return;
+  proc.kill("SIGTERM");
+  const exited = await Promise.race([
+    proc.exited.then(() => true),
+    Bun.sleep(5_000).then(() => false),
+  ]);
+  if (!exited && proc.exitCode === null) {
+    proc.kill("SIGKILL");
+    await proc.exited;
+  }
+}
+
+async function waitForHttp(url: string, timeoutMs = 20_000): Promise<Response> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return res;
+      lastError = new Error(`HTTP ${res.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await Bun.sleep(150);
+  }
+  throw new Error(`Timed out waiting for ${url}: ${String(lastError)}`);
+}
+
+async function apiRequest(
+  baseUrl: string,
+  pathname: string,
+  options: {
+    method?: string;
+    apiKey?: string;
+    headers?: Record<string, string>;
+    body?: unknown;
+  } = {},
+): Promise<{
+  status: number;
+  headers: Headers;
+  text: string;
+  json: Record<string, unknown> | null;
+}> {
+  const headers: Record<string, string> = {
+    ...(options.headers ?? {}),
+  };
+  const key = options.apiKey ?? DEV_API_KEY;
+  if (key) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  let body: string | undefined;
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+  const res = await fetch(`${baseUrl}${pathname}`, {
+    method: options.method ?? "GET",
+    headers,
+    body,
+  });
+  const text = await res.text();
+  let json: Record<string, unknown> | null = null;
+  if (text.trim().startsWith("{")) {
+    json = JSON.parse(text) as Record<string, unknown>;
+  }
+  return { status: res.status, headers: res.headers, text, json };
+}
+
+function runCli(
+  args: string[],
+  configDir: string,
+  cwd: string,
+): { exitCode: number; stdout: string; stderr: string } {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) env[k] = v;
+  }
+  env.OKFKB_CONFIG_DIR = configDir;
+  env.NO_COLOR = "1";
+
+  const result = Bun.spawnSync(["node", CLI_BIN, ...args], {
+    cwd,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    exitCode: result.exitCode,
+    stdout: new TextDecoder().decode(result.stdout),
+    stderr: new TextDecoder().decode(result.stderr),
+  };
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`Expected JSON object, got ${typeof value}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`Expected JSON array, got ${typeof value}`);
+  }
+  return value;
+}
+
+afterAll(async () => {
+  for (const entry of activeProcesses) {
+    await stopProcess(entry.proc);
+  }
+  activeProcesses.length = 0;
+  for (const dir of tempDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  tempDirs.length = 0;
+});
+
+describe("OKF-KB platform system E2E", () => {
+  let rootTmpDir = "";
+  let dataDir = "";
+  let cliConfigDir = "";
+  let baseUrl = "";
+  let kbId = "";
+  let topHitPage = "";
+  let topHitSection = "";
+
+  beforeAll(async () => {
+    rootTmpDir = createTempDir("okfkb-e2e-main-");
+    dataDir = path.join(rootTmpDir, "data");
+    cliConfigDir = path.join(rootTmpDir, "cli-config");
+
+    const migrateEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) migrateEnv[k] = v;
+    }
+    migrateEnv.DATA_DIR = dataDir;
+    migrateEnv.STORAGE_MODE = "sqlite";
+    migrateEnv.LOG_LEVEL = "info";
+
+    const firstMigrate = Bun.spawnSync(["bun", "run", "db:migrate"], {
+      cwd: REPO_ROOT,
+      env: migrateEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const firstStdout = new TextDecoder().decode(firstMigrate.stdout);
+    expect(firstMigrate.exitCode).toBe(0);
+    const firstLogLine = firstStdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.msg === "database_migrations_complete");
+    expect(firstLogLine).toBeDefined();
+    expect(asArray(firstLogLine?.applied)).toEqual([
+      "0001_initial",
+      "0002_audit_logs",
+    ]);
+    expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
+
+    const secondMigrate = Bun.spawnSync(["bun", "run", "db:migrate"], {
+      cwd: REPO_ROOT,
+      env: migrateEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const secondStdout = new TextDecoder().decode(secondMigrate.stdout);
+    expect(secondMigrate.exitCode).toBe(0);
+    const secondLogLine = secondStdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.msg === "database_migrations_complete");
+    expect(secondLogLine).toBeDefined();
+    expect(asArray(secondLogLine?.applied)).toHaveLength(0);
+    expect(asArray(secondLogLine?.skipped)).toEqual([
+      "0001_initial",
+      "0002_audit_logs",
+    ]);
+
+    const port = reservePort();
+    baseUrl = `http://127.0.0.1:${port}`;
+    spawnServer({
+      label: "main-all",
+      dataDir,
+      role: "all",
+      port,
+    });
+    await waitForHttp(`${baseUrl}/health/ready`);
+  }, 30_000);
+
+  test("health probes, OpenAPI 3.1, docs, security headers, X-Request-Id, and error envelope", async () => {
+    const reqId = "e2e-trace-req-001";
+
+    const health = await apiRequest(baseUrl, "/health", {
+      apiKey: "",
+      headers: { "X-Request-Id": reqId },
+    });
+    expect(health.status).toBe(200);
+    expect(health.headers.get("x-request-id")).toBe(reqId);
+    expect(health.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(health.headers.get("x-frame-options")).toBe("DENY");
+    expect(health.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(health.headers.get("cross-origin-resource-policy")).toBe(
+      "same-origin",
+    );
+    expect(health.json?.status).toBe("ok");
+    expect(health.json?.runtime).toBe("bun");
+
+    const live = await apiRequest(baseUrl, "/health/live", { apiKey: "" });
+    expect(live.status).toBe(200);
+    expect(live.json?.status).toBe("ok");
+    expect(typeof live.json?.uptimeSeconds).toBe("number");
+
+    const ready = await apiRequest(baseUrl, "/health/ready", { apiKey: "" });
+    expect(ready.status).toBe(200);
+    expect(ready.json?.runtime).toBe("bun");
+    expect(ready.json?.role).toBe("all");
+    const checks = asRecord(ready.json?.checks);
+    const dbCheck = asRecord(checks.database);
+    expect(dbCheck.ok).toBe(true);
+    expect(typeof dbCheck.latencyMs).toBe("number");
+    const objectStoreCheck = asRecord(checks.objectStore);
+    expect(objectStoreCheck.ok).toBe(true);
+    expect(objectStoreCheck.backend).toBe("local");
+
+    const openapi = await apiRequest(baseUrl, "/openapi.json", { apiKey: "" });
+    expect(openapi.status).toBe(200);
+    expect(openapi.json?.openapi).toBe("3.1.0");
+    const paths = asRecord(openapi.json?.paths);
+    expect(paths["/health/ready"]).toBeDefined();
+    expect(paths["/api/v1/search"]).toBeDefined();
+    expect(paths["/api/v1/workspaces/{wsId}/audit-logs"]).toBeDefined();
+    expect(paths["/mcp"]).toBeDefined();
+
+    const docs = await apiRequest(baseUrl, "/docs", { apiKey: "" });
+    expect(docs.status).toBe(200);
+    expect(docs.headers.get("content-type")).toContain("text/html");
+    expect(docs.text).toContain("/openapi.json");
+
+    const missing = await apiRequest(baseUrl, "/api/v1/does-not-exist", {
+      headers: { "X-Request-Id": "e2e-404-trace" },
+    });
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("x-request-id")).toBe("e2e-404-trace");
+    const errBody = asRecord(missing.json?.error);
+    expect(errBody.code).toBe("not_found");
+    expect(typeof errBody.message).toBe("string");
+    expect(errBody.requestId).toBe("e2e-404-trace");
+  });
+
+  test("workspace API key RBAC enforcement and enterprise audit logs", async () => {
+    const createKey = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/api-keys",
+      {
+        method: "POST",
+        headers: { "X-Request-Id": "e2e-create-viewer-key" },
+        body: { name: "E2E Viewer Key", role: "viewer" },
+      },
+    );
+    expect(createKey.status).toBe(201);
+    const apiKeyRecord = asRecord(createKey.json?.apiKey);
+    const keyId = String(apiKeyRecord.id);
+    const viewerSecret = String(createKey.json?.secretKey);
+    expect(viewerSecret.length).toBeGreaterThan(10);
+
+    const viewerRead = await apiRequest(baseUrl, "/api/v1/workspaces", {
+      apiKey: viewerSecret,
+    });
+    expect(viewerRead.status).toBe(200);
+
+    const viewerWrite = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        apiKey: viewerSecret,
+        headers: { "X-Request-Id": "e2e-rbac-403" },
+        body: { name: "Forbidden KB", mode: "hybrid" },
+      },
+    );
+    expect(viewerWrite.status).toBe(403);
+    const forbiddenErr = asRecord(viewerWrite.json?.error);
+    expect(forbiddenErr.requestId).toBe("e2e-rbac-403");
+
+    const viewerAudit = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/audit-logs",
+      { apiKey: viewerSecret },
+    );
+    expect(viewerAudit.status).toBe(403);
+
+    const adminAudit = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/audit-logs?limit=20",
+    );
+    expect(adminAudit.status).toBe(200);
+    const logs = asArray(adminAudit.json?.logs).map(asRecord);
+    const createAudit = logs.find(
+      (entry) =>
+        entry.action === "api_key.create" && entry.resourceId === keyId,
+    );
+    expect(createAudit).toBeDefined();
+    expect(createAudit?.requestId).toBe("e2e-create-viewer-key");
+
+    const revoke = await apiRequest(
+      baseUrl,
+      `/api/v1/workspaces/ws-default/api-keys/${keyId}`,
+      { method: "DELETE" },
+    );
+    expect(revoke.status).toBe(200);
+
+    const afterRevoke = await apiRequest(baseUrl, "/api/v1/workspaces", {
+      apiKey: viewerSecret,
+    });
+    expect(afterRevoke.status).toBe(401);
+  });
+
+  test("compiled okfkb CLI flow: login, doctor, kb create, push --compile, EN/ZH search, read, ask SSE, audit, pull OKF v0.3, mcp serve", async () => {
+    const docsInputDir = path.join(rootTmpDir, "docs-input");
+    const pullOutDir = path.join(rootTmpDir, "okf-export");
+    await Bun.write(
+      path.join(docsInputDir, "auth-and-retrieval.md"),
+      `# Authentication and Retrieval Architecture
+
+## Token Verification Flow
+
+Requests authenticate with workspace-scoped HMAC-SHA256 API keys via Bearer or X-API-Key headers.
+RBAC enforces viewer, editor, admin, and owner permissions on all endpoints.
+
+## Distributed Cache and Hybrid Search
+
+系统采用分布式缓存架构与混合向量检索，结合 BM25 与向量相似度通过 RRF 融合排序。
+`,
+    );
+    await Bun.write(
+      path.join(docsInputDir, "operations-runbook.md"),
+      `# Operations Runbook
+
+## Split API and Worker Topology
+
+API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs from SQLite or PostgreSQL.
+
+## 中文治理与审计
+
+所有知识库变更都会写入企业级审计日志并保留完整的 Git 版本历史。
+`,
+    );
+
+    const login = runCli(
+      [
+        "login",
+        "--server",
+        baseUrl,
+        "--api-key",
+        DEV_API_KEY,
+        "--workspace",
+        "ws-default",
+      ],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(login.exitCode).toBe(0);
+
+    const doctor = runCli(["doctor", "--json"], cliConfigDir, rootTmpDir);
+    expect(doctor.exitCode).toBe(0);
+    const doctorJson = JSON.parse(doctor.stdout) as Record<string, unknown>;
+    expect(doctorJson.ok).toBe(true);
+    const doctorChecks = asArray(doctorJson.checks).map(asRecord);
+    expect(doctorChecks.find((c) => c.name === "database")?.status).toBe(
+      "pass",
+    );
+    expect(doctorChecks.find((c) => c.name === "mcp")?.status).toBe("pass");
+
+    const createKb = runCli(
+      [
+        "kb",
+        "create",
+        "E2E System KB",
+        "--mode",
+        "hybrid",
+        "--description",
+        "System E2E verification KB",
+      ],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(createKb.exitCode).toBe(0);
+    const kbMatch = createKb.stdout.match(/kb_[a-zA-Z0-9]+/);
+    expect(kbMatch).not.toBeNull();
+    kbId = kbMatch?.[0] ?? "";
+
+    const useKb = runCli(["kb", "use", kbId], cliConfigDir, rootTmpDir);
+    expect(useKb.exitCode).toBe(0);
+
+    const push = runCli(
+      ["push", docsInputDir, "--compile"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(push.exitCode).toBe(0);
+    expect(push.stdout).toContain("Pushed 2 source(s)");
+
+    const enSearch = runCli(
+      ["search", "authentication", "--json"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(enSearch.exitCode).toBe(0);
+    const enJson = JSON.parse(enSearch.stdout) as Record<string, unknown>;
+    const enResults = asArray(enJson.results).map(asRecord);
+    expect(enResults.length).toBeGreaterThan(0);
+    topHitPage = String(enResults[0].page);
+    topHitSection = String(enResults[0].section);
+
+    const zhSearch = runCli(
+      ["search", "分布式缓存架构", "--json"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(zhSearch.exitCode).toBe(0);
+    const zhJson = JSON.parse(zhSearch.stdout) as Record<string, unknown>;
+    expect(asArray(zhJson.results).length).toBeGreaterThan(0);
+
+    const readRes = runCli(
+      ["read", `${topHitPage}#${topHitSection}`, "--provenance", "--json"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(readRes.exitCode).toBe(0);
+    const readJson = JSON.parse(readRes.stdout) as Record<string, unknown>;
+    expect(readJson.kbId).toBe(kbId);
+    expect(asArray(readJson.sections).length).toBeGreaterThan(0);
+    const provenance = asRecord(readJson.provenance);
+    expect(asArray(provenance.sources).length).toBeGreaterThan(0);
+    expect(asArray(provenance.claims).length).toBeGreaterThan(0);
+
+    const askRes = runCli(
+      ["ask", "How does token verification work?"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(askRes.exitCode).toBe(0);
+    expect(askRes.stdout).toContain("kb_search");
+    expect(askRes.stdout.trim().length).toBeGreaterThan(40);
+
+    const auditRes = runCli(["audit", "--json"], cliConfigDir, rootTmpDir);
+    expect(auditRes.exitCode).toBe(0);
+    const auditJson = JSON.parse(auditRes.stdout) as Record<string, unknown>;
+    const auditActions = asArray(auditJson.logs).map((entry) =>
+      String(asRecord(entry).action),
+    );
+    expect(auditActions).toContain("kb.create");
+    expect(auditActions).toContain("source.create");
+    expect(auditActions).toContain("compile.trigger");
+
+    const pullRes = runCli(
+      ["pull", pullOutDir, "--format", "okf"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(pullRes.exitCode).toBe(0);
+    const rootIndexText = await Bun.file(
+      path.join(pullOutDir, "index.md"),
+    ).text();
+    expect(rootIndexText).toMatch(/okf_version:\s*["']?0\.3["']?/);
+
+    const exportedStorage = new FsOkfStorage(pullOutDir);
+    const conceptPaths = await listWikiConceptPaths(exportedStorage, "/");
+    expect(conceptPaths.length).toBeGreaterThanOrEqual(2);
+    for (const rel of conceptPaths) {
+      const md = await exportedStorage.read(rel);
+      const validation = validateOkfFrontmatter(md);
+      expect(validation.valid).toBe(true);
+    }
+
+    const mcpEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) mcpEnv[k] = v;
+    }
+    mcpEnv.OKFKB_CONFIG_DIR = cliConfigDir;
+
+    const mcpProc = Bun.spawn(["node", CLI_BIN, "mcp", "serve"], {
+      cwd: rootTmpDir,
+      env: mcpEnv,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const reader = mcpProc.stdout.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const responses = new Map<number, Record<string, unknown>>();
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>();
+
+    const pumpStdout = (async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const msg = JSON.parse(trimmed) as Record<string, unknown>;
+          if (typeof msg.id === "number") {
+            const waiter = waiters.get(msg.id);
+            if (waiter) {
+              waiters.delete(msg.id);
+              waiter(msg);
+            } else {
+              responses.set(msg.id, msg);
+            }
+          }
+        }
+      }
+    })();
+
+    const sendRpc = async (
+      id: number,
+      method: string,
+      params: Record<string, unknown> = {},
+    ): Promise<Record<string, unknown>> => {
+      const existing = responses.get(id);
+      if (existing) {
+        responses.delete(id);
+        return existing;
+      }
+      const promise = new Promise<Record<string, unknown>>(
+        (resolve, reject) => {
+          const timer = setTimeout(() => {
+            waiters.delete(id);
+            reject(new Error(`MCP RPC timeout for ${method}`));
+          }, 15_000);
+          waiters.set(id, (msg) => {
+            clearTimeout(timer);
+            resolve(msg);
+          });
+        },
+      );
+      mcpProc.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+      );
+      return promise;
+    };
+
+    try {
+      const initRes = await sendRpc(1, "initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "okfkb-e2e", version: "1.0.0" },
+      });
+      expect(asRecord(initRes.result).serverInfo).toBeDefined();
+
+      mcpProc.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+      );
+
+      const listRes = await sendRpc(2, "tools/list");
+      const toolNames = asArray(asRecord(listRes.result).tools)
+        .map((tool) => String(asRecord(tool).name))
+        .sort();
+      expect(toolNames).toEqual([
+        "kb_ask",
+        "kb_begin",
+        "kb_compile_status",
+        "kb_finish",
+        "kb_ingest_source",
+        "kb_inspect_page_claims",
+        "kb_list_kbs",
+        "kb_list_workspaces",
+        "kb_next_page",
+        "kb_read",
+        "kb_search",
+        "kb_submit_page",
+        "kb_submit_plan",
+      ]);
+
+      const searchCall = await sendRpc(3, "tools/call", {
+        name: "kb_search",
+        arguments: { kbId, query: "authentication" },
+      });
+      const searchResult = asRecord(searchCall.result);
+      expect(searchResult.isError).not.toBe(true);
+      const searchPayload = JSON.parse(
+        String(asRecord(asArray(searchResult.content)[0]).text),
+      ) as Record<string, unknown>;
+      const mcpHits = asArray(searchPayload.results).map(asRecord);
+      expect(mcpHits.length).toBeGreaterThan(0);
+
+      const readCall = await sendRpc(4, "tools/call", {
+        name: "kb_read",
+        arguments: {
+          kbId,
+          page: String(mcpHits[0].page),
+          sections: [String(mcpHits[0].section)],
+          includeProvenance: true,
+        },
+      });
+      const readResult = asRecord(readCall.result);
+      expect(readResult.isError).not.toBe(true);
+      const readPayload = JSON.parse(
+        String(asRecord(asArray(readResult.content)[0]).text),
+      ) as Record<string, unknown>;
+      expect(readPayload.kbId).toBe(kbId);
+      expect(asArray(readPayload.sections).length).toBeGreaterThan(0);
+      expect(readPayload.provenance).toBeDefined();
+    } finally {
+      await stopProcess(mcpProc);
+      await pumpStdout.catch(() => undefined);
+    }
+  }, 45_000);
+
+  test("Git page revision lifecycle: edit -> history -> unified diff -> rollback", async () => {
+    expect(kbId).not.toBe("");
+    expect(topHitPage).not.toBe("");
+
+    const initial = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/pages/content?path=${encodeURIComponent(topHitPage)}`,
+    );
+    expect(initial.status).toBe(200);
+    const originalMd = String(asRecord(initial.json?.page).markdown);
+
+    const marker = "## E2E Revision Marker";
+    const editedMd = `${originalMd}\n\n${marker}\n\nAdded for unified diff and rollback E2E test.\n`;
+    const saveRes = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/pages/content`,
+      {
+        method: "PUT",
+        body: {
+          path: topHitPage,
+          markdown: editedMd,
+          commitMessage: "E2E edit revision test",
+        },
+      },
+    );
+    expect(saveRes.status).toBe(200);
+    expect(String(asRecord(saveRes.json?.page).markdown)).toContain(marker);
+
+    const historyRes = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/pages/history?path=${encodeURIComponent(topHitPage)}`,
+    );
+    expect(historyRes.status).toBe(200);
+    const revisions = asArray(historyRes.json?.revisions).map(asRecord);
+    expect(revisions.length).toBeGreaterThanOrEqual(2);
+    const headSha = String(revisions[0].sha);
+    const prevSha = String(revisions[1].sha);
+
+    const diffRes = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/pages/diff?path=${encodeURIComponent(topHitPage)}&from=${encodeURIComponent(prevSha)}&to=${encodeURIComponent(headSha)}`,
+    );
+    expect(diffRes.status).toBe(200);
+    const diffObj = asRecord(diffRes.json?.diff);
+    expect(String(diffObj.unifiedDiff)).toContain(marker);
+    expect(Number(diffObj.additions)).toBeGreaterThan(0);
+
+    const rollbackRes = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/pages/rollback`,
+      {
+        method: "POST",
+        body: {
+          path: topHitPage,
+          targetSha: prevSha,
+          message: "E2E rollback verification",
+        },
+      },
+    );
+    expect(rollbackRes.status).toBe(200);
+    expect(String(asRecord(rollbackRes.json?.page).markdown)).not.toContain(
+      marker,
+    );
+  });
+
+  test("split SERVER_ROLE=api + SERVER_ROLE=worker two-process compile handoff", async () => {
+    const splitDir = createTempDir("okfkb-e2e-split-");
+    const splitDataDir = path.join(splitDir, "data");
+    const apiPort = reservePort();
+    const apiUrl = `http://127.0.0.1:${apiPort}`;
+
+    const apiProc = spawnServer({
+      label: "split-api",
+      dataDir: splitDataDir,
+      role: "api",
+      port: apiPort,
+    });
+    await waitForHttp(`${apiUrl}/health/ready`);
+
+    const ready = await apiRequest(apiUrl, "/health/ready", { apiKey: "" });
+    expect(ready.status).toBe(200);
+    expect(ready.json?.role).toBe("api");
+
+    const kbCreate = await apiRequest(
+      apiUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        body: { name: "Split Topology KB", mode: "docs" },
+      },
+    );
+    expect(kbCreate.status).toBe(201);
+    const splitKbId = String(asRecord(kbCreate.json?.kb).id);
+
+    const srcCreate = await apiRequest(
+      apiUrl,
+      `/api/v1/kbs/${splitKbId}/sources`,
+      {
+        method: "POST",
+        body: {
+          type: "upload",
+          name: "Worker Handoff Spec",
+          filename: "worker-handoff.md",
+          content:
+            "# Worker Handoff Spec\n\n## Queue Isolation\n\nAPI instances enqueue pending jobs while dedicated worker processes compile OKF v0.3 pages.\n",
+          mimeType: "text/markdown",
+        },
+      },
+    );
+    expect(srcCreate.status).toBe(201);
+
+    const compileTrigger = await apiRequest(
+      apiUrl,
+      `/api/v1/kbs/${splitKbId}/compile`,
+      {
+        method: "POST",
+        body: { mode: "full" },
+      },
+    );
+    expect(compileTrigger.status).toBe(202);
+    const jobId = String(asRecord(compileTrigger.json?.job).id);
+    expect(asRecord(compileTrigger.json?.job).status).toBe("pending");
+
+    await Bun.sleep(400);
+    const beforeWorker = await apiRequest(apiUrl, `/api/v1/jobs/${jobId}`);
+    expect(beforeWorker.status).toBe(200);
+    expect(asRecord(beforeWorker.json?.job).status).toBe("pending");
+
+    const workerProc = spawnServer({
+      label: "split-worker",
+      dataDir: splitDataDir,
+      role: "worker",
+      extraEnv: { WORKER_POLL_MS: "150" },
+    });
+
+    const deadline = Date.now() + 20_000;
+    let finalStatus = "pending";
+    while (Date.now() < deadline) {
+      const polled = await apiRequest(apiUrl, `/api/v1/jobs/${jobId}`);
+      finalStatus = String(asRecord(polled.json?.job).status);
+      if (finalStatus === "complete" || finalStatus === "failed") break;
+      await Bun.sleep(200);
+    }
+    expect(finalStatus).toBe("complete");
+
+    const pagesRes = await apiRequest(apiUrl, `/api/v1/kbs/${splitKbId}/pages`);
+    expect(pagesRes.status).toBe(200);
+    expect(asArray(pagesRes.json?.pages).length).toBeGreaterThanOrEqual(2);
+
+    const searchRes = await apiRequest(apiUrl, "/api/v1/search", {
+      method: "POST",
+      body: { kbId: splitKbId, query: "Queue Isolation" },
+    });
+    expect(searchRes.status).toBe(200);
+    expect(asArray(searchRes.json?.results).length).toBeGreaterThan(0);
+
+    await stopProcess(workerProc);
+    await stopProcess(apiProc);
+  }, 30_000);
+});

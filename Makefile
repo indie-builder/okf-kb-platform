@@ -1,0 +1,101 @@
+.PHONY: help dev dev-server dev-worker dev-web dev-docreader build build-cli-bin typecheck fmt fmt-check lint check migrate test-e2e up up-prod down logs clean
+
+COMPOSE := docker compose
+COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
+
+help:
+	@echo "OKF Knowledge Base Platform - Makefile targets (Bun 1.5 native)"
+	@echo ""
+	@echo "Development:"
+	@echo "  make dev            Run Bun API server + Web UI together"
+	@echo "  make dev-server     Run Bun API server (SERVER_ROLE=all)"
+	@echo "  make dev-worker     Run Bun background worker (SERVER_ROLE=worker)"
+	@echo "  make dev-web        Run Vite Web UI dev server via Bun"
+	@echo "  make dev-docreader  Run Python FastAPI docreader service (:8090)"
+	@echo ""
+	@echo "Quality & Build:"
+	@echo "  make fmt            Format repository with Bun 1.5 (bun fmt)"
+	@echo "  make fmt-check      Verify formatting without modifying files"
+	@echo "  make lint           Lint packages and apps with Bun 1.5 (bun lint)"
+	@echo "  make typecheck      Typecheck all workspace packages and apps"
+	@echo "  make build          Build all workspace packages and apps"
+	@echo "  make build-cli-bin  Compile standalone okfkb binary (bun compile)"
+	@echo "  make check          Run fmt:check, lint, typecheck, and build"
+	@echo "  make migrate        Apply versioned SQL database migrations"
+	@echo "  make test-e2e       Run end-to-end test suite (bun test tests/e2e)"
+	@echo ""
+	@echo "Docker Compose:"
+	@echo "  make up             Start full stack (default single-process server)"
+	@echo "  make up-prod        Start production topology (split API + Worker + ParadeDB + Redis)"
+	@echo "  make down           Stop and remove Docker Compose containers"
+	@echo "  make logs           Tail Docker Compose service logs"
+	@echo "  make clean          Remove build artifacts (dist/ and *.tsbuildinfo)"
+
+dev:
+	@trap 'kill 0' INT TERM; \
+	bun run dev:server & \
+	bun run dev:web & \
+	wait
+
+dev-server:
+	bun run dev:server
+
+dev-worker:
+	bun run dev:worker
+
+dev-web:
+	bun run dev:web
+
+dev-docreader:
+	cd services/docreader && uv run --no-project \
+		--with fastapi \
+		--with uvicorn \
+		--with python-multipart \
+		--with beautifulsoup4 \
+		--with python-docx \
+		--with openpyxl \
+		--with python-pptx \
+		--with pypdf \
+		uvicorn app.main:app --host 0.0.0.0 --port 8090 --reload
+
+fmt:
+	bun run fmt
+
+fmt-check:
+	bun run fmt:check
+
+lint:
+	bun run lint
+
+typecheck:
+	bun run typecheck
+
+build:
+	bun run build
+
+build-cli-bin:
+	bun run build:cli-bin
+
+check:
+	bun run check
+
+migrate:
+	bun run db:migrate
+
+test-e2e:
+	bun run test:e2e
+
+up:
+	$(COMPOSE) up -d --build
+
+up-prod:
+	$(COMPOSE_PROD) up -d --build
+
+down:
+	$(COMPOSE_PROD) down
+
+logs:
+	$(COMPOSE) logs -f --tail=200
+
+clean:
+	rm -rf dist packages/*/dist apps/*/dist packages/*/*.tsbuildinfo apps/*/*.tsbuildinfo

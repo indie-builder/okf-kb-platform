@@ -1,0 +1,15 @@
+[install]
+exact = false
+
+[fmt]
+printWidth = 80
+tabWidth = 2
+useTabs = false
+semi = true
+singleQuote = false
+
+[lint]
+
+[lint.rules]
+"typescript/no-explicit-any" = "error"
+"typescript/no-unused-vars" = "warn"

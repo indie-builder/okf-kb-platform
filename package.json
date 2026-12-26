@@ -1,0 +1,35 @@
+{
+  "name": "okf-kb-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "bun": ">=1.5.0",
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "fmt": "bun fmt --no-script --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' .",
+    "fmt:check": "bun fmt --no-script --check --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' .",
+    "lint": "bun lint --no-script .",
+    "typecheck": "bun check --no-script -p packages/shared/tsconfig.json && bun check --no-script -p packages/okf-core/tsconfig.json && bun check --no-script -p packages/agent-runtime/tsconfig.json && bun check --no-script -p apps/server/tsconfig.json && bun check --no-script -p apps/cli/tsconfig.json && bun check --no-script -p apps/web/tsconfig.json",
+    "build": "bun run --filter '*' build",
+    "build:cli-bin": "bun compile apps/cli/src/index.ts --outfile dist/okfkb",
+    "check": "bun run fmt:check && bun run lint && bun run typecheck && bun run build",
+    "db:migrate": "bun --cwd apps/server run db:migrate",
+    "dev:server": "bun --filter @okf-kb/server dev",
+    "dev:worker": "SERVER_ROLE=worker bun --cwd apps/server run dev",
+    "start:server": "bun --filter @okf-kb/server start",
+    "dev:web": "bun --filter @okf-kb/web dev",
+    "dev:cli": "bun --filter @okf-kb/cli dev",
+    "test": "bun run test:e2e",
+    "test:e2e": "bun test tests/e2e"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.3"
+  }
+}

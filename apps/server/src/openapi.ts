@@ -1,0 +1,926 @@
+export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
+  const errorResponse = {
+    description: "Standard error envelope",
+    content: {
+      "application/json": {
+        schema: { $ref: "#/components/schemas/StandardErrorEnvelope" },
+      },
+    },
+  };
+
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "OKF-KB Platform API",
+      version: "0.1.0",
+      description:
+        "Enterprise Open Knowledge Format (OKF v0.3) Knowledge Base Platform HTTP REST & Remote Streamable HTTP MCP API.",
+    },
+    servers: [{ url: serverUrl }],
+    security: [{ bearerAuth: [] }, { apiKeyAuth: [] }],
+    tags: [
+      { name: "Health", description: "Liveness, readiness, and API docs" },
+      {
+        name: "Workspaces",
+        description: "Multi-tenant workspaces, RBAC, API keys & audit logs",
+      },
+      { name: "Knowledge Bases", description: "OKF v0.3 knowledge bases" },
+      {
+        name: "OKF Pages",
+        description:
+          "Git-versioned OKF pages, history, diff, rollback, graph, claims & export",
+      },
+      {
+        name: "Sources & Compile",
+        description:
+          "Document/Git/URL/Feishu/Notion ingestion and async agentic compilation",
+      },
+      {
+        name: "Retrieval & Q&A",
+        description:
+          "Hybrid BM25+vector section search, exact section read & Claude Agent SDK Q&A",
+      },
+      {
+        name: "MCP",
+        description:
+          "Remote Streamable HTTP Model Context Protocol endpoint (13 tools)",
+      },
+    ],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          bearerFormat: "API Key",
+        },
+        apiKeyAuth: {
+          type: "apiKey",
+          in: "header",
+          name: "X-API-Key",
+        },
+      },
+      schemas: {
+        StandardErrorEnvelope: {
+          type: "object",
+          required: ["error"],
+          properties: {
+            error: {
+              type: "object",
+              required: ["code", "message"],
+              properties: {
+                code: { type: "string" },
+                message: { type: "string" },
+                requestId: { type: "string" },
+                details: {},
+              },
+            },
+          },
+        },
+        HealthCheckStatus: {
+          type: "object",
+          required: ["ok"],
+          properties: {
+            ok: { type: "boolean" },
+            configured: { type: "boolean" },
+            latencyMs: { type: "number" },
+            url: { type: "string" },
+            detail: { type: "string" },
+          },
+        },
+        HealthReadyResponse: {
+          type: "object",
+          required: [
+            "status",
+            "runtime",
+            "role",
+            "storageMode",
+            "version",
+            "checks",
+          ],
+          properties: {
+            status: { type: "string", enum: ["ok", "degraded"] },
+            runtime: { type: "string", const: "bun" },
+            role: { type: "string", enum: ["all", "api", "worker"] },
+            storageMode: { type: "string", enum: ["sqlite", "postgres"] },
+            version: { type: "string" },
+            checks: {
+              type: "object",
+              properties: {
+                database: { $ref: "#/components/schemas/HealthCheckStatus" },
+                redis: { $ref: "#/components/schemas/HealthCheckStatus" },
+                docreader: { $ref: "#/components/schemas/HealthCheckStatus" },
+              },
+            },
+          },
+        },
+        AuditLog: {
+          type: "object",
+          required: [
+            "id",
+            "workspaceId",
+            "actorKeyId",
+            "actorRole",
+            "action",
+            "resourceType",
+            "resourceId",
+            "requestId",
+            "metadata",
+            "createdAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            workspaceId: { type: "string" },
+            actorKeyId: { type: ["string", "null"] },
+            actorRole: {
+              type: "string",
+              enum: ["owner", "admin", "editor", "viewer"],
+            },
+            action: { type: "string" },
+            resourceType: { type: "string" },
+            resourceId: { type: ["string", "null"] },
+            requestId: { type: ["string", "null"] },
+            metadata: { type: "object", additionalProperties: true },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        Workspace: {
+          type: "object",
+          required: ["id", "slug", "name", "createdAt", "updatedAt"],
+          properties: {
+            id: { type: "string" },
+            slug: { type: "string" },
+            name: { type: "string" },
+            description: { type: "string" },
+            createdAt: { type: "string" },
+            updatedAt: { type: "string" },
+          },
+        },
+        KnowledgeBase: {
+          type: "object",
+          required: [
+            "id",
+            "workspaceId",
+            "slug",
+            "name",
+            "mode",
+            "language",
+            "createdAt",
+            "updatedAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            workspaceId: { type: "string" },
+            slug: { type: "string" },
+            name: { type: "string" },
+            description: { type: "string" },
+            mode: { type: "string", enum: ["docs", "code", "hybrid"] },
+            language: { type: "string" },
+            pageCount: { type: "integer" },
+            createdAt: { type: "string" },
+            updatedAt: { type: "string" },
+          },
+        },
+      },
+    },
+    paths: {
+      "/health": {
+        get: {
+          tags: ["Health"],
+          summary: "Basic service health",
+          security: [],
+          responses: { "200": { description: "Healthy" } },
+        },
+      },
+      "/health/live": {
+        get: {
+          tags: ["Health"],
+          summary: "Liveness probe",
+          security: [],
+          responses: { "200": { description: "Process is alive" } },
+        },
+      },
+      "/health/ready": {
+        get: {
+          tags: ["Health"],
+          summary: "Readiness probe (DB, Redis, Docreader)",
+          security: [],
+          responses: {
+            "200": {
+              description: "Database ready",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/HealthReadyResponse" },
+                },
+              },
+            },
+            "503": { description: "Database unavailable" },
+          },
+        },
+      },
+      "/openapi.json": {
+        get: {
+          tags: ["Health"],
+          summary: "OpenAPI 3.1 JSON specification",
+          security: [],
+          responses: { "200": { description: "OpenAPI document" } },
+        },
+      },
+      "/docs": {
+        get: {
+          tags: ["Health"],
+          summary: "Interactive API Explorer",
+          security: [],
+          responses: { "200": { description: "HTML explorer" } },
+        },
+      },
+      "/api/v1/workspaces": {
+        get: {
+          tags: ["Workspaces"],
+          summary: "List accessible workspaces",
+          responses: {
+            "200": { description: "Workspaces list" },
+            "401": errorResponse,
+          },
+        },
+        post: {
+          tags: ["Workspaces"],
+          summary: "Create workspace (admin/owner)",
+          responses: {
+            "201": { description: "Workspace created" },
+            "400": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}": {
+        get: {
+          tags: ["Workspaces"],
+          summary: "Get workspace with members",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Workspace and members" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/members": {
+        post: {
+          tags: ["Workspaces"],
+          summary: "Add workspace member (admin/owner)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "Member added" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/members/{memberId}": {
+        patch: {
+          tags: ["Workspaces"],
+          summary: "Update workspace member RBAC role",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "memberId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Role updated" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/api-keys": {
+        get: {
+          tags: ["Workspaces"],
+          summary: "List active workspace API keys",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "API keys" } },
+        },
+        post: {
+          tags: ["Workspaces"],
+          summary: "Create workspace API key",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "API key and one-time secretKey" },
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/api-keys/{keyId}": {
+        delete: {
+          tags: ["Workspaces"],
+          summary: "Revoke workspace API key",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "keyId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Revoked" } },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/audit-logs": {
+        get: {
+          tags: ["Workspaces"],
+          summary: "List workspace audit logs (admin/owner)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "limit",
+              in: "query",
+              schema: { type: "integer", default: 50, maximum: 200 },
+            },
+          ],
+          responses: {
+            "200": { description: "Audit log list" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/kbs": {
+        get: {
+          tags: ["Knowledge Bases"],
+          summary: "List knowledge bases in workspace",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Knowledge bases" } },
+        },
+        post: {
+          tags: ["Knowledge Bases"],
+          summary: "Create OKF v0.3 knowledge base",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "201": { description: "Knowledge base created" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}": {
+        get: {
+          tags: ["Knowledge Bases"],
+          summary: "Get knowledge base",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Knowledge base" } },
+        },
+        patch: {
+          tags: ["Knowledge Bases"],
+          summary: "Update knowledge base metadata",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Updated knowledge base" } },
+        },
+        delete: {
+          tags: ["Knowledge Bases"],
+          summary: "Delete knowledge base and Git storage",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Deleted" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/pages": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "List OKF concept pages",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Page summaries" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/pages/content": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "Read OKF page markdown, claims, and validation",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "path",
+              in: "query",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Page content" } },
+        },
+        put: {
+          tags: ["OKF Pages"],
+          summary:
+            "Upsert OKF page with repair, Git commit, index sync, and H2 re-index",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Saved page" } },
+        },
+        delete: {
+          tags: ["OKF Pages"],
+          summary: "Delete OKF page",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "path",
+              in: "query",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Deleted" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/pages/history": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "Git revision history for KB or page",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            { name: "path", in: "query", schema: { type: "string" } },
+          ],
+          responses: { "200": { description: "Revisions" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/pages/diff": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "Unified Git diff between two revisions",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "path",
+              in: "query",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "from",
+              in: "query",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "to",
+              in: "query",
+              schema: { type: "string", default: "HEAD" },
+            },
+          ],
+          responses: { "200": { description: "Unified diff" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/pages/rollback": {
+        post: {
+          tags: ["OKF Pages"],
+          summary: "Rollback OKF page to prior Git revision",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Rolled back page" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/graph": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "Knowledge graph nodes and edges",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "WikiGraph" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/export/okf": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "Export complete OKF v0.3 markdown bundle",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "OKF bundle files" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/claims": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "Inspect grounded claims and evidence drift",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Claims and grounding issues" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sources": {
+        get: {
+          tags: ["Sources & Compile"],
+          summary: "List ingested data sources",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Data sources" } },
+        },
+        post: {
+          tags: ["Sources & Compile"],
+          summary:
+            "Ingest source (multipart upload or JSON upload/url/git/feishu/notion)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "201": { description: "Source ingested" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sources/{sourceId}/sync": {
+        post: {
+          tags: ["Sources & Compile"],
+          summary: "Sync data source and run claims drift preflight",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "sourceId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Synced source and driftIssues" },
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/sources/{sourceId}": {
+        delete: {
+          tags: ["Sources & Compile"],
+          summary: "Delete data source",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "sourceId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Deleted" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/compile": {
+        post: {
+          tags: ["Sources & Compile"],
+          summary: "Enqueue async OKF wiki compile job",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "202": { description: "Compile job queued" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/jobs": {
+        get: {
+          tags: ["Sources & Compile"],
+          summary: "List compile jobs for KB",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: { "200": { description: "Compile jobs" } },
+        },
+      },
+      "/api/v1/jobs/{jobId}": {
+        get: {
+          tags: ["Sources & Compile"],
+          summary: "Get compile job status",
+          parameters: [
+            {
+              name: "jobId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Compile job" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/search": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary: "Hybrid BM25 + semantic search over OKF H2 sections",
+          responses: { "200": { description: "Ranked H2 section hits" } },
+        },
+      },
+      "/api/v1/read": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Read exact H2 sections with optional OKF source & claim provenance",
+          responses: {
+            "200": { description: "Section content and provenance" },
+          },
+        },
+      },
+      "/api/v1/ask": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Grounded Q&A powered by Claude Agent SDK (JSON or SSE stream)",
+          responses: {
+            "200": { description: "Answer JSON or text/event-stream" },
+          },
+        },
+      },
+      "/mcp": {
+        post: {
+          tags: ["MCP"],
+          summary: "Remote Streamable HTTP MCP JSON-RPC endpoint (13 tools)",
+          responses: { "200": { description: "MCP JSON-RPC response" } },
+        },
+      },
+    },
+  };
+}
+
+export function renderOpenApiDocsHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OKF-KB Platform API Explorer</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #f8fafc; color: #0f172a; }
+    header { background: #0f172a; color: #f8fafc; padding: 18px 24px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+    header h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+    header a { color: #93c5fd; font-size: 13px; text-decoration: none; }
+    .controls { display: flex; gap: 8px; align-items: center; }
+    .controls input { padding: 6px 10px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; width: 240px; font-size: 13px; }
+    main { max-width: 1120px; margin: 20px auto; padding: 0 20px 60px; }
+    .tag { margin-top: 24px; }
+    .tag h2 { font-size: 15px; text-transform: uppercase; letter-spacing: 0.06em; color: #475569; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+    .op { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; margin: 10px 0; overflow: hidden; }
+    .op-head { display: flex; gap: 12px; align-items: center; padding: 10px 14px; cursor: pointer; }
+    .op-head:hover { background: #f8fafc; }
+    .method { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px; text-transform: uppercase; min-width: 54px; text-align: center; }
+    .GET { background: #dbeafe; color: #1d4ed8; }
+    .POST { background: #dcfce7; color: #15803d; }
+    .PUT { background: #fef3c7; color: #b45309; }
+    .PATCH { background: #ede9fe; color: #6d28d9; }
+    .DELETE { background: #fee2e2; color: #b91c1c; }
+    .path { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; font-weight: 600; }
+    .summary { color: #64748b; font-size: 13px; margin-left: auto; }
+    .op-body { display: none; border-top: 1px solid #e2e8f0; padding: 14px; background: #fcfcfd; }
+    .op.open .op-body { display: block; }
+    .row { display: flex; gap: 8px; margin-bottom: 10px; }
+    .row input, textarea { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
+    button { background: #0f172a; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+    button:hover { background: #1e293b; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 360px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>OKF-KB Platform API Explorer</h1>
+      <a href="/openapi.json" target="_blank" rel="noreferrer">Download OpenAPI 3.1 JSON (/openapi.json)</a>
+    </div>
+    <div class="controls">
+      <label for="apiKey" style="font-size:12px;color:#cbd5e1;">API Key:</label>
+      <input id="apiKey" value="okf_dev_local_key" placeholder="okf_dev_local_key" />
+    </div>
+  </header>
+  <main id="app">Loading OpenAPI 3.1 specification...</main>
+  <script>
+    async function init() {
+      const app = document.getElementById("app");
+      const res = await fetch("/openapi.json");
+      const spec = await res.json();
+      const grouped = {};
+      for (const [pathStr, methods] of Object.entries(spec.paths || {})) {
+        for (const [method, meta] of Object.entries(methods)) {
+          const tag = (meta.tags && meta.tags[0]) || "General";
+          (grouped[tag] ||= []).push({ method: method.toUpperCase(), path: pathStr, meta });
+        }
+      }
+      app.innerHTML = "";
+      for (const [tag, items] of Object.entries(grouped)) {
+        const sec = document.createElement("section");
+        sec.className = "tag";
+        sec.innerHTML = "<h2>" + tag + "</h2>";
+        for (const item of items) {
+          const card = document.createElement("div");
+          card.className = "op";
+          const head = document.createElement("div");
+          head.className = "op-head";
+          head.innerHTML =
+            '<span class="method ' + item.method + '">' + item.method + '</span>' +
+            '<span class="path">' + item.path + '</span>' +
+            '<span class="summary">' + (item.meta.summary || "") + '</span>';
+          head.onclick = () => card.classList.toggle("open");
+
+          const body = document.createElement("div");
+          body.className = "op-body";
+          const pathInput = document.createElement("input");
+          pathInput.value = item.path.replace("{wsId}", "ws-default");
+          const row = document.createElement("div");
+          row.className = "row";
+          const sendBtn = document.createElement("button");
+          sendBtn.textContent = "Send";
+          row.append(pathInput, sendBtn);
+          body.append(row);
+
+          let bodyInput = null;
+          if (["POST", "PUT", "PATCH"].includes(item.method)) {
+            bodyInput = document.createElement("textarea");
+            bodyInput.rows = 4;
+            bodyInput.placeholder = '{"key": "value"}';
+            body.append(bodyInput);
+          }
+
+          const out = document.createElement("pre");
+          out.style.display = "none";
+          body.append(out);
+
+          sendBtn.onclick = async () => {
+            const key = document.getElementById("apiKey").value.trim();
+            const headers = {};
+            if (key) headers["Authorization"] = "Bearer " + key;
+            const opts = { method: item.method, headers };
+            if (bodyInput && bodyInput.value.trim()) {
+              headers["Content-Type"] = "application/json";
+              opts.body = bodyInput.value;
+            }
+            out.style.display = "block";
+            out.textContent = "Sending...";
+            try {
+              const r = await fetch(pathInput.value, opts);
+              const txt = await r.text();
+              let formatted = txt;
+              try { formatted = JSON.stringify(JSON.parse(txt), null, 2); } catch {}
+              out.textContent = "HTTP " + r.status + " (X-Request-Id: " + (r.headers.get("x-request-id") || "-") + ")\\n\\n" + formatted;
+            } catch (err) {
+              out.textContent = String(err);
+            }
+          };
+
+          card.append(head, body);
+          sec.append(card);
+        }
+        app.append(sec);
+      }
+    }
+    init();
+  </script>
+</body>
+</html>`;
+}

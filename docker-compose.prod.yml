@@ -1,0 +1,170 @@
+services:
+  postgres:
+    restart: always
+    mem_limit: 2g
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+  redis:
+    restart: always
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  minio:
+    image: minio/minio:latest
+    profiles:
+      - s3
+    command: ["server", "--console-address", ":9001", "/data"]
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - okf-network
+    restart: always
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  docreader:
+    restart: always
+    mem_limit: 1g
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  server:
+    profiles:
+      - monolith
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/server.Dockerfile
+    ports:
+      - "${PORT:-3100}:3100"
+    environment:
+      NODE_ENV: production
+      PORT: "3100"
+      SERVER_ROLE: api
+      STORAGE_MODE: postgres
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-okf}:${POSTGRES_PASSWORD:-okf}@postgres:5432/${POSTGRES_DB:-okf_kb}}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      DOCREADER_URL: ${DOCREADER_URL:-http://docreader:8090}
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      RATE_LIMIT_RPM: ${RATE_LIMIT_RPM:-300}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      API_KEY_SECRET: ${API_KEY_SECRET:-change-me-in-production}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - kb_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      docreader:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3100/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      okf-network:
+        aliases:
+          - server
+    restart: always
+    mem_limit: 1g
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/server.Dockerfile
+    environment:
+      NODE_ENV: production
+      SERVER_ROLE: worker
+      STORAGE_MODE: postgres
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-okf}:${POSTGRES_PASSWORD:-okf}@postgres:5432/${POSTGRES_DB:-okf_kb}}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      DOCREADER_URL: ${DOCREADER_URL:-http://docreader:8090}
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      API_KEY_SECRET: ${API_KEY_SECRET:-change-me-in-production}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - kb_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      docreader:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -w /data && kill -0 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - okf-network
+    restart: always
+    mem_limit: 2g
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+  web:
+    depends_on: !override
+      api:
+        condition: service_healthy
+    restart: always
+    mem_limit: 256m
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+volumes:
+  minio_data:

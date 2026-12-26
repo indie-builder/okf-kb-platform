@@ -1,0 +1,125 @@
+import type { KbSearchMode } from "@okf-kb/shared";
+import {
+  CliError,
+  parseCliArgs,
+  parsePositiveInt,
+  printJson,
+} from "../args.js";
+import { OkfKbClient, type SearchPayload } from "../client.js";
+import { loadConfig } from "../config.js";
+
+const SEARCH_USAGE = `Usage: okfkb search <query> [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode hybrid|bm25|vector] [--json]
+
+Searches OKF knowledge base sections with hybrid, BM25 (lexical), or vector (semantic) ranking.
+
+Options:
+  --kb <kbId>          Filter to knowledge base ID (repeatable; defaults to defaultKbId)
+  --workspace <wsId>   Scope search to workspace ID (ignores defaultKbId unless --kb is set)
+  --path <hint>        Boost results citing source path hint (repeatable)
+  --limit <n>          Maximum number of results (1-20)
+  --mode <mode>        Search mode: hybrid | bm25 | vector (also lexical | semantic)
+  --json               Output raw JSON`;
+
+const SEARCH_MODE_MAP: Record<string, KbSearchMode> = {
+  hybrid: "hybrid",
+  bm25: "lexical",
+  lexical: "lexical",
+  vector: "semantic",
+  semantic: "semantic",
+};
+
+export async function searchCommand(argv: readonly string[]): Promise<void> {
+  const parsed = parseCliArgs(argv, {
+    kb: { type: "string", multiple: true },
+    workspace: { type: "string", short: "w" },
+    path: { type: "string", multiple: true, short: "p" },
+    limit: { type: "string", short: "n" },
+    mode: { type: "string", short: "m" },
+    json: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  });
+
+  if (parsed.booleans.help) {
+    process.stdout.write(`${SEARCH_USAGE}\n`);
+    return;
+  }
+
+  const query = parsed.positionals.join(" ").trim();
+  if (!query) {
+    throw new CliError(`Missing <query> argument.\n\n${SEARCH_USAGE}`);
+  }
+
+  let mode: KbSearchMode | undefined;
+  if (parsed.strings.mode) {
+    mode = SEARCH_MODE_MAP[parsed.strings.mode.toLowerCase()];
+    if (!mode) {
+      throw new CliError(
+        `Invalid --mode "${parsed.strings.mode}". Expected hybrid, bm25, or vector.`,
+      );
+    }
+  }
+
+  const limit = parsed.strings.limit
+    ? parsePositiveInt(parsed.strings.limit, "limit")
+    : undefined;
+
+  const config = await loadConfig();
+  const explicitKbs = parsed.multiStrings.kb ?? [];
+  const explicitWorkspace = parsed.strings.workspace?.trim();
+  const effectiveKbs =
+    explicitKbs.length > 0
+      ? explicitKbs
+      : !explicitWorkspace && config.defaultKbId
+        ? [config.defaultKbId]
+        : [];
+  const workspaceId = explicitWorkspace || config.workspaceId;
+  const paths = parsed.multiStrings.path;
+
+  const payload: SearchPayload = {
+    query,
+    workspaceId,
+    ...(effectiveKbs.length === 1
+      ? { kbId: effectiveKbs[0], kbIds: effectiveKbs }
+      : effectiveKbs.length > 1
+        ? { kbIds: effectiveKbs }
+        : {}),
+    ...(paths && paths.length > 0 ? { paths } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(mode ? { mode } : {}),
+  };
+
+  const client = new OkfKbClient(config);
+  const response = await client.search(payload);
+
+  if (parsed.booleans.json) {
+    printJson(response);
+    return;
+  }
+
+  if (response.results.length === 0) {
+    process.stdout.write(`No matching sections found for "${query}".\n`);
+    return;
+  }
+
+  process.stdout.write(
+    `Found ${response.total} result(s) (showing ${response.results.length}):\n\n`,
+  );
+
+  for (let i = 0; i < response.results.length; i += 1) {
+    const hit = response.results[i];
+    const ref = `${hit.page}#${hit.section}`;
+    const kbLabel = hit.kbName ? `${hit.kbName} (${hit.kbId})` : hit.kbId;
+    const excerpt = hit.content.replace(/\s+/gu, " ").trim().slice(0, 260);
+    const lines = [
+      `${i + 1}. ${ref}  [score: ${hit.score.toFixed(3)}]  [kb: ${kbLabel}]`,
+      `   ${hit.title}${hit.heading ? ` > ${hit.heading}` : ""}`,
+      ...(excerpt
+        ? [`   ${excerpt}${hit.content.length > 260 ? "..." : ""}`]
+        : []),
+      ...(hit.sources && hit.sources.length > 0
+        ? [`   sources: ${hit.sources.join(", ")}`]
+        : []),
+    ];
+    process.stdout.write(`${lines.join("\n")}\n\n`);
+  }
+}

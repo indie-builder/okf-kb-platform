@@ -1,0 +1,216 @@
+import type {
+  ApiKey,
+  CompileJob,
+  DataSource,
+  KbPlanPageEntry,
+  KbSearchMode,
+  KnowledgeBase,
+  PageClaims,
+  RbacRole,
+  Workspace,
+  WorkspaceMember,
+} from "@okf-kb/shared";
+import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
+import type { MigrationResult } from "./migrator.js";
+
+export interface AuditLogRecord {
+  id: string;
+  workspaceId: string;
+  actorKeyId: string | null;
+  actorRole: RbacRole;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  requestId: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface DbPingResult {
+  ok: boolean;
+  latencyMs: number;
+  detail?: string;
+}
+
+export interface StoredApiKeyRecord {
+  apiKey: ApiKey;
+  keyHash: string;
+  isGlobalDevKey: boolean;
+}
+
+export interface SourceChunkRecord {
+  id: string;
+  sourceId: string;
+  kbId: string;
+  chunkIndex: number;
+  content: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface SectionIndexEntry {
+  kbId: string;
+  workspaceId: string;
+  page: string;
+  section: string;
+  ref: string;
+  title: string;
+  heading: string;
+  description: string;
+  identifiers: string;
+  prose: string;
+  sourcePaths: string[];
+  excerpt: string;
+  embedding?: number[];
+}
+
+export interface SectionSearchQuery {
+  workspaceId?: string;
+  kbIds?: string[];
+  query: string;
+  terms: string[];
+  queryEmbedding?: number[];
+  paths?: string[];
+  limit: number;
+  mode: KbSearchMode;
+}
+
+export interface IndexedSectionHit {
+  kbId: string;
+  workspaceId: string;
+  page: string;
+  section: string;
+  ref: string;
+  title: string;
+  heading: string;
+  description: string;
+  excerpt: string;
+  prose: string;
+  sourcePaths: string[];
+  score: number;
+}
+
+export interface KbRunPlan {
+  pages: KbPlanPageEntry[];
+  removePages?: string[];
+}
+
+export interface KbRunRecord {
+  id: string;
+  kbId: string;
+  workspaceId: string;
+  mode: "full" | "incremental";
+  language: string;
+  status: "active" | "finished" | "aborted";
+  initialProvenance: PersistedGeneratedProvenanceSnapshot;
+  plan: KbRunPlan | null;
+  completedPages: string[];
+  summary?: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+export interface DatabaseStore {
+  init(): Promise<MigrationResult>;
+  close(): Promise<void>;
+  ping(): Promise<DbPingResult>;
+
+  listWorkspaces(): Promise<Workspace[]>;
+  getWorkspace(id: string): Promise<Workspace | null>;
+  getWorkspaceBySlug(slug: string): Promise<Workspace | null>;
+  createWorkspace(workspace: Workspace): Promise<Workspace>;
+  updateWorkspace(
+    id: string,
+    patch: Partial<Pick<Workspace, "name" | "description" | "updatedAt">>,
+  ): Promise<Workspace | null>;
+
+  listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]>;
+  getWorkspaceMember(
+    workspaceId: string,
+    memberId: string,
+  ): Promise<WorkspaceMember | null>;
+  createWorkspaceMember(member: WorkspaceMember): Promise<WorkspaceMember>;
+  updateWorkspaceMemberRole(
+    workspaceId: string,
+    memberId: string,
+    role: RbacRole,
+    updatedAt: string,
+  ): Promise<WorkspaceMember | null>;
+
+  listApiKeys(workspaceId: string): Promise<ApiKey[]>;
+  getApiKeyByHash(keyHash: string): Promise<StoredApiKeyRecord | null>;
+  createApiKey(record: StoredApiKeyRecord): Promise<ApiKey>;
+  touchApiKeyLastUsed(id: string, timestamp: string): Promise<void>;
+  revokeApiKey(
+    workspaceId: string,
+    keyId: string,
+    revokedAt: string,
+  ): Promise<boolean>;
+
+  listKnowledgeBases(workspaceId?: string): Promise<KnowledgeBase[]>;
+  getKnowledgeBase(kbId: string): Promise<KnowledgeBase | null>;
+  createKnowledgeBase(kb: KnowledgeBase): Promise<KnowledgeBase>;
+  updateKnowledgeBase(
+    kbId: string,
+    patch: Partial<
+      Pick<
+        KnowledgeBase,
+        "name" | "description" | "mode" | "language" | "pageCount" | "updatedAt"
+      >
+    >,
+  ): Promise<KnowledgeBase | null>;
+  deleteKnowledgeBase(kbId: string): Promise<boolean>;
+
+  listDataSources(kbId: string): Promise<DataSource[]>;
+  getDataSource(kbId: string, sourceId: string): Promise<DataSource | null>;
+  upsertDataSource(source: DataSource): Promise<DataSource>;
+  deleteDataSource(kbId: string, sourceId: string): Promise<boolean>;
+  replaceSourceChunks(
+    kbId: string,
+    sourceId: string,
+    chunks: readonly SourceChunkRecord[],
+  ): Promise<void>;
+  listSourceChunks(
+    kbId: string,
+    sourceId: string,
+  ): Promise<SourceChunkRecord[]>;
+
+  listCompileJobs(kbId: string): Promise<CompileJob[]>;
+  getCompileJob(jobId: string): Promise<CompileJob | null>;
+  upsertCompileJob(job: CompileJob): Promise<CompileJob>;
+  saveCompileJobOptions(
+    jobId: string,
+    options: Record<string, unknown>,
+  ): Promise<void>;
+  getCompileJobOptions(jobId: string): Promise<Record<string, unknown>>;
+  claimNextPendingCompileJob(): Promise<CompileJob | null>;
+
+  createAuditLog(entry: AuditLogRecord): Promise<void>;
+  listAuditLogs(workspaceId: string, limit: number): Promise<AuditLogRecord[]>;
+
+  createKbRun(run: KbRunRecord): Promise<KbRunRecord>;
+  getKbRun(sessionId: string): Promise<KbRunRecord | null>;
+  updateKbRun(run: KbRunRecord): Promise<KbRunRecord>;
+
+  getPageClaims(kbId: string, page: string): Promise<PageClaims | null>;
+  listKbPageClaims(kbId: string): Promise<Map<string, PageClaims>>;
+  upsertPageClaims(
+    kbId: string,
+    page: string,
+    claims: PageClaims,
+  ): Promise<void>;
+  deletePageClaims(kbId: string, page: string): Promise<void>;
+
+  replacePageSections(
+    kbId: string,
+    page: string,
+    entries: readonly SectionIndexEntry[],
+  ): Promise<void>;
+  replaceKbSections(
+    kbId: string,
+    entries: readonly SectionIndexEntry[],
+  ): Promise<void>;
+  deletePageSections(kbId: string, page: string): Promise<void>;
+  deleteKbSections(kbId: string): Promise<void>;
+  searchSections(query: SectionSearchQuery): Promise<IndexedSectionHit[]>;
+}

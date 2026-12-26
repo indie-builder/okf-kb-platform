@@ -1,0 +1,25 @@
+{
+  "name": "@okf-kb/okf-core",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "bun check --no-script"
+  },
+  "dependencies": {
+    "@okf-kb/shared": "workspace:*",
+    "marked": "^18.4.4",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}
