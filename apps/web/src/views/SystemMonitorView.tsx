@@ -1,6 +1,5 @@
 import { Activity, Check, ExternalLink, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
-import { createWorkspace } from "@/api";
 import {
   PageHeader,
   PageSettingBody,
@@ -11,6 +10,13 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type {
   ApiConfig,
   HealthCheckStatus,
@@ -29,8 +35,27 @@ interface SystemMonitorViewProps {
   onSaveConfig: (next: ApiConfig) => void;
   onRecheckHealth: () => void;
   onSelectWorkspace: (wsId: string) => void;
-  onReloadWorkspaces: () => Promise<void>;
-  onNotify: (message: string, tone?: "info" | "success" | "error") => void;
+  onOpenCreateWorkspace: () => void;
+}
+
+const LOCAL_GATEWAY_URL = "https://api.okf-kb.localhost";
+
+type ServerEndpointPreset = "same-origin" | "local-gateway" | "custom";
+
+const SERVER_ENDPOINT_ITEMS: Array<{
+  value: ServerEndpointPreset;
+  label: string;
+}> = [
+  { value: "same-origin", label: "同源代理" },
+  { value: "local-gateway", label: "本地网关" },
+  { value: "custom", label: "自定义地址" },
+];
+
+function inferEndpointPreset(url: string): ServerEndpointPreset {
+  const trimmed = url.trim();
+  if (!trimmed) return "same-origin";
+  if (trimmed === LOCAL_GATEWAY_URL) return "local-gateway";
+  return "custom";
 }
 
 function ProbeStatusPill({ probe }: { probe?: HealthCheckStatus }) {
@@ -55,48 +80,39 @@ export function SystemMonitorView({
   onSaveConfig,
   onRecheckHealth,
   onSelectWorkspace,
-  onReloadWorkspaces,
-  onNotify,
+  onOpenCreateWorkspace,
 }: SystemMonitorViewProps) {
   const [apiKey, setApiKey] = useState(config.apiKey);
-  const [serverUrl, setServerUrl] = useState(config.serverUrl);
-  const [wsName, setWsName] = useState("");
-  const [wsDesc, setWsDesc] = useState("");
-  const [creatingWs, setCreatingWs] = useState(false);
+  const [endpointPreset, setEndpointPreset] = useState<ServerEndpointPreset>(
+    () => inferEndpointPreset(config.serverUrl),
+  );
+  const [customUrl, setCustomUrl] = useState(() =>
+    inferEndpointPreset(config.serverUrl) === "custom" ? config.serverUrl : "",
+  );
 
   useEffect(() => {
     setApiKey(config.apiKey);
-    setServerUrl(config.serverUrl);
+    const preset = inferEndpointPreset(config.serverUrl);
+    setEndpointPreset(preset);
+    if (preset === "custom") {
+      setCustomUrl(config.serverUrl);
+    }
   }, [config]);
 
   const baseOrigin = config.serverUrl.trim().replace(/\/+$/, "");
   const docsUrl = `${baseOrigin}/docs`;
   const openApiUrl = `${baseOrigin}/openapi.json`;
 
+  const resolvedServerUrl =
+    endpointPreset === "same-origin"
+      ? ""
+      : endpointPreset === "local-gateway"
+        ? LOCAL_GATEWAY_URL
+        : customUrl.trim();
+
   const handleSave = (event: React.FormEvent) => {
     event.preventDefault();
-    onSaveConfig({ apiKey: apiKey.trim(), serverUrl: serverUrl.trim() });
-  };
-
-  const handleCreateWs = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!wsName.trim()) return;
-    setCreatingWs(true);
-    try {
-      const ws = await createWorkspace(config, {
-        name: wsName.trim(),
-        description: wsDesc.trim() || undefined,
-      });
-      setWsName("");
-      setWsDesc("");
-      await onReloadWorkspaces();
-      onSelectWorkspace(ws.id);
-      onNotify(`已新建项目「${ws.name}」`, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "新建项目失败", "error");
-    } finally {
-      setCreatingWs(false);
-    }
+    onSaveConfig({ apiKey: apiKey.trim(), serverUrl: resolvedServerUrl });
   };
 
   return (
@@ -250,7 +266,7 @@ export function SystemMonitorView({
         <form onSubmit={handleSave}>
           <PageSettingSection
             title="API 端点与认证配置"
-            description="配置当前浏览器控制台连接 OKF-KB 服务端时使用的 API Key 与自定义网关地址。"
+            description="配置当前浏览器控制台连接 OKF-KB 服务端时使用的 API Key 与接入方式。"
             actions={
               <>
                 <Button
@@ -258,7 +274,8 @@ export function SystemMonitorView({
                   size="xs"
                   onClick={() => {
                     setApiKey("okf_dev_local_key");
-                    setServerUrl("");
+                    setEndpointPreset("same-origin");
+                    setCustomUrl("");
                   }}
                 >
                   恢复默认
@@ -285,15 +302,50 @@ export function SystemMonitorView({
             </PageSettingRow>
 
             <PageSettingRow
-              label="服务端地址覆盖"
-              description="留空时默认同源代理（Vite / Nginx / Portless）；跨环境调试时可显式指定完整 URL。"
+              label="服务端接入方式"
+              description="默认使用同源代理；跨环境联调时可选择本地网关或自定义地址。"
+              align="start"
             >
-              <Input
-                aria-label="服务端地址覆盖"
-                value={serverUrl}
-                onValueChange={setServerUrl}
-                placeholder="http://localhost:3100"
-              />
+              <div className="flex flex-col gap-2.5">
+                <Select
+                  items={SERVER_ENDPOINT_ITEMS}
+                  value={endpointPreset}
+                  onValueChange={(val) => {
+                    if (
+                      val === "same-origin" ||
+                      val === "local-gateway" ||
+                      val === "custom"
+                    ) {
+                      setEndpointPreset(val);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label="服务端接入方式"
+                    className="max-w-[260px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SERVER_ENDPOINT_ITEMS.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                {endpointPreset === "custom" && (
+                  <Input
+                    aria-label="自定义服务端地址"
+                    type="url"
+                    value={customUrl}
+                    onValueChange={setCustomUrl}
+                    placeholder="https://api.example.com"
+                    required
+                  />
+                )}
+              </div>
             </PageSettingRow>
           </PageSettingSection>
         </form>
@@ -301,32 +353,13 @@ export function SystemMonitorView({
         <PageSettingSection
           title={`项目空间 (${workspaces.length})`}
           description="所有多租户项目空间列表，可快速创建新项目或切换当前工作台上下文。"
-        >
-          <form
-            className="flex flex-wrap items-center gap-2 border-b border-[#F1F2F4] py-4"
-            onSubmit={handleCreateWs}
-          >
-            <Input
-              aria-label="新项目名称"
-              className="min-w-[180px] flex-1"
-              value={wsName}
-              onValueChange={setWsName}
-              placeholder="新项目名称（如 支付网关研发部）"
-              required
-            />
-            <Input
-              aria-label="新项目描述"
-              className="min-w-[180px] flex-1"
-              value={wsDesc}
-              onValueChange={setWsDesc}
-              placeholder="项目描述（可选）"
-            />
-            <Button type="submit" size="sm" disabled={creatingWs}>
-              <Plus size={14} aria-hidden="true" />
+          actions={
+            <Button size="xs" onClick={onOpenCreateWorkspace}>
+              <Plus size={13} aria-hidden="true" />
               新建项目
             </Button>
-          </form>
-
+          }
+        >
           <div className="divide-y divide-[#ECEEF2]">
             {workspaces.map((ws) => {
               const isCurrent = ws.id === activeWorkspaceId;

@@ -765,11 +765,11 @@ export function CrossKbChatView({
           </div>
 
           <form className="px-6 pt-2 pb-5" onSubmit={handleAsk}>
-            <div className="mx-auto max-w-3xl rounded-2xl border border-border bg-card p-3 shadow-[0_8px_24px_-6px_rgba(15,15,16,0.08)]">
+            <div className="mx-auto max-w-3xl rounded-2xl border border-[#D8DCE3] bg-white p-3 shadow-[0_8px_24px_-6px_rgba(15,15,16,0.08)] transition-[border-color,box-shadow] duration-150 focus-within:border-[#3782FF] focus-within:shadow-[inset_0_0_0_1px_#3782FF,0_8px_24px_-6px_rgba(15,15,16,0.08)]">
               <Textarea
                 aria-label="向跨库智能问答 Agent 提问"
                 rows={2}
-                className="min-h-[54px] w-full resize-none border-0 bg-transparent px-1.5 py-1 text-sm focus-visible:ring-0"
+                className="min-h-[54px] w-full resize-none rounded-none border-0 bg-transparent px-1.5 py-1 text-sm shadow-none focus:border-0 focus:shadow-none"
                 value={question}
                 onValueChange={setQuestion}
                 onKeyDown={(e) => {

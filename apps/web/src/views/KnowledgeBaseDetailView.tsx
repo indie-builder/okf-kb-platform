@@ -62,6 +62,18 @@ const MODE_ITEMS = [
   { value: "code", label: "代码库" },
 ];
 
+const LANGUAGE_ITEMS = [
+  { value: "zh-CN", label: "简体中文" },
+  { value: "zh-TW", label: "繁體中文" },
+  { value: "en", label: "English" },
+  { value: "ja", label: "日本語" },
+  { value: "ko", label: "한국어" },
+];
+
+function normalizeLanguage(lang: string): string {
+  return LANGUAGE_ITEMS.some((item) => item.value === lang) ? lang : "zh-CN";
+}
+
 export function KnowledgeBaseDetailView({
   config,
   workspace,
@@ -81,14 +93,16 @@ export function KnowledgeBaseDetailView({
   const [editName, setEditName] = useState(kb.name);
   const [editDesc, setEditDesc] = useState(kb.description ?? "");
   const [editMode, setEditMode] = useState<KnowledgeBaseMode>(kb.mode);
-  const [editLang, setEditLang] = useState(kb.language);
+  const [editLang, setEditLang] = useState(() =>
+    normalizeLanguage(kb.language),
+  );
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
     setEditName(kb.name);
     setEditDesc(kb.description ?? "");
     setEditMode(kb.mode);
-    setEditLang(kb.language);
+    setEditLang(normalizeLanguage(kb.language));
   }, [kb]);
 
   const handleExport = async () => {
@@ -277,15 +291,26 @@ export function KnowledgeBaseDetailView({
 
             <PageSettingRow
               label="默认语言"
-              description="编译生成的 OKF v0.3 页面标题、摘要与目录语言（如 zh-CN / en）。"
+              description="编译生成的 OKF v0.3 页面标题、摘要与目录语言。"
             >
-              <Input
-                aria-label="默认语言"
-                className="max-w-[260px]"
+              <Select
+                items={LANGUAGE_ITEMS}
                 value={editLang}
-                onValueChange={setEditLang}
-                placeholder="zh-CN / en"
-              />
+                onValueChange={(val) => {
+                  if (typeof val === "string" && val) setEditLang(val);
+                }}
+              >
+                <SelectTrigger aria-label="默认语言" className="max-w-[260px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {LANGUAGE_ITEMS.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </PageSettingRow>
 
             <PageSettingRow

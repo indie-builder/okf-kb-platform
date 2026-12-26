@@ -1,5 +1,8 @@
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -18,6 +21,8 @@ import {
   Plug,
   RefreshCw,
   ScrollText,
+  Search,
+  Settings2,
   Trash2,
   Wrench,
   X,
@@ -47,6 +52,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
   Dialog,
   DialogBackdrop,
   DialogClose,
@@ -70,7 +80,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import {
   Pagination,
   PaginationItem,
@@ -126,6 +136,9 @@ interface ExternalSyncPanelProps {
 }
 
 type FieldFormValue = string | boolean;
+type AuthMethod = "url" | "token" | "app";
+type FileTypePreset = "docs" | "code" | "config";
+type GitLabInstancePreset = "official" | "self-hosted";
 
 const SCHEDULE_PRESETS = [
   { value: "manual", label: "仅手动" },
@@ -134,6 +147,49 @@ const SCHEDULE_PRESETS = [
   { value: "every:6h", label: "每 6 小时" },
   { value: "every:24h", label: "每天" },
   { value: "custom", label: "自定义周期" },
+];
+
+const CRON_PRESET_PILLS = [
+  { label: "每 2 小时", cron: "0 */2 * * *" },
+  { label: "每天凌晨 3 点", cron: "0 3 * * *" },
+  { label: "工作日早 9 点", cron: "0 9 * * 1-5" },
+];
+
+const GITLAB_INSTANCE_ITEMS: Array<{
+  value: GitLabInstancePreset;
+  label: string;
+}> = [
+  { value: "official", label: "GitLab 官方" },
+  { value: "self-hosted", label: "私有部署" },
+];
+
+const FILE_TYPE_PRESETS: Array<{
+  key: FileTypePreset;
+  label: string;
+  extensions: string[];
+}> = [
+  { key: "docs", label: "文档", extensions: [".md", ".mdx", ".txt", ".rst"] },
+  {
+    key: "code",
+    label: "代码",
+    extensions: [
+      ".ts",
+      ".tsx",
+      ".js",
+      ".jsx",
+      ".py",
+      ".go",
+      ".rs",
+      ".java",
+      ".kt",
+      ".sql",
+    ],
+  },
+  {
+    key: "config",
+    label: "配置文件",
+    extensions: [".json", ".yaml", ".yml", ".toml"],
+  },
 ];
 
 const KNOWN_PRESET_VALUES = new Set(
@@ -149,6 +205,16 @@ const CATEGORY_LABELS: Record<ConnectorPluginCategory, string> = {
   custom: "自定义插件",
 };
 
+const RESOURCE_KIND_LABELS: Record<string, string> = {
+  repo: "仓库",
+  project: "项目",
+  space: "知识空间",
+  folder: "目录",
+  file: "文件",
+  doc: "文档",
+  branch: "分支",
+};
+
 function CategoryIcon({ category }: { category: ConnectorPluginCategory }) {
   if (category === "git") {
     return (
@@ -162,6 +228,48 @@ function CategoryIcon({ category }: { category: ConnectorPluginCategory }) {
     return <Cloud size={16} className="text-[#3782FF]" aria-hidden="true" />;
   }
   return <Plug size={16} className="text-[#3782FF]" aria-hidden="true" />;
+}
+
+function asString(val: unknown): string {
+  return typeof val === "string" ? val.trim() : "";
+}
+
+function asStringList(val: unknown): string[] {
+  if (Array.isArray(val)) {
+    return val
+      .filter((item): item is string => typeof item === "string")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (typeof val === "string") {
+    return val
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function inferFilePresetsFromExtensions(exts: string[]): FileTypePreset[] {
+  if (exts.length === 0) return ["docs", "code"];
+  const set = new Set(exts.map((e) => e.toLowerCase()));
+  const matched: FileTypePreset[] = [];
+  for (const preset of FILE_TYPE_PRESETS) {
+    if (preset.extensions.some((ext) => set.has(ext))) {
+      matched.push(preset.key);
+    }
+  }
+  return matched.length > 0 ? matched : ["docs"];
+}
+
+function buildExtensionsFromPresets(presets: FileTypePreset[]): string[] {
+  const out = new Set<string>();
+  for (const preset of FILE_TYPE_PRESETS) {
+    if (presets.includes(preset.key)) {
+      for (const ext of preset.extensions) out.add(ext);
+    }
+  }
+  return Array.from(out);
 }
 
 function buildInitialFieldValues(
@@ -323,6 +431,12 @@ function formatScheduleLabel(schedule: string | null): string {
   return preset ? preset.label : `Cron: ${schedule}`;
 }
 
+function defaultAuthMethodFor(plugin: ConnectorPluginManifest): AuthMethod {
+  if (plugin.id === "github" || plugin.id === "gitlab") return "url";
+  if (plugin.id === "feishu" || plugin.id === "lark") return "app";
+  return "token";
+}
+
 export function ExternalSyncPanel({
   config,
   kb,
@@ -344,23 +458,48 @@ export function ExternalSyncPanel({
   const [editingConn, setEditingConn] = useState<ExternalSyncConnection | null>(
     null,
   );
+  const [wizardStep, setWizardStep] = useState<1 | 2>(1);
+  const [authMethod, setAuthMethod] = useState<AuthMethod>("url");
+  const [showUrlToken, setShowUrlToken] = useState(false);
+  const [showGheBaseUrl, setShowGheBaseUrl] = useState(false);
+  const [gitlabInstance, setGitlabInstance] =
+    useState<GitLabInstancePreset>("official");
+
   const [connName, setConnName] = useState("");
   const [fieldValues, setFieldValues] = useState<
     Record<string, FieldFormValue>
   >({});
   const [syncMode, setSyncMode] = useState<SyncMode>("incremental");
-  const [schedulePreset, setSchedulePreset] = useState("manual");
+  const [schedulePreset, setSchedulePreset] = useState("every:6h");
   const [customSchedule, setCustomSchedule] = useState("");
   const [autoCompile, setAutoCompile] = useState(true);
   const [syncDeletions, setSyncDeletions] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [selectedPathPrefixes, setSelectedPathPrefixes] = useState<string[]>(
+    [],
+  );
+  const [fileTypePresets, setFileTypePresets] = useState<FileTypePreset[]>([
+    "docs",
+    "code",
+  ]);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [savingAction, setSavingAction] = useState<"save" | "save-sync" | null>(
+    null,
+  );
 
-  const [testingDraft, setTestingDraft] = useState(false);
-  const [draftTestResult, setDraftTestResult] = useState<{
-    ok: boolean;
-    message: string;
+  const [discovering, setDiscovering] = useState(false);
+  const [step1Error, setStep1Error] = useState<string | null>(null);
+  const [resolvedSummary, setResolvedSummary] = useState<{
+    label: string;
+    detail?: string;
   } | null>(null);
+  const [discoveredResources, setDiscoveredResources] = useState<
+    ExternalResourceItem[]
+  >([]);
+  const [resourceFilter, setResourceFilter] = useState("");
+  const [discoveredBranches, setDiscoveredBranches] = useState<string[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState(false);
 
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [browseItems, setBrowseItems] = useState<ExternalResourceItem[]>([]);
   const [browseParentTrail, setBrowseParentTrail] = useState<
@@ -426,20 +565,78 @@ export function ExternalSyncPanel({
     void loadData(connPage);
   }, [loadData, connPage]);
 
-  const openCreateDialog = (plugin: ConnectorPluginManifest) => {
+  const setFieldValue = (key: string, value: FieldFormValue) => {
+    setFieldValues((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const resetWizardState = (
+    plugin: ConnectorPluginManifest,
+    editing?: ExternalSyncConnection | null,
+  ) => {
+    const initial = buildInitialFieldValues(plugin, editing);
     setActivePlugin(plugin);
-    setEditingConn(null);
-    setConnName(`${plugin.name} 同步`);
-    setFieldValues(buildInitialFieldValues(plugin));
-    setSyncMode(plugin.capabilities.incremental ? "incremental" : "full");
-    setSchedulePreset("manual");
-    setCustomSchedule("");
-    setAutoCompile(true);
-    setSyncDeletions(false);
-    setDraftTestResult(null);
+    setEditingConn(editing ?? null);
+    setFieldValues(initial);
+    setWizardStep(editing ? 2 : 1);
+    setAuthMethod(defaultAuthMethodFor(plugin));
+    setShowUrlToken(false);
+    setShowGheBaseUrl(false);
+    const existingBase = asString(initial.baseUrl);
+    setGitlabInstance(
+      existingBase && !existingBase.includes("gitlab.com")
+        ? "self-hosted"
+        : "official",
+    );
+    setConnName(editing ? editing.name : "");
+    setSyncMode(
+      editing
+        ? editing.syncMode
+        : plugin.capabilities.incremental
+          ? "incremental"
+          : "full",
+    );
+    if (editing) {
+      if (!editing.syncSchedule) {
+        setSchedulePreset("manual");
+        setCustomSchedule("");
+      } else if (KNOWN_PRESET_VALUES.has(editing.syncSchedule)) {
+        setSchedulePreset(editing.syncSchedule);
+        setCustomSchedule("");
+      } else {
+        setSchedulePreset("custom");
+        setCustomSchedule(editing.syncSchedule);
+      }
+    } else {
+      setSchedulePreset("every:6h");
+      setCustomSchedule("");
+    }
+    setAutoCompile(editing ? editing.autoCompile : true);
+    setSyncDeletions(editing ? editing.syncDeletions : false);
+    setSelectedPathPrefixes(asStringList(initial.pathPrefixes));
+    setFileTypePresets(
+      inferFilePresetsFromExtensions(asStringList(initial.includeExtensions)),
+    );
+    setAdvancedOpen(false);
+    setStep1Error(null);
+    setResolvedSummary(
+      editing
+        ? {
+            label:
+              summarizeConnectionTarget(editing).join(" · ") || editing.name,
+          }
+        : null,
+    );
+    setDiscoveredResources([]);
+    setResourceFilter("");
+    setDiscoveredBranches([]);
+    setDirPickerOpen(false);
     setBrowseItems([]);
     setBrowseParentTrail([]);
     setBrowseError(null);
+  };
+
+  const openCreateDialog = (plugin: ConnectorPluginManifest) => {
+    resetWizardState(plugin, null);
     setDialogOpen(true);
   };
 
@@ -449,27 +646,7 @@ export function ExternalSyncPanel({
       onNotify(`未找到插件「${conn.type}」的配置定义`, "error");
       return;
     }
-    setActivePlugin(plugin);
-    setEditingConn(conn);
-    setConnName(conn.name);
-    setFieldValues(buildInitialFieldValues(plugin, conn));
-    setSyncMode(conn.syncMode);
-    if (!conn.syncSchedule) {
-      setSchedulePreset("manual");
-      setCustomSchedule("");
-    } else if (KNOWN_PRESET_VALUES.has(conn.syncSchedule)) {
-      setSchedulePreset(conn.syncSchedule);
-      setCustomSchedule("");
-    } else {
-      setSchedulePreset("custom");
-      setCustomSchedule(conn.syncSchedule);
-    }
-    setAutoCompile(conn.autoCompile);
-    setSyncDeletions(conn.syncDeletions);
-    setDraftTestResult(null);
-    setBrowseItems([]);
-    setBrowseParentTrail([]);
-    setBrowseError(null);
+    resetWizardState(plugin, conn);
     setDialogOpen(true);
   };
 
@@ -482,45 +659,408 @@ export function ExternalSyncPanel({
     return schedulePreset;
   };
 
-  const handleTestDraft = async () => {
+  const loadBranchesForTarget = useCallback(
+    async (
+      plugin: ConnectorPluginManifest,
+      targetConfig: ExternalSyncConfigInput,
+      fallbackBranch?: string,
+    ) => {
+      if (plugin.id !== "github" && plugin.id !== "gitlab") return;
+      setLoadingBranches(true);
+      try {
+        const res = await browseSyncResources(config, kb.id, {
+          type: plugin.id,
+          config: targetConfig,
+          parentId: "__branches__",
+        });
+        const names = res.items.map((item) => item.name.trim()).filter(Boolean);
+        const deduped = Array.from(
+          new Set([...(fallbackBranch ? [fallbackBranch] : []), ...names]),
+        );
+        setDiscoveredBranches(deduped);
+      } catch {
+        setDiscoveredBranches(fallbackBranch ? [fallbackBranch] : []);
+      } finally {
+        setLoadingBranches(false);
+      }
+    },
+    [config, kb.id],
+  );
+
+  const buildCurrentStepConfig = (
+    plugin: ConnectorPluginManifest,
+    values: Record<string, FieldFormValue>,
+  ): ExternalSyncConfigInput => {
+    const serialized = serializeConfigFields(
+      plugin,
+      values,
+      editingConn !== null,
+    );
+    if (plugin.id === "github" || plugin.id === "gitlab") {
+      if (selectedPathPrefixes.length > 0) {
+        serialized.pathPrefixes = selectedPathPrefixes;
+      } else {
+        delete serialized.pathPrefixes;
+      }
+      const exts = buildExtensionsFromPresets(fileTypePresets);
+      if (exts.length > 0) {
+        serialized.includeExtensions = exts;
+      }
+    }
+    return serialized;
+  };
+
+  const handleStep1Continue = async (event: React.FormEvent) => {
+    event.preventDefault();
     if (!activePlugin) return;
-    setTestingDraft(true);
-    setDraftTestResult(null);
+    setDiscovering(true);
+    setStep1Error(null);
+
     try {
+      if (activePlugin.id === "github") {
+        if (authMethod === "url") {
+          const repoUrl = asString(fieldValues.repoUrl);
+          if (!repoUrl) {
+            setStep1Error("请粘贴 GitHub 仓库链接或 owner/repo");
+            return;
+          }
+          const token = asString(fieldValues.token);
+          const stepConfig: ExternalSyncConfigInput = {
+            repoUrl,
+            ...(token ? { token } : {}),
+          };
+          const res = await testSyncConnectionDraft(config, kb.id, {
+            type: "github",
+            config: stepConfig,
+          });
+          if (!res.ok) {
+            setStep1Error(res.message || "未能识别该仓库，请检查链接或 Token");
+            return;
+          }
+          const d = res.details ?? {};
+          const owner = asString(d.owner);
+          const repo = asString(d.repo);
+          const baseUrl = asString(d.baseUrl);
+          const branch =
+            asString(d.branch) || asString(d.defaultBranch) || "main";
+          const prefixes = asStringList(d.pathPrefixes);
+          const fullName =
+            asString(d.fullName) ||
+            (owner && repo ? `${owner}/${repo}` : repoUrl);
+
+          const nextValues: Record<string, FieldFormValue> = {
+            ...fieldValues,
+            ...(owner ? { owner } : {}),
+            ...(repo ? { repo } : {}),
+            ...(baseUrl ? { baseUrl } : {}),
+            branch,
+            pathPrefixes: prefixes.join("\n"),
+          };
+          setFieldValues(nextValues);
+          setSelectedPathPrefixes(prefixes);
+          setConnName((prev) => prev.trim() || fullName);
+          setResolvedSummary({
+            label: fullName,
+            detail: res.message || `默认分支 ${branch}`,
+          });
+          setDiscoveredResources([]);
+          setWizardStep(2);
+          void loadBranchesForTarget(
+            activePlugin,
+            {
+              ...(owner ? { owner } : {}),
+              ...(repo ? { repo } : {}),
+              ...(baseUrl ? { baseUrl } : {}),
+              ...(token ? { token } : {}),
+              branch,
+            },
+            branch,
+          );
+          return;
+        }
+
+        const token = asString(fieldValues.token);
+        if (!token) {
+          setStep1Error("请输入 GitHub Personal Access Token");
+          return;
+        }
+        const baseUrl = showGheBaseUrl ? asString(fieldValues.baseUrl) : "";
+        const stepConfig: ExternalSyncConfigInput = {
+          token,
+          ...(baseUrl ? { baseUrl } : {}),
+        };
+        const res = await testSyncConnectionDraft(config, kb.id, {
+          type: "github",
+          config: stepConfig,
+        });
+        if (!res.ok) {
+          setStep1Error(res.message || "Token 验证失败，请检查权限");
+          return;
+        }
+        const browseRes = await browseSyncResources(config, kb.id, {
+          type: "github",
+          config: stepConfig,
+        });
+        setDiscoveredResources(browseRes.items);
+        setResolvedSummary({
+          label: res.message || "已连接 GitHub 账号",
+          detail: `发现 ${browseRes.items.length} 个可访问仓库`,
+        });
+        setWizardStep(2);
+        return;
+      }
+
+      if (activePlugin.id === "gitlab") {
+        if (authMethod === "url") {
+          const repoUrl = asString(fieldValues.repoUrl);
+          if (!repoUrl) {
+            setStep1Error("请粘贴 GitLab 项目链接");
+            return;
+          }
+          const token = asString(fieldValues.token);
+          const stepConfig: ExternalSyncConfigInput = {
+            repoUrl,
+            ...(token ? { token } : {}),
+          };
+          const res = await testSyncConnectionDraft(config, kb.id, {
+            type: "gitlab",
+            config: stepConfig,
+          });
+          if (!res.ok) {
+            setStep1Error(res.message || "未能识别该项目，请检查链接或 Token");
+            return;
+          }
+          const d = res.details ?? {};
+          const pathWithNamespace = asString(d.pathWithNamespace);
+          const projectId =
+            pathWithNamespace ||
+            (typeof d.id === "number" || typeof d.id === "string"
+              ? String(d.id)
+              : "");
+          const baseUrl = asString(d.baseUrl);
+          const branch =
+            asString(d.branch) || asString(d.defaultBranch) || "main";
+          const prefixes = asStringList(d.pathPrefixes);
+          const displayLabel = pathWithNamespace || asString(d.name) || repoUrl;
+
+          const nextValues: Record<string, FieldFormValue> = {
+            ...fieldValues,
+            ...(projectId ? { projectId } : {}),
+            ...(baseUrl ? { baseUrl } : {}),
+            branch,
+            pathPrefixes: prefixes.join("\n"),
+          };
+          setFieldValues(nextValues);
+          setSelectedPathPrefixes(prefixes);
+          setConnName((prev) => prev.trim() || displayLabel);
+          setResolvedSummary({
+            label: displayLabel,
+            detail: res.message || `默认分支 ${branch}`,
+          });
+          setDiscoveredResources([]);
+          setWizardStep(2);
+          void loadBranchesForTarget(
+            activePlugin,
+            {
+              ...(projectId ? { projectId } : {}),
+              ...(baseUrl ? { baseUrl } : {}),
+              ...(token ? { token } : {}),
+              branch,
+            },
+            branch,
+          );
+          return;
+        }
+
+        const token = asString(fieldValues.token);
+        if (!token) {
+          setStep1Error("请输入 GitLab Private Access Token");
+          return;
+        }
+        const baseUrl =
+          gitlabInstance === "self-hosted"
+            ? asString(fieldValues.baseUrl)
+            : "https://gitlab.com";
+        if (gitlabInstance === "self-hosted" && !baseUrl) {
+          setStep1Error("请输入私有部署 GitLab 实例地址");
+          return;
+        }
+        const stepConfig: ExternalSyncConfigInput = {
+          token,
+          baseUrl,
+        };
+        setFieldValue("baseUrl", baseUrl);
+        const res = await testSyncConnectionDraft(config, kb.id, {
+          type: "gitlab",
+          config: stepConfig,
+        });
+        if (!res.ok) {
+          setStep1Error(res.message || "Token 验证失败，请检查权限或实例地址");
+          return;
+        }
+        const browseRes = await browseSyncResources(config, kb.id, {
+          type: "gitlab",
+          config: stepConfig,
+        });
+        setDiscoveredResources(browseRes.items);
+        setResolvedSummary({
+          label: res.message || "已连接 GitLab 实例",
+          detail: `发现 ${browseRes.items.length} 个可访问项目`,
+        });
+        setWizardStep(2);
+        return;
+      }
+
+      if (activePlugin.id === "feishu" || activePlugin.id === "lark") {
+        const stepConfig: ExternalSyncConfigInput =
+          authMethod === "app"
+            ? {
+                appId: asString(fieldValues.appId),
+                appSecret: asString(fieldValues.appSecret),
+              }
+            : {
+                accessToken: asString(fieldValues.accessToken),
+              };
+        if (
+          authMethod === "app" &&
+          (!stepConfig.appId || !stepConfig.appSecret)
+        ) {
+          setStep1Error("请输入 App ID 与 App Secret");
+          return;
+        }
+        if (authMethod === "token" && !stepConfig.accessToken) {
+          setStep1Error("请输入 Access Token");
+          return;
+        }
+        const res = await testSyncConnectionDraft(config, kb.id, {
+          type: activePlugin.id,
+          config: stepConfig,
+        });
+        if (!res.ok) {
+          setStep1Error(res.message || "应用凭据验证失败");
+          return;
+        }
+        let spaces: ExternalResourceItem[] = [];
+        try {
+          const browseRes = await browseSyncResources(config, kb.id, {
+            type: activePlugin.id,
+            config: stepConfig,
+          });
+          spaces = browseRes.items;
+        } catch {
+          const rawSpaces = res.details?.spaces;
+          if (Array.isArray(rawSpaces)) {
+            spaces = rawSpaces
+              .filter(
+                (item): item is { id: string; name?: string } =>
+                  typeof item === "object" &&
+                  item !== null &&
+                  "id" in item &&
+                  typeof (item as { id?: unknown }).id === "string",
+              )
+              .map((s) => ({
+                id: s.id,
+                name: s.name || s.id,
+                path: s.id,
+                kind: "space" as const,
+              }));
+          }
+        }
+        setDiscoveredResources(spaces);
+        setResolvedSummary({
+          label: res.message || `已验证 ${activePlugin.name} 凭据`,
+          detail: `发现 ${spaces.length} 个知识空间`,
+        });
+        setWizardStep(2);
+        return;
+      }
+
       const serialized = serializeConfigFields(
         activePlugin,
         fieldValues,
-        editingConn !== null,
+        false,
       );
       const res = await testSyncConnectionDraft(config, kb.id, {
         type: activePlugin.id,
         config: serialized,
       });
-      setDraftTestResult({
-        ok: res.ok,
-        message:
-          res.message || (res.ok ? "连接测试通过，认证有效" : "连接测试失败"),
-      });
+      if (!res.ok) {
+        setStep1Error(res.message || "连接校验失败");
+        return;
+      }
+      setResolvedSummary({ label: res.message || "认证校验通过" });
+      setWizardStep(2);
     } catch (err) {
-      setDraftTestResult({
-        ok: false,
-        message: err instanceof Error ? err.message : "连接测试请求失败",
-      });
+      setStep1Error(err instanceof Error ? err.message : "连接识别请求失败");
     } finally {
-      setTestingDraft(false);
+      setDiscovering(false);
     }
   };
 
-  const handleBrowse = async (parentId?: string, parentLabel?: string) => {
+  const handleSelectDiscoveredResource = (item: ExternalResourceItem) => {
     if (!activePlugin) return;
+    if (activePlugin.id === "github") {
+      const parts = (item.id || item.name).split("/").filter(Boolean);
+      const owner = parts[0] ?? "";
+      const repo = parts[1] ?? item.name;
+      const defaultBranch = item.path?.trim() || "main";
+      const nextValues: Record<string, FieldFormValue> = {
+        ...fieldValues,
+        owner,
+        repo,
+        branch: defaultBranch,
+      };
+      setFieldValues(nextValues);
+      setConnName(item.name);
+      setSelectedPathPrefixes([]);
+      setDirPickerOpen(false);
+      setBrowseItems([]);
+      void loadBranchesForTarget(
+        activePlugin,
+        buildCurrentStepConfig(activePlugin, nextValues),
+        defaultBranch,
+      );
+      return;
+    }
+
+    if (activePlugin.id === "gitlab") {
+      const defaultBranch = item.path?.trim() || "main";
+      const nextValues: Record<string, FieldFormValue> = {
+        ...fieldValues,
+        projectId: item.id,
+        branch: defaultBranch,
+      };
+      setFieldValues(nextValues);
+      setConnName(item.name);
+      setSelectedPathPrefixes([]);
+      setDirPickerOpen(false);
+      setBrowseItems([]);
+      void loadBranchesForTarget(
+        activePlugin,
+        buildCurrentStepConfig(activePlugin, nextValues),
+        defaultBranch,
+      );
+      return;
+    }
+
+    if (activePlugin.id === "feishu" || activePlugin.id === "lark") {
+      setFieldValues((prev) => ({ ...prev, spaceId: item.id }));
+      setConnName(item.name);
+      setDirPickerOpen(false);
+      setBrowseItems([]);
+    }
+  };
+
+  const handleBrowseDirectories = async (
+    parentId?: string,
+    parentLabel?: string,
+  ) => {
+    if (!activePlugin) return;
+    setDirPickerOpen(true);
     setBrowsing(true);
     setBrowseError(null);
     try {
-      const serialized = serializeConfigFields(
-        activePlugin,
-        fieldValues,
-        editingConn !== null,
-      );
+      const serialized = buildCurrentStepConfig(activePlugin, fieldValues);
       const res = await browseSyncResources(config, kb.id, {
         type: activePlugin.id,
         config: serialized,
@@ -537,108 +1077,112 @@ export function ExternalSyncPanel({
       }
     } catch (err) {
       setBrowseError(
-        err instanceof Error
-          ? err.message
-          : "浏览远端资源失败，请先填好认证凭据",
+        err instanceof Error ? err.message : "浏览远端目录失败，请检查权限",
       );
     } finally {
       setBrowsing(false);
     }
   };
 
-  const applyBrowsedResource = (item: ExternalResourceItem) => {
+  const toggleDirectoryChip = (item: ExternalResourceItem) => {
     if (!activePlugin) return;
-    const keys = new Set(activePlugin.configFields.map((f) => f.key));
-    setFieldValues((prev) => {
-      const next = { ...prev };
-      if (item.kind === "repo") {
-        const pair = (item.path || item.name).split("/").filter(Boolean);
-        if (keys.has("owner") && keys.has("repo") && pair.length >= 2) {
-          next.owner = pair[0];
-          next.repo = pair[1];
-        } else if (keys.has("repo")) {
-          next.repo = item.name;
-        } else if (keys.has("projectId")) {
-          next.projectId = item.id;
-        }
-      } else if (item.kind === "project") {
-        if (keys.has("projectId")) next.projectId = item.id;
-      } else if (item.kind === "space") {
-        if (keys.has("spaceId")) next.spaceId = item.id;
-      } else if (item.kind === "folder") {
-        if (keys.has("folderToken")) next.folderToken = item.id;
-        else if (keys.has("pathPrefixes")) {
-          const existing =
-            typeof prev.pathPrefixes === "string"
-              ? prev.pathPrefixes.trim()
-              : "";
-          next.pathPrefixes = existing
-            ? `${existing}\n${item.path || item.id}`
-            : item.path || item.id;
-        }
+    if (activePlugin.id === "feishu" || activePlugin.id === "lark") {
+      if (item.kind === "folder") {
+        setFieldValue("folderToken", item.id);
+        onNotify(`已选择目录「${item.name}」`, "info");
       } else if (item.kind === "doc") {
-        if (keys.has("documentIds")) {
-          const existing =
-            typeof prev.documentIds === "string" ? prev.documentIds.trim() : "";
-          const list = existing
-            .split(/[\n,]+/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (!list.includes(item.id)) list.push(item.id);
-          next.documentIds = list.join("\n");
-        }
-      } else if (item.kind === "file" && keys.has("pathPrefixes")) {
-        const existing =
-          typeof prev.pathPrefixes === "string" ? prev.pathPrefixes.trim() : "";
-        const list = existing
-          .split(/[\n,]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const val = item.path || item.name;
-        if (!list.includes(val)) list.push(val);
-        next.pathPrefixes = list.join("\n");
+        const current = asStringList(fieldValues.documentIds);
+        const next = current.includes(item.id)
+          ? current.filter((id) => id !== item.id)
+          : [...current, item.id];
+        setFieldValue("documentIds", next.join("\n"));
       }
-      return next;
-    });
-    onNotify(`已自动填入「${item.name}」`, "info");
+      return;
+    }
+    const targetPath = (item.path || item.name).replace(/^\/+|\/+$/g, "");
+    if (!targetPath) return;
+    setSelectedPathPrefixes((prev) =>
+      prev.includes(targetPath)
+        ? prev.filter((p) => p !== targetPath)
+        : [...prev, targetPath],
+    );
   };
 
-  const handleSaveConnection = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!activePlugin || !connName.trim()) return;
-    setSaving(true);
+  const toggleFileTypePreset = (presetKey: FileTypePreset) => {
+    setFileTypePresets((prev) => {
+      if (prev.includes(presetKey)) {
+        return prev.length > 1 ? prev.filter((k) => k !== presetKey) : prev;
+      }
+      return [...prev, presetKey];
+    });
+  };
+
+  const persistConnection = async (runImmediately: boolean) => {
+    if (!activePlugin) return;
+    const finalName =
+      connName.trim() ||
+      (activePlugin.id === "github" &&
+      asString(fieldValues.owner) &&
+      asString(fieldValues.repo)
+        ? `${asString(fieldValues.owner)}/${asString(fieldValues.repo)}`
+        : activePlugin.id === "gitlab" && asString(fieldValues.projectId)
+          ? asString(fieldValues.projectId)
+          : `${activePlugin.name} 同步`);
+
+    setSavingAction(runImmediately ? "save-sync" : "save");
     try {
-      const serialized = serializeConfigFields(
-        activePlugin,
-        fieldValues,
-        editingConn !== null,
-      );
+      const serialized = buildCurrentStepConfig(activePlugin, fieldValues);
       const syncSchedule = resolveEffectiveSchedule();
       if (editingConn) {
         await updateSyncConnection(config, kb.id, editingConn.id, {
-          name: connName.trim(),
+          name: finalName,
           config: Object.keys(serialized).length > 0 ? serialized : undefined,
           syncMode,
           syncSchedule,
           autoCompile,
           syncDeletions,
         });
-        onNotify(`已更新同步连接「${connName.trim()}」`, "success");
-      } else {
-        await createSyncConnection(config, kb.id, {
-          name: connName.trim(),
-          type: activePlugin.id,
-          config: serialized,
-          syncMode,
-          syncSchedule,
-          autoCompile,
-          syncDeletions,
-        });
-        onNotify(
-          `已接入 ${activePlugin.name} 连接「${connName.trim()}」`,
-          "success",
-        );
+        onNotify(`已更新同步连接「${finalName}」`, "success");
+        setDialogOpen(false);
+        await loadData(1);
+        setConnPage(1);
+        return;
       }
+
+      const created = await createSyncConnection(config, kb.id, {
+        name: finalName,
+        type: activePlugin.id,
+        config: serialized,
+        syncMode,
+        syncSchedule,
+        autoCompile,
+        syncDeletions,
+      });
+
+      if (runImmediately) {
+        try {
+          const runRes = await runSyncConnection(config, kb.id, created.id);
+          const spawnedCompile = Boolean(
+            runRes.compileJob || runRes.syncRun.compileJobId,
+          );
+          const r = runRes.syncRun;
+          onNotify(
+            spawnedCompile
+              ? `已接入「${finalName}」并完成首次同步（+${r.itemsAdded} 新增），已自动启动 OKF v0.3 编译`
+              : `已接入「${finalName}」并完成首次同步（+${r.itemsAdded} 新增）`,
+            "success",
+          );
+          onSyncCompleted(spawnedCompile);
+        } catch (runErr) {
+          onNotify(
+            `已创建连接「${finalName}」，但首次同步失败：${runErr instanceof Error ? runErr.message : "请稍后重试"}`,
+            "error",
+          );
+        }
+      } else {
+        onNotify(`已接入 ${activePlugin.name} 连接「${finalName}」`, "success");
+      }
+
       setDialogOpen(false);
       await loadData(1);
       setConnPage(1);
@@ -648,7 +1192,7 @@ export function ExternalSyncPanel({
         "error",
       );
     } finally {
-      setSaving(false);
+      setSavingAction(null);
     }
   };
 
@@ -774,10 +1318,7 @@ export function ExternalSyncPanel({
             <Checkbox
               checked={Boolean(val)}
               onCheckedChange={(checked) =>
-                setFieldValues((prev) => ({
-                  ...prev,
-                  [field.key]: Boolean(checked),
-                }))
+                setFieldValue(field.key, Boolean(checked))
               }
             />
             <span>{field.label}</span>
@@ -803,9 +1344,7 @@ export function ExternalSyncPanel({
             items={field.options}
             value={strVal}
             onValueChange={(next) => {
-              if (typeof next === "string") {
-                setFieldValues((prev) => ({ ...prev, [field.key]: next }));
-              }
+              if (typeof next === "string") setFieldValue(field.key, next);
             }}
           >
             <SelectTrigger>
@@ -837,9 +1376,7 @@ export function ExternalSyncPanel({
             rows={2}
             className="font-mono text-xs"
             value={typeof val === "string" ? val : ""}
-            onValueChange={(next) =>
-              setFieldValues((prev) => ({ ...prev, [field.key]: next }))
-            }
+            onValueChange={(next) => setFieldValue(field.key, next)}
             placeholder={field.placeholder ?? "多个条目用逗号或换行分隔"}
             required={field.required}
           />
@@ -868,9 +1405,7 @@ export function ExternalSyncPanel({
           }
           data-agent-secret={field.type === "secret" ? "" : undefined}
           value={typeof val === "string" ? val : ""}
-          onValueChange={(next) =>
-            setFieldValues((prev) => ({ ...prev, [field.key]: next }))
-          }
+          onValueChange={(next) => setFieldValue(field.key, next)}
           placeholder={
             field.type === "secret" && isEdit
               ? "留空则保持服务端已加密凭据不变"
@@ -884,6 +1419,64 @@ export function ExternalSyncPanel({
       </Field>
     );
   };
+
+  const isGitPlugin =
+    activePlugin?.id === "github" || activePlugin?.id === "gitlab";
+  const isFeishuPlugin =
+    activePlugin?.id === "feishu" || activePlugin?.id === "lark";
+
+  const filteredDiscoveredResources = useMemo(() => {
+    const q = resourceFilter.trim().toLowerCase();
+    if (!q) return discoveredResources;
+    return discoveredResources.filter((item) =>
+      `${item.name} ${item.id} ${item.path ?? ""}`.toLowerCase().includes(q),
+    );
+  }, [discoveredResources, resourceFilter]);
+
+  const branchSelectItems = useMemo(() => {
+    const current = asString(fieldValues.branch);
+    const list = Array.from(
+      new Set([...(current ? [current] : []), ...discoveredBranches]),
+    );
+    return list.map((b) => ({ value: b, label: b }));
+  }, [discoveredBranches, fieldValues.branch]);
+
+  const customStep1Fields = useMemo(() => {
+    if (!activePlugin) return [];
+    const authFields = activePlugin.configFields.filter(
+      (f) => f.group === "auth",
+    );
+    return authFields.length > 0
+      ? authFields
+      : activePlugin.configFields.filter((f) => f.required);
+  }, [activePlugin]);
+
+  const customStep2ScopeFields = useMemo(() => {
+    if (!activePlugin) return [];
+    return activePlugin.configFields.filter((f) => f.group === "scope");
+  }, [activePlugin]);
+
+  const pluginAdvancedFields = useMemo(() => {
+    if (!activePlugin) return [];
+    const handledKeys = new Set(
+      isGitPlugin
+        ? ["pathPrefixes", "includeExtensions"]
+        : isFeishuPlugin
+          ? []
+          : [],
+    );
+    return activePlugin.configFields.filter(
+      (f) => f.group === "advanced" && !handledKeys.has(f.key),
+    );
+  }, [activePlugin, isGitPlugin, isFeishuPlugin]);
+
+  const strategySummary = `${syncMode === "incremental" ? "增量同步" : "全量同步"} · ${formatScheduleLabel(resolveEffectiveSchedule())}${autoCompile ? " · 自动编译为 OKF v0.3" : ""}`;
+
+  const needsManualScopeFallback =
+    activePlugin !== null &&
+    discoveredResources.length === 0 &&
+    !resolvedSummary &&
+    (isGitPlugin || isFeishuPlugin);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-white">
@@ -899,8 +1492,8 @@ export function ExternalSyncPanel({
                 <code className="font-mono text-[11.5px]">
                   /api/v1/connectors/plugins
                 </code>{" "}
-                动态发现，支持增量拉取、凭据 AES-256-GCM 加密与同步后自动编译
-                OKF v0.3。
+                动态发现，支持链接自动识别、资源点选、凭据 AES-256-GCM
+                加密与同步后自动编译 OKF v0.3。
               </p>
             </div>
             <Button
@@ -1008,8 +1601,8 @@ export function ExternalSyncPanel({
                 当前知识库尚未配置外部平台同步连接
               </p>
               <p className="m-0 max-w-md text-[12px]">
-                点击上方任意连接器右侧的「接入」，即可定时增量同步代码仓或飞书/Lark
-                知识空间，并自动编译为可验证的 OKF v0.3 文档。
+                点击上方任意连接器右侧的「接入」，2 步即可完成 GitHub / GitLab /
+                飞书知识空间接入并自动编译为 OKF v0.3 文档。
               </p>
             </div>
           ) : (
@@ -1252,7 +1845,7 @@ export function ExternalSyncPanel({
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogBackdrop />
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
               <DialogTitle>
@@ -1261,8 +1854,9 @@ export function ExternalSyncPanel({
                   : `接入 ${activePlugin?.name ?? "外部平台"}`}
               </DialogTitle>
               <DialogDescription>
-                {activePlugin?.description ||
-                  "配置外部平台认证与资源范围，凭据将通过 AES-256-GCM 加密存储。"}
+                {editingConn
+                  ? "调整目标范围、分支或定时同步策略；凭据留空将保持已加密保存的值不变。"
+                  : "凭据通过 AES-256-GCM 加密存储，只需 2 步即可完成接入并自动整理 OKF v0.3 文档。"}
               </DialogDescription>
             </div>
             <DialogClose
@@ -1273,310 +1867,1023 @@ export function ExternalSyncPanel({
             </DialogClose>
           </div>
 
-          {activePlugin && (
+          {!editingConn && activePlugin && (
+            <div className="flex items-center gap-2 border-y border-[#EAECEF] py-2.5 text-[12px]">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium",
+                  wizardStep === 1
+                    ? "bg-[#E6F0FF] text-[#1B5FD6]"
+                    : "bg-[#E6F9EE] text-[#007A33]",
+                )}
+              >
+                {wizardStep === 2 ? (
+                  <Check size={12} aria-hidden="true" />
+                ) : (
+                  <span className="font-mono text-[11px]">1</span>
+                )}
+                认证与定位
+              </span>
+              <ArrowRight
+                size={13}
+                className="text-[#9CA3AF]"
+                aria-hidden="true"
+              />
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium",
+                  wizardStep === 2
+                    ? "bg-[#E6F0FF] text-[#1B5FD6]"
+                    : "bg-[#F3F4F6] text-[#6B7280]",
+                )}
+              >
+                <span className="font-mono text-[11px]">2</span>
+                确认范围与同步
+              </span>
+            </div>
+          )}
+
+          {activePlugin && wizardStep === 1 && !editingConn && (
             <form
-              className="flex flex-col gap-3.5"
-              onSubmit={handleSaveConnection}
+              className="flex flex-col gap-4"
+              onSubmit={handleStep1Continue}
             >
-              <Field name="syncConnectionName">
-                <FieldLabel>
-                  连接名称<span className="ml-0.5 text-[#D92D20]">*</span>
-                </FieldLabel>
-                <Input
-                  value={connName}
-                  onValueChange={setConnName}
-                  placeholder={`例如：${activePlugin.name} 核心研发文档`}
-                  required
-                />
-              </Field>
-
-              <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-                {activePlugin.configFields.map((field) => (
-                  <div
-                    key={field.key}
-                    className={cn(
-                      (field.type === "string-list" ||
-                        field.type === "boolean") &&
-                        "col-span-full",
-                    )}
+              {activePlugin.id === "github" && (
+                <>
+                  <SegmentedControl
+                    aria-label="GitHub 接入方式"
+                    value={authMethod}
+                    onValueChange={(val) => {
+                      if (val === "url" || val === "token") {
+                        setAuthMethod(val);
+                        setStep1Error(null);
+                      }
+                    }}
                   >
-                    {renderDynamicField(field)}
-                  </div>
-                ))}
-              </div>
+                    <SegmentedControlItem value="url">
+                      仓库链接
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value="token">
+                      Token 选择仓库
+                    </SegmentedControlItem>
+                  </SegmentedControl>
 
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-background p-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={testingDraft}
-                  onClick={() => void handleTestDraft()}
-                >
-                  {testingDraft ? (
-                    <Loader2
-                      size={12}
-                      className="animate-spin"
-                      aria-hidden="true"
-                    />
+                  {authMethod === "url" ? (
+                    <div className="flex flex-col gap-3">
+                      <Field name="ghRepoUrl">
+                        <FieldLabel>GitHub 仓库链接</FieldLabel>
+                        <Input
+                          value={asString(fieldValues.repoUrl)}
+                          onValueChange={(v) => setFieldValue("repoUrl", v)}
+                          placeholder="https://github.com/owner/repo（支持 /tree/分支/目录 或 owner/repo）"
+                          required
+                        />
+                      </Field>
+
+                      {showUrlToken ? (
+                        <Field name="ghUrlToken">
+                          <FieldLabel>私有仓库 Token（可选）</FieldLabel>
+                          <Input
+                            type="password"
+                            data-agent-secret
+                            value={asString(fieldValues.token)}
+                            onValueChange={(v) => setFieldValue("token", v)}
+                            placeholder="ghp_..."
+                          />
+                        </Field>
+                      ) : (
+                        <div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="h-6 px-1.5 text-[12px] text-[#256FE8]"
+                            onClick={() => setShowUrlToken(true)}
+                          >
+                            <KeyRound size={12} aria-hidden="true" />
+                            私有仓库？填入 Personal Access Token
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                   ) : (
-                    <Wrench size={12} aria-hidden="true" />
+                    <div className="flex flex-col gap-3">
+                      <Field name="ghTokenOnly">
+                        <FieldLabel>GitHub Personal Access Token</FieldLabel>
+                        <Input
+                          type="password"
+                          data-agent-secret
+                          value={asString(fieldValues.token)}
+                          onValueChange={(v) => setFieldValue("token", v)}
+                          placeholder="ghp_..."
+                          required
+                        />
+                      </Field>
+
+                      {showGheBaseUrl ? (
+                        <Field name="ghBaseUrl">
+                          <FieldLabel>GitHub Enterprise API 地址</FieldLabel>
+                          <Input
+                            type="url"
+                            value={asString(fieldValues.baseUrl)}
+                            onValueChange={(v) => setFieldValue("baseUrl", v)}
+                            placeholder="https://git.company.com/api/v3"
+                          />
+                        </Field>
+                      ) : (
+                        <div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
+                            onClick={() => setShowGheBaseUrl(true)}
+                          >
+                            使用 GitHub Enterprise 私有实例？
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                   )}
-                  测试连接
+                </>
+              )}
+
+              {activePlugin.id === "gitlab" && (
+                <>
+                  <SegmentedControl
+                    aria-label="GitLab 接入方式"
+                    value={authMethod}
+                    onValueChange={(val) => {
+                      if (val === "url" || val === "token") {
+                        setAuthMethod(val);
+                        setStep1Error(null);
+                      }
+                    }}
+                  >
+                    <SegmentedControlItem value="url">
+                      仓库链接
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value="token">
+                      Token 选择项目
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+
+                  {authMethod === "url" ? (
+                    <div className="flex flex-col gap-3">
+                      <Field name="glRepoUrl">
+                        <FieldLabel>GitLab 项目链接</FieldLabel>
+                        <Input
+                          value={asString(fieldValues.repoUrl)}
+                          onValueChange={(v) => setFieldValue("repoUrl", v)}
+                          placeholder="https://gitlab.com/group/project 或私有部署地址"
+                          required
+                        />
+                      </Field>
+
+                      {showUrlToken ? (
+                        <Field name="glUrlToken">
+                          <FieldLabel>Private Access Token（可选）</FieldLabel>
+                          <Input
+                            type="password"
+                            data-agent-secret
+                            value={asString(fieldValues.token)}
+                            onValueChange={(v) => setFieldValue("token", v)}
+                            placeholder="glpat-..."
+                          />
+                        </Field>
+                      ) : (
+                        <div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="h-6 px-1.5 text-[12px] text-[#256FE8]"
+                            onClick={() => setShowUrlToken(true)}
+                          >
+                            <KeyRound size={12} aria-hidden="true" />
+                            私有项目？填入 Private Access Token
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-3">
+                      <Field name="glInstancePreset">
+                        <FieldLabel>GitLab 实例</FieldLabel>
+                        <Select
+                          items={GITLAB_INSTANCE_ITEMS}
+                          value={gitlabInstance}
+                          onValueChange={(val) => {
+                            if (val === "official" || val === "self-hosted") {
+                              setGitlabInstance(val);
+                            }
+                          }}
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {GITLAB_INSTANCE_ITEMS.map((item) => (
+                              <SelectItem key={item.value} value={item.value}>
+                                {item.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+
+                      {gitlabInstance === "self-hosted" && (
+                        <Field name="glBaseUrl">
+                          <FieldLabel>私有部署地址</FieldLabel>
+                          <Input
+                            type="url"
+                            value={asString(fieldValues.baseUrl)}
+                            onValueChange={(v) => setFieldValue("baseUrl", v)}
+                            placeholder="https://git.company.com"
+                            required
+                          />
+                        </Field>
+                      )}
+
+                      <Field name="glTokenOnly">
+                        <FieldLabel>Private Access Token</FieldLabel>
+                        <Input
+                          type="password"
+                          data-agent-secret
+                          value={asString(fieldValues.token)}
+                          onValueChange={(v) => setFieldValue("token", v)}
+                          placeholder="glpat-..."
+                          required
+                        />
+                      </Field>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {isFeishuPlugin && (
+                <>
+                  <SegmentedControl
+                    aria-label="飞书凭据方式"
+                    value={authMethod}
+                    onValueChange={(val) => {
+                      if (val === "app" || val === "token") {
+                        setAuthMethod(val);
+                        setStep1Error(null);
+                      }
+                    }}
+                  >
+                    <SegmentedControlItem value="app">
+                      应用凭据
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value="token">
+                      Access Token
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+
+                  {authMethod === "app" ? (
+                    <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                      <Field name="feishuAppId">
+                        <FieldLabel>App ID</FieldLabel>
+                        <Input
+                          value={asString(fieldValues.appId)}
+                          onValueChange={(v) => setFieldValue("appId", v)}
+                          placeholder="cli_..."
+                          required
+                        />
+                      </Field>
+                      <Field name="feishuAppSecret">
+                        <FieldLabel>App Secret</FieldLabel>
+                        <Input
+                          type="password"
+                          data-agent-secret
+                          value={asString(fieldValues.appSecret)}
+                          onValueChange={(v) => setFieldValue("appSecret", v)}
+                          placeholder="输入应用密钥"
+                          required
+                        />
+                      </Field>
+                    </div>
+                  ) : (
+                    <Field name="feishuAccessToken">
+                      <FieldLabel>Tenant / User Access Token</FieldLabel>
+                      <Input
+                        type="password"
+                        data-agent-secret
+                        value={asString(fieldValues.accessToken)}
+                        onValueChange={(v) => setFieldValue("accessToken", v)}
+                        placeholder="t-... 或 u-..."
+                        required
+                      />
+                    </Field>
+                  )}
+                </>
+              )}
+
+              {!isGitPlugin && !isFeishuPlugin && (
+                <div className="flex flex-col gap-3">
+                  {customStep1Fields.map((field) => renderDynamicField(field))}
+                </div>
+              )}
+
+              {step1Error && (
+                <div className="flex items-start gap-2 rounded-xl border border-[#fecdca] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]">
+                  <AlertTriangle
+                    size={14}
+                    className="mt-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{step1Error}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="px-1 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
+                  onClick={() => {
+                    setStep1Error(null);
+                    setWizardStep(2);
+                  }}
+                >
+                  离线或跳过校验，直接配置
                 </Button>
 
-                {activePlugin.capabilities.browse && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={browsing}
-                    onClick={() => void handleBrowse()}
-                  >
-                    {browsing ? (
+                <div className="flex items-center gap-2">
+                  <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                    取消
+                  </DialogClose>
+                  <Button type="submit" size="sm" disabled={discovering}>
+                    {discovering ? (
                       <Loader2
-                        size={12}
+                        size={13}
                         className="animate-spin"
                         aria-hidden="true"
                       />
-                    ) : (
-                      <FolderOpen size={12} aria-hidden="true" />
+                    ) : null}
+                    {activePlugin.id === "github"
+                      ? authMethod === "url"
+                        ? "识别仓库并下一步"
+                        : "验证并加载仓库"
+                      : activePlugin.id === "gitlab"
+                        ? authMethod === "url"
+                          ? "识别项目并下一步"
+                          : "验证并加载项目"
+                        : isFeishuPlugin
+                          ? "验证并加载知识空间"
+                          : "验证并下一步"}
+                    {!discovering && (
+                      <ArrowRight size={13} aria-hidden="true" />
                     )}
-                    浏览资源树
                   </Button>
-                )}
-
-                <span className="ml-auto font-mono text-[11px] text-muted-foreground">
-                  URI 规范：{activePlugin.uriScheme}://
-                </span>
+                </div>
               </div>
+            </form>
+          )}
 
-              {draftTestResult && (
-                <div
-                  className={cn(
-                    "flex items-start gap-2 rounded-xl border px-3 py-2 text-xs",
-                    draftTestResult.ok
-                      ? "border-[#9be8ba] bg-[#E6F9EE] text-[#007A33]"
-                      : "border-[#fecdca] bg-[#FEF3F2] text-[#B42318]",
-                  )}
-                >
-                  {draftTestResult.ok ? (
+          {activePlugin && (wizardStep === 2 || editingConn !== null) && (
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void persistConnection(!editingConn);
+              }}
+            >
+              {resolvedSummary && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#9be8ba] bg-[#E6F9EE] px-3.5 py-2.5 text-[12.5px] text-[#007A33]">
+                  <div className="flex min-w-0 items-center gap-2">
                     <CheckCircle2
-                      size={14}
-                      className="mt-0.5 shrink-0 text-[#00C352]"
+                      size={15}
+                      className="shrink-0 text-[#00C352]"
                       aria-hidden="true"
                     />
-                  ) : (
-                    <AlertTriangle
-                      size={14}
-                      className="mt-0.5 shrink-0"
-                      aria-hidden="true"
-                    />
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold">
+                        {resolvedSummary.label}
+                      </div>
+                      {resolvedSummary.detail && (
+                        <div className="truncate text-[11.5px] opacity-85">
+                          {resolvedSummary.detail}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  {!editingConn && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="h-6 shrink-0 px-2 text-[#007A33] hover:bg-[#d1f4df]"
+                      onClick={() => setWizardStep(1)}
+                    >
+                      修改
+                    </Button>
                   )}
-                  <span>{draftTestResult.message}</span>
                 </div>
               )}
 
-              {browseError && (
-                <div className="rounded-xl border border-[#fecdca] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]">
-                  {browseError}
-                </div>
-              )}
+              {discoveredResources.length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[#0F0F10]">
+                      {activePlugin.id === "github"
+                        ? "选择要同步的仓库"
+                        : activePlugin.id === "gitlab"
+                          ? "选择要同步的项目"
+                          : "选择要同步的知识空间"}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+                      {filteredDiscoveredResources.length} 项
+                    </span>
+                  </div>
 
-              {browseItems.length > 0 && (
-                <div className="flex flex-col gap-2 rounded-xl border border-border bg-background p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 text-xs font-semibold text-foreground">
-                      <FolderOpen
+                  {discoveredResources.length > 6 && (
+                    <InputGroup className="h-8 bg-white">
+                      <Search
                         size={13}
-                        className="text-[#3782FF]"
+                        className="shrink-0 text-[#6B7280]"
                         aria-hidden="true"
                       />
-                      <span>远端资源列表 ({browseItems.length})</span>
-                      {browseParentTrail.map((crumb, idx) => (
-                        <span
-                          key={`${crumb.id ?? "root"}-${idx}`}
-                          className="inline-flex items-center gap-1 font-normal text-muted-foreground"
+                      <Input
+                        aria-label="搜索已发现的资源"
+                        value={resourceFilter}
+                        onValueChange={setResourceFilter}
+                        placeholder="按名称筛选..."
+                      />
+                      <InputClear aria-label="清空资源筛选">
+                        <X size={11} aria-hidden="true" />
+                      </InputClear>
+                    </InputGroup>
+                  )}
+
+                  <div className="max-h-48 divide-y divide-[#ECEEF2] overflow-y-auto rounded-xl border border-[#EAECEF] bg-white">
+                    {filteredDiscoveredResources.map((item) => {
+                      const isSelected =
+                        (activePlugin.id === "github" &&
+                          `${asString(fieldValues.owner)}/${asString(fieldValues.repo)}` ===
+                            item.id) ||
+                        (activePlugin.id === "gitlab" &&
+                          asString(fieldValues.projectId) === item.id) ||
+                        (isFeishuPlugin &&
+                          asString(fieldValues.spaceId) === item.id);
+                      return (
+                        <Button
+                          key={`${item.kind}-${item.id}`}
+                          variant="ghost"
+                          className={cn(
+                            "flex h-auto w-full items-center justify-between gap-2 rounded-none px-3 py-2 text-left hover:bg-[#F8FAFC]",
+                            isSelected &&
+                              "bg-[#E6F0FF]/55 hover:bg-[#E6F0FF]/70",
+                          )}
+                          onClick={() => handleSelectDiscoveredResource(item)}
                         >
-                          <ChevronRight size={11} aria-hidden="true" />
-                          {crumb.label}
-                        </span>
-                      ))}
-                    </div>
-                    {browseParentTrail.length > 1 && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => void handleBrowse()}
-                      >
-                        返回根目录
-                      </Button>
+                          <div className="min-w-0">
+                            <div
+                              className={cn(
+                                "truncate text-[13px] font-medium",
+                                isSelected
+                                  ? "text-[#1B5FD6]"
+                                  : "text-[#0F0F10]",
+                              )}
+                            >
+                              {item.name}
+                            </div>
+                            {item.path && (
+                              <div className="truncate font-mono text-[11px] font-normal text-[#6B7280]">
+                                {item.kind === "repo" || item.kind === "project"
+                                  ? `默认分支：${item.path}`
+                                  : item.path}
+                              </div>
+                            )}
+                          </div>
+                          {isSelected ? (
+                            <Check
+                              size={14}
+                              className="shrink-0 text-[#3782FF]"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Badge variant="secondary" className="shrink-0">
+                              {RESOURCE_KIND_LABELS[item.kind] ?? item.kind}
+                            </Badge>
+                          )}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {(needsManualScopeFallback || editingConn !== null) && (
+                <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                  {activePlugin.id === "github" && (
+                    <>
+                      <Field name="step2GhOwner">
+                        <FieldLabel>仓库组织 / Owner</FieldLabel>
+                        <Input
+                          value={asString(fieldValues.owner)}
+                          onValueChange={(v) => setFieldValue("owner", v)}
+                          placeholder="owner"
+                          required
+                        />
+                      </Field>
+                      <Field name="step2GhRepo">
+                        <FieldLabel>仓库名称 / Repo</FieldLabel>
+                        <Input
+                          value={asString(fieldValues.repo)}
+                          onValueChange={(v) => setFieldValue("repo", v)}
+                          placeholder="repo"
+                          required
+                        />
+                      </Field>
+                    </>
+                  )}
+                  {activePlugin.id === "gitlab" && (
+                    <Field name="step2GlProject" className="col-span-full">
+                      <FieldLabel>GitLab 项目路径或 ID</FieldLabel>
+                      <Input
+                        value={asString(fieldValues.projectId)}
+                        onValueChange={(v) => setFieldValue("projectId", v)}
+                        placeholder="group/project"
+                        required
+                      />
+                    </Field>
+                  )}
+                  {isFeishuPlugin && (
+                    <Field name="step2FeishuSpace" className="col-span-full">
+                      <FieldLabel>知识空间 Space ID</FieldLabel>
+                      <Input
+                        value={asString(fieldValues.spaceId)}
+                        onValueChange={(v) => setFieldValue("spaceId", v)}
+                        placeholder="留空则按下方目录/文档配置同步"
+                      />
+                    </Field>
+                  )}
+                </div>
+              )}
+
+              {!isGitPlugin &&
+                !isFeishuPlugin &&
+                customStep2ScopeFields.length > 0 && (
+                  <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                    {customStep2ScopeFields.map((field) =>
+                      renderDynamicField(field),
                     )}
                   </div>
-                  <div className="flex max-h-44 flex-col gap-1 overflow-y-auto">
-                    {browseItems.map((item) => (
-                      <div
-                        key={`${item.kind}-${item.id}`}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <Badge variant="secondary">{item.kind}</Badge>
-                            <span className="truncate font-medium text-foreground">
-                              {item.name}
-                            </span>
-                          </div>
-                          {item.path && (
-                            <div className="truncate font-mono text-[11px] text-muted-foreground">
-                              {item.path}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {(item.kind === "space" ||
-                            item.kind === "folder") && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={browsing}
-                              onClick={() =>
-                                void handleBrowse(item.id, item.name)
-                              }
-                            >
-                              展开
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() => applyBrowsedResource(item)}
-                          >
-                            选用
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <Separator />
+                )}
 
               <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[13px] font-medium text-foreground">
-                    同步模式
-                  </span>
-                  <SegmentedControl
-                    aria-label="外部平台同步模式"
-                    value={syncMode}
-                    onValueChange={(val) => {
-                      if (val === "incremental" || val === "full") {
-                        setSyncMode(val);
-                      }
-                    }}
-                  >
-                    <SegmentedControlItem value="incremental">
-                      增量同步
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="full">
-                      全量同步
-                    </SegmentedControlItem>
-                  </SegmentedControl>
-                </div>
-
-                <Field name="syncSchedulePreset">
-                  <FieldLabel>定时同步计划</FieldLabel>
-                  <Select
-                    items={SCHEDULE_PRESETS}
-                    value={schedulePreset}
-                    onValueChange={(val) => {
-                      if (typeof val === "string" && val) {
-                        setSchedulePreset(val);
-                      }
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {SCHEDULE_PRESETS.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-
-              {schedulePreset === "custom" && (
-                <Field name="syncScheduleCustom">
-                  <FieldLabel>自定义 5 位 Cron 表达式</FieldLabel>
+                <Field
+                  name="syncConnectionName"
+                  className={!isGitPlugin ? "col-span-full" : undefined}
+                >
+                  <FieldLabel>连接名称</FieldLabel>
                   <Input
-                    className="font-mono"
-                    value={customSchedule}
-                    onValueChange={setCustomSchedule}
-                    placeholder="0 */2 * * *"
+                    value={connName}
+                    onValueChange={setConnName}
+                    placeholder={`例如：${activePlugin.name} 核心研发文档`}
+                    required
                   />
                 </Field>
-              )}
 
-              <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-background p-3.5">
-                <label className="flex cursor-pointer items-start gap-2.5 text-[13px]">
-                  <Checkbox
-                    checked={autoCompile}
-                    onCheckedChange={(checked) =>
-                      setAutoCompile(Boolean(checked))
-                    }
-                    className="mt-0.5"
-                  />
-                  <div>
-                    <div className="font-medium text-foreground">
-                      同步后自动走 OKF v0.3 编译整理
-                    </div>
-                    <p className="m-0 text-xs text-muted-foreground">
-                      检测到新增、变更或 Claims 漂移时，自动触发增量编译并更新
-                      OKF 概念页、知识图谱与混合检索索引。
-                    </p>
-                  </div>
-                </label>
-
-                {activePlugin.capabilities.deletions && (
-                  <label className="flex cursor-pointer items-start gap-2.5 text-[13px]">
-                    <Checkbox
-                      checked={syncDeletions}
-                      onCheckedChange={(checked) =>
-                        setSyncDeletions(Boolean(checked))
-                      }
-                      className="mt-0.5"
-                    />
-                    <div>
-                      <div className="font-medium text-foreground">
-                        同步删除远端已移除的资料
-                      </div>
-                      <p className="m-0 text-xs text-muted-foreground">
-                        远端仓库或文档空间中移除的条目将在下次同步时从数据源中清理。
-                      </p>
-                    </div>
-                  </label>
+                {isGitPlugin && (
+                  <Field name="step2Branch">
+                    <FieldLabel>目标分支</FieldLabel>
+                    {branchSelectItems.length > 0 ? (
+                      <Select
+                        items={branchSelectItems}
+                        value={
+                          asString(fieldValues.branch) ||
+                          branchSelectItems[0].value
+                        }
+                        onValueChange={(val) => {
+                          if (typeof val === "string" && val) {
+                            setFieldValue("branch", val);
+                          }
+                        }}
+                      >
+                        <SelectTrigger disabled={loadingBranches}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {branchSelectItems.map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        value={asString(fieldValues.branch)}
+                        onValueChange={(v) => setFieldValue("branch", v)}
+                        placeholder="main"
+                      />
+                    )}
+                  </Field>
                 )}
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
-                  取消
-                </DialogClose>
-                <Button type="submit" size="sm" disabled={saving}>
-                  {saving
-                    ? "保存中..."
-                    : editingConn
-                      ? "保存连接配置"
-                      : "创建同步连接"}
-                </Button>
+              {activePlugin.capabilities.browse && (
+                <div className="flex flex-col gap-2 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[12px]">
+                      <span className="font-medium text-[#0F0F10]">
+                        同步目录范围：
+                      </span>
+                      {selectedPathPrefixes.length === 0 ? (
+                        <span className="text-[#6B7280]">
+                          {isFeishuPlugin
+                            ? asString(fieldValues.folderToken)
+                              ? `目录 ${asString(fieldValues.folderToken)}`
+                              : "整个知识空间"
+                            : "整个仓库"}
+                        </span>
+                      ) : (
+                        selectedPathPrefixes.map((prefix) => (
+                          <span
+                            key={prefix}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#b8d4ff] bg-[#E6F0FF] px-2 py-0.5 font-mono text-[11px] text-[#1B5FD6]"
+                          >
+                            {prefix}
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              className="size-4 p-0 text-[#1B5FD6] hover:bg-transparent"
+                              aria-label={`移除目录 ${prefix}`}
+                              onClick={() =>
+                                setSelectedPathPrefixes((prev) =>
+                                  prev.filter((p) => p !== prefix),
+                                )
+                              }
+                            >
+                              <X size={10} aria-hidden="true" />
+                            </Button>
+                          </span>
+                        ))
+                      )}
+                    </div>
+
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={browsing}
+                      onClick={() => {
+                        if (dirPickerOpen) {
+                          setDirPickerOpen(false);
+                        } else {
+                          void handleBrowseDirectories();
+                        }
+                      }}
+                    >
+                      {browsing ? (
+                        <Loader2
+                          size={12}
+                          className="animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <FolderOpen size={12} aria-hidden="true" />
+                      )}
+                      {dirPickerOpen ? "收起目录" : "选择同步目录"}
+                    </Button>
+                  </div>
+
+                  {browseError && (
+                    <div className="rounded-lg border border-[#fecdca] bg-[#FEF3F2] px-2.5 py-1.5 text-xs text-[#B42318]">
+                      {browseError}
+                    </div>
+                  )}
+
+                  {dirPickerOpen && browseItems.length > 0 && (
+                    <div className="flex flex-col gap-1.5 border-t border-[#EAECEF] pt-2">
+                      <div className="flex items-center justify-between text-[11.5px] text-[#6B7280]">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {browseParentTrail.map((crumb, idx) => (
+                            <span
+                              key={`${crumb.id ?? "root"}-${idx}`}
+                              className="inline-flex items-center gap-1"
+                            >
+                              {idx > 0 && (
+                                <ChevronRight size={11} aria-hidden="true" />
+                              )}
+                              {crumb.label}
+                            </span>
+                          ))}
+                        </div>
+                        {browseParentTrail.length > 1 && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="h-5 px-1.5 text-[11px]"
+                            onClick={() => void handleBrowseDirectories()}
+                          >
+                            返回根目录
+                          </Button>
+                        )}
+                      </div>
+
+                      <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+                        {browseItems.map((item) => {
+                          const targetPath = (item.path || item.name).replace(
+                            /^\/+|\/+$/g,
+                            "",
+                          );
+                          const isAdded =
+                            selectedPathPrefixes.includes(targetPath);
+                          return (
+                            <div
+                              key={`${item.kind}-${item.id}`}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-white px-2.5 py-1.5 text-xs"
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <Badge variant="secondary">
+                                  {RESOURCE_KIND_LABELS[item.kind] ?? item.kind}
+                                </Badge>
+                                <span className="truncate font-medium text-[#0F0F10]">
+                                  {item.name}
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {(item.kind === "space" ||
+                                  item.kind === "folder") && (
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    className="h-6 px-2"
+                                    disabled={browsing}
+                                    onClick={() =>
+                                      void handleBrowseDirectories(
+                                        item.id,
+                                        item.name,
+                                      )
+                                    }
+                                  >
+                                    展开
+                                  </Button>
+                                )}
+                                <Button
+                                  variant={isAdded ? "secondary" : "outline"}
+                                  size="xs"
+                                  className="h-6 px-2"
+                                  onClick={() => toggleDirectoryChip(item)}
+                                >
+                                  {isAdded ? "已选" : "加入"}
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[#0F0F10]">
+                      同步策略
+                    </div>
+                    <div className="truncate text-[11.5px] text-[#6B7280]">
+                      {strategySummary}
+                    </div>
+                  </div>
+                  <CollapsibleTrigger className="inline-flex h-7 w-auto shrink-0 items-center gap-1 rounded-lg border border-[#EAECEF] bg-white px-2.5 text-[12px] font-medium text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]">
+                    <Settings2 size={12} aria-hidden="true" />
+                    高级选项
+                    <ChevronRight
+                      size={12}
+                      className={cn(
+                        "transition-transform duration-150",
+                        advancedOpen && "rotate-90",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </CollapsibleTrigger>
+                </div>
+
+                <CollapsiblePanel className="mt-2 flex flex-col gap-3.5 rounded-xl border border-[#EAECEF] bg-white p-3.5">
+                  <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[12.5px] font-medium text-[#0F0F10]">
+                        同步模式
+                      </span>
+                      <SegmentedControl
+                        aria-label="外部平台同步模式"
+                        value={syncMode}
+                        onValueChange={(val) => {
+                          if (val === "incremental" || val === "full") {
+                            setSyncMode(val);
+                          }
+                        }}
+                      >
+                        <SegmentedControlItem value="incremental">
+                          增量同步
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="full">
+                          全量同步
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    </div>
+
+                    <Field name="syncSchedulePreset">
+                      <FieldLabel>定时同步计划</FieldLabel>
+                      <Select
+                        items={SCHEDULE_PRESETS}
+                        value={schedulePreset}
+                        onValueChange={(val) => {
+                          if (typeof val === "string" && val) {
+                            setSchedulePreset(val);
+                          }
+                        }}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {SCHEDULE_PRESETS.map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  </div>
+
+                  {schedulePreset === "custom" && (
+                    <div className="flex flex-col gap-2">
+                      <Field name="syncScheduleCustom">
+                        <FieldLabel>自定义 5 位 Cron 表达式</FieldLabel>
+                        <Input
+                          className="font-mono"
+                          value={customSchedule}
+                          onValueChange={setCustomSchedule}
+                          placeholder="0 */2 * * *"
+                        />
+                      </Field>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {CRON_PRESET_PILLS.map((preset) => (
+                          <Button
+                            key={preset.cron}
+                            variant="outline"
+                            size="xs"
+                            className="h-6 rounded-full px-2.5 text-[11.5px] font-normal"
+                            onClick={() => setCustomSchedule(preset.cron)}
+                          >
+                            {preset.label}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {isGitPlugin && (
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[12.5px] font-medium text-[#0F0F10]">
+                        纳入同步的文件类型
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {FILE_TYPE_PRESETS.map((preset) => {
+                          const active = fileTypePresets.includes(preset.key);
+                          return (
+                            <Button
+                              key={preset.key}
+                              variant={active ? "secondary" : "outline"}
+                              size="xs"
+                              className={cn(
+                                "h-7 rounded-full px-3 text-[12px]",
+                                active &&
+                                  "border-[#b8d4ff] bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#d6e7ff]",
+                              )}
+                              onClick={() => toggleFileTypePreset(preset.key)}
+                            >
+                              {active && <Check size={11} aria-hidden="true" />}
+                              {preset.label}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[#0F0F10]">
+                      <Checkbox
+                        checked={autoCompile}
+                        onCheckedChange={(checked) =>
+                          setAutoCompile(Boolean(checked))
+                        }
+                      />
+                      <span>同步后自动走 OKF v0.3 编译整理</span>
+                    </label>
+
+                    {activePlugin.capabilities.deletions && (
+                      <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[#0F0F10]">
+                        <Checkbox
+                          checked={syncDeletions}
+                          onCheckedChange={(checked) =>
+                            setSyncDeletions(Boolean(checked))
+                          }
+                        />
+                        <span>同步删除远端已移除的资料</span>
+                      </label>
+                    )}
+                  </div>
+
+                  {editingConn !== null && (
+                    <>
+                      <Separator />
+                      <div className="flex flex-col gap-2.5">
+                        {activePlugin.configFields
+                          .filter((f) => f.type === "secret")
+                          .map((field) => renderDynamicField(field))}
+                      </div>
+                    </>
+                  )}
+
+                  {pluginAdvancedFields.length > 0 && (
+                    <>
+                      <Separator />
+                      <div className="flex flex-col gap-2.5">
+                        {pluginAdvancedFields.map((field) =>
+                          renderDynamicField(field),
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {isFeishuPlugin && (
+                    <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                      {activePlugin.configFields
+                        .filter(
+                          (f) =>
+                            f.key === "folderToken" || f.key === "documentIds",
+                        )
+                        .map((field) => renderDynamicField(field))}
+                    </div>
+                  )}
+                </CollapsiblePanel>
+              </Collapsible>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {!editingConn ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setWizardStep(1)}
+                  >
+                    <ArrowLeft size={13} aria-hidden="true" />
+                    上一步
+                  </Button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  {editingConn ? (
+                    <>
+                      <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                        取消
+                      </DialogClose>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={savingAction !== null}
+                      >
+                        {savingAction ? "保存中..." : "保存连接配置"}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={savingAction !== null}
+                        onClick={() => void persistConnection(false)}
+                      >
+                        {savingAction === "save" ? "保存中..." : "仅保存"}
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={savingAction !== null}
+                      >
+                        {savingAction === "save-sync" ? (
+                          <Loader2
+                            size={13}
+                            className="animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Play size={12} aria-hidden="true" />
+                        )}
+                        {savingAction === "save-sync"
+                          ? "接入并同步中..."
+                          : "完成接入并立即同步"}
+                      </Button>
+                    </>
+                  )}
+                </div>
               </div>
             </form>
           )}

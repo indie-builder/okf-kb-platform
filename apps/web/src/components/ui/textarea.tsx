@@ -13,7 +13,7 @@ function Textarea({ className, ...props }: TextareaProps) {
   return (
     <UiTextarea
       className={cn(
-        "flex min-h-[72px] w-full rounded-[10px] border border-input bg-card px-3 py-2 text-[13px] text-foreground outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20 aria-invalid:border-destructive disabled:cursor-not-allowed disabled:opacity-50",
+        "flex min-h-[72px] w-full rounded-[8px] border border-[#D8DCE3] bg-white px-3 py-2 text-[13px] text-[#0F0F10] outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-[#9CA3AF] hover:border-[#B8C0CC] focus:border-[#3782FF] focus:shadow-[inset_0_0_0_1px_#3782FF] aria-invalid:border-[#D92D20] aria-invalid:focus:border-[#D92D20] aria-invalid:focus:shadow-[inset_0_0_0_1px_#D92D20] disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
       {...props}

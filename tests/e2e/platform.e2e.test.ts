@@ -1196,6 +1196,9 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
         if (pathname === "/repos/acme/payments-docs/commits/main") {
           return Response.json({ sha: "abc123def456" });
         }
+        if (pathname === "/repos/acme/payments-docs/branches") {
+          return Response.json([{ name: "main" }, { name: "release/v1" }]);
+        }
         if (pathname === "/repos/acme/payments-docs/git/trees/abc123def456") {
           return Response.json({
             sha: "abc123def456",
@@ -1349,10 +1352,16 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
         "/api/v1/connectors/plugins",
       );
       expect(pluginsRes.status).toBe(200);
-      const pluginIds = asArray(pluginsRes.json?.plugins)
-        .map((p) => String(asRecord(p).id))
-        .sort();
+      const pluginList = asArray(pluginsRes.json?.plugins).map(asRecord);
+      const pluginIds = pluginList.map((p) => String(p.id)).sort();
       expect(pluginIds).toEqual(["feishu", "github", "gitlab", "lark"]);
+      const ghPlugin = pluginList.find((p) => p.id === "github");
+      const ghFieldGroups = new Set(
+        asArray(ghPlugin?.configFields).map((f) => String(asRecord(f).group)),
+      );
+      expect(ghFieldGroups.has("auth")).toBe(true);
+      expect(ghFieldGroups.has("scope")).toBe(true);
+      expect(ghFieldGroups.has("advanced")).toBe(true);
 
       const cliPlugins = await runCliAsync(
         ["sync", "plugins", "--json"],
@@ -1376,6 +1385,49 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
       );
       expect(syncKbRes.status).toBe(201);
       const syncKbId = String(asRecord(syncKbRes.json?.kb).id);
+
+      const urlTestRes = await apiRequest(
+        baseUrl,
+        `/api/v1/kbs/${syncKbId}/sync-connections/test`,
+        {
+          method: "POST",
+          body: {
+            type: "github",
+            config: {
+              baseUrl: upstreamOrigin,
+              repoUrl: "https://github.com/acme/payments-docs/tree/main/docs",
+            },
+          },
+        },
+      );
+      expect(urlTestRes.status).toBe(200);
+      expect(urlTestRes.json?.ok).toBe(true);
+      const urlDetails = asRecord(urlTestRes.json?.details);
+      expect(urlDetails.owner).toBe("acme");
+      expect(urlDetails.repo).toBe("payments-docs");
+      expect(urlDetails.defaultBranch).toBe("main");
+      expect(asArray(urlDetails.pathPrefixes)).toEqual(["docs"]);
+
+      const branchesRes = await apiRequest(
+        baseUrl,
+        `/api/v1/kbs/${syncKbId}/sync-connections/browse`,
+        {
+          method: "POST",
+          body: {
+            type: "github",
+            config: {
+              baseUrl: upstreamOrigin,
+              repoUrl: "https://github.com/acme/payments-docs",
+            },
+            parentId: "__branches__",
+          },
+        },
+      );
+      expect(branchesRes.status).toBe(200);
+      const branchItems = asArray(branchesRes.json?.items).map(asRecord);
+      expect(
+        branchItems.some((b) => b.kind === "branch" && b.name === "main"),
+      ).toBe(true);
 
       const ghSecret = "ghp_super_secret_e2e_token_999";
       const glSecret = "glpat_super_secret_e2e_888";

@@ -10,7 +10,13 @@ import {
 import type * as React from "react";
 import { cn } from "@/lib/utils";
 
-const DropdownMenu = UiMenu;
+function DropdownMenu({
+  modal = false,
+  ...props
+}: React.ComponentProps<typeof UiMenu>) {
+  return <UiMenu modal={modal} {...props} />;
+}
+
 const DropdownMenuGroup = UiMenuGroup;
 
 type DropdownMenuTriggerProps = Omit<
@@ -27,7 +33,7 @@ function DropdownMenuTrigger({
   return (
     <UiMenuTrigger
       className={cn(
-        "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[#6B7280] outline-none transition-[background-color,color] duration-150 hover:bg-[#F1F2F4] hover:text-[#0F0F10] focus-visible:ring-2 focus-visible:ring-ring data-open:bg-[#F1F2F4] data-open:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50",
+        "inline-flex size-7 cursor-pointer items-center justify-center rounded-[8px] text-[#6B7280] outline-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:bg-[#F1F2F4] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#F1F2F4] data-open:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50",
         className,
       )}
       {...props}
@@ -45,7 +51,7 @@ type DropdownMenuContentProps = Omit<
 function DropdownMenuContent({
   className,
   align = "end",
-  sideOffset = 6,
+  sideOffset = 4,
   ...props
 }: DropdownMenuContentProps) {
   return (
@@ -53,7 +59,7 @@ function DropdownMenuContent({
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        "z-50 min-w-[168px] overflow-hidden rounded-xl bg-popover p-1 text-popover-foreground shadow-[0_12px_28px_-4px_rgba(15,15,16,0.18)] ring-1 ring-border outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
+        "z-50 min-w-[168px] overflow-hidden rounded-[10px] border border-[#E5E7EB] bg-white p-1 text-[#0F0F10] shadow-[0_8px_24px_-4px_rgba(15,15,16,0.12)] outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
         className,
       )}
       {...props}
@@ -77,10 +83,10 @@ function DropdownMenuItem({
     <UiMenuItem
       destructive={destructive}
       className={cn(
-        "flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium outline-none transition-colors duration-100 data-disabled:pointer-events-none data-disabled:opacity-50",
+        "flex cursor-pointer select-none items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-[13px] font-medium outline-none transition-colors duration-100 data-disabled:pointer-events-none data-disabled:opacity-50",
         destructive
           ? "text-[#B42318] data-highlighted:bg-[#FEF3F2] data-highlighted:text-[#B42318]"
-          : "text-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground",
+          : "text-[#0F0F10] data-highlighted:bg-[#F3F4F6] data-highlighted:text-[#0F0F10]",
         className,
       )}
       {...props}
@@ -120,7 +126,7 @@ function DropdownMenuSeparator({
 }: DropdownMenuSeparatorProps) {
   return (
     <UiMenuSeparator
-      className={cn("my-1 h-px bg-border", className)}
+      className={cn("my-1 h-px bg-[#EAECEF]", className)}
       {...props}
     />
   );

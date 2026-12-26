@@ -18,7 +18,7 @@ function Checkbox({ className, ...props }: CheckboxProps) {
   return (
     <UiCheckbox
       className={cn(
-        "inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-input bg-card text-white outline-none transition-[background-color,border-color] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 data-checked:border-[#256FE8] data-checked:bg-[#256FE8] data-disabled:cursor-not-allowed data-disabled:opacity-50",
+        "inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-[#D8DCE3] bg-white text-white outline-none transition-[background-color,border-color] duration-150 hover:border-[#B8C0CC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF] data-checked:border-[#256FE8] data-checked:bg-[#256FE8] data-disabled:cursor-not-allowed data-disabled:opacity-50",
         className,
       )}
       {...props}

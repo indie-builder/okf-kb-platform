@@ -63,10 +63,23 @@ export type ConnectorConfigFieldOption = z.infer<
   typeof ConnectorConfigFieldOptionSchema
 >;
 
+export const CONNECTOR_CONFIG_FIELD_GROUPS = [
+  "auth",
+  "scope",
+  "advanced",
+] as const;
+export const ConnectorConfigFieldGroupSchema = z.enum(
+  CONNECTOR_CONFIG_FIELD_GROUPS,
+);
+export type ConnectorConfigFieldGroup = z.infer<
+  typeof ConnectorConfigFieldGroupSchema
+>;
+
 export const ConnectorConfigFieldSchema = z.object({
   key: z.string().min(1),
   label: z.string().min(1),
   type: ConnectorConfigFieldTypeSchema,
+  group: ConnectorConfigFieldGroupSchema.optional(),
   required: z.boolean(),
   placeholder: z.string().optional(),
   helpText: z.string().optional(),
@@ -119,6 +132,7 @@ export type ConnectorPluginListResponse = z.infer<
 >;
 
 export const GitHubSyncConfigSchema = z.looseObject({
+  repoUrl: z.string().min(1).optional(),
   baseUrl: z.string().min(1).optional(),
   owner: z.string().min(1),
   repo: z.string().min(1),
@@ -130,6 +144,7 @@ export const GitHubSyncConfigSchema = z.looseObject({
 export type GitHubSyncConfig = z.infer<typeof GitHubSyncConfigSchema>;
 
 export const GitLabSyncConfigSchema = z.looseObject({
+  repoUrl: z.string().min(1).optional(),
   baseUrl: z.string().min(1).optional(),
   projectId: z.union([z.string().min(1), z.number().int().positive()]),
   branch: z.string().min(1).optional(),
@@ -220,6 +235,7 @@ export const EXTERNAL_RESOURCE_KINDS = [
   "folder",
   "file",
   "doc",
+  "branch",
 ] as const;
 export const ExternalResourceKindSchema = z.enum(EXTERNAL_RESOURCE_KINDS);
 export type ExternalResourceKind = z.infer<typeof ExternalResourceKindSchema>;

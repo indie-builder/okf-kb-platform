@@ -29,6 +29,139 @@ interface GitHubRepoInfo {
   default_branch?: string;
   private?: boolean;
   html_url?: string;
+  description?: string | null;
+  updated_at?: string;
+}
+
+interface GitHubUserInfo {
+  login?: string;
+  name?: string | null;
+}
+
+interface GitHubBranchInfo {
+  name?: string;
+}
+
+export interface ParsedGitHubRepoUrl {
+  owner: string;
+  repo: string;
+  baseUrl?: string;
+  branch?: string;
+  pathPrefixes?: string[];
+}
+
+const PUBLIC_GITHUB_HOSTS = new Set([
+  "github.com",
+  "www.github.com",
+  "api.github.com",
+]);
+
+export function parseGitHubRepoUrl(rawUrl: string): ParsedGitHubRepoUrl | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  if (!trimmed.includes("://")) {
+    const shorthand = trimmed
+      .replace(/^\/+/u, "")
+      .replace(/\/+$/u, "")
+      .replace(/\.git$/iu, "");
+    const parts = shorthand.split("/").filter(Boolean);
+    if (parts.length === 2 && !parts[0]?.includes(".")) {
+      return { owner: parts[0]!, repo: parts[1]! };
+    }
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+
+  const segments = parsed.pathname
+    .split("/")
+    .map((segment) => decodeURIComponent(segment))
+    .filter(Boolean);
+  if (segments.length < 2) return null;
+
+  const owner = segments[0]!;
+  const repo = segments[1]!.replace(/\.git$/iu, "");
+  if (!owner || !repo) return null;
+
+  const host = parsed.hostname.toLowerCase();
+  const baseUrl = PUBLIC_GITHUB_HOSTS.has(host)
+    ? undefined
+    : `${parsed.origin}/api/v3`;
+
+  let branch: string | undefined;
+  let pathPrefixes: string[] | undefined;
+
+  if (segments[2] === "tree" && segments[3]) {
+    branch = segments[3];
+    const subPath = segments
+      .slice(4)
+      .join("/")
+      .replace(/^\/+|\/+$/gu, "");
+    if (subPath) {
+      pathPrefixes = [subPath];
+    }
+  }
+
+  return {
+    owner,
+    repo,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(branch ? { branch } : {}),
+    ...(pathPrefixes ? { pathPrefixes } : {}),
+  };
+}
+
+function normalizeGitHubRawConfig(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const normalized: Record<string, unknown> = { ...raw };
+  for (const key of [
+    "baseUrl",
+    "owner",
+    "repo",
+    "branch",
+    "repoUrl",
+    "token",
+  ]) {
+    if (typeof normalized[key] === "string") {
+      const trimmed = normalized[key].trim();
+      if (trimmed) {
+        normalized[key] = trimmed;
+      } else {
+        delete normalized[key];
+      }
+    }
+  }
+
+  if (typeof normalized.repoUrl === "string") {
+    const parsedUrl = parseGitHubRepoUrl(normalized.repoUrl);
+    if (!parsedUrl) {
+      throw new Error(
+        `Invalid GitHub repository URL: "${normalized.repoUrl}".`,
+      );
+    }
+    if (!normalized.owner) normalized.owner = parsedUrl.owner;
+    if (!normalized.repo) normalized.repo = parsedUrl.repo;
+    if (!normalized.baseUrl && parsedUrl.baseUrl) {
+      normalized.baseUrl = parsedUrl.baseUrl;
+    }
+    if (!normalized.branch && parsedUrl.branch) {
+      normalized.branch = parsedUrl.branch;
+    }
+    const existingPrefixes = Array.isArray(normalized.pathPrefixes)
+      ? normalized.pathPrefixes
+      : [];
+    if (existingPrefixes.length === 0 && parsedUrl.pathPrefixes) {
+      normalized.pathPrefixes = parsedUrl.pathPrefixes;
+    }
+  }
+
+  return normalized;
 }
 
 interface GitHubCommitInfo {
@@ -81,10 +214,28 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
   },
   configFields: [
     {
+      key: "repoUrl",
+      label: "仓库链接",
+      type: "url",
+      required: false,
+      group: "auth",
+      placeholder: "https://github.com/owner/repo",
+    },
+    {
+      key: "token",
+      label: "Personal Access Token",
+      type: "secret",
+      required: false,
+      group: "auth",
+      placeholder: "ghp_...",
+      helpText: "Required for private repositories and higher rate limits.",
+    },
+    {
       key: "owner",
       label: "Owner / Organization",
       type: "text",
       required: true,
+      group: "scope",
       placeholder: "octocat",
     },
     {
@@ -92,6 +243,7 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
       label: "Repository",
       type: "text",
       required: true,
+      group: "scope",
       placeholder: "platform-docs",
     },
     {
@@ -99,6 +251,7 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
       label: "Branch",
       type: "text",
       required: false,
+      group: "scope",
       placeholder: "main",
       helpText: "Defaults to the repository default branch when omitted.",
     },
@@ -107,6 +260,7 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
       label: "API Base URL",
       type: "url",
       required: false,
+      group: "advanced",
       placeholder: DEFAULT_GITHUB_API,
       defaultValue: DEFAULT_GITHUB_API,
       helpText: "Override for GitHub Enterprise Server.",
@@ -116,6 +270,7 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
       label: "Path Prefixes",
       type: "string-list",
       required: false,
+      group: "advanced",
       placeholder: "docs, rfcs",
       helpText: "Optional directory prefixes to include.",
     },
@@ -124,15 +279,8 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
       label: "File Extensions",
       type: "string-list",
       required: false,
+      group: "advanced",
       placeholder: ".md, .mdx, .ts",
-    },
-    {
-      key: "token",
-      label: "Personal Access Token",
-      type: "secret",
-      required: false,
-      placeholder: "ghp_...",
-      helpText: "Required for private repositories and higher rate limits.",
     },
   ],
 };
@@ -240,13 +388,57 @@ export const githubConnectorPlugin: ConnectorPlugin<GitHubSyncConfig> = {
   manifest: GITHUB_MANIFEST,
 
   validateConfig(raw) {
-    const parsed = GitHubSyncConfigSchema.parse(raw);
+    const normalized = normalizeGitHubRawConfig(raw);
+    const parsed = GitHubSyncConfigSchema.parse(normalized);
     return {
       ...parsed,
       baseUrl: normalizeBaseUrl(parsed.baseUrl, DEFAULT_GITHUB_API),
       owner: parsed.owner.trim(),
       repo: parsed.repo.trim(),
       ...(parsed.branch?.trim() ? { branch: parsed.branch.trim() } : {}),
+    };
+  },
+
+  validateDiscoveryConfig(raw) {
+    const normalized = normalizeGitHubRawConfig(raw);
+    const owner =
+      typeof normalized.owner === "string" ? normalized.owner.trim() : "";
+    const repo =
+      typeof normalized.repo === "string" ? normalized.repo.trim() : "";
+    const token =
+      typeof normalized.token === "string" ? normalized.token.trim() : "";
+
+    if (owner && repo) {
+      const parsed = GitHubSyncConfigSchema.parse({
+        ...normalized,
+        owner,
+        repo,
+      });
+      return {
+        ...parsed,
+        baseUrl: normalizeBaseUrl(parsed.baseUrl, DEFAULT_GITHUB_API),
+        owner: parsed.owner.trim(),
+        repo: parsed.repo.trim(),
+        ...(parsed.branch?.trim() ? { branch: parsed.branch.trim() } : {}),
+      };
+    }
+
+    if (!token) {
+      throw new Error(
+        "Provide either a GitHub repository URL (owner/repo) or a Personal Access Token.",
+      );
+    }
+
+    const baseUrl = normalizeBaseUrl(
+      typeof normalized.baseUrl === "string" ? normalized.baseUrl : undefined,
+      DEFAULT_GITHUB_API,
+    );
+    return {
+      ...normalized,
+      baseUrl,
+      owner: "",
+      repo: "",
+      token,
     };
   },
 
@@ -267,23 +459,90 @@ export const githubConnectorPlugin: ConnectorPlugin<GitHubSyncConfig> = {
 
   async testConnection(config): Promise<TestSyncConnectionResponse> {
     const apiBase = normalizeBaseUrl(config.baseUrl, DEFAULT_GITHUB_API);
-    const { data } = await fetchJson<GitHubRepoInfo>(
-      `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`,
-      { headers: buildHeaders(config.token) },
-    );
+    if (config.owner && config.repo) {
+      const { data } = await fetchJson<GitHubRepoInfo>(
+        `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`,
+        { headers: buildHeaders(config.token) },
+      );
+      const fullName = data.full_name ?? `${config.owner}/${config.repo}`;
+      return {
+        ok: true,
+        message: `Connected to ${fullName}`,
+        details: {
+          fullName,
+          owner: config.owner,
+          repo: config.repo,
+          baseUrl: apiBase,
+          defaultBranch: data.default_branch ?? "main",
+          private: Boolean(data.private),
+          description: data.description ?? "",
+          ...(config.branch ? { branch: config.branch } : {}),
+          ...(config.pathPrefixes ? { pathPrefixes: config.pathPrefixes } : {}),
+        },
+      };
+    }
+
+    if (!config.token?.trim()) {
+      throw new Error(
+        "Provide either a GitHub repository URL (owner/repo) or a Personal Access Token.",
+      );
+    }
+    const { data: user } = await fetchJson<GitHubUserInfo>(`${apiBase}/user`, {
+      headers: buildHeaders(config.token),
+    });
+    const login = user.login ?? "user";
     return {
       ok: true,
-      message: `Connected to ${data.full_name ?? `${config.owner}/${config.repo}`}`,
+      message: `Connected as @${login}`,
       details: {
-        fullName: data.full_name ?? `${config.owner}/${config.repo}`,
-        defaultBranch: data.default_branch ?? "main",
-        private: Boolean(data.private),
+        login,
+        name: user.name ?? "",
+        baseUrl: apiBase,
+        authOnly: true,
       },
     };
   },
 
   async listResources(config, parentId): Promise<ExternalResourceItem[]> {
     const apiBase = normalizeBaseUrl(config.baseUrl, DEFAULT_GITHUB_API);
+
+    if (!config.owner || !config.repo) {
+      if (!config.token?.trim()) {
+        throw new Error(
+          "A Personal Access Token is required to list repositories.",
+        );
+      }
+      const { data: repos } = await fetchJson<GitHubRepoInfo[]>(
+        `${apiBase}/user/repos?sort=updated&per_page=50&affiliation=owner,collaborator,organization_member`,
+        { headers: buildHeaders(config.token) },
+      );
+      return repos
+        .filter((repo) => Boolean(repo.full_name))
+        .map((repo) => ({
+          id: repo.full_name ?? "",
+          name: repo.full_name ?? "",
+          path: repo.default_branch ?? "main",
+          kind: "repo",
+          ...(repo.html_url ? { url: repo.html_url } : {}),
+          ...(repo.updated_at ? { updatedAt: repo.updated_at } : {}),
+        }));
+    }
+
+    if (parentId === "__branches__") {
+      const { data: branches } = await fetchJson<GitHubBranchInfo[]>(
+        `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/branches?per_page=50`,
+        { headers: buildHeaders(config.token) },
+      );
+      return branches
+        .filter((branch) => Boolean(branch.name))
+        .map((branch) => ({
+          id: branch.name ?? "",
+          name: branch.name ?? "",
+          path: branch.name ?? "",
+          kind: "branch",
+        }));
+    }
+
     const repoInfo = await fetchJson<GitHubRepoInfo>(
       `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`,
       { headers: buildHeaders(config.token) },

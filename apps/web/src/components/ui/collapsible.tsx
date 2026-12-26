@@ -17,7 +17,7 @@ function Collapsible({ className, ...props }: CollapsibleProps) {
   return (
     <UiCollapsible
       className={cn(
-        "overflow-hidden rounded-md border border-border bg-background",
+        "overflow-hidden rounded-[8px] border border-[#EAECEF] bg-[#FAFAFB]",
         className,
       )}
       {...props}
@@ -36,7 +36,7 @@ function CollapsibleTrigger({ className, ...props }: CollapsibleTriggerProps) {
   return (
     <UiCollapsibleTrigger
       className={cn(
-        "flex w-full cursor-pointer items-center gap-1.5 bg-transparent px-2.5 py-1.5 text-left text-xs text-slate-700 outline-none transition-colors duration-150 hover:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring",
+        "flex w-full cursor-pointer items-center gap-1.5 bg-transparent px-2.5 py-1.5 text-left text-xs text-slate-700 outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#F3F4F6] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
         className,
       )}
       {...props}
@@ -54,7 +54,7 @@ type CollapsiblePanelProps = Omit<
 function CollapsiblePanel({ className, ...props }: CollapsiblePanelProps) {
   return (
     <UiCollapsiblePanel
-      className={cn("border-t border-border bg-card px-3 py-2", className)}
+      className={cn("border-t border-[#EAECEF] bg-white px-3 py-2", className)}
       {...props}
     />
   );

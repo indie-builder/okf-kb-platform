@@ -216,7 +216,7 @@ Full-viewport application shell (`height: 100%`, `overflow: hidden`) pairing a f
 
 - **Three-State Contextual Drill-Down Sidebar (`240px` ⇄ `64px` Icon Rail)**:
   - Owns the single desktop `PanelLeftClose`/`PanelLeftOpen` collapse control (zero duplicate toggles in page headers; persisted in `localStorage` `okf_kb_sidebar_collapsed_v1`). Zero `⌘K` / keyboard-shortcut clutter.
-  - **State A — Primary Sidebar** (`/kbs`, `/chat`, `/system`): `52px` brand header (`OKF-KB v0.3`), Project Switcher (`@ui-sdk/react/select`) + New Project button, grouped sections (**工作台**: `知识库体系`, `跨库智能问答`; **管理与治理**: `项目治理` with drill-down chevron, `系统与监控`) with soft cobalt active tint (`bg-[#3782FF]/14` + `#3782FF` icon), and `/health/ready` `ConnectionPopover` footer.
+  - **State A — Primary Sidebar** (`/kbs`, `/chat`, `/system`): `52px` brand header (`OKF-KB v0.3`), unified `@ui-sdk/react/menu` Project Switcher (with `+ 新建项目` tucked cleanly inside the dropdown menu — zero protruding external `+` button), grouped sections (**工作台**: `知识库体系`, `跨库智能问答`; **管理与治理**: `项目治理` with drill-down chevron, `系统与监控`) with soft cobalt active tint (`bg-[#3782FF]/14` + `#3782FF` icon), and `/health/ready` `ConnectionPopover` footer.
   - **State B — Knowledge Base Secondary Sidebar** (`/kbs/:kbId/:kbView`): `52px` `← 返回知识库体系` bar, dark `#161617` KB identity card (mode icon, KB name, `{mode} · {pageCount} 篇文档`), 3 grouped menu sections (**知识内容**: `OKF 知识文档`, `知识图谱`; **采集与维护**: `资料库` with live count, `外部平台同步` with live count, `编译与漂移监控` with live job spinner or amber drift count; **调优与配置**: `检索实验室`, `知识库设置`), and footer primary `编译 OKF` + dark outline `导出 OKF`.
   - **State C — Governance Secondary Sidebar** (`/governance/:govView`): `52px` `← 返回工作台` bar, dark `#161617` governance identity card (`项目治理` · workspace name), 3 grouped sections (**访问控制**: `成员与权限 (RBAC)`, `API 密钥`; **开放接入**: `MCP 与 CLI 接入`; **安全合规**: `审计日志`), and `ConnectionPopover` footer.
   - **Collapsed `64px` Icon Rail Parity**: In States B & C, renders centered `ArrowLeft` back button + `PanelLeftOpen` expand button + secondary icon buttons with right-side `@ui-sdk/react/tooltip` labels + compact `Play`/`Download` or health-dot footer. Collapses away completely in **「沉浸阅读」 (Immersive Reader Focus Mode)**.
@@ -263,7 +263,11 @@ Generous fintech curvature scaled to container hierarchy:
 
 - Stylesheet order invariant: `@import "@ui-sdk/core/layer.css";` is line 1 of `apps/web/src/styles.css`, strictly above `@import "tailwindcss";`.
 - Every wrapper in `apps/web/src/components/ui/` imports strictly from its dedicated `@ui-sdk/react/<component>` entry and styles state through Tailwind `data-*` variants (`data-selected:`, `data-checked:`, `data-open:`, `data-highlighted:`, `data-starting-style:`, `data-ending-style:`, `data-disabled:`, `data-type=`).
-- Component inventory: `button`, `checkbox`, `input`, `textarea`, `field`, `tabs`, `segmented-control`, `dialog`, `drawer`, `alert-dialog`, `popover`, `select`, `tree`, `collapsible`, `progress`, `pagination`, `tooltip`, `toast`, `separator`, plus pure structural `badge`, `card`, and `table`.
+- Component inventory: `button`, `checkbox`, `input`, `textarea`, `field`, `tabs`, `segmented-control`, `dialog`, `drawer`, `alert-dialog`, `popover`, `select`, `dropdown-menu`, `tree`, `collapsible`, `progress`, `pagination`, `tooltip`, `toast`, `separator`, plus pure structural `badge`, `card`, and `table`.
+- **Non-Modal Popups & Exact-Fit Crisp Focus System**:
+  - `Select` and `DropdownMenu` default strictly to `modal={false}` so outside pointer clicks dismiss the popup AND pass straight through to the clicked target (no scroll-lock or click-swallowing); only true dialogs/drawers (`Dialog`, `AlertDialog`, `Drawer`) stay modal.
+  - `InputGroup` provides `InputGroupContext` so any child `Input` renders completely bare (`border-0 shadow-none ring-0`), leaving only the outer `InputGroup` frame to draw borders and focus rings with zero misalignment.
+  - All form controls (`Input`, `InputGroup`, `Textarea`, `SelectTrigger`) share a crisp `rounded-[8px] border-[#D8DCE3]` perimeter and use an exact-fit non-blurry active/focus/open border (`border-[#3782FF] shadow-[inset_0_0_0_1px_#3782FF]`) with zero blurry outer halo. Dropdown popups distinguish calm neutral hover (`#F3F4F6`) from PayerMax cobalt selected state (`#E6F0FF/70` + `#1B5FD6` + `#3782FF` checkmark).
 - Element overrides use ui-sdk's `render` prop (never `as`).
 
 ### Motion & Canvas 2D Knowledge Graph Physics
@@ -275,6 +279,7 @@ Generous fintech curvature scaled to container hierarchy:
 
 - **主操作外露，次要与高危操作一律收拢至 `···` (`MoreHorizontal`) 更多菜单**：卡片、表格行与工具栏上严禁出现裸露的删除 / 垃圾桶 / 吊销 / 移除按钮。所有次要操作（如编译、导出、测试连接、同步日志、暂停/启用）与全部高危操作统一收纳进基于 `@ui-sdk/react/menu` 封装的 `DropdownMenu`（`apps/web/src/components/ui/dropdown-menu.tsx`），并在常规项与高危项之间使用 `DropdownMenuSeparator` 明确分隔。
 - **高危操作强制二步确认（`···` 菜单 -> `AlertDialog` 确认框）**：点击任何高危菜单项（删除知识库、删除 OKF 页面、删除资料、删除同步连接、移除项目成员、吊销 API 密钥、回滚历史版本、删除本地会话）均须弹出 `@ui-sdk/react/alert-dialog` 二次确认框，明确标出目标资源名称与影响范围，并在确认按钮上标注 `data-agent-confirm="<plain human impact>"`。
+- **低输入成本与 2 步外部平台接入向导规范**：全站弹窗与表单遵循「能选不填、能推导不问、默认收起高级项」原则——语言/接入端点/目录/分支均使用单标签 `<Select>`，Markdown 粘贴自动提取 `# 标题` 与 `.md` 文件名，网页抓取自动由 URL 推导名称，Git 提交与项目/知识库/API 密钥均提供一键预设胶囊；外部平台同步采用轻量 **2 步引导向导**（`1 认证与定位`：仅 1–2 个链接或凭据字段触发自动识别与远端发现 -> `2 确认范围与同步`：点选仓库/项目/空间、分支下拉与可选目录树 + 默认折叠的 `@ui-sdk/react/collapsible` 高级选项 + 一键「完成接入并立即同步」）。
 
 ### Accessibility & Agent-Ready Rules
 

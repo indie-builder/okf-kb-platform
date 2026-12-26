@@ -31,6 +31,123 @@ interface GitLabProjectInfo {
   path_with_namespace?: string;
   default_branch?: string;
   web_url?: string;
+  last_activity_at?: string;
+}
+
+interface GitLabUserInfo {
+  username?: string;
+  name?: string;
+}
+
+export interface ParsedGitLabRepoUrl {
+  baseUrl: string;
+  projectId: string;
+  branch?: string;
+  pathPrefixes?: string[];
+}
+
+export function parseGitLabRepoUrl(rawUrl: string): ParsedGitLabRepoUrl | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+
+  const baseUrl = parsed.origin;
+  const decodedPath = parsed.pathname
+    .split("/")
+    .map((segment) => decodeURIComponent(segment))
+    .join("/")
+    .replace(/^\/+|\/+$/gu, "");
+
+  if (!decodedPath) return null;
+
+  const markerIdx = decodedPath.indexOf("/-/");
+  const projectRaw =
+    markerIdx >= 0 ? decodedPath.slice(0, markerIdx) : decodedPath;
+  const projectId = projectRaw
+    .replace(/\.git$/iu, "")
+    .replace(/^\/+|\/+$/gu, "");
+  if (!projectId || !projectId.includes("/")) return null;
+
+  let branch: string | undefined;
+  let pathPrefixes: string[] | undefined;
+
+  if (markerIdx >= 0) {
+    const rest = decodedPath
+      .slice(markerIdx + 3)
+      .split("/")
+      .filter(Boolean);
+    if (rest[0] === "tree" && rest[1]) {
+      branch = rest[1];
+      const subPath = rest
+        .slice(2)
+        .join("/")
+        .replace(/^\/+|\/+$/gu, "");
+      if (subPath) {
+        pathPrefixes = [subPath];
+      }
+    }
+  }
+
+  return {
+    baseUrl,
+    projectId,
+    ...(branch ? { branch } : {}),
+    ...(pathPrefixes ? { pathPrefixes } : {}),
+  };
+}
+
+function normalizeGitLabRawConfig(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const normalized: Record<string, unknown> = { ...raw };
+  for (const key of ["baseUrl", "branch", "repoUrl", "token"]) {
+    if (typeof normalized[key] === "string") {
+      const trimmed = normalized[key].trim();
+      if (trimmed) {
+        normalized[key] = trimmed;
+      } else {
+        delete normalized[key];
+      }
+    }
+  }
+  if (typeof normalized.projectId === "string") {
+    const trimmed = normalized.projectId.trim();
+    if (trimmed) {
+      normalized.projectId = trimmed;
+    } else {
+      delete normalized.projectId;
+    }
+  }
+
+  if (typeof normalized.repoUrl === "string") {
+    const parsedUrl = parseGitLabRepoUrl(normalized.repoUrl);
+    if (!parsedUrl) {
+      throw new Error(
+        `Invalid GitLab repository URL: "${normalized.repoUrl}".`,
+      );
+    }
+    if (!normalized.baseUrl) normalized.baseUrl = parsedUrl.baseUrl;
+    if (normalized.projectId === undefined) {
+      normalized.projectId = parsedUrl.projectId;
+    }
+    if (!normalized.branch && parsedUrl.branch) {
+      normalized.branch = parsedUrl.branch;
+    }
+    const existingPrefixes = Array.isArray(normalized.pathPrefixes)
+      ? normalized.pathPrefixes
+      : [];
+    if (existingPrefixes.length === 0 && parsedUrl.pathPrefixes) {
+      normalized.pathPrefixes = parsedUrl.pathPrefixes;
+    }
+  }
+
+  return normalized;
 }
 
 interface GitLabBranchInfo {
@@ -77,19 +194,28 @@ const GITLAB_MANIFEST: ConnectorPluginManifest = {
   },
   configFields: [
     {
-      key: "baseUrl",
-      label: "GitLab Instance URL",
+      key: "repoUrl",
+      label: "仓库链接",
       type: "url",
       required: false,
-      placeholder: DEFAULT_GITLAB_URL,
-      defaultValue: DEFAULT_GITLAB_URL,
-      helpText: "Supports gitlab.com or any self-hosted private GitLab host.",
+      group: "auth",
+      placeholder: "https://gitlab.com/group/project",
+    },
+    {
+      key: "token",
+      label: "Private Access Token",
+      type: "secret",
+      required: false,
+      group: "auth",
+      placeholder: "glpat-...",
+      helpText: "Sent via PRIVATE-TOKEN header with read_repository scope.",
     },
     {
       key: "projectId",
       label: "Project ID or Path",
       type: "text",
       required: true,
+      group: "scope",
       placeholder: "group/subgroup/project or 12345",
     },
     {
@@ -97,13 +223,25 @@ const GITLAB_MANIFEST: ConnectorPluginManifest = {
       label: "Branch",
       type: "text",
       required: false,
+      group: "scope",
       placeholder: "main",
+    },
+    {
+      key: "baseUrl",
+      label: "GitLab Instance URL",
+      type: "url",
+      required: false,
+      group: "advanced",
+      placeholder: DEFAULT_GITLAB_URL,
+      defaultValue: DEFAULT_GITLAB_URL,
+      helpText: "Supports gitlab.com or self-hosted private GitLab hosts.",
     },
     {
       key: "pathPrefixes",
       label: "Path Prefixes",
       type: "string-list",
       required: false,
+      group: "advanced",
       placeholder: "docs, architecture",
     },
     {
@@ -111,15 +249,8 @@ const GITLAB_MANIFEST: ConnectorPluginManifest = {
       label: "File Extensions",
       type: "string-list",
       required: false,
+      group: "advanced",
       placeholder: ".md, .mdx, .go, .ts",
-    },
-    {
-      key: "token",
-      label: "Private Access Token",
-      type: "secret",
-      required: false,
-      placeholder: "glpat-...",
-      helpText: "Sent via PRIVATE-TOKEN header with read_repository scope.",
     },
   ],
 };
@@ -288,7 +419,8 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
   manifest: GITLAB_MANIFEST,
 
   validateConfig(raw) {
-    const parsed = GitLabSyncConfigSchema.parse(raw);
+    const normalized = normalizeGitLabRawConfig(raw);
+    const parsed = GitLabSyncConfigSchema.parse(normalized);
     return {
       ...parsed,
       baseUrl: normalizeBaseUrl(parsed.baseUrl, DEFAULT_GITLAB_URL),
@@ -297,6 +429,45 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
           ? parsed.projectId.trim()
           : parsed.projectId,
       ...(parsed.branch?.trim() ? { branch: parsed.branch.trim() } : {}),
+    };
+  },
+
+  validateDiscoveryConfig(raw) {
+    const normalized = normalizeGitLabRawConfig(raw);
+    const hasProjectId =
+      (typeof normalized.projectId === "string" &&
+        normalized.projectId.trim().length > 0) ||
+      (typeof normalized.projectId === "number" && normalized.projectId > 0);
+    const token =
+      typeof normalized.token === "string" ? normalized.token.trim() : "";
+
+    if (hasProjectId) {
+      const parsed = GitLabSyncConfigSchema.parse(normalized);
+      return {
+        ...parsed,
+        baseUrl: normalizeBaseUrl(parsed.baseUrl, DEFAULT_GITLAB_URL),
+        projectId:
+          typeof parsed.projectId === "string"
+            ? parsed.projectId.trim()
+            : parsed.projectId,
+        ...(parsed.branch?.trim() ? { branch: parsed.branch.trim() } : {}),
+      };
+    }
+
+    if (!token) {
+      throw new Error(
+        "Provide either a GitLab repository URL / Project ID or a Private Access Token.",
+      );
+    }
+
+    return {
+      ...normalized,
+      baseUrl: normalizeBaseUrl(
+        typeof normalized.baseUrl === "string" ? normalized.baseUrl : undefined,
+        DEFAULT_GITLAB_URL,
+      ),
+      projectId: "",
+      token,
     };
   },
 
@@ -315,26 +486,106 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
   },
 
   async testConnection(config): Promise<TestSyncConnectionResponse> {
-    const { apiBase } = resolveGitLabApiBase(config.baseUrl);
-    const encodedProject = encodeGitLabProjectId(config.projectId);
-    const { data } = await fetchJson<GitLabProjectInfo>(
-      `${apiBase}/projects/${encodedProject}`,
-      { headers: buildHeaders(config.token) },
+    const normalizedBaseUrl = normalizeBaseUrl(
+      config.baseUrl,
+      DEFAULT_GITLAB_URL,
     );
+    const { apiBase } = resolveGitLabApiBase(normalizedBaseUrl);
+    const projectIdStr = String(config.projectId).trim();
+
+    if (projectIdStr) {
+      const encodedProject = encodeGitLabProjectId(config.projectId);
+      const { data } = await fetchJson<GitLabProjectInfo>(
+        `${apiBase}/projects/${encodedProject}`,
+        { headers: buildHeaders(config.token) },
+      );
+      const pathWithNamespace = data.path_with_namespace ?? projectIdStr;
+      return {
+        ok: true,
+        message: `Connected to ${pathWithNamespace}`,
+        details: {
+          id: data.id ?? config.projectId,
+          name: data.name ?? pathWithNamespace,
+          pathWithNamespace,
+          baseUrl: normalizedBaseUrl,
+          defaultBranch: data.default_branch ?? "main",
+          ...(config.branch ? { branch: config.branch } : {}),
+          ...(config.pathPrefixes ? { pathPrefixes: config.pathPrefixes } : {}),
+        },
+      };
+    }
+
+    if (!config.token?.trim()) {
+      throw new Error(
+        "Provide either a GitLab repository URL / Project ID or a Private Access Token.",
+      );
+    }
+    const { data: user } = await fetchJson<GitLabUserInfo>(`${apiBase}/user`, {
+      headers: buildHeaders(config.token),
+    });
+    const username = user.username ?? "user";
     return {
       ok: true,
-      message: `Connected to ${data.path_with_namespace ?? String(config.projectId)}`,
+      message: `Connected as @${username}`,
       details: {
-        id: data.id ?? config.projectId,
-        pathWithNamespace: data.path_with_namespace ?? String(config.projectId),
-        defaultBranch: data.default_branch ?? "main",
+        username,
+        name: user.name ?? "",
+        baseUrl: normalizedBaseUrl,
+        authOnly: true,
       },
     };
   },
 
   async listResources(config, parentId): Promise<ExternalResourceItem[]> {
     const { apiBase } = resolveGitLabApiBase(config.baseUrl);
+    const projectIdStr = String(config.projectId).trim();
+
+    if (!projectIdStr) {
+      if (!config.token?.trim()) {
+        throw new Error(
+          "A Private Access Token is required to list GitLab projects.",
+        );
+      }
+      const { data: projects } = await fetchJson<GitLabProjectInfo[]>(
+        `${apiBase}/projects?membership=true&simple=true&order_by=last_activity_at&per_page=50`,
+        { headers: buildHeaders(config.token) },
+      );
+      return projects
+        .filter((project) =>
+          Boolean(project.path_with_namespace || project.id !== undefined),
+        )
+        .map((project) => {
+          const id = project.path_with_namespace ?? String(project.id ?? "");
+          return {
+            id,
+            name: project.path_with_namespace ?? project.name ?? id,
+            path: project.default_branch ?? "main",
+            kind: "project",
+            ...(project.web_url ? { url: project.web_url } : {}),
+            ...(project.last_activity_at
+              ? { updatedAt: project.last_activity_at }
+              : {}),
+          };
+        });
+    }
+
     const encodedProject = encodeGitLabProjectId(config.projectId);
+
+    if (parentId === "__branches__") {
+      const { data: branches } = await fetchJson<GitLabBranchInfo[]>(
+        `${apiBase}/projects/${encodedProject}/repository/branches?per_page=50`,
+        { headers: buildHeaders(config.token) },
+      );
+      return branches
+        .filter((branch) => Boolean(branch.name))
+        .map((branch) => ({
+          id: branch.name ?? "",
+          name: branch.name ?? "",
+          path: branch.name ?? "",
+          kind: "branch",
+        }));
+    }
+
     let branch = config.branch;
     if (!branch) {
       const { data: project } = await fetchJson<GitLabProjectInfo>(

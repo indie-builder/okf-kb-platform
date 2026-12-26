@@ -422,7 +422,9 @@ export class SyncService {
     const plugin = this.requirePlugin(input.type);
     let validated: Record<string, unknown>;
     try {
-      validated = plugin.validateConfig(input.config);
+      validated = plugin.validateDiscoveryConfig
+        ? plugin.validateDiscoveryConfig(input.config)
+        : plugin.validateConfig(input.config);
     } catch (error) {
       return { ok: false, message: errorMessage(error) };
     }
@@ -462,7 +464,9 @@ export class SyncService {
     const plugin = this.requirePlugin(input.type);
     let validated: Record<string, unknown>;
     try {
-      validated = plugin.validateConfig(input.config);
+      validated = plugin.validateDiscoveryConfig
+        ? plugin.validateDiscoveryConfig(input.config)
+        : plugin.validateConfig(input.config);
     } catch (error) {
       throw badRequest(errorMessage(error));
     }

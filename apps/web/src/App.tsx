@@ -2,7 +2,9 @@ import {
   Activity,
   ArrowLeft,
   BookOpen,
+  Check,
   ChevronRight,
+  ChevronsUpDown,
   Code2,
   Database,
   Download,
@@ -52,13 +54,19 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -103,6 +111,30 @@ const KB_MODE_ITEMS = [
   { value: "hybrid", label: "混合库" },
   { value: "docs", label: "文档库" },
   { value: "code", label: "代码库" },
+];
+
+const KB_LANGUAGE_ITEMS = [
+  { value: "zh-CN", label: "简体中文" },
+  { value: "zh-TW", label: "繁體中文" },
+  { value: "en", label: "English" },
+  { value: "ja", label: "日本語" },
+  { value: "ko", label: "한국어" },
+];
+
+const PROJECT_PRESETS = ["支付核心研发", "产品文档中心", "基础架构平台"];
+
+const KB_SCENE_PRESETS: Array<{
+  label: string;
+  mode: KnowledgeBaseMode;
+  suggestedName: string;
+}> = [
+  {
+    label: "研发架构与源码",
+    mode: "hybrid",
+    suggestedName: "研发架构与源码库",
+  },
+  { label: "产品与业务文档", mode: "docs", suggestedName: "产品与业务文档库" },
+  { label: "核心代码仓库", mode: "code", suggestedName: "核心代码知识库" },
 ];
 
 const KB_MODE_LABELS: Record<KnowledgeBaseMode, string> = {
@@ -244,6 +276,7 @@ export function App() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectDesc, setNewProjectDesc] = useState("");
+  const [showProjectDesc, setShowProjectDesc] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
 
   const [createKbOpen, setCreateKbOpen] = useState(false);
@@ -251,6 +284,7 @@ export function App() {
   const [newKbMode, setNewKbMode] = useState<KnowledgeBaseMode>("hybrid");
   const [newKbLang, setNewKbLang] = useState("zh-CN");
   const [newKbDesc, setNewKbDesc] = useState("");
+  const [showKbDesc, setShowKbDesc] = useState(false);
   const [creatingKb, setCreatingKb] = useState(false);
 
   const navigate = useCallback((next: AppRoute, replace = false) => {
@@ -483,6 +517,7 @@ export function App() {
       });
       setNewProjectName("");
       setNewProjectDesc("");
+      setShowProjectDesc(false);
       setCreateProjectOpen(false);
       await reloadWorkspaces();
       navigate({ section: "kbs", wsId: ws.id });
@@ -507,6 +542,7 @@ export function App() {
       });
       setNewKbName("");
       setNewKbDesc("");
+      setShowKbDesc(false);
       setCreateKbOpen(false);
       await reloadKbs();
       navigate({
@@ -1069,45 +1105,57 @@ export function App() {
                 </div>
 
                 <div className="border-b border-sidebar-border px-3.5 py-3.5">
-                  <Select
-                    items={workspaceItems}
-                    value={activeWorkspace?.id ?? route.wsId}
-                    onValueChange={(val) => {
-                      if (typeof val === "string" && val) switchWorkspace(val);
-                    }}
-                  >
-                    <div className="mb-2 flex items-center justify-between px-0.5">
-                      <SelectLabel className="text-xs font-medium text-white/55">
-                        当前项目
-                      </SelectLabel>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              className="size-6 border border-[#303032] text-sidebar-muted hover:bg-[#262626] hover:text-white"
-                              onClick={() => setCreateProjectOpen(true)}
-                              aria-label="新建项目"
-                            >
-                              <Plus size={13} aria-hidden="true" />
-                            </Button>
-                          }
-                        />
-                        <TooltipContent>新建项目</TooltipContent>
-                      </Tooltip>
-                    </div>
-                    <SelectTrigger tone="sidebar">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {workspaceItems.map((ws) => (
-                        <SelectItem key={ws.value} value={ws.value}>
-                          {ws.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <div className="mb-1.5 px-0.5 text-[11px] font-medium text-white/45">
+                    当前项目
+                  </div>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      aria-label="切换当前项目"
+                      className="flex h-8 w-full items-center justify-between gap-2 rounded-[8px] border border-[#303032] bg-[#161617] px-2.5 text-[13px] font-medium text-white hover:border-[#4A4A4D] hover:bg-[#1C1C1D] hover:text-white focus-visible:border-[#3782FF] focus-visible:shadow-[inset_0_0_0_1px_#3782FF] data-open:border-[#3782FF] data-open:bg-[#1C1C1D] data-open:text-white data-open:shadow-[inset_0_0_0_1px_#3782FF]"
+                    >
+                      <span className="min-w-0 truncate">
+                        {activeWorkspace?.name ?? "默认项目"}
+                      </span>
+                      <ChevronsUpDown
+                        size={14}
+                        className="shrink-0 opacity-60"
+                        aria-hidden="true"
+                      />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-[212px]">
+                      {workspaceItems.map((ws) => {
+                        const isActive =
+                          ws.value === (activeWorkspace?.id ?? route.wsId);
+                        return (
+                          <DropdownMenuItem
+                            key={ws.value}
+                            onSelect={() => switchWorkspace(ws.value)}
+                            className={cn(
+                              "justify-between",
+                              isActive &&
+                                "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]",
+                            )}
+                          >
+                            <span className="min-w-0 truncate">{ws.label}</span>
+                            {isActive && (
+                              <Check
+                                size={13}
+                                className="shrink-0 text-[#3782FF]"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() => setCreateProjectOpen(true)}
+                      >
+                        <Plus size={13} aria-hidden="true" />
+                        新建项目
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
 
                 <nav
@@ -1507,8 +1555,7 @@ export function App() {
               onSaveConfig={handleSaveConfig}
               onRecheckHealth={() => void runHealthCheck()}
               onSelectWorkspace={switchWorkspace}
-              onReloadWorkspaces={reloadWorkspaces}
-              onNotify={notify}
+              onOpenCreateWorkspace={() => setCreateProjectOpen(true)}
             />
           )}
         </main>
@@ -1539,18 +1586,45 @@ export function App() {
               <Input
                 value={newProjectName}
                 onValueChange={setNewProjectName}
-                placeholder="例如：支付核心研发平台"
+                placeholder="输入项目名称或点选下方模板"
                 required
               />
             </Field>
-            <Field name="newProjectDesc">
-              <FieldLabel>项目描述（可选）</FieldLabel>
-              <Input
-                value={newProjectDesc}
-                onValueChange={setNewProjectDesc}
-                placeholder="沉淀架构设计、API 文档与核心代码知识库"
-              />
-            </Field>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PROJECT_PRESETS.map((preset) => (
+                <Button
+                  key={preset}
+                  variant="outline"
+                  size="xs"
+                  className="h-6 rounded-full px-2.5 text-[11.5px] font-normal text-[#4B5563]"
+                  onClick={() => setNewProjectName(preset)}
+                >
+                  {preset}
+                </Button>
+              ))}
+            </div>
+            {showProjectDesc ? (
+              <Field name="newProjectDesc">
+                <FieldLabel>项目描述（可选）</FieldLabel>
+                <Input
+                  value={newProjectDesc}
+                  onValueChange={setNewProjectDesc}
+                  placeholder="沉淀架构设计、API 文档与核心代码知识库"
+                />
+              </Field>
+            ) : (
+              <div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
+                  onClick={() => setShowProjectDesc(true)}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                  添加项目描述（可选）
+                </Button>
+              </div>
+            )}
             <div className="mt-1 flex items-center justify-end gap-2">
               <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
                 取消
@@ -1584,6 +1658,31 @@ export function App() {
           </div>
 
           <form className="flex flex-col gap-3" onSubmit={handleCreateKb}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {KB_SCENE_PRESETS.map((scene) => {
+                const active = newKbMode === scene.mode;
+                return (
+                  <Button
+                    key={scene.label}
+                    variant={active ? "secondary" : "outline"}
+                    size="xs"
+                    className={cn(
+                      "h-7 rounded-full px-2.5 text-[12px]",
+                      active &&
+                        "border-[#b8d4ff] bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#d6e7ff]",
+                    )}
+                    onClick={() => {
+                      setNewKbMode(scene.mode);
+                      if (!newKbName.trim()) {
+                        setNewKbName(scene.suggestedName);
+                      }
+                    }}
+                  >
+                    {scene.label}
+                  </Button>
+                );
+              })}
+            </div>
             <Field name="modalKbName">
               <FieldLabel>知识库名称</FieldLabel>
               <Input
@@ -1619,21 +1718,48 @@ export function App() {
               </Field>
               <Field name="modalKbLang">
                 <FieldLabel>知识库语言</FieldLabel>
-                <Input
+                <Select
+                  items={KB_LANGUAGE_ITEMS}
                   value={newKbLang}
-                  onValueChange={setNewKbLang}
-                  placeholder="zh-CN / en"
-                />
+                  onValueChange={(val) => {
+                    if (typeof val === "string" && val) setNewKbLang(val);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {KB_LANGUAGE_ITEMS.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </Field>
             </div>
-            <Field name="modalKbDesc">
-              <FieldLabel>知识库描述（可选）</FieldLabel>
-              <Input
-                value={newKbDesc}
-                onValueChange={setNewKbDesc}
-                placeholder="涵盖文档、代码仓与运维手册"
-              />
-            </Field>
+            {showKbDesc ? (
+              <Field name="modalKbDesc">
+                <FieldLabel>知识库描述（可选）</FieldLabel>
+                <Input
+                  value={newKbDesc}
+                  onValueChange={setNewKbDesc}
+                  placeholder="涵盖文档、代码仓与运维手册"
+                />
+              </Field>
+            ) : (
+              <div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
+                  onClick={() => setShowKbDesc(true)}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                  添加知识库描述（可选）
+                </Button>
+              </div>
+            )}
             <div className="mt-1 flex items-center justify-end gap-2">
               <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
                 取消

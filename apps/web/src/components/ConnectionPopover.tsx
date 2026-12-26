@@ -18,6 +18,13 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import type {
@@ -70,6 +77,26 @@ function renderProbeBadge(probe?: HealthCheckStatus) {
   );
 }
 
+const LOCAL_GATEWAY_URL = "https://api.okf-kb.localhost";
+
+type ServerEndpointPreset = "same-origin" | "local-gateway" | "custom";
+
+const SERVER_ENDPOINT_ITEMS: Array<{
+  value: ServerEndpointPreset;
+  label: string;
+}> = [
+  { value: "same-origin", label: "同源代理" },
+  { value: "local-gateway", label: "本地网关" },
+  { value: "custom", label: "自定义地址" },
+];
+
+function inferEndpointPreset(url: string): ServerEndpointPreset {
+  const trimmed = url.trim();
+  if (!trimmed) return "same-origin";
+  if (trimmed === LOCAL_GATEWAY_URL) return "local-gateway";
+  return "custom";
+}
+
 export function ConnectionPopover({
   config,
   health,
@@ -82,11 +109,20 @@ export function ConnectionPopover({
 }: ConnectionPopoverProps) {
   const [open, setOpen] = useState(false);
   const [apiKey, setApiKey] = useState(config.apiKey);
-  const [serverUrl, setServerUrl] = useState(config.serverUrl);
+  const [endpointPreset, setEndpointPreset] = useState<ServerEndpointPreset>(
+    () => inferEndpointPreset(config.serverUrl),
+  );
+  const [customUrl, setCustomUrl] = useState(() =>
+    inferEndpointPreset(config.serverUrl) === "custom" ? config.serverUrl : "",
+  );
 
   useEffect(() => {
     setApiKey(config.apiKey);
-    setServerUrl(config.serverUrl);
+    const preset = inferEndpointPreset(config.serverUrl);
+    setEndpointPreset(preset);
+    if (preset === "custom") {
+      setCustomUrl(config.serverUrl);
+    }
   }, [config]);
 
   const isHealthy = Boolean(health && health.status === "ok" && !healthError);
@@ -97,9 +133,16 @@ export function ConnectionPopover({
   const docsUrl = `${baseOrigin}/docs`;
   const openApiUrl = `${baseOrigin}/openapi.json`;
 
+  const resolvedServerUrl =
+    endpointPreset === "same-origin"
+      ? ""
+      : endpointPreset === "local-gateway"
+        ? LOCAL_GATEWAY_URL
+        : customUrl.trim();
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    onSave({ apiKey: apiKey.trim(), serverUrl: serverUrl.trim() });
+    onSave({ apiKey: apiKey.trim(), serverUrl: resolvedServerUrl });
     setOpen(false);
   };
 
@@ -108,12 +151,12 @@ export function ConnectionPopover({
       <PopoverTrigger
         aria-label="服务连接与就绪状态"
         className={cn(
-          "inline-flex cursor-pointer items-center rounded-[10px] border text-[13px] font-medium outline-none transition-[border-color,background-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+          "inline-flex cursor-pointer items-center rounded-[8px] border text-[13px] font-medium outline-none transition-[border-color,background-color,color,box-shadow] duration-150 focus-visible:border-[#3782FF] focus-visible:shadow-[inset_0_0_0_1px_#3782FF] data-open:border-[#3782FF] data-open:shadow-[inset_0_0_0_1px_#3782FF]",
           compact
-            ? "size-8 justify-center border-[#303032] bg-[#161617] text-white/85 hover:border-[#3E3E3F] hover:bg-[#1C1C1D]"
+            ? "size-8 justify-center border-[#303032] bg-[#161617] text-white/85 hover:border-[#4A4A4D] hover:bg-[#1C1C1D]"
             : tone === "sidebar"
-              ? "h-8 w-full justify-between gap-2 border-[#303032] bg-[#161617] px-2.5 text-white/85 hover:border-[#3E3E3F] hover:bg-[#1C1C1D] hover:text-white"
-              : "h-8 justify-between gap-2 border-border bg-background px-2.5 text-foreground/80 hover:border-input hover:bg-card hover:text-foreground",
+              ? "h-8 w-full justify-between gap-2 border-[#303032] bg-[#161617] px-2.5 text-white/85 hover:border-[#4A4A4D] hover:bg-[#1C1C1D] hover:text-white"
+              : "h-8 justify-between gap-2 border-[#D8DCE3] bg-white px-2.5 text-[#0F0F10] hover:border-[#B8C0CC]",
         )}
       >
         <span className="inline-flex min-w-0 items-center gap-2">
@@ -264,21 +307,52 @@ export function ConnectionPopover({
             />
           </Field>
           <Field name="popoverServerUrl">
-            <FieldLabel>服务端地址覆盖（留空走同源代理）</FieldLabel>
-            <Input
-              type="text"
-              value={serverUrl}
-              onValueChange={setServerUrl}
-              placeholder="http://localhost:3100"
-            />
+            <FieldLabel>服务端接入方式</FieldLabel>
+            <Select
+              items={SERVER_ENDPOINT_ITEMS}
+              value={endpointPreset}
+              onValueChange={(val) => {
+                if (
+                  val === "same-origin" ||
+                  val === "local-gateway" ||
+                  val === "custom"
+                ) {
+                  setEndpointPreset(val);
+                }
+              }}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SERVER_ENDPOINT_ITEMS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
+          {endpointPreset === "custom" && (
+            <Field name="popoverCustomServerUrl">
+              <FieldLabel>自定义服务端地址</FieldLabel>
+              <Input
+                type="url"
+                value={customUrl}
+                onValueChange={setCustomUrl}
+                placeholder="https://api.example.com"
+                required
+              />
+            </Field>
+          )}
           <div className="mt-1 flex items-center justify-end gap-2">
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
                 setApiKey("okf_dev_local_key");
-                setServerUrl("");
+                setEndpointPreset("same-origin");
+                setCustomUrl("");
               }}
             >
               恢复默认

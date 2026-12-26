@@ -153,6 +153,19 @@ const OKF_PAGE_TYPES = [
   "Runbook",
 ].map((t) => ({ value: t, label: localizeOkfType(t) }));
 
+const DEFAULT_PAGE_DIRS = ["architecture", "guides", "reference", "operations"];
+const COMMIT_PRESETS = ["更新文档内容", "补充架构说明", "修正细节错误"];
+
+function slugifyPageFilename(title: string): string {
+  const cleaned = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return cleaned || `page-${Date.now().toString(36).slice(-5)}`;
+}
+
 function buildPageTree(pages: OkfPageSummary[]): TreeFolder {
   const root: TreeFolder = { name: "", fullPath: "", folders: [], pages: [] };
   const folderMap = new Map<string, TreeFolder>([["", root]]);
@@ -308,8 +321,10 @@ export function WikiView({
   const [saving, setSaving] = useState(false);
 
   const [creatingPage, setCreatingPage] = useState(false);
-  const [newPagePath, setNewPagePath] = useState("");
   const [newPageTitle, setNewPageTitle] = useState("");
+  const [newPageDir, setNewPageDir] = useState("__root__");
+  const [newPageCustomPath, setNewPageCustomPath] = useState("");
+  const [useCustomPath, setUseCustomPath] = useState(false);
   const [newPageType, setNewPageType] = useState("Reference");
 
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -533,14 +548,45 @@ export function WikiView({
     }
   };
 
+  const pageDirOptions = useMemo(() => {
+    const dirSet = new Set<string>(DEFAULT_PAGE_DIRS);
+    for (const p of pages) {
+      const parts = p.path.split("/");
+      if (parts.length > 1) {
+        const prefix = parts.slice(0, -1).join("/");
+        if (prefix) dirSet.add(prefix);
+      }
+    }
+    return [
+      { value: "__root__", label: "根目录" },
+      ...Array.from(dirSet)
+        .sort()
+        .map((dir) => ({ value: dir, label: dir })),
+    ];
+  }, [pages]);
+
+  const computedNewPagePath = useMemo(() => {
+    if (useCustomPath && newPageCustomPath.trim()) {
+      const clean = normalizeWikiPath(newPageCustomPath.trim());
+      return clean.endsWith(".md") ? clean : `${clean}.md`;
+    }
+    if (!newPageTitle.trim()) return "";
+    const slug = slugifyPageFilename(newPageTitle);
+    const prefix = newPageDir === "__root__" ? "" : `${newPageDir}/`;
+    return `${prefix}${slug}.md`;
+  }, [useCustomPath, newPageCustomPath, newPageTitle, newPageDir]);
+
   const handleCreatePage = async (event: React.FormEvent) => {
     event.preventDefault();
-    const clean = normalizeWikiPath(newPagePath.trim());
+    const title = newPageTitle.trim();
+    if (!title) return;
+    const rawTarget =
+      useCustomPath && newPageCustomPath.trim()
+        ? newPageCustomPath.trim()
+        : computedNewPagePath;
+    const clean = normalizeWikiPath(rawTarget);
     if (!clean) return;
     const finalPath = clean.endsWith(".md") ? clean : `${clean}.md`;
-    const title =
-      newPageTitle.trim() ||
-      finalPath.split("/").pop()!.replace(/\.md$/i, "").replace(/[-_]/g, " ");
     setSaving(true);
     try {
       const markdown = createNewPageTemplate(title, newPageType);
@@ -550,8 +596,9 @@ export function WikiView({
         commitMessage: `Create ${finalPath}`,
       });
       setCreatingPage(false);
-      setNewPagePath("");
       setNewPageTitle("");
+      setNewPageCustomPath("");
+      setUseCustomPath(false);
       await loadPagesList();
       setSelectedPath(res.page.path);
       setCurrentPage(res.page);
@@ -914,28 +961,41 @@ export function WikiView({
 
             {creatingPage && (
               <form
-                className="flex flex-col gap-2 border-b border-[#EAECEF] bg-white p-3"
+                className="flex flex-col gap-2.5 border-b border-[#EAECEF] bg-white p-3"
                 onSubmit={handleCreatePage}
               >
-                <Field name="newPagePath">
-                  <FieldLabel className="text-xs">页面路径</FieldLabel>
-                  <Input
-                    value={newPagePath}
-                    onValueChange={setNewPagePath}
-                    placeholder="architecture/auth.md"
-                    required
-                  />
-                </Field>
                 <Field name="newPageTitle">
-                  <FieldLabel className="text-xs">页面标题（可选）</FieldLabel>
+                  <FieldLabel className="text-xs">页面标题</FieldLabel>
                   <Input
                     value={newPageTitle}
                     onValueChange={setNewPageTitle}
-                    placeholder="认证与鉴权架构"
+                    placeholder="例如：认证与鉴权架构"
+                    required
                   />
                 </Field>
-                <div className="flex items-end gap-1.5">
-                  <Field name="newPageType" className="min-w-0 flex-1">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Field name="newPageDir" className="min-w-0">
+                    <FieldLabel className="text-xs">所属目录</FieldLabel>
+                    <Select
+                      items={pageDirOptions}
+                      value={newPageDir}
+                      onValueChange={(val) => {
+                        if (typeof val === "string" && val) setNewPageDir(val);
+                      }}
+                    >
+                      <SelectTrigger className="h-7 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {pageDirOptions.map((d) => (
+                          <SelectItem key={d.value} value={d.value}>
+                            {d.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field name="newPageType" className="min-w-0">
                     <FieldLabel className="text-xs">OKF 类型</FieldLabel>
                     <Select
                       items={OKF_PAGE_TYPES}
@@ -944,7 +1004,7 @@ export function WikiView({
                         if (typeof val === "string" && val) setNewPageType(val);
                       }}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger className="h-7 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -956,10 +1016,60 @@ export function WikiView({
                       </SelectContent>
                     </Select>
                   </Field>
-                  <Button type="submit" size="sm" disabled={saving}>
-                    创建页面
-                  </Button>
                 </div>
+
+                {useCustomPath ? (
+                  <Field name="newPageCustomPath">
+                    <div className="flex items-center justify-between">
+                      <FieldLabel className="text-xs">自定义路径</FieldLabel>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="h-5 px-1 text-[11px] text-[#6B7280]"
+                        onClick={() => {
+                          setUseCustomPath(false);
+                          setNewPageCustomPath("");
+                        }}
+                      >
+                        自动生成
+                      </Button>
+                    </div>
+                    <Input
+                      className="font-mono text-xs"
+                      value={newPageCustomPath}
+                      onValueChange={setNewPageCustomPath}
+                      placeholder="architecture/auth.md"
+                    />
+                  </Field>
+                ) : (
+                  <div className="flex items-center justify-between gap-1 rounded-lg bg-[#FAFAFB] px-2 py-1 text-[11px] text-[#6B7280]">
+                    <span className="truncate font-mono">
+                      {computedNewPagePath
+                        ? `路径：${computedNewPagePath}`
+                        : "输入标题自动生成路径"}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="h-5 shrink-0 px-1 text-[11px] text-[#256FE8]"
+                      onClick={() => {
+                        setNewPageCustomPath(computedNewPagePath);
+                        setUseCustomPath(true);
+                      }}
+                    >
+                      自定义
+                    </Button>
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  size="xs"
+                  className="w-full"
+                  disabled={saving || !newPageTitle.trim()}
+                >
+                  {saving ? "创建中..." : "创建页面"}
+                </Button>
               </form>
             )}
 
@@ -1388,16 +1498,31 @@ export function WikiView({
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex items-center gap-2.5 border-b border-border bg-background px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2">
+                <div className="flex items-center gap-1.5">
+                  {COMMIT_PRESETS.map((preset) => (
+                    <Button
+                      key={preset}
+                      variant={
+                        commitMessage === preset ? "secondary" : "outline"
+                      }
+                      size="xs"
+                      className="h-6 rounded-full px-2.5 text-[11.5px] font-normal"
+                      onClick={() => setCommitMessage(preset)}
+                    >
+                      {preset}
+                    </Button>
+                  ))}
+                </div>
                 <Input
                   aria-label="Git 提交说明"
-                  className="flex-1"
+                  className="h-7 min-w-[200px] flex-1 bg-white text-[12.5px]"
                   value={commitMessage}
                   onValueChange={setCommitMessage}
-                  placeholder={`Git 提交说明（默认：Update ${currentPage.path}）`}
+                  placeholder={`Git 提交说明（留空默认：Update ${currentPage.path}）`}
                 />
-                <Button size="sm" onClick={handleSave} disabled={saving}>
-                  <Save size={14} aria-hidden="true" />
+                <Button size="xs" onClick={handleSave} disabled={saving}>
+                  <Save size={13} aria-hidden="true" />
                   {saving ? "校验并提交中..." : "保存并提交 Git"}
                 </Button>
               </div>
@@ -1408,7 +1533,7 @@ export function WikiView({
                   </div>
                   <Textarea
                     aria-label="OKF Markdown 源码"
-                    className="min-h-0 flex-1 resize-none rounded-none border-0 p-4 font-mono text-[13px] leading-relaxed focus-visible:ring-0"
+                    className="min-h-0 flex-1 resize-none rounded-none border-0 p-4 font-mono text-[13px] leading-relaxed shadow-none focus:border-0 focus:shadow-none"
                     value={draftMarkdown}
                     onValueChange={setDraftMarkdown}
                     spellCheck={false}

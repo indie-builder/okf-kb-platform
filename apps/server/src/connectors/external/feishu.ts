@@ -580,18 +580,11 @@ function createFeishuConnectorPlugin(
     },
     configFields: [
       {
-        key: "baseUrl",
-        label: "Open API Base URL",
-        type: "url",
-        required: false,
-        placeholder: defaultBaseUrl,
-        defaultValue: defaultBaseUrl,
-      },
-      {
         key: "appId",
         label: "App ID",
         type: "text",
         required: false,
+        group: "auth",
         placeholder: "cli_a1b2c3d4...",
         helpText: "Required unless a static accessToken is supplied.",
       },
@@ -600,6 +593,7 @@ function createFeishuConnectorPlugin(
         label: "App Secret",
         type: "secret",
         required: false,
+        group: "auth",
         placeholder: "App Secret",
       },
       {
@@ -607,6 +601,7 @@ function createFeishuConnectorPlugin(
         label: "Tenant / User Access Token",
         type: "secret",
         required: false,
+        group: "auth",
         placeholder: "t-...",
         helpText: "Optional direct Bearer token instead of App ID/Secret.",
       },
@@ -615,6 +610,7 @@ function createFeishuConnectorPlugin(
         label: "Wiki Space ID",
         type: "text",
         required: false,
+        group: "scope",
         placeholder: "7321...",
       },
       {
@@ -622,6 +618,7 @@ function createFeishuConnectorPlugin(
         label: "Drive Folder Token",
         type: "text",
         required: false,
+        group: "scope",
         placeholder: "fldcn...",
       },
       {
@@ -629,7 +626,17 @@ function createFeishuConnectorPlugin(
         label: "Specific Document IDs",
         type: "string-list",
         required: false,
+        group: "scope",
         placeholder: "doxcn1..., doxcn2...",
+      },
+      {
+        key: "baseUrl",
+        label: "Open API Base URL",
+        type: "url",
+        required: false,
+        group: "advanced",
+        placeholder: defaultBaseUrl,
+        defaultValue: defaultBaseUrl,
       },
     ],
   };
@@ -697,12 +704,21 @@ function createFeishuConnectorPlugin(
       const data = await feishuGet<{ items?: FeishuWikiSpace[] }>(
         baseUrl,
         token,
-        "/open-apis/wiki/v2/spaces?page_size=10",
+        "/open-apis/wiki/v2/spaces?page_size=50",
       );
+      const items = data.items ?? [];
       return {
         ok: true,
         message: `Authenticated with ${displayName} Open API`,
-        details: { visibleSpaces: (data.items ?? []).length },
+        details: {
+          visibleSpaces: items.length,
+          spaces: items
+            .filter((space) => Boolean(space.space_id))
+            .map((space) => ({
+              id: space.space_id ?? "",
+              name: space.name ?? space.space_id ?? "",
+            })),
+        },
       };
     },
 

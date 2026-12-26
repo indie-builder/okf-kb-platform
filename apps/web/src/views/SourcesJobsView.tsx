@@ -209,11 +209,11 @@ export function SourcesJobsView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [pasteName, setPasteName] = useState("");
-  const [pasteFilename, setPasteFilename] = useState("notes.md");
   const [pasteContent, setPasteContent] = useState("");
 
-  const [urlName, setUrlName] = useState("");
   const [urlValue, setUrlValue] = useState("");
+  const [urlName, setUrlName] = useState("");
+  const [showCustomUrlName, setShowCustomUrlName] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -328,15 +328,49 @@ export function SourcesJobsView({
     }
   };
 
+  const deriveMarkdownFilename = (name: string): string => {
+    const asciiSlug = name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+    return `${asciiSlug || `notes-${Date.now()}`}.md`;
+  };
+
+  const deriveUrlLabel = (rawUrl: string): string => {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      const segments = parsed.pathname.split("/").filter(Boolean);
+      const tail = segments[segments.length - 1];
+      return tail
+        ? `${parsed.host} / ${decodeURIComponent(tail).replace(/[-_]+/g, " ")}`
+        : parsed.host;
+    } catch {
+      return rawUrl.trim();
+    }
+  };
+
+  const handlePasteContentChange = (nextContent: string) => {
+    setPasteContent(nextContent);
+    if (!pasteName.trim()) {
+      const headingMatch = nextContent.match(/^\s*#\s+(.+)$/m);
+      if (headingMatch?.[1]) {
+        setPasteName(headingMatch[1].trim().slice(0, 80));
+      }
+    }
+  };
+
   const handlePasteSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!pasteName.trim() || !pasteContent.trim()) return;
     setSubmitting(true);
     try {
+      const cleanName = pasteName.trim();
       const created = await createSourceJson(config, kb.id, {
         type: "upload",
-        name: pasteName.trim(),
-        filename: pasteFilename.trim() || `${pasteName.trim()}.md`,
+        name: cleanName,
+        filename: deriveMarkdownFilename(cleanName),
         content: pasteContent,
         mimeType: "text/markdown",
       });
@@ -362,9 +396,10 @@ export function SourcesJobsView({
     setSubmitting(true);
     try {
       const cleanUrl = urlValue.trim();
+      const derivedName = urlName.trim() || deriveUrlLabel(cleanUrl);
       const created = await createSourceJson(config, kb.id, {
         type: "url",
-        name: urlName.trim() || cleanUrl,
+        name: derivedName,
         uri: cleanUrl,
         url: cleanUrl,
         config: { url: cleanUrl },
@@ -372,6 +407,7 @@ export function SourcesJobsView({
       setSources((prev) => [created, ...prev]);
       setUrlName("");
       setUrlValue("");
+      setShowCustomUrlName(false);
       setAddDialogOpen(false);
       onBadgesChanged?.();
       onNotify(`已抓取网页来源「${created.name}」`, "success");
@@ -1108,33 +1144,25 @@ export function SourcesJobsView({
             uploadDropZone
           ) : addTab === "paste" ? (
             <form className="flex flex-col gap-3" onSubmit={handlePasteSubmit}>
-              <div className="grid grid-cols-2 gap-2.5 max-[640px]:grid-cols-1">
-                <Field name="pasteName">
-                  <FieldLabel>资料名称</FieldLabel>
-                  <Input
-                    value={pasteName}
-                    onValueChange={setPasteName}
-                    placeholder="架构设计 RFC"
-                    required
-                  />
-                </Field>
-                <Field name="pasteFilename">
-                  <FieldLabel>文件名</FieldLabel>
-                  <Input
-                    value={pasteFilename}
-                    onValueChange={setPasteFilename}
-                    placeholder="architecture-rfc.md"
-                  />
-                </Field>
-              </div>
               <Field name="pasteContent">
                 <FieldLabel>Markdown 或纯文本内容</FieldLabel>
                 <Textarea
                   rows={6}
                   className="font-mono"
                   value={pasteContent}
-                  onValueChange={setPasteContent}
-                  placeholder={"# 标题\n\n粘贴文档、设计方案或运维规范..."}
+                  onValueChange={handlePasteContentChange}
+                  placeholder={
+                    "# 架构设计 RFC\n\n粘贴文档后，系统将自动提取一级标题作为资料名称并生成标准 .md 文件..."
+                  }
+                  required
+                />
+              </Field>
+              <Field name="pasteName">
+                <FieldLabel>资料名称</FieldLabel>
+                <Input
+                  value={pasteName}
+                  onValueChange={setPasteName}
+                  placeholder="粘贴含 # 标题的 Markdown 时将自动填充"
                   required
                 />
               </Field>
@@ -1149,14 +1177,6 @@ export function SourcesJobsView({
             </form>
           ) : (
             <form className="flex flex-col gap-3" onSubmit={handleUrlSubmit}>
-              <Field name="urlName">
-                <FieldLabel>来源名称（可选）</FieldLabel>
-                <Input
-                  value={urlName}
-                  onValueChange={setUrlName}
-                  placeholder="API 参考文档"
-                />
-              </Field>
               <Field name="urlValue">
                 <FieldLabel>网页 URL</FieldLabel>
                 <Input
@@ -1167,6 +1187,37 @@ export function SourcesJobsView({
                   required
                 />
               </Field>
+              {urlValue.trim() && !showCustomUrlName && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#6B7280]">
+                  <span className="truncate">
+                    来源名称将自动识别为：
+                    <strong className="font-medium text-[#0F0F10]">
+                      {deriveUrlLabel(urlValue)}
+                    </strong>
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 shrink-0 px-2 text-[11.5px]"
+                    onClick={() => {
+                      setUrlName(deriveUrlLabel(urlValue));
+                      setShowCustomUrlName(true);
+                    }}
+                  >
+                    自定义名称
+                  </Button>
+                </div>
+              )}
+              {showCustomUrlName && (
+                <Field name="urlName">
+                  <FieldLabel>自定义来源名称（可选）</FieldLabel>
+                  <Input
+                    value={urlName}
+                    onValueChange={setUrlName}
+                    placeholder="API 参考文档"
+                  />
+                </Field>
+              )}
               <div className="flex justify-end gap-2">
                 <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
                   取消

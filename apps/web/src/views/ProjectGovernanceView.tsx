@@ -123,6 +123,14 @@ const PAGE_SIZE_ITEMS = [
   { value: "100", label: "100 条/页" },
 ];
 
+const API_KEY_PRESETS: Array<{ label: string; role: RbacRole }> = [
+  { label: "Cursor IDE", role: "editor" },
+  { label: "Claude Code", role: "editor" },
+  { label: "Codex CLI", role: "editor" },
+  { label: "CI 流水线", role: "admin" },
+  { label: "只读集成", role: "viewer" },
+];
+
 function initialsForMember(member: WorkspaceMember): string {
   const source = (member.name || member.email || member.userId).trim();
   if (!source) return "?";
@@ -145,6 +153,7 @@ export function ProjectGovernanceView({
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [memberEmail, setMemberEmail] = useState("");
   const [memberName, setMemberName] = useState("");
+  const [showCustomMemberName, setShowCustomMemberName] = useState(false);
   const [memberRole, setMemberRole] = useState<RbacRole>("editor");
   const [pendingRemoveMember, setPendingRemoveMember] =
     useState<WorkspaceMember | null>(null);
@@ -322,14 +331,17 @@ okfkb mcp install cursor --dry-run`;
   const handleAddMember = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!workspace || !memberEmail.trim()) return;
+    const cleanEmail = memberEmail.trim();
+    const derivedName = cleanEmail.split("@")[0]?.trim() || undefined;
     try {
       const created = await addWorkspaceMember(config, workspace.id, {
-        email: memberEmail.trim(),
-        name: memberName.trim() || undefined,
+        email: cleanEmail,
+        name: memberName.trim() || derivedName,
         role: memberRole,
       });
       setMemberEmail("");
       setMemberName("");
+      setShowCustomMemberName(false);
       setAddMemberOpen(false);
       await loadMembers();
       void loadAudit();
@@ -1008,14 +1020,6 @@ okfkb mcp install cursor --dry-run`;
                 required
               />
             </Field>
-            <Field name="dialogMemberName">
-              <FieldLabel>显示名称（可选）</FieldLabel>
-              <Input
-                value={memberName}
-                onValueChange={setMemberName}
-                placeholder="例如：张工"
-              />
-            </Field>
             <Field name="dialogMemberRole">
               <FieldLabel>RBAC 角色</FieldLabel>
               <Select
@@ -1044,6 +1048,32 @@ okfkb mcp install cursor --dry-run`;
                 </SelectContent>
               </Select>
             </Field>
+            {showCustomMemberName ? (
+              <Field name="dialogMemberName">
+                <FieldLabel>显示名称（可选）</FieldLabel>
+                <Input
+                  value={memberName}
+                  onValueChange={setMemberName}
+                  placeholder={memberEmail.trim().split("@")[0] || "例如：张工"}
+                />
+              </Field>
+            ) : (
+              <div className="flex items-center justify-between gap-2 text-[12px] text-[#6B7280]">
+                <span className="truncate">
+                  {memberEmail.trim().includes("@")
+                    ? `默认显示名：${memberEmail.trim().split("@")[0]}`
+                    : "显示名称将自动按邮箱前缀生成"}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 shrink-0 px-1.5 text-[12px] text-[#256FE8]"
+                  onClick={() => setShowCustomMemberName(true)}
+                >
+                  自定义名称
+                </Button>
+              </div>
+            )}
             <div className="mt-1 flex justify-end gap-2">
               <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
                 取消
@@ -1075,12 +1105,31 @@ okfkb mcp install cursor --dry-run`;
             </DialogClose>
           </div>
           <form className="flex flex-col gap-3" onSubmit={handleCreateKey}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {API_KEY_PRESETS.map((preset) => {
+                const active = keyName === preset.label;
+                return (
+                  <Button
+                    key={preset.label}
+                    variant={active ? "secondary" : "outline"}
+                    size="xs"
+                    className="h-6 rounded-full px-2.5 text-[11.5px] font-normal"
+                    onClick={() => {
+                      setKeyName(preset.label);
+                      setKeyRole(preset.role);
+                    }}
+                  >
+                    {preset.label}
+                  </Button>
+                );
+              })}
+            </div>
             <Field name="dialogKeyName">
               <FieldLabel>密钥名称</FieldLabel>
               <Input
                 value={keyName}
                 onValueChange={setKeyName}
-                placeholder="例如：Cursor IDE / CI 流水线"
+                placeholder="点选上方常用用途或自定义名称"
                 required
               />
             </Field>

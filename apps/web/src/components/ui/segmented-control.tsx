@@ -22,12 +22,12 @@ function SegmentedControl({
   return (
     <UiSegmentedControl
       className={cn(
-        "relative isolate inline-flex items-center gap-0.5 rounded-[10px] border border-border bg-secondary p-0.5",
+        "relative isolate inline-flex items-center gap-0.5 rounded-[8px] border border-[#EAECEF] bg-[#F3F4F6] p-0.5",
         className,
       )}
       {...props}
     >
-      <UiSegmentedControlIndicator className="rounded-lg bg-card shadow-xs" />
+      <UiSegmentedControlIndicator className="rounded-[6px] border border-[#E5E7EB]/90 bg-white shadow-[0_1px_2px_rgba(15,15,16,0.06)]" />
       {children}
     </UiSegmentedControl>
   );
@@ -47,7 +47,7 @@ function SegmentedControlItem({
   return (
     <UiSegmentedControlItem
       className={cn(
-        "relative z-1 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-checked:text-foreground data-disabled:opacity-50",
+        "relative z-1 inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-xs font-medium text-[#6B7280] outline-none transition-[color,box-shadow] duration-150 hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-checked:text-[#0F0F10] data-disabled:opacity-50",
         className,
       )}
       {...props}

@@ -6,7 +6,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] text-[13px] font-medium outline-none transition-[background-color,border-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 data-pending:opacity-75 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] text-[13px] font-medium outline-none transition-[background-color,border-color,color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF] disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 data-pending:opacity-75 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       variant: {
@@ -15,20 +15,20 @@ const buttonVariants = cva(
         destructive:
           "bg-destructive text-destructive-foreground hover:bg-[#b42318]",
         outline:
-          "border border-input bg-card text-foreground hover:bg-secondary",
+          "border border-[#D8DCE3] bg-white text-[#0F0F10] hover:border-[#B8C0CC] hover:bg-[#F8FAFC]",
         secondary:
-          "border border-border bg-secondary text-secondary-foreground hover:bg-[#e7e7e7]",
+          "border border-[#EAECEF] bg-[#F3F4F6] text-[#0F0F10] hover:bg-[#E5E7EB]",
         ghost:
-          "bg-transparent text-foreground/80 hover:bg-secondary hover:text-foreground",
+          "bg-transparent text-foreground/80 hover:bg-[#F3F4F6] hover:text-foreground",
         link: "text-[#1B5FD6] underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-9 rounded-2xl px-4 py-2",
+        default: "h-9 rounded-[10px] px-4 py-2",
         sm: "h-8 px-3 text-[13px]",
-        xs: "h-7 rounded-lg px-2 text-xs",
-        lg: "h-10 rounded-2xl px-5",
+        xs: "h-7 rounded-[7px] px-2 text-xs",
+        lg: "h-10 rounded-[10px] px-5",
         icon: "size-8 p-0",
-        "icon-sm": "size-7 rounded-lg p-0",
+        "icon-sm": "size-7 rounded-[7px] p-0",
       },
     },
     defaultVariants: {

@@ -33,6 +33,7 @@ export interface ConnectorPlugin<
 > {
   readonly manifest: ConnectorPluginManifest;
   validateConfig(raw: Record<string, unknown>): TConfig;
+  validateDiscoveryConfig?(raw: Record<string, unknown>): TConfig;
   maskConfig(config: TConfig): SyncConnectionConfigSummary;
   testConnection(config: TConfig): Promise<TestSyncConnectionResponse>;
   listResources(
