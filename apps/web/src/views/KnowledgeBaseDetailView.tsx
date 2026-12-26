@@ -174,31 +174,55 @@ export function KnowledgeBaseDetailView({
   const hideChrome = immersive && activeTab === "wiki";
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-card">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {!hideChrome && (
-        <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {sidebarToggle}
-            <Button
-              variant="ghost"
-              size="xs"
-              className="h-7 px-1.5 text-muted-foreground hover:text-foreground"
-              onClick={onBackToList}
-            >
-              <ArrowLeft size={13} aria-hidden="true" />
-              <span className="max-[1024px]:hidden">知识库</span>
-            </Button>
-            <span className="text-xs text-muted-foreground">/</span>
-            <span className="max-w-[160px] truncate text-[13px] font-semibold text-foreground">
-              {kb.name}
-            </span>
-            <Badge
-              variant="secondary"
-              className="h-5 px-1.5 font-mono text-[10px] max-[1200px]:hidden"
-            >
-              {kb.mode}
-            </Badge>
-            <Separator orientation="vertical" className="mx-1 h-4" />
+        <header className="shrink-0 border-b border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3 max-[860px]:px-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <div className="shrink-0 max-[860px]:hidden">{sidebarToggle}</div>
+              <Button variant="outline" size="xs" onClick={onBackToList}>
+                <ArrowLeft size={13} aria-hidden="true" />
+                返回知识库列表
+              </Button>
+              <Separator orientation="vertical" className="h-4" />
+              <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+                <span className="text-muted-foreground">
+                  {workspace?.name ?? "默认项目"}
+                </span>
+                <span className="text-muted-foreground">/</span>
+                <span className="text-muted-foreground">知识库体系</span>
+                <span className="text-muted-foreground">/</span>
+                <span className="truncate font-semibold text-foreground">
+                  {kb.name}
+                </span>
+              </div>
+              <Badge variant="accent">{kb.mode}</Badge>
+              <Badge variant="secondary" className="font-mono">
+                {kb.language}
+              </Badge>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleExport()}
+              >
+                <Download size={14} aria-hidden="true" />
+                导出 OKF 包
+              </Button>
+              <Button
+                size="sm"
+                disabled={compiling}
+                onClick={() => void handleCompile()}
+              >
+                <Play size={14} aria-hidden="true" />
+                {compiling ? "排队中..." : "触发编译 OKF"}
+              </Button>
+            </div>
+          </div>
+
+          <div className="border-t border-border/70 px-6 max-[860px]:px-4">
             <Tabs
               className="h-11 overflow-x-auto"
               value={activeTab}
@@ -214,73 +238,29 @@ export function KnowledgeBaseDetailView({
                 }
               }}
             >
-              <TabsList
-                variant="underline"
-                aria-label="知识库内部功能视图"
-                className="h-11 gap-0.5"
-              >
-                <TabsTab
-                  value="wiki"
-                  variant="underline"
-                  className="h-11 px-2.5 text-xs"
-                >
-                  <BookOpen size={13} aria-hidden="true" />
-                  OKF 文档
+              <TabsList variant="underline" aria-label="知识库内部功能视图">
+                <TabsTab value="wiki" variant="underline">
+                  <BookOpen size={14} aria-hidden="true" />
+                  OKF 知识文档
                 </TabsTab>
-                <TabsTab
-                  value="sources"
-                  variant="underline"
-                  className="h-11 px-2.5 text-xs"
-                >
-                  <FolderKanban size={13} aria-hidden="true" />
-                  资料与同步
+                <TabsTab value="sources" variant="underline">
+                  <FolderKanban size={14} aria-hidden="true" />
+                  资料与数据源
                 </TabsTab>
-                <TabsTab
-                  value="graph"
-                  variant="underline"
-                  className="h-11 px-2.5 text-xs"
-                >
-                  <Network size={13} aria-hidden="true" />
+                <TabsTab value="graph" variant="underline">
+                  <Network size={14} aria-hidden="true" />
                   知识图谱
                 </TabsTab>
-                <TabsTab
-                  value="search"
-                  variant="underline"
-                  className="h-11 px-2.5 text-xs"
-                >
-                  <Search size={13} aria-hidden="true" />
-                  检索实验
+                <TabsTab value="search" variant="underline">
+                  <Search size={14} aria-hidden="true" />
+                  检索实验室
                 </TabsTab>
-                <TabsTab
-                  value="settings"
-                  variant="underline"
-                  className="h-11 px-2.5 text-xs"
-                >
-                  <Settings size={13} aria-hidden="true" />
-                  设置
+                <TabsTab value="settings" variant="underline">
+                  <Settings size={14} aria-hidden="true" />
+                  知识库设置
                 </TabsTab>
               </TabsList>
             </Tabs>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => void handleExport()}
-              aria-label="导出 OKF 包"
-            >
-              <Download size={13} aria-hidden="true" />
-            </Button>
-            <Button
-              size="xs"
-              className="px-2.5"
-              disabled={compiling}
-              onClick={() => void handleCompile()}
-            >
-              <Play size={12} aria-hidden="true" />
-              {compiling ? "排队中..." : "编译 OKF"}
-            </Button>
           </div>
         </header>
       )}

@@ -715,8 +715,8 @@ export function WikiView({
   return (
     <div className="flex min-h-0 flex-1 bg-card max-[860px]:flex-col">
       {treeOpen && (
-        <aside className="flex w-[240px] shrink-0 flex-col border-r border-border bg-[#FAFAFB] max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
-          <div className="flex flex-col gap-2 border-b border-border p-2.5">
+        <aside className="flex w-[268px] shrink-0 flex-col border-r border-border bg-background max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
+          <div className="flex flex-col gap-2 border-b border-border p-3">
             {immersive && (
               <div className="mb-0.5 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -861,7 +861,7 @@ export function WikiView({
       )}
 
       <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
-        <div className="flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border px-4">
+        <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-2">
           <div className="flex min-w-0 items-center gap-2">
             <Tooltip>
               <TooltipTrigger
@@ -1075,31 +1075,108 @@ export function WikiView({
               ref={readerScrollRef}
               className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pt-8 pb-20 max-[860px]:px-5"
             >
-              <article className="mx-auto max-w-[72ch]">
-                <header className="mb-6 border-b border-border pb-5">
-                  <h1 className="m-0 mb-2 text-[28px] font-bold leading-tight tracking-tight text-foreground">
+              <article className="mx-auto max-w-[74ch]">
+                <header className="mb-7 border-b border-border pb-6">
+                  <h1 className="m-0 mb-2.5 text-[28px] font-bold leading-tight tracking-tight text-foreground">
                     {currentPage.title}
                   </h1>
                   {currentPage.description && (
-                    <p className="m-0 text-[15px] leading-relaxed text-muted-foreground">
+                    <p className="m-0 mb-4 text-[15px] leading-relaxed text-muted-foreground">
                       {currentPage.description}
                     </p>
                   )}
 
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground xl:hidden">
-                    <Badge variant="secondary">{currentPage.type}</Badge>
-                    <span className="font-mono tabular-nums">
-                      {currentPage.versionHash.slice(0, 12)}
-                    </span>
-                    {currentPage.verified.length > 0 && (
-                      <Badge variant="success">已验证</Badge>
-                    )}
-                    {currentPage.tags.map((tag) => (
-                      <span key={tag} className="font-medium text-[#1B5FD6]">
-                        #{tag}
+                  <dl className="m-0 mb-3.5 grid grid-cols-4 gap-3 rounded-xl border border-border bg-background px-4 py-3 max-[1120px]:grid-cols-2">
+                    <div>
+                      <dt className="mb-0.5 text-xs text-muted-foreground">
+                        文档类型
+                      </dt>
+                      <dd className="m-0 text-[13px] font-medium text-foreground">
+                        {currentPage.type}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="mb-0.5 text-xs text-muted-foreground">
+                        验证状态
+                      </dt>
+                      <dd className="m-0 text-[13px] font-medium text-foreground">
+                        {currentPage.verified.length > 0 ? (
+                          <span className="inline-flex items-center gap-1 text-[#007A33]">
+                            <CheckCircle2
+                              size={13}
+                              className="text-[#00C352]"
+                              aria-hidden="true"
+                            />
+                            {currentPage.verified
+                              .map(
+                                (v) =>
+                                  `${v.by}${v.at ? ` (${formatRelativeTime(v.at)})` : ""}`,
+                              )
+                              .join(", ")}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            待人工核验
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="mb-0.5 text-xs text-muted-foreground">
+                        生成来源
+                      </dt>
+                      <dd className="m-0 text-[13px] font-medium text-foreground">
+                        {currentPage.generated
+                          ? `${currentPage.generated.by}${currentPage.generated.at ? ` (${formatRelativeTime(currentPage.generated.at)})` : ""}`
+                          : "人工编写"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="mb-0.5 text-xs text-muted-foreground">
+                        版本哈希
+                      </dt>
+                      <dd className="m-0 font-mono text-xs tabular-nums text-foreground">
+                        {currentPage.versionHash.slice(0, 12)}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {currentPage.tags.length > 0 && (
+                    <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
+                      <span className="min-w-[56px] shrink-0 text-muted-foreground">
+                        标签
                       </span>
-                    ))}
-                  </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {currentPage.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="text-[13px] font-medium text-[#1B5FD6]"
+                          >
+                            #{tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {currentPage.sources.length > 0 && (
+                    <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
+                      <span className="inline-flex min-w-[56px] shrink-0 items-center gap-1 text-muted-foreground">
+                        <Link2 size={12} aria-hidden="true" />
+                        证据源
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {currentPage.sources.map((src) => (
+                          <code
+                            key={`${src.id ?? ""}-${src.resource}`}
+                            className="rounded-lg border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground"
+                          >
+                            {src.resource}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </header>
 
                 {validation &&
@@ -1201,151 +1278,17 @@ export function WikiView({
 
             {inspectorOpen && (
               <aside
-                aria-label="文档属性与本页大纲"
-                className="hidden w-[252px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-border bg-[#FAFAFB] px-4 py-5 lg:flex"
+                aria-label="本页目录与关联信息"
+                className="hidden w-[248px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-background/60 px-4 py-6 lg:flex"
               >
                 <div className="flex flex-col gap-2">
-                  <div className="text-[11px] font-semibold text-muted-foreground">
-                    文档属性
-                  </div>
-                  <dl className="m-0 flex flex-col divide-y divide-border/70 text-xs">
-                    <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
-                      <dt className="text-muted-foreground">状态</dt>
-                      <dd className="m-0 flex justify-end">
-                        <Badge
-                          variant={
-                            currentPage.status === "stable"
-                              ? "success"
-                              : currentPage.status === "deprecated"
-                                ? "destructive"
-                                : "warning"
-                          }
-                        >
-                          {currentPage.status || "stable"}
-                        </Badge>
-                      </dd>
-                    </div>
-
-                    <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
-                      <dt className="text-muted-foreground">类型</dt>
-                      <dd className="m-0 flex items-center justify-end gap-1.5 font-medium text-foreground">
-                        <span
-                          className="size-2 rounded-full"
-                          style={{
-                            backgroundColor: colorForType(
-                              currentPage.type,
-                              allTypes,
-                            ),
-                          }}
-                          aria-hidden="true"
-                        />
-                        <span>{currentPage.type}</span>
-                      </dd>
-                    </div>
-
-                    <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
-                      <dt className="text-muted-foreground">校验</dt>
-                      <dd className="m-0 flex items-center justify-end gap-1 text-right">
-                        {displayClaims.length > 0 ? (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            className="h-5 px-1.5 text-[11px]"
-                            onClick={() =>
-                              scrollToHeading("okf-grounded-claims")
-                            }
-                          >
-                            {pageDriftCount > 0 ? (
-                              <span className="font-medium text-[#9A4A00]">
-                                {pageDriftCount} 漂移 / {displayClaims.length}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
-                                <CheckCircle2
-                                  size={11}
-                                  className="text-[#00C352]"
-                                  aria-hidden="true"
-                                />
-                                {displayClaims.length} 条已验
-                              </span>
-                            )}
-                          </Button>
-                        ) : currentPage.verified.length > 0 ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
-                            <CheckCircle2
-                              size={11}
-                              className="text-[#00C352]"
-                              aria-hidden="true"
-                            />
-                            {currentPage.verified[0].by}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">待核验</span>
-                        )}
-                      </dd>
-                    </div>
-
-                    <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
-                      <dt className="text-muted-foreground">来源</dt>
-                      <dd className="m-0 truncate text-right font-medium text-foreground">
-                        {currentPage.generated
-                          ? currentPage.generated.by
-                          : "人工编写"}
-                      </dd>
-                    </div>
-
-                    <div className="grid grid-cols-[56px_1fr] items-center gap-2 py-1.5">
-                      <dt className="text-muted-foreground">版本</dt>
-                      <dd className="m-0 text-right font-mono text-[11px] tabular-nums text-foreground">
-                        {currentPage.versionHash.slice(0, 12)}
-                      </dd>
-                    </div>
-                  </dl>
-
-                  {currentPage.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {currentPage.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="rounded-md bg-[#E6F0FF] px-1.5 py-0.5 text-[11px] font-medium text-[#1B5FD6]"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {currentPage.sources.length > 0 && (
-                    <div className="flex flex-col gap-1 pt-1">
-                      <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                        <Link2 size={11} aria-hidden="true" />
-                        证据源 ({currentPage.sources.length})
-                      </span>
-                      <div className="flex flex-col gap-1">
-                        {currentPage.sources.slice(0, 4).map((src) => (
-                          <code
-                            key={`${src.id ?? ""}-${src.resource}`}
-                            className="truncate rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground"
-                            title={src.resource}
-                          >
-                            {src.resource}
-                          </code>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <Separator />
-
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                     <ListTree
-                      size={12}
+                      size={13}
                       className="text-[#3782FF]"
                       aria-hidden="true"
                     />
-                    <span>本页大纲</span>
+                    <span>本页目录</span>
                   </div>
                   {tocItems.length === 0 ? (
                     <p className="m-0 text-xs text-muted-foreground">
@@ -1363,7 +1306,7 @@ export function WikiView({
                             key={item.slug}
                             variant="ghost"
                             className={cn(
-                              "h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-xs leading-snug font-normal whitespace-normal text-muted-foreground hover:bg-secondary hover:text-foreground",
+                              "h-auto w-full justify-start rounded-lg px-2 py-1.5 text-left text-xs leading-snug font-normal whitespace-normal text-muted-foreground hover:bg-secondary hover:text-foreground",
                               item.depth === 3 && "pl-4 text-[11.5px]",
                               active &&
                                 "bg-[#E6F0FF] font-semibold text-[#1B5FD6] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]",
@@ -1378,19 +1321,59 @@ export function WikiView({
                   )}
                 </div>
 
+                <Separator />
+
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+                    <span>Grounded Claims</span>
+                    <span className="font-mono tabular-nums text-muted-foreground">
+                      {displayClaims.length}
+                    </span>
+                  </div>
+                  {displayClaims.length === 0 ? (
+                    <p className="m-0 text-xs text-muted-foreground">
+                      当前页尚未绑定可验证声明。
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      <div>
+                        {pageDriftCount === 0 ? (
+                          <Badge variant="success">
+                            <CheckCircle2 size={11} aria-hidden="true" />
+                            全部校验通过
+                          </Badge>
+                        ) : (
+                          <Badge variant="warning">
+                            <AlertTriangle size={11} aria-hidden="true" />
+                            {pageDriftCount} 项漂移
+                          </Badge>
+                        )}
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="w-full justify-center"
+                        onClick={() => scrollToHeading("okf-grounded-claims")}
+                      >
+                        查看 Claims 详情
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
                 {(relatedLinks.length > 0 || relatedBacklinks.length > 0) && (
                   <>
                     <Separator />
                     <div className="flex flex-col gap-3">
                       {relatedLinks.length > 0 && (
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+                          <div className="flex items-center gap-1 text-xs font-semibold text-foreground">
                             <ArrowUpRight
                               size={12}
                               className="text-[#3782FF]"
                               aria-hidden="true"
                             />
-                            <span>关联文档 ({relatedLinks.length})</span>
+                            <span>关联页面 ({relatedLinks.length})</span>
                           </div>
                           <div className="flex flex-col gap-0.5">
                             {relatedLinks.map((item) => (
@@ -1409,7 +1392,7 @@ export function WikiView({
 
                       {relatedBacklinks.length > 0 && (
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+                          <div className="flex items-center gap-1 text-xs font-semibold text-foreground">
                             <ArrowDownLeft
                               size={12}
                               className="text-[#00C352]"

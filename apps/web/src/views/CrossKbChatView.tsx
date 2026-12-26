@@ -6,7 +6,6 @@ import {
   Loader2,
   MessageSquarePlus,
   Send,
-  Sparkles,
   Square,
   Trash2,
   Wrench,
@@ -400,42 +399,34 @@ export function CrossKbChatView({
       : `已选 ${selectedKbIds.length} 个知识库`;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-card">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          {sidebarToggle}
-          <Sparkles
-            size={14}
-            className="shrink-0 text-[#3782FF]"
-            aria-hidden="true"
-          />
-          <h1 className="m-0 truncate text-[13px] font-semibold text-foreground">
-            跨库智能问答
-          </h1>
-          <span className="text-xs text-muted-foreground max-[640px]:hidden">
-            · {workspace?.name ?? "默认项目"}
-          </span>
-          <Badge variant="accent">{scopeSummary}</Badge>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="font-mono text-[11px] text-muted-foreground max-[860px]:hidden">
-            Claude Agent SDK · SSE
-          </span>
-          <Button
-            size="xs"
-            className="px-2.5"
-            disabled={asking}
-            onClick={handleNewSession}
-          >
-            <MessageSquarePlus size={12} aria-hidden="true" />
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+      <header className="shrink-0 border-b border-border bg-card px-6 py-4 max-[860px]:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="shrink-0 max-[860px]:hidden">{sidebarToggle}</div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="m-0 text-lg font-bold tracking-tight text-foreground">
+                  跨库智能问答 · {workspace?.name ?? "默认项目"}
+                </h1>
+                <Badge variant="accent">{scopeSummary}</Badge>
+              </div>
+              <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">
+                基于 Claude Agent SDK 与 OKF v0.3
+                章节检索，实时展示工具调用轨迹与可点击溯源引用。
+              </p>
+            </div>
+          </div>
+          <Button size="sm" disabled={asking} onClick={handleNewSession}>
+            <MessageSquarePlus size={14} aria-hidden="true" />
             新建对话
           </Button>
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 overflow-hidden max-[860px]:flex-col">
-        <aside className="flex w-[256px] shrink-0 flex-col border-r border-border bg-[#FAFAFB] max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
-          <div className="flex flex-col gap-2 border-b border-border px-3.5 py-3">
+      <div className="flex min-h-0 flex-1 overflow-hidden bg-card max-[860px]:flex-col">
+        <aside className="flex w-[276px] shrink-0 flex-col border-r border-border bg-background max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
+          <div className="flex flex-col gap-2 border-b border-border px-4 py-3.5">
             <div className="text-xs font-semibold text-muted-foreground">
               知识库检索范围
             </div>

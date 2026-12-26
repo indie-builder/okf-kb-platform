@@ -371,17 +371,25 @@ okfkb mcp install cursor --dry-run`;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          {sidebarToggle}
-          <h1 className="m-0 shrink-0 text-[13px] font-semibold text-foreground">
-            项目治理
-          </h1>
-          <span className="truncate text-xs text-muted-foreground max-[920px]:hidden">
-            · {workspace?.name ?? "默认项目"}
-          </span>
+      <header className="shrink-0 border-b border-border bg-card">
+        <div className="mx-auto flex max-w-[1360px] items-start gap-3 px-6 pt-4 pb-3 max-[860px]:px-4">
+          <div className="mt-0.5 shrink-0 max-[860px]:hidden">
+            {sidebarToggle}
+          </div>
+          <div className="min-w-0">
+            <h1 className="m-0 text-xl font-bold tracking-tight text-foreground">
+              项目治理 · {workspace?.name ?? "默认项目"}
+            </h1>
+            <p className="m-0 mt-1 text-[13px] text-muted-foreground">
+              管理当前项目的 RBAC 成员权限、API 密钥、Remote MCP / CLI
+              接入配置及全链路可追踪审计日志。
+            </p>
+          </div>
+        </div>
+
+        <div className="mx-auto max-w-[1360px] px-6 max-[860px]:px-4">
           <Tabs
-            className="ml-2 h-11 overflow-x-auto"
+            className="h-11 overflow-x-auto"
             value={activeTab}
             onValueChange={(val) => {
               if (
@@ -394,41 +402,21 @@ okfkb mcp install cursor --dry-run`;
               }
             }}
           >
-            <TabsList
-              variant="underline"
-              aria-label="项目治理导航"
-              className="h-11 gap-0.5"
-            >
-              <TabsTab
-                value="members"
-                variant="underline"
-                className="h-11 px-2.5 text-xs"
-              >
-                <Users size={13} aria-hidden="true" />
-                成员与权限
+            <TabsList variant="underline" aria-label="项目治理导航">
+              <TabsTab value="members" variant="underline">
+                <Users size={14} aria-hidden="true" />
+                成员与权限 (RBAC)
               </TabsTab>
-              <TabsTab
-                value="keys"
-                variant="underline"
-                className="h-11 px-2.5 text-xs"
-              >
-                <KeyRound size={13} aria-hidden="true" />
+              <TabsTab value="keys" variant="underline">
+                <KeyRound size={14} aria-hidden="true" />
                 API 密钥
               </TabsTab>
-              <TabsTab
-                value="mcp"
-                variant="underline"
-                className="h-11 px-2.5 text-xs"
-              >
-                <Workflow size={13} aria-hidden="true" />
-                MCP 与 CLI
+              <TabsTab value="mcp" variant="underline">
+                <Workflow size={14} aria-hidden="true" />
+                MCP 与 CLI 接入
               </TabsTab>
-              <TabsTab
-                value="audit"
-                variant="underline"
-                className="h-11 px-2.5 text-xs"
-              >
-                <Shield size={13} aria-hidden="true" />
+              <TabsTab value="audit" variant="underline">
+                <Shield size={14} aria-hidden="true" />
                 审计日志
               </TabsTab>
             </TabsList>

@@ -116,49 +116,59 @@ export function SystemMonitorView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          {sidebarToggle}
-          <h1 className="m-0 text-[13px] font-semibold text-foreground">
-            系统与监控
-          </h1>
-          <span className="font-mono text-xs text-muted-foreground max-[720px]:hidden">
-            /health/ready
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="xs"
-            render={
-              <a href={docsUrl} target="_blank" rel="noopener noreferrer" />
-            }
-          >
-            <ExternalLink size={12} aria-hidden="true" />
-            /docs
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            render={
-              <a href={openApiUrl} target="_blank" rel="noopener noreferrer" />
-            }
-          >
-            openapi.json
-          </Button>
-          <Button
-            size="xs"
-            className="px-2.5"
-            disabled={checkingHealth}
-            onClick={onRecheckHealth}
-          >
-            <RefreshCw
-              size={12}
-              className={checkingHealth ? "animate-spin" : ""}
-              aria-hidden="true"
-            />
-            刷新探针
-          </Button>
+      <header className="shrink-0 border-b border-border bg-card px-6 py-4 max-[860px]:px-4">
+        <div className="mx-auto flex max-w-[1360px] flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="mt-0.5 shrink-0 max-[860px]:hidden">
+              {sidebarToggle}
+            </div>
+            <div className="min-w-0">
+              <h1 className="m-0 text-xl font-bold tracking-tight text-foreground">
+                系统与监控
+              </h1>
+              <p className="m-0 mt-1 text-[13px] text-muted-foreground">
+                实时观测 `/health/ready` 各子系统就绪探针、配置 API
+                连接参数、查看 OpenAPI 3.1 接口文档及管理全部项目空间。
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              render={
+                <a href={docsUrl} target="_blank" rel="noopener noreferrer" />
+              }
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              OpenAPI Explorer (/docs)
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              render={
+                <a
+                  href={openApiUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                />
+              }
+            >
+              openapi.json
+            </Button>
+            <Button
+              size="sm"
+              disabled={checkingHealth}
+              onClick={onRecheckHealth}
+            >
+              <RefreshCw
+                size={14}
+                className={checkingHealth ? "animate-spin" : ""}
+                aria-hidden="true"
+              />
+              刷新健康探针
+            </Button>
+          </div>
         </div>
       </header>
 
