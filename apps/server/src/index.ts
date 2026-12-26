@@ -41,7 +41,7 @@ if (config.serverRole !== "worker") {
 }
 
 let shuttingDown = false;
-const shutdown = async (signal: string) => {
+const shutdown = async (signal: string, exitCode = 0) => {
   if (shuttingDown) return;
   shuttingDown = true;
   runtime.logger.info("server_shutdown_started", {
@@ -58,12 +58,20 @@ const shutdown = async (signal: string) => {
     signal,
     role: config.serverRole,
   });
-  process.exit(0);
+  process.exit(exitCode);
 };
 
 process.on("SIGINT", () => {
-  void shutdown("SIGINT");
+  void shutdown("SIGINT", 0);
 });
 process.on("SIGTERM", () => {
-  void shutdown("SIGTERM");
+  void shutdown("SIGTERM", 0);
+});
+process.on("unhandledRejection", (reason) => {
+  runtime.logger.error("unhandled_rejection", { error: reason });
+  void shutdown("unhandledRejection", 1);
+});
+process.on("uncaughtException", (error) => {
+  runtime.logger.error("uncaught_exception", { error });
+  void shutdown("uncaughtException", 1);
 });

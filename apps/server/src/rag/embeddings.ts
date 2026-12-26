@@ -1,5 +1,6 @@
 import { OpenAIEmbeddings } from "@langchain/openai";
 import type { ServerConfig } from "../config.js";
+import type { TieredCache } from "../lib/cache.js";
 
 export interface EmbeddingProvider {
   readonly enabled: boolean;
@@ -10,6 +11,7 @@ export interface EmbeddingProvider {
 
 export function createEmbeddingProvider(
   config: ServerConfig,
+  cache?: TieredCache,
 ): EmbeddingProvider {
   if (!config.openaiApiKey) {
     return {
@@ -36,9 +38,22 @@ export function createEmbeddingProvider(
     enabled: true,
     model: config.embeddingModel,
     async embedQuery(text) {
-      if (!text.trim()) return null;
+      const trimmed = text.trim();
+      if (!trimmed) return null;
+      const queryHash = new Bun.CryptoHasher("sha256")
+        .update(trimmed)
+        .digest("hex");
+      const cacheKey = `emb:${config.embeddingModel}:${queryHash}`;
+      if (cache) {
+        const hit = await cache.get<number[]>(cacheKey);
+        if (hit) return hit;
+      }
       try {
-        return await client.embedQuery(text);
+        const vector = await client.embedQuery(trimmed);
+        if (cache && vector.length > 0) {
+          await cache.set(cacheKey, vector);
+        }
+        return vector;
       } catch {
         return null;
       }
@@ -46,8 +61,7 @@ export function createEmbeddingProvider(
     async embedDocuments(texts) {
       if (texts.length === 0) return [];
       try {
-        const vectors = await client.embedDocuments([...texts]);
-        return vectors;
+        return await client.embedDocuments([...texts]);
       } catch {
         return texts.map(() => null);
       }

@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,6 +14,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createSourceJson,
   deleteSource,
@@ -25,7 +25,44 @@ import {
   syncSource,
   triggerCompile,
   uploadSourceFile,
-} from "../api";
+} from "@/api";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Progress,
+  ProgressIndicator,
+  ProgressTrack,
+} from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   CompileJob,
@@ -34,8 +71,8 @@ import type {
   GroundingIssue,
   KbClaimsResponse,
   KnowledgeBase,
-} from "../types";
-import { formatRelativeTime } from "../utils/markdown";
+} from "@/types";
+import { formatRelativeTime } from "@/utils/markdown";
 
 interface SourcesJobsViewProps {
   config: ApiConfig;
@@ -59,6 +96,11 @@ const PIPELINE_STAGES: CompileJobStatus[] = [
   "generating",
   "finalizing",
   "complete",
+];
+
+const CONNECTOR_ITEMS = [
+  { value: "feishu", label: "Feishu / Lark Wiki" },
+  { value: "notion", label: "Notion Workspace / Page" },
 ];
 
 function stageState(
@@ -360,7 +402,6 @@ export function SourcesJobsView({
   };
 
   const handleDeleteSource = async (source: DataSource) => {
-    if (!window.confirm(`Remove source "${source.name}"?`)) return;
     try {
       await deleteSource(config, kb.id, source.id);
       setSources((prev) => prev.filter((s) => s.id !== source.id));
@@ -398,576 +439,662 @@ export function SourcesJobsView({
   const issues: GroundingIssue[] = claimsData?.issues ?? [];
 
   return (
-    <div className="sources-layout">
-      <div className="sources-header-bar">
+    <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-7 pt-6 pb-12 max-[860px]:px-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2>Sources, Compilation & Grounding</h2>
-          <p className="muted-copy">
+          <h2 className="m-0 mb-1 text-xl font-bold tracking-tight text-foreground">
+            Sources, Compilation & Grounding
+          </h2>
+          <p className="m-0 text-[13px] text-muted-foreground">
             Ingest documents, codebases, URLs, or connectors and compile
             grounded OKF v0.3 pages.
           </p>
         </div>
-        <div className="sources-header-actions">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => void loadAll()}
             disabled={loading}
           >
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-            Refresh
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => handleTriggerCompile("incremental")}
+            <RefreshCw
+              size={14}
+              className={loading ? "animate-spin" : ""}
+              aria-hidden="true"
+            />
+            Refresh sources
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleTriggerCompile("incremental")}
             disabled={compiling}
           >
-            <Play size={14} />
+            <Play size={14} aria-hidden="true" />
             Compile Update
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => handleTriggerCompile("full")}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void handleTriggerCompile("full")}
             disabled={compiling}
           >
-            <Play size={14} />
+            <Play size={14} aria-hidden="true" />
             {compiling ? "Queueing..." : "Compile OKF Wiki (Init)"}
-          </button>
+          </Button>
         </div>
       </div>
 
-      <div className="sources-grid">
-        <div className="sources-primary-col">
-          <section className="panel-section">
-            <div className="panel-section-head">
-              <h3>Ingest Data Source</h3>
-              <div className="segmented-control" role="tablist">
-                <button
-                  type="button"
-                  className={
-                    ingestTab === "file" ? "seg-item active" : "seg-item"
-                  }
-                  onClick={() => setIngestTab("file")}
-                >
-                  <FileUp size={13} />
-                  Upload File
-                </button>
-                <button
-                  type="button"
-                  className={
-                    ingestTab === "paste" ? "seg-item active" : "seg-item"
-                  }
-                  onClick={() => setIngestTab("paste")}
-                >
-                  <FileText size={13} />
-                  Paste Markdown
-                </button>
-                <button
-                  type="button"
-                  className={
-                    ingestTab === "url" ? "seg-item active" : "seg-item"
-                  }
-                  onClick={() => setIngestTab("url")}
-                >
-                  <Globe size={13} />
-                  Web URL
-                </button>
-                <button
-                  type="button"
-                  className={
-                    ingestTab === "git" ? "seg-item active" : "seg-item"
-                  }
-                  onClick={() => setIngestTab("git")}
-                >
-                  <GitBranch size={13} />
-                  Git Repo
-                </button>
-                <button
-                  type="button"
-                  className={
-                    ingestTab === "connector" ? "seg-item active" : "seg-item"
-                  }
-                  onClick={() => setIngestTab("connector")}
-                >
-                  <Cloud size={13} />
-                  Feishu / Notion
-                </button>
-              </div>
-            </div>
-
-            {ingestTab === "file" && (
-              <div
-                className={dragActive ? "dropzone active" : "dropzone"}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragActive(true);
-                }}
-                onDragLeave={() => setDragActive(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragActive(false);
-                  void handleFileUpload(e.dataTransfer.files);
-                }}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="sr-only"
-                  onChange={(e) => void handleFileUpload(e.target.files)}
-                />
-                <Upload size={22} />
-                <div className="dropzone-title">
-                  {submitting
-                    ? "Uploading & parsing via docreader..."
-                    : "Drop PDF, DOCX, XLSX, PPTX, HTML, Markdown, or code files here"}
-                </div>
-                <span className="muted-copy">
-                  Or click to browse local files (routes through server to
-                  Python docreader)
-                </span>
-              </div>
-            )}
-
-            {ingestTab === "paste" && (
-              <form className="ingest-form" onSubmit={handlePasteSubmit}>
-                <div className="form-row-2">
-                  <label className="field-label">
-                    Source name
-                    <input
-                      type="text"
-                      className="input"
-                      value={pasteName}
-                      onChange={(e) => setPasteName(e.target.value)}
-                      placeholder="Architecture RFC"
-                      required
-                    />
-                  </label>
-                  <label className="field-label">
-                    Filename
-                    <input
-                      type="text"
-                      className="input"
-                      value={pasteFilename}
-                      onChange={(e) => setPasteFilename(e.target.value)}
-                      placeholder="architecture-rfc.md"
-                    />
-                  </label>
-                </div>
-                <label className="field-label">
-                  Markdown or plain text content
-                  <textarea
-                    className="textarea"
-                    rows={5}
-                    value={pasteContent}
-                    onChange={(e) => setPasteContent(e.target.value)}
-                    placeholder="# Heading&#10;&#10;Paste documentation or specifications..."
-                    required
-                  />
-                </label>
-                <div className="form-actions">
-                  <button
-                    type="submit"
-                    className="btn btn-primary btn-sm"
-                    disabled={submitting}
-                  >
-                    {submitting ? "Adding..." : "Add text source"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {ingestTab === "url" && (
-              <form className="ingest-form" onSubmit={handleUrlSubmit}>
-                <div className="form-row-2">
-                  <label className="field-label">
-                    Source name (optional)
-                    <input
-                      type="text"
-                      className="input"
-                      value={urlName}
-                      onChange={(e) => setUrlName(e.target.value)}
-                      placeholder="API Reference Docs"
-                    />
-                  </label>
-                  <label className="field-label">
+      <div className="grid grid-cols-[1.35fr_1fr] items-start gap-5 max-[1120px]:grid-cols-1">
+        <div className="flex min-w-0 flex-col gap-5">
+          <Card>
+            <Tabs
+              value={ingestTab}
+              onValueChange={(val) => {
+                if (
+                  val === "file" ||
+                  val === "paste" ||
+                  val === "url" ||
+                  val === "git" ||
+                  val === "connector"
+                ) {
+                  setIngestTab(val);
+                }
+              }}
+              className="gap-3.5"
+            >
+              <CardHeader>
+                <CardTitle>Ingest Data Source</CardTitle>
+                <TabsList aria-label="Source ingestion type">
+                  <TabsTab value="file">
+                    <FileUp size={13} aria-hidden="true" />
+                    Upload File
+                  </TabsTab>
+                  <TabsTab value="paste">
+                    <FileText size={13} aria-hidden="true" />
+                    Paste Markdown
+                  </TabsTab>
+                  <TabsTab value="url">
+                    <Globe size={13} aria-hidden="true" />
                     Web URL
-                    <input
-                      type="url"
-                      className="input"
-                      value={urlValue}
-                      onChange={(e) => setUrlValue(e.target.value)}
-                      placeholder="https://docs.example.com/overview"
-                      required
-                    />
-                  </label>
-                </div>
-                <div className="form-actions">
-                  <button
-                    type="submit"
-                    className="btn btn-primary btn-sm"
-                    disabled={submitting}
-                  >
-                    {submitting ? "Fetching..." : "Fetch & add URL"}
-                  </button>
-                </div>
-              </form>
-            )}
+                  </TabsTab>
+                  <TabsTab value="git">
+                    <GitBranch size={13} aria-hidden="true" />
+                    Git Repo
+                  </TabsTab>
+                  <TabsTab value="connector">
+                    <Cloud size={13} aria-hidden="true" />
+                    Feishu / Notion
+                  </TabsTab>
+                </TabsList>
+              </CardHeader>
 
-            {ingestTab === "git" && (
-              <form className="ingest-form" onSubmit={handleGitSubmit}>
-                <div className="form-row-3">
-                  <label className="field-label">
-                    Name (optional)
-                    <input
-                      type="text"
-                      className="input"
-                      value={gitName}
-                      onChange={(e) => setGitName(e.target.value)}
-                      placeholder="backend-service"
-                    />
-                  </label>
-                  <label className="field-label">
-                    Git repository URL or local path
-                    <input
-                      type="text"
-                      className="input"
-                      value={gitRepoUrl}
-                      onChange={(e) => setGitRepoUrl(e.target.value)}
-                      placeholder="https://github.com/org/repo.git"
-                      required
-                    />
-                  </label>
-                  <label className="field-label">
-                    Branch
-                    <input
-                      type="text"
-                      className="input"
-                      value={gitBranch}
-                      onChange={(e) => setGitBranch(e.target.value)}
-                      placeholder="main"
-                    />
-                  </label>
-                </div>
-                <div className="form-actions">
-                  <button
-                    type="submit"
-                    className="btn btn-primary btn-sm"
+              <TabsPanel value="file">
+                <div
+                  className={cn(
+                    "flex flex-col items-center gap-2 rounded-lg border-[1.5px] border-dashed px-5 py-7 text-center transition-[border-color,background-color] duration-150",
+                    dragActive
+                      ? "border-primary bg-accent"
+                      : "border-input bg-background hover:border-primary/70",
+                  )}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragActive(false);
+                    void handleFileUpload(e.dataTransfer.files);
+                  }}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    aria-label="Choose files to upload"
+                    className="sr-only"
+                    onChange={(e) => void handleFileUpload(e.target.files)}
+                  />
+                  <Upload
+                    size={22}
+                    className="text-slate-600"
+                    aria-hidden="true"
+                  />
+                  <div className="text-sm font-semibold text-foreground">
+                    {submitting
+                      ? "Uploading & parsing via docreader..."
+                      : "Drop PDF, DOCX, XLSX, PPTX, HTML, Markdown, or code files here"}
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    Routes through Bun server to Python docreader microservice
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="mt-1"
                     disabled={submitting}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    {submitting ? "Cloning..." : "Connect Git repo"}
-                  </button>
+                    Browse local files
+                  </Button>
                 </div>
-              </form>
-            )}
+              </TabsPanel>
 
-            {ingestTab === "connector" && (
-              <form className="ingest-form" onSubmit={handleConnectorSubmit}>
-                <div className="form-row-2">
-                  <label className="field-label">
-                    Connector platform
-                    <select
-                      className="select"
-                      value={connectorType}
-                      onChange={(e) =>
-                        setConnectorType(
-                          e.target.value === "notion" ? "notion" : "feishu",
-                        )
-                      }
-                    >
-                      <option value="feishu">Feishu / Lark Wiki</option>
-                      <option value="notion">Notion Workspace / Page</option>
-                    </select>
-                  </label>
-                  <label className="field-label">
-                    Source name
-                    <input
-                      type="text"
-                      className="input"
-                      value={connectorName}
-                      onChange={(e) => setConnectorName(e.target.value)}
-                      placeholder="Engineering Handbook"
-                      required
-                    />
-                  </label>
-                </div>
-                <div className="form-row-2">
-                  <label className="field-label">
-                    Document / Space ID or URL
-                    <input
-                      type="text"
-                      className="input"
-                      value={connectorUri}
-                      onChange={(e) => setConnectorUri(e.target.value)}
+              <TabsPanel value="paste">
+                <form
+                  className="flex flex-col gap-3"
+                  onSubmit={handlePasteSubmit}
+                >
+                  <div className="grid grid-cols-2 gap-2.5 max-[860px]:grid-cols-1">
+                    <Field name="pasteName">
+                      <FieldLabel>Pasted source name</FieldLabel>
+                      <Input
+                        value={pasteName}
+                        onValueChange={setPasteName}
+                        placeholder="Architecture RFC"
+                        required
+                      />
+                    </Field>
+                    <Field name="pasteFilename">
+                      <FieldLabel>Filename</FieldLabel>
+                      <Input
+                        value={pasteFilename}
+                        onValueChange={setPasteFilename}
+                        placeholder="architecture-rfc.md"
+                      />
+                    </Field>
+                  </div>
+                  <Field name="pasteContent">
+                    <FieldLabel>Markdown or plain text content</FieldLabel>
+                    <Textarea
+                      rows={5}
+                      className="font-mono"
+                      value={pasteContent}
+                      onValueChange={setPasteContent}
                       placeholder={
-                        connectorType === "feishu"
-                          ? "wikcnXXXXXXXX or https://...feishu.cn/wiki/..."
-                          : "page-id or https://notion.so/..."
+                        "# Heading\n\nPaste documentation or specifications..."
                       }
                       required
                     />
-                  </label>
-                  <label className="field-label">
-                    Access token (optional if configured on server)
-                    <input
-                      type="password"
-                      className="input"
-                      value={connectorToken}
-                      onChange={(e) => setConnectorToken(e.target.value)}
-                      placeholder="secret_... or tenant access token"
-                    />
-                  </label>
-                </div>
-                <div className="form-actions">
-                  <button
-                    type="submit"
-                    className="btn btn-primary btn-sm"
-                    disabled={submitting}
-                  >
-                    {submitting ? "Connecting..." : `Connect ${connectorType}`}
-                  </button>
-                </div>
-              </form>
-            )}
-          </section>
+                  </Field>
+                  <div className="flex justify-end">
+                    <Button type="submit" size="sm" disabled={submitting}>
+                      {submitting ? "Adding..." : "Add text source"}
+                    </Button>
+                  </div>
+                </form>
+              </TabsPanel>
 
-          <section className="panel-section">
-            <div className="panel-section-head">
-              <h3>Data Sources ({sources.length})</h3>
-            </div>
-            {sources.length === 0 ? (
-              <div className="empty-state compact">
-                No sources ingested yet. Upload files, paste Markdown, or
-                connect a repo above.
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Type</th>
-                      <th>Status</th>
-                      <th>Last synced</th>
-                      <th className="col-actions">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+              <TabsPanel value="url">
+                <form
+                  className="flex flex-col gap-3"
+                  onSubmit={handleUrlSubmit}
+                >
+                  <div className="grid grid-cols-2 gap-2.5 max-[860px]:grid-cols-1">
+                    <Field name="urlName">
+                      <FieldLabel>URL source name</FieldLabel>
+                      <Input
+                        value={urlName}
+                        onValueChange={setUrlName}
+                        placeholder="API Reference Docs"
+                      />
+                    </Field>
+                    <Field name="urlValue">
+                      <FieldLabel>Web URL</FieldLabel>
+                      <Input
+                        type="url"
+                        value={urlValue}
+                        onValueChange={setUrlValue}
+                        placeholder="https://docs.example.com/overview"
+                        required
+                      />
+                    </Field>
+                  </div>
+                  <div className="flex justify-end">
+                    <Button type="submit" size="sm" disabled={submitting}>
+                      {submitting ? "Fetching..." : "Fetch & add URL"}
+                    </Button>
+                  </div>
+                </form>
+              </TabsPanel>
+
+              <TabsPanel value="git">
+                <form
+                  className="flex flex-col gap-3"
+                  onSubmit={handleGitSubmit}
+                >
+                  <div className="grid grid-cols-[1fr_1.4fr_0.7fr] gap-2.5 max-[860px]:grid-cols-1">
+                    <Field name="gitName">
+                      <FieldLabel>Git source name</FieldLabel>
+                      <Input
+                        value={gitName}
+                        onValueChange={setGitName}
+                        placeholder="backend-service"
+                      />
+                    </Field>
+                    <Field name="gitRepoUrl">
+                      <FieldLabel>Git repository URL or local path</FieldLabel>
+                      <Input
+                        value={gitRepoUrl}
+                        onValueChange={setGitRepoUrl}
+                        placeholder="https://github.com/org/repo.git"
+                        required
+                      />
+                    </Field>
+                    <Field name="gitBranch">
+                      <FieldLabel>Branch</FieldLabel>
+                      <Input
+                        value={gitBranch}
+                        onValueChange={setGitBranch}
+                        placeholder="main"
+                      />
+                    </Field>
+                  </div>
+                  <div className="flex justify-end">
+                    <Button type="submit" size="sm" disabled={submitting}>
+                      {submitting ? "Cloning..." : "Connect Git repo"}
+                    </Button>
+                  </div>
+                </form>
+              </TabsPanel>
+
+              <TabsPanel value="connector">
+                <form
+                  className="flex flex-col gap-3"
+                  onSubmit={handleConnectorSubmit}
+                >
+                  <div className="grid grid-cols-2 gap-2.5 max-[860px]:grid-cols-1">
+                    <Field name="connectorType">
+                      <FieldLabel>Connector platform</FieldLabel>
+                      <Select
+                        items={CONNECTOR_ITEMS}
+                        value={connectorType}
+                        onValueChange={(val) => {
+                          if (val === "feishu" || val === "notion") {
+                            setConnectorType(val);
+                          }
+                        }}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {CONNECTOR_ITEMS.map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field name="connectorName">
+                      <FieldLabel>Connector source name</FieldLabel>
+                      <Input
+                        value={connectorName}
+                        onValueChange={setConnectorName}
+                        placeholder="Engineering Handbook"
+                        required
+                      />
+                    </Field>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5 max-[860px]:grid-cols-1">
+                    <Field name="connectorUri">
+                      <FieldLabel>Document / Space ID or URL</FieldLabel>
+                      <Input
+                        value={connectorUri}
+                        onValueChange={setConnectorUri}
+                        placeholder={
+                          connectorType === "feishu"
+                            ? "wikcnXXXXXXXX or https://...feishu.cn/wiki/..."
+                            : "page-id or https://notion.so/..."
+                        }
+                        required
+                      />
+                    </Field>
+                    <Field name="connectorToken">
+                      <FieldLabel>
+                        Access token (optional if configured on server)
+                      </FieldLabel>
+                      <Input
+                        type="password"
+                        data-agent-secret
+                        value={connectorToken}
+                        onValueChange={setConnectorToken}
+                        placeholder="secret_... or tenant access token"
+                      />
+                    </Field>
+                  </div>
+                  <div className="flex justify-end">
+                    <Button type="submit" size="sm" disabled={submitting}>
+                      {submitting
+                        ? "Connecting..."
+                        : `Connect ${connectorType}`}
+                    </Button>
+                  </div>
+                </form>
+              </TabsPanel>
+            </Tabs>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Data Sources ({sources.length})</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {sources.length === 0 ? (
+                <div className="py-7 text-center text-[13px] text-muted-foreground">
+                  No sources ingested yet. Upload files, paste Markdown, or
+                  connect a repo above.
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Last synced</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {sources.map((src) => (
-                      <tr key={src.id}>
-                        <td>
-                          <div className="cell-title">{src.name}</div>
+                      <TableRow key={src.id}>
+                        <TableCell>
+                          <div className="font-semibold text-foreground">
+                            {src.name}
+                          </div>
                           {src.uri && (
-                            <div className="mono-subtext">{src.uri}</div>
+                            <div className="break-all font-mono text-xs text-muted-foreground">
+                              {src.uri}
+                            </div>
                           )}
                           {src.error && (
-                            <div className="cell-error">{src.error}</div>
+                            <div className="mt-0.5 text-xs text-destructive">
+                              {src.error}
+                            </div>
                           )}
-                        </td>
-                        <td>
-                          <span className="mono-subtext">{src.type}</span>
-                        </td>
-                        <td>
-                          <span
-                            className={`status-pill ${
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {src.type}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
                               src.status === "ready"
-                                ? "status-ok"
+                                ? "success"
                                 : src.status === "error"
-                                  ? "status-err"
-                                  : "status-warn"
-                            }`}
+                                  ? "destructive"
+                                  : "warning"
+                            }
                           >
                             {src.status}
-                          </span>
-                        </td>
-                        <td className="tabular-mono">
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
                           {formatRelativeTime(
                             src.lastSyncedAt ?? src.updatedAt,
                           )}
-                        </td>
-                        <td className="col-actions">
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            disabled={syncingId === src.id}
-                            onClick={() => handleSyncSource(src)}
-                          >
-                            <RefreshCw
-                              size={12}
-                              className={syncingId === src.id ? "spin" : ""}
-                            />
-                            Sync
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn icon-btn-sm"
-                            onClick={() => handleDeleteSource(src)}
-                            title="Remove source"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </td>
-                      </tr>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={syncingId === src.id}
+                              onClick={() => void handleSyncSource(src)}
+                              aria-label={`Sync source ${src.name}`}
+                            >
+                              <RefreshCw
+                                size={12}
+                                className={
+                                  syncingId === src.id ? "animate-spin" : ""
+                                }
+                                aria-hidden="true"
+                              />
+                              Sync
+                            </Button>
+
+                            <AlertDialog>
+                              <AlertDialogTrigger
+                                aria-label={`Remove source ${src.name}`}
+                                className={cn(
+                                  buttonVariants({
+                                    variant: "outline",
+                                    size: "icon-sm",
+                                  }),
+                                )}
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                              </AlertDialogTrigger>
+                              <AlertDialogBackdrop />
+                              <AlertDialogContent>
+                                <AlertDialogTitle>
+                                  Remove source "{src.name}"?
+                                </AlertDialogTitle>
+                                <AlertDialogDescription>
+                                  Removes this ingested data source and its
+                                  parsed chunks from {kb.name}.
+                                </AlertDialogDescription>
+                                <div className="flex justify-end gap-2">
+                                  <AlertDialogClose>Cancel</AlertDialogClose>
+                                  <AlertDialogClose
+                                    value="confirm"
+                                    destructive
+                                    data-agent-confirm={`Removes data source ${src.name} from ${kb.name}`}
+                                    onClick={() => void handleDeleteSource(src)}
+                                  >
+                                    Remove permanently
+                                  </AlertDialogClose>
+                                </div>
+                              </AlertDialogContent>
+                            </AlertDialog>
+                          </div>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
         </div>
 
-        <div className="sources-side-col">
-          <section className="panel-section">
-            <div className="panel-section-head">
-              <h3>Compile Jobs ({jobs.length})</h3>
+        <div className="flex min-w-0 flex-col gap-5">
+          <Card>
+            <CardHeader>
+              <CardTitle>Compile Jobs ({jobs.length})</CardTitle>
               {activeJobs.length > 0 && (
-                <span className="streaming-indicator">
-                  <Loader2 size={12} className="spin" />
+                <span className="inline-flex items-center gap-1.5 text-xs text-primary">
+                  <Loader2
+                    size={12}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
                   Polling live
                 </span>
               )}
-            </div>
-            {jobs.length === 0 ? (
-              <div className="empty-state compact">
-                No compilation runs yet. Click Compile OKF Wiki to synthesize
-                pages from your sources.
-              </div>
-            ) : (
-              <div className="job-list">
-                {jobs.map((job) => (
-                  <div key={job.id} className="job-card">
-                    <div className="job-card-head">
-                      <div>
-                        <span className="job-type">{job.type}</span>
-                        <span className="mono-subtext">
-                          {" "}
-                          {job.id.slice(0, 10)}
+            </CardHeader>
+            <CardContent>
+              {jobs.length === 0 ? (
+                <div className="py-7 text-center text-[13px] text-muted-foreground">
+                  No compilation runs yet. Click Compile OKF Wiki to synthesize
+                  pages from your sources.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {jobs.map((job) => (
+                    <div
+                      key={job.id}
+                      className="flex flex-col gap-2.5 rounded-lg border border-border bg-background p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold capitalize text-foreground">
+                            {job.type}
+                          </span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {" "}
+                            {job.id.slice(0, 10)}
+                          </span>
+                        </div>
+                        <Badge
+                          variant={
+                            job.status === "complete"
+                              ? "success"
+                              : job.status === "failed"
+                                ? "destructive"
+                                : "warning"
+                          }
+                        >
+                          {job.status}
+                        </Badge>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {PIPELINE_STAGES.map((stage) => {
+                          const st = stageState(job.status, stage);
+                          return (
+                            <div
+                              key={stage}
+                              className={cn(
+                                "flex items-center gap-1.5 text-xs",
+                                st === "done"
+                                  ? "font-medium text-[#007A33]"
+                                  : st === "active"
+                                    ? "font-semibold text-[#1B5FD6]"
+                                    : st === "failed"
+                                      ? "text-destructive"
+                                      : "text-muted-foreground",
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "size-2 rounded-full",
+                                  st === "done"
+                                    ? "bg-[#00C352]"
+                                    : st === "active"
+                                      ? "bg-[#3782FF]"
+                                      : st === "failed"
+                                        ? "bg-destructive"
+                                        : "bg-input",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>{stage}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <Progress
+                        aria-label={`Compile job ${job.id.slice(0, 8)} progress`}
+                        value={Math.min(100, Math.max(0, job.progress))}
+                      >
+                        <ProgressTrack>
+                          <ProgressIndicator />
+                        </ProgressTrack>
+                      </Progress>
+
+                      <div className="flex items-center justify-between font-mono text-xs tabular-nums text-muted-foreground">
+                        <span>
+                          {job.currentStep ??
+                            job.message ??
+                            `${Math.round(job.progress)}%`}
+                        </span>
+                        <span>
+                          {job.totalPages !== undefined
+                            ? `${job.completedPages ?? 0}/${job.totalPages} pages`
+                            : formatRelativeTime(job.updatedAt)}
                         </span>
                       </div>
-                      <span
-                        className={`status-pill ${
-                          job.status === "complete"
-                            ? "status-ok"
-                            : job.status === "failed"
-                              ? "status-err"
-                              : "status-warn"
-                        }`}
-                      >
-                        {job.status}
-                      </span>
+
+                      {job.error && (
+                        <div className="text-xs text-destructive">
+                          {job.error}
+                        </div>
+                      )}
                     </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
-                    <div className="pipeline-track">
-                      {PIPELINE_STAGES.map((stage) => {
-                        const st = stageState(job.status, stage);
-                        return (
-                          <div
-                            key={stage}
-                            className={`pipeline-step pipeline-${st}`}
-                          >
-                            <span className="pipeline-dot" />
-                            <span className="pipeline-label">{stage}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="progress-bar-track">
-                      <div
-                        className="progress-bar-fill"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, job.progress))}%`,
-                        }}
-                      />
-                    </div>
-
-                    <div className="job-meta-row tabular-mono">
-                      <span>
-                        {job.currentStep ??
-                          job.message ??
-                          `${Math.round(job.progress)}%`}
-                      </span>
-                      <span>
-                        {job.totalPages !== undefined
-                          ? `${job.completedPages ?? 0}/${job.totalPages} pages`
-                          : formatRelativeTime(job.updatedAt)}
-                      </span>
-                    </div>
-
-                    {job.error && <div className="cell-error">{job.error}</div>}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="panel-section">
-            <div className="panel-section-head">
-              <h3>Claims Grounding & Drift</h3>
-              <span className="mono-subtext tabular-mono">
+          <Card>
+            <CardHeader>
+              <CardTitle>Claims Grounding & Drift</CardTitle>
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
                 {countGroundedPages(claimsData)} tracked pages
               </span>
-            </div>
-
-            {issues.length === 0 ? (
-              <div className="grounding-clean">
-                <CheckCircle2 size={16} />
-                <div>
-                  <div className="grounding-clean-title">
-                    No grounding drift detected
+            </CardHeader>
+            <CardContent>
+              {issues.length === 0 ? (
+                <div className="flex items-start gap-2.5 rounded-xl border border-[#9be8ba] bg-[#E6F9EE] p-3 text-[#007A33]">
+                  <CheckCircle2
+                    size={16}
+                    className="mt-0.5 shrink-0 text-[#00C352]"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <div className="text-[13px] font-semibold">
+                      No grounding drift detected
+                    </div>
+                    <p className="m-0 text-xs opacity-90">
+                      All tracked OKF page claims match their evidence versions.
+                    </p>
                   </div>
-                  <p className="muted-copy">
-                    All tracked OKF page claims match their evidence versions.
-                  </p>
                 </div>
-              </div>
-            ) : (
-              <div className="drift-list">
-                {issues.map((issue, idx) => (
-                  <div
-                    key={`${issue.page}-${issue.claimId}-${idx}`}
-                    className="drift-item"
-                  >
-                    <div className="drift-item-head">
-                      <span
-                        className={`status-pill ${
-                          issue.kind === "unresolved"
-                            ? "status-err"
-                            : "status-warn"
-                        }`}
-                      >
-                        {issue.kind === "unresolved" ? (
-                          <ShieldAlert size={11} />
-                        ) : (
-                          <AlertTriangle size={11} />
-                        )}
-                        {issue.kind}
-                      </span>
-                      <code className="inline-code">{issue.claimId}</code>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        onClick={() => onOpenInWiki(issue.page)}
-                      >
-                        <ExternalLink size={12} />
-                        {issue.page}
-                      </button>
-                    </div>
-                    <div className="evidence-list">
-                      {issue.resources.map((res, rIdx) => (
-                        <code key={`${res}-${rIdx}`} className="evidence-ref">
-                          {res}
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {issues.map((issue) => (
+                    <div
+                      key={`${issue.page}:${issue.claimId}:${issue.kind}`}
+                      className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          variant={
+                            issue.kind === "unresolved"
+                              ? "destructive"
+                              : "warning"
+                          }
+                        >
+                          {issue.kind === "unresolved" ? (
+                            <ShieldAlert size={11} aria-hidden="true" />
+                          ) : (
+                            <AlertTriangle size={11} aria-hidden="true" />
+                          )}
+                          {issue.kind}
+                        </Badge>
+                        <code className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-slate-700">
+                          {issue.claimId}
                         </code>
-                      ))}
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => onOpenInWiki(issue.page)}
+                        >
+                          <ExternalLink size={12} aria-hidden="true" />
+                          {issue.page}
+                        </Button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {issue.resources.map((res) => (
+                          <code
+                            key={res}
+                            className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-slate-700"
+                          >
+                            {res}
+                          </code>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
       </div>
     </div>

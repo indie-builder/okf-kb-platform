@@ -1,6 +1,7 @@
 export interface CliErrorDetails {
   code?: string;
   requestId?: string;
+  traceId?: string;
   status?: number;
 }
 
@@ -8,6 +9,7 @@ export class CliError extends Error {
   readonly exitCode: number;
   readonly code?: string;
   readonly requestId?: string;
+  readonly traceId?: string;
   readonly status?: number;
 
   constructor(message: string, exitCode = 1, details?: CliErrorDetails) {
@@ -16,6 +18,7 @@ export class CliError extends Error {
     this.exitCode = exitCode;
     this.code = details?.code;
     this.requestId = details?.requestId;
+    this.traceId = details?.traceId;
     this.status = details?.status;
   }
 }
@@ -163,6 +166,26 @@ export function parsePositiveInt(raw: string, flagName: string): number {
     throw new CliError(`Option --${flagName} must be a positive integer.`);
   }
   return value;
+}
+
+export type SortOrder = "asc" | "desc";
+
+export function parseSortOrder(raw: string): SortOrder {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "asc" || normalized === "desc") {
+    return normalized;
+  }
+  throw new CliError(
+    `Invalid --sort-order "${raw}". Expected "asc" or "desc".`,
+  );
+}
+
+export function formatPaginationFooter(pagination: {
+  page: number;
+  totalPages: number;
+  total: number;
+}): string {
+  return `Page ${pagination.page}/${pagination.totalPages} (total ${pagination.total})`;
 }
 
 export function extractGlobalOptions(argv: readonly string[]): {

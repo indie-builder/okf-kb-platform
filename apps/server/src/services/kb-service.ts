@@ -20,10 +20,10 @@ import {
   finalizeGeneratedProvenance,
   FsOkfStorage,
   hashConceptBody,
-  isCurrentOkfStatus,
   listWikiConceptPaths,
   normalizeVirtualPath,
   OKF_VERSION,
+  type ParsedHeadingSection,
   parseFrontmatterFields,
   parseMarkdownSections,
   repairOkfFrontmatter,
@@ -78,6 +78,16 @@ import type {
   KbRunRecord,
 } from "../db/types.js";
 import type { JobQueue } from "../jobs/queue.js";
+import { makeStrongEtag, TieredCache } from "../lib/cache.js";
+import { getRequestContext } from "../lib/context.js";
+import { createLogger, type Logger, withSpan } from "../lib/logger.js";
+import type { MetricsRegistry } from "../lib/metrics.js";
+import {
+  buildPaginationMeta,
+  type PaginationMeta,
+  paginateItems,
+  type ParsedPaginationQuery,
+} from "../lib/pagination.js";
 import type { SectionIndexer } from "../rag/indexer.js";
 import { splitSourceText } from "../rag/splitter.js";
 import {
@@ -143,6 +153,9 @@ export class KbService {
   readonly indexer: SectionIndexer;
   readonly claimsService: ClaimsService;
   readonly jobQueue: JobQueue;
+  readonly cache: TieredCache;
+  private readonly logger: Logger;
+  private readonly metrics?: MetricsRegistry;
   private onLocalJobQueued?: () => void;
 
   constructor(deps: {
@@ -153,6 +166,9 @@ export class KbService {
     indexer: SectionIndexer;
     claimsService: ClaimsService;
     jobQueue: JobQueue;
+    cache?: TieredCache;
+    logger?: Logger;
+    metrics?: MetricsRegistry;
   }) {
     this.db = deps.db;
     this.config = deps.config;
@@ -161,6 +177,30 @@ export class KbService {
     this.indexer = deps.indexer;
     this.claimsService = deps.claimsService;
     this.jobQueue = deps.jobQueue;
+    this.cache =
+      deps.cache ??
+      new TieredCache({
+        maxEntries: deps.config.cacheMaxEntries,
+        defaultTtlSec: deps.config.cacheTtlSec,
+      });
+    this.logger = deps.logger ?? createLogger(deps.config.logLevel);
+    this.metrics = deps.metrics;
+  }
+
+  async getKbVersionTag(kb: KnowledgeBase): Promise<string> {
+    const headSha = await this.storageManager.getCachedHeadSha(kb.id);
+    return `${headSha}:${kb.updatedAt}`;
+  }
+
+  async computeKbEtag(
+    auth: AuthContext,
+    kbId: string,
+    ...qualifiers: readonly string[]
+  ): Promise<{ kb: KnowledgeBase; versionTag: string; etag: string }> {
+    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const versionTag = await this.getKbVersionTag(kb);
+    const etag = makeStrongEtag(kb.id, versionTag, ...qualifiers);
+    return { kb, versionTag, etag };
   }
 
   setOnLocalJobQueued(handler: () => void): void {
@@ -175,6 +215,7 @@ export class KbService {
     resourceId: string | null,
     metadata: Record<string, unknown> = {},
   ): Promise<void> {
+    const traceCtx = getRequestContext();
     const entry: AuditLogRecord = {
       id: `aud_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
       workspaceId,
@@ -183,7 +224,8 @@ export class KbService {
       action,
       resourceType,
       resourceId,
-      requestId: auth.requestId ?? null,
+      requestId: auth.requestId ?? traceCtx?.requestId ?? null,
+      traceId: auth.traceId ?? traceCtx?.traceId ?? null,
       metadata,
       createdAt: new Date().toISOString(),
     };
@@ -199,6 +241,52 @@ export class KbService {
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
     return this.db.listAuditLogs(wsId, limit);
+  }
+
+  async listAuditLogsPaginated(
+    auth: AuthContext,
+    wsId: string,
+    query: ParsedPaginationQuery,
+  ): Promise<{ logs: AuditLogRecord[]; pagination: PaginationMeta }> {
+    assertWorkspaceAccess(auth, wsId, "admin");
+    const workspace = await this.db.getWorkspace(wsId);
+    if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+
+    if (!query.q && (!query.sortBy || query.sortBy === "createdAt")) {
+      const [total, logs] = await Promise.all([
+        this.db.countAuditLogs(wsId),
+        this.db.listAuditLogs(
+          wsId,
+          query.pageSize,
+          query.offset,
+          query.sortOrder,
+        ),
+      ]);
+      return {
+        logs,
+        pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+      };
+    }
+
+    const all = await this.db.listAuditLogs(wsId, 200, 0, query.sortOrder);
+    const { items, pagination } = paginateItems(all, query, {
+      filterText: (entry) =>
+        [
+          entry.action,
+          entry.resourceType,
+          entry.resourceId ?? "",
+          entry.actorRole,
+          entry.requestId ?? "",
+          entry.traceId ?? "",
+        ].join(" "),
+      sorters: {
+        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
+        action: (a, b) => a.action.localeCompare(b.action),
+        resourceType: (a, b) => a.resourceType.localeCompare(b.resourceType),
+      },
+      defaultSortBy: "createdAt",
+    });
+    return { logs: items, pagination };
   }
 
   // --- Workspaces & RBAC ---
@@ -473,18 +561,46 @@ export class KbService {
   // --- OKF Pages, History, Diff, Rollback, Graph, Export, Claims ---
 
   async listPages(auth: AuthContext, kbId: string): Promise<OkfPageSummary[]> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
-    const storage = this.storageManager.getKbStorage(kbId);
-    const paths = await listWikiConceptPaths(storage, "/");
-    const pages = await Promise.all(
-      paths.map(async (virtualPath) => {
-        const markdown = await storage.read(virtualPath);
-        const full = buildOkfPage(virtualPath, markdown);
-        const { markdown: _omitted, ...summary } = full;
-        return summary;
-      }),
-    );
-    return pages;
+    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const versionTag = await this.getKbVersionTag(kb);
+    const cacheKey = `pages:${kbId}:${versionTag}`;
+    return this.cache.getOrSet(cacheKey, async () => {
+      const storage = this.storageManager.getKbStorage(kbId);
+      const paths = await listWikiConceptPaths(storage, "/");
+      return Promise.all(
+        paths.map(async (virtualPath) => {
+          const markdown = await storage.read(virtualPath);
+          const full = buildOkfPage(virtualPath, markdown);
+          const { markdown: _omitted, ...summary } = full;
+          return summary;
+        }),
+      );
+    });
+  }
+
+  private async getCachedPageRecord(
+    kb: KnowledgeBase,
+    relative: string,
+  ): Promise<{
+    page: OkfPage;
+    validation: FrontmatterValidation;
+    parsedSections: ParsedHeadingSection[];
+  }> {
+    const versionTag = await this.getKbVersionTag(kb);
+    const cacheKey = `page:${kb.id}:${versionTag}:${relative}`;
+    return this.cache.getOrSet(cacheKey, async () => {
+      const storage = this.storageManager.getKbStorage(kb.id);
+      if (!(await storage.exists(relative))) {
+        throw notFound(
+          `Page "${relative}" not found in knowledge base "${kb.id}".`,
+        );
+      }
+      const markdown = await storage.read(relative);
+      const page = buildOkfPage(relative, markdown);
+      const validation = validateOkfFrontmatter(markdown);
+      const parsedSections = parseMarkdownSections(markdown);
+      return { page, validation, parsedSections };
+    });
   }
 
   async getPageContent(
@@ -496,17 +612,9 @@ export class KbService {
     claims: InspectedClaim[];
     validation: FrontmatterValidation;
   }> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
     const relative = normalizePagePath(rawPath);
-    const storage = this.storageManager.getKbStorage(kbId);
-    if (!(await storage.exists(relative))) {
-      throw notFound(
-        `Page "${relative}" not found in knowledge base "${kbId}".`,
-      );
-    }
-    const markdown = await storage.read(relative);
-    const page = buildOkfPage(relative, markdown);
-    const validation = validateOkfFrontmatter(markdown);
+    const { page, validation } = await this.getCachedPageRecord(kb, relative);
     const { claims } = await this.claimsService.inspectPageClaims(
       kbId,
       relative,
@@ -541,7 +649,7 @@ export class KbService {
     const validation = validateOkfFrontmatter(finalMarkdown);
 
     const storage = await this.storageManager.initializeKbStorage(kbId);
-    await storage.runBatch(
+    const { revision } = await storage.runBatch(
       input.commitMessage ?? `Update ${relative}`,
       async (fsBackend) => {
         await fsBackend.write(relative, finalMarkdown);
@@ -556,6 +664,9 @@ export class KbService {
         ...(input.authorEmail ? { authorEmail: input.authorEmail } : {}),
       },
     );
+    if (revision?.sha) {
+      this.storageManager.setHeadSha(kbId, revision.sha);
+    }
 
     const storedMarkdown = await storage.read(relative);
     await this.indexer.indexPage(kb, relative, storedMarkdown);
@@ -588,7 +699,7 @@ export class KbService {
       throw notFound(`Page "${relative}" not found.`);
     }
 
-    await storage.runBatch(
+    const { revision } = await storage.runBatch(
       `Delete ${relative}`,
       async (fsBackend) => {
         await fsBackend.delete(relative);
@@ -600,6 +711,9 @@ export class KbService {
       },
       { authorName: auth.actorName },
     );
+    if (revision?.sha) {
+      this.storageManager.setHeadSha(kbId, revision.sha);
+    }
 
     await this.indexer.deletePage(kbId, relative);
     await this.db.deletePageClaims(kbId, relative);
@@ -658,16 +772,22 @@ export class KbService {
     const relative = normalizePagePath(input.path);
     const storage = this.storageManager.getKbStorage(kbId);
 
+    let revisionSha: string;
     try {
-      await storage.rollback(relative, input.revisionSha, {
+      const revision = await storage.rollback(relative, input.revisionSha, {
         message: input.message,
         authorName: input.authorName ?? auth.actorName,
         authorEmail: input.authorEmail,
       });
+      revisionSha = revision.sha;
     } catch (error) {
       throw badRequest(errorMessage(error));
     }
 
+    this.storageManager.setHeadSha(kbId, revisionSha);
+    await this.db.updateKnowledgeBase(kbId, {
+      updatedAt: new Date().toISOString(),
+    });
     const markdown = await storage.read(relative);
     await this.indexer.indexPage(kb, relative, markdown);
     await this.recordAudit(
@@ -683,10 +803,14 @@ export class KbService {
 
   async getGraph(auth: AuthContext, kbId: string): Promise<WikiGraph> {
     const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
-    const storage = this.storageManager.getKbStorage(kbId);
-    return buildGraphFromStorage(storage, {
-      rootName: kb.name,
-      rootPath: "/",
+    const versionTag = await this.getKbVersionTag(kb);
+    const cacheKey = `graph:${kbId}:${versionTag}`;
+    return this.cache.getOrSet(cacheKey, async () => {
+      const storage = this.storageManager.getKbStorage(kbId);
+      return buildGraphFromStorage(storage, {
+        rootName: kb.name,
+        rootPath: "/",
+      });
     });
   }
 
@@ -698,35 +822,39 @@ export class KbService {
     kbId: string;
     files: Array<{ path: string; content: string }>;
   }> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
-    const storage = await this.storageManager.initializeKbStorage(kbId);
-    const files: Array<{ path: string; content: string }> = [];
+    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const versionTag = await this.getKbVersionTag(kb);
+    const cacheKey = `export:${kbId}:${versionTag}`;
+    return this.cache.getOrSet(cacheKey, async () => {
+      const storage = await this.storageManager.initializeKbStorage(kbId);
+      const files: Array<{ path: string; content: string }> = [];
 
-    const walk = async (dirPath: string): Promise<void> => {
-      const entries = await storage.list(dirPath);
-      for (const entry of entries) {
-        const name = path.posix.basename(entry.path);
-        if (!name || name.startsWith(".")) continue;
-        if (entry.isDir) {
-          await walk(entry.path);
-        } else if (name.toLowerCase().endsWith(".md")) {
-          const content = await storage.read(entry.path);
-          files.push({
-            path: entry.path.replace(/^\/+/u, ""),
-            content,
-          });
+      const walk = async (dirPath: string): Promise<void> => {
+        const entries = await storage.list(dirPath);
+        for (const entry of entries) {
+          const name = path.posix.basename(entry.path);
+          if (!name || name.startsWith(".")) continue;
+          if (entry.isDir) {
+            await walk(entry.path);
+          } else if (name.toLowerCase().endsWith(".md")) {
+            const content = await storage.read(entry.path);
+            files.push({
+              path: entry.path.replace(/^\/+/u, ""),
+              content,
+            });
+          }
         }
-      }
-    };
+      };
 
-    await walk("/");
-    files.sort((a, b) => a.path.localeCompare(b.path));
+      await walk("/");
+      files.sort((a, b) => a.path.localeCompare(b.path));
 
-    return {
-      okfVersion: OKF_VERSION,
-      kbId,
-      files,
-    };
+      return {
+        okfVersion: OKF_VERSION,
+        kbId,
+        files,
+      };
+    });
   }
 
   async getClaims(
@@ -760,22 +888,68 @@ export class KbService {
       ...(input.filename ? { filename: input.filename } : {}),
     };
 
-    const fetched = await fetchSourceContent({
-      type: input.type,
-      name: input.name,
-      kbId,
-      sourceId,
-      uri: input.uri,
-      filename: input.filename,
-      content: input.content,
-      contentBase64: input.contentBase64,
-      rawBytes: input.rawBytes,
-      mimeType: input.mimeType,
-      config,
-      dataDir: this.config.dataDir,
-      docreaderUrl: this.config.docreaderUrl,
-      requestId: auth.requestId,
-    });
+    const rawSha256 = computeUploadRawHash(input);
+    let deduplicatedFrom: string | undefined;
+    let fetched: Awaited<ReturnType<typeof fetchSourceContent>> | null = null;
+
+    if (input.type === "upload" && rawSha256) {
+      const existingMatch = await this.findReusableUploadSource(
+        kbId,
+        rawSha256,
+      );
+      if (existingMatch) {
+        const storedDoc = await this.storageManager.readSourceDocument(
+          kbId,
+          existingMatch.id,
+        );
+        if (storedDoc) {
+          deduplicatedFrom = existingMatch.id;
+          fetched = {
+            markdown: storedDoc.markdown,
+            pages: storedDoc.pages,
+            contentHash: storedDoc.contentHash,
+            uri: input.uri ?? `doc://${sourceId}`,
+            mimeType:
+              typeof existingMatch.metadata.mimeType === "string"
+                ? existingMatch.metadata.mimeType
+                : (input.mimeType ?? "text/markdown"),
+            metadata: {
+              ...existingMatch.metadata,
+              deduplicatedFrom: existingMatch.id,
+              rawSha256,
+            },
+          };
+        }
+      }
+    }
+
+    if (!fetched) {
+      fetched = await withSpan(
+        this.logger,
+        "docreader.parse",
+        { kbId, sourceId, sourceType: input.type, name: input.name },
+        () =>
+          fetchSourceContent({
+            type: input.type,
+            name: input.name,
+            kbId,
+            sourceId,
+            uri: input.uri,
+            filename: input.filename,
+            content: input.content,
+            contentBase64: input.contentBase64,
+            rawBytes: input.rawBytes,
+            mimeType: input.mimeType,
+            config,
+            dataDir: this.config.dataDir,
+            docreaderUrl: this.config.docreaderUrl,
+            requestId: auth.requestId,
+          }),
+      );
+      if (rawSha256) {
+        fetched.metadata = { ...fetched.metadata, rawSha256 };
+      }
+    }
 
     const splitChunks = await splitSourceText(fetched.markdown, {
       sourceId,
@@ -838,6 +1012,7 @@ export class KbService {
         chunkCount: splitChunks.length,
         objectStoreBackend: this.storageManager.objectStore.backend,
         ...(rawObjectKey ? { rawObjectKey } : {}),
+        ...(deduplicatedFrom ? { deduplicatedFrom } : {}),
       },
       lastSyncedAt: now,
       createdAt: now,
@@ -1015,6 +1190,7 @@ export class KbService {
 
     await this.db.upsertCompileJob(job);
     await this.db.saveCompileJobOptions(job.id, { ...params });
+    this.metrics?.recordJobQueued();
     await this.recordAudit(
       auth,
       kb.workspaceId,
@@ -1095,6 +1271,23 @@ export class KbService {
     initialJob: CompileJob,
     kb: KnowledgeBase,
     params: TriggerCompileParams,
+  ): Promise<void> {
+    const jobStart = performance.now();
+    await withSpan(
+      this.logger,
+      "kb.compile",
+      { jobId: initialJob.id, kbId: kb.id, mode: params.mode ?? "full" },
+      async () => {
+        await this.executeCompileJobInner(initialJob, kb, params, jobStart);
+      },
+    );
+  }
+
+  private async executeCompileJobInner(
+    initialJob: CompileJob,
+    kb: KnowledgeBase,
+    params: TriggerCompileParams,
+    jobStart: number,
   ): Promise<void> {
     let job: CompileJob = {
       ...initialJob,
@@ -1333,6 +1526,10 @@ export class KbService {
         message: `Compiled ${result.completedCount} page(s) and indexed ${finalized.sectionCount} H2 section(s)`,
         finishedAt: new Date().toISOString(),
       });
+      this.metrics?.recordJobOutcome(
+        "complete",
+        Math.round((performance.now() - jobStart) * 100) / 100,
+      );
     } catch (error) {
       await persistJob({
         status: "failed",
@@ -1341,6 +1538,10 @@ export class KbService {
         message: `Compile failed: ${errorMessage(error)}`,
         finishedAt: new Date().toISOString(),
       });
+      this.metrics?.recordJobOutcome(
+        "failed",
+        Math.round((performance.now() - jobStart) * 100) / 100,
+      );
     }
   }
 
@@ -1441,6 +1642,11 @@ export class KbService {
       { authorName: "OKF KB Compiler" },
     );
 
+    const revisionSha = revision?.sha ?? (await storage.getHeadSha());
+    if (revisionSha) {
+      this.storageManager.setHeadSha(kb.id, revisionSha);
+    }
+
     const { pageCount, sectionCount } = await this.indexer.reindexKnowledgeBase(
       kb,
       storage,
@@ -1451,7 +1657,7 @@ export class KbService {
     });
 
     return {
-      revisionSha: revision?.sha ?? (await storage.getHeadSha()),
+      revisionSha,
       pageCount,
       sectionCount,
     };
@@ -1526,6 +1732,22 @@ export class KbService {
     auth: AuthContext,
     params: SearchParams,
   ): Promise<KbSearchResponse> {
+    return withSpan(
+      this.logger,
+      "kb.search",
+      {
+        kbId: params.kbId,
+        mode: normalizeSearchMode(params.mode),
+        limit: params.limit,
+      },
+      async () => this.searchInner(auth, params),
+    );
+  }
+
+  private async searchInner(
+    auth: AuthContext,
+    params: SearchParams,
+  ): Promise<KbSearchResponse> {
     const requestedKbIds = Array.from(
       new Set([...(params.kbId ? [params.kbId] : []), ...(params.kbIds ?? [])]),
     );
@@ -1553,32 +1775,64 @@ export class KbService {
     const kbNameById = new Map(
       [...accessibleById.values()].map((kb) => [kb.id, kb.name]),
     );
+    const scopedKbs = kbIds
+      ? kbIds
+          .map((id) => accessibleById.get(id))
+          .filter((kb): kb is KnowledgeBase => kb !== undefined)
+      : [...accessibleById.values()];
+    const versionParts = await Promise.all(
+      scopedKbs
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map(async (kb) => `${kb.id}:${await this.getKbVersionTag(kb)}`),
+    );
+    const headShasHash = new Bun.CryptoHasher("sha256")
+      .update(versionParts.join("|"))
+      .digest("hex")
+      .slice(0, 16);
+    const mode = normalizeSearchMode(params.mode);
+    const queryHash = new Bun.CryptoHasher("sha256")
+      .update(
+        JSON.stringify({
+          q: params.query,
+          p: params.paths ?? [],
+          l: params.limit ?? null,
+          m: mode,
+        }),
+      )
+      .digest("hex")
+      .slice(0, 24);
+    const scopeKey = kbIds
+      ? `kbs:${[...kbIds].sort().join(",")}`
+      : `ws:${scopeWorkspaceId ?? "all"}`;
+    const cacheKey = `search:${scopeKey}:${headShasHash}:${queryHash}`;
 
-    const response = await this.indexer.search({
-      workspaceId: kbIds ? undefined : scopeWorkspaceId,
-      kbIds,
-      query: params.query,
-      paths: params.paths,
-      limit: params.limit,
-      mode: normalizeSearchMode(params.mode),
-      kbNameById,
-    });
+    return this.cache.getOrSet(cacheKey, () =>
+      this.indexer.search({
+        workspaceId: kbIds ? undefined : scopeWorkspaceId,
+        kbIds,
+        query: params.query,
+        paths: params.paths,
+        limit: params.limit,
+        mode,
+        kbNameById,
+      }),
+    );
+  }
 
-    // Enforce OKF status === current filter on returned results
-    const currentResults = [];
-    for (const result of response.results) {
-      const storage = this.storageManager.getKbStorage(result.kbId);
-      if (!(await storage.exists(result.page))) continue;
-      const markdown = await storage.read(result.page);
-      const fields = parseFrontmatterFields(markdown);
-      if (!isCurrentOkfStatus(fields?.status)) continue;
-      currentResults.push(result);
-    }
-
-    return {
-      results: currentResults,
-      total: currentResults.length,
-    };
+  private async findReusableUploadSource(
+    kbId: string,
+    rawSha256: string,
+  ): Promise<DataSource | null> {
+    const direct = await this.db.findDataSourceByContentHash(kbId, rawSha256);
+    if (direct) return direct;
+    const sources = await this.db.listDataSources(kbId);
+    return (
+      sources.find(
+        (candidate) =>
+          candidate.status === "ready" &&
+          candidate.metadata.rawSha256 === rawSha256,
+      ) ?? null
+    );
   }
 
   async readSections(
@@ -1590,20 +1844,34 @@ export class KbService {
       includeProvenance?: boolean;
     },
   ): Promise<KbReadResponse> {
-    await this.requireKnowledgeBase(auth, input.kbId, "viewer");
-    const relative = normalizePagePath(input.page);
-    const storage = this.storageManager.getKbStorage(input.kbId);
-    if (!(await storage.exists(relative))) {
-      throw notFound(`Page "${relative}" not found in KB "${input.kbId}".`);
-    }
+    return withSpan(
+      this.logger,
+      "kb.read",
+      {
+        kbId: input.kbId,
+        page: input.page,
+        sectionCount: input.sections.length,
+      },
+      async () => this.readSectionsInner(auth, input),
+    );
+  }
 
-    const markdown = await storage.read(relative);
-    const fields = parseFrontmatterFields(markdown) ?? {};
-    const title =
-      typeof fields.title === "string" && fields.title.trim()
-        ? fields.title.trim()
-        : undefined;
-    const parsedSections = parseMarkdownSections(markdown);
+  private async readSectionsInner(
+    auth: AuthContext,
+    input: {
+      kbId: string;
+      page: string;
+      sections: string[];
+      includeProvenance?: boolean;
+    },
+  ): Promise<KbReadResponse> {
+    const kb = await this.requireKnowledgeBase(auth, input.kbId, "viewer");
+    const relative = normalizePagePath(input.page);
+    const { page, parsedSections } = await this.getCachedPageRecord(
+      kb,
+      relative,
+    );
+    const title = page.title;
     const byAnchor = new Map(
       parsedSections.map((section) => [section.anchor.toLowerCase(), section]),
     );
@@ -1640,10 +1908,9 @@ export class KbService {
 
     let provenance: KbReadProvenance | undefined;
     if (input.includeProvenance) {
-      const sources = extractOkfSources(fields.sources);
       const pageClaims = await this.db.getPageClaims(input.kbId, relative);
       provenance = {
-        sources,
+        sources: page.sources,
         claims: (pageClaims?.claims ?? []).map((claim) => ({
           id: claim.id,
           statement: claim.statement,
@@ -2338,6 +2605,22 @@ function mapAgentStreamEvent(event: KbQaStreamEvent): KbAskStreamEvent {
         mode: event.mode,
       };
   }
+}
+
+function computeUploadRawHash(input: IngestSourceParams): string | null {
+  if (input.type !== "upload") return null;
+  if (input.rawBytes) {
+    return new Bun.CryptoHasher("sha256").update(input.rawBytes).digest("hex");
+  }
+  if (input.contentBase64) {
+    return new Bun.CryptoHasher("sha256")
+      .update(Buffer.from(input.contentBase64, "base64"))
+      .digest("hex");
+  }
+  if (input.content !== undefined) {
+    return new Bun.CryptoHasher("sha256").update(input.content).digest("hex");
+  }
+  return null;
 }
 
 function toRecord(value: unknown): Record<string, unknown> {

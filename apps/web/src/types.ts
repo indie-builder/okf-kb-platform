@@ -132,6 +132,16 @@ export interface HealthReadyResponse {
   };
 }
 
+export interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  hasNext: boolean;
+  hasPrev: boolean;
+  nextCursor: string | null;
+}
+
 export interface AuditLog {
   id: string;
   workspaceId: string;
@@ -141,8 +151,14 @@ export interface AuditLog {
   resourceType: string;
   resourceId: string | null;
   requestId: string | null;
+  traceId?: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
+}
+
+export interface AuditLogListResponse {
+  logs: AuditLog[];
+  pagination?: PaginationMeta;
 }
 
 export interface ApiConfig {

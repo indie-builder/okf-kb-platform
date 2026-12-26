@@ -2,6 +2,7 @@ import type {
   ApiConfig,
   ApiKey,
   AuditLog,
+  AuditLogListResponse,
   CompileJob,
   CreateApiKeyInput,
   CreateKnowledgeBaseInput,
@@ -34,21 +35,30 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly requestId?: string;
+  readonly traceId?: string;
   readonly details: unknown;
 
   constructor(
     status: number,
     message: string,
-    options?: { code?: string; requestId?: string; details?: unknown },
+    options?: {
+      code?: string;
+      requestId?: string;
+      traceId?: string;
+      details?: unknown;
+    },
   ) {
-    const formatted = options?.requestId
-      ? `${message} [req: ${options.requestId}]`
-      : message;
+    const tags: string[] = [];
+    if (options?.requestId) tags.push(`req: ${options.requestId}`);
+    if (options?.traceId) tags.push(`trace: ${options.traceId}`);
+    const formatted =
+      tags.length > 0 ? `${message} [${tags.join(" | ")}]` : message;
     super(formatted);
     this.name = "ApiClientError";
     this.status = status;
     this.code = options?.code;
     this.requestId = options?.requestId;
+    this.traceId = options?.traceId;
     this.details = options?.details;
   }
 }
@@ -72,14 +82,37 @@ function buildHeaders(
   return headers;
 }
 
+function parseTraceIdFromHeader(
+  traceparent?: string | null,
+): string | undefined {
+  if (!traceparent) return undefined;
+  const parts = traceparent.trim().split("-");
+  if (parts.length >= 4 && /^[0-9a-f]{32}$/i.test(parts[1])) {
+    return parts[1];
+  }
+  return undefined;
+}
+
 function extractErrorInfo(
   payload: unknown,
   fallback: string,
   headerRequestId?: string | null,
-): { message: string; code?: string; requestId?: string; details?: unknown } {
+  headerTraceparent?: string | null,
+): {
+  message: string;
+  code?: string;
+  requestId?: string;
+  traceId?: string;
+  details?: unknown;
+} {
   const defaultReqId = headerRequestId?.trim() || undefined;
+  const defaultTraceId = parseTraceIdFromHeader(headerTraceparent);
   if (typeof payload === "string" && payload.trim()) {
-    return { message: payload.trim(), requestId: defaultReqId };
+    return {
+      message: payload.trim(),
+      requestId: defaultReqId,
+      traceId: defaultTraceId,
+    };
   }
   if (payload && typeof payload === "object") {
     const rec = payload as Record<string, unknown>;
@@ -87,6 +120,10 @@ function extractErrorInfo(
       typeof rec.requestId === "string" && rec.requestId.trim()
         ? rec.requestId.trim()
         : defaultReqId;
+    const topTraceId =
+      typeof rec.traceId === "string" && rec.traceId.trim()
+        ? rec.traceId.trim()
+        : defaultTraceId;
     if (rec.error && typeof rec.error === "object") {
       const nested = rec.error as Record<string, unknown>;
       const message =
@@ -101,12 +138,23 @@ function extractErrorInfo(
         typeof nested.requestId === "string" && nested.requestId.trim()
           ? nested.requestId.trim()
           : topReqId;
-      return { message, code, requestId, details: nested.details ?? payload };
+      const traceId =
+        typeof nested.traceId === "string" && nested.traceId.trim()
+          ? nested.traceId.trim()
+          : topTraceId;
+      return {
+        message,
+        code,
+        requestId,
+        traceId,
+        details: nested.details ?? payload,
+      };
     }
     if (typeof rec.error === "string" && rec.error.trim()) {
       return {
         message: rec.error.trim(),
         requestId: topReqId,
+        traceId: topTraceId,
         details: payload,
       };
     }
@@ -114,11 +162,17 @@ function extractErrorInfo(
       return {
         message: rec.message.trim(),
         requestId: topReqId,
+        traceId: topTraceId,
         details: payload,
       };
     }
   }
-  return { message: fallback, requestId: defaultReqId, details: payload };
+  return {
+    message: fallback,
+    requestId: defaultReqId,
+    traceId: defaultTraceId,
+    details: payload,
+  };
 }
 
 async function requestJson<T>(
@@ -162,10 +216,12 @@ async function requestJson<T>(
       parsed,
       `Request failed (${response.status})`,
       response.headers.get("x-request-id"),
+      response.headers.get("traceparent"),
     );
     throw new ApiClientError(response.status, info.message, {
       code: info.code,
       requestId: info.requestId,
+      traceId: info.traceId,
       details: info.details,
     });
   }
@@ -219,10 +275,12 @@ export async function getHealthReady(
     parsed ?? text,
     `Health probe failed (${response.status})`,
     response.headers.get("x-request-id"),
+    response.headers.get("traceparent"),
   );
   throw new ApiClientError(response.status, info.message, {
     code: info.code,
     requestId: info.requestId,
+    traceId: info.traceId,
     details: info.details,
   });
 }
@@ -230,14 +288,25 @@ export async function getHealthReady(
 export async function listAuditLogs(
   config: ApiConfig,
   workspaceId: string,
-  limit = 50,
-): Promise<AuditLog[]> {
-  const query = new URLSearchParams({ limit: String(limit) }).toString();
-  const data = await requestJson<{ logs?: AuditLog[] } | AuditLog[]>(
+  options: { page?: number; pageSize?: number } = {},
+): Promise<AuditLogListResponse> {
+  const page = options.page ?? 1;
+  const pageSize = options.pageSize ?? 25;
+  const query = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+  }).toString();
+  const data = await requestJson<AuditLogListResponse | AuditLog[]>(
     config,
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/audit-logs?${query}`,
   );
-  return Array.isArray(data) ? data : (data.logs ?? []);
+  if (Array.isArray(data)) {
+    return { logs: data };
+  }
+  return {
+    logs: data.logs ?? [],
+    pagination: data.pagination,
+  };
 }
 
 export async function listWorkspaces(config: ApiConfig): Promise<Workspace[]> {
@@ -683,10 +752,12 @@ export async function streamAsk(
       parsed,
       `Ask request failed (${response.status})`,
       response.headers.get("x-request-id"),
+      response.headers.get("traceparent"),
     );
     throw new ApiClientError(response.status, info.message, {
       code: info.code,
       requestId: info.requestId,
+      traceId: info.traceId,
       details: info.details,
     });
   }

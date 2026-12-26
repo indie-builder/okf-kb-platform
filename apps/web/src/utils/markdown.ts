@@ -1,26 +1,26 @@
 import { Marked, Renderer } from "marked";
 
 export const OKF_TYPE_PALETTE = [
-  "#2563eb",
-  "#0d9488",
-  "#d97706",
-  "#7c3aed",
-  "#dc2626",
-  "#0284c7",
-  "#059669",
-  "#db2777",
+  "#3782FF",
+  "#00C352",
+  "#4A7FF3",
+  "#F59E0B",
+  "#7C3AED",
+  "#0EA5E9",
+  "#D92D20",
+  "#EC4899",
 ] as const;
 
 const KNOWN_TYPE_COLORS: Record<string, string> = {
-  Section: "#0284c7",
-  Overview: "#2563eb",
-  Reference: "#0d9488",
-  Guide: "#059669",
-  Concept: "#7c3aed",
-  Architecture: "#4f46e5",
-  Tutorial: "#d97706",
-  Runbook: "#dc2626",
-  API: "#0891b2",
+  Section: "#4A7FF3",
+  Overview: "#3782FF",
+  Reference: "#00C352",
+  Guide: "#10B981",
+  Concept: "#7C3AED",
+  Architecture: "#256FE8",
+  Tutorial: "#F59E0B",
+  Runbook: "#D92D20",
+  API: "#0EA5E9",
 };
 
 export function colorForType(

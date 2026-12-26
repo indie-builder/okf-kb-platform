@@ -108,3 +108,52 @@ The Bun server supports three deployment roles controlled by `SERVER_ROLE`:
 - `SERVER_ROLE=worker`: Runs the background job poller against Postgres/Redis (`Bun.SQL` / `Bun.RedisClient`) without binding a public HTTP port, executing `pending` compile jobs over shared `DATA_DIR` / Git storage.
 
 Both roles handle `SIGINT` and `SIGTERM` gracefully by draining active HTTP requests and in-flight jobs before closing database and Redis connections.
+
+## Universal Backend Foundations
+
+To keep every endpoint, background job, and microservice consistent without pulling in heavy external APM SDKs yet, the platform implements a unified set of production backend primitives:
+
+- **W3C `traceparent` & `AsyncLocalStorage` Trace-Ready Logging**:
+  - Every incoming HTTP request parses or generates a W3C `traceparent` (`00-<32hex traceId>-<16hex spanId>-<2hex flags>`) and `X-Request-Id`, binds `{ requestId, traceId, spanId, parentSpanId, workspaceId, actorKeyId, actorRole }` into `AsyncLocalStorage`, and echoes `X-Request-Id`, `traceparent`, and `X-API-Version: v1` on responses.
+  - `traceparent` and `X-Request-Id` are forwarded downstream to `services/docreader`, which parses/echoes `traceparent` and emits matching `traceId`/`spanId` fields in its structured JSON logs.
+  - The structured logger automatically attaches static service metadata (`service`, `role`, `version`, `pid`) plus active `AsyncLocalStorage` trace fields, supports `LOG_FORMAT=json|pretty` and optional NDJSON persistence via `LOG_FILE`, and records child operations (`kb.compile`, `kb.search`, `kb.read`, `docreader.parse`, `db.migrate`) via `withSpan(...)` (`event: "span"`).
+  - Lightweight in-memory route/job counters and bounded latency samples (p50/p95) emit structured `event: "metrics_snapshot"` log entries every `METRICS_LOG_INTERVAL_MS` and on graceful shutdown—ready for future Prometheus/OTel or log-pipeline ingestion with zero external collector dependency today.
+  - Process-level `unhandledRejection` and `uncaughtException` handlers log structured fatal records before shutdown.
+- **Deep Sensitive-Field Redaction**:
+  - Both the Bun server logger and Python `docreader` logger recursively redact values under sensitive keys (`authorization`, `cookie`, `password`, `passwd`, `secret`, `token`, `api_key`, `access_key`, `private_key`) to `"[REDACTED]"` before serialization.
+- **Centralized `AppError` & Error Taxonomy**:
+  - All expected failures throw typed `AppError` instances mapped to canonical error codes (`bad_request`, `validation_error`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `payload_too_large`, `unprocessable_entity`, `rate_limited`, `bad_gateway`, `service_unavailable`, `gateway_timeout`, `internal_error`).
+  - A centralized Hono error normalizer converts `ZodError` (`400 validation_error`), malformed JSON (`400 bad_request`), and SQLite/PostgreSQL unique/foreign-key constraint errors (`409 conflict` / `400 bad_request`) into `{ error: { code, message, requestId, traceId, details? } }`. Unexpected `500 internal_error` stack traces are logged server-side only and never leaked to clients.
+- **Universal Pagination, Sorting & Filtering**:
+  - All 8 list endpoints share a single pagination parser (`page`, `pageSize` 1–100, backwards-compatible `limit`/`offset`, opaque base64url `cursor`, `sortBy`, `sortOrder: asc|desc`, and case-insensitive `q`) and return a uniform `pagination` metadata object (`{ page, pageSize, total, totalPages, hasNext, hasPrev, nextCursor }`) alongside existing collection keys.
+- **Fail-Fast Environment Validation**:
+  - `loadConfig` validates all environment variables via Zod on startup and fails immediately on invalid ports/URLs, `STORAGE_MODE=postgres` without `DATABASE_URL`, `S3_BUCKET` without credentials, or `NODE_ENV=production` + `AUTH_REQUIRED=true` using the default `API_KEY_SECRET`.
+- **Idempotency, Payload Limits, Timeouts, CORS & Proxy Trust**:
+  - `Idempotency-Key` on `POST` mutations computes a SHA-256 request fingerprint (`method + path + body`), caches responses in memory or `Bun.RedisClient` for `IDEMPOTENCY_TTL_SEC`, replays with `Idempotency-Replayed: true`, and returns `409 conflict` if reused with a different payload.
+  - Body-size guards enforce `MAX_JSON_BODY_BYTES` (default 2 MiB) and `MAX_UPLOAD_BYTES` (default 25 MiB), returning `413 payload_too_large`; request timeouts enforce `REQUEST_TIMEOUT_MS` (default 30s -> `504 gateway_timeout`), automatically bypassing long-lived SSE `/api/v1/ask` and `/mcp` streams.
+  - `CORS_ORIGINS` configures an explicit comma-separated origin allowlist, and `TRUST_PROXY=true` opts into trusting `X-Forwarded-For` for IP-based rate limiting.
+
+## Performance Architecture (100x Read / Search / Index Design)
+
+Every hot path is engineered to avoid redundant disk I/O, repeated Git subprocesses, full-table scans, and unnecessary embedding API round-trips:
+
+- **Versioned Two-Tier Cache (`kbId:headSha`) & Strong HTTP `ETag` / `304`**:
+  - `StorageManager` tracks an atomic in-memory `headSha` per Knowledge Base updated on every commit, write, delete, or rollback, eliminating `git rev-parse HEAD` subprocesses on hot reads.
+  - `TieredCache` pairs a bounded L1 in-memory LRU (`CACHE_MAX_ENTRIES`, `CACHE_TTL_SEC`) with an optional L2 `Bun.RedisClient` JSON layer.
+  - Cache keys include the KB's current `headSha` (`pages:${kbId}:${headSha}`, `graph:${kbId}:${headSha}`, `page:${kbId}:${headSha}:${path}`, `search:${scopeKey}:${headShasHash}:${queryHash}`), guaranteeing zero stale reads with instant invalidation on any content commit.
+  - Query embeddings are cached by `emb:${model}:${querySha256}` so repeated semantic queries skip external embedding API calls.
+  - `GET /api/v1/kbs/:kbId/pages`, `/pages/content`, `/graph`, and `/export/okf` emit strong `ETag` headers (`Cache-Control: private, no-cache`) and return `304 Not Modified` on matching `If-None-Match`.
+- **SQLite Extreme Tuning & Chinese Trigram FTS5**:
+  - `bun:sqlite` opens with `WAL` journaling, `synchronous = NORMAL`, 256 MiB `mmap_size`, 64 MiB `cache_size`, and in-memory `temp_store`.
+  - Alongside Porter/Unicode61 `sections_fts`, a dedicated `sections_trigram_fts` (`tokenize='trigram'`) virtual table is kept transactionally synchronized so CJK queries (`>= 3` characters) run indexed FTS5 `MATCH` lookups instead of `O(N)` `LIKE` table scans.
+  - Multi-page compile reindexing commits in a single SQLite transaction (`replaceKbSectionsBatch`).
+- **PostgreSQL / ParadeDB HNSW, Covering Indexes & Pooling**:
+  - ParadeDB PostgreSQL migrations add covering B-tree indexes across `(kb_id, page_path)`, `(kb_id, content_hash)`, `(workspace_id, created_at DESC)`, and `(kb_id, sha256)`, plus a `pgvector` HNSW cosine index (`m = 16`, `ef_construction = 64`), with `Bun.SQL` pool size controlled by `DB_POOL_MAX`.
+- **Incremental Indexing, Batch Git Commits & Deduplicated Ingestion**:
+  - Each H2 section is fingerprinted with `Bun.CryptoHasher("sha256")`; unchanged `contentHash`es reuse persisted embeddings while changed sections embed in batches of 64.
+  - Re-ingested sources with matching `(kbId, sha256)` reuse already-parsed Markdown, and full compile runs coalesce page writes and OKF finalization into minimal atomic Git commits (`GitOkfStorage.runBatch`).
+- **Frontmatter, Docreader & UI Efficiency**:
+  - `packages/okf-core` uses Bun 1.5's native Zig `Bun.YAML.parse` on safe frontmatter read paths (with strict `yaml` fallback).
+  - `services/docreader` defaults to C/C++ **PyMuPDF** and scales horizontally across cores via `DOCREADER_WORKERS`.
+  - `apps/web`'s Canvas 2D knowledge graph auto-sleeps its `requestAnimationFrame` physics loop once layout energy converges (0% idle CPU on large graphs), waking immediately on user interaction.
+  - Reproducible cold vs. warm vs. `304` measurements on a 300-page / 1,200-section KB are automated via `bun run bench` (`make bench`).

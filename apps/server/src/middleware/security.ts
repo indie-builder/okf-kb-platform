@@ -18,6 +18,7 @@ export function createSecurityHeadersMiddleware(): MiddlewareHandler<{
 
 export interface RateLimitOptions {
   limitRpm: number;
+  trustProxy: boolean;
   getRedis: () => RedisClient | null;
 }
 
@@ -92,7 +93,7 @@ export function createRateLimitMiddleware(
     }
 
     const now = Date.now();
-    const subjectKey = deriveRateLimitKey(c.req.raw);
+    const subjectKey = deriveRateLimitKey(c.req.raw, options.trustProxy);
     const redis = options.getRedis();
     const result =
       (redis ? await checkRedis(redis, subjectKey, now) : null) ??
@@ -108,9 +109,10 @@ export function createRateLimitMiddleware(
       return c.json(
         {
           error: {
-            code: "rate_limit_exceeded",
+            code: "rate_limited",
             message: `Rate limit exceeded (${options.limitRpm} requests/min). Retry after ${result.retryAfterSec}s.`,
             requestId: c.get("requestId"),
+            traceId: c.get("traceId"),
           },
         },
         429,
@@ -121,7 +123,7 @@ export function createRateLimitMiddleware(
   };
 }
 
-function deriveRateLimitKey(request: Request): string {
+function deriveRateLimitKey(request: Request, trustProxy: boolean): string {
   const auth = request.headers.get("authorization")?.trim();
   const apiKey = request.headers.get("x-api-key")?.trim();
   const credential = auth || apiKey;
@@ -132,10 +134,15 @@ function deriveRateLimitKey(request: Request): string {
       .slice(0, 24);
     return `key:${digest}`;
   }
-  const forwarded = request.headers
-    .get("x-forwarded-for")
-    ?.split(",")[0]
-    ?.trim();
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  return `ip:${forwarded || realIp || "local"}`;
+  if (trustProxy) {
+    const forwarded = request.headers
+      .get("x-forwarded-for")
+      ?.split(",")[0]
+      ?.trim();
+    const realIp = request.headers.get("x-real-ip")?.trim();
+    if (forwarded || realIp) {
+      return `ip:${forwarded || realIp}`;
+    }
+  }
+  return "ip:direct";
 }

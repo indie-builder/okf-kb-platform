@@ -18,6 +18,7 @@ export class StorageManager {
   readonly dataDir: string;
   readonly objectStore: ObjectStore;
   private readonly storages = new Map<string, GitOkfStorage>();
+  private readonly headShaCache = new Map<string, string>();
 
   constructor(dataDir: string, objectStore?: ObjectStore) {
     this.dataDir = path.resolve(dataDir);
@@ -61,17 +62,41 @@ export class StorageManager {
     await storage.ensureInitialized();
     const hasIndex = await storage.exists("index.md");
     if (!hasIndex) {
-      await storage.writeAndCommit(
+      const revision = await storage.writeAndCommit(
         "index.md",
         `---\nokf_version: ${JSON.stringify(OKF_VERSION)}\n---\n\n# Files\n`,
         { message: "Initialize OKF v0.3 knowledge base" },
       );
+      if (revision?.sha) {
+        this.headShaCache.set(kbId, revision.sha);
+      }
     }
     return storage;
   }
 
+  async getCachedHeadSha(kbId: string): Promise<string> {
+    const cached = this.headShaCache.get(kbId);
+    if (cached !== undefined) return cached;
+    const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
+    this.headShaCache.set(kbId, sha);
+    return sha;
+  }
+
+  setHeadSha(kbId: string, sha: string | null | undefined): void {
+    if (sha) {
+      this.headShaCache.set(kbId, sha);
+    } else {
+      this.headShaCache.delete(kbId);
+    }
+  }
+
+  invalidateHeadSha(kbId: string): void {
+    this.headShaCache.delete(kbId);
+  }
+
   async removeKbStorage(kbId: string): Promise<void> {
     this.storages.delete(kbId);
+    this.headShaCache.delete(kbId);
     await Promise.all([
       rm(this.kbRootDir(kbId), { recursive: true, force: true }),
       rm(path.join(this.dataDir, "repos", kbId), {

@@ -385,6 +385,52 @@ class TestDocreaderFastApi(unittest.TestCase):
         ready_body = ready.json()
         self.assertEqual(ready_body["status"], "ok")
         self.assertGreater(ready_body["max_upload_bytes"], 0)
+        self.assertRegex(
+            ready.headers.get("traceparent", ""),
+            r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+        )
+
+    def test_traceparent_propagation_and_redaction(self) -> None:
+        from app.main import redact_log_value
+
+        incoming_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
+        incoming_parent = "00f067aa0ba902b7"
+        incoming_tp = f"00-{incoming_trace_id}-{incoming_parent}-01"
+        resp = self.client.get(
+            "/health/live",
+            headers={"traceparent": incoming_tp, "X-Request-Id": "req-trace-1"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        echoed_tp = resp.headers.get("traceparent", "")
+        parts = echoed_tp.split("-")
+        self.assertEqual(len(parts), 4)
+        self.assertEqual(parts[0], "00")
+        self.assertEqual(parts[1], incoming_trace_id)
+        self.assertEqual(len(parts[2]), 16)
+        self.assertNotEqual(parts[2], incoming_parent)
+        self.assertEqual(parts[3], "01")
+
+        redacted = redact_log_value(
+            {
+                "authorization": "Bearer secret-jwt",
+                "nested": {
+                    "api_key": "okf_secret",
+                    "password": "pw",
+                    "token": "tok",
+                    "clientSecret": "shh",
+                    "safe": "visible",
+                },
+                "items": [{"access_token": "abc"}, {"ok": True}],
+            }
+        )
+        self.assertEqual(redacted["authorization"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["api_key"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["password"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["token"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["clientSecret"], "[REDACTED]")
+        self.assertEqual(redacted["nested"]["safe"], "visible")
+        self.assertEqual(redacted["items"][0]["access_token"], "[REDACTED]")
+        self.assertTrue(redacted["items"][1]["ok"])
 
     def test_upload_size_limit_413(self) -> None:
         from fastapi.testclient import TestClient

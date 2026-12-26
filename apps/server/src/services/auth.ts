@@ -9,6 +9,7 @@ import type {
 } from "@okf-kb/shared";
 import type { ServerConfig } from "../config.js";
 import type { DatabaseStore } from "../db/types.js";
+import { updateRequestContext } from "../lib/context.js";
 import { forbidden, unauthorized } from "./errors.js";
 
 export const DEFAULT_WORKSPACE_ID = "ws-default";
@@ -31,11 +32,13 @@ export interface AuthContext {
   apiKeyId?: string;
   actorName: string;
   requestId?: string;
+  traceId?: string;
 }
 
 export interface AppVariables {
   auth: AuthContext;
   requestId: string;
+  traceId: string;
 }
 
 export class AuthService {
@@ -210,7 +213,18 @@ export function createAuthMiddleware(
   return async (c, next) => {
     const auth = await authService.resolveAuthContext(c.req.raw);
     const requestId = c.get("requestId");
-    c.set("auth", requestId ? { ...auth, requestId } : auth);
+    const traceId = c.get("traceId");
+    const enriched: AuthContext = {
+      ...auth,
+      ...(requestId ? { requestId } : {}),
+      ...(traceId ? { traceId } : {}),
+    };
+    c.set("auth", enriched);
+    updateRequestContext({
+      workspaceId: enriched.workspaceId,
+      actorKeyId: enriched.apiKeyId,
+      actorRole: enriched.role,
+    });
     await next();
   };
 }

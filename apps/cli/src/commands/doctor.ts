@@ -28,6 +28,7 @@ interface DoctorCheck {
   detail: string;
   latencyMs?: number;
   requestId?: string;
+  traceId?: string;
 }
 
 function formatSubsystem(
@@ -60,11 +61,16 @@ function formatSubsystem(
   };
 }
 
-function errorMetadata(error: unknown): { detail: string; requestId?: string } {
+function errorMetadata(error: unknown): {
+  detail: string;
+  requestId?: string;
+  traceId?: string;
+} {
   if (error instanceof CliError) {
     return {
       detail: error.message,
       ...(error.requestId ? { requestId: error.requestId } : {}),
+      ...(error.traceId ? { traceId: error.traceId } : {}),
     };
   }
   return { detail: error instanceof Error ? error.message : String(error) };
@@ -145,6 +151,7 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
       critical: true,
       detail: info.detail,
       ...(info.requestId ? { requestId: info.requestId } : {}),
+      ...(info.traceId ? { traceId: info.traceId } : {}),
     });
   }
 
@@ -174,6 +181,7 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
       detail: info.detail,
       latencyMs,
       ...(info.requestId ? { requestId: info.requestId } : {}),
+      ...(info.traceId ? { traceId: info.traceId } : {}),
     });
   }
 
@@ -198,6 +206,7 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
       critical: true,
       detail: info.detail,
       ...(info.requestId ? { requestId: info.requestId } : {}),
+      ...(info.traceId ? { traceId: info.traceId } : {}),
     });
   }
 

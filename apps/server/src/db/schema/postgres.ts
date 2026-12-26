@@ -76,29 +76,35 @@ export const knowledgeBases = pgTable(
   ],
 );
 
-export const dataSources = pgTable("data_sources", {
-  id: text("id").primaryKey(),
-  kbId: text("kb_id")
-    .notNull()
-    .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-  type: text("type").notNull(),
-  name: text("name").notNull(),
-  uri: text("uri"),
-  status: text("status").notNull(),
-  configJson: jsonb("config_json")
-    .$type<Record<string, unknown>>()
-    .notNull()
-    .default({}),
-  contentHash: text("content_hash"),
-  metadataJson: jsonb("metadata_json")
-    .$type<Record<string, unknown>>()
-    .notNull()
-    .default({}),
-  lastSyncedAt: text("last_synced_at"),
-  error: text("error"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
-});
+export const dataSources = pgTable(
+  "data_sources",
+  {
+    id: text("id").primaryKey(),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    name: text("name").notNull(),
+    uri: text("uri"),
+    status: text("status").notNull(),
+    configJson: jsonb("config_json")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    contentHash: text("content_hash"),
+    metadataJson: jsonb("metadata_json")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    lastSyncedAt: text("last_synced_at"),
+    error: text("error"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_data_sources_kb_sha256").on(table.kbId, table.contentHash),
+  ],
+);
 
 export const sourceChunks = pgTable("source_chunks", {
   id: text("id").primaryKey(),
@@ -141,6 +147,7 @@ export const compileJobs = pgTable(
   },
   (table) => [
     index("idx_compile_jobs_status_created").on(table.status, table.createdAt),
+    index("idx_compile_jobs_kb_created").on(table.kbId, table.createdAt),
   ],
 );
 
@@ -211,6 +218,7 @@ export const wikiSections = pgTable(
     prose: text("prose").notNull(),
     sourcePaths: jsonb("source_paths").$type<string[]>().notNull().default([]),
     excerpt: text("excerpt").notNull(),
+    contentHash: text("content_hash"),
     embeddingJson: jsonb("embedding_json").$type<number[] | null>(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -221,6 +229,8 @@ export const wikiSections = pgTable(
       table.section,
     ),
     index("idx_wiki_sections_ws_kb").on(table.workspaceId, table.kbId),
+    index("idx_wiki_sections_kb_page").on(table.kbId, table.page),
+    index("idx_wiki_sections_kb_hash").on(table.kbId, table.contentHash),
   ],
 );
 
@@ -237,6 +247,7 @@ export const auditLogs = pgTable(
     resourceType: text("resource_type").notNull(),
     resourceId: text("resource_id"),
     requestId: text("request_id"),
+    traceId: text("trace_id"),
     metadataJson: jsonb("metadata_json")
       .$type<Record<string, unknown>>()
       .notNull()
@@ -245,6 +256,7 @@ export const auditLogs = pgTable(
   },
   (table) => [
     index("idx_audit_logs_ws_created").on(table.workspaceId, table.createdAt),
+    index("idx_audit_logs_trace_id").on(table.traceId),
   ],
 );
 

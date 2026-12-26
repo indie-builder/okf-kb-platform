@@ -7,6 +7,9 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "types": ["vite/client", "node"],
+    "paths": {
+      "@/*": ["./src/*"]
+    },
     "noEmit": true,
     "composite": false,
     "declaration": false,

@@ -204,6 +204,7 @@ describe("OKF-KB platform system E2E", () => {
   let rootTmpDir = "";
   let dataDir = "";
   let cliConfigDir = "";
+  let logFilePath = "";
   let baseUrl = "";
   let kbId = "";
   let topHitPage = "";
@@ -213,6 +214,7 @@ describe("OKF-KB platform system E2E", () => {
     rootTmpDir = createTempDir("okfkb-e2e-main-");
     dataDir = path.join(rootTmpDir, "data");
     cliConfigDir = path.join(rootTmpDir, "cli-config");
+    logFilePath = path.join(rootTmpDir, "server.ndjson");
 
     const migrateEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
@@ -239,6 +241,8 @@ describe("OKF-KB platform system E2E", () => {
     expect(asArray(firstLogLine?.applied)).toEqual([
       "0001_initial",
       "0002_audit_logs",
+      "0003_audit_trace_id",
+      "0004_performance_indexes",
     ]);
     expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
 
@@ -260,6 +264,8 @@ describe("OKF-KB platform system E2E", () => {
     expect(asArray(secondLogLine?.skipped)).toEqual([
       "0001_initial",
       "0002_audit_logs",
+      "0003_audit_trace_id",
+      "0004_performance_indexes",
     ]);
 
     const port = reservePort();
@@ -269,6 +275,11 @@ describe("OKF-KB platform system E2E", () => {
       dataDir,
       role: "all",
       port,
+      extraEnv: {
+        LOG_LEVEL: "info",
+        LOG_FILE: logFilePath,
+        MAX_JSON_BODY_BYTES: "65536",
+      },
     });
     await waitForHttp(`${baseUrl}/health/ready`);
   }, 30_000);
@@ -707,6 +718,32 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
       `/api/v1/kbs/${kbId}/pages/content?path=${encodeURIComponent(topHitPage)}`,
     );
     expect(initial.status).toBe(200);
+    const initialEtag = initial.headers.get("etag");
+    expect(initialEtag).toBeTruthy();
+    expect(initial.headers.get("cache-control")).toContain("no-cache");
+
+    const notModifiedPage = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/pages/content?path=${encodeURIComponent(topHitPage)}`,
+      { headers: { "If-None-Match": String(initialEtag) } },
+    );
+    expect(notModifiedPage.status).toBe(304);
+
+    for (const cacheablePath of [
+      `/api/v1/kbs/${kbId}/pages`,
+      `/api/v1/kbs/${kbId}/graph`,
+      `/api/v1/kbs/${kbId}/export/okf`,
+    ]) {
+      const first = await apiRequest(baseUrl, cacheablePath);
+      expect(first.status).toBe(200);
+      const etag = first.headers.get("etag");
+      expect(etag).toBeTruthy();
+      const second = await apiRequest(baseUrl, cacheablePath, {
+        headers: { "If-None-Match": String(etag) },
+      });
+      expect(second.status).toBe(304);
+    }
+
     const originalMd = String(asRecord(initial.json?.page).markdown);
 
     const marker = "## E2E Revision Marker";
@@ -725,6 +762,15 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
     );
     expect(saveRes.status).toBe(200);
     expect(String(asRecord(saveRes.json?.page).markdown)).toContain(marker);
+
+    const afterEdit = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/pages/content?path=${encodeURIComponent(topHitPage)}`,
+      { headers: { "If-None-Match": String(initialEtag) } },
+    );
+    expect(afterEdit.status).toBe(200);
+    expect(afterEdit.headers.get("etag")).not.toBe(initialEtag);
+    expect(String(asRecord(afterEdit.json?.page).markdown)).toContain(marker);
 
     const historyRes = await apiRequest(
       baseUrl,
@@ -857,4 +903,162 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
     await stopProcess(workerProc);
     await stopProcess(apiProc);
   }, 30_000);
+
+  test("common foundation: traceparent, NDJSON spans, pagination, idempotency, error guards, and fail-fast config", async () => {
+    const incomingTraceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const incomingTraceparent = `00-${incomingTraceId}-00f067aa0ba902b7-01`;
+
+    const badPayload = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        headers: {
+          "X-Request-Id": "e2e-validation-001",
+          traceparent: incomingTraceparent,
+        },
+        body: { name: "", mode: "invalid-mode" },
+      },
+    );
+    expect(badPayload.status).toBe(400);
+    expect(badPayload.headers.get("x-api-version")).toBe("v1");
+    expect(badPayload.headers.get("x-request-id")).toBe("e2e-validation-001");
+    expect(badPayload.headers.get("traceparent")).toMatch(
+      new RegExp(`^00-${incomingTraceId}-[0-9a-f]{16}-01$`),
+    );
+    const badErr = asRecord(badPayload.json?.error);
+    expect(["validation_error", "bad_request"]).toContain(String(badErr.code));
+    expect(badErr.requestId).toBe("e2e-validation-001");
+    expect(badErr.traceId).toBe(incomingTraceId);
+
+    const tooLarge = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        body: { name: "Large KB", description: "x".repeat(70_000) },
+      },
+    );
+    expect(tooLarge.status).toBe(413);
+    expect(asRecord(tooLarge.json?.error).code).toBe("payload_too_large");
+
+    const idemKey = `e2e-idem-${Date.now()}`;
+    const idemBody = {
+      name: "Idempotent E2E KB",
+      mode: "docs",
+      description: "Created once via Idempotency-Key",
+    };
+    const firstCreate = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        headers: {
+          "Idempotency-Key": idemKey,
+          traceparent: incomingTraceparent,
+        },
+        body: idemBody,
+      },
+    );
+    expect(firstCreate.status).toBe(201);
+    const firstKbId = String(asRecord(firstCreate.json?.kb).id);
+
+    const replayCreate = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idemKey },
+        body: idemBody,
+      },
+    );
+    expect(replayCreate.status).toBe(201);
+    expect(replayCreate.headers.get("idempotency-replayed")).toBe("true");
+    expect(String(asRecord(replayCreate.json?.kb).id)).toBe(firstKbId);
+
+    const conflictCreate = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idemKey },
+        body: { name: "Different Payload KB", mode: "code" },
+      },
+    );
+    expect(conflictCreate.status).toBe(409);
+    expect(asRecord(conflictCreate.json?.error).code).toBe("conflict");
+
+    const auditPage1 = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/audit-logs?page=1&pageSize=2&sortOrder=desc",
+    );
+    expect(auditPage1.status).toBe(200);
+    const page1Logs = asArray(auditPage1.json?.logs).map(asRecord);
+    expect(page1Logs.length).toBeLessThanOrEqual(2);
+    const page1Meta = asRecord(auditPage1.json?.pagination);
+    expect(page1Meta.page).toBe(1);
+    expect(page1Meta.pageSize).toBe(2);
+    expect(Number(page1Meta.total)).toBeGreaterThanOrEqual(3);
+    expect(page1Meta.hasNext).toBe(true);
+    expect(typeof page1Meta.nextCursor).toBe("string");
+    const tracedAudit = page1Logs.find(
+      (entry) => entry.action === "kb.create" && entry.resourceId === firstKbId,
+    );
+    expect(tracedAudit?.traceId).toBe(incomingTraceId);
+
+    const cliAuditPaginated = runCli(
+      ["audit", "--page", "1", "--page-size", "2", "--sort-order", "desc"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(cliAuditPaginated.exitCode).toBe(0);
+    expect(cliAuditPaginated.stdout).toMatch(/Page 1\/\d+ \(total \d+\)/);
+
+    const kbsPage = await apiRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs?page=1&pageSize=1&sortOrder=desc",
+    );
+    expect(kbsPage.status).toBe(200);
+    expect(asArray(kbsPage.json?.kbs)).toHaveLength(1);
+    expect(asRecord(kbsPage.json?.pagination).hasNext).toBe(true);
+
+    const logText = await Bun.file(logFilePath).text();
+    expect(logText).not.toContain(DEV_API_KEY);
+    const logEntries = logText
+      .trim()
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(
+      logEntries.some(
+        (entry) =>
+          entry.traceId === incomingTraceId &&
+          entry.requestId === "e2e-validation-001",
+      ),
+    ).toBe(true);
+    const spanNames = new Set(
+      logEntries
+        .filter((entry) => entry.event === "span")
+        .map((entry) => String(entry.spanName)),
+    );
+    expect(spanNames.has("kb.compile")).toBe(true);
+    expect(spanNames.has("kb.search")).toBe(true);
+    expect(spanNames.has("kb.read")).toBe(true);
+
+    const badEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) badEnv[k] = v;
+    }
+    badEnv.STORAGE_MODE = "postgres";
+    badEnv.DATABASE_URL = "";
+    const badConfigRun = Bun.spawnSync(["bun", "run", "src/migrate.ts"], {
+      cwd: SERVER_DIR,
+      env: badEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(badConfigRun.exitCode).not.toBe(0);
+    const badConfigErr = new TextDecoder().decode(badConfigRun.stderr);
+    expect(badConfigErr).toContain("DATABASE_URL");
+  });
 });

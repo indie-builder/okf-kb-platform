@@ -5,8 +5,15 @@ import { loadConfig, type ServerConfig } from "./config.js";
 import { createDatabaseStore, type DatabaseStore } from "./db/index.js";
 import { JobQueue } from "./jobs/queue.js";
 import { CompileWorker } from "./jobs/worker.js";
-import { createLogger, type Logger } from "./lib/logger.js";
+import { TieredCache } from "./lib/cache.js";
+import { createLogger, type Logger, withSpan } from "./lib/logger.js";
+import { MetricsRegistry } from "./lib/metrics.js";
 import { createMcpRequestHandler } from "./mcp/server.js";
+import {
+  createBodySizeLimitMiddleware,
+  createRequestTimeoutMiddleware,
+} from "./middleware/guards.js";
+import { createIdempotencyMiddleware } from "./middleware/idempotency.js";
 import { createRequestContextMiddleware } from "./middleware/request-context.js";
 import {
   createRateLimitMiddleware,
@@ -19,12 +26,12 @@ import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
 import { createWorkspaceRoutes } from "./routes/workspaces.js";
 import {
+  type AppVariables,
   AuthService,
   createAuthMiddleware,
-  type AppVariables,
 } from "./services/auth.js";
 import { ClaimsService } from "./services/claims-service.js";
-import { errorMessage, HttpError } from "./services/errors.js";
+import { errorMessage, normalizeError } from "./services/errors.js";
 import { KbService } from "./services/kb-service.js";
 import { createObjectStore } from "./services/object-store.js";
 import { StorageManager } from "./services/storage-manager.js";
@@ -41,6 +48,7 @@ export interface ServerRuntime {
   app: Hono<{ Variables: AppVariables }>;
   config: ServerConfig;
   logger: Logger;
+  metrics: MetricsRegistry;
   db: DatabaseStore;
   kbService: KbService;
   jobQueue: JobQueue;
@@ -51,9 +59,23 @@ export interface ServerRuntime {
 export async function createServerRuntime(
   config: ServerConfig = loadConfig(),
 ): Promise<ServerRuntime> {
-  const logger = createLogger(config.logLevel);
+  const logger = createLogger({
+    level: config.logLevel,
+    format: config.logFormat,
+    logFile: config.logFile,
+    role: config.serverRole,
+    version: "0.1.0",
+  });
+  const metrics = new MetricsRegistry();
+  metrics.startPeriodicFlush(logger, config.metricsLogIntervalMs);
+
   const db = createDatabaseStore(config);
-  const migrationResult = await db.init();
+  const migrationResult = await withSpan(
+    logger,
+    "db.migrate",
+    { storageMode: config.storageMode },
+    () => db.init(),
+  );
   logger.info("database_ready", {
     storageMode: config.storageMode,
     appliedMigrations: migrationResult.applied,
@@ -65,11 +87,16 @@ export async function createServerRuntime(
 
   const objectStore = createObjectStore(config);
   const storageManager = new StorageManager(config.dataDir, objectStore);
-  const embeddings = createEmbeddingProvider(config);
-  const indexer = new SectionIndexer(db, embeddings);
-  const claimsService = new ClaimsService(db, storageManager);
   const jobQueue = new JobQueue(config.redisUrl);
   await jobQueue.init();
+  const cache = new TieredCache({
+    maxEntries: config.cacheMaxEntries,
+    defaultTtlSec: config.cacheTtlSec,
+    getRedis: () => jobQueue.getRedisClient(),
+  });
+  const embeddings = createEmbeddingProvider(config, cache);
+  const indexer = new SectionIndexer(db, embeddings);
+  const claimsService = new ClaimsService(db, storageManager);
 
   const kbService = new KbService({
     db,
@@ -79,6 +106,9 @@ export async function createServerRuntime(
     indexer,
     claimsService,
     jobQueue,
+    cache,
+    logger,
+    metrics,
   });
 
   let worker: CompileWorker | null = null;
@@ -97,18 +127,26 @@ export async function createServerRuntime(
 
   const app = new Hono<{ Variables: AppVariables }>();
 
-  app.use("*", createRequestContextMiddleware(logger));
+  app.use("*", createRequestContextMiddleware(logger, metrics));
   app.use("*", createSecurityHeadersMiddleware());
+
+  const allowAllOrigins = config.corsOrigins.includes("*");
+  const allowedOriginSet = new Set(config.corsOrigins);
   app.use(
     "*",
     cors({
-      origin: "*",
+      origin: allowAllOrigins
+        ? "*"
+        : (origin) => (allowedOriginSet.has(origin) ? origin : ""),
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowHeaders: [
         "Content-Type",
         "Authorization",
         "X-API-Key",
         "X-Request-Id",
+        "traceparent",
+        "Idempotency-Key",
+        "If-None-Match",
         "Accept",
         "Mcp-Session-Id",
         "MCP-Protocol-Version",
@@ -116,6 +154,10 @@ export async function createServerRuntime(
       ],
       exposeHeaders: [
         "X-Request-Id",
+        "traceparent",
+        "X-API-Version",
+        "Idempotency-Replayed",
+        "ETag",
         "X-RateLimit-Limit",
         "X-RateLimit-Remaining",
         "X-RateLimit-Reset",
@@ -128,46 +170,44 @@ export async function createServerRuntime(
 
   app.onError((error, c) => {
     const requestId = c.get("requestId");
-    if (error instanceof HttpError) {
-      return c.json(
-        {
-          error: {
-            code: error.code,
-            message: error.message,
-            ...(requestId ? { requestId } : {}),
-            ...(error.details !== undefined ? { details: error.details } : {}),
-          },
-        },
-        error.status as ContentfulStatusCode,
-      );
+    const traceId = c.get("traceId");
+    const normalized = normalizeError(error);
+
+    if (!normalized.isOperational || normalized.status >= 500) {
+      logger.error("unhandled_error", {
+        method: c.req.method,
+        path: c.req.path,
+        code: normalized.code,
+        error,
+      });
     }
-    const message = errorMessage(error);
-    logger.error("unhandled_error", {
-      requestId,
-      method: c.req.method,
-      path: c.req.path,
-      error: message,
-    });
+
     return c.json(
       {
         error: {
-          code: "internal_error",
-          message,
+          code: normalized.code,
+          message: normalized.message,
           ...(requestId ? { requestId } : {}),
+          ...(traceId ? { traceId } : {}),
+          ...(normalized.details !== undefined
+            ? { details: normalized.details }
+            : {}),
         },
       },
-      500,
+      normalized.status as ContentfulStatusCode,
     );
   });
 
   app.notFound((c) => {
     const requestId = c.get("requestId");
+    const traceId = c.get("traceId");
     return c.json(
       {
         error: {
           code: "not_found",
           message: `Route not found: ${c.req.method} ${c.req.path}`,
           ...(requestId ? { requestId } : {}),
+          ...(traceId ? { traceId } : {}),
         },
       },
       404,
@@ -245,15 +285,30 @@ export async function createServerRuntime(
 
   app.get("/docs", (c) => c.html(renderOpenApiDocsHtml()));
 
+  const bodySizeMiddleware = createBodySizeLimitMiddleware({
+    maxJsonBodyBytes: config.maxJsonBodyBytes,
+    maxUploadBytes: config.maxUploadBytes,
+  });
+  const timeoutMiddleware = createRequestTimeoutMiddleware({
+    timeoutMs: config.requestTimeoutMs,
+  });
   const rateLimitMiddleware = createRateLimitMiddleware({
     limitRpm: config.rateLimitRpm,
+    trustProxy: config.trustProxy,
     getRedis: () => jobQueue.getRedisClient(),
   });
   const authMiddleware = createAuthMiddleware(authService);
+  const idempotencyMiddleware = createIdempotencyMiddleware({
+    ttlSec: config.idempotencyTtlSec,
+    getRedis: () => jobQueue.getRedisClient(),
+  });
 
   const apiV1 = new Hono<{ Variables: AppVariables }>();
+  apiV1.use("*", bodySizeMiddleware);
+  apiV1.use("*", timeoutMiddleware);
   apiV1.use("*", rateLimitMiddleware);
   apiV1.use("*", authMiddleware);
+  apiV1.use("*", idempotencyMiddleware);
   apiV1.route("/", createWorkspaceRoutes(kbService));
   apiV1.route("/", createKbRoutes(kbService));
   apiV1.route("/", createRetrievalRoutes(kbService));
@@ -261,12 +316,19 @@ export async function createServerRuntime(
   app.route("/api/v1", apiV1);
 
   const mcpHandler = createMcpRequestHandler(kbService);
-  app.all("/mcp", rateLimitMiddleware, authMiddleware, mcpHandler);
+  app.all(
+    "/mcp",
+    bodySizeMiddleware,
+    rateLimitMiddleware,
+    authMiddleware,
+    mcpHandler,
+  );
 
   return {
     app,
     config,
     logger,
+    metrics,
     db,
     kbService,
     jobQueue,
@@ -277,6 +339,7 @@ export async function createServerRuntime(
       }
       await jobQueue.close(config.shutdownTimeoutMs);
       await db.close();
+      metrics.flushAndStop(logger);
     },
   };
 }

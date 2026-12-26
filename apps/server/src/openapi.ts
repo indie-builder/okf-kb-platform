@@ -60,6 +60,24 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
         },
       },
       schemas: {
+        ErrorCode: {
+          type: "string",
+          enum: [
+            "bad_request",
+            "validation_error",
+            "unauthorized",
+            "forbidden",
+            "not_found",
+            "conflict",
+            "payload_too_large",
+            "unprocessable_entity",
+            "rate_limited",
+            "bad_gateway",
+            "service_unavailable",
+            "gateway_timeout",
+            "internal_error",
+          ],
+        },
         StandardErrorEnvelope: {
           type: "object",
           required: ["error"],
@@ -68,12 +86,34 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
               type: "object",
               required: ["code", "message"],
               properties: {
-                code: { type: "string" },
+                code: { $ref: "#/components/schemas/ErrorCode" },
                 message: { type: "string" },
                 requestId: { type: "string" },
+                traceId: { type: "string" },
                 details: {},
               },
             },
+          },
+        },
+        PaginationMeta: {
+          type: "object",
+          required: [
+            "page",
+            "pageSize",
+            "total",
+            "totalPages",
+            "hasNext",
+            "hasPrev",
+            "nextCursor",
+          ],
+          properties: {
+            page: { type: "integer", minimum: 1 },
+            pageSize: { type: "integer", minimum: 1, maximum: 100 },
+            total: { type: "integer", minimum: 0 },
+            totalPages: { type: "integer", minimum: 0 },
+            hasNext: { type: "boolean" },
+            hasPrev: { type: "boolean" },
+            nextCursor: { type: ["string", "null"] },
           },
         },
         HealthCheckStatus: {
@@ -139,6 +179,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             resourceType: { type: "string" },
             resourceId: { type: ["string", "null"] },
             requestId: { type: ["string", "null"] },
+            traceId: { type: ["string", "null"] },
             metadata: { type: "object", additionalProperties: true },
             createdAt: { type: "string", format: "date-time" },
           },
@@ -236,18 +277,47 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/api/v1/workspaces": {
         get: {
           tags: ["Workspaces"],
-          summary: "List accessible workspaces",
+          summary: "List accessible workspaces (paginated)",
+          parameters: [
+            {
+              name: "page",
+              in: "query",
+              schema: { type: "integer", default: 1 },
+            },
+            {
+              name: "pageSize",
+              in: "query",
+              schema: { type: "integer", default: 20, maximum: 100 },
+            },
+            { name: "cursor", in: "query", schema: { type: "string" } },
+            { name: "sortBy", in: "query", schema: { type: "string" } },
+            {
+              name: "sortOrder",
+              in: "query",
+              schema: { type: "string", enum: ["asc", "desc"] },
+            },
+            { name: "q", in: "query", schema: { type: "string" } },
+          ],
           responses: {
-            "200": { description: "Workspaces list" },
+            "200": { description: "Workspaces list with pagination" },
             "401": errorResponse,
           },
         },
         post: {
           tags: ["Workspaces"],
-          summary: "Create workspace (admin/owner)",
+          summary: "Create workspace (admin/owner, supports Idempotency-Key)",
+          parameters: [
+            {
+              name: "Idempotency-Key",
+              in: "header",
+              schema: { type: "string" },
+            },
+            { name: "traceparent", in: "header", schema: { type: "string" } },
+          ],
           responses: {
             "201": { description: "Workspace created" },
             "400": errorResponse,
+            "409": errorResponse,
           },
         },
       },
@@ -365,7 +435,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/api/v1/workspaces/{wsId}/audit-logs": {
         get: {
           tags: ["Workspaces"],
-          summary: "List workspace audit logs (admin/owner)",
+          summary: "List workspace audit logs (admin/owner, paginated)",
           parameters: [
             {
               name: "wsId",
@@ -374,13 +444,30 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
               schema: { type: "string" },
             },
             {
+              name: "page",
+              in: "query",
+              schema: { type: "integer", default: 1 },
+            },
+            {
+              name: "pageSize",
+              in: "query",
+              schema: { type: "integer", default: 50, maximum: 100 },
+            },
+            {
               name: "limit",
               in: "query",
-              schema: { type: "integer", default: 50, maximum: 200 },
+              schema: { type: "integer", default: 50, maximum: 100 },
             },
+            { name: "cursor", in: "query", schema: { type: "string" } },
+            {
+              name: "sortOrder",
+              in: "query",
+              schema: { type: "string", enum: ["asc", "desc"] },
+            },
+            { name: "q", in: "query", schema: { type: "string" } },
           ],
           responses: {
-            "200": { description: "Audit log list" },
+            "200": { description: "Audit log list with pagination" },
             "403": errorResponse,
           },
         },

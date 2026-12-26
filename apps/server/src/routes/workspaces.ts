@@ -1,4 +1,3 @@
-import { Hono } from "hono";
 import {
   AddWorkspaceMemberInputSchema,
   CreateApiKeyInputSchema,
@@ -6,6 +5,8 @@ import {
   CreateWorkspaceInputSchema,
   UpdateWorkspaceMemberRoleInputSchema,
 } from "@okf-kb/shared";
+import { Hono } from "hono";
+import { paginateItems, parsePaginationQuery } from "../lib/pagination.js";
 import type { AppVariables } from "../services/auth.js";
 import { badRequest } from "../services/errors.js";
 import type { KbService } from "../services/kb-service.js";
@@ -14,20 +15,29 @@ export function createWorkspaceRoutes(kbService: KbService) {
   const routes = new Hono<{ Variables: AppVariables }>();
 
   routes.get("/workspaces", async (c) => {
-    const workspaces = await kbService.listWorkspaces(c.get("auth"));
-    return c.json({ workspaces });
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "createdAt",
+      sortOrder: "asc",
+    });
+    const all = await kbService.listWorkspaces(c.get("auth"));
+    const { items: workspaces, pagination } = paginateItems(all, query, {
+      filterText: (ws) => `${ws.name} ${ws.slug} ${ws.description ?? ""}`,
+      sorters: {
+        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
+        updatedAt: (a, b) => a.updatedAt.localeCompare(b.updatedAt),
+        name: (a, b) => a.name.localeCompare(b.name),
+        slug: (a, b) => a.slug.localeCompare(b.slug),
+      },
+      defaultSortBy: "createdAt",
+    });
+    return c.json({ workspaces, pagination });
   });
 
   routes.post("/workspaces", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = CreateWorkspaceInputSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid workspace payload", parsed.error.flatten());
-    }
-    const workspace = await kbService.createWorkspace(
-      c.get("auth"),
-      parsed.data,
-    );
+    const parsed = CreateWorkspaceInputSchema.parse(body);
+    const workspace = await kbService.createWorkspace(c.get("auth"), parsed);
     return c.json({ workspace }, 201);
   });
 
@@ -41,51 +51,53 @@ export function createWorkspaceRoutes(kbService: KbService) {
 
   routes.post("/workspaces/:wsId/members", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = AddWorkspaceMemberInputSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid member payload", parsed.error.flatten());
-    }
+    const parsed = AddWorkspaceMemberInputSchema.parse(body);
     const member = await kbService.addWorkspaceMember(
       c.get("auth"),
       c.req.param("wsId"),
-      parsed.data,
+      parsed,
     );
     return c.json({ member }, 201);
   });
 
   routes.patch("/workspaces/:wsId/members/:memberId", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = UpdateWorkspaceMemberRoleInputSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid role update payload", parsed.error.flatten());
-    }
+    const parsed = UpdateWorkspaceMemberRoleInputSchema.parse(body);
     const member = await kbService.updateWorkspaceMemberRole(
       c.get("auth"),
       c.req.param("wsId"),
       c.req.param("memberId"),
-      parsed.data.role,
+      parsed.role,
     );
     return c.json({ member });
   });
 
   routes.get("/workspaces/:wsId/api-keys", async (c) => {
-    const apiKeys = await kbService.listApiKeys(
-      c.get("auth"),
-      c.req.param("wsId"),
-    );
-    return c.json({ apiKeys });
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+    const all = await kbService.listApiKeys(c.get("auth"), c.req.param("wsId"));
+    const { items: apiKeys, pagination } = paginateItems(all, query, {
+      filterText: (key) => `${key.name} ${key.prefix} ${key.role}`,
+      sorters: {
+        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
+        name: (a, b) => a.name.localeCompare(b.name),
+        role: (a, b) => a.role.localeCompare(b.role),
+      },
+      defaultSortBy: "createdAt",
+    });
+    return c.json({ apiKeys, pagination });
   });
 
   routes.post("/workspaces/:wsId/api-keys", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = CreateApiKeyInputSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid API key payload", parsed.error.flatten());
-    }
+    const parsed = CreateApiKeyInputSchema.parse(body);
     const { apiKey, secretKey } = await kbService.createApiKey(
       c.get("auth"),
       c.req.param("wsId"),
-      parsed.data,
+      parsed,
     );
     return c.json({ apiKey, secretKey, key: secretKey }, 201);
   });
@@ -100,38 +112,50 @@ export function createWorkspaceRoutes(kbService: KbService) {
   });
 
   routes.get("/workspaces/:wsId/audit-logs", async (c) => {
-    const rawLimit = c.req.query("limit");
-    const parsedLimit = rawLimit ? Number(rawLimit) : 50;
-    const limit = Number.isFinite(parsedLimit) ? parsedLimit : 50;
-    const logs = await kbService.listAuditLogs(
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 50,
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+    const result = await kbService.listAuditLogsPaginated(
       c.get("auth"),
       c.req.param("wsId"),
-      limit,
+      query,
     );
-    return c.json({ logs });
+    return c.json(result);
   });
 
   routes.get("/workspaces/:wsId/kbs", async (c) => {
-    const kbs = await kbService.listKnowledgeBases(
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+    const all = await kbService.listKnowledgeBases(
       c.get("auth"),
       c.req.param("wsId"),
     );
-    return c.json({ kbs });
+    const { items: kbs, pagination } = paginateItems(all, query, {
+      filterText: (kb) =>
+        `${kb.name} ${kb.slug} ${kb.description ?? ""} ${kb.mode}`,
+      sorters: {
+        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
+        updatedAt: (a, b) => a.updatedAt.localeCompare(b.updatedAt),
+        name: (a, b) => a.name.localeCompare(b.name),
+        pageCount: (a, b) => (a.pageCount ?? 0) - (b.pageCount ?? 0),
+      },
+      defaultSortBy: "createdAt",
+    });
+    return c.json({ kbs, pagination });
   });
 
   routes.post("/workspaces/:wsId/kbs", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = CreateKnowledgeBaseInputSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest(
-        "Invalid knowledge base payload",
-        parsed.error.flatten(),
-      );
-    }
+    const parsed = CreateKnowledgeBaseInputSchema.parse(body);
     const kb = await kbService.createKnowledgeBase(
       c.get("auth"),
       c.req.param("wsId"),
-      parsed.data,
+      parsed,
     );
     return c.json({ kb }, 201);
   });

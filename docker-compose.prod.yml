@@ -44,6 +44,8 @@ services:
           memory: 512m
 
   docreader:
+    environment:
+      DOCREADER_WORKERS: ${DOCREADER_WORKERS:-2}
     restart: always
     mem_limit: 1g
     deploy:

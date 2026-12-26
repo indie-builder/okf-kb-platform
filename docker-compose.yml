@@ -45,6 +45,7 @@ services:
     environment:
       PORT: "8090"
       DOCREADER_MAX_UPLOAD_BYTES: ${DOCREADER_MAX_UPLOAD_BYTES:-26214400}
+      DOCREADER_WORKERS: ${DOCREADER_WORKERS:-1}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=3)"]

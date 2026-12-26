@@ -1,15 +1,35 @@
 import path from "node:path";
-import type { LogLevel } from "./lib/logger.js";
+import { z } from "zod";
+import type { LogFormat, LogLevel } from "./lib/logger.js";
 
 export type StorageMode = "sqlite" | "postgres";
 export type ServerRole = "all" | "api" | "worker";
 
+const DEFAULT_DEV_API_KEY_SECRET = "okf-kb-local-dev-secret";
+const INSECURE_PLACEHOLDER_SECRETS = new Set([
+  DEFAULT_DEV_API_KEY_SECRET,
+  "change-me-in-production",
+]);
+
 export interface ServerConfig {
+  nodeEnv: string;
   port: number;
   storageMode: StorageMode;
   serverRole: ServerRole;
   logLevel: LogLevel;
+  logFormat: LogFormat;
+  logFile?: string;
+  corsOrigins: string[];
+  trustProxy: boolean;
   rateLimitRpm: number;
+  maxJsonBodyBytes: number;
+  maxUploadBytes: number;
+  requestTimeoutMs: number;
+  idempotencyTtlSec: number;
+  metricsLogIntervalMs: number;
+  dbPoolMax: number;
+  cacheMaxEntries: number;
+  cacheTtlSec: number;
   workerPollMs: number;
   shutdownTimeoutMs: number;
   workerHealthPort?: number;
@@ -31,86 +51,210 @@ export interface ServerConfig {
   devApiKey: string;
 }
 
+const optionalNonEmpty = z.preprocess((value) => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}, z.string().min(1).optional());
+
+const optionalUrl = z.preprocess((value) => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}, z.url().optional());
+
+const booleanFlag = (defaultValue: boolean) =>
+  z.preprocess((value) => {
+    if (value === undefined || value === null || value === "") {
+      return defaultValue;
+    }
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === "true" || normalized === "1") return true;
+      if (normalized === "false" || normalized === "0") return false;
+    }
+    return value;
+  }, z.boolean());
+
+const intInRange = (defaultValue: number, min: number, max: number) =>
+  z.preprocess((value) => {
+    if (value === undefined || value === null || value === "") {
+      return defaultValue;
+    }
+    if (typeof value === "string" && /^-?\d+$/u.test(value.trim())) {
+      return Number(value.trim());
+    }
+    return value;
+  }, z.number().int().min(min).max(max));
+
+const optionalPort = z.preprocess((value) => {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (typeof value === "string" && /^\d+$/u.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return value;
+}, z.number().int().min(1).max(65535).optional());
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.string().trim().default("development"),
+    PORT: intInRange(3100, 1, 65535),
+    STORAGE_MODE: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim() ? v.trim().toLowerCase() : "sqlite",
+      z.enum(["sqlite", "postgres"]),
+    ),
+    SERVER_ROLE: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim() ? v.trim().toLowerCase() : "all",
+      z.enum(["all", "api", "worker"]),
+    ),
+    LOG_LEVEL: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim() ? v.trim().toLowerCase() : "info",
+      z.enum(["debug", "info", "warn", "error"]),
+    ),
+    LOG_FORMAT: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim() ? v.trim().toLowerCase() : "json",
+      z.enum(["json", "pretty"]),
+    ),
+    LOG_FILE: optionalNonEmpty,
+    CORS_ORIGINS: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() ? v.trim() : "*"),
+      z.string().min(1),
+    ),
+    TRUST_PROXY: booleanFlag(false),
+    RATE_LIMIT_RPM: intInRange(300, 0, 1_000_000),
+    MAX_JSON_BODY_BYTES: intInRange(2 * 1024 * 1024, 1024, 100 * 1024 * 1024),
+    MAX_UPLOAD_BYTES: intInRange(25 * 1024 * 1024, 1024, 500 * 1024 * 1024),
+    REQUEST_TIMEOUT_MS: intInRange(30_000, 0, 600_000),
+    IDEMPOTENCY_TTL_SEC: intInRange(3600, 10, 86_400 * 7),
+    METRICS_LOG_INTERVAL_MS: intInRange(60_000, 0, 3_600_000),
+    DB_POOL_MAX: intInRange(20, 1, 200),
+    CACHE_MAX_ENTRIES: intInRange(2000, 0, 100_000),
+    CACHE_TTL_SEC: intInRange(300, 1, 86_400),
+    WORKER_POLL_MS: intInRange(1000, 50, 60_000),
+    SHUTDOWN_TIMEOUT_MS: intInRange(10_000, 500, 120_000),
+    WORKER_HEALTH_PORT: optionalPort,
+    DATA_DIR: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() ? v.trim() : "./data"),
+      z.string().min(1),
+    ),
+    S3_BUCKET: optionalNonEmpty,
+    S3_ENDPOINT: optionalUrl,
+    S3_REGION: optionalNonEmpty,
+    S3_ACCESS_KEY_ID: optionalNonEmpty,
+    S3_SECRET_ACCESS_KEY: optionalNonEmpty,
+    DATABASE_URL: optionalUrl,
+    REDIS_URL: optionalUrl,
+    DOCREADER_URL: optionalUrl,
+    ANTHROPIC_API_KEY: optionalNonEmpty,
+    OPENAI_API_KEY: optionalNonEmpty,
+    OPENAI_BASE_URL: optionalUrl,
+    EMBEDDING_MODEL: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim() ? v.trim() : "text-embedding-3-small",
+      z.string().min(1),
+    ),
+    API_KEY_SECRET: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim()
+          ? v.trim()
+          : DEFAULT_DEV_API_KEY_SECRET,
+      z.string().min(1),
+    ),
+    AUTH_REQUIRED: booleanFlag(false),
+    DEV_API_KEY: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim() ? v.trim() : "okf_dev_local_key",
+      z.string().min(1),
+    ),
+  })
+  .superRefine((env, ctx) => {
+    if (env.STORAGE_MODE === "postgres" && !env.DATABASE_URL) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DATABASE_URL"],
+        message: "DATABASE_URL is required when STORAGE_MODE=postgres.",
+      });
+    }
+    if (env.S3_BUCKET && (!env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["S3_ACCESS_KEY_ID"],
+        message:
+          "S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY are required when S3_BUCKET is configured.",
+      });
+    }
+    if (
+      env.NODE_ENV.toLowerCase() === "production" &&
+      env.AUTH_REQUIRED &&
+      INSECURE_PLACEHOLDER_SECRETS.has(env.API_KEY_SECRET)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["API_KEY_SECRET"],
+        message:
+          "API_KEY_SECRET must be set to a strong non-default secret when NODE_ENV=production and AUTH_REQUIRED=true.",
+      });
+    }
+  });
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const rawMode = (env.STORAGE_MODE ?? "sqlite").trim().toLowerCase();
-  const storageMode: StorageMode =
-    rawMode === "postgres" ? "postgres" : "sqlite";
+  const parsed = EnvSchema.safeParse(env);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid server configuration: ${details}`);
+  }
 
-  const rawRole = (env.SERVER_ROLE ?? "all").trim().toLowerCase();
-  const serverRole: ServerRole =
-    rawRole === "api" || rawRole === "worker" ? rawRole : "all";
-
-  const rawLogLevel = (env.LOG_LEVEL ?? "info").trim().toLowerCase();
-  const logLevel: LogLevel =
-    rawLogLevel === "debug" ||
-    rawLogLevel === "info" ||
-    rawLogLevel === "warn" ||
-    rawLogLevel === "error"
-      ? rawLogLevel
-      : "info";
-
-  const parsedPort = Number(env.PORT ?? "3100");
-  const port =
-    Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
-      ? parsedPort
-      : 3100;
-
-  const parsedRpm = Number(env.RATE_LIMIT_RPM ?? "300");
-  const rateLimitRpm =
-    Number.isFinite(parsedRpm) && parsedRpm >= 0 ? Math.floor(parsedRpm) : 300;
-
-  const parsedPoll = Number(env.WORKER_POLL_MS ?? "1000");
-  const workerPollMs =
-    Number.isFinite(parsedPoll) && parsedPoll >= 100
-      ? Math.floor(parsedPoll)
-      : 1000;
-
-  const parsedShutdown = Number(env.SHUTDOWN_TIMEOUT_MS ?? "10000");
-  const shutdownTimeoutMs =
-    Number.isFinite(parsedShutdown) && parsedShutdown >= 1000
-      ? Math.floor(parsedShutdown)
-      : 10000;
-
-  const rawWorkerHealthPort = env.WORKER_HEALTH_PORT
-    ? Number(env.WORKER_HEALTH_PORT)
-    : undefined;
-  const workerHealthPort =
-    rawWorkerHealthPort !== undefined &&
-    Number.isInteger(rawWorkerHealthPort) &&
-    rawWorkerHealthPort > 0 &&
-    rawWorkerHealthPort <= 65535
-      ? rawWorkerHealthPort
-      : undefined;
+  const data = parsed.data;
+  const corsOrigins = data.CORS_ORIGINS.split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
 
   return {
-    port,
-    storageMode,
-    serverRole,
-    logLevel,
-    rateLimitRpm,
-    workerPollMs,
-    shutdownTimeoutMs,
-    workerHealthPort,
-    dataDir: path.resolve(env.DATA_DIR?.trim() || "./data"),
-    s3Bucket: nonEmpty(env.S3_BUCKET),
-    s3Endpoint: nonEmpty(env.S3_ENDPOINT),
-    s3Region: nonEmpty(env.S3_REGION),
-    s3AccessKeyId: nonEmpty(env.S3_ACCESS_KEY_ID),
-    s3SecretAccessKey: nonEmpty(env.S3_SECRET_ACCESS_KEY),
-    databaseUrl: nonEmpty(env.DATABASE_URL),
-    redisUrl: nonEmpty(env.REDIS_URL),
-    docreaderUrl: nonEmpty(env.DOCREADER_URL),
-    anthropicApiKey: nonEmpty(env.ANTHROPIC_API_KEY),
-    openaiApiKey: nonEmpty(env.OPENAI_API_KEY),
-    openaiBaseUrl: nonEmpty(env.OPENAI_BASE_URL),
-    embeddingModel: nonEmpty(env.EMBEDDING_MODEL) ?? "text-embedding-3-small",
-    apiKeySecret: nonEmpty(env.API_KEY_SECRET) ?? "okf-kb-local-dev-secret",
-    authRequired: env.AUTH_REQUIRED?.trim().toLowerCase() === "true",
-    devApiKey: nonEmpty(env.DEV_API_KEY) ?? "okf_dev_local_key",
+    nodeEnv: data.NODE_ENV,
+    port: data.PORT,
+    storageMode: data.STORAGE_MODE,
+    serverRole: data.SERVER_ROLE,
+    logLevel: data.LOG_LEVEL,
+    logFormat: data.LOG_FORMAT,
+    logFile: data.LOG_FILE ? path.resolve(data.LOG_FILE) : undefined,
+    corsOrigins: corsOrigins.length > 0 ? corsOrigins : ["*"],
+    trustProxy: data.TRUST_PROXY,
+    rateLimitRpm: data.RATE_LIMIT_RPM,
+    maxJsonBodyBytes: data.MAX_JSON_BODY_BYTES,
+    maxUploadBytes: data.MAX_UPLOAD_BYTES,
+    requestTimeoutMs: data.REQUEST_TIMEOUT_MS,
+    idempotencyTtlSec: data.IDEMPOTENCY_TTL_SEC,
+    metricsLogIntervalMs: data.METRICS_LOG_INTERVAL_MS,
+    dbPoolMax: data.DB_POOL_MAX,
+    cacheMaxEntries: data.CACHE_MAX_ENTRIES,
+    cacheTtlSec: data.CACHE_TTL_SEC,
+    workerPollMs: data.WORKER_POLL_MS,
+    shutdownTimeoutMs: data.SHUTDOWN_TIMEOUT_MS,
+    workerHealthPort: data.WORKER_HEALTH_PORT,
+    dataDir: path.resolve(data.DATA_DIR),
+    s3Bucket: data.S3_BUCKET,
+    s3Endpoint: data.S3_ENDPOINT,
+    s3Region: data.S3_REGION,
+    s3AccessKeyId: data.S3_ACCESS_KEY_ID,
+    s3SecretAccessKey: data.S3_SECRET_ACCESS_KEY,
+    databaseUrl: data.DATABASE_URL,
+    redisUrl: data.REDIS_URL,
+    docreaderUrl: data.DOCREADER_URL,
+    anthropicApiKey: data.ANTHROPIC_API_KEY,
+    openaiApiKey: data.OPENAI_API_KEY,
+    openaiBaseUrl: data.OPENAI_BASE_URL,
+    embeddingModel: data.EMBEDDING_MODEL,
+    apiKeySecret: data.API_KEY_SECRET,
+    authRequired: data.AUTH_REQUIRED,
+    devApiKey: data.DEV_API_KEY,
   };
-}
-
-function nonEmpty(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
 }

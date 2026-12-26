@@ -1,4 +1,4 @@
-.PHONY: help dev dev-server dev-worker dev-web dev-docreader build build-cli-bin typecheck fmt fmt-check lint check migrate test-e2e up up-prod down logs clean
+.PHONY: help dev dev-server dev-worker dev-web dev-docreader build build-cli-bin typecheck fmt fmt-check lint check migrate test-e2e bench up up-prod down logs clean
 
 COMPOSE := docker compose
 COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
@@ -23,6 +23,7 @@ help:
 	@echo "  make check          Run fmt:check, lint, typecheck, and build"
 	@echo "  make migrate        Apply versioned SQL database migrations"
 	@echo "  make test-e2e       Run end-to-end test suite (bun test tests/e2e)"
+	@echo "  make bench          Run 300-page cold/warm/304 performance benchmark"
 	@echo ""
 	@echo "Docker Compose:"
 	@echo "  make up             Start full stack (default single-process server)"
@@ -84,6 +85,9 @@ migrate:
 
 test-e2e:
 	bun run test:e2e
+
+bench:
+	bun run bench
 
 up:
 	$(COMPOSE) up -d --build

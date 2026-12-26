@@ -3,7 +3,8 @@ import {
   DocreaderParseResponseSchema,
   type DocreaderParseResponse,
 } from "@okf-kb/shared";
-import { badRequest } from "../services/errors.js";
+import { formatTraceparent, getRequestContext } from "../lib/context.js";
+import { AppError, badRequest } from "../services/errors.js";
 
 const INLINE_TEXT_EXTENSIONS = new Set([
   ".md",
@@ -65,12 +66,18 @@ export async function parseDocumentWithDocreader(
 ): Promise<DocreaderParseResponse> {
   if (docreaderUrl) {
     const endpoint = `${docreaderUrl.replace(/\/+$/u, "")}/parse`;
+    const traceCtx = getRequestContext();
+    const requestId = input.requestId ?? traceCtx?.requestId;
+    const traceparent = traceCtx
+      ? formatTraceparent(traceCtx.traceId, traceCtx.spanId)
+      : undefined;
     try {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(input.requestId ? { "X-Request-Id": input.requestId } : {}),
+          ...(requestId ? { "X-Request-Id": requestId } : {}),
+          ...(traceparent ? { traceparent } : {}),
         },
         body: JSON.stringify({
           filename: input.filename,
@@ -90,7 +97,7 @@ export async function parseDocumentWithDocreader(
         );
       }
     } catch (error) {
-      if (error instanceof Error && error.name === "HttpError") {
+      if (error instanceof AppError) {
         throw error;
       }
       // Fall through to inline text parser when docreader service is unreachable

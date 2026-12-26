@@ -3,7 +3,7 @@ import { access, mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DataSourceType, DocreaderPage } from "@okf-kb/shared";
-import { badRequest, errorMessage } from "../services/errors.js";
+import { AppError, badRequest, errorMessage } from "../services/errors.js";
 import { parseDocumentWithDocreader } from "./docreader.js";
 
 const execFileAsync = promisify(execFile);
@@ -231,7 +231,7 @@ async function fetchGitSource(
       throw badRequest(`Git repository path is not a directory: ${repoRoot}`);
     }
   } catch (error) {
-    if (error instanceof Error && error.name === "HttpError") throw error;
+    if (error instanceof AppError) throw error;
     throw badRequest(
       `Git repository path is not accessible: ${repoTarget} (${errorMessage(error)})`,
     );

@@ -73,23 +73,29 @@ export const knowledgeBases = sqliteTable(
   ],
 );
 
-export const dataSources = sqliteTable("data_sources", {
-  id: text("id").primaryKey(),
-  kbId: text("kb_id")
-    .notNull()
-    .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-  type: text("type").notNull(),
-  name: text("name").notNull(),
-  uri: text("uri"),
-  status: text("status").notNull(),
-  configJson: text("config_json").notNull(),
-  contentHash: text("content_hash"),
-  metadataJson: text("metadata_json").notNull(),
-  lastSyncedAt: text("last_synced_at"),
-  error: text("error"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
-});
+export const dataSources = sqliteTable(
+  "data_sources",
+  {
+    id: text("id").primaryKey(),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    name: text("name").notNull(),
+    uri: text("uri"),
+    status: text("status").notNull(),
+    configJson: text("config_json").notNull(),
+    contentHash: text("content_hash"),
+    metadataJson: text("metadata_json").notNull(),
+    lastSyncedAt: text("last_synced_at"),
+    error: text("error"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_data_sources_kb_sha256").on(table.kbId, table.contentHash),
+  ],
+);
 
 export const sourceChunks = sqliteTable("source_chunks", {
   id: text("id").primaryKey(),
@@ -129,6 +135,7 @@ export const compileJobs = sqliteTable(
   },
   (table) => [
     index("idx_compile_jobs_status_created").on(table.status, table.createdAt),
+    index("idx_compile_jobs_kb_created").on(table.kbId, table.createdAt),
   ],
 );
 
@@ -189,12 +196,14 @@ export const sectionEmbeddings = sqliteTable(
     prose: text("prose").notNull(),
     sourcePathsJson: text("source_paths_json").notNull(),
     excerpt: text("excerpt").notNull(),
+    contentHash: text("content_hash"),
     embeddingJson: text("embedding_json"),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.kbId, table.page, table.section] }),
     index("idx_section_embeddings_ws_kb").on(table.workspaceId, table.kbId),
+    index("idx_section_embeddings_kb_hash").on(table.kbId, table.contentHash),
   ],
 );
 
@@ -211,11 +220,13 @@ export const auditLogs = sqliteTable(
     resourceType: text("resource_type").notNull(),
     resourceId: text("resource_id"),
     requestId: text("request_id"),
+    traceId: text("trace_id"),
     metadataJson: text("metadata_json").notNull().default("{}"),
     createdAt: text("created_at").notNull(),
   },
   (table) => [
     index("idx_audit_logs_ws_created").on(table.workspaceId, table.createdAt),
+    index("idx_audit_logs_trace_id").on(table.traceId),
   ],
 );
 

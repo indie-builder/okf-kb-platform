@@ -9,18 +9,47 @@ Every API and MCP endpoint accepts workspace-scoped API keys via either header:
 
 When `AUTH_REQUIRED=false` (local development default), unauthenticated requests default to the seeded `ws-default` workspace with `owner` privileges (`DEV_API_KEY`, default `okf_dev_local_key`). Set `AUTH_REQUIRED=true` in production to require valid API keys on all `/api/v1/*` and `/mcp` calls.
 
-### Request Tracing & Rate Limiting
+### Request Tracing, Error Taxonomy & Universal Guards
 
-- **Request ID**: Every request accepts an optional `X-Request-Id` header (or generates a UUID) and echoes `X-Request-Id` on every response and structured JSON log entry.
-- **Rate Limiting**: Sliding-window per-key/IP rate limiting controlled by `RATE_LIMIT_RPM` (default `300`), emitting `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`. Exceeded limits return HTTP `429` with `Retry-After`.
-- **Standard Error Envelope**:
+- **W3C Trace Propagation & Request ID**: Every request accepts optional `X-Request-Id` and W3C `traceparent` (`00-<32hex traceId>-<16hex spanId>-<2hex flags>`) headers (generating them when absent), echoes `X-Request-Id`, `traceparent`, and `X-API-Version: v1` (on `/api/v1/*`) on responses, binds them via `AsyncLocalStorage` across structured logs and child spans (`withSpan`), and propagates `traceparent` + `X-Request-Id` downstream to `services/docreader`.
+- **Sensitive-Field Redaction & Metrics-in-Logs**: Structured logs recursively redact credentials/tokens (`authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, `access_key`, `private_key` -> `"[REDACTED]"`). Route counters and p50/p95 latencies flush as structured `metrics_snapshot` log lines on `METRICS_LOG_INTERVAL_MS` and graceful shutdown (ready for future ingestion without external Prometheus/OTel SDKs).
+- **Rate Limiting, CORS & Proxy Trust**: Sliding-window per-key/IP rate limiting controlled by `RATE_LIMIT_RPM` (default `300`, emitting `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `429 rate_limited` + `Retry-After`). `X-Forwarded-For` is trusted only when `TRUST_PROXY=true`; `CORS_ORIGINS` controls allowed origins.
+- **Body Limits, Timeouts & Idempotency**:
+  - JSON payloads exceeding `MAX_JSON_BODY_BYTES` (default 2 MiB) or uploads exceeding `MAX_UPLOAD_BYTES` (default 25 MiB) return `413 payload_too_large`.
+  - Requests exceeding `REQUEST_TIMEOUT_MS` (default `30000`) return `504 gateway_timeout` (SSE `/api/v1/ask` and `/mcp` streams are exempt).
+  - `POST` mutations (`/api/v1/workspaces`, `/api/v1/workspaces/:wsId/kbs`, `/api/v1/kbs/:kbId/sources`, `/api/v1/kbs/:kbId/compile`) honor `Idempotency-Key` (TTL `IDEMPOTENCY_TTL_SEC`, backed by memory or `Bun.RedisClient`), replaying cached responses with `Idempotency-Replayed: true` and returning `409 conflict` if reused with a different request fingerprint.
+- **Standard Error Envelope & Code Taxonomy**:
 
 ```json
 {
   "error": {
-    "code": "FORBIDDEN",
+    "code": "forbidden",
     "message": "Requires admin or owner role",
-    "requestId": "req_01J..."
+    "requestId": "req_01J...",
+    "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+  }
+}
+```
+
+Canonical error codes (`ErrorCodeSchema` in `@okf-kb/shared`): `bad_request` (400), `validation_error` (400/422), `unauthorized` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `payload_too_large` (413), `unprocessable_entity` (422), `rate_limited` (429), `bad_gateway` (502), `service_unavailable` (503), `gateway_timeout` (504), `internal_error` (500). Unexpected 500 stack traces are logged server-side only and never exposed to clients.
+
+### Universal Pagination, Sorting & Filtering
+
+All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/workspaces/:wsId/audit-logs`, `/workspaces/:wsId/kbs`, `/kbs/:kbId/pages`, `/kbs/:kbId/pages/history`, `/kbs/:kbId/sources`, `/kbs/:kbId/jobs`) support:
+
+- Query parameters: `page` (default `1`), `pageSize` (`1..100`, default `20`), backwards-compatible `limit`/`offset`, opaque base64url `cursor`, `sortBy`, `sortOrder` (`asc` | `desc`), and `q` (case-insensitive filter).
+- Response metadata returned alongside existing collection fields:
+
+```json
+{
+  "pagination": {
+    "page": 1,
+    "pageSize": 20,
+    "total": 42,
+    "totalPages": 3,
+    "hasNext": true,
+    "hasPrev": false,
+    "nextCursor": "eyJvZmZzZXQiOjIwfQ"
   }
 }
 ```
@@ -144,11 +173,11 @@ Config is stored in `~/.okfkb/config.json` (override with `OKFKB_CONFIG_DIR`). A
 okfkb login --server http://localhost:3100 --api-key okf_dev_local_key [--workspace ws-default]
 okfkb status [--json]
 okfkb doctor [--json]
-okfkb audit [--workspace <wsId>] [--limit 50] [--json]
+okfkb audit [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--limit 50] [--json]
 
 # Workspaces & Knowledge Bases
-okfkb workspace list | create <name> [--slug <slug>] [--use] | use <wsId>
-okfkb kb list | create <name> [--mode docs|code|hybrid] | use <kbId> | pages | claims | graph
+okfkb workspace list [--page <n>] [--page-size <n>] [--sort-order asc|desc] | create <name> [--slug <slug>] [--use] | use <wsId>
+okfkb kb list [--page <n>] [--page-size <n>] [--sort-order asc|desc] | create <name> [--mode docs|code|hybrid] | use <kbId> | pages | claims | graph
 
 # Ingest, compile, and export
 okfkb push <fileOrDir> [--kb <kbId>] [--compile]

@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Clock,
   Download,
@@ -11,7 +9,6 @@ import {
   FilePlus2,
   FileText,
   Folder,
-  FolderOpen,
   GitCommitHorizontal,
   History,
   Link2,
@@ -22,6 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   deletePage,
   exportOkf,
@@ -32,8 +30,51 @@ import {
   listPages,
   rollbackPage,
   savePageContent,
-} from "../api";
-import { MarkdownView } from "../components/MarkdownView";
+} from "@/api";
+import { MarkdownView } from "@/components/MarkdownView";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Drawer,
+  DrawerBackdrop,
+  DrawerClose,
+  DrawerContent,
+  DrawerDescription,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input, InputClear, InputGroup } from "@/components/ui/input";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Tree,
+  TreeGroup,
+  TreeItem,
+  TreeItemIndicator,
+  TreeItemLabel,
+} from "@/components/ui/tree";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   Claim,
@@ -46,12 +87,12 @@ import type {
   PageClaims,
   PageDiff,
   PageRevision,
-} from "../types";
+} from "@/types";
 import {
   colorForType,
   formatRelativeTime,
   normalizeWikiPath,
-} from "../utils/markdown";
+} from "@/utils/markdown";
 
 interface WikiViewProps {
   config: ApiConfig;
@@ -75,6 +116,15 @@ interface DisplayClaim {
   evidence: string[];
   issue?: GroundingIssue;
 }
+
+const OKF_PAGE_TYPES = [
+  "Reference",
+  "Guide",
+  "Overview",
+  "Architecture",
+  "Concept",
+  "Runbook",
+].map((t) => ({ value: t, label: t }));
 
 function buildPageTree(pages: OkfPageSummary[]): TreeFolder {
   const root: TreeFolder = { name: "", fullPath: "", folders: [], pages: [] };
@@ -117,6 +167,15 @@ function buildPageTree(pages: OkfPageSummary[]): TreeFolder {
   };
   sortTree(root);
   return root;
+}
+
+function collectFolderIds(folder: TreeFolder): string[] {
+  const out: string[] = [];
+  for (const sub of folder.folders) {
+    out.push(`dir:${sub.fullPath}`);
+    out.push(...collectFolderIds(sub));
+  }
+  return out;
 }
 
 function normalizeDisplayClaims(
@@ -192,9 +251,7 @@ export function WikiView({
   const [pages, setPages] = useState<OkfPageSummary[]>([]);
   const [loadingPages, setLoadingPages] = useState(true);
   const [treeFilter, setTreeFilter] = useState("");
-  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const [expandedDirs, setExpandedDirs] = useState<string[]>([]);
 
   const [selectedPath, setSelectedPath] = useState<string>("");
   const [activeSection, setActiveSection] = useState<string | undefined>(
@@ -239,6 +296,7 @@ export function WikiView({
       ]);
       setPages(pageList);
       setKbIssues(claimsData.issues ?? []);
+      setExpandedDirs(collectFolderIds(buildPageTree(pageList)));
       setSelectedPath((prev) => {
         if (
           requestedPath &&
@@ -351,6 +409,15 @@ export function WikiView({
     [currentPage, kbIssues],
   );
 
+  const revisionOptions = useMemo(
+    () =>
+      revisions.map((r) => ({
+        value: r.sha,
+        label: `${r.sha.slice(0, 8)} - ${r.message.slice(0, 32)}`,
+      })),
+    [revisions],
+  );
+
   const handleSave = async () => {
     if (!currentPage) return;
     setSaving(true);
@@ -419,8 +486,6 @@ export function WikiView({
 
   const handleDeletePage = async () => {
     if (!currentPage) return;
-    if (!window.confirm(`Delete "${currentPage.path}" from ${kb.name}?`))
-      return;
     try {
       await deletePage(config, kb.id, currentPage.path);
       onNotify(`Deleted ${currentPage.path}`, "info");
@@ -505,13 +570,6 @@ export function WikiView({
 
   const handleRollback = async (sha: string) => {
     if (!currentPage) return;
-    if (
-      !window.confirm(
-        `Roll back "${currentPage.path}" to revision ${sha.slice(0, 8)}?`,
-      )
-    ) {
-      return;
-    }
     setRollingBack(true);
     try {
       const restored = await rollbackPage(
@@ -534,295 +592,336 @@ export function WikiView({
     }
   };
 
-  const toggleDir = (dirPath: string) => {
-    setCollapsedDirs((prev) => {
-      const next = new Set(prev);
-      if (next.has(dirPath)) next.delete(dirPath);
-      else next.add(dirPath);
-      return next;
-    });
-  };
-
-  const renderTreeFolder = (folder: TreeFolder, depth: number) => {
-    const isCollapsed = collapsedDirs.has(folder.fullPath);
-    return (
-      <div key={folder.fullPath || "__root"} className="tree-branch">
-        {folder.name && (
-          <button
-            type="button"
-            className="tree-dir-row"
-            style={{ paddingLeft: `${depth * 14 + 8}px` }}
-            onClick={() => toggleDir(folder.fullPath)}
-          >
-            {isCollapsed ? (
-              <ChevronRight size={13} />
-            ) : (
-              <ChevronDown size={13} />
-            )}
-            {isCollapsed ? <Folder size={13} /> : <FolderOpen size={13} />}
-            <span className="tree-dir-name">{folder.name}</span>
-          </button>
-        )}
-        {!isCollapsed && (
-          <div>
-            {folder.folders.map((sub) => renderTreeFolder(sub, depth + 1))}
-            {folder.pages.map((page) => {
-              const isSelected = page.path === selectedPath;
-              const typeColor = colorForType(page.type, allTypes);
-              const isVerified = page.verified.length > 0;
-              return (
-                <button
-                  key={page.path}
-                  type="button"
-                  className={
-                    isSelected ? "tree-page-row active" : "tree-page-row"
-                  }
-                  style={{
-                    paddingLeft: `${(folder.name ? depth + 1 : depth) * 14 + 10}px`,
-                  }}
-                  onClick={() => {
-                    setSelectedPath(page.path);
-                    setActiveSection(undefined);
-                    setMode("read");
-                  }}
-                >
-                  <span
-                    className="type-dot"
-                    style={{ backgroundColor: typeColor }}
-                    title={page.type}
+  const renderTreeItems = (folder: TreeFolder): React.ReactNode => (
+    <>
+      {folder.folders.map((sub) => (
+        <TreeItem key={`dir:${sub.fullPath}`} value={`dir:${sub.fullPath}`}>
+          <TreeItemLabel className="font-semibold text-muted-foreground">
+            <TreeItemIndicator>
+              <ChevronRight size={13} aria-hidden="true" />
+            </TreeItemIndicator>
+            <Folder size={13} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{sub.name}</span>
+          </TreeItemLabel>
+          <TreeGroup>{renderTreeItems(sub)}</TreeGroup>
+        </TreeItem>
+      ))}
+      {folder.pages.map((page) => {
+        const typeColor = colorForType(page.type, allTypes);
+        const isVerified = page.verified.length > 0;
+        return (
+          <TreeItem key={page.path} value={page.path}>
+            <TreeItemLabel>
+              <span
+                className="size-[7px] shrink-0 rounded-full"
+                style={{ backgroundColor: typeColor }}
+                title={page.type}
+                aria-hidden="true"
+              />
+              <span className="min-w-0 flex-1 truncate">{page.title}</span>
+              <span className="inline-flex shrink-0 items-center gap-1">
+                {isVerified && (
+                  <ShieldCheck
+                    size={13}
+                    className="text-[#00C352]"
+                    aria-hidden="true"
                   />
-                  <span className="tree-page-title">{page.title}</span>
-                  <span className="tree-page-meta">
-                    {isVerified && (
-                      <ShieldCheck
-                        size={13}
-                        className="verified-icon"
-                        aria-label="Verified"
-                      />
+                )}
+                {page.status && page.status !== "stable" && (
+                  <span
+                    className={cn(
+                      "rounded px-1 py-0.5 text-[11px] font-medium",
+                      page.status === "deprecated"
+                        ? "bg-[#fef2f2] text-[#b91c1c]"
+                        : "bg-[#fffbeb] text-[#b45309]",
                     )}
-                    {page.status && page.status !== "stable" && (
-                      <span
-                        className={`mini-status mini-status-${page.status === "deprecated" ? "err" : "warn"}`}
-                      >
-                        {page.status}
-                      </span>
-                    )}
+                  >
+                    {page.status}
                   </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  };
+                )}
+              </span>
+            </TreeItemLabel>
+          </TreeItem>
+        );
+      })}
+    </>
+  );
 
   return (
-    <div className="wiki-layout">
-      <aside className="wiki-tree-pane">
-        <div className="pane-header">
-          <div className="search-input-wrap">
-            <Search size={13} className="input-icon" />
-            <input
-              type="text"
-              className="input input-with-icon"
+    <div className="flex min-h-0 flex-1 bg-card max-[860px]:flex-col">
+      <aside className="flex w-[276px] shrink-0 flex-col border-r border-border bg-background max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
+        <div className="flex flex-col gap-2 border-b border-border p-3">
+          <InputGroup>
+            <Search
+              size={13}
+              className="shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Filter OKF pages"
               value={treeFilter}
-              onChange={(e) => setTreeFilter(e.target.value)}
+              onValueChange={setTreeFilter}
               placeholder="Filter OKF pages..."
             />
-          </div>
-          <div className="pane-header-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
+            <InputClear aria-label="Clear OKF page filter">
+              <X size={12} aria-hidden="true" />
+            </InputClear>
+          </InputGroup>
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              variant="outline"
+              size="xs"
               onClick={() => setCreatingPage((prev) => !prev)}
             >
-              <FilePlus2 size={13} />
+              <FilePlus2 size={13} aria-hidden="true" />
               New page
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
+            </Button>
+            <Button
+              variant="outline"
+              size="icon-sm"
               onClick={handleExportOkf}
-              title="Export OKF v0.3 JSON bundle"
+              aria-label="Export OKF v0.3 JSON bundle"
             >
-              <Download size={14} />
-            </button>
+              <Download size={14} aria-hidden="true" />
+            </Button>
           </div>
         </div>
 
         {creatingPage && (
-          <form className="inline-create-form" onSubmit={handleCreatePage}>
-            <input
-              type="text"
-              className="input"
-              value={newPagePath}
-              onChange={(e) => setNewPagePath(e.target.value)}
-              placeholder="architecture/auth.md"
-              required
-            />
-            <input
-              type="text"
-              className="input"
-              value={newPageTitle}
-              onChange={(e) => setNewPageTitle(e.target.value)}
-              placeholder="Page title (optional)"
-            />
-            <div className="inline-create-row">
-              <select
-                className="select"
-                value={newPageType}
-                onChange={(e) => setNewPageType(e.target.value)}
-              >
-                <option value="Reference">Reference</option>
-                <option value="Guide">Guide</option>
-                <option value="Overview">Overview</option>
-                <option value="Architecture">Architecture</option>
-                <option value="Concept">Concept</option>
-                <option value="Runbook">Runbook</option>
-              </select>
-              <button
-                type="submit"
-                className="btn btn-primary btn-xs"
-                disabled={saving}
-              >
-                Create
-              </button>
+          <form
+            className="flex flex-col gap-2 border-b border-border bg-card p-3"
+            onSubmit={handleCreatePage}
+          >
+            <Field name="newPagePath">
+              <FieldLabel className="text-xs">New page path</FieldLabel>
+              <Input
+                value={newPagePath}
+                onValueChange={setNewPagePath}
+                placeholder="architecture/auth.md"
+                required
+              />
+            </Field>
+            <Field name="newPageTitle">
+              <FieldLabel className="text-xs">New page title</FieldLabel>
+              <Input
+                value={newPageTitle}
+                onValueChange={setNewPageTitle}
+                placeholder="Page title (optional)"
+              />
+            </Field>
+            <div className="flex items-end gap-1.5">
+              <Field name="newPageType" className="min-w-0 flex-1">
+                <FieldLabel className="text-xs">OKF type</FieldLabel>
+                <Select
+                  items={OKF_PAGE_TYPES}
+                  value={newPageType}
+                  onValueChange={(val) => {
+                    if (typeof val === "string" && val) setNewPageType(val);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {OKF_PAGE_TYPES.map((t) => (
+                      <SelectItem key={t.value} value={t.value}>
+                        {t.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Button type="submit" size="sm" disabled={saving}>
+                Create page
+              </Button>
             </div>
           </form>
         )}
 
-        <div className="tree-scroll">
+        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-2 pb-5">
           {loadingPages ? (
-            <div className="empty-state compact">Loading OKF pages...</div>
+            <div className="py-7 text-center text-[13px] text-muted-foreground">
+              Loading OKF pages...
+            </div>
           ) : filteredPages.length === 0 ? (
-            <div className="empty-state compact">
-              <FileText size={20} />
-              <p>No pages in this knowledge base yet.</p>
-              <p className="muted-copy">
+            <div className="flex flex-col items-center gap-2 px-4 py-7 text-center text-muted-foreground">
+              <FileText size={20} aria-hidden="true" />
+              <p className="m-0 text-[13px]">
+                No pages in this knowledge base yet.
+              </p>
+              <p className="m-0 text-xs">
                 Create a page above or ingest sources and run Compile.
               </p>
             </div>
           ) : (
-            renderTreeFolder(tree, 0)
+            <Tree
+              aria-label="OKF wiki pages"
+              value={selectedPath || null}
+              expanded={expandedDirs}
+              onExpandedChange={setExpandedDirs}
+              onValueChange={(val) => {
+                if (typeof val === "string" && val && !val.startsWith("dir:")) {
+                  setSelectedPath(val);
+                  setActiveSection(undefined);
+                  setMode("read");
+                }
+              }}
+            >
+              {renderTreeItems(tree)}
+            </Tree>
           )}
         </div>
       </aside>
 
-      <section className="wiki-doc-pane">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
         {currentPage && (
-          <div className="doc-toolbar">
-            <div className="doc-path-crumb">
-              <span className="mono-path">{currentPage.path}</span>
+          <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-mono text-[13px] font-medium text-foreground">
+                {currentPage.path}
+              </span>
               <span
-                className="type-label"
+                className="text-xs font-semibold"
                 style={{ color: colorForType(currentPage.type, allTypes) }}
               >
                 {currentPage.type}
               </span>
               {currentPage.status && (
-                <span
-                  className={`status-pill status-${
+                <Badge
+                  variant={
                     currentPage.status === "stable"
-                      ? "ok"
+                      ? "success"
                       : currentPage.status === "deprecated"
-                        ? "err"
-                        : "warn"
-                  }`}
+                        ? "destructive"
+                        : "warning"
+                  }
                 >
                   {currentPage.status}
-                </span>
+                </Badge>
               )}
               {pageDriftCount > 0 && (
-                <span className="status-pill status-warn">
-                  <AlertTriangle size={12} />
+                <Badge variant="warning">
+                  <AlertTriangle size={12} aria-hidden="true" />
                   {pageDriftCount} drift{" "}
                   {pageDriftCount === 1 ? "issue" : "issues"}
-                </span>
+                </Badge>
               )}
             </div>
 
-            <div className="doc-toolbar-right">
-              <div className="segmented-control" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "read"}
-                  className={mode === "read" ? "seg-item active" : "seg-item"}
-                  onClick={() => setMode("read")}
-                >
-                  <Eye size={13} />
+            <div className="flex items-center gap-2">
+              <SegmentedControl
+                aria-label="Wiki document mode"
+                value={mode}
+                onValueChange={(val) => {
+                  if (val === "read" || val === "edit") {
+                    if (val === "edit") setDraftMarkdown(currentPage.markdown);
+                    setMode(val);
+                  }
+                }}
+              >
+                <SegmentedControlItem value="read">
+                  <Eye size={13} aria-hidden="true" />
                   Read
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "edit"}
-                  className={mode === "edit" ? "seg-item active" : "seg-item"}
-                  onClick={() => {
-                    setDraftMarkdown(currentPage.markdown);
-                    setMode("edit");
-                  }}
-                >
-                  <Edit3 size={13} />
+                </SegmentedControlItem>
+                <SegmentedControlItem value="edit">
+                  <Edit3 size={13} aria-hidden="true" />
                   Edit
-                </button>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={openHistoryDrawer}
-              >
-                <History size={14} />
+                </SegmentedControlItem>
+              </SegmentedControl>
+
+              <Button variant="outline" size="sm" onClick={openHistoryDrawer}>
+                <History size={14} aria-hidden="true" />
                 History & Diff
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={handleDeletePage}
-                title="Delete page"
-              >
-                <Trash2 size={15} />
-              </button>
+              </Button>
+
+              <AlertDialog>
+                <AlertDialogTrigger
+                  aria-label={`Delete page ${currentPage.path}`}
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "icon" }),
+                  )}
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                </AlertDialogTrigger>
+                <AlertDialogBackdrop />
+                <AlertDialogContent>
+                  <AlertDialogTitle>Delete OKF page?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This removes {currentPage.path} from {kb.name} and commits
+                    the deletion to Git history.
+                  </AlertDialogDescription>
+                  <div className="flex justify-end gap-2">
+                    <AlertDialogClose>Cancel</AlertDialogClose>
+                    <AlertDialogClose
+                      value="confirm"
+                      destructive
+                      data-agent-confirm={`Deletes page ${currentPage.path} from ${kb.name}`}
+                      onClick={() => void handleDeletePage()}
+                    >
+                      Delete page permanently
+                    </AlertDialogClose>
+                  </div>
+                </AlertDialogContent>
+              </AlertDialog>
             </div>
           </div>
         )}
 
         {loadingPage ? (
-          <div className="empty-state">Loading OKF page...</div>
+          <div className="flex flex-1 items-center justify-center text-[13px] text-muted-foreground">
+            Loading OKF page...
+          </div>
         ) : pageError ? (
-          <div className="doc-canvas">
-            <div className="alert alert-error">{pageError}</div>
+          <div className="p-6">
+            <div className="rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-[13px] text-[#b91c1c]">
+              {pageError}
+            </div>
           </div>
         ) : !currentPage ? (
-          <div className="empty-state">
-            <FileText size={28} />
-            <h3>Select or create an OKF page</h3>
-            <p className="muted-copy">
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-muted-foreground">
+            <FileText size={28} aria-hidden="true" />
+            <h3 className="m-0 text-[15px] font-semibold text-foreground">
+              Select or create an OKF page
+            </h3>
+            <p className="m-0 text-[13px]">
               Pages use OKF v0.3 frontmatter with Git revision history and
               grounded claims.
             </p>
           </div>
         ) : mode === "read" ? (
-          <div className="doc-scroll">
-            <article className="doc-article">
-              <header className="doc-header">
-                <h1 className="doc-title">{currentPage.title}</h1>
+          <div className="min-h-0 flex-1 overflow-y-auto px-10 pt-8 pb-16 max-[860px]:px-5">
+            <article className="mx-auto max-w-[78ch]">
+              <header className="mb-6 border-b border-border pb-5">
+                <h1 className="m-0 mb-2 text-[28px] font-bold leading-tight tracking-tight text-foreground">
+                  {currentPage.title}
+                </h1>
                 {currentPage.description && (
-                  <p className="doc-description">{currentPage.description}</p>
+                  <p className="m-0 mb-4 text-[15px] leading-relaxed text-muted-foreground">
+                    {currentPage.description}
+                  </p>
                 )}
 
-                <dl className="okf-meta-grid">
-                  <div className="okf-meta-cell">
-                    <dt>Type</dt>
-                    <dd>{currentPage.type}</dd>
+                <dl className="m-0 mb-3 grid grid-cols-4 gap-3 rounded-lg border border-border bg-background px-3.5 py-3 max-[1120px]:grid-cols-2">
+                  <div>
+                    <dt className="mb-0.5 text-xs text-muted-foreground">
+                      Type
+                    </dt>
+                    <dd className="m-0 text-[13px] font-medium text-foreground">
+                      {currentPage.type}
+                    </dd>
                   </div>
-                  <div className="okf-meta-cell">
-                    <dt>Verified</dt>
-                    <dd>
+                  <div>
+                    <dt className="mb-0.5 text-xs text-muted-foreground">
+                      Verified
+                    </dt>
+                    <dd className="m-0 text-[13px] font-medium text-foreground">
                       {currentPage.verified.length > 0 ? (
-                        <span className="inline-meta-ok">
-                          <CheckCircle2 size={13} />
+                        <span className="inline-flex items-center gap-1 text-[#007A33]">
+                          <CheckCircle2
+                            size={13}
+                            className="text-[#00C352]"
+                            aria-hidden="true"
+                          />
                           {currentPage.verified
                             .map(
                               (v) =>
@@ -831,32 +930,43 @@ export function WikiView({
                             .join(", ")}
                         </span>
                       ) : (
-                        <span className="muted-copy">Unverified</span>
+                        <span className="text-muted-foreground">
+                          Unverified
+                        </span>
                       )}
                     </dd>
                   </div>
-                  <div className="okf-meta-cell">
-                    <dt>Generated</dt>
-                    <dd>
+                  <div>
+                    <dt className="mb-0.5 text-xs text-muted-foreground">
+                      Generated
+                    </dt>
+                    <dd className="m-0 text-[13px] font-medium text-foreground">
                       {currentPage.generated
                         ? `${currentPage.generated.by}${currentPage.generated.at ? ` (${formatRelativeTime(currentPage.generated.at)})` : ""}`
                         : "Manual"}
                     </dd>
                   </div>
-                  <div className="okf-meta-cell">
-                    <dt>Version hash</dt>
-                    <dd className="tabular-mono">
+                  <div>
+                    <dt className="mb-0.5 text-xs text-muted-foreground">
+                      Version hash
+                    </dt>
+                    <dd className="m-0 font-mono text-xs tabular-nums text-foreground">
                       {currentPage.versionHash.slice(0, 12)}
                     </dd>
                   </div>
                 </dl>
 
                 {currentPage.tags.length > 0 && (
-                  <div className="meta-row">
-                    <span className="meta-row-label">Tags</span>
-                    <div className="meta-row-values">
+                  <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
+                    <span className="min-w-[68px] shrink-0 text-muted-foreground">
+                      Tags
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
                       {currentPage.tags.map((tag) => (
-                        <span key={tag} className="meta-tag-text">
+                        <span
+                          key={tag}
+                          className="text-[13px] font-medium text-primary"
+                        >
                           #{tag}
                         </span>
                       ))}
@@ -865,16 +975,16 @@ export function WikiView({
                 )}
 
                 {currentPage.sources.length > 0 && (
-                  <div className="meta-row">
-                    <span className="meta-row-label">
-                      <Link2 size={12} />
+                  <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
+                    <span className="inline-flex min-w-[68px] shrink-0 items-center gap-1 text-muted-foreground">
+                      <Link2 size={12} aria-hidden="true" />
                       Sources
                     </span>
-                    <div className="meta-row-values">
-                      {currentPage.sources.map((src, idx) => (
+                    <div className="flex flex-wrap gap-1.5">
+                      {currentPage.sources.map((src) => (
                         <code
-                          key={`${src.resource}-${idx}`}
-                          className="inline-code"
+                          key={`${src.id ?? ""}-${src.resource}`}
+                          className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-slate-700"
                         >
                           {src.resource}
                         </code>
@@ -888,7 +998,7 @@ export function WikiView({
                 ((validation.issues && validation.issues.length > 0) ||
                   (validation.errors && validation.errors.length > 0) ||
                   (validation.warnings && validation.warnings.length > 0)) && (
-                  <div className="alert alert-warn">
+                  <div className="mb-4 rounded-lg border border-[#fde68a] bg-[#fffbeb] px-3.5 py-2.5 text-[13px] text-[#b45309]">
                     <strong>OKF validation notices:</strong>{" "}
                     {[
                       ...(validation.issues?.map((i) =>
@@ -915,48 +1025,55 @@ export function WikiView({
               />
 
               {displayClaims.length > 0 && (
-                <section className="page-claims-section">
-                  <div className="section-heading-row">
-                    <h2>Grounded claims ({displayClaims.length})</h2>
+                <section className="mt-9 border-t border-border pt-6">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h2 className="m-0 text-base font-bold text-foreground">
+                      Grounded claims ({displayClaims.length})
+                    </h2>
                     {pageDriftCount === 0 ? (
-                      <span className="status-pill status-ok">
-                        <CheckCircle2 size={12} />
+                      <Badge variant="success">
+                        <CheckCircle2 size={12} aria-hidden="true" />
                         All grounded
-                      </span>
+                      </Badge>
                     ) : (
-                      <span className="status-pill status-warn">
-                        <AlertTriangle size={12} />
+                      <Badge variant="warning">
+                        <AlertTriangle size={12} aria-hidden="true" />
                         {pageDriftCount} drifted
-                      </span>
+                      </Badge>
                     )}
                   </div>
-                  <div className="claims-grid">
+                  <div className="flex flex-col gap-2.5">
                     {displayClaims.map((claim) => (
-                      <div key={claim.id} className="claim-card">
-                        <div className="claim-card-head">
-                          <code className="inline-code">{claim.id}</code>
+                      <div
+                        key={claim.id}
+                        className="rounded-lg border border-border bg-background p-3.5"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <code className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-slate-700">
+                            {claim.id}
+                          </code>
                           {claim.issue ? (
-                            <span
-                              className={`status-pill ${
+                            <Badge
+                              variant={
                                 claim.issue.kind === "unresolved"
-                                  ? "status-err"
-                                  : "status-warn"
-                              }`}
+                                  ? "destructive"
+                                  : "warning"
+                              }
                             >
                               {claim.issue.kind}
-                            </span>
+                            </Badge>
                           ) : (
-                            <span className="status-pill status-ok">
-                              Verified
-                            </span>
+                            <Badge variant="success">Verified</Badge>
                           )}
                         </div>
-                        <p className="claim-statement">{claim.statement}</p>
-                        <div className="evidence-list">
-                          {claim.evidence.map((ref, idx) => (
+                        <p className="m-0 mb-2 text-sm text-foreground">
+                          {claim.statement}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {claim.evidence.map((ref) => (
                             <code
-                              key={`${ref}-${idx}`}
-                              className="evidence-ref"
+                              key={ref}
+                              className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-slate-700"
                             >
                               {ref}
                             </code>
@@ -970,40 +1087,38 @@ export function WikiView({
             </article>
           </div>
         ) : (
-          <div className="editor-workspace">
-            <div className="editor-commit-bar">
-              <input
-                type="text"
-                className="input commit-input"
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex items-center gap-2.5 border-b border-border bg-background px-4 py-2.5">
+              <Input
+                aria-label="Git commit message"
+                className="flex-1"
                 value={commitMessage}
-                onChange={(e) => setCommitMessage(e.target.value)}
+                onValueChange={setCommitMessage}
                 placeholder={`Commit message (default: Update ${currentPage.path})`}
               />
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={handleSave}
-                disabled={saving}
-              >
-                <Save size={14} />
+              <Button size="sm" onClick={handleSave} disabled={saving}>
+                <Save size={14} aria-hidden="true" />
                 {saving ? "Validating & committing..." : "Save & commit"}
-              </button>
+              </Button>
             </div>
-            <div className="editor-split">
-              <div className="editor-pane">
-                <div className="editor-pane-head">
+            <div className="grid min-h-0 flex-1 grid-cols-2 max-[1120px]:grid-cols-1">
+              <div className="flex min-h-0 flex-col border-r border-border max-[1120px]:border-r-0 max-[1120px]:border-b">
+                <div className="border-b border-border bg-background px-3.5 py-2 text-xs font-semibold text-muted-foreground">
                   Markdown + OKF frontmatter
                 </div>
-                <textarea
-                  className="markdown-textarea"
+                <Textarea
+                  aria-label="OKF Markdown source"
+                  className="min-h-0 flex-1 resize-none rounded-none border-0 p-4 font-mono text-[13px] leading-relaxed focus-visible:ring-0"
                   value={draftMarkdown}
-                  onChange={(e) => setDraftMarkdown(e.target.value)}
+                  onValueChange={setDraftMarkdown}
                   spellCheck={false}
                 />
               </div>
-              <div className="preview-pane">
-                <div className="editor-pane-head">Live preview</div>
-                <div className="preview-scroll">
+              <div className="flex min-h-0 flex-col">
+                <div className="border-b border-border bg-background px-3.5 py-2 text-xs font-semibold text-muted-foreground">
+                  Live preview
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
                   <MarkdownView
                     markdown={draftMarkdown}
                     currentPath={currentPage.path}
@@ -1016,170 +1131,229 @@ export function WikiView({
         )}
       </section>
 
-      {historyOpen && currentPage && (
-        <div className="drawer-backdrop" onClick={() => setHistoryOpen(false)}>
-          <aside
-            className="drawer-panel drawer-wide"
-            onClick={(e) => e.stopPropagation()}
-            aria-label="Git revision history and diff"
-          >
-            <div className="drawer-header">
-              <div className="drawer-title-group">
-                <h2 className="drawer-title">Git History & Unified Diff</h2>
-                <span className="mono-subtext">{currentPage.path}</span>
+      <Drawer side="right" open={historyOpen} onOpenChange={setHistoryOpen}>
+        <DrawerBackdrop />
+        <DrawerContent initialFocus="content">
+          <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+            <div className="min-w-0 flex-1">
+              <DrawerTitle>Git History & Unified Diff</DrawerTitle>
+              <DrawerDescription className="truncate">
+                {currentPage?.path ?? ""}
+              </DrawerDescription>
+            </div>
+            <DrawerClose
+              aria-label="Close Git history drawer"
+              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X size={16} aria-hidden="true" />
+            </DrawerClose>
+          </div>
+
+          <div className="grid min-h-0 flex-1 grid-cols-[280px_1fr] max-[860px]:grid-cols-1">
+            <div className="flex min-h-0 flex-col border-r border-border bg-background max-[860px]:border-r-0 max-[860px]:border-b">
+              <div className="border-b border-border px-3.5 py-2.5 text-xs font-semibold text-muted-foreground">
+                Revisions ({revisions.length})
               </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setHistoryOpen(false)}
-                aria-label="Close history drawer"
-              >
-                <X size={16} />
-              </button>
+              {loadingHistory ? (
+                <div className="py-7 text-center text-[13px] text-muted-foreground">
+                  Loading Git log...
+                </div>
+              ) : revisions.length === 0 ? (
+                <div className="py-7 text-center text-[13px] text-muted-foreground">
+                  No Git commits recorded yet for this page.
+                </div>
+              ) : (
+                <ul className="m-0 flex list-none flex-col gap-1.5 overflow-y-auto p-2">
+                  {revisions.map((rev, index) => {
+                    const isTarget = rev.sha === toSha;
+                    const parent =
+                      rev.parentSha ?? revisions[index + 1]?.sha ?? rev.sha;
+                    return (
+                      <li
+                        key={rev.sha}
+                        className={cn(
+                          "flex flex-col gap-1.5 rounded-lg border bg-card p-2.5",
+                          isTarget
+                            ? "border-primary bg-accent"
+                            : "border-border",
+                        )}
+                      >
+                        <Button
+                          variant="ghost"
+                          className="h-auto w-full flex-col items-stretch gap-1 p-0 text-left hover:bg-transparent"
+                          onClick={() => {
+                            setToSha(rev.sha);
+                            setFromSha(parent);
+                          }}
+                        >
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-primary">
+                              <GitCommitHorizontal
+                                size={13}
+                                aria-hidden="true"
+                              />
+                              {rev.sha.slice(0, 8)}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-muted-foreground">
+                              <Clock size={11} aria-hidden="true" />
+                              {formatRelativeTime(rev.committedAt)}
+                            </span>
+                          </div>
+                          <div className="text-[13px] font-medium text-foreground">
+                            {rev.message}
+                          </div>
+                          <div className="text-xs font-normal text-muted-foreground">
+                            {rev.authorName}
+                          </div>
+                        </Button>
+
+                        {index > 0 && currentPage && (
+                          <AlertDialog>
+                            <AlertDialogTrigger
+                              disabled={rollingBack}
+                              className={cn(
+                                buttonVariants({
+                                  variant: "outline",
+                                  size: "xs",
+                                }),
+                                "self-start",
+                              )}
+                            >
+                              <RotateCcw size={12} aria-hidden="true" />
+                              Rollback {rev.sha.slice(0, 7)}
+                            </AlertDialogTrigger>
+                            <AlertDialogBackdrop />
+                            <AlertDialogContent>
+                              <AlertDialogTitle>
+                                Roll back to {rev.sha.slice(0, 8)}?
+                              </AlertDialogTitle>
+                              <AlertDialogDescription>
+                                Restores {currentPage.path} to commit{" "}
+                                {rev.sha.slice(0, 8)} ({rev.message}) as a new
+                                Git commit.
+                              </AlertDialogDescription>
+                              <div className="flex justify-end gap-2">
+                                <AlertDialogClose>Cancel</AlertDialogClose>
+                                <AlertDialogClose
+                                  value="confirm"
+                                  data-agent-confirm={`Rolls back ${currentPage.path} to revision ${rev.sha.slice(0, 8)}`}
+                                  onClick={() => void handleRollback(rev.sha)}
+                                >
+                                  Confirm rollback
+                                </AlertDialogClose>
+                              </div>
+                            </AlertDialogContent>
+                          </AlertDialog>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
 
-            <div className="history-drawer-body">
-              <div className="revision-list-pane">
-                <div className="drawer-subhead">
-                  Revisions ({revisions.length})
+            <div className="flex min-h-0 flex-col">
+              <div className="flex flex-wrap items-center gap-2.5 border-b border-border px-3.5 py-2.5">
+                <div className="flex items-center gap-1.5">
+                  <Select
+                    items={revisionOptions}
+                    value={fromSha || null}
+                    onValueChange={(val) => {
+                      if (typeof val === "string" && val) setFromSha(val);
+                    }}
+                  >
+                    <SelectLabel>From</SelectLabel>
+                    <SelectTrigger className="w-[180px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {revisionOptions.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
-                {loadingHistory ? (
-                  <div className="empty-state compact">Loading Git log...</div>
-                ) : revisions.length === 0 ? (
-                  <div className="empty-state compact">
-                    No Git commits recorded yet for this page.
-                  </div>
-                ) : (
-                  <ul className="revision-list">
-                    {revisions.map((rev, index) => {
-                      const isTarget = rev.sha === toSha;
-                      const parent =
-                        rev.parentSha ?? revisions[index + 1]?.sha ?? rev.sha;
-                      return (
-                        <li
-                          key={rev.sha}
-                          className={
-                            isTarget ? "revision-item active" : "revision-item"
-                          }
-                        >
-                          <button
-                            type="button"
-                            className="revision-select-btn"
-                            onClick={() => {
-                              setToSha(rev.sha);
-                              setFromSha(parent);
-                            }}
-                          >
-                            <div className="revision-top">
-                              <span className="revision-sha">
-                                <GitCommitHorizontal size={13} />
-                                {rev.sha.slice(0, 8)}
-                              </span>
-                              <span className="revision-time">
-                                <Clock size={11} />
-                                {formatRelativeTime(rev.committedAt)}
-                              </span>
-                            </div>
-                            <div className="revision-msg">{rev.message}</div>
-                            <div className="revision-author">
-                              {rev.authorName}
-                            </div>
-                          </button>
-                          {index > 0 && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs rollback-btn"
-                              disabled={rollingBack}
-                              onClick={() => handleRollback(rev.sha)}
-                            >
-                              <RotateCcw size={12} />
-                              Rollback
-                            </button>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
+
+                <div className="flex items-center gap-1.5">
+                  <Select
+                    items={revisionOptions}
+                    value={toSha || null}
+                    onValueChange={(val) => {
+                      if (typeof val === "string" && val) setToSha(val);
+                    }}
+                  >
+                    <SelectLabel>To</SelectLabel>
+                    <SelectTrigger className="w-[180px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {revisionOptions.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {diff && (
+                  <span className="ml-auto inline-flex gap-2 font-mono text-xs font-semibold tabular-nums">
+                    <span className="text-[#007A33]">+{diff.additions}</span>
+                    <span className="text-[#B42318]">-{diff.deletions}</span>
+                  </span>
                 )}
               </div>
 
-              <div className="diff-pane">
-                <div className="diff-controls">
-                  <label className="diff-select-label">
-                    From
-                    <select
-                      className="select select-sm"
-                      value={fromSha}
-                      onChange={(e) => setFromSha(e.target.value)}
-                    >
-                      {revisions.map((r) => (
-                        <option key={r.sha} value={r.sha}>
-                          {r.sha.slice(0, 8)} - {r.message.slice(0, 32)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="diff-select-label">
-                    To
-                    <select
-                      className="select select-sm"
-                      value={toSha}
-                      onChange={(e) => setToSha(e.target.value)}
-                    >
-                      {revisions.map((r) => (
-                        <option key={r.sha} value={r.sha}>
-                          {r.sha.slice(0, 8)} - {r.message.slice(0, 32)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {diff && (
-                    <span className="diff-stats tabular-mono">
-                      <span className="diff-stat-add">+{diff.additions}</span>
-                      <span className="diff-stat-del">-{diff.deletions}</span>
-                    </span>
-                  )}
-                </div>
+              <Separator />
 
-                <div className="diff-viewer">
-                  {loadingDiff ? (
-                    <div className="empty-state compact">Computing diff...</div>
-                  ) : !diff ? (
-                    <div className="empty-state compact">
-                      Select two revisions to inspect changes.
-                    </div>
-                  ) : !diff.unifiedDiff.trim() ? (
-                    <div className="empty-state compact">
-                      No line differences between {diff.fromSha.slice(0, 8)} and{" "}
-                      {diff.toSha.slice(0, 8)}.
-                    </div>
-                  ) : (
-                    <pre className="unified-diff-pre">
-                      {diff.unifiedDiff.split("\n").map((line, i) => {
-                        let cls = "diff-line";
-                        if (line.startsWith("+++") || line.startsWith("---")) {
-                          cls = "diff-line diff-meta";
-                        } else if (line.startsWith("@@")) {
-                          cls = "diff-line diff-hunk";
-                        } else if (line.startsWith("+")) {
-                          cls = "diff-line diff-add";
-                        } else if (line.startsWith("-")) {
-                          cls = "diff-line diff-del";
-                        }
-                        return (
-                          <div key={i} className={cls}>
-                            {line || " "}
-                          </div>
-                        );
-                      })}
-                    </pre>
-                  )}
-                </div>
+              <div className="min-h-0 flex-1 overflow-auto bg-background">
+                {loadingDiff ? (
+                  <div className="py-7 text-center text-[13px] text-muted-foreground">
+                    Computing diff...
+                  </div>
+                ) : !diff ? (
+                  <div className="py-7 text-center text-[13px] text-muted-foreground">
+                    Select two revisions to inspect changes.
+                  </div>
+                ) : !diff.unifiedDiff.trim() ? (
+                  <div className="py-7 text-center text-[13px] text-muted-foreground">
+                    No line differences between {diff.fromSha.slice(0, 8)} and{" "}
+                    {diff.toSha.slice(0, 8)}.
+                  </div>
+                ) : (
+                  <pre className="m-0 py-3 font-mono text-xs leading-relaxed">
+                    {diff.unifiedDiff.split("\n").map((line, i) => {
+                      let cls = "whitespace-pre px-3.5";
+                      if (line.startsWith("+++") || line.startsWith("---")) {
+                        cls =
+                          "whitespace-pre px-3.5 font-semibold text-muted-foreground";
+                      } else if (line.startsWith("@@")) {
+                        cls =
+                          "whitespace-pre bg-sky-100 px-3.5 font-semibold text-sky-900";
+                      } else if (line.startsWith("+")) {
+                        cls =
+                          "whitespace-pre bg-emerald-100 px-3.5 text-emerald-950";
+                      } else if (line.startsWith("-")) {
+                        cls = "whitespace-pre bg-red-100 px-3.5 text-red-950";
+                      }
+                      return (
+                        <div
+                          key={`${diff.fromSha}-${diff.toSha}-${i}`}
+                          className={cls}
+                        >
+                          {line || " "}
+                        </div>
+                      );
+                    })}
+                  </pre>
+                )}
               </div>
             </div>
-          </aside>
-        </div>
-      )}
+          </div>
+        </DrawerContent>
+      </Drawer>
     </div>
   );
 }

@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -12,10 +11,26 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { getGraph } from "../api";
-import { MarkdownView } from "../components/MarkdownView";
-import type { ApiConfig, KnowledgeBase, WikiGraph, WikiNode } from "../types";
-import { colorForType, hexToRgba, normalizeWikiPath } from "../utils/markdown";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getGraph } from "@/api";
+import { MarkdownView } from "@/components/MarkdownView";
+import { Button } from "@/components/ui/button";
+import { Input, InputClear, InputGroup } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import type { ApiConfig, KnowledgeBase, WikiGraph, WikiNode } from "@/types";
+import { colorForType, hexToRgba, normalizeWikiPath } from "@/utils/markdown";
 
 interface GraphViewProps {
   config: ApiConfig;
@@ -54,6 +69,11 @@ interface Camera {
   zoom: number;
 }
 
+const ALPHA_MIN = 0.003;
+const ENERGY_EPSILON = 0.02;
+const SETTLE_FRAME_LIMIT = 12;
+const ALL_TYPES_VALUE = "__all__";
+
 function isAnchorNode(node: WikiNode): boolean {
   const lower = node.id.toLowerCase();
   return lower === "index" || lower === "quickstart" || lower === "readme";
@@ -72,7 +92,7 @@ export function GraphView({
   const [graph, setGraph] = useState<WikiGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
-  const [typeFilter, setTypeFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState(ALL_TYPES_VALUE);
   const [darkCanvas, setDarkCanvas] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredInfo, setHoveredInfo] = useState<{
@@ -86,7 +106,9 @@ export function GraphView({
 
   const simNodesRef = useRef<SimNode[]>([]);
   const simEdgesRef = useRef<SimEdge[]>([]);
-  const alphaRef = useRef(1);
+  const alphaRef = useRef(0);
+  const settledFramesRef = useRef(0);
+  const rafIdRef = useRef<number | null>(null);
   const cameraRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const hoveredIdRef = useRef<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
@@ -100,7 +122,7 @@ export function GraphView({
   const pointerMovedRef = useRef(false);
   const visibleSetRef = useRef<Set<string>>(new Set());
   const darkCanvasRef = useRef(darkCanvas);
-  const needsDrawRef = useRef(true);
+  const needsDrawRef = useRef(false);
 
   darkCanvasRef.current = darkCanvas;
   selectedIdRef.current = selectedId;
@@ -137,6 +159,14 @@ export function GraphView({
     [selectedId, nodeMap],
   );
 
+  const typeFilterItems = useMemo(
+    () => [
+      { value: ALL_TYPES_VALUE, label: "All OKF types" },
+      ...(graph?.types ?? []).map((t) => ({ value: t, label: t })),
+    ],
+    [graph],
+  );
+
   const visibleIds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const out = new Set<string>();
@@ -144,26 +174,30 @@ export function GraphView({
       const hay =
         `${node.title} ${node.id} ${node.tags.join(" ")}`.toLowerCase();
       const okQuery = !q || hay.includes(q);
-      const okType = !typeFilter || node.type === typeFilter;
+      const okType = typeFilter === ALL_TYPES_VALUE || node.type === typeFilter;
       if (okQuery && okType) out.add(node.id);
     }
     return out;
   }, [graph, searchQuery, typeFilter]);
 
-  useEffect(() => {
-    visibleSetRef.current = visibleIds;
-    needsDrawRef.current = true;
-  }, [visibleIds, darkCanvas, selectedId]);
-
-  const stepPhysics = useCallback((iterations: number) => {
+  const stepPhysics = useCallback((iterations: number): number => {
     const nodes = simNodesRef.current;
     const edges = simEdgesRef.current;
     const count = nodes.length;
-    if (count === 0) return;
+    if (count === 0) {
+      alphaRef.current = 0;
+      return 0;
+    }
+
+    const cutoffSq = count > 250 ? 160000 : Infinity;
+    let avgEnergy = 0;
 
     for (let iter = 0; iter < iterations; iter += 1) {
       const alpha = alphaRef.current;
-      if (alpha < 0.003) break;
+      if (alpha < ALPHA_MIN) {
+        alphaRef.current = 0;
+        break;
+      }
 
       for (let i = 0; i < count; i += 1) {
         const a = nodes[i];
@@ -175,6 +209,7 @@ export function GraphView({
           let dx = b.x - a.x;
           let dy = b.y - a.y;
           let distSq = dx * dx + dy * dy;
+          if (distSq > cutoffSq) continue;
           if (distSq < 1) {
             dx = (i - j || 1) * 0.5;
             dy = 0.5;
@@ -214,6 +249,7 @@ export function GraphView({
         edge.target.vy -= fy;
       }
 
+      let totalEnergy = 0;
       for (const node of nodes) {
         if (node === draggingNodeRef.current) {
           node.vx = 0;
@@ -224,90 +260,36 @@ export function GraphView({
         node.vy *= 0.84;
         node.x += node.vx;
         node.y += node.vy;
+        totalEnergy += node.vx * node.vx + node.vy * node.vy;
       }
 
+      avgEnergy = totalEnergy / count;
       alphaRef.current *= 0.988;
-    }
-  }, []);
 
-  const fitView = useCallback(() => {
-    const canvas = canvasRef.current;
-    const nodes = simNodesRef.current;
-    if (!canvas || nodes.length === 0) {
-      cameraRef.current = { x: 0, y: 0, zoom: 1 };
-      needsDrawRef.current = true;
-      return;
-    }
-    const width = canvas.clientWidth || 800;
-    const height = canvas.clientHeight || 540;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const n of nodes) {
-      if (n.x - n.r < minX) minX = n.x - n.r;
-      if (n.x + n.r > maxX) maxX = n.x + n.r;
-      if (n.y - n.r < minY) minY = n.y - n.r;
-      if (n.y + n.r > maxY) maxY = n.y + n.r;
-    }
-    const spanX = Math.max(120, maxX - minX + 120);
-    const spanY = Math.max(120, maxY - minY + 120);
-    const zoom = Math.min(
-      1.6,
-      Math.max(0.35, Math.min(width / spanX, height / spanY)),
-    );
-    cameraRef.current = {
-      x: (minX + maxX) / 2,
-      y: (minY + maxY) / 2,
-      zoom,
-    };
-    needsDrawRef.current = true;
-  }, []);
-
-  const initSimulation = useCallback(
-    (data: WikiGraph) => {
-      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-      const nodes: SimNode[] = data.nodes.map((node, index) => {
-        const anchor = isAnchorNode(node);
-        const radius = anchor ? 0 : 28 * Math.sqrt(index + 1);
-        const angle = index * goldenAngle;
-        return {
-          ...node,
-          color: colorForType(node.type, data.types),
-          anchor,
-          r: computeNodeRadius(node.size, anchor),
-          x: Math.cos(angle) * radius,
-          y: Math.sin(angle) * radius,
-          vx: 0,
-          vy: 0,
-        };
-      });
-
-      const byId = new Map(nodes.map((n) => [n.id, n]));
-      const edges: SimEdge[] = [];
-      for (const edge of data.edges) {
-        const source = byId.get(edge.source);
-        const target = byId.get(edge.target);
-        if (source && target) edges.push({ source, target });
+      if (draggingNodeRef.current !== null) {
+        settledFramesRef.current = 0;
+      } else if (avgEnergy < ENERGY_EPSILON) {
+        settledFramesRef.current += 1;
+      } else {
+        settledFramesRef.current = 0;
       }
 
-      simNodesRef.current = nodes;
-      simEdgesRef.current = edges;
-      alphaRef.current = 1;
+      if (
+        draggingNodeRef.current === null &&
+        (alphaRef.current < ALPHA_MIN ||
+          settledFramesRef.current >= SETTLE_FRAME_LIMIT)
+      ) {
+        alphaRef.current = 0;
+        for (const node of nodes) {
+          node.vx = 0;
+          node.vy = 0;
+        }
+        break;
+      }
+    }
 
-      const reduced = window.matchMedia(
-        "(prefers-reduced-motion: reduce)",
-      ).matches;
-      stepPhysics(reduced ? 180 : 65);
-      fitView();
-    },
-    [fitView, stepPhysics],
-  );
-
-  useEffect(() => {
-    if (!graph) return;
-    initSimulation(graph);
-  }, [graph, initSimulation]);
+    return avgEnergy;
+  }, []);
 
   const drawCanvas = useCallback(() => {
     const canvas = canvasRef.current;
@@ -347,14 +329,14 @@ export function GraphView({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    ctx.fillStyle = dark ? "#0b1220" : "#f6f8fb";
+    ctx.fillStyle = dark ? "#0F0F10" : "#F3F4F6";
     ctx.fillRect(0, 0, width, height);
 
     const gridStep = 32 * cam.zoom;
     if (gridStep >= 14) {
       ctx.fillStyle = dark
-        ? "rgba(148, 163, 184, 0.1)"
-        : "rgba(15, 23, 42, 0.08)";
+        ? "rgba(255, 255, 255, 0.08)"
+        : "rgba(15, 15, 16, 0.08)";
       const offsetX =
         (((width / 2 - cam.x * cam.zoom) % gridStep) + gridStep) % gridStep;
       const offsetY =
@@ -386,15 +368,15 @@ export function GraphView({
         : 1 / Math.sqrt(cam.zoom);
       ctx.strokeStyle = isHighlighted
         ? dark
-          ? "rgba(96, 165, 250, 0.85)"
-          : "rgba(37, 99, 235, 0.8)"
+          ? "rgba(55, 130, 255, 0.9)"
+          : "rgba(37, 111, 232, 0.85)"
         : dimmed
           ? dark
-            ? "rgba(148, 163, 184, 0.08)"
-            : "rgba(15, 23, 42, 0.06)"
+            ? "rgba(255, 255, 255, 0.07)"
+            : "rgba(15, 15, 16, 0.06)"
           : dark
-            ? "rgba(148, 163, 184, 0.3)"
-            : "rgba(71, 85, 105, 0.25)";
+            ? "rgba(255, 255, 255, 0.22)"
+            : "rgba(15, 15, 16, 0.2)";
       ctx.stroke();
 
       if (isHighlighted) {
@@ -416,7 +398,7 @@ export function GraphView({
           tipY - arrowLen * Math.sin(angle + Math.PI / 6),
         );
         ctx.closePath();
-        ctx.fillStyle = dark ? "#60a5fa" : "#2563eb";
+        ctx.fillStyle = dark ? "#3782FF" : "#256FE8";
         ctx.fill();
       }
     }
@@ -462,7 +444,7 @@ export function GraphView({
 
       if (showLabel) {
         const fontSize = Math.max(10, Math.min(13, 12 / Math.sqrt(cam.zoom)));
-        ctx.font = `${isSelected || isHovered || node.anchor ? 600 : 500} ${fontSize}px Inter, -apple-system, sans-serif`;
+        ctx.font = `${isSelected || isHovered || node.anchor ? 600 : 500} ${fontSize}px Poppins, "Source Han Sans SC", -apple-system, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
         const label =
@@ -470,16 +452,16 @@ export function GraphView({
         const labelY = node.y + node.r + 5;
         ctx.lineWidth = 3;
         ctx.strokeStyle = dark
-          ? "rgba(11, 18, 32, 0.9)"
-          : "rgba(246, 248, 251, 0.92)";
+          ? "rgba(15, 15, 16, 0.92)"
+          : "rgba(243, 244, 246, 0.92)";
         ctx.strokeText(label, node.x, labelY);
         ctx.fillStyle = dimmed
           ? dark
-            ? "rgba(148, 163, 184, 0.3)"
-            : "rgba(71, 85, 105, 0.35)"
+            ? "rgba(255, 255, 255, 0.3)"
+            : "rgba(15, 15, 16, 0.35)"
           : dark
-            ? "#e2e8f0"
-            : "#0f172a";
+            ? "#FFFFFF"
+            : "#0F0F10";
         ctx.fillText(label, node.x, labelY);
       }
     }
@@ -487,10 +469,14 @@ export function GraphView({
     ctx.restore();
   }, []);
 
-  useEffect(() => {
-    let rafId = 0;
-    const loop = () => {
-      if (alphaRef.current >= 0.003) {
+  const scheduleFrame = useCallback(() => {
+    needsDrawRef.current = true;
+    if (rafIdRef.current !== null) return;
+    const tick = () => {
+      rafIdRef.current = null;
+      const simulating =
+        alphaRef.current >= ALPHA_MIN || draggingNodeRef.current !== null;
+      if (simulating) {
         stepPhysics(1);
         needsDrawRef.current = true;
       }
@@ -498,21 +484,122 @@ export function GraphView({
         drawCanvas();
         needsDrawRef.current = false;
       }
-      rafId = window.requestAnimationFrame(loop);
+      if (
+        alphaRef.current >= ALPHA_MIN ||
+        draggingNodeRef.current !== null ||
+        needsDrawRef.current
+      ) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      }
     };
-    rafId = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(rafId);
+    rafIdRef.current = window.requestAnimationFrame(tick);
   }, [drawCanvas, stepPhysics]);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    visibleSetRef.current = visibleIds;
+    scheduleFrame();
+  }, [visibleIds, darkCanvas, selectedId, scheduleFrame]);
+
+  const fitView = useCallback(() => {
+    const canvas = canvasRef.current;
+    const nodes = simNodesRef.current;
+    if (!canvas || nodes.length === 0) {
+      cameraRef.current = { x: 0, y: 0, zoom: 1 };
+      scheduleFrame();
+      return;
+    }
+    const width = canvas.clientWidth || 800;
+    const height = canvas.clientHeight || 540;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const n of nodes) {
+      if (n.x - n.r < minX) minX = n.x - n.r;
+      if (n.x + n.r > maxX) maxX = n.x + n.r;
+      if (n.y - n.r < minY) minY = n.y - n.r;
+      if (n.y + n.r > maxY) maxY = n.y + n.r;
+    }
+    const spanX = Math.max(120, maxX - minX + 120);
+    const spanY = Math.max(120, maxY - minY + 120);
+    const zoom = Math.min(
+      1.6,
+      Math.max(0.35, Math.min(width / spanX, height / spanY)),
+    );
+    cameraRef.current = {
+      x: (minX + maxX) / 2,
+      y: (minY + maxY) / 2,
+      zoom,
+    };
+    scheduleFrame();
+  }, [scheduleFrame]);
+
+  const initSimulation = useCallback(
+    (data: WikiGraph) => {
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+      const nodes: SimNode[] = data.nodes.map((node, index) => {
+        const anchor = isAnchorNode(node);
+        const radius = anchor ? 0 : 28 * Math.sqrt(index + 1);
+        const angle = index * goldenAngle;
+        return {
+          ...node,
+          color: colorForType(node.type, data.types),
+          anchor,
+          r: computeNodeRadius(node.size, anchor),
+          x: Math.cos(angle) * radius,
+          y: Math.sin(angle) * radius,
+          vx: 0,
+          vy: 0,
+        };
+      });
+
+      const byId = new Map(nodes.map((n) => [n.id, n]));
+      const edges: SimEdge[] = [];
+      for (const edge of data.edges) {
+        const source = byId.get(edge.source);
+        const target = byId.get(edge.target);
+        if (source && target) edges.push({ source, target });
+      }
+
+      simNodesRef.current = nodes;
+      simEdgesRef.current = edges;
+      alphaRef.current = 1;
+      settledFramesRef.current = 0;
+
+      const reduced = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      const warmup = reduced ? 180 : nodes.length > 300 ? 24 : 65;
+      stepPhysics(warmup);
+      fitView();
+      scheduleFrame();
+    },
+    [fitView, scheduleFrame, stepPhysics],
+  );
+
+  useEffect(() => {
+    if (!graph) return;
+    initSimulation(graph);
+  }, [graph, initSimulation]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
     const observer = new ResizeObserver(() => {
-      needsDrawRef.current = true;
+      scheduleFrame();
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, []);
+  }, [scheduleFrame]);
 
   const screenToWorld = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -544,7 +631,9 @@ export function GraphView({
     event.currentTarget.setPointerCapture(event.pointerId);
     if (hit) {
       draggingNodeRef.current = hit;
+      settledFramesRef.current = 0;
       alphaRef.current = Math.max(alphaRef.current, 0.25);
+      scheduleFrame();
     } else {
       panningRef.current = {
         startX: event.clientX,
@@ -561,8 +650,9 @@ export function GraphView({
       pointerMovedRef.current = true;
       draggingNodeRef.current.x = world.x;
       draggingNodeRef.current.y = world.y;
+      settledFramesRef.current = 0;
       alphaRef.current = Math.max(alphaRef.current, 0.2);
-      needsDrawRef.current = true;
+      scheduleFrame();
       return;
     }
     if (panningRef.current) {
@@ -574,14 +664,14 @@ export function GraphView({
         x: panningRef.current.camX - dx / cameraRef.current.zoom,
         y: panningRef.current.camY - dy / cameraRef.current.zoom,
       };
-      needsDrawRef.current = true;
+      scheduleFrame();
       return;
     }
     const hit = findNodeAt(world.x, world.y);
     const nextHover = hit ? hit.id : null;
     if (nextHover !== hoveredIdRef.current) {
       hoveredIdRef.current = nextHover;
-      needsDrawRef.current = true;
+      scheduleFrame();
     }
     if (hit) {
       const rect = containerRef.current?.getBoundingClientRect();
@@ -607,8 +697,8 @@ export function GraphView({
         const hit = findNodeAt(world.x, world.y);
         setSelectedId(hit ? hit.id : null);
       }
-      needsDrawRef.current = true;
     }
+    scheduleFrame();
   };
 
   const handleWheel = (event: React.WheelEvent<HTMLCanvasElement>) => {
@@ -624,7 +714,7 @@ export function GraphView({
       y: cam.y + (before.y - after.y),
       zoom: nextZoom,
     };
-    needsDrawRef.current = true;
+    scheduleFrame();
   };
 
   const focusNode = (id: string) => {
@@ -636,7 +726,7 @@ export function GraphView({
         y: sim.y,
         zoom: Math.max(cameraRef.current.zoom, 1.05),
       };
-      needsDrawRef.current = true;
+      scheduleFrame();
     }
   };
 
@@ -645,89 +735,158 @@ export function GraphView({
       ...cameraRef.current,
       zoom: Math.min(3.5, Math.max(0.25, cameraRef.current.zoom * factor)),
     };
-    needsDrawRef.current = true;
+    scheduleFrame();
   };
 
   return (
-    <div className="graph-layout">
-      <div className="graph-stage" ref={containerRef}>
-        <div className="graph-toolbar">
-          <div className="search-input-wrap graph-search">
-            <Search size={13} className="input-icon" />
-            <input
-              type="text"
-              className="input input-with-icon"
+    <div className="flex min-h-0 flex-1 overflow-hidden max-[860px]:flex-col">
+      <div
+        className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[#0F0F10]"
+        ref={containerRef}
+      >
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-4 flex flex-wrap items-center gap-2 [&>*]:pointer-events-auto">
+          <InputGroup className="w-[240px]">
+            <Search
+              size={13}
+              className="shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Filter graph nodes"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onValueChange={setSearchQuery}
               placeholder="Filter nodes by title or tag..."
             />
-          </div>
+            <InputClear aria-label="Clear graph node filter">
+              <X size={12} aria-hidden="true" />
+            </InputClear>
+          </InputGroup>
 
-          <select
-            className="select select-sm"
+          <Select
+            items={typeFilterItems}
             value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
+            onValueChange={(val) => {
+              if (typeof val === "string" && val) setTypeFilter(val);
+            }}
           >
-            <option value="">All OKF types</option>
-            {(graph?.types ?? []).map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              aria-label="Filter graph by OKF type"
+              className="w-[164px]"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {typeFilterItems.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          <div className="graph-tool-group">
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={() => zoomBy(1.22)}
-              title="Zoom in"
-            >
-              <ZoomIn size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={() => zoomBy(0.82)}
-              title="Zoom out"
-            >
-              <ZoomOut size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={fitView}
-              title="Fit graph to view"
-            >
-              <Maximize2 size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={() => {
-                if (graph) initSimulation(graph);
-              }}
-              title="Re-run force layout"
-            >
-              <RefreshCw size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-sm"
-              onClick={() => setDarkCanvas((d) => !d)}
-              title="Toggle light or dark graph canvas"
-            >
-              {darkCanvas ? <Sun size={14} /> : <Moon size={14} />}
-            </button>
+          <div className="ml-auto inline-flex gap-1">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => zoomBy(1.22)}
+                    aria-label="Zoom in graph"
+                  >
+                    <ZoomIn size={14} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>Zoom in</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => zoomBy(0.82)}
+                    aria-label="Zoom out graph"
+                  >
+                    <ZoomOut size={14} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>Zoom out</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={fitView}
+                    aria-label="Fit graph to view"
+                  >
+                    <Maximize2 size={14} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>Fit graph to view</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => {
+                      if (graph) initSimulation(graph);
+                    }}
+                    aria-label="Re-layout force graph"
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <TooltipContent>Re-layout force graph</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    onClick={() => setDarkCanvas((d) => !d)}
+                    aria-label="Toggle light or dark graph canvas"
+                  >
+                    {darkCanvas ? (
+                      <Sun size={14} aria-hidden="true" />
+                    ) : (
+                      <Moon size={14} aria-hidden="true" />
+                    )}
+                  </Button>
+                }
+              />
+              <TooltipContent>
+                {darkCanvas
+                  ? "Switch to light canvas"
+                  : "Switch to dark canvas"}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </div>
 
         {loading ? (
-          <div className="empty-state">Building OKF knowledge graph...</div>
+          <div className="flex h-full items-center justify-center text-[13px] text-slate-400">
+            Building OKF knowledge graph...
+          </div>
         ) : !graph || graph.nodes.length === 0 ? (
-          <div className="empty-state">
-            <h3>No pages to graph yet</h3>
-            <p className="muted-copy">
+          <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-slate-400">
+            <h3 className="m-0 text-[15px] font-semibold text-slate-100">
+              No pages to graph yet
+            </h3>
+            <p className="m-0 text-[13px]">
               Add or compile OKF pages with Markdown links to visualize the
               knowledge graph.
             </p>
@@ -736,21 +895,21 @@ export function GraphView({
           <>
             <canvas
               ref={canvasRef}
-              className="graph-canvas"
+              className="block size-full cursor-grab active:cursor-grabbing"
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerLeave={() => {
                 hoveredIdRef.current = null;
                 setHoveredInfo(null);
-                needsDrawRef.current = true;
+                scheduleFrame();
               }}
               onWheel={handleWheel}
             />
 
             {hoveredInfo && (
               <div
-                className="graph-tooltip"
+                className="pointer-events-none absolute z-6 max-w-[220px] rounded-xl border border-[#303032] bg-[#161617] px-3 py-2 text-white shadow-[0_12px_28px_-4px_rgba(0,0,0,0.45)]"
                 style={{
                   left: Math.min(
                     hoveredInfo.clientX + 14,
@@ -759,12 +918,12 @@ export function GraphView({
                   top: Math.max(58, hoveredInfo.clientY - 12),
                 }}
               >
-                <div className="graph-tooltip-title">
+                <div className="text-[13px] font-semibold">
                   {hoveredInfo.node.title}
                 </div>
-                <div className="graph-tooltip-meta">
+                <div className="mt-0.5 flex justify-between gap-2.5 text-xs text-white/70">
                   <span>{hoveredInfo.node.type}</span>
-                  <span>
+                  <span className="tabular-nums">
                     {hoveredInfo.node.links.length} out /{" "}
                     {hoveredInfo.node.backlinks.length} in
                   </span>
@@ -772,8 +931,8 @@ export function GraphView({
               </div>
             )}
 
-            <div className="graph-legend-stack">
-              <div className="graph-hint-bar">
+            <div className="absolute bottom-3 left-3 z-4 flex max-w-[calc(100%-24px)] flex-col gap-1.5">
+              <div className="inline-flex w-fit items-center gap-3 rounded-lg border border-[#303032] bg-[#161617]/90 px-2.5 py-1 text-xs tabular-nums text-white/75">
                 <span>Drag nodes to reposition</span>
                 <span>Scroll to zoom</span>
                 <span>
@@ -781,28 +940,34 @@ export function GraphView({
                 </span>
               </div>
               {graph.types.length > 0 && (
-                <div className="graph-legend">
+                <div className="flex flex-wrap gap-1.5 rounded-xl border border-border bg-card/95 p-2">
                   {graph.types.map((t) => {
                     const active = typeFilter === t;
                     return (
-                      <button
+                      <Button
                         key={t}
-                        type="button"
-                        className={
-                          active ? "legend-item active" : "legend-item"
-                        }
+                        variant="ghost"
+                        size="xs"
+                        className={cn(
+                          "h-6 gap-1.5 border border-transparent px-2 text-xs",
+                          active &&
+                            "border-[#bfdbfe] bg-accent text-accent-foreground",
+                        )}
                         onClick={() =>
-                          setTypeFilter((prev) => (prev === t ? "" : t))
+                          setTypeFilter((prev) =>
+                            prev === t ? ALL_TYPES_VALUE : t,
+                          )
                         }
                       >
                         <span
-                          className="legend-swatch"
+                          className="size-2.5 rounded-[3px]"
                           style={{
                             backgroundColor: colorForType(t, graph.types),
                           }}
+                          aria-hidden="true"
                         />
                         <span>{t}</span>
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
@@ -813,87 +978,92 @@ export function GraphView({
       </div>
 
       {selectedNode && (
-        <aside className="graph-reader-pane">
-          <div className="graph-reader-head">
-            <div>
-              <h2 className="graph-reader-title">{selectedNode.title}</h2>
-              <div className="graph-reader-meta">
+        <aside className="flex w-[440px] shrink-0 flex-col border-l border-border bg-card max-[1120px]:w-[360px] max-[860px]:h-[48%] max-[860px]:w-full max-[860px]:border-t max-[860px]:border-l-0">
+          <div className="flex items-start justify-between gap-2.5 border-b border-border px-4 py-3.5">
+            <div className="min-w-0">
+              <h2 className="m-0 mb-0.5 text-base font-bold text-foreground">
+                {selectedNode.title}
+              </h2>
+              <div className="flex items-center gap-2">
                 <span
-                  className="type-label"
+                  className="text-xs font-semibold"
                   style={{
                     color: colorForType(selectedNode.type, graph?.types),
                   }}
                 >
                   {selectedNode.type}
                 </span>
-                <span className="mono-subtext">{selectedNode.id}.md</span>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {selectedNode.id}.md
+                </span>
               </div>
             </div>
-            <div className="drawer-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-xs"
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                size="xs"
                 onClick={() => onOpenInWiki(`${selectedNode.id}.md`)}
               >
-                <ExternalLink size={13} />
+                <ExternalLink size={13} aria-hidden="true" />
                 Open in Wiki
-              </button>
-              <button
-                type="button"
-                className="icon-btn icon-btn-sm"
+              </Button>
+              <Button
+                variant="outline"
+                size="icon-sm"
                 onClick={() => setSelectedId(null)}
-                aria-label="Close reader"
+                aria-label="Close graph node reader"
               >
-                <X size={14} />
-              </button>
+                <X size={14} aria-hidden="true" />
+              </Button>
             </div>
           </div>
 
-          <div className="graph-reader-body">
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-8">
             {selectedNode.description && (
-              <p className="doc-description">{selectedNode.description}</p>
+              <p className="m-0 mb-4 text-sm leading-relaxed text-muted-foreground">
+                {selectedNode.description}
+              </p>
             )}
 
             {(selectedNode.links.length > 0 ||
               selectedNode.backlinks.length > 0) && (
-              <div className="graph-relations">
+              <div className="mb-4 flex flex-col gap-2.5 rounded-lg border border-border bg-background p-3">
                 {selectedNode.links.length > 0 && (
-                  <div className="relation-group">
-                    <span className="relation-label">
-                      <ArrowRight size={12} />
+                  <div className="flex flex-col gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground">
+                      <ArrowRight size={12} aria-hidden="true" />
                       Links ({selectedNode.links.length})
                     </span>
-                    <div className="relation-chips">
+                    <div className="flex flex-wrap gap-1.5">
                       {selectedNode.links.map((id) => (
-                        <button
+                        <Button
                           key={id}
-                          type="button"
-                          className="relation-chip"
+                          variant="outline"
+                          size="xs"
                           onClick={() => focusNode(id)}
                         >
                           {nodeMap.get(id)?.title ?? id}
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   </div>
                 )}
 
                 {selectedNode.backlinks.length > 0 && (
-                  <div className="relation-group">
-                    <span className="relation-label">
-                      <ArrowLeft size={12} />
+                  <div className="flex flex-col gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground">
+                      <ArrowLeft size={12} aria-hidden="true" />
                       Backlinks ({selectedNode.backlinks.length})
                     </span>
-                    <div className="relation-chips">
+                    <div className="flex flex-wrap gap-1.5">
                       {selectedNode.backlinks.map((id) => (
-                        <button
+                        <Button
                           key={id}
-                          type="button"
-                          className="relation-chip"
+                          variant="outline"
+                          size="xs"
                           onClick={() => focusNode(id)}
                         >
                           {nodeMap.get(id)?.title ?? id}
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   </div>

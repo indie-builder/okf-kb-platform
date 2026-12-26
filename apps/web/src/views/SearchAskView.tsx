@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Bot,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   ExternalLink,
   FileSearch,
@@ -14,10 +12,33 @@ import {
   Square,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
-import { readKbSections, searchKb, streamAsk } from "../api";
-import { MarkdownView } from "../components/MarkdownView";
-import { ProvenanceDrawer } from "../components/ProvenanceDrawer";
+import { useEffect, useRef, useState } from "react";
+import { readKbSections, searchKb, streamAsk } from "@/api";
+import { MarkdownView } from "@/components/MarkdownView";
+import { ProvenanceDrawer } from "@/components/ProvenanceDrawer";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { Input, InputClear, InputGroup } from "@/components/ui/input";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   KbAskMessage,
@@ -28,7 +49,7 @@ import type {
   KbSearchResult,
   KnowledgeBase,
   Workspace,
-} from "../types";
+} from "@/types";
 
 interface SearchAskViewProps {
   config: ApiConfig;
@@ -63,6 +84,11 @@ const SEARCH_MODES: Array<{ value: KbSearchMode; label: string }> = [
   { value: "semantic", label: "Vector" },
 ];
 
+const SCOPE_ITEMS = [
+  { value: "kb", label: "Current KB" },
+  { value: "workspace", label: "All KBs" },
+];
+
 export function SearchAskView({
   config,
   workspace,
@@ -86,9 +112,6 @@ export function SearchAskView({
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [asking, setAsking] = useState(false);
-  const [expandedTraces, setExpandedTraces] = useState<Set<string>>(
-    () => new Set(),
-  );
   const abortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -309,164 +332,177 @@ export function SearchAskView({
     }
   };
 
-  const toggleTrace = (id: string) => {
-    setExpandedTraces((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
   return (
-    <div className="search-ask-layout">
-      <section className="search-column">
-        <div className="column-head">
-          <div className="column-title-row">
-            <FileSearch size={16} />
-            <h2>Hybrid Section Search</h2>
+    <div className="grid min-h-0 flex-1 grid-cols-[1fr_1.15fr] bg-card max-[1120px]:grid-cols-1">
+      <section className="flex min-h-0 flex-col border-r border-border bg-background max-[1120px]:border-r-0 max-[1120px]:border-b">
+        <div className="flex items-center justify-between gap-2.5 border-b border-border bg-card px-4 py-3">
+          <div className="inline-flex items-center gap-2">
+            <FileSearch size={16} aria-hidden="true" />
+            <h2 className="m-0 text-sm font-bold text-foreground">
+              Hybrid Section Search
+            </h2>
           </div>
-          <div
-            className="segmented-control"
-            role="radiogroup"
-            aria-label="Search mode"
+
+          <SegmentedControl
+            aria-label="Search retrieval mode"
+            value={searchMode}
+            onValueChange={(val) => {
+              if (val === "hybrid" || val === "lexical" || val === "semantic") {
+                setSearchMode(val);
+              }
+            }}
           >
             {SEARCH_MODES.map((m) => (
-              <button
-                key={m.value}
-                type="button"
-                className={
-                  searchMode === m.value ? "seg-item active" : "seg-item"
-                }
-                onClick={() => setSearchMode(m.value)}
-              >
+              <SegmentedControlItem key={m.value} value={m.value}>
                 {m.label}
-              </button>
+              </SegmentedControlItem>
             ))}
-          </div>
+          </SegmentedControl>
         </div>
 
-        <form className="search-bar-form" onSubmit={handleSearch}>
-          <div className="search-input-wrap flex-1">
-            <Search size={14} className="input-icon" />
-            <input
-              type="text"
-              className="input input-with-icon"
+        <form
+          className="flex items-center gap-2 border-b border-border bg-card px-4 py-3"
+          onSubmit={handleSearch}
+        >
+          <InputGroup className="min-w-0 flex-1">
+            <Search
+              size={14}
+              className="shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Search H2 sections"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onValueChange={setQuery}
               placeholder={`Search H2 sections in ${searchScope === "kb" ? kb.name : (workspace?.name ?? "workspace")}...`}
             />
-          </div>
-          <select
-            className="select select-sm"
+            <InputClear aria-label="Clear search query">
+              <X size={12} aria-hidden="true" />
+            </InputClear>
+          </InputGroup>
+
+          <Select
+            items={SCOPE_ITEMS}
             value={searchScope}
-            onChange={(e) =>
-              setSearchScope(
-                e.target.value === "workspace" ? "workspace" : "kb",
-              )
-            }
+            onValueChange={(val) => {
+              if (val === "kb" || val === "workspace") setSearchScope(val);
+            }}
           >
-            <option value="kb">Current KB</option>
-            <option value="workspace">All KBs</option>
-          </select>
-          <button
-            type="submit"
-            className="btn btn-primary btn-sm"
-            disabled={searching}
-          >
+            <SelectTrigger aria-label="Search scope" className="w-[116px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SCOPE_ITEMS.map((s) => (
+                <SelectItem key={s.value} value={s.value}>
+                  {s.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <Button type="submit" size="sm" disabled={searching}>
             {searching ? "Searching..." : "Search"}
-          </button>
+          </Button>
         </form>
 
-        <div className="search-results-scroll">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3.5 pb-6">
           {searchError && (
-            <div className="alert alert-error">{searchError}</div>
+            <div className="mb-3 rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-[13px] text-[#b91c1c]">
+              {searchError}
+            </div>
           )}
 
           {totalHits !== null && !searching && (
-            <div className="results-summary-bar">
-              <span>
-                {totalHits} {totalHits === 1 ? "section hit" : "section hits"} (
-                {searchMode})
-              </span>
+            <div className="mb-2.5 text-xs font-medium tabular-nums text-muted-foreground">
+              {totalHits} {totalHits === 1 ? "section hit" : "section hits"} (
+              {searchMode})
             </div>
           )}
 
           {results.length === 0 && !searching ? (
-            <div className="empty-state compact">
-              <Search size={22} />
-              <p>
+            <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-muted-foreground">
+              <Search size={22} aria-hidden="true" />
+              <p className="m-0 text-[13px] text-slate-700">
                 Search ranked OKF H2 sections with BM25, Vector, or Hybrid RRF.
               </p>
-              <p className="muted-copy">
+              <p className="m-0 text-xs">
                 Inspect exact section provenance and linked grounded claims in
                 one click.
               </p>
             </div>
           ) : (
-            <div className="hit-list">
-              {results.map((hit, idx) => (
+            <div className="flex flex-col gap-2.5">
+              {results.map((hit) => (
                 <article
-                  key={`${hit.kbId}-${hit.page}-${hit.section}-${idx}`}
-                  className="hit-card"
+                  key={`${hit.kbId}:${hit.page}#${hit.section}`}
+                  className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
                 >
-                  <div className="hit-card-top">
-                    <div className="hit-title-stack">
-                      <h3 className="hit-title">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="m-0 mb-0.5 text-sm font-semibold text-foreground">
                         {hit.title}
                         {hit.heading ? ` / ${hit.heading}` : ""}
                       </h3>
-                      <div className="hit-meta-line">
-                        <code className="mono-subtext">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="font-mono text-xs text-muted-foreground">
                           {hit.page}#{hit.section}
                         </code>
                         {hit.kbName && (
-                          <span className="muted-copy">in {hit.kbName}</span>
+                          <span className="text-xs text-muted-foreground">
+                            in {hit.kbName}
+                          </span>
                         )}
                       </div>
                     </div>
-                    <span className="score-cell tabular-mono">
+                    <Badge variant="accent" className="font-mono tabular-nums">
                       {hit.score.toFixed(3)}
-                    </span>
+                    </Badge>
                   </div>
 
                   {hit.description && (
-                    <p className="hit-description">{hit.description}</p>
+                    <p className="m-0 text-[13px] text-muted-foreground">
+                      {hit.description}
+                    </p>
                   )}
 
-                  <p className="hit-excerpt">{hit.content}</p>
+                  <p className="m-0 line-clamp-4 text-[13px] leading-relaxed text-slate-700">
+                    {hit.content}
+                  </p>
 
                   {hit.sources && hit.sources.length > 0 && (
-                    <div className="hit-sources">
-                      {hit.sources.slice(0, 3).map((src, sIdx) => (
-                        <code key={`${src}-${sIdx}`} className="inline-code">
+                    <div className="flex flex-wrap gap-1.5">
+                      {hit.sources.slice(0, 3).map((src) => (
+                        <code
+                          key={src}
+                          className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-slate-700"
+                        >
                           {src}
                         </code>
                       ))}
                     </div>
                   )}
 
-                  <div className="hit-actions">
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-xs"
+                  <div className="flex items-center gap-2 pt-1">
+                    <Button
+                      variant="outline"
+                      size="xs"
                       onClick={() =>
-                        openProvenance(hit.kbId, hit.page, hit.section)
+                        void openProvenance(hit.kbId, hit.page, hit.section)
                       }
                     >
-                      <BookOpen size={13} />
+                      <BookOpen size={13} aria-hidden="true" />
                       Read Full Section + Provenance
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-xs"
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       onClick={() =>
                         onOpenInWiki(hit.kbId, hit.page, hit.section)
                       }
                     >
-                      <ExternalLink size={13} />
+                      <ExternalLink size={13} aria-hidden="true" />
                       Open in Wiki
-                    </button>
+                    </Button>
                   </div>
                 </article>
               ))}
@@ -475,31 +511,35 @@ export function SearchAskView({
         </div>
       </section>
 
-      <section className="ask-column">
-        <div className="column-head">
-          <div className="column-title-row">
-            <Sparkles size={16} />
-            <h2>Claude Agent Q&A</h2>
+      <section className="flex min-h-0 flex-col bg-card">
+        <div className="flex items-center justify-between gap-2.5 border-b border-border bg-card px-4 py-3">
+          <div className="inline-flex items-center gap-2">
+            <Sparkles size={16} aria-hidden="true" />
+            <h2 className="m-0 text-sm font-bold text-foreground">
+              Claude Agent Q&A
+            </h2>
           </div>
           {turns.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
+            <Button
+              variant="ghost"
+              size="xs"
               disabled={asking}
               onClick={() => setTurns([])}
             >
-              <Trash2 size={13} />
+              <Trash2 size={13} aria-hidden="true" />
               Clear chat
-            </button>
+            </Button>
           )}
         </div>
 
-        <div className="chat-transcript">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
           {turns.length === 0 ? (
-            <div className="empty-state compact">
-              <Bot size={26} />
-              <h3>Ask grounded questions across {kb.name}</h3>
-              <p className="muted-copy">
+            <div className="flex flex-col items-center gap-2 px-4 py-12 text-center text-muted-foreground">
+              <Bot size={26} aria-hidden="true" />
+              <h3 className="m-0 text-[15px] font-semibold text-foreground">
+                Ask grounded questions across {kb.name}
+              </h3>
+              <p className="m-0 max-w-md text-[13px]">
                 Streams live agent tool calls (kb_search, kb_read), synthesized
                 Markdown answers, and clickable OKF section citations.
               </p>
@@ -508,103 +548,110 @@ export function SearchAskView({
             turns.map((turn) => (
               <div
                 key={turn.id}
-                className={
-                  turn.role === "user"
-                    ? "chat-turn chat-turn-user"
-                    : "chat-turn chat-turn-assistant"
-                }
+                className={cn(
+                  "flex flex-col gap-2 rounded-lg border border-border px-4 py-3.5",
+                  turn.role === "user" ? "ml-8 bg-background" : "bg-card",
+                )}
               >
-                <div className="chat-turn-head">
-                  <span className="chat-role">
+                <div className="flex items-center gap-2">
+                  <span className="text-[13px] font-semibold text-foreground">
                     {turn.role === "user" ? "You" : "OKF Agent"}
                   </span>
                   {turn.mode && (
-                    <span
-                      className={
-                        turn.mode === "claude-agent-sdk"
-                          ? "status-pill status-ok"
-                          : "status-pill status-warn"
+                    <Badge
+                      variant={
+                        turn.mode === "claude-agent-sdk" ? "success" : "warning"
                       }
                     >
                       {turn.mode === "claude-agent-sdk"
                         ? "Claude Agent SDK"
                         : "Extractive Fallback"}
-                    </span>
+                    </Badge>
                   )}
                   {turn.streaming && (
-                    <span className="streaming-indicator">
-                      <Loader2 size={12} className="spin" />
+                    <span className="inline-flex items-center gap-1 text-xs text-primary">
+                      <Loader2
+                        size={12}
+                        className="animate-spin"
+                        aria-hidden="true"
+                      />
                       Streaming
                     </span>
                   )}
                 </div>
 
                 {turn.toolTraces.length > 0 && (
-                  <div className="tool-trace-list">
-                    {turn.toolTraces.map((trace) => {
-                      const isOpen = expandedTraces.has(trace.id);
-                      return (
-                        <div key={trace.id} className="tool-trace-item">
-                          <button
-                            type="button"
-                            className="tool-trace-head"
-                            onClick={() => toggleTrace(trace.id)}
-                          >
-                            {isOpen ? (
-                              <ChevronDown size={13} />
-                            ) : (
-                              <ChevronRight size={13} />
-                            )}
-                            {trace.done ? (
-                              <CheckCircle2 size={13} className="trace-ok" />
-                            ) : (
-                              <Loader2
-                                size={13}
-                                className="spin trace-running"
-                              />
-                            )}
-                            <Wrench size={12} />
-                            <code className="trace-tool-name">
-                              {trace.tool}
-                            </code>
-                            <span className="trace-summary-preview">
-                              {trace.summary
-                                ? trace.summary.slice(0, 80)
-                                : Object.keys(trace.input).length > 0
-                                  ? JSON.stringify(trace.input).slice(0, 72)
-                                  : "Running..."}
-                            </span>
-                          </button>
-                          {isOpen && (
-                            <div className="tool-trace-detail">
-                              <div className="trace-detail-label">Input</div>
-                              <pre className="trace-pre">
-                                {JSON.stringify(trace.input, null, 2)}
-                              </pre>
-                              {trace.summary && (
-                                <>
-                                  <div className="trace-detail-label">
-                                    Result
-                                  </div>
-                                  <p className="trace-result-text">
-                                    {trace.summary}
-                                  </p>
-                                </>
-                              )}
-                            </div>
+                  <div className="flex flex-col gap-1.5">
+                    {turn.toolTraces.map((trace) => (
+                      <Collapsible key={trace.id}>
+                        <CollapsibleTrigger className="group">
+                          <ChevronRight
+                            size={13}
+                            className="shrink-0 transition-transform duration-150 group-data-open:rotate-90"
+                            aria-hidden="true"
+                          />
+                          {trace.done ? (
+                            <CheckCircle2
+                              size={13}
+                              className="shrink-0 text-[#00C352]"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Loader2
+                              size={13}
+                              className="shrink-0 animate-spin text-primary"
+                              aria-hidden="true"
+                            />
                           )}
-                        </div>
-                      );
-                    })}
+                          <Wrench
+                            size={12}
+                            className="shrink-0"
+                            aria-hidden="true"
+                          />
+                          <code className="font-mono font-semibold text-foreground">
+                            {trace.tool}
+                          </code>
+                          <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                            {trace.summary
+                              ? trace.summary.slice(0, 80)
+                              : Object.keys(trace.input).length > 0
+                                ? JSON.stringify(trace.input).slice(0, 72)
+                                : "Running..."}
+                          </span>
+                        </CollapsibleTrigger>
+                        <CollapsiblePanel>
+                          <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
+                            Input
+                          </div>
+                          <pre className="m-0 mb-2 overflow-x-auto rounded bg-background p-2 font-mono text-xs">
+                            {JSON.stringify(trace.input, null, 2)}
+                          </pre>
+                          {trace.summary && (
+                            <>
+                              <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
+                                Result
+                              </div>
+                              <p className="m-0 text-xs text-slate-700">
+                                {trace.summary}
+                              </p>
+                            </>
+                          )}
+                        </CollapsiblePanel>
+                      </Collapsible>
+                    ))}
                   </div>
                 )}
 
                 {turn.error && (
-                  <div className="alert alert-error">{turn.error}</div>
+                  <div className="rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[13px] text-[#b91c1c]">
+                    {turn.error}
+                  </div>
                 )}
 
                 {turn.role === "user" ? (
-                  <p className="user-message-text">{turn.content}</p>
+                  <p className="m-0 whitespace-pre-wrap text-sm">
+                    {turn.content}
+                  </p>
                 ) : turn.content ? (
                   <MarkdownView
                     markdown={turn.content}
@@ -614,18 +661,23 @@ export function SearchAskView({
                     }
                   />
                 ) : turn.streaming ? (
-                  <p className="muted-copy">Searching OKF knowledge base...</p>
+                  <p className="m-0 text-[13px] text-muted-foreground">
+                    Searching OKF knowledge base...
+                  </p>
                 ) : null}
 
                 {turn.citations.length > 0 && (
-                  <div className="citations-bar">
-                    <span className="citations-label">Citations</span>
-                    <div className="citations-list">
-                      {turn.citations.map((cit, cIdx) => (
-                        <button
-                          key={`${cit.ref}-${cIdx}`}
-                          type="button"
-                          className="citation-btn"
+                  <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">
+                    <span className="text-xs font-semibold text-muted-foreground">
+                      Citations
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {turn.citations.map((cit) => (
+                        <Button
+                          key={cit.ref}
+                          variant="outline"
+                          size="xs"
+                          className="border-[#b8d4ff] bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#d6e7ff]"
                           title={cit.excerpt ?? cit.ref}
                           onClick={() => {
                             const targetKbId = cit.kbId ?? kb.id;
@@ -640,12 +692,14 @@ export function SearchAskView({
                             }
                           }}
                         >
-                          <BookOpen size={12} />
+                          <BookOpen size={12} aria-hidden="true" />
                           <span>{cit.title ?? cit.page}</span>
                           {cit.section && (
-                            <code className="citation-sec">#{cit.section}</code>
+                            <code className="font-mono text-[11px]">
+                              #{cit.section}
+                            </code>
                           )}
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   </div>
@@ -656,12 +710,16 @@ export function SearchAskView({
           <div ref={chatEndRef} />
         </div>
 
-        <form className="chat-composer" onSubmit={handleAsk}>
-          <textarea
-            className="chat-input"
+        <form
+          className="flex items-end gap-2 border-t border-border bg-background px-4 py-3"
+          onSubmit={handleAsk}
+        >
+          <Textarea
+            aria-label="Ask Claude Agent a question"
             rows={2}
+            className="min-h-[56px] flex-1 resize-none"
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
+            onValueChange={setQuestion}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -672,36 +730,31 @@ export function SearchAskView({
             disabled={asking}
           />
           {asking ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => abortRef.current?.abort()}
             >
-              <Square size={13} />
+              <Square size={13} aria-hidden="true" />
               Stop
-            </button>
+            </Button>
           ) : (
-            <button
-              type="submit"
-              className="btn btn-primary btn-sm"
-              disabled={!question.trim()}
-            >
-              <Send size={13} />
+            <Button type="submit" size="sm" disabled={!question.trim()}>
+              <Send size={13} aria-hidden="true" />
               Ask
-            </button>
+            </Button>
           )}
         </form>
       </section>
 
-      {drawerOpen && (
-        <ProvenanceDrawer
-          loading={drawerLoading}
-          error={drawerError}
-          data={drawerData}
-          onClose={() => setDrawerOpen(false)}
-          onOpenInWiki={onOpenInWiki}
-        />
-      )}
+      <ProvenanceDrawer
+        open={drawerOpen}
+        loading={drawerLoading}
+        error={drawerError}
+        data={drawerData}
+        onOpenChange={setDrawerOpen}
+        onOpenInWiki={onOpenInWiki}
+      />
     </div>
   );
 }

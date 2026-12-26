@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PaginationMetaSchema } from "./common.js";
 import { RbacRoleSchema } from "./tenant.js";
 
 export const SERVER_ROLES = ["all", "api", "worker"] as const;
@@ -18,6 +19,7 @@ export const AuditLogSchema = z.object({
   resourceType: z.string().min(1),
   resourceId: z.string().min(1).nullable(),
   requestId: z.string().min(1).nullable(),
+  traceId: z.string().min(1).nullable().optional(),
   metadata: z.record(z.string(), z.unknown()),
   createdAt: z.string().min(1),
 });
@@ -25,6 +27,7 @@ export type AuditLog = z.infer<typeof AuditLogSchema>;
 
 export const AuditLogListResponseSchema = z.object({
   logs: z.array(AuditLogSchema),
+  pagination: PaginationMetaSchema.optional(),
 });
 export type AuditLogListResponse = z.infer<typeof AuditLogListResponseSchema>;
 
@@ -61,6 +64,7 @@ export const StandardErrorDetailSchema = z.object({
   code: z.string().min(1),
   message: z.string().min(1),
   requestId: z.string().min(1).optional(),
+  traceId: z.string().min(1).optional(),
   details: z.unknown().optional(),
 });
 export type StandardErrorDetail = z.infer<typeof StandardErrorDetailSchema>;

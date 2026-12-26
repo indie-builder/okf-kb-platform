@@ -1,11 +1,13 @@
-import { Hono } from "hono";
-import { z } from "zod";
 import {
   CompileJobTypeSchema,
   DataSourceTypeSchema,
   UpdateKnowledgeBaseInputSchema,
   UpsertOkfPageInputSchema,
 } from "@okf-kb/shared";
+import { Hono } from "hono";
+import { z } from "zod";
+import { matchesIfNoneMatch } from "../lib/cache.js";
+import { paginateItems, parsePaginationQuery } from "../lib/pagination.js";
 import type { AppVariables } from "../services/auth.js";
 import { badRequest } from "../services/errors.js";
 import type { KbService } from "../services/kb-service.js";
@@ -61,14 +63,11 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.patch("/kbs/:kbId", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = UpdateKnowledgeBaseInputSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid KB update payload", parsed.error.flatten());
-    }
+    const parsed = UpdateKnowledgeBaseInputSchema.parse(body);
     const kb = await kbService.updateKnowledgeBase(
       c.get("auth"),
       c.req.param("kbId"),
-      parsed.data,
+      parsed,
     );
     return c.json({ kb });
   });
@@ -81,8 +80,36 @@ export function createKbRoutes(kbService: KbService) {
   // --- OKF Pages ---
 
   routes.get("/kbs/:kbId/pages", async (c) => {
-    const pages = await kbService.listPages(c.get("auth"), c.req.param("kbId"));
-    return c.json({ pages });
+    const kbId = c.req.param("kbId");
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "path",
+      sortOrder: "asc",
+    });
+    const { etag } = await kbService.computeKbEtag(
+      c.get("auth"),
+      kbId,
+      "pages",
+      new URL(c.req.url).search,
+    );
+    c.header("ETag", etag);
+    c.header("Cache-Control", "private, no-cache");
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      return c.body(null, 304);
+    }
+
+    const all = await kbService.listPages(c.get("auth"), kbId);
+    const { items: pages, pagination } = paginateItems(all, query, {
+      filterText: (page) =>
+        `${page.path} ${page.title} ${page.type} ${page.description ?? ""} ${page.tags.join(" ")}`,
+      sorters: {
+        path: (a, b) => a.path.localeCompare(b.path),
+        title: (a, b) => a.title.localeCompare(b.title),
+        type: (a, b) => a.type.localeCompare(b.type),
+      },
+      defaultSortBy: "path",
+    });
+    return c.json({ pages, pagination });
   });
 
   routes.get("/kbs/:kbId/pages/content", async (c) => {
@@ -90,9 +117,22 @@ export function createKbRoutes(kbService: KbService) {
     if (!pagePath) {
       throw badRequest("Query parameter 'path' is required.");
     }
+    const kbId = c.req.param("kbId");
+    const { etag } = await kbService.computeKbEtag(
+      c.get("auth"),
+      kbId,
+      "page",
+      pagePath,
+    );
+    c.header("ETag", etag);
+    c.header("Cache-Control", "private, no-cache");
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      return c.body(null, 304);
+    }
+
     const result = await kbService.getPageContent(
       c.get("auth"),
-      c.req.param("kbId"),
+      kbId,
       pagePath,
     );
     return c.json(result);
@@ -100,14 +140,11 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.put("/kbs/:kbId/pages/content", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = UpsertOkfPageInputSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid page content payload", parsed.error.flatten());
-    }
+    const parsed = UpsertOkfPageInputSchema.parse(body);
     const result = await kbService.upsertPageContent(
       c.get("auth"),
       c.req.param("kbId"),
-      parsed.data,
+      parsed,
     );
     return c.json(result);
   });
@@ -127,15 +164,27 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.get("/kbs/:kbId/pages/history", async (c) => {
     const pagePath = c.req.query("path");
-    const rawLimit = c.req.query("limit");
-    const limit = rawLimit ? Number(rawLimit) : 50;
-    const revisions = await kbService.getPageHistory(
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 50,
+      sortBy: "committedAt",
+      sortOrder: "desc",
+    });
+    const all = await kbService.getPageHistory(
       c.get("auth"),
       c.req.param("kbId"),
       pagePath || undefined,
-      Number.isFinite(limit) ? limit : 50,
+      500,
     );
-    return c.json({ revisions });
+    const { items: revisions, pagination } = paginateItems(all, query, {
+      filterText: (rev) =>
+        `${rev.sha} ${rev.message} ${rev.authorName} ${rev.pagePath ?? ""}`,
+      sorters: {
+        committedAt: (a, b) => a.committedAt.localeCompare(b.committedAt),
+        authorName: (a, b) => a.authorName.localeCompare(b.authorName),
+      },
+      defaultSortBy: "committedAt",
+    });
+    return c.json({ revisions, pagination });
   });
 
   routes.get("/kbs/:kbId/pages/diff", async (c) => {
@@ -157,35 +206,51 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.post("/kbs/:kbId/pages/rollback", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = RollbackBodySchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid rollback payload", parsed.error.flatten());
-    }
-    const sha = parsed.data.revisionSha ?? parsed.data.targetSha ?? "";
+    const parsed = RollbackBodySchema.parse(body);
+    const sha = parsed.revisionSha ?? parsed.targetSha ?? "";
     const page = await kbService.rollbackPage(
       c.get("auth"),
       c.req.param("kbId"),
       {
-        path: parsed.data.path,
+        path: parsed.path,
         revisionSha: sha,
-        message: parsed.data.message ?? parsed.data.commitMessage,
-        authorName: parsed.data.authorName,
-        authorEmail: parsed.data.authorEmail,
+        message: parsed.message ?? parsed.commitMessage,
+        authorName: parsed.authorName,
+        authorEmail: parsed.authorEmail,
       },
     );
     return c.json({ page });
   });
 
   routes.get("/kbs/:kbId/graph", async (c) => {
-    const graph = await kbService.getGraph(c.get("auth"), c.req.param("kbId"));
+    const kbId = c.req.param("kbId");
+    const { etag } = await kbService.computeKbEtag(
+      c.get("auth"),
+      kbId,
+      "graph",
+    );
+    c.header("ETag", etag);
+    c.header("Cache-Control", "private, no-cache");
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      return c.body(null, 304);
+    }
+    const graph = await kbService.getGraph(c.get("auth"), kbId);
     return c.json(graph);
   });
 
   routes.get("/kbs/:kbId/export/okf", async (c) => {
-    const bundle = await kbService.exportOkfBundle(
+    const kbId = c.req.param("kbId");
+    const { etag } = await kbService.computeKbEtag(
       c.get("auth"),
-      c.req.param("kbId"),
+      kbId,
+      "export",
     );
+    c.header("ETag", etag);
+    c.header("Cache-Control", "private, no-cache");
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      return c.body(null, 304);
+    }
+    const bundle = await kbService.exportOkfBundle(c.get("auth"), kbId);
     return c.json(bundle);
   });
 
@@ -200,11 +265,24 @@ export function createKbRoutes(kbService: KbService) {
   // --- Data Sources & Compile Jobs ---
 
   routes.get("/kbs/:kbId/sources", async (c) => {
-    const sources = await kbService.listSources(
-      c.get("auth"),
-      c.req.param("kbId"),
-    );
-    return c.json({ sources });
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+    const all = await kbService.listSources(c.get("auth"), c.req.param("kbId"));
+    const { items: sources, pagination } = paginateItems(all, query, {
+      filterText: (src) =>
+        `${src.name} ${src.type} ${src.uri ?? ""} ${src.status}`,
+      sorters: {
+        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
+        updatedAt: (a, b) => a.updatedAt.localeCompare(b.updatedAt),
+        name: (a, b) => a.name.localeCompare(b.name),
+        type: (a, b) => a.type.localeCompare(b.type),
+      },
+      defaultSortBy: "createdAt",
+    });
+    return c.json({ sources, pagination });
   });
 
   routes.post("/kbs/:kbId/sources", async (c) => {
@@ -234,23 +312,20 @@ export function createKbRoutes(kbService: KbService) {
     }
 
     const body = await parseJsonBody(c.req.raw);
-    const parsed = JsonSourceBodySchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid source payload", parsed.error.flatten());
-    }
-    const uri = parsed.data.uri ?? parsed.data.url ?? parsed.data.repoUrl;
+    const parsed = JsonSourceBodySchema.parse(body);
+    const uri = parsed.uri ?? parsed.url ?? parsed.repoUrl;
     const name =
-      parsed.data.name ?? parsed.data.filename ?? uri ?? `source-${Date.now()}`;
+      parsed.name ?? parsed.filename ?? uri ?? `source-${Date.now()}`;
 
     const source = await kbService.ingestSource(c.get("auth"), kbId, {
-      type: parsed.data.type,
+      type: parsed.type,
       name,
       uri,
-      filename: parsed.data.filename,
-      content: parsed.data.content,
-      contentBase64: parsed.data.contentBase64,
-      mimeType: parsed.data.mimeType,
-      config: parsed.data.config,
+      filename: parsed.filename,
+      content: parsed.content,
+      contentBase64: parsed.contentBase64,
+      mimeType: parsed.mimeType,
+      config: parsed.config,
     });
     return c.json({ source }, 201);
   });
@@ -275,27 +350,36 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.post("/kbs/:kbId/compile", async (c) => {
     const body = await parseOptionalJsonBody(c.req.raw);
-    const parsed = CompileBodySchema.safeParse(body ?? {});
-    if (!parsed.success) {
-      throw badRequest(
-        "Invalid compile request payload",
-        parsed.error.flatten(),
-      );
-    }
+    const parsed = CompileBodySchema.parse(body ?? {});
     const job = await kbService.triggerCompile(
       c.get("auth"),
       c.req.param("kbId"),
-      parsed.data,
+      parsed,
     );
     return c.json({ job }, 202);
   });
 
   routes.get("/kbs/:kbId/jobs", async (c) => {
-    const jobs = await kbService.listCompileJobs(
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+    const all = await kbService.listCompileJobs(
       c.get("auth"),
       c.req.param("kbId"),
     );
-    return c.json({ jobs });
+    const { items: jobs, pagination } = paginateItems(all, query, {
+      filterText: (job) =>
+        `${job.id} ${job.status} ${job.type} ${job.message ?? ""}`,
+      sorters: {
+        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
+        updatedAt: (a, b) => a.updatedAt.localeCompare(b.updatedAt),
+        status: (a, b) => a.status.localeCompare(b.status),
+      },
+      defaultSortBy: "createdAt",
+    });
+    return c.json({ jobs, pagination });
   });
 
   return routes;

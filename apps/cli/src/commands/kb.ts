@@ -1,12 +1,21 @@
 import { KnowledgeBaseModeSchema } from "@okf-kb/shared";
-import { CliError, formatTable, parseCliArgs, printJson } from "../args.js";
-import { OkfKbClient } from "../client.js";
+import {
+  CliError,
+  formatPaginationFooter,
+  formatTable,
+  parseCliArgs,
+  parsePositiveInt,
+  parseSortOrder,
+  printJson,
+} from "../args.js";
+import { OkfKbClient, type ListPaginationParams } from "../client.js";
 import { loadConfig, resolveKbId, updateConfig } from "../config.js";
 
 const KB_USAGE = `Usage: okfkb kb <subcommand> [options]
 
 Subcommands:
-  list [--workspace <wsId>]                       List knowledge bases
+  list [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc]
+                                                  List knowledge bases
   create <name> [--mode docs|code|hybrid] [--description <desc>] [--language <lang>] [--slug <slug>] [--workspace <wsId>] [--use]
                                                   Create a knowledge base
   use <kbId> [--workspace <wsId>]                 Set default knowledge base
@@ -15,6 +24,9 @@ Subcommands:
   graph [--kb <kbId>]                             Show knowledge graph summary
 
 Options:
+  --page <n>                                      Page number (1-based)
+  --page-size <n>                                 Items per page
+  --sort-order asc|desc                           Sort direction
   --json                                          Output raw JSON`;
 
 export async function kbCommand(argv: readonly string[]): Promise<void> {
@@ -27,6 +39,9 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
   if (sub === "list") {
     const parsed = parseCliArgs(argv.slice(1), {
       workspace: { type: "string", short: "w" },
+      page: { type: "string" },
+      "page-size": { type: "string" },
+      "sort-order": { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     });
@@ -35,18 +50,46 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       return;
     }
 
+    const paginationParams: ListPaginationParams = {
+      ...(parsed.strings.page
+        ? { page: parsePositiveInt(parsed.strings.page, "page") }
+        : {}),
+      ...(parsed.strings["page-size"]
+        ? {
+            pageSize: parsePositiveInt(
+              parsed.strings["page-size"],
+              "page-size",
+            ),
+          }
+        : {}),
+      ...(parsed.strings["sort-order"]
+        ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
+        : {}),
+    };
+
     const config = await loadConfig();
     const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
     const client = new OkfKbClient(config);
-    const kbs = await client.listKbs(workspaceId);
+    const { kbs, pagination } = await client.listKbsPage(
+      workspaceId,
+      paginationParams,
+    );
 
     if (parsed.booleans.json) {
-      printJson({ workspaceId, kbs, defaultKbId: config.defaultKbId ?? null });
+      printJson({
+        workspaceId,
+        kbs,
+        defaultKbId: config.defaultKbId ?? null,
+        ...(pagination ? { pagination } : {}),
+      });
       return;
     }
 
     if (kbs.length === 0) {
       process.stdout.write(`No knowledge bases in workspace ${workspaceId}.\n`);
+      if (pagination) {
+        process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+      }
       return;
     }
 
@@ -62,6 +105,9 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     process.stdout.write(
       `${formatTable(["", "ID", "NAME", "MODE", "LANG", "PAGES", "DESCRIPTION"], rows)}\n`,
     );
+    if (pagination) {
+      process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+    }
     return;
   }
 

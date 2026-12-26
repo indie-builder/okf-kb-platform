@@ -10,7 +10,7 @@ import type {
   WorkspaceMember,
 } from "@okf-kb/shared";
 import { SQL } from "bun";
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type BunSQLDatabase, drizzle } from "drizzle-orm/bun-sql";
 import { computePathBoost, computeRrfScore } from "../rag/embeddings.js";
 import { applyPostgresMigrations, type MigrationResult } from "./migrator.js";
@@ -65,8 +65,8 @@ export class PostgresDatabaseStore implements DatabaseStore {
   private hasPgSearch = false;
   private hasPgVector = false;
 
-  constructor(databaseUrl: string) {
-    this.sqlClient = new SQL(databaseUrl);
+  constructor(databaseUrl: string, poolMax = 20) {
+    this.sqlClient = new SQL({ url: databaseUrl, max: poolMax });
     this.db = drizzle({ client: this.sqlClient, schema: postgresSchema });
   }
 
@@ -409,6 +409,24 @@ export class PostgresDatabaseStore implements DatabaseStore {
     return rows[0] ? mapPgDataSource(rows[0]) : null;
   }
 
+  async findDataSourceByContentHash(
+    kbId: string,
+    contentHash: string,
+  ): Promise<DataSource | null> {
+    const rows = await this.db
+      .select()
+      .from(dataSources)
+      .where(
+        and(
+          eq(dataSources.kbId, kbId),
+          eq(dataSources.contentHash, contentHash),
+          eq(dataSources.status, "ready"),
+        ),
+      )
+      .limit(1);
+    return rows[0] ? mapPgDataSource(rows[0]) : null;
+  }
+
   async upsertDataSource(source: DataSource): Promise<DataSource> {
     const values = {
       id: source.id,
@@ -617,6 +635,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
       resourceType: entry.resourceType,
       resourceId: entry.resourceId,
       requestId: entry.requestId,
+      traceId: entry.traceId ?? null,
       metadataJson: entry.metadata,
       createdAt: entry.createdAt,
     });
@@ -625,14 +644,22 @@ export class PostgresDatabaseStore implements DatabaseStore {
   async listAuditLogs(
     workspaceId: string,
     limit: number,
+    offset = 0,
+    sortOrder: "asc" | "desc" = "desc",
   ): Promise<AuditLogRecord[]> {
     const bounded = Math.max(1, Math.min(200, Math.trunc(limit)));
+    const safeOffset = Math.max(0, Math.trunc(offset));
+    const orderClause =
+      sortOrder === "asc"
+        ? asc(auditLogs.createdAt)
+        : desc(auditLogs.createdAt);
     const rows = await this.db
       .select()
       .from(auditLogs)
       .where(eq(auditLogs.workspaceId, workspaceId))
-      .orderBy(desc(auditLogs.createdAt))
-      .limit(bounded);
+      .orderBy(orderClause)
+      .limit(bounded)
+      .offset(safeOffset);
     return rows.map((row) => ({
       id: row.id,
       workspaceId: row.workspaceId,
@@ -642,9 +669,18 @@ export class PostgresDatabaseStore implements DatabaseStore {
       resourceType: row.resourceType,
       resourceId: row.resourceId,
       requestId: row.requestId,
+      traceId: row.traceId,
       metadata: asRecord(row.metadataJson),
       createdAt: row.createdAt,
     }));
+  }
+
+  async countAuditLogs(workspaceId: string): Promise<number> {
+    const rows = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(auditLogs)
+      .where(eq(auditLogs.workspaceId, workspaceId));
+    return Number(rows[0]?.count ?? 0);
   }
 
   async createKbRun(run: KbRunRecord): Promise<KbRunRecord> {
@@ -764,6 +800,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
               prose: entry.prose,
               sourcePaths: entry.sourcePaths,
               excerpt: entry.excerpt,
+              contentHash: entry.contentHash ?? null,
               embeddingJson: entry.embedding ?? null,
               updatedAt: now,
             })),
@@ -786,29 +823,41 @@ export class PostgresDatabaseStore implements DatabaseStore {
     kbId: string,
     entries: readonly SectionIndexEntry[],
   ): Promise<void> {
+    await this.replaceKbSectionsBatch(kbId, entries);
+  }
+
+  async replaceKbSectionsBatch(
+    kbId: string,
+    entries: readonly SectionIndexEntry[],
+  ): Promise<void> {
     if (!this.hasPgVector) {
       await this.db.transaction(async (tx) => {
         await tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId));
         if (entries.length > 0) {
           const now = new Date().toISOString();
-          await tx.insert(wikiSections).values(
-            entries.map((entry) => ({
-              kbId: entry.kbId,
-              workspaceId: entry.workspaceId,
-              page: entry.page,
-              section: entry.section,
-              ref: entry.ref,
-              title: entry.title,
-              heading: entry.heading,
-              description: entry.description,
-              identifiers: entry.identifiers,
-              prose: entry.prose,
-              sourcePaths: entry.sourcePaths,
-              excerpt: entry.excerpt,
-              embeddingJson: entry.embedding ?? null,
-              updatedAt: now,
-            })),
-          );
+          const BATCH_SIZE = 200;
+          for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+            const batch = entries.slice(i, i + BATCH_SIZE);
+            await tx.insert(wikiSections).values(
+              batch.map((entry) => ({
+                kbId: entry.kbId,
+                workspaceId: entry.workspaceId,
+                page: entry.page,
+                section: entry.section,
+                ref: entry.ref,
+                title: entry.title,
+                heading: entry.heading,
+                description: entry.description,
+                identifiers: entry.identifiers,
+                prose: entry.prose,
+                sourcePaths: entry.sourcePaths,
+                excerpt: entry.excerpt,
+                contentHash: entry.contentHash ?? null,
+                embeddingJson: entry.embedding ?? null,
+                updatedAt: now,
+              })),
+            );
+          }
         }
       });
       return;
@@ -818,6 +867,54 @@ export class PostgresDatabaseStore implements DatabaseStore {
       await tx.unsafe("DELETE FROM wiki_sections WHERE kb_id = $1", [kbId]);
       await this.insertVectorSections(tx, entries);
     });
+  }
+
+  async getSectionEmbeddingsByHash(
+    kbId: string,
+    contentHashes: readonly string[],
+  ): Promise<Map<string, number[]>> {
+    const uniqueHashes = Array.from(new Set(contentHashes.filter(Boolean)));
+    const result = new Map<string, number[]>();
+    if (uniqueHashes.length === 0) return result;
+
+    if (this.hasPgVector) {
+      const rows = await this.sqlClient.unsafe<
+        Array<{ content_hash: string; embedding_text: string | null }>
+      >(
+        `SELECT content_hash, embedding::text AS embedding_text
+         FROM wiki_sections
+         WHERE kb_id = $1 AND content_hash = ANY($2) AND embedding IS NOT NULL`,
+        [kbId, this.sqlClient.array(uniqueHashes, "TEXT")],
+      );
+      for (const row of rows) {
+        if (row.content_hash && row.embedding_text) {
+          const vector = parseJsonValue<number[]>(row.embedding_text);
+          if (Array.isArray(vector) && vector.length > 0) {
+            result.set(row.content_hash, vector);
+          }
+        }
+      }
+      return result;
+    }
+
+    const rows = await this.db
+      .select({
+        contentHash: wikiSections.contentHash,
+        embeddingJson: wikiSections.embeddingJson,
+      })
+      .from(wikiSections)
+      .where(
+        and(
+          eq(wikiSections.kbId, kbId),
+          inArray(wikiSections.contentHash, uniqueHashes),
+        ),
+      );
+    for (const row of rows) {
+      if (row.contentHash && Array.isArray(row.embeddingJson)) {
+        result.set(row.contentHash, row.embeddingJson);
+      }
+    }
+    return result;
   }
 
   async deletePageSections(kbId: string, page: string): Promise<void> {
@@ -840,8 +937,8 @@ export class PostgresDatabaseStore implements DatabaseStore {
         ? `[${entry.embedding.join(",")}]`
         : null;
       await tx.unsafe(
-        `INSERT INTO wiki_sections (kb_id, workspace_id, page, section, ref, title, heading, description, identifiers, prose, source_paths, excerpt, embedding, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::vector, $14)`,
+        `INSERT INTO wiki_sections (kb_id, workspace_id, page, section, ref, title, heading, description, identifiers, prose, source_paths, excerpt, content_hash, embedding, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14::vector, $15)`,
         [
           entry.kbId,
           entry.workspaceId,
@@ -855,6 +952,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
           entry.prose,
           JSON.stringify(entry.sourcePaths),
           entry.excerpt,
+          entry.contentHash ?? null,
           embeddingValue,
           now,
         ],

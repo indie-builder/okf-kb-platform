@@ -1,16 +1,28 @@
-import { CliError, formatTable, parseCliArgs, printJson } from "../args.js";
-import { OkfKbClient } from "../client.js";
+import {
+  CliError,
+  formatPaginationFooter,
+  formatTable,
+  parseCliArgs,
+  parsePositiveInt,
+  parseSortOrder,
+  printJson,
+} from "../args.js";
+import { OkfKbClient, type ListPaginationParams } from "../client.js";
 import { loadConfig, updateConfig } from "../config.js";
 
 const WORKSPACE_USAGE = `Usage: okfkb workspace <subcommand> [options]
 
 Subcommands:
-  list                                            List accessible workspaces
+  list [--page <n>] [--page-size <n>] [--sort-order asc|desc]
+                                                  List accessible workspaces
   create <name> [--slug <slug>] [--description <desc>] [--use]
                                                   Create a workspace
   use <wsId>                                      Set active workspace in config
 
 Options:
+  --page <n>                                      Page number (1-based)
+  --page-size <n>                                 Items per page
+  --sort-order asc|desc                           Sort direction
   --json                                          Output raw JSON`;
 
 export async function workspaceCommand(argv: readonly string[]): Promise<void> {
@@ -22,6 +34,9 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
 
   if (sub === "list") {
     const parsed = parseCliArgs(argv.slice(1), {
+      page: { type: "string" },
+      "page-size": { type: "string" },
+      "sort-order": { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     });
@@ -29,17 +44,43 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
       process.stdout.write(`${WORKSPACE_USAGE}\n`);
       return;
     }
+
+    const paginationParams: ListPaginationParams = {
+      ...(parsed.strings.page
+        ? { page: parsePositiveInt(parsed.strings.page, "page") }
+        : {}),
+      ...(parsed.strings["page-size"]
+        ? {
+            pageSize: parsePositiveInt(
+              parsed.strings["page-size"],
+              "page-size",
+            ),
+          }
+        : {}),
+      ...(parsed.strings["sort-order"]
+        ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
+        : {}),
+    };
+
     const config = await loadConfig();
     const client = new OkfKbClient(config);
-    const workspaces = await client.listWorkspaces();
+    const { workspaces, pagination } =
+      await client.listWorkspacesPage(paginationParams);
 
     if (parsed.booleans.json) {
-      printJson({ workspaces, activeWorkspaceId: config.workspaceId });
+      printJson({
+        workspaces,
+        activeWorkspaceId: config.workspaceId,
+        ...(pagination ? { pagination } : {}),
+      });
       return;
     }
 
     if (workspaces.length === 0) {
       process.stdout.write("No workspaces found.\n");
+      if (pagination) {
+        process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+      }
       return;
     }
 
@@ -53,6 +94,9 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
     process.stdout.write(
       `${formatTable(["", "ID", "SLUG", "NAME", "DESCRIPTION"], rows)}\n`,
     );
+    if (pagination) {
+      process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+    }
     return;
   }
 

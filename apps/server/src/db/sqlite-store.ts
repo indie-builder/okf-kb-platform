@@ -103,6 +103,10 @@ export class SqliteDatabaseStore implements DatabaseStore {
     await mkdir(path.dirname(this.dbPath), { recursive: true });
     const raw = new Database(this.dbPath, { create: true });
     raw.exec("PRAGMA journal_mode = WAL;");
+    raw.exec("PRAGMA synchronous = NORMAL;");
+    raw.exec("PRAGMA mmap_size = 268435456;");
+    raw.exec("PRAGMA cache_size = -64000;");
+    raw.exec("PRAGMA temp_store = MEMORY;");
     raw.exec("PRAGMA foreign_keys = ON;");
     raw.exec("PRAGMA busy_timeout = 5000;");
 
@@ -425,7 +429,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
   }
 
   async deleteKnowledgeBase(kbId: string): Promise<boolean> {
-    this.rawDb().query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
+    const raw = this.rawDb();
+    raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
+    raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
     const deleted = this.db()
       .delete(knowledgeBases)
       .where(eq(knowledgeBases.id, kbId))
@@ -452,6 +458,25 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .select()
       .from(dataSources)
       .where(and(eq(dataSources.kbId, kbId), eq(dataSources.id, sourceId)))
+      .get();
+    return row ? mapDataSource(row) : null;
+  }
+
+  async findDataSourceByContentHash(
+    kbId: string,
+    contentHash: string,
+  ): Promise<DataSource | null> {
+    const row = this.db()
+      .select()
+      .from(dataSources)
+      .where(
+        and(
+          eq(dataSources.kbId, kbId),
+          eq(dataSources.contentHash, contentHash),
+          eq(dataSources.status, "ready"),
+        ),
+      )
+      .limit(1)
       .get();
     return row ? mapDataSource(row) : null;
   }
@@ -683,6 +708,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
         resourceType: entry.resourceType,
         resourceId: entry.resourceId,
         requestId: entry.requestId,
+        traceId: entry.traceId ?? null,
         metadataJson: JSON.stringify(entry.metadata),
         createdAt: entry.createdAt,
       })
@@ -692,14 +718,22 @@ export class SqliteDatabaseStore implements DatabaseStore {
   async listAuditLogs(
     workspaceId: string,
     limit: number,
+    offset = 0,
+    sortOrder: "asc" | "desc" = "desc",
   ): Promise<AuditLogRecord[]> {
     const bounded = Math.max(1, Math.min(200, Math.trunc(limit)));
+    const safeOffset = Math.max(0, Math.trunc(offset));
+    const orderClauses =
+      sortOrder === "asc"
+        ? [asc(auditLogs.createdAt), asc(sql`rowid`)]
+        : [desc(auditLogs.createdAt), desc(sql`rowid`)];
     const rows = this.db()
       .select()
       .from(auditLogs)
       .where(eq(auditLogs.workspaceId, workspaceId))
-      .orderBy(desc(auditLogs.createdAt), desc(sql`rowid`))
+      .orderBy(...orderClauses)
       .limit(bounded)
+      .offset(safeOffset)
       .all();
     return rows.map((row) => ({
       id: row.id,
@@ -710,9 +744,19 @@ export class SqliteDatabaseStore implements DatabaseStore {
       resourceType: row.resourceType,
       resourceId: row.resourceId,
       requestId: row.requestId,
+      traceId: row.traceId,
       metadata: safeJsonParse<Record<string, unknown>>(row.metadataJson, {}),
       createdAt: row.createdAt,
     }));
+  }
+
+  async countAuditLogs(workspaceId: string): Promise<number> {
+    const row = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(auditLogs)
+      .where(eq(auditLogs.workspaceId, workspaceId))
+      .get();
+    return Number(row?.count ?? 0);
   }
 
   async createKbRun(run: KbRunRecord): Promise<KbRunRecord> {
@@ -821,6 +865,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
       raw
         .query("DELETE FROM sections_fts WHERE kb_id = ? AND page = ?")
         .run(kbId, page);
+      raw
+        .query("DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ?")
+        .run(kbId, page);
       tx.delete(sectionEmbeddings)
         .where(
           and(
@@ -837,10 +884,18 @@ export class SqliteDatabaseStore implements DatabaseStore {
     kbId: string,
     entries: readonly SectionIndexEntry[],
   ): Promise<void> {
+    await this.replaceKbSectionsBatch(kbId, entries);
+  }
+
+  async replaceKbSectionsBatch(
+    kbId: string,
+    entries: readonly SectionIndexEntry[],
+  ): Promise<void> {
     const raw = this.rawDb();
     const now = new Date().toISOString();
     this.db().transaction((tx) => {
       raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
+      raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
       tx.delete(sectionEmbeddings)
         .where(eq(sectionEmbeddings.kbId, kbId))
         .run();
@@ -848,11 +903,48 @@ export class SqliteDatabaseStore implements DatabaseStore {
     });
   }
 
+  async getSectionEmbeddingsByHash(
+    kbId: string,
+    contentHashes: readonly string[],
+  ): Promise<Map<string, number[]>> {
+    const uniqueHashes = Array.from(new Set(contentHashes.filter(Boolean)));
+    const result = new Map<string, number[]>();
+    if (uniqueHashes.length === 0) return result;
+
+    const rows = this.db()
+      .select({
+        contentHash: sectionEmbeddings.contentHash,
+        embeddingJson: sectionEmbeddings.embeddingJson,
+      })
+      .from(sectionEmbeddings)
+      .where(
+        and(
+          eq(sectionEmbeddings.kbId, kbId),
+          inArray(sectionEmbeddings.contentHash, uniqueHashes),
+          isNotNull(sectionEmbeddings.embeddingJson),
+        ),
+      )
+      .all();
+
+    for (const row of rows) {
+      if (row.contentHash && row.embeddingJson) {
+        const vector = safeJsonParse<number[]>(row.embeddingJson, []);
+        if (vector.length > 0) {
+          result.set(row.contentHash, vector);
+        }
+      }
+    }
+    return result;
+  }
+
   async deletePageSections(kbId: string, page: string): Promise<void> {
     const raw = this.rawDb();
     this.db().transaction((tx) => {
       raw
         .query("DELETE FROM sections_fts WHERE kb_id = ? AND page = ?")
+        .run(kbId, page);
+      raw
+        .query("DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ?")
         .run(kbId, page);
       tx.delete(sectionEmbeddings)
         .where(
@@ -869,6 +961,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
     const raw = this.rawDb();
     this.db().transaction((tx) => {
       raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
+      raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
       tx.delete(sectionEmbeddings)
         .where(eq(sectionEmbeddings.kbId, kbId))
         .run();
@@ -887,7 +980,12 @@ export class SqliteDatabaseStore implements DatabaseStore {
       `INSERT INTO sections_fts (kb_id, workspace_id, page, section, ref, title, heading, description, identifiers, prose, source_paths, excerpt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    const insertTrigram = raw.query(
+      `INSERT INTO sections_trigram_fts (kb_id, workspace_id, page, section, ref, title, heading, description, identifiers, prose, source_paths, excerpt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
     for (const entry of entries) {
+      const sourcePathsJson = JSON.stringify(entry.sourcePaths);
       insertFts.run(
         entry.kbId,
         entry.workspaceId,
@@ -899,33 +997,52 @@ export class SqliteDatabaseStore implements DatabaseStore {
         entry.description,
         entry.identifiers,
         entry.prose,
-        JSON.stringify(entry.sourcePaths),
+        sourcePathsJson,
+        entry.excerpt,
+      );
+      insertTrigram.run(
+        entry.kbId,
+        entry.workspaceId,
+        entry.page,
+        entry.section,
+        entry.ref,
+        entry.title,
+        entry.heading,
+        entry.description,
+        entry.identifiers,
+        entry.prose,
+        sourcePathsJson,
         entry.excerpt,
       );
     }
 
-    tx.insert(sectionEmbeddings)
-      .values(
-        entries.map((entry) => ({
-          kbId: entry.kbId,
-          workspaceId: entry.workspaceId,
-          page: entry.page,
-          section: entry.section,
-          ref: entry.ref,
-          title: entry.title,
-          heading: entry.heading,
-          description: entry.description,
-          identifiers: entry.identifiers,
-          prose: entry.prose,
-          sourcePathsJson: JSON.stringify(entry.sourcePaths),
-          excerpt: entry.excerpt,
-          embeddingJson: entry.embedding
-            ? JSON.stringify(entry.embedding)
-            : null,
-          updatedAt: now,
-        })),
-      )
-      .run();
+    const BATCH_SIZE = 200;
+    for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+      const batch = entries.slice(i, i + BATCH_SIZE);
+      tx.insert(sectionEmbeddings)
+        .values(
+          batch.map((entry) => ({
+            kbId: entry.kbId,
+            workspaceId: entry.workspaceId,
+            page: entry.page,
+            section: entry.section,
+            ref: entry.ref,
+            title: entry.title,
+            heading: entry.heading,
+            description: entry.description,
+            identifiers: entry.identifiers,
+            prose: entry.prose,
+            sourcePathsJson: JSON.stringify(entry.sourcePaths),
+            excerpt: entry.excerpt,
+            contentHash: entry.contentHash ?? null,
+            embeddingJson: entry.embedding
+              ? JSON.stringify(entry.embedding)
+              : null,
+            updatedAt: now,
+          })),
+        )
+        .run();
+    }
   }
 
   async searchSections(
@@ -1021,7 +1138,6 @@ export class SqliteDatabaseStore implements DatabaseStore {
     search: SectionSearchQuery,
     candidateLimit: number,
   ): IndexedSectionHit[] {
-    const ftsQuery = buildFtsQuery(search.terms);
     const filters: string[] = [];
     const params: SQLQueryBindings[] = [];
 
@@ -1035,6 +1151,34 @@ export class SqliteDatabaseStore implements DatabaseStore {
       params.push(...search.kbIds);
     }
 
+    const trigramQuery = buildCjkTrigramQuery(search.query, search.terms);
+    if (trigramQuery) {
+      const whereClause =
+        filters.length > 0
+          ? `sections_trigram_fts MATCH ? AND ${filters.join(" AND ")}`
+          : "sections_trigram_fts MATCH ?";
+
+      try {
+        const rows = raw
+          .query<FtsSearchRow, SQLQueryBindings[]>(
+            `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
+                    bm25(sections_trigram_fts, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0, 6.0, 4.0, 3.0, 1.0, 0.0, 0.0) AS rank
+             FROM sections_trigram_fts
+             WHERE ${whereClause}
+             ORDER BY rank ASC
+             LIMIT ?`,
+          )
+          .all(trigramQuery, ...params, candidateLimit);
+
+        if (rows.length > 0) {
+          return rows.map(mapFtsSearchRow);
+        }
+      } catch {
+        // Fall through to standard FTS5 / short-token fallback
+      }
+    }
+
+    const ftsQuery = buildFtsQuery(search.terms);
     if (ftsQuery) {
       const whereClause =
         filters.length > 0
@@ -1054,20 +1198,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
           .all(ftsQuery, ...params, candidateLimit);
 
         if (rows.length > 0) {
-          return rows.map((row) => ({
-            kbId: row.kb_id,
-            workspaceId: row.workspace_id,
-            page: row.page,
-            section: row.section,
-            ref: row.ref,
-            title: row.title,
-            heading: row.heading,
-            description: row.description,
-            excerpt: row.excerpt,
-            prose: row.prose,
-            sourcePaths: safeJsonParse<string[]>(row.source_paths, []),
-            score: Math.max(0.001, -row.rank),
-          }));
+          return rows.map(mapFtsSearchRow);
         }
       } catch {
         // Fall through to substring scan if FTS syntax cannot parse a query
@@ -1187,6 +1318,45 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .sort((a, b) => b.score - a.score)
       .slice(0, candidateLimit);
   }
+}
+
+const CJK_RUN_PATTERN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{3,}/gu;
+
+function buildCjkTrigramQuery(
+  rawQuery: string,
+  terms: readonly string[],
+): string {
+  const cjkTokens = new Set<string>();
+  for (const match of rawQuery.matchAll(CJK_RUN_PATTERN)) {
+    const token = match[0].replaceAll('"', "").trim();
+    if (token.length >= 3) cjkTokens.add(token);
+  }
+  for (const term of terms) {
+    for (const match of term.matchAll(CJK_RUN_PATTERN)) {
+      const token = match[0].replaceAll('"', "").trim();
+      if (token.length >= 3) cjkTokens.add(token);
+    }
+  }
+  if (cjkTokens.size === 0) return "";
+  return [...cjkTokens].map((token) => `"${token}"`).join(" OR ");
+}
+
+function mapFtsSearchRow(row: FtsSearchRow): IndexedSectionHit {
+  return {
+    kbId: row.kb_id,
+    workspaceId: row.workspace_id,
+    page: row.page,
+    section: row.section,
+    ref: row.ref,
+    title: row.title,
+    heading: row.heading,
+    description: row.description,
+    excerpt: row.excerpt,
+    prose: row.prose,
+    sourcePaths: safeJsonParse<string[]>(row.source_paths, []),
+    score: Math.max(0.001, -row.rank),
+  };
 }
 
 function buildFtsQuery(terms: readonly string[]): string {

@@ -47,46 +47,36 @@ export function createRetrievalRoutes(kbService: KbService) {
 
   routes.post("/search", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = HttpSearchBodySchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid search request", parsed.error.flatten());
-    }
-    const response = await kbService.search(c.get("auth"), parsed.data);
+    const parsed = HttpSearchBodySchema.parse(body);
+    const response = await kbService.search(c.get("auth"), parsed);
     return c.json(response);
   });
 
   routes.post("/read", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = KbReadRequestSchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid read request", parsed.error.flatten());
-    }
-    const response = await kbService.readSections(c.get("auth"), parsed.data);
+    const parsed = KbReadRequestSchema.parse(body);
+    const response = await kbService.readSections(c.get("auth"), parsed);
     return c.json(response);
   });
 
   routes.post("/ask", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = HttpAskBodySchema.safeParse(body);
-    if (!parsed.success) {
-      throw badRequest("Invalid ask request", parsed.error.flatten());
-    }
+    const parsed = HttpAskBodySchema.parse(body);
 
     const auth = c.get("auth");
     const acceptHeader = (c.req.header("accept") ?? "").toLowerCase();
     const wantsStream =
-      parsed.data.stream === true ||
-      (parsed.data.stream !== false &&
-        acceptHeader.includes("text/event-stream"));
+      parsed.stream === true ||
+      (parsed.stream !== false && acceptHeader.includes("text/event-stream"));
 
     const askParams = {
-      workspaceId: parsed.data.workspaceId,
-      kbId: parsed.data.kbId,
-      kbIds: parsed.data.kbIds,
-      question: parsed.data.question,
-      maxTurns: parsed.data.maxTurns,
-      mode: parsed.data.mode,
-      history: parsed.data.conversationHistory ?? parsed.data.history,
+      workspaceId: parsed.workspaceId,
+      kbId: parsed.kbId,
+      kbIds: parsed.kbIds,
+      question: parsed.question,
+      maxTurns: parsed.maxTurns,
+      mode: parsed.mode,
+      history: parsed.conversationHistory ?? parsed.history,
     };
 
     if (!wantsStream) {

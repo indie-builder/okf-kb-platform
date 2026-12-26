@@ -13,7 +13,7 @@ export function createDatabaseStore(config: ServerConfig): DatabaseStore {
         "DATABASE_URL is required when STORAGE_MODE is set to postgres.",
       );
     }
-    return new PostgresDatabaseStore(config.databaseUrl);
+    return new PostgresDatabaseStore(config.databaseUrl, config.dbPoolMax);
   }
   return new SqliteDatabaseStore(path.join(config.dataDir, "okf-kb.sqlite"));
 }

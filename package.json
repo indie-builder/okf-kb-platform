@@ -26,7 +26,8 @@
     "dev:web": "bun --filter @okf-kb/web dev",
     "dev:cli": "bun --filter @okf-kb/cli dev",
     "test": "bun run test:e2e",
-    "test:e2e": "bun test tests/e2e"
+    "test:e2e": "bun test tests/e2e",
+    "bench": "bun run scripts/bench.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

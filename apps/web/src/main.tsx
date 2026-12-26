@@ -1,7 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
-import "./styles.css";
+import { App } from "@/App";
+import { connectWebMcp } from "@/lib/agent";
+import "@/styles.css";
+
+connectWebMcp();
 
 const rootElement = document.getElementById("root");
 if (rootElement) {

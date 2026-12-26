@@ -28,7 +28,7 @@ import {
   type Workspace,
 } from "@okf-kb/shared";
 import { z } from "zod";
-import { CliError } from "./args.js";
+import { CliError, type SortOrder } from "./args.js";
 import type { CliConfig } from "./config.js";
 
 const HealthResponseSchema = z.looseObject({
@@ -65,6 +65,24 @@ const HealthReadyResponseSchema = z.looseObject({
 
 export type HealthReadyResponse = z.infer<typeof HealthReadyResponseSchema>;
 
+const PaginationMetaSchema = z.object({
+  page: z.number().int().positive(),
+  pageSize: z.number().int().positive(),
+  total: z.number().int().nonnegative(),
+  totalPages: z.number().int().nonnegative(),
+  hasNext: z.boolean(),
+  hasPrev: z.boolean(),
+  nextCursor: z.string().nullable(),
+});
+
+export type PaginationMeta = z.infer<typeof PaginationMetaSchema>;
+
+export interface ListPaginationParams {
+  page?: number;
+  pageSize?: number;
+  sortOrder?: SortOrder;
+}
+
 const AuditLogSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
@@ -74,6 +92,7 @@ const AuditLogSchema = z.object({
   resourceType: z.string().min(1),
   resourceId: z.string().nullable(),
   requestId: z.string().nullable(),
+  traceId: z.string().nullable().optional(),
   metadata: z.record(z.string(), z.unknown()),
   createdAt: z.string().min(1),
 });
@@ -82,6 +101,7 @@ export type AuditLog = z.infer<typeof AuditLogSchema>;
 
 const AuditLogListResponseSchema = z.object({
   logs: z.array(AuditLogSchema),
+  pagination: PaginationMetaSchema.optional(),
 });
 
 const StructuredErrorSchema = z.object({
@@ -89,6 +109,7 @@ const StructuredErrorSchema = z.object({
     code: z.string().min(1),
     message: z.string().min(1),
     requestId: z.string().min(1).optional(),
+    traceId: z.string().min(1).optional(),
     details: z.unknown().optional(),
   }),
 });
@@ -130,6 +151,7 @@ export interface HealthReadyProbeResult {
 
 const WorkspacesEnvelopeSchema = z.object({
   workspaces: z.array(WorkspaceSchema),
+  pagination: PaginationMetaSchema.optional(),
 });
 
 const WorkspaceEnvelopeSchema = z.object({
@@ -138,6 +160,7 @@ const WorkspaceEnvelopeSchema = z.object({
 
 const KbsEnvelopeSchema = z.object({
   kbs: z.array(KnowledgeBaseSchema),
+  pagination: PaginationMetaSchema.optional(),
 });
 
 const KbEnvelopeSchema = z.object({
@@ -331,22 +354,41 @@ interface ParsedApiError {
   message: string;
   code?: string;
   requestId?: string;
+  traceId?: string;
   status: number;
+}
+
+const TRACEPARENT_PATTERN = /^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/iu;
+
+function extractTraceIdFromHeaders(headers: Headers): string | undefined {
+  const direct = headers.get("x-trace-id")?.trim();
+  if (direct) return direct;
+  const traceparent = headers.get("traceparent")?.trim();
+  if (!traceparent) return undefined;
+  const match = TRACEPARENT_PATTERN.exec(traceparent);
+  return match?.[1];
+}
+
+function formatCorrelationSuffix(requestId?: string, traceId?: string): string {
+  const parts: string[] = [];
+  if (requestId) parts.push(`requestId: ${requestId}`);
+  if (traceId) parts.push(`traceId: ${traceId}`);
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
 }
 
 function parseApiError(
   body: string,
   status: number,
   headerRequestId?: string,
+  headerTraceId?: string,
 ): ParsedApiError {
   const trimmed = body.trim();
-  const suffix = (requestId?: string): string =>
-    requestId ? ` (requestId: ${requestId})` : "";
 
   if (!trimmed) {
     return {
-      message: `HTTP ${status}${suffix(headerRequestId)}`,
+      message: `HTTP ${status}${formatCorrelationSuffix(headerRequestId, headerTraceId)}`,
       ...(headerRequestId ? { requestId: headerRequestId } : {}),
+      ...(headerTraceId ? { traceId: headerTraceId } : {}),
       status,
     };
   }
@@ -357,10 +399,12 @@ function parseApiError(
     if (structured.success) {
       const { code, message } = structured.data.error;
       const requestId = structured.data.error.requestId ?? headerRequestId;
+      const traceId = structured.data.error.traceId ?? headerTraceId;
       return {
-        message: `HTTP ${status} [${code}]: ${message}${suffix(requestId)}`,
+        message: `HTTP ${status} [${code}]: ${message}${formatCorrelationSuffix(requestId, traceId)}`,
         code,
         ...(requestId ? { requestId } : {}),
+        ...(traceId ? { traceId } : {}),
         status,
       };
     }
@@ -371,34 +415,59 @@ function parseApiError(
         typeof record.requestId === "string" && record.requestId.trim()
           ? record.requestId.trim()
           : headerRequestId;
+      const bodyTraceId =
+        typeof record.traceId === "string" && record.traceId.trim()
+          ? record.traceId.trim()
+          : headerTraceId;
       if (typeof record.error === "string" && record.error.trim()) {
         return {
-          message: `HTTP ${status}: ${record.error}${suffix(bodyRequestId)}`,
+          message: `HTTP ${status}: ${record.error}${formatCorrelationSuffix(bodyRequestId, bodyTraceId)}`,
           ...(bodyRequestId ? { requestId: bodyRequestId } : {}),
+          ...(bodyTraceId ? { traceId: bodyTraceId } : {}),
           status,
         };
       }
       if (typeof record.message === "string" && record.message.trim()) {
         return {
-          message: `HTTP ${status}: ${record.message}${suffix(bodyRequestId)}`,
+          message: `HTTP ${status}: ${record.message}${formatCorrelationSuffix(bodyRequestId, bodyTraceId)}`,
           ...(bodyRequestId ? { requestId: bodyRequestId } : {}),
+          ...(bodyTraceId ? { traceId: bodyTraceId } : {}),
           status,
         };
       }
     }
   } catch {
     return {
-      message: `HTTP ${status}: ${trimmed.slice(0, 300)}${suffix(headerRequestId)}`,
+      message: `HTTP ${status}: ${trimmed.slice(0, 300)}${formatCorrelationSuffix(headerRequestId, headerTraceId)}`,
       ...(headerRequestId ? { requestId: headerRequestId } : {}),
+      ...(headerTraceId ? { traceId: headerTraceId } : {}),
       status,
     };
   }
 
   return {
-    message: `HTTP ${status}: ${trimmed.slice(0, 300)}${suffix(headerRequestId)}`,
+    message: `HTTP ${status}: ${trimmed.slice(0, 300)}${formatCorrelationSuffix(headerRequestId, headerTraceId)}`,
     ...(headerRequestId ? { requestId: headerRequestId } : {}),
+    ...(headerTraceId ? { traceId: headerTraceId } : {}),
     status,
   };
+}
+
+function buildListQuery(
+  params?: ListPaginationParams & { limit?: number },
+): string {
+  if (!params) return "";
+  const query = new URLSearchParams();
+  if (params.page !== undefined) query.set("page", String(params.page));
+  if (params.pageSize !== undefined) {
+    query.set("pageSize", String(params.pageSize));
+  }
+  if (params.limit !== undefined && params.pageSize === undefined) {
+    query.set("limit", String(params.limit));
+  }
+  if (params.sortOrder !== undefined) query.set("sortOrder", params.sortOrder);
+  const serialized = query.toString();
+  return serialized ? `?${serialized}` : "";
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -468,8 +537,14 @@ export class OkfKbClient {
     if (!response.ok) {
       const headerRequestId =
         response.headers.get("x-request-id")?.trim() || undefined;
+      const headerTraceId = extractTraceIdFromHeaders(response.headers);
       const body = await response.text();
-      const info = parseApiError(body, response.status, headerRequestId);
+      const info = parseApiError(
+        body,
+        response.status,
+        headerRequestId,
+        headerTraceId,
+      );
       throw new CliError(info.message, 1, info);
     }
     return response;
@@ -513,20 +588,21 @@ export class OkfKbClient {
     });
     const latencyMs = Math.round(performance.now() - started);
     const requestId = response.headers.get("x-request-id")?.trim() || undefined;
+    const traceId = extractTraceIdFromHeaders(response.headers);
     const text = await response.text();
 
     let raw: unknown;
     try {
       raw = JSON.parse(text);
     } catch {
-      const info = parseApiError(text, response.status, requestId);
+      const info = parseApiError(text, response.status, requestId, traceId);
       throw new CliError(info.message, 1, info);
     }
 
     const parsed = HealthReadyResponseSchema.safeParse(raw);
     if (!parsed.success) {
       if (!response.ok) {
-        const info = parseApiError(text, response.status, requestId);
+        const info = parseApiError(text, response.status, requestId, traceId);
         throw new CliError(info.message, 1, info);
       }
       throw new CliError(
@@ -542,15 +618,25 @@ export class OkfKbClient {
     };
   }
 
+  async listAuditLogsPage(
+    workspaceId: string,
+    params?: ListPaginationParams & { limit?: number },
+  ): Promise<{ logs: AuditLog[]; pagination?: PaginationMeta }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/audit-logs${query}`,
+      AuditLogListResponseSchema,
+      { method: "GET" },
+    );
+  }
+
   async listAuditLogs(
     workspaceId: string,
     limit?: number,
   ): Promise<AuditLog[]> {
-    const query = limit !== undefined ? `?limit=${limit}` : "";
-    const data = await this.requestJson(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/audit-logs${query}`,
-      AuditLogListResponseSchema,
-      { method: "GET" },
+    const data = await this.listAuditLogsPage(
+      workspaceId,
+      limit !== undefined ? { limit } : undefined,
     );
     return data.logs;
   }
@@ -637,12 +723,19 @@ export class OkfKbClient {
     };
   }
 
-  async listWorkspaces(): Promise<Workspace[]> {
-    const data = await this.requestJson(
-      "/api/v1/workspaces",
+  async listWorkspacesPage(
+    params?: ListPaginationParams,
+  ): Promise<{ workspaces: Workspace[]; pagination?: PaginationMeta }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/workspaces${query}`,
       WorkspacesEnvelopeSchema,
       { method: "GET" },
     );
+  }
+
+  async listWorkspaces(): Promise<Workspace[]> {
+    const data = await this.listWorkspacesPage();
     return data.workspaces;
   }
 
@@ -659,12 +752,20 @@ export class OkfKbClient {
     return data.workspace;
   }
 
-  async listKbs(workspaceId: string): Promise<KnowledgeBase[]> {
-    const data = await this.requestJson(
-      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/kbs`,
+  async listKbsPage(
+    workspaceId: string,
+    params?: ListPaginationParams,
+  ): Promise<{ kbs: KnowledgeBase[]; pagination?: PaginationMeta }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/kbs${query}`,
       KbsEnvelopeSchema,
       { method: "GET" },
     );
+  }
+
+  async listKbs(workspaceId: string): Promise<KnowledgeBase[]> {
+    const data = await this.listKbsPage(workspaceId);
     return data.kbs;
   }
 

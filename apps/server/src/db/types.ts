@@ -22,6 +22,7 @@ export interface AuditLogRecord {
   resourceType: string;
   resourceId: string | null;
   requestId: string | null;
+  traceId?: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
 }
@@ -60,6 +61,7 @@ export interface SectionIndexEntry {
   prose: string;
   sourcePaths: string[];
   excerpt: string;
+  contentHash?: string;
   embedding?: number[];
 }
 
@@ -163,6 +165,10 @@ export interface DatabaseStore {
 
   listDataSources(kbId: string): Promise<DataSource[]>;
   getDataSource(kbId: string, sourceId: string): Promise<DataSource | null>;
+  findDataSourceByContentHash(
+    kbId: string,
+    contentHash: string,
+  ): Promise<DataSource | null>;
   upsertDataSource(source: DataSource): Promise<DataSource>;
   deleteDataSource(kbId: string, sourceId: string): Promise<boolean>;
   replaceSourceChunks(
@@ -186,7 +192,13 @@ export interface DatabaseStore {
   claimNextPendingCompileJob(): Promise<CompileJob | null>;
 
   createAuditLog(entry: AuditLogRecord): Promise<void>;
-  listAuditLogs(workspaceId: string, limit: number): Promise<AuditLogRecord[]>;
+  listAuditLogs(
+    workspaceId: string,
+    limit: number,
+    offset?: number,
+    sortOrder?: "asc" | "desc",
+  ): Promise<AuditLogRecord[]>;
+  countAuditLogs(workspaceId: string): Promise<number>;
 
   createKbRun(run: KbRunRecord): Promise<KbRunRecord>;
   getKbRun(sessionId: string): Promise<KbRunRecord | null>;
@@ -210,6 +222,14 @@ export interface DatabaseStore {
     kbId: string,
     entries: readonly SectionIndexEntry[],
   ): Promise<void>;
+  replaceKbSectionsBatch(
+    kbId: string,
+    entries: readonly SectionIndexEntry[],
+  ): Promise<void>;
+  getSectionEmbeddingsByHash(
+    kbId: string,
+    contentHashes: readonly string[],
+  ): Promise<Map<string, number[]>>;
   deletePageSections(kbId: string, page: string): Promise<void>;
   deleteKbSections(kbId: string): Promise<void>;
   searchSections(query: SectionSearchQuery): Promise<IndexedSectionHit[]>;
