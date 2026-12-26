@@ -39,7 +39,6 @@ interface SystemMonitorViewProps {
   checkingHealth: boolean;
   workspaces: Workspace[];
   activeWorkspaceId: string;
-  sidebarToggle?: React.ReactNode;
   onSaveConfig: (next: ApiConfig) => void;
   onRecheckHealth: () => void;
   onSelectWorkspace: (wsId: string) => void;
@@ -66,7 +65,6 @@ export function SystemMonitorView({
   checkingHealth,
   workspaces,
   activeWorkspaceId,
-  sidebarToggle,
   onSaveConfig,
   onRecheckHealth,
   onSelectWorkspace,
@@ -116,21 +114,16 @@ export function SystemMonitorView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="shrink-0 border-b border-border bg-card px-6 py-4 max-[860px]:px-4">
-        <div className="mx-auto flex max-w-[1360px] flex-wrap items-start justify-between gap-4">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="mt-0.5 shrink-0 max-[860px]:hidden">
-              {sidebarToggle}
-            </div>
-            <div className="min-w-0">
-              <h1 className="m-0 text-xl font-bold tracking-tight text-foreground">
-                系统与监控
-              </h1>
-              <p className="m-0 mt-1 text-[13px] text-muted-foreground">
-                实时观测 `/health/ready` 各子系统就绪探针、配置 API
-                连接参数、查看 OpenAPI 3.1 接口文档及管理全部项目空间。
-              </p>
-            </div>
+      <header className="shrink-0 border-b border-border bg-card px-7 py-5 max-[860px]:px-4">
+        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="m-0 text-xl font-bold tracking-tight text-foreground">
+              系统与监控
+            </h1>
+            <p className="m-0 mt-1 text-[13px] text-muted-foreground">
+              实时观测各子系统就绪探针、配置 API 连接参数、查看 OpenAPI 3.1
+              接口文档及管理全部项目空间。
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button

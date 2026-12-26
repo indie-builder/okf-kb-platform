@@ -344,91 +344,73 @@ export function App() {
     });
   };
 
-  const toggleSidebar = () => {
-    if (window.innerWidth <= 860) {
-      setSidebarOpen((prev) => !prev);
-    } else {
-      setSidebarCollapsed((prev) => !prev);
-    }
-  };
-
-  const sidebarToggleButton = (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="outline"
-            size="icon-sm"
-            onClick={toggleSidebar}
-            aria-label={sidebarCollapsed ? "展开左侧菜单栏" : "收起左侧菜单栏"}
-            aria-expanded={!sidebarCollapsed}
-          >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen size={15} aria-hidden="true" />
-            ) : (
-              <PanelLeftClose size={15} aria-hidden="true" />
-            )}
-          </Button>
-        }
-      />
-      <TooltipContent>
-        {sidebarCollapsed ? "展开左侧菜单" : "收起左侧菜单"}
-      </TooltipContent>
-    </Tooltip>
-  );
-
-  const navItems: Array<{
-    key: "kbs" | "chat" | "governance" | "system";
+  const navGroups: Array<{
     label: string;
-    icon: React.ReactNode;
-    active: boolean;
-    onClick: () => void;
+    items: Array<{
+      key: "kbs" | "chat" | "governance" | "system";
+      label: string;
+      icon: React.ReactNode;
+      active: boolean;
+      onClick: () => void;
+    }>;
   }> = [
     {
-      key: "kbs",
-      label: "知识库体系",
-      icon: <FolderKanban size={17} aria-hidden="true" />,
-      active: route.section === "kbs" || route.section === "kb-detail",
-      onClick: () => {
-        navigate({ section: "kbs", wsId: route.wsId });
-        setSidebarOpen(false);
-      },
+      label: "工作台",
+      items: [
+        {
+          key: "kbs",
+          label: "知识库体系",
+          icon: <FolderKanban size={17} aria-hidden="true" />,
+          active: route.section === "kbs" || route.section === "kb-detail",
+          onClick: () => {
+            navigate({ section: "kbs", wsId: route.wsId });
+            setSidebarOpen(false);
+          },
+        },
+        {
+          key: "chat",
+          label: "跨库智能问答",
+          icon: <MessageSquareText size={17} aria-hidden="true" />,
+          active: route.section === "chat",
+          onClick: () => {
+            navigate({ section: "chat", wsId: route.wsId });
+            setSidebarOpen(false);
+          },
+        },
+      ],
     },
     {
-      key: "chat",
-      label: "跨库智能问答",
-      icon: <MessageSquareText size={17} aria-hidden="true" />,
-      active: route.section === "chat",
-      onClick: () => {
-        navigate({ section: "chat", wsId: route.wsId });
-        setSidebarOpen(false);
-      },
-    },
-    {
-      key: "governance",
-      label: "项目治理",
-      icon: <Shield size={17} aria-hidden="true" />,
-      active: route.section === "governance",
-      onClick: () => {
-        navigate({
-          section: "governance",
-          wsId: route.wsId,
-          govTab: "members",
-        });
-        setSidebarOpen(false);
-      },
-    },
-    {
-      key: "system",
-      label: "系统与监控",
-      icon: <Activity size={17} aria-hidden="true" />,
-      active: route.section === "system",
-      onClick: () => {
-        navigate({ section: "system", wsId: route.wsId });
-        setSidebarOpen(false);
-      },
+      label: "管理与治理",
+      items: [
+        {
+          key: "governance",
+          label: "项目治理",
+          icon: <Shield size={17} aria-hidden="true" />,
+          active: route.section === "governance",
+          onClick: () => {
+            navigate({
+              section: "governance",
+              wsId: route.wsId,
+              govTab: "members",
+            });
+            setSidebarOpen(false);
+          },
+        },
+        {
+          key: "system",
+          label: "系统与监控",
+          icon: <Activity size={17} aria-hidden="true" />,
+          active: route.section === "system",
+          onClick: () => {
+            navigate({ section: "system", wsId: route.wsId });
+            setSidebarOpen(false);
+          },
+        },
+      ],
     },
   ];
+
+  const flatNavItems = navGroups.flatMap((group) => group.items);
 
   const isImmersive =
     immersiveReader &&
@@ -442,8 +424,8 @@ export function App() {
         <aside
           data-chrome="dark"
           className={cn(
-            "flex h-full shrink-0 flex-col border-r border-[#262626] bg-[#0F0F10] text-sidebar-foreground transition-[width,transform] duration-150 ease-out max-[860px]:fixed max-[860px]:inset-y-0 max-[860px]:left-0 max-[860px]:z-35 max-[860px]:w-[248px]",
-            sidebarCollapsed ? "min-[861px]:w-[64px]" : "min-[861px]:w-[248px]",
+            "flex h-full shrink-0 flex-col border-r border-[#262626] bg-[#0F0F10] text-sidebar-foreground transition-[width,transform] duration-150 ease-out max-[860px]:fixed max-[860px]:inset-y-0 max-[860px]:left-0 max-[860px]:z-35 max-[860px]:w-[240px]",
+            sidebarCollapsed ? "min-[861px]:w-[64px]" : "min-[861px]:w-[240px]",
             sidebarOpen
               ? "max-[860px]:translate-x-0"
               : "max-[860px]:-translate-x-full",
@@ -486,7 +468,7 @@ export function App() {
                 </svg>
               </div>
 
-              <div className="mt-2 flex flex-col items-center gap-2">
+              <div className="mt-2 flex flex-col items-center">
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -511,7 +493,7 @@ export function App() {
                 aria-label="项目主导航"
                 className="flex flex-1 flex-col items-center gap-1.5"
               >
-                {navItems.map((item) => (
+                {flatNavItems.map((item) => (
                   <Tooltip key={item.key}>
                     <TooltipTrigger
                       render={
@@ -520,9 +502,9 @@ export function App() {
                           size="icon"
                           aria-label={item.label}
                           className={cn(
-                            "size-10 rounded-[10px] border border-transparent text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                            "size-10 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
                             item.active &&
-                              "border-[#303032] bg-[#1C1C1D] text-white [&>svg]:text-[#3782FF]",
+                              "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
                           )}
                           onClick={item.onClick}
                         >
@@ -535,7 +517,7 @@ export function App() {
                 ))}
               </nav>
 
-              <div className="flex flex-col items-center gap-2 border-t border-[#262626] pt-3">
+              <div className="flex flex-col items-center border-t border-[#262626] pt-3">
                 <ConnectionPopover
                   tone="sidebar"
                   compact
@@ -594,7 +576,7 @@ export function App() {
                   <span className="text-[15px] font-semibold tracking-tight text-white">
                     OKF-KB
                   </span>
-                  <span className="font-mono text-[11px] text-sidebar-muted">
+                  <span className="font-mono text-[11px] text-white/50">
                     v0.3
                   </span>
                 </div>
@@ -639,7 +621,7 @@ export function App() {
                 }}
               >
                 <div className="mb-2 flex items-center justify-between px-0.5">
-                  <SelectLabel className="text-xs font-medium text-sidebar-muted">
+                  <SelectLabel className="text-xs font-medium text-white/55">
                     当前项目
                   </SelectLabel>
                   <Tooltip>
@@ -674,22 +656,29 @@ export function App() {
 
             <nav
               aria-label="项目主导航"
-              className="flex flex-1 flex-col gap-1.5 overflow-y-auto px-3 py-3.5"
+              className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
             >
-              {navItems.map((item) => (
-                <Button
-                  key={item.key}
-                  variant="ghost"
-                  className={cn(
-                    "h-10 w-full justify-start gap-2.5 rounded-[10px] border border-transparent px-3 text-sm font-medium text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                    item.active &&
-                      "border-[#303032] bg-[#1C1C1D] font-semibold text-white [&>svg]:text-[#3782FF]",
-                  )}
-                  onClick={item.onClick}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </Button>
+              {navGroups.map((group) => (
+                <div key={group.label} className="flex flex-col gap-1">
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                    {group.label}
+                  </div>
+                  {group.items.map((item) => (
+                    <Button
+                      key={item.key}
+                      variant="ghost"
+                      className={cn(
+                        "h-10 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-sm font-medium text-white/72 hover:bg-[#1C1C1D] hover:text-white",
+                        item.active &&
+                          "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
+                      )}
+                      onClick={item.onClick}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </Button>
+                  ))}
+                </div>
               ))}
             </nav>
 
@@ -732,7 +721,6 @@ export function App() {
               config={config}
               workspace={activeWorkspace}
               refreshTick={overviewTick}
-              sidebarToggle={sidebarToggleButton}
               onOpenCreateKb={() => setCreateKbOpen(true)}
               onEnterKb={(kbId, tab) =>
                 navigate({
@@ -740,6 +728,16 @@ export function App() {
                   wsId: route.wsId,
                   kbId,
                   kbTab: tab ?? "wiki",
+                })
+              }
+              onNavigateToChat={() =>
+                navigate({ section: "chat", wsId: route.wsId })
+              }
+              onNavigateToMcp={() =>
+                navigate({
+                  section: "governance",
+                  wsId: route.wsId,
+                  govTab: "mcp",
                 })
               }
               onKbsChanged={reloadKbs}
@@ -755,7 +753,6 @@ export function App() {
                 requestedPage={route.page}
                 requestedSection={route.pageSection}
                 immersive={isImmersive}
-                sidebarToggle={sidebarToggleButton}
                 onToggleImmersive={() => setImmersiveReader((prev) => !prev)}
                 onChangeTab={(kbTab: KbDetailTab) =>
                   navigate({
@@ -805,7 +802,6 @@ export function App() {
               config={config}
               workspace={activeWorkspace}
               kbs={kbs}
-              sidebarToggle={sidebarToggleButton}
               onJumpToCitation={openKbPageFromAnywhere}
               onNotify={notify}
             />
@@ -815,7 +811,6 @@ export function App() {
               workspace={activeWorkspace}
               kbs={kbs}
               activeTab={route.govTab}
-              sidebarToggle={sidebarToggleButton}
               onChangeTab={(govTab: GovernanceTab) =>
                 navigate({
                   section: "governance",
@@ -833,7 +828,6 @@ export function App() {
               checkingHealth={checkingHealth}
               workspaces={workspaces}
               activeWorkspaceId={route.wsId}
-              sidebarToggle={sidebarToggleButton}
               onSaveConfig={handleSaveConfig}
               onRecheckHealth={() => void runHealthCheck()}
               onSelectWorkspace={switchWorkspace}

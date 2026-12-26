@@ -1,4 +1,5 @@
 import {
+  ArrowUpRight,
   BookOpen,
   Bot,
   CheckCircle2,
@@ -39,10 +40,24 @@ interface CrossKbChatViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
   kbs: KnowledgeBase[];
-  sidebarToggle?: React.ReactNode;
   onJumpToCitation: (kbId: string, page: string, section?: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
+
+const STARTER_PROMPTS = [
+  {
+    title: "梳理核心架构与模块职责",
+    prompt: "梳理当前知识库的核心架构与模块职责",
+  },
+  {
+    title: "总结鉴权、限流与错误码规范",
+    prompt: "总结 API 鉴权、限流与错误码规范",
+  },
+  {
+    title: "了解 Remote MCP 与 CLI 接入",
+    prompt: "如何通过 Remote MCP 与 CLI 接入本平台？",
+  },
+];
 
 interface ToolTraceItem {
   id: string;
@@ -89,7 +104,6 @@ export function CrossKbChatView({
   config,
   workspace,
   kbs,
-  sidebarToggle,
   onJumpToCitation,
   onNotify,
 }: CrossKbChatViewProps) {
@@ -201,9 +215,8 @@ export function CrossKbChatView({
     }
   };
 
-  const handleAsk = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = question.trim();
+  const submitQuestion = async (rawQuestion: string) => {
+    const trimmed = rawQuestion.trim();
     if (!trimmed || asking) return;
     if (kbs.length === 0) {
       onNotify("当前项目暂无知识库，请先创建并编译知识库", "error");
@@ -393,6 +406,11 @@ export function CrossKbChatView({
     }
   };
 
+  const handleAsk = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await submitQuestion(question);
+  };
+
   const scopeSummary =
     allKbsSelected || selectedKbIds.length === 0
       ? `全部知识库（${kbs.length} 个）`
@@ -400,22 +418,19 @@ export function CrossKbChatView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-      <header className="shrink-0 border-b border-border bg-card px-6 py-4 max-[860px]:px-4">
+      <header className="shrink-0 border-b border-border bg-card px-7 py-4 max-[860px]:px-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="shrink-0 max-[860px]:hidden">{sidebarToggle}</div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="m-0 text-lg font-bold tracking-tight text-foreground">
-                  跨库智能问答 · {workspace?.name ?? "默认项目"}
-                </h1>
-                <Badge variant="accent">{scopeSummary}</Badge>
-              </div>
-              <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">
-                基于 Claude Agent SDK 与 OKF v0.3
-                章节检索，实时展示工具调用轨迹与可点击溯源引用。
-              </p>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="m-0 text-lg font-bold tracking-tight text-foreground">
+                跨库智能问答 · {workspace?.name ?? "默认项目"}
+              </h1>
+              <Badge variant="accent">{scopeSummary}</Badge>
             </div>
+            <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">
+              跨多个 OKF v0.3
+              知识库进行混合检索与推理，透明呈现检索工具调用轨迹与可溯源章节引用。
+            </p>
           </div>
           <Button size="sm" disabled={asking} onClick={handleNewSession}>
             <MessageSquarePlus size={14} aria-hidden="true" />
@@ -520,24 +535,48 @@ export function CrossKbChatView({
           </div>
         </aside>
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-5">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-6">
             {turns.length === 0 ? (
-              <div className="mx-auto flex max-w-lg flex-1 flex-col items-center justify-center gap-2.5 py-12 text-center text-muted-foreground">
-                <div className="flex size-12 items-center justify-center rounded-2xl bg-[#E6F0FF] text-[#3782FF]">
-                  <Bot size={24} aria-hidden="true" />
+              <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center gap-5 py-10 text-center">
+                <div className="flex flex-col items-center gap-2.5">
+                  <div className="flex size-12 items-center justify-center rounded-2xl bg-[#E6F0FF] text-[#256FE8]">
+                    <Bot size={24} aria-hidden="true" />
+                  </div>
+                  <h2 className="m-0 text-lg font-bold tracking-tight text-foreground">
+                    基于项目 OKF v0.3 知识体系进行跨库问答
+                  </h2>
+                  <p className="m-0 max-w-lg text-[13px] leading-relaxed text-muted-foreground">
+                    在左侧勾选需要检索的知识库范围，Agent
+                    将自动执行章节混合检索与原文精读，流式生成带可溯源引用的回答。
+                  </p>
                 </div>
-                <h2 className="m-0 text-base font-semibold text-foreground">
-                  基于项目 OKF v0.3 知识体系进行跨库问答
-                </h2>
-                <p className="m-0 text-[13px] leading-relaxed">
-                  左侧可自由勾选多个知识库，实时展示 Agent 的 `kb_search` /
-                  `kb_read` 工具调用轨迹、流式 Markdown
-                  回答及可跳转至对应章节的引用卡片。
-                </p>
+
+                <div className="grid w-full grid-cols-3 gap-3 text-left max-[920px]:grid-cols-1">
+                  {STARTER_PROMPTS.map((item) => (
+                    <Button
+                      key={item.prompt}
+                      variant="ghost"
+                      className="flex h-auto flex-col items-start justify-between gap-2.5 rounded-2xl border border-border bg-card p-4 text-left whitespace-normal hover:border-[#b8d4ff] hover:bg-card"
+                      onClick={() => void submitQuestion(item.prompt)}
+                    >
+                      <span className="text-[13px] font-semibold text-foreground">
+                        {item.title}
+                      </span>
+                      <span className="inline-flex w-full items-center justify-between gap-2 text-xs font-normal text-muted-foreground">
+                        <span className="line-clamp-2">{item.prompt}</span>
+                        <ArrowUpRight
+                          size={14}
+                          className="shrink-0 text-[#3782FF]"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </Button>
+                  ))}
+                </div>
               </div>
             ) : (
-              <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+              <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
                 {turns.map((turn) => (
                   <div
                     key={turn.id}
@@ -700,41 +739,43 @@ export function CrossKbChatView({
             )}
           </div>
 
-          <form
-            className="border-t border-border bg-background px-6 py-3.5"
-            onSubmit={handleAsk}
-          >
-            <div className="mx-auto flex max-w-4xl items-end gap-2.5">
+          <form className="px-6 pt-2 pb-5" onSubmit={handleAsk}>
+            <div className="mx-auto max-w-3xl rounded-2xl border border-border bg-card p-3 shadow-[0_8px_24px_-6px_rgba(15,15,16,0.08)]">
               <Textarea
                 aria-label="向跨库智能问答 Agent 提问"
                 rows={2}
-                className="min-h-[56px] flex-1 resize-none"
+                className="min-h-[54px] w-full resize-none border-0 bg-transparent px-1.5 py-1 text-sm focus-visible:ring-0"
                 value={question}
                 onValueChange={setQuestion}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    void handleAsk(e);
+                    void submitQuestion(question);
                   }
                 }}
                 placeholder="输入业务或技术问题（Enter 发送，Shift+Enter 换行）..."
                 disabled={asking}
               />
-              {asking ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => abortRef.current?.abort()}
-                >
-                  <Square size={13} aria-hidden="true" />
-                  停止生成
-                </Button>
-              ) : (
-                <Button type="submit" disabled={!question.trim()}>
-                  <Send size={14} aria-hidden="true" />
-                  发送提问
-                </Button>
-              )}
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#F0F1F3] pt-2.5">
+                <Badge variant="secondary" className="font-normal">
+                  范围：{scopeSummary}
+                </Badge>
+                {asking ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => abortRef.current?.abort()}
+                  >
+                    <Square size={12} aria-hidden="true" />
+                    停止生成
+                  </Button>
+                ) : (
+                  <Button type="submit" size="sm" disabled={!question.trim()}>
+                    <Send size={13} aria-hidden="true" />
+                    发送提问
+                  </Button>
+                )}
+              </div>
             </div>
           </form>
         </section>

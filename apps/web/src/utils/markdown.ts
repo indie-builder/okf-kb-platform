@@ -13,15 +13,97 @@ export const OKF_TYPE_PALETTE = [
 
 const KNOWN_TYPE_COLORS: Record<string, string> = {
   Section: "#4A7FF3",
+  section: "#4A7FF3",
   Overview: "#3782FF",
+  "orientation-guide": "#3782FF",
   Reference: "#00C352",
+  reference: "#00C352",
   Guide: "#10B981",
+  guide: "#10B981",
   Concept: "#7C3AED",
+  concept: "#7C3AED",
   Architecture: "#256FE8",
+  architecture: "#256FE8",
   Tutorial: "#F59E0B",
+  tutorial: "#F59E0B",
   Runbook: "#D92D20",
+  runbook: "#D92D20",
   API: "#0EA5E9",
+  api: "#0EA5E9",
 };
+
+const OKF_TYPE_LABELS: Record<string, string> = {
+  "orientation-guide": "导览指南",
+  overview: "总览文档",
+  concept: "概念文档",
+  reference: "参考文档",
+  section: "目录索引",
+  guide: "操作指南",
+  architecture: "架构设计",
+  runbook: "运维手册",
+  tutorial: "上手教程",
+  api: "接口文档",
+};
+
+const SOURCE_TYPE_LABELS: Record<string, string> = {
+  upload: "本地上传",
+  git: "代码仓库",
+  url: "网页抓取",
+  github: "GitHub",
+  gitlab: "GitLab",
+  feishu: "飞书文档",
+  lark: "Lark 文档",
+  notion: "Notion",
+};
+
+const SOURCE_STATUS_LABELS: Record<string, string> = {
+  ready: "已就绪",
+  pending: "处理中",
+  syncing: "同步中",
+  error: "异常",
+};
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  "workspace.create": "创建项目空间",
+  "kb.create": "新建知识库",
+  "kb.update": "更新知识库配置",
+  "kb.delete": "删除知识库",
+  "page.upsert": "保存并提交 OKF 文档",
+  "page.delete": "删除 OKF 文档",
+  "page.rollback": "回滚文档版本",
+  "source.create": "接入新资料源",
+  "source.sync": "同步数据源",
+  "source.delete": "移除数据源",
+  "compile.trigger": "触发 OKF v0.3 编译",
+  "sync_connection.create": "接入外部平台同步",
+  "sync_connection.update": "更新同步连接配置",
+  "sync_connection.delete": "删除外部同步连接",
+  "sync_connection.run": "执行外部平台同步",
+  "member.add": "添加项目成员",
+  "member.update": "调整成员权限",
+  "member.role_update": "调整成员角色",
+  "member.remove": "移除项目成员",
+  "api_key.create": "创建 API 密钥",
+  "api_key.delete": "吊销 API 密钥",
+  "api_key.revoke": "吊销 API 密钥",
+};
+
+export function localizeOkfType(type: string): string {
+  const mapped = OKF_TYPE_LABELS[type.trim().toLowerCase()];
+  return mapped ?? type;
+}
+
+export function localizeSourceType(type: string): string {
+  return SOURCE_TYPE_LABELS[type.trim().toLowerCase()] ?? type;
+}
+
+export function localizeSourceStatus(status: string): string {
+  return SOURCE_STATUS_LABELS[status.trim().toLowerCase()] ?? status;
+}
+
+export function localizeAuditAction(action: string): string {
+  return AUDIT_ACTION_LABELS[action] ?? action;
+}
 
 export function colorForType(
   type: string,
@@ -140,8 +222,54 @@ export function extractMarkdownToc(markdown: string): MarkdownTocItem[] {
   return items;
 }
 
-export function renderMarkdownHtml(markdown: string): string {
-  const body = stripFrontmatter(markdown);
+export interface RenderMarkdownOptions {
+  omitLeadingTitle?: string;
+  omitLeadingDescription?: string;
+}
+
+function normalizeComparableText(value: string): string {
+  return value
+    .replace(/[`*_~[\]()]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function stripDuplicateLeadingBlocks(
+  body: string,
+  options?: RenderMarkdownOptions,
+): string {
+  let working = body.replace(/^\n+/, "");
+  if (options?.omitLeadingTitle) {
+    const h1Match = /^#\s+([^\n]+)\n*/.exec(working);
+    if (
+      h1Match &&
+      normalizeComparableText(h1Match[1]) ===
+        normalizeComparableText(options.omitLeadingTitle)
+    ) {
+      working = working.slice(h1Match[0].length).replace(/^\n+/, "");
+    }
+  }
+  if (options?.omitLeadingDescription) {
+    const firstParaMatch = /^([^\n#>`*-][^\n]*(?:\n[^\n#>`*-][^\n]*)*)\n*/.exec(
+      working,
+    );
+    if (
+      firstParaMatch &&
+      normalizeComparableText(firstParaMatch[1]) ===
+        normalizeComparableText(options.omitLeadingDescription)
+    ) {
+      working = working.slice(firstParaMatch[0].length).replace(/^\n+/, "");
+    }
+  }
+  return working;
+}
+
+export function renderMarkdownHtml(
+  markdown: string,
+  options?: RenderMarkdownOptions,
+): string {
+  const body = stripDuplicateLeadingBlocks(stripFrontmatter(markdown), options);
   const seenSlugs = new Map<string, number>();
   const renderer = new Renderer();
 

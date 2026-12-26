@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
-  Download,
   Edit3,
   Eye,
   FilePlus2,
@@ -32,7 +31,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   deletePage,
-  exportOkf,
   getClaims,
   getGraph,
   getPageContent,
@@ -109,6 +107,7 @@ import {
   colorForType,
   extractMarkdownToc,
   formatRelativeTime,
+  localizeOkfType,
   normalizeWikiPath,
 } from "@/utils/markdown";
 
@@ -568,24 +567,6 @@ export function WikiView({
     }
   };
 
-  const handleExportOkf = async () => {
-    try {
-      const bundle = await exportOkf(config, kb.id);
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${kb.slug || kb.id}-okf-v${bundle.okfVersion}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      onNotify(`已导出 ${bundle.files.length} 个 OKF v0.3 文件`, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "导出 OKF 包失败", "error");
-    }
-  };
-
   const openHistoryDrawer = async () => {
     if (!currentPage) return;
     setHistoryOpen(true);
@@ -680,7 +661,7 @@ export function WikiView({
               <span
                 className="size-[7px] shrink-0 rounded-full"
                 style={{ backgroundColor: typeColor }}
-                title={page.type}
+                title={localizeOkfType(page.type)}
                 aria-hidden="true"
               />
               <span className="min-w-0 flex-1 truncate">{page.title}</span>
@@ -715,7 +696,7 @@ export function WikiView({
   return (
     <div className="flex min-h-0 flex-1 bg-card max-[860px]:flex-col">
       {treeOpen && (
-        <aside className="flex w-[268px] shrink-0 flex-col border-r border-border bg-background max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
+        <aside className="flex w-[260px] shrink-0 flex-col border-r border-border bg-background max-[860px]:h-[220px] max-[860px]:w-full max-[860px]:border-r-0 max-[860px]:border-b">
           <div className="flex flex-col gap-2 border-b border-border p-3">
             {immersive && (
               <div className="mb-0.5 flex items-center justify-between gap-2">
@@ -735,39 +716,38 @@ export function WikiView({
               </div>
             )}
 
-            <InputGroup>
-              <Search
-                size={13}
-                className="shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                aria-label="筛选 OKF 文档"
-                value={treeFilter}
-                onValueChange={setTreeFilter}
-                placeholder="筛选 OKF 文档..."
-              />
-              <InputClear aria-label="清空文档筛选">
-                <X size={12} aria-hidden="true" />
-              </InputClear>
-            </InputGroup>
-            <div className="flex items-center justify-between gap-2">
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setCreatingPage((prev) => !prev)}
-              >
-                <FilePlus2 size={13} aria-hidden="true" />
-                新建页面
-              </Button>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                onClick={handleExportOkf}
-                aria-label="导出 OKF v0.3 JSON 包"
-              >
-                <Download size={14} aria-hidden="true" />
-              </Button>
+            <div className="flex items-center gap-1.5">
+              <InputGroup className="min-w-0 flex-1">
+                <Search
+                  size={13}
+                  className="shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  aria-label="筛选 OKF 文档"
+                  value={treeFilter}
+                  onValueChange={setTreeFilter}
+                  placeholder="搜索文档..."
+                />
+                <InputClear aria-label="清空文档筛选">
+                  <X size={12} aria-hidden="true" />
+                </InputClear>
+              </InputGroup>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      size="icon-sm"
+                      onClick={() => setCreatingPage((prev) => !prev)}
+                      aria-label="新建 OKF 文档页面"
+                    >
+                      <FilePlus2 size={14} aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <TooltipContent>新建页面</TooltipContent>
+              </Tooltip>
             </div>
           </div>
 
@@ -890,28 +870,12 @@ export function WikiView({
 
             {currentPage ? (
               <>
-                <span className="truncate font-mono text-xs font-medium text-foreground">
+                <span className="truncate font-mono text-xs text-muted-foreground">
                   {currentPage.path}
                 </span>
-                <span
-                  className="shrink-0 text-xs font-semibold"
-                  style={{ color: colorForType(currentPage.type, allTypes) }}
-                >
-                  {currentPage.type}
-                </span>
-                {currentPage.status && (
-                  <Badge
-                    variant={
-                      currentPage.status === "stable"
-                        ? "success"
-                        : currentPage.status === "deprecated"
-                          ? "destructive"
-                          : "warning"
-                    }
-                  >
-                    {currentPage.status}
-                  </Badge>
-                )}
+                <Badge variant="secondary">
+                  {localizeOkfType(currentPage.type)}
+                </Badge>
                 {pageDriftCount > 0 && (
                   <Badge variant="warning">
                     <AlertTriangle size={11} aria-hidden="true" />
@@ -1076,105 +1040,86 @@ export function WikiView({
               className="min-h-0 min-w-0 flex-1 overflow-y-auto px-10 pt-8 pb-20 max-[860px]:px-5"
             >
               <article className="mx-auto max-w-[74ch]">
-                <header className="mb-7 border-b border-border pb-6">
-                  <h1 className="m-0 mb-2.5 text-[28px] font-bold leading-tight tracking-tight text-foreground">
+                <header className="mb-7 border-b border-border pb-5">
+                  <div className="mb-2 flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                    {currentPage.path.split("/").map((seg, idx, arr) => (
+                      <span
+                        key={`${seg}-${idx}`}
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        {idx > 0 && (
+                          <ChevronRight size={11} aria-hidden="true" />
+                        )}
+                        <span
+                          className={
+                            idx === arr.length - 1
+                              ? "font-medium text-foreground"
+                              : ""
+                          }
+                        >
+                          {seg}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+
+                  <h1 className="m-0 mb-2.5 text-[30px] font-bold leading-tight tracking-[-0.025em] text-foreground">
                     {currentPage.title}
                   </h1>
+
                   {currentPage.description && (
-                    <p className="m-0 mb-4 text-[15px] leading-relaxed text-muted-foreground">
+                    <p className="m-0 mb-4 text-[15px] leading-relaxed text-[#4B5563]">
                       {currentPage.description}
                     </p>
                   )}
 
-                  <dl className="m-0 mb-3.5 grid grid-cols-4 gap-3 rounded-xl border border-border bg-background px-4 py-3 max-[1120px]:grid-cols-2">
-                    <div>
-                      <dt className="mb-0.5 text-xs text-muted-foreground">
-                        文档类型
-                      </dt>
-                      <dd className="m-0 text-[13px] font-medium text-foreground">
-                        {currentPage.type}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="mb-0.5 text-xs text-muted-foreground">
-                        验证状态
-                      </dt>
-                      <dd className="m-0 text-[13px] font-medium text-foreground">
-                        {currentPage.verified.length > 0 ? (
-                          <span className="inline-flex items-center gap-1 text-[#007A33]">
-                            <CheckCircle2
-                              size={13}
-                              className="text-[#00C352]"
-                              aria-hidden="true"
-                            />
-                            {currentPage.verified
-                              .map(
-                                (v) =>
-                                  `${v.by}${v.at ? ` (${formatRelativeTime(v.at)})` : ""}`,
-                              )
-                              .join(", ")}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            待人工核验
-                          </span>
-                        )}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="mb-0.5 text-xs text-muted-foreground">
-                        生成来源
-                      </dt>
-                      <dd className="m-0 text-[13px] font-medium text-foreground">
-                        {currentPage.generated
-                          ? `${currentPage.generated.by}${currentPage.generated.at ? ` (${formatRelativeTime(currentPage.generated.at)})` : ""}`
-                          : "人工编写"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="mb-0.5 text-xs text-muted-foreground">
-                        版本哈希
-                      </dt>
-                      <dd className="m-0 font-mono text-xs tabular-nums text-foreground">
-                        {currentPage.versionHash.slice(0, 12)}
-                      </dd>
-                    </div>
-                  </dl>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-muted-foreground">
+                    <Badge variant="accent">
+                      {localizeOkfType(currentPage.type)}
+                    </Badge>
+                    {currentPage.verified.length > 0 || pageDriftCount === 0 ? (
+                      <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
+                        <CheckCircle2
+                          size={13}
+                          className="text-[#00C352]"
+                          aria-hidden="true"
+                        />
+                        {currentPage.verified.length > 0
+                          ? "已校验"
+                          : "证据正常"}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-medium text-[#9A4A00]">
+                        <AlertTriangle size={13} aria-hidden="true" />
+                        {pageDriftCount} 项漂移
+                      </span>
+                    )}
+                    <span>·</span>
+                    <span>
+                      更新于{" "}
+                      {formatRelativeTime(
+                        currentPage.generated?.at ??
+                          currentPage.verified[0]?.at,
+                      )}
+                    </span>
+                    {currentPage.sources.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>{currentPage.sources.length} 条溯源证据</span>
+                      </>
+                    )}
+                  </div>
 
                   {currentPage.tags.length > 0 && (
-                    <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
-                      <span className="min-w-[56px] shrink-0 text-muted-foreground">
-                        标签
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {currentPage.tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="text-[13px] font-medium text-[#1B5FD6]"
-                          >
-                            #{tag}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {currentPage.sources.length > 0 && (
-                    <div className="mt-2 flex items-baseline gap-2.5 text-[13px]">
-                      <span className="inline-flex min-w-[56px] shrink-0 items-center gap-1 text-muted-foreground">
-                        <Link2 size={12} aria-hidden="true" />
-                        证据源
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {currentPage.sources.map((src) => (
-                          <code
-                            key={`${src.id ?? ""}-${src.resource}`}
-                            className="rounded-lg border border-border bg-secondary px-2 py-0.5 font-mono text-xs text-foreground"
-                          >
-                            {src.resource}
-                          </code>
-                        ))}
-                      </div>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {currentPage.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md bg-background px-2 py-0.5 text-[11px] font-medium text-[#1B5FD6]"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
                     </div>
                   )}
                 </header>
@@ -1200,6 +1145,8 @@ export function WikiView({
                   markdown={currentPage.markdown}
                   currentPath={currentPage.path}
                   activeSection={activeSection}
+                  omitLeadingTitle={currentPage.title}
+                  omitLeadingDescription={currentPage.description}
                   onNavigateWiki={(targetPath, targetSection) => {
                     const clean = normalizeWikiPath(targetPath);
                     const found = pages.find(
@@ -1278,8 +1225,8 @@ export function WikiView({
 
             {inspectorOpen && (
               <aside
-                aria-label="本页目录与关联信息"
-                className="hidden w-[248px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-background/60 px-4 py-6 lg:flex"
+                aria-label="本页目录与溯源信息"
+                className="hidden w-[260px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-background/60 px-4 py-6 lg:flex"
               >
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
@@ -1321,46 +1268,6 @@ export function WikiView({
                   )}
                 </div>
 
-                <Separator />
-
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between text-xs font-semibold text-foreground">
-                    <span>Grounded Claims</span>
-                    <span className="font-mono tabular-nums text-muted-foreground">
-                      {displayClaims.length}
-                    </span>
-                  </div>
-                  {displayClaims.length === 0 ? (
-                    <p className="m-0 text-xs text-muted-foreground">
-                      当前页尚未绑定可验证声明。
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-2">
-                      <div>
-                        {pageDriftCount === 0 ? (
-                          <Badge variant="success">
-                            <CheckCircle2 size={11} aria-hidden="true" />
-                            全部校验通过
-                          </Badge>
-                        ) : (
-                          <Badge variant="warning">
-                            <AlertTriangle size={11} aria-hidden="true" />
-                            {pageDriftCount} 项漂移
-                          </Badge>
-                        )}
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        className="w-full justify-center"
-                        onClick={() => scrollToHeading("okf-grounded-claims")}
-                      >
-                        查看 Claims 详情
-                      </Button>
-                    </div>
-                  )}
-                </div>
-
                 {(relatedLinks.length > 0 || relatedBacklinks.length > 0) && (
                   <>
                     <Separator />
@@ -1373,7 +1280,7 @@ export function WikiView({
                               className="text-[#3782FF]"
                               aria-hidden="true"
                             />
-                            <span>关联页面 ({relatedLinks.length})</span>
+                            <span>关联文档 ({relatedLinks.length})</span>
                           </div>
                           <div className="flex flex-col gap-0.5">
                             {relatedLinks.map((item) => (
@@ -1417,6 +1324,70 @@ export function WikiView({
                     </div>
                   </>
                 )}
+
+                <Separator />
+
+                <div className="flex flex-col gap-2.5 text-xs">
+                  <div className="flex items-center justify-between font-semibold text-foreground">
+                    <span>OKF 溯源与版本</span>
+                    <span className="font-mono text-[11px] font-normal tabular-nums text-muted-foreground">
+                      {currentPage.versionHash.slice(0, 10)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-muted-foreground">
+                    <span>生成方式</span>
+                    <span className="font-medium text-foreground">
+                      {currentPage.generated
+                        ? currentPage.generated.by
+                        : "人工编写"}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-muted-foreground">
+                    <span>Grounded Claims</span>
+                    {displayClaims.length === 0 ? (
+                      <span>暂无</span>
+                    ) : pageDriftCount === 0 ? (
+                      <Badge variant="success">
+                        {displayClaims.length} 条已验
+                      </Badge>
+                    ) : (
+                      <Badge variant="warning">{pageDriftCount} 项漂移</Badge>
+                    )}
+                  </div>
+
+                  {displayClaims.length > 0 && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="w-full justify-center"
+                      onClick={() => scrollToHeading("okf-grounded-claims")}
+                    >
+                      查看 Claims 详情
+                    </Button>
+                  )}
+
+                  {currentPage.sources.length > 0 && (
+                    <div className="flex flex-col gap-1.5 pt-1">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                        <Link2 size={11} aria-hidden="true" />
+                        引用证据源 ({currentPage.sources.length})
+                      </span>
+                      <div className="flex flex-col gap-1">
+                        {currentPage.sources.map((src) => (
+                          <code
+                            key={`${src.id ?? ""}-${src.resource}`}
+                            className="truncate rounded-md border border-border bg-card px-2 py-1 font-mono text-[11px] text-foreground"
+                            title={src.resource}
+                          >
+                            {src.label || src.resource}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </aside>
             )}
           </div>

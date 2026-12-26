@@ -33,7 +33,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import type { KbDetailTab } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -56,7 +55,6 @@ interface KnowledgeBaseDetailViewProps {
   requestedPage?: string;
   requestedSection?: string;
   immersive: boolean;
-  sidebarToggle?: React.ReactNode;
   onToggleImmersive: () => void;
   onChangeTab: (tab: KbDetailTab) => void;
   onBackToList: () => void;
@@ -80,7 +78,6 @@ export function KnowledgeBaseDetailView({
   requestedPage,
   requestedSection,
   immersive,
-  sidebarToggle,
   onToggleImmersive,
   onChangeTab,
   onBackToList,
@@ -177,26 +174,22 @@ export function KnowledgeBaseDetailView({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {!hideChrome && (
         <header className="shrink-0 border-b border-border bg-card">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3 max-[860px]:px-4">
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-              <div className="shrink-0 max-[860px]:hidden">{sidebarToggle}</div>
-              <Button variant="outline" size="xs" onClick={onBackToList}>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 max-[860px]:px-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                size="xs"
+                className="px-2 text-muted-foreground hover:text-foreground"
+                onClick={onBackToList}
+              >
                 <ArrowLeft size={13} aria-hidden="true" />
-                返回知识库列表
+                知识库体系
               </Button>
-              <Separator orientation="vertical" className="h-4" />
-              <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-                <span className="text-muted-foreground">
-                  {workspace?.name ?? "默认项目"}
-                </span>
-                <span className="text-muted-foreground">/</span>
-                <span className="text-muted-foreground">知识库体系</span>
-                <span className="text-muted-foreground">/</span>
-                <span className="truncate font-semibold text-foreground">
-                  {kb.name}
-                </span>
-              </div>
-              <Badge variant="accent">{kb.mode}</Badge>
+              <span className="text-xs text-muted-foreground">/</span>
+              <span className="truncate text-[15px] font-semibold text-foreground">
+                {kb.name}
+              </span>
+              <Badge variant="secondary">{kb.mode}</Badge>
               <Badge variant="secondary" className="font-mono">
                 {kb.language}
               </Badge>
@@ -205,26 +198,27 @@ export function KnowledgeBaseDetailView({
             <div className="flex items-center gap-2">
               <Button
                 variant="outline"
-                size="sm"
+                size="xs"
                 onClick={() => void handleExport()}
               >
-                <Download size={14} aria-hidden="true" />
-                导出 OKF 包
+                <Download size={13} aria-hidden="true" />
+                导出 OKF
               </Button>
               <Button
-                size="sm"
+                size="xs"
+                className="px-3"
                 disabled={compiling}
                 onClick={() => void handleCompile()}
               >
-                <Play size={14} aria-hidden="true" />
-                {compiling ? "排队中..." : "触发编译 OKF"}
+                <Play size={12} aria-hidden="true" />
+                {compiling ? "排队中..." : "编译 OKF"}
               </Button>
             </div>
           </div>
 
-          <div className="border-t border-border/70 px-6 max-[860px]:px-4">
+          <div className="px-6 max-[860px]:px-4">
             <Tabs
-              className="h-11 overflow-x-auto"
+              className="h-10 overflow-x-auto"
               value={activeTab}
               onValueChange={(val) => {
                 if (

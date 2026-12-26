@@ -10,6 +10,8 @@ interface MarkdownViewProps {
   currentPath?: string;
   activeSection?: string;
   compact?: boolean;
+  omitLeadingTitle?: string;
+  omitLeadingDescription?: string;
   onNavigateWiki?: (path: string, section?: string) => void;
 }
 
@@ -18,10 +20,19 @@ export function MarkdownView({
   currentPath = "",
   activeSection,
   compact = false,
+  omitLeadingTitle,
+  omitLeadingDescription,
   onNavigateWiki,
 }: MarkdownViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const html = useMemo(() => renderMarkdownHtml(markdown), [markdown]);
+  const html = useMemo(
+    () =>
+      renderMarkdownHtml(markdown, {
+        omitLeadingTitle,
+        omitLeadingDescription,
+      }),
+    [markdown, omitLeadingTitle, omitLeadingDescription],
+  );
 
   useEffect(() => {
     if (!activeSection || !containerRef.current) return;

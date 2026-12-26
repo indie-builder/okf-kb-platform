@@ -13,6 +13,7 @@ import {
   UserPlus,
   Users,
   Workflow,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -37,6 +38,15 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Pagination,
@@ -82,19 +92,35 @@ interface ProjectGovernanceViewProps {
   workspace: Workspace | null;
   kbs: KnowledgeBase[];
   activeTab: GovernanceTab;
-  sidebarToggle?: React.ReactNode;
   onChangeTab: (tab: GovernanceTab) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
 type McpClientKind = "claude-code" | "cursor" | "codex" | "antigravity";
 
+const ROLE_LABELS: Record<RbacRole, string> = {
+  owner: "所有者",
+  admin: "管理员",
+  editor: "编辑者",
+  viewer: "只读成员",
+};
+
 const ROLE_ITEMS = [
-  { value: "owner", label: "owner（所有者）" },
-  { value: "admin", label: "admin（管理员）" },
-  { value: "editor", label: "editor（编辑者）" },
-  { value: "viewer", label: "viewer（只读）" },
+  { value: "owner", label: "所有者" },
+  { value: "admin", label: "管理员" },
+  { value: "editor", label: "编辑者" },
+  { value: "viewer", label: "只读成员" },
 ];
+
+function initialsForMember(member: WorkspaceMember): string {
+  const source = (member.name || member.email || member.userId).trim();
+  if (!source) return "?";
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
 
 const PAGE_SIZE_ITEMS = [
   { value: "25", label: "25 条/页" },
@@ -107,18 +133,19 @@ export function ProjectGovernanceView({
   workspace,
   kbs,
   activeTab,
-  sidebarToggle,
   onChangeTab,
   onNotify,
 }: ProjectGovernanceViewProps) {
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [memberEmail, setMemberEmail] = useState("");
   const [memberName, setMemberName] = useState("");
   const [memberRole, setMemberRole] = useState<RbacRole>("editor");
 
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
+  const [createKeyOpen, setCreateKeyOpen] = useState(false);
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("");
   const [keyRole, setKeyRole] = useState<RbacRole>("editor");
@@ -296,9 +323,13 @@ okfkb mcp install cursor --dry-run`;
       });
       setMemberEmail("");
       setMemberName("");
+      setAddMemberOpen(false);
       await loadMembers();
       void loadAudit();
-      onNotify(`已添加成员 ${created.email}（${created.role}）`, "success");
+      onNotify(
+        `已添加成员 ${created.email}（${ROLE_LABELS[created.role] ?? created.role}）`,
+        "success",
+      );
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : "添加项目成员失败",
@@ -341,6 +372,7 @@ okfkb mcp install cursor --dry-run`;
       });
       setCreatedSecret(created.secretKey);
       setKeyName("");
+      setCreateKeyOpen(false);
       await loadKeys();
       void loadAudit();
       onNotify(`已创建 API 密钥「${created.apiKey.name}」`, "success");
@@ -372,22 +404,17 @@ okfkb mcp install cursor --dry-run`;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       <header className="shrink-0 border-b border-border bg-card">
-        <div className="mx-auto flex max-w-[1360px] items-start gap-3 px-6 pt-4 pb-3 max-[860px]:px-4">
-          <div className="mt-0.5 shrink-0 max-[860px]:hidden">
-            {sidebarToggle}
-          </div>
-          <div className="min-w-0">
-            <h1 className="m-0 text-xl font-bold tracking-tight text-foreground">
-              项目治理 · {workspace?.name ?? "默认项目"}
-            </h1>
-            <p className="m-0 mt-1 text-[13px] text-muted-foreground">
-              管理当前项目的 RBAC 成员权限、API 密钥、Remote MCP / CLI
-              接入配置及全链路可追踪审计日志。
-            </p>
-          </div>
+        <div className="mx-auto max-w-[1360px] px-7 pt-5 pb-3 max-[860px]:px-4">
+          <h1 className="m-0 text-xl font-bold tracking-tight text-foreground">
+            项目治理 · {workspace?.name ?? "默认项目"}
+          </h1>
+          <p className="m-0 mt-1 text-[13px] text-muted-foreground">
+            管理当前项目的 RBAC 成员权限、API 密钥、Remote MCP / CLI
+            接入配置及全链路可追踪审计日志。
+          </p>
         </div>
 
-        <div className="mx-auto max-w-[1360px] px-6 max-[860px]:px-4">
+        <div className="mx-auto max-w-[1360px] px-7 max-[860px]:px-4">
           <Tabs
             className="h-11 overflow-x-auto"
             value={activeTab}
@@ -436,82 +463,35 @@ okfkb mcp install cursor --dry-run`;
                       项目成员与 RBAC 角色 ({members.length})
                     </CardTitle>
                   </div>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={loadingMembers}
-                    onClick={() => void loadMembers()}
-                  >
-                    <RefreshCw
-                      size={12}
-                      className={loadingMembers ? "animate-spin" : ""}
-                      aria-hidden="true"
-                    />
-                    刷新成员
-                  </Button>
-                </CardHeader>
-                <CardContent>
-                  <form
-                    className="flex flex-wrap items-center gap-2"
-                    onSubmit={handleAddMember}
-                  >
-                    <Input
-                      type="email"
-                      aria-label="新成员邮箱"
-                      className="min-w-[200px] flex-1"
-                      value={memberEmail}
-                      onValueChange={setMemberEmail}
-                      placeholder="成员邮箱（如 engineer@company.com）"
-                      required
-                    />
-                    <Input
-                      aria-label="新成员姓名"
-                      className="w-[160px]"
-                      value={memberName}
-                      onValueChange={setMemberName}
-                      placeholder="显示名称（可选）"
-                    />
-                    <Select
-                      items={ROLE_ITEMS}
-                      value={memberRole}
-                      onValueChange={(val) => {
-                        if (
-                          val === "owner" ||
-                          val === "admin" ||
-                          val === "editor" ||
-                          val === "viewer"
-                        ) {
-                          setMemberRole(val);
-                        }
-                      }}
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={loadingMembers}
+                      onClick={() => void loadMembers()}
                     >
-                      <SelectTrigger
-                        aria-label="新成员 RBAC 角色"
-                        className="w-[160px]"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {ROLE_ITEMS.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button type="submit" size="sm">
+                      <RefreshCw
+                        size={13}
+                        className={loadingMembers ? "animate-spin" : ""}
+                        aria-hidden="true"
+                      />
+                      刷新
+                    </Button>
+                    <Button size="sm" onClick={() => setAddMemberOpen(true)}>
                       <UserPlus size={14} aria-hidden="true" />
                       添加成员
                     </Button>
-                  </form>
-
+                  </div>
+                </CardHeader>
+                <CardContent>
                   {loadingMembers ? (
                     <div className="py-8 text-center text-[13px] text-muted-foreground">
                       正在加载项目成员...
                     </div>
                   ) : members.length === 0 ? (
                     <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      当前项目暂无显式成员记录，请通过上方表单添加团队成员。
+                      当前项目暂无显式成员记录，点击右上角「添加成员」即可分配
+                      RBAC 权限。
                     </div>
                   ) : (
                     <Table>
@@ -527,8 +507,18 @@ okfkb mcp install cursor --dry-run`;
                       <TableBody>
                         {members.map((member) => (
                           <TableRow key={member.id}>
-                            <TableCell className="font-semibold text-foreground">
-                              {member.name || member.userId}
+                            <TableCell>
+                              <div className="flex items-center gap-2.5">
+                                <span
+                                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[#E6F0FF] font-mono text-xs font-semibold text-[#1B5FD6]"
+                                  aria-hidden="true"
+                                >
+                                  {initialsForMember(member)}
+                                </span>
+                                <span className="font-semibold text-foreground">
+                                  {member.name || member.userId}
+                                </span>
+                              </div>
                             </TableCell>
                             <TableCell className="font-mono text-xs text-muted-foreground">
                               {member.email}
@@ -623,6 +613,10 @@ okfkb mcp install cursor --dry-run`;
                     <KeyRound size={15} aria-hidden="true" />
                     <CardTitle>项目 API 密钥 ({apiKeys.length})</CardTitle>
                   </div>
+                  <Button size="sm" onClick={() => setCreateKeyOpen(true)}>
+                    <Plus size={14} aria-hidden="true" />
+                    创建 API 密钥
+                  </Button>
                 </CardHeader>
                 <CardContent>
                   {createdSecret && (
@@ -647,59 +641,14 @@ okfkb mcp install cursor --dry-run`;
                     </div>
                   )}
 
-                  <form
-                    className="flex flex-wrap items-center gap-2"
-                    onSubmit={handleCreateKey}
-                  >
-                    <Input
-                      aria-label="新 API 密钥名称"
-                      className="min-w-[200px] flex-1"
-                      value={keyName}
-                      onValueChange={setKeyName}
-                      placeholder="密钥名称（如 Cursor IDE / CI 流水线）"
-                      required
-                    />
-                    <Select
-                      items={ROLE_ITEMS}
-                      value={keyRole}
-                      onValueChange={(val) => {
-                        if (
-                          val === "viewer" ||
-                          val === "editor" ||
-                          val === "admin" ||
-                          val === "owner"
-                        ) {
-                          setKeyRole(val);
-                        }
-                      }}
-                    >
-                      <SelectTrigger
-                        aria-label="新 API 密钥角色"
-                        className="w-[152px]"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {ROLE_ITEMS.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button type="submit" size="sm">
-                      <Plus size={14} aria-hidden="true" />
-                      生成密钥
-                    </Button>
-                  </form>
-
                   {loadingKeys ? (
                     <div className="py-8 text-center text-[13px] text-muted-foreground">
                       正在加载 API 密钥...
                     </div>
                   ) : apiKeys.length === 0 ? (
                     <div className="py-8 text-center text-[13px] text-muted-foreground">
-                      当前项目尚未创建 API 密钥。
+                      当前项目尚未创建 API 密钥，点击右上角「创建 API
+                      密钥」生成。
                     </div>
                   ) : (
                     <Table>
@@ -722,7 +671,9 @@ okfkb mcp install cursor --dry-run`;
                               {key.prefix}...
                             </TableCell>
                             <TableCell>
-                              <Badge variant="success">{key.role}</Badge>
+                              <Badge variant="success">
+                                {ROLE_LABELS[key.role] ?? key.role}
+                              </Badge>
                             </TableCell>
                             <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
                               {formatRelativeTime(key.createdAt)}
@@ -972,7 +923,8 @@ okfkb mcp install cursor --dry-run`;
                                 </TableCell>
                                 <TableCell>
                                   <Badge variant="success">
-                                    {log.actorRole}
+                                    {ROLE_LABELS[log.actorRole] ??
+                                      log.actorRole}
                                   </Badge>
                                 </TableCell>
                                 <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
@@ -1066,6 +1018,152 @@ okfkb mcp install cursor --dry-run`;
           </Tabs>
         </div>
       </div>
+
+      <Dialog open={addMemberOpen} onOpenChange={setAddMemberOpen}>
+        <DialogBackdrop />
+        <DialogContent>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <DialogTitle>添加项目成员</DialogTitle>
+              <DialogDescription>
+                为项目「{workspace?.name ?? "默认项目"}」添加团队成员并分配 RBAC
+                角色。
+              </DialogDescription>
+            </div>
+            <DialogClose
+              aria-label="关闭添加成员弹窗"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X size={15} aria-hidden="true" />
+            </DialogClose>
+          </div>
+          <form className="flex flex-col gap-3" onSubmit={handleAddMember}>
+            <Field name="dialogMemberEmail">
+              <FieldLabel>成员邮箱</FieldLabel>
+              <Input
+                type="email"
+                value={memberEmail}
+                onValueChange={setMemberEmail}
+                placeholder="engineer@company.com"
+                required
+              />
+            </Field>
+            <Field name="dialogMemberName">
+              <FieldLabel>显示名称（可选）</FieldLabel>
+              <Input
+                value={memberName}
+                onValueChange={setMemberName}
+                placeholder="例如：张工"
+              />
+            </Field>
+            <Field name="dialogMemberRole">
+              <FieldLabel>RBAC 角色</FieldLabel>
+              <Select
+                items={ROLE_ITEMS}
+                value={memberRole}
+                onValueChange={(val) => {
+                  if (
+                    val === "owner" ||
+                    val === "admin" ||
+                    val === "editor" ||
+                    val === "viewer"
+                  ) {
+                    setMemberRole(val);
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ROLE_ITEMS.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <div className="mt-1 flex justify-end gap-2">
+              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                取消
+              </DialogClose>
+              <Button type="submit" size="sm">
+                <UserPlus size={14} aria-hidden="true" />
+                确认添加
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={createKeyOpen} onOpenChange={setCreateKeyOpen}>
+        <DialogBackdrop />
+        <DialogContent>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <DialogTitle>创建项目 API 密钥</DialogTitle>
+              <DialogDescription>
+                用于 Cursor、Claude Code Remote MCP 或 okfkb CLI 鉴权访问。
+              </DialogDescription>
+            </div>
+            <DialogClose
+              aria-label="关闭创建密钥弹窗"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X size={15} aria-hidden="true" />
+            </DialogClose>
+          </div>
+          <form className="flex flex-col gap-3" onSubmit={handleCreateKey}>
+            <Field name="dialogKeyName">
+              <FieldLabel>密钥名称</FieldLabel>
+              <Input
+                value={keyName}
+                onValueChange={setKeyName}
+                placeholder="例如：Cursor IDE / CI 流水线"
+                required
+              />
+            </Field>
+            <Field name="dialogKeyRole">
+              <FieldLabel>权限角色</FieldLabel>
+              <Select
+                items={ROLE_ITEMS}
+                value={keyRole}
+                onValueChange={(val) => {
+                  if (
+                    val === "viewer" ||
+                    val === "editor" ||
+                    val === "admin" ||
+                    val === "owner"
+                  ) {
+                    setKeyRole(val);
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ROLE_ITEMS.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <div className="mt-1 flex justify-end gap-2">
+              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                取消
+              </DialogClose>
+              <Button type="submit" size="sm">
+                <Plus size={14} aria-hidden="true" />
+                生成密钥
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -22,10 +22,10 @@ colors:
   carbon-border: "#303032"
   carbon-border-strong: "#3E3E3F"
   canvas-white: "#FFFFFF"
-  canvas-cool: "#F3F4F6"
-  surface-subtle: "#F1F1F1"
-  hairline-border: "#E7E7E7"
-  control-border: "#C6C8CB"
+  canvas-cool: "#F5F7FA"
+  surface-subtle: "#F1F2F4"
+  hairline-border: "#E5E7EB"
+  control-border: "#D1D5DB"
   ink-primary: "#0F0F10"
   ink-secondary: "rgba(15, 15, 16, 0.7)"
   dark-ink-primary: "#FFFFFF"
@@ -210,26 +210,28 @@ A restrained monochromatic carbon-and-white ledger punctuated by calibrated Paye
 
 ## Layout
 
-**Classic Flush B-End Enterprise Console paired with the PayerMax Color Palette and Dual-Surface Readable Docs Portal.**
+**PayerMax Precision Knowledge Console — Classic Flush B-End Shell paired with Dual-Surface Readable Docs Portal.**
 
-Full-viewport application shell (`height: 100%`, `overflow: hidden`) driven by clean History API routes (`/projects/:wsId/kbs`, `/projects/:wsId/kbs/:kbId`, `/projects/:wsId/chat`, `/projects/:wsId/governance`, `/projects/:wsId/system`) with independent scroll regions per work pane:
+Full-viewport application shell (`height: 100%`, `overflow: hidden`) on a `#F5F7FA` cool-gray workspace ground with crisp `#FFFFFF` (`border-[#E5E7EB]`, single-declared elevation) product surfaces and clean History API routes (`/projects/:wsId/kbs`, `/projects/:wsId/kbs/:kbId`, `/projects/:wsId/chat`, `/projects/:wsId/governance`, `/projects/:wsId/system`):
 
-- **Classic Flush Full-Height Shell**: Full-height dark-carbon (`#0F0F10`) left navigation rail flush to the viewport edge (`border-r border-[#262626]`) directly adjoining the full-height light (`#F3F4F6` / `#FFFFFF`) main workspace — zero floating inset frame. Collapses away cleanly in **「沉浸阅读」 (Immersive Reader Focus Mode)** so the OKF Docs Portal fills 100% of the viewport.
-- **Level 1 Smooth Click-to-Collapse Project Sidebar (`248px` ⇄ `64px` Icon Rail)**:
-  - Persists collapsed state in `localStorage` (`okf_kb_sidebar_collapsed_v1`) and transitions width smoothly (`transition-[width,transform] duration-150 ease-out`) via clear `PanelLeftClose`/`PanelLeftOpen` controls in the sidebar header and page headers.
-  - Expanded (`248px`): `56px` brand header (`OKF-KB v0.3`), Project Switcher (`@ui-sdk/react/select`) + New Project trigger, comfortable `40px` (`h-10`, `14px`) navigation items (`知识库体系`, `跨库智能问答`, `项目治理`, `系统与监控`), and `/health/ready` `ConnectionPopover` footer.
-  - Collapsed (`64px` icon rail): centered OKF-KB emblem, `PanelLeftOpen` expand button, icon-only module buttons with right-side `@ui-sdk/react/tooltip` labels, and compact health-dot `ConnectionPopover` trigger.
-- **Breathable B-End Page Headers**: Every primary module opens with a clean white (`#FFFFFF`) header (`px-6 py-4`, clear `20px` title + concise subtitle + right-aligned primary `#256FE8`/`#3782FF` CTA).
-- **Level 2 Knowledge Base Overview (`KnowledgeBaseListView`)**:
-  - `1360px` centered container with 4-card Project KPI Summary Row (`知识库总数`, `可读 OKF 文档`, `接入数据源`, `Claims 漂移告警`), filter toolbar (keyword input, mode segmented filter, and `卡片 / 列表` view toggle), and a spacious **3-column Card Grid by default** (`<= 1120px` 2-col, `<= 720px` 1-col). Every card displays `{N} 篇可读文档 · OKF v0.3` and prominent **「阅读文档」** & **「管理资料」** actions.
-- **Level 3 Single-KB Workbench (`KnowledgeBaseDetailView`)**: Clean breadcrumb header (`返回知识库列表` | `项目名 / 知识库体系 / 当前知识库`) + comfortable 5-tab navigation (`OKF 知识文档` #1, `资料与数据源` #2, `知识图谱` #3, `检索实验室` #4, `知识库设置` #5).
+- **Classic Flush Full-Height Shell**: Full-height dark-carbon (`#0F0F10`) left navigation rail flush to the viewport edge (`border-r border-[#262626]`) directly adjoining the `#F5F7FA` main workspace. Collapses away cleanly in **「沉浸阅读」 (Immersive Reader Focus Mode)** so the OKF Docs Portal fills 100% of the viewport.
+- **Level 1 Grouped Click-to-Collapse Project Sidebar (`240px` ⇄ `64px` Icon Rail)**:
+  - Owns the single desktop `PanelLeftClose`/`PanelLeftOpen` collapse control (zero duplicate toggles in desktop page headers; persisted in `localStorage` `okf_kb_sidebar_collapsed_v1`).
+  - Expanded (`240px`): `56px` brand header (`OKF-KB v0.3`), Project Switcher (`@ui-sdk/react/select`) + New Project button, grouped navigation sections (**工作台**: `知识库体系`, `跨库智能问答`; **管理与治理**: `项目治理`, `系统与监控`) with soft cobalt active tint (`bg-[#3782FF]/14` + `#3782FF` icon, zero one-sided vertical bar), and `/health/ready` `ConnectionPopover` footer.
+  - Collapsed (`64px` icon rail): centered OKF-KB emblem, `PanelLeftOpen` expand button, icon-only module buttons with right-side `@ui-sdk/react/tooltip` labels, and compact health-dot `ConnectionPopover`.
+- **Level 2 Project Knowledge Workspace (`KnowledgeBaseListView`)**:
+  - Breathable `px-7 py-5` white header (`#FFFFFF`) with project title, ID pill, Refresh, and primary `新建知识库` CTA.
+  - **Unified 4-Column Horizontal Metrics Bar** (`rounded-2xl border bg-white divide-x`) replacing empty giant KPI cards — each cell pairs a tabular number with contextual copy.
+  - Filter toolbar (`卡片 / 列表` toggle defaulting to `卡片`) over crisp flat KB cards (**zero nested gray cards**) with `40x40` tinted icons, subtle status dots, top-right quiet actions (`编译`/`导出`/`删除`), inline bottom metadata, prominent **「阅读文档」** & **「管理资料」** actions, plus a dashed **「+ 新建知识库」** card.
+  - Live 2-column **「项目动态与快捷入口」** section below (recent 5 Chinese-formatted audit events + 3 direct-navigation cards for External Sync, MCP/CLI, and Cross-KB Chat).
+- **Level 3 Single-KB Workbench (`KnowledgeBaseDetailView`)**: Compact 2-row workbench header (Row 1: `← 知识库体系` / KB name + mode pill + `导出 OKF` + single primary `编译 OKF`; Row 2: underline 5-tab bar putting `OKF 知识文档` first).
 - **Work Panes**:
-  - **OKF 知识文档 (3-Column Readable Docs Portal)**: Independently collapsible `268px` left OKF directory tree (`目录树` toggle) + `74ch` calm editorial reading column with structured OKF v0.3 metadata block + independently collapsible `248px` right outline rail (`>= 1024px`, `属性/大纲` toggle) with extracted H2/H3 TOC, Grounded Claims summary, and Related/Backlink pages. Edit mode uses a 50/50 split editor + live preview above `1120px`.
-  - **资料与数据源 (`SourcesJobsView` + `ExternalSyncPanel`)**: 3-tab workbench (`手动接入与数据源`, `外部平台同步` powered dynamically by `/api/v1/connectors/plugins`, and `编译任务与漂移`).
-  - **知识图谱 (`GraphView`)**: Full-bleed Canvas 2D stage + `440px` (`360px` <= `1120px`) side-by-side Markdown reader.
-  - **检索实验室 (`KbSearchLabView`) & 跨库智能问答 (`CrossKbChatView`)**: Single-KB Hybrid/BM25/Vector search with `ProvenanceDrawer`, and multi-KB streaming Claude Agent SDK chat with `276px` KB scope & session panel.
-  - **项目治理 (`ProjectGovernanceView`) & 系统与监控 (`SystemMonitorView`)**: Breathable headers over RBAC members, one-time API keys, MCP/CLI quickstart, paginated Audit Logs, and `/health/ready` 5-probe monitor.
-- **Spacing Rhythm**: `4px` base step (`8px` control gaps, `12px` form rows, `16px-20px` card padding, `20px` grid gutters, `24px` workspace horizontal margins).
+  - **OKF 知识文档 (`WikiView`)**: 3-column readable Docs Portal with independently collapsible `260px` left directory tree (single search + `+` header), `74ch` calm reading column (auto-deduplicated single H1 + clean inline meta row, zero raw machine boxes), and `260px` right TOC / Related Links / OKF Provenance & Claims rail + **「沉浸阅读」**.
+  - **资料与数据源 (`SourcesJobsView` + `ExternalSyncPanel`)**: Clean 3-tab segmented switch (`资料库`, `外部平台同步`, `编译任务与漂移`); focal localized Data Sources Table with modal **「+ 添加资料」** (`上传本地文件`/`粘贴 Markdown`/`抓取网页`, empty-state inline drop zone) and schema-driven `/api/v1/connectors/plugins` External Sync Panel.
+  - **知识图谱 (`GraphView`)**: Tuned non-overlapping Canvas 2D force physics with dark/light rounded pill label backings, localized Chinese type legends, and right node reader / **「知识枢纽概览」** side panel.
+  - **跨库智能问答 (`CrossKbChatView`) & 检索实验室 (`KbSearchLabView`)**: Productized empty state with 3 clickable starter prompt cards, centered `max-w-3xl` streaming chat with floating rounded composer card, and single-KB retrieval tester with `ProvenanceDrawer`.
+  - **项目治理 (`ProjectGovernanceView`) & 系统与监控 (`SystemMonitorView`)**: Modal-driven **「+ 添加成员」** & **「+ 创建 API 密钥」** dialogs, avatar initials & Chinese RBAC role labels, dark `#0F0F10` MCP/CLI code blocks, paginated Audit Logs, and `/health/ready` 5-probe monitor.
+- **Spacing Rhythm**: `4px` base step (`8px` control gaps, `12px` form rows, `20px` card padding, `20px` grid gutters, `28px` workspace horizontal margins).
 
 ## Elevation & Depth
 

@@ -16,12 +16,12 @@ Users operate in high-ambient-light office and engineering workstations across d
 
 OKF-KB unifies enterprise knowledge operations and direct reading under a signature **「B 端知识治理 + 一键沉浸文档阅读」(Operate + Read Dual-Surface)** architecture modeled on a three-level Project-centric B-end Console:
 
-- **Level 1 — 项目维度（Project = Workspace）**: Persistent flush dark-carbon (`#0F0F10`) collapsible project sidebar (`248px` ⇄ `64px` icon rail) with Project Switcher, New Project modal, live `/health/ready` status indicator, and 4 project-level spaces:
+- **Level 1 — 项目维度（Project = Workspace）**: Persistent flush dark-carbon (`#0F0F10`) collapsible project sidebar (`240px` ⇄ `64px` icon rail) with Project Switcher, New Project modal, live `/health/ready` status indicator, and grouped navigation (`工作台` & `管理与治理`):
   1. `知识库体系` (`/projects/:wsId/kbs`, default landing view)
   2. `跨库智能问答` (`/projects/:wsId/chat`, multi-KB Claude Agent SDK streaming chat with KB scope checkboxes & clickable citations)
   3. `项目治理` (`/projects/:wsId/governance`, tabbed RBAC members, one-time API keys, MCP/CLI quickstart, and paginated Audit Logs)
   4. `系统与监控` (`/projects/:wsId/system`, `/health/ready` subsystem probe cards, `/docs` & `/openapi.json` links, connection config, and workspace list)
-- **Level 2 — 知识库体系总览（`KnowledgeBaseListView`）**: Project KPI strip (`知识库总数`, `OKF 概念页总数`, `接入数据源数`, `Claims 漂移告警`), keyword + mode filters, and responsive KB cards displaying `N 篇可读文档 · OKF v0.3` status pills alongside two direct primary actions (**「阅读文档」** -> `?tab=wiki` and **「管理资料」** -> `?tab=sources`) plus smart-default card click (`pageCount > 0` opens docs directly; empty KBs open ingestion).
+- **Level 2 — 知识库体系总览（`KnowledgeBaseListView`）**: Unified 4-column horizontal metrics bar (`知识库规模`, `可读 OKF 文档`, `已接入数据源`, `Claims 证据校验`), keyword + mode filters, flat spacious KB cards with two direct actions (**「阅读文档」** -> `?tab=wiki` and **「管理资料」** -> `?tab=sources`) plus dashed **「+ 新建知识库」** card, and live 2-column **「项目动态与快捷入口」** workspace section.
 - **Level 3 — 单知识库工作台（`KnowledgeBaseDetailView`, `/projects/:wsId/kbs/:kbId`）**: Scoped breadcrumb + 5-tab workbench putting **`OKF 知识文档` (Tab #1)** first, followed by `资料与数据源` (#2), `知识图谱` (#3), `检索实验室` (#4), and `知识库设置` (#5).
 
 1. **Operate Mode** (Project Sidebar, KB Overview Grid, Sources & Compile Jobs, Cross-KB Agent Q&A, Single-KB Search Lab, Knowledge Graph, Governance & System Monitor): Task completion, scannability, dense operational tables, transparent subsystem health (`/health/ready`), and predictable keyboard-first controls lead.
