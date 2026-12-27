@@ -1,17 +1,24 @@
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import {
+  ArrowUp,
   AtSign,
+  ChevronDown,
+  Code2,
+  FileText,
   FolderCode,
   GitCompare,
+  Layers,
   Network,
   Plus,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
+  Square,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useDefaultLayout } from "react-resizable-panels";
+import { useDefaultLayout, usePanelRef } from "react-resizable-panels";
 import {
   createChatShare,
   deleteChatSession,
@@ -31,7 +38,6 @@ import {
   PromptInput,
   PromptInputButton,
   PromptInputFooter,
-  PromptInputHeader,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputTools,
@@ -57,8 +63,8 @@ import {
   formatConversationMarkdown,
   type OkfChatUIMessage,
 } from "@/components/qa/qa-helpers";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
   Popover,
@@ -183,6 +189,8 @@ interface QaWorkbenchInnerProps {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
+const STABLE_PANEL_IDS = ["qa-sessions", "qa-main"];
+
 function QaWorkbenchInner({
   config,
   wsId,
@@ -233,6 +241,7 @@ function QaWorkbenchInner({
   const [input, setInput] = useState("");
   const [mentionOpen, setMentionOpen] = useState(false);
   const [sessionsSheetOpen, setSessionsSheetOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectedMessageId, setInspectedMessageId] = useState<string | null>(
     null,
@@ -244,6 +253,7 @@ function QaWorkbenchInner({
   );
   const [importingLegacy, setImportingLegacy] = useState(false);
 
+  const sidebarPanelRef = usePanelRef();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingParentMessageIdRef = useRef<string | null | undefined>(
     undefined,
@@ -251,17 +261,9 @@ function QaWorkbenchInner({
   const skipNextDetailLoadRef = useRef(false);
   const lastAppliedRouteKbRef = useRef<string | undefined>(requestedKbId);
 
-  const desktopPanelIds = useMemo(
-    () =>
-      inspectorOpen
-        ? ["qa-sessions", "qa-main", "qa-inspector"]
-        : ["qa-sessions", "qa-main"],
-    [inspectorOpen],
-  );
-
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
-    id: `okf_kb_qa_layout_v1_${inspectorOpen ? "3pane" : "2pane"}`,
-    panelIds: desktopPanelIds,
+    id: "okf_kb_qa_layout_v2",
+    panelIds: STABLE_PANEL_IDS,
   });
 
   useEffect(() => {
@@ -299,6 +301,14 @@ function QaWorkbenchInner({
     return selectedKbIds.filter((id) => kbs.some((kb) => kb.id === id));
   }, [allKbsSelected, selectedKbIds, kbs]);
 
+  const selectedKbs = useMemo(
+    () =>
+      allKbsSelected || selectedKbIds.length === 0
+        ? kbs
+        : kbs.filter((kb) => selectedKbIds.includes(kb.id)),
+    [allKbsSelected, selectedKbIds, kbs],
+  );
+
   const singleSelectedKbId = useMemo(() => {
     if (!allKbsSelected && selectedKbIds.length === 1) {
       return selectedKbIds[0] ?? null;
@@ -309,17 +319,24 @@ function QaWorkbenchInner({
     return null;
   }, [allKbsSelected, selectedKbIds, kbs]);
 
+  const singleSelectedKb = useMemo(
+    () =>
+      singleSelectedKbId
+        ? (kbs.find((item) => item.id === singleSelectedKbId) ?? null)
+        : null,
+    [kbs, singleSelectedKbId],
+  );
+
   const activeProfile: EffectiveQaProfile = useMemo(() => {
     if (singleSelectedKbId && singleKbProfile?.kbId === singleSelectedKbId) {
       return singleKbProfile.effectiveProfile;
     }
-    if (singleSelectedKbId) {
-      const kb = kbs.find((item) => item.id === singleSelectedKbId);
-      if (kb?.mode === "code") return "code";
-      if (kb?.mode === "docs") return "docs";
+    if (singleSelectedKb) {
+      if (singleSelectedKb.mode === "code") return "code";
+      if (singleSelectedKb.mode === "docs") return "docs";
     }
     return "cross-kb";
-  }, [singleSelectedKbId, singleKbProfile, kbs]);
+  }, [singleSelectedKbId, singleKbProfile, singleSelectedKb]);
 
   useEffect(() => {
     if (!singleSelectedKbId) {
@@ -544,6 +561,12 @@ function QaWorkbenchInner({
     [branchNodes],
   );
 
+  const lastAssistantId = useMemo(
+    () =>
+      [...messages].reverse().find((m) => m.role === "assistant")?.id ?? null,
+    [messages],
+  );
+
   const inspectedMessage = useMemo(() => {
     if (inspectedMessageId) {
       return messages.find((m) => m.id === inspectedMessageId) ?? null;
@@ -572,6 +595,18 @@ function QaWorkbenchInner({
       .find((m) => m.role === "assistant");
     return lastAssistant ? extractCitations(lastAssistant).length : 0;
   }, [messages]);
+
+  const handleToggleSidebar = useCallback(() => {
+    const panel = sidebarPanelRef.current;
+    if (!panel) return;
+    if (panel.isCollapsed()) {
+      panel.expand();
+      setSidebarCollapsed(false);
+    } else {
+      panel.collapse();
+      setSidebarCollapsed(true);
+    }
+  }, [sidebarPanelRef]);
 
   const handleNewSession = useCallback(() => {
     if (isBusy) return;
@@ -934,6 +969,39 @@ function QaWorkbenchInner({
     inspectedCitations.length,
   ]);
 
+  const scopeLabel =
+    allKbsSelected || selectedKbIds.length === 0
+      ? "全部知识库"
+      : selectedKbs.length === 1
+        ? (selectedKbs[0]?.name ?? "单库")
+        : `已选 ${selectedKbs.length} 个库`;
+
+  const ScopeIcon =
+    activeProfile === "code"
+      ? Code2
+      : activeProfile === "docs"
+        ? FileText
+        : Layers;
+  const scopeIconTone =
+    activeProfile === "code"
+      ? "text-[#256FE8]"
+      : activeProfile === "docs"
+        ? "text-[#1F2937]"
+        : "text-[#6B7280]";
+
+  const activeStrategyCount =
+    activeProfile === "code"
+      ? (includeMermaid ? 1 : 0) + pathHints.length
+      : activeProfile === "docs"
+        ? (strictCitation ? 1 : 0) + (verifiedOnly ? 1 : 0)
+        : compareMode
+          ? 1
+          : 0;
+
+  const composerPlaceholder = singleSelectedKb
+    ? `向「${singleSelectedKb.name}」提问，输入 @ 定向文档...`
+    : "跨知识库提问，输入 @ 指定范围...";
+
   const sidebarNode = (
     <QaSessionSidebar
       sessions={sessions}
@@ -969,13 +1037,6 @@ function QaWorkbenchInner({
     />
   );
 
-  const composerPlaceholder =
-    activeProfile === "code"
-      ? "输入架构、调用链或源码问题（按 @ 提及知识库/页面，Enter 发送，Shift+Enter 换行）..."
-      : activeProfile === "docs"
-        ? "输入业务规则、SOP 流程或文档问题（Enter 发送，Shift+Enter 换行）..."
-        : "跨知识库提问，输入 @ 快速定向知识库（Enter 发送，Shift+Enter 换行）...";
-
   const centerConversationNode = (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-white">
       <Conversation>
@@ -991,7 +1052,7 @@ function QaWorkbenchInner({
             onOpenKbJobs={onJumpToKbJobs}
           />
         ) : (
-          <ConversationContent className="mx-auto w-full max-w-[780px] gap-6 px-6 py-6 max-[860px]:px-4">
+          <ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-10 max-[860px]:px-4">
             {messages.map((msg, msgIndex) => {
               const isLast = msgIndex === messages.length - 1;
               const isStreamingMsg =
@@ -1010,6 +1071,7 @@ function QaWorkbenchInner({
                   serverMessage={branchNode?.message}
                   profile={activeProfile}
                   isStreaming={isStreamingMsg}
+                  isLatestAssistant={msg.id === lastAssistantId}
                   isBusy={isBusy}
                   canGovern={canShare}
                   branchInfo={
@@ -1064,226 +1126,425 @@ function QaWorkbenchInner({
             )}
           </ConversationContent>
         )}
-        <ConversationScrollButton />
+        <ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
       </Conversation>
 
-      <div className="mx-auto w-full max-w-[780px] shrink-0 px-6 pt-2 pb-5 max-[860px]:px-4">
-        <div className="relative">
-          <KbMentionCommand
-            open={mentionOpen}
-            kbs={kbs}
-            pages={singleKbPages}
-            onClose={() => setMentionOpen(false)}
-            onSelectKb={(kb) => {
-              setAllKbsSelected(false);
-              setSelectedKbIds((prev) =>
-                prev.includes(kb.id) ? prev : [...prev, kb.id],
-              );
-              setInput((prev) => {
-                const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
-                return `${cleaned}@${kb.name} `;
-              });
-              textareaRef.current?.focus();
-            }}
-            onSelectPage={(page) => {
-              setPathHints((prev) =>
-                prev.includes(page.path) ? prev : [...prev, page.path],
-              );
-              setInput((prev) => {
-                const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
-                return `${cleaned}「${page.title}」 `;
-              });
-              textareaRef.current?.focus();
-            }}
-          />
-
-          <PromptInput
-            onSubmit={(msg) => handleSubmitText(msg.text)}
-            className="rounded-xl shadow-[0_6px_24px_-12px_rgba(15,15,16,0.16)]"
-          >
-            {activeProfile === "code" && pathHints.length > 0 && (
-              <PromptInputHeader className="px-3 pt-2.5 pb-0">
-                {pathHints.map((hint) => (
-                  <Badge
-                    key={hint}
-                    variant="accent"
-                    className="gap-1 font-mono text-[11px]"
-                  >
-                    <FolderCode size={11} aria-hidden="true" />
-                    <span className="max-w-[180px] truncate">{hint}</span>
-                    <button
-                      type="button"
-                      aria-label={`移除路径提权 ${hint}`}
-                      className="cursor-pointer hover:text-[#0F0F10]"
-                      onClick={() =>
-                        setPathHints((prev) => prev.filter((p) => p !== hint))
-                      }
-                    >
-                      <X size={11} aria-hidden="true" />
-                    </button>
-                  </Badge>
-                ))}
-              </PromptInputHeader>
-            )}
-
-            <PromptInputTextarea
-              ref={textareaRef}
-              value={input}
-              onChange={(event) => {
-                const val = event.target.value;
-                setInput(val);
-                if (val.endsWith("@") && !mentionOpen) {
-                  setMentionOpen(true);
-                }
+      <div className="relative z-10 -mt-5 w-full shrink-0 bg-gradient-to-t from-white via-white via-75% to-white/0 pt-5 pb-5">
+        <div className="mx-auto w-full max-w-[740px] px-6 max-[860px]:px-4">
+          <div className="relative">
+            <KbMentionCommand
+              open={mentionOpen}
+              kbs={kbs}
+              pages={singleKbPages}
+              onClose={() => setMentionOpen(false)}
+              onSelectKb={(kb) => {
+                setAllKbsSelected(false);
+                setSelectedKbIds((prev) =>
+                  prev.includes(kb.id) ? prev : [...prev, kb.id],
+                );
+                setInput((prev) => {
+                  const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
+                  return `${cleaned}@${kb.name} `;
+                });
+                textareaRef.current?.focus();
               }}
-              placeholder={composerPlaceholder}
-              aria-label="向智能问答 Agent 提问"
-              disabled={isBusy}
-              className="min-h-[60px] text-[14px]"
+              onSelectPage={(page) => {
+                setPathHints((prev) =>
+                  prev.includes(page.path) ? prev : [...prev, page.path],
+                );
+                setInput((prev) => {
+                  const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
+                  return `${cleaned}「${page.title}」 `;
+                });
+                textareaRef.current?.focus();
+              }}
             />
 
-            <PromptInputFooter className="border-t border-[#F1F2F4] bg-[#FAFAFB]/60 px-2.5 py-2">
-              <PromptInputTools className="flex-wrap gap-1.5">
-                <PromptInputButton
-                  tooltip={{ content: "提及知识库或文档页面", shortcut: "@" }}
-                  onClick={() => setMentionOpen((prev) => !prev)}
+            <PromptInput
+              onSubmit={(msg) => handleSubmitText(msg.text)}
+              className={cn(
+                "[&_[data-slot=input-group]]:rounded-[20px]",
+                "[&_[data-slot=input-group]]:border-[#E2E5EB]",
+                "[&_[data-slot=input-group]]:bg-white",
+                "[&_[data-slot=input-group]]:shadow-[0_4px_20px_-6px_rgba(15,15,16,0.08)]",
+                "[&_[data-slot=input-group]]:transition-[border-color,box-shadow]",
+                "[&_[data-slot=input-group]]:duration-150",
+                "[&_[data-slot=input-group]:has([data-slot=input-group-control]:focus-visible)]:border-[#3782FF]",
+                "[&_[data-slot=input-group]:has([data-slot=input-group-control]:focus-visible)]:ring-0",
+                "[&_[data-slot=input-group]:has([data-slot=input-group-control]:focus-visible)]:shadow-[0_6px_24px_-6px_rgba(55,130,255,0.16),inset_0_0_0_1px_#3782FF]",
+              )}
+            >
+              <PromptInputTextarea
+                ref={textareaRef}
+                value={input}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  setInput(val);
+                  if (val.endsWith("@") && !mentionOpen) {
+                    setMentionOpen(true);
+                  }
+                }}
+                placeholder={composerPlaceholder}
+                aria-label="向智能问答 Agent 提问"
+                disabled={isBusy}
+                className="min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed placeholder:text-[#9CA3AF]"
+              />
+
+              <PromptInputFooter className="border-0 bg-transparent px-3 pt-1 pb-2.5">
+                <PromptInputTools className="flex-wrap items-center gap-1.5">
+                  <Popover>
+                    <PopoverTrigger
+                      render={
+                        <PromptInputButton
+                          aria-label="选择检索知识库范围"
+                          className="h-7 gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937] hover:bg-[#E9ECEF] hover:text-[#0F0F10]"
+                        >
+                          <ScopeIcon
+                            size={12}
+                            className={scopeIconTone}
+                            aria-hidden="true"
+                          />
+                          <span className="max-w-[150px] truncate">
+                            {scopeLabel}
+                          </span>
+                          <ChevronDown
+                            size={11}
+                            className="text-[#6B7280]"
+                            aria-hidden="true"
+                          />
+                        </PromptInputButton>
+                      }
+                    />
+                    <PopoverContent
+                      align="start"
+                      side="top"
+                      className="w-[300px] p-3"
+                    >
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-center justify-between">
+                          <PopoverTitle>检索知识库范围</PopoverTitle>
+                          <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+                            {selectedKbs.length}/{kbs.length}
+                          </span>
+                        </div>
+                        <PopoverDescription>
+                          单选自动匹配专属问答策略，多选或全选进入跨库协同。
+                        </PopoverDescription>
+
+                        {kbs.length === 0 ? (
+                          <p className="m-0 py-2 text-xs text-[#6B7280]">
+                            当前项目暂无知识库。
+                          </p>
+                        ) : (
+                          <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto pt-1">
+                            <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-[#0F0F10] hover:bg-[#F5F7FA]">
+                              <Checkbox
+                                checked={
+                                  allKbsSelected || selectedKbIds.length === 0
+                                }
+                                onCheckedChange={(checked) => {
+                                  if (checked) {
+                                    handleSelectAllKbs();
+                                  } else if (kbs[0]) {
+                                    handleToggleKb(kbs[0].id, true);
+                                  }
+                                }}
+                              />
+                              <span>全部知识库 ({kbs.length})</span>
+                            </label>
+                            {kbs.map((kb) => {
+                              const checked =
+                                !allKbsSelected &&
+                                selectedKbIds.includes(kb.id);
+                              return (
+                                <label
+                                  key={kb.id}
+                                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[#374151] hover:bg-[#F5F7FA]"
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    onCheckedChange={(next) =>
+                                      handleToggleKb(kb.id, Boolean(next))
+                                    }
+                                  />
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {kb.name}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10.5px] text-[#9CA3AF]">
+                                    {kb.mode}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+
+                  <PromptInputButton
+                    tooltip={{ content: "提及知识库或文档页面", shortcut: "@" }}
+                    aria-label="提及知识库或文档页面"
+                    onClick={() => setMentionOpen((prev) => !prev)}
+                    className={cn(
+                      "size-7 rounded-full text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10]",
+                      mentionOpen && "bg-[#EBF2FF] text-[#1B5FD6]",
+                    )}
+                  >
+                    <AtSign size={14} aria-hidden="true" />
+                  </PromptInputButton>
+
+                  <Popover>
+                    <PopoverTrigger
+                      render={
+                        <PromptInputButton
+                          tooltip="问答策略与检索选项"
+                          aria-label="问答策略与检索选项"
+                          className={cn(
+                            "size-7 rounded-full text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10]",
+                            activeStrategyCount > 0 &&
+                              "bg-[#EBF2FF] text-[#1B5FD6]",
+                          )}
+                        >
+                          <SlidersHorizontal size={13.5} aria-hidden="true" />
+                        </PromptInputButton>
+                      }
+                    />
+                    <PopoverContent
+                      align="start"
+                      side="top"
+                      className="w-[310px] p-3.5"
+                    >
+                      <div className="flex flex-col gap-3">
+                        <div>
+                          <PopoverTitle>
+                            {activeProfile === "code"
+                              ? "代码库问答策略"
+                              : activeProfile === "docs"
+                                ? "业务文档问答策略"
+                                : "跨库协同策略"}
+                          </PopoverTitle>
+                          <PopoverDescription>
+                            按需微调检索权重与输出格式，仅在激活时显示于底栏。
+                          </PopoverDescription>
+                        </div>
+
+                        {activeProfile === "code" && (
+                          <>
+                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
+                              <span className="inline-flex items-center gap-2">
+                                <Network
+                                  size={13.5}
+                                  className="text-[#6B7280]"
+                                  aria-hidden="true"
+                                />
+                                <span>附 Mermaid 架构图</span>
+                              </span>
+                              <Switch
+                                size="sm"
+                                checked={includeMermaid}
+                                onCheckedChange={setIncludeMermaid}
+                                aria-label="附架构图 (Mermaid)"
+                              />
+                            </label>
+
+                            <div className="flex flex-col gap-2 border-t border-[#F1F2F4] pt-2.5">
+                              <div className="flex items-center gap-1.5 text-xs font-medium text-[#374151]">
+                                <FolderCode
+                                  size={12.5}
+                                  className="text-[#6B7280]"
+                                  aria-hidden="true"
+                                />
+                                <span>源码路径提权 (1.45x)</span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <Input
+                                  aria-label="新增路径提示"
+                                  value={pathHintDraft}
+                                  onValueChange={setPathHintDraft}
+                                  placeholder="如 packages/agent-runtime"
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleAddPathHint();
+                                    }
+                                  }}
+                                />
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={handleAddPathHint}
+                                >
+                                  <Plus size={13} aria-hidden="true" />
+                                  添加
+                                </Button>
+                              </div>
+                            </div>
+                          </>
+                        )}
+
+                        {activeProfile === "docs" && (
+                          <div className="flex flex-col gap-2">
+                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
+                              <span>严格引用合规模式</span>
+                              <Switch
+                                size="sm"
+                                checked={strictCitation}
+                                onCheckedChange={setStrictCitation}
+                                aria-label="严格引用合规模式"
+                              />
+                            </label>
+
+                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
+                              <span className="inline-flex items-center gap-2">
+                                <ShieldCheck
+                                  size={13.5}
+                                  className={
+                                    verifiedOnly
+                                      ? "text-[#00C352]"
+                                      : "text-[#6B7280]"
+                                  }
+                                  aria-hidden="true"
+                                />
+                                <span>优先已校验文档</span>
+                              </span>
+                              <Switch
+                                size="sm"
+                                checked={verifiedOnly}
+                                onCheckedChange={setVerifiedOnly}
+                                aria-label="仅优先已校验文档"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {activeProfile === "cross-kb" && (
+                          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
+                            <span className="inline-flex items-center gap-2">
+                              <GitCompare
+                                size={13.5}
+                                className="text-[#6B7280]"
+                                aria-hidden="true"
+                              />
+                              <span>跨库对比视角</span>
+                            </span>
+                            <Switch
+                              size="sm"
+                              checked={compareMode}
+                              onCheckedChange={setCompareMode}
+                              aria-label="跨库对比视角"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+
+                  {activeProfile === "code" && includeMermaid && (
+                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 text-[11.5px] font-medium text-[#1B5FD6]">
+                      <span>Mermaid</span>
+                      <button
+                        type="button"
+                        aria-label="关闭附 Mermaid 图"
+                        className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
+                        onClick={() => setIncludeMermaid(false)}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+
+                  {activeProfile === "code" &&
+                    pathHints.map((hint) => (
+                      <span
+                        key={hint}
+                        className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 font-mono text-[11px] font-medium text-[#1B5FD6]"
+                      >
+                        <span className="max-w-[120px] truncate">{hint}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除路径提权 ${hint}`}
+                          className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
+                          onClick={() =>
+                            setPathHints((prev) =>
+                              prev.filter((p) => p !== hint),
+                            )
+                          }
+                        >
+                          <X size={11} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+
+                  {activeProfile === "docs" && strictCitation && (
+                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 text-[11.5px] font-medium text-[#1B5FD6]">
+                      <span>严格引用</span>
+                      <button
+                        type="button"
+                        aria-label="关闭严格引用"
+                        className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
+                        onClick={() => setStrictCitation(false)}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+
+                  {activeProfile === "docs" && verifiedOnly && (
+                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#E6F9EE] px-2 text-[11.5px] font-medium text-[#007A33]">
+                      <span>优先已校验</span>
+                      <button
+                        type="button"
+                        aria-label="关闭优先已校验"
+                        className="cursor-pointer text-[#007A33]/70 hover:text-[#007A33]"
+                        onClick={() => setVerifiedOnly(false)}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+
+                  {activeProfile === "cross-kb" && compareMode && (
+                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 text-[11.5px] font-medium text-[#1B5FD6]">
+                      <span>跨库对比</span>
+                      <button
+                        type="button"
+                        aria-label="关闭跨库对比视角"
+                        className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
+                        onClick={() => setCompareMode(false)}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+                </PromptInputTools>
+
+                <PromptInputSubmit
+                  status={status}
+                  disabled={!isBusy && !input.trim()}
+                  onStop={() => void stop()}
                   className={cn(
-                    "h-7 gap-1 px-2 text-xs",
-                    mentionOpen && "bg-[#E6F0FF] text-[#1B5FD6]",
+                    "size-8 rounded-full transition-colors duration-150",
+                    isBusy
+                      ? "bg-[#0F0F10] text-white hover:bg-[#27272A]"
+                      : input.trim()
+                        ? "bg-[#256FE8] text-white hover:bg-[#1B5FD6]"
+                        : "bg-[#E5E7EB] text-[#9CA3AF] disabled:opacity-100",
                   )}
                 >
-                  <AtSign size={13} aria-hidden="true" />
-                  <span>提及</span>
-                </PromptInputButton>
-
-                {activeProfile === "code" && (
-                  <>
-                    <Popover>
-                      <PopoverTrigger
-                        render={
-                          <PromptInputButton
-                            tooltip="指定源码/模块路径提权 (1.45x)"
-                            className={cn(
-                              "h-7 gap-1 px-2 text-xs",
-                              pathHints.length > 0 &&
-                                "bg-[#E6F0FF] text-[#1B5FD6]",
-                            )}
-                          >
-                            <FolderCode size={13} aria-hidden="true" />
-                            <span>
-                              路径提权
-                              {pathHints.length > 0
-                                ? ` (${pathHints.length})`
-                                : ""}
-                            </span>
-                          </PromptInputButton>
-                        }
-                      />
-                      <PopoverContent
-                        align="start"
-                        side="top"
-                        className="w-[320px] p-3.5"
-                      >
-                        <div className="flex flex-col gap-2.5">
-                          <div>
-                            <PopoverTitle>源码 / 模块路径提权</PopoverTitle>
-                            <PopoverDescription>
-                              输入目录或模块前缀（如
-                              apps/server/src/routes），检索时对相关页面提权。
-                            </PopoverDescription>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <Input
-                              aria-label="新增路径提示"
-                              value={pathHintDraft}
-                              onValueChange={setPathHintDraft}
-                              placeholder="例如：packages/agent-runtime"
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  handleAddPathHint();
-                                }
-                              }}
-                            />
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={handleAddPathHint}
-                            >
-                              <Plus size={13} aria-hidden="true" />
-                              添加
-                            </Button>
-                          </div>
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-[#4B5563] hover:bg-[#F1F2F4]">
-                      <Switch
-                        size="sm"
-                        checked={includeMermaid}
-                        onCheckedChange={setIncludeMermaid}
-                        aria-label="附架构图 (Mermaid)"
-                      />
-                      <Network size={12} aria-hidden="true" />
-                      <span>附 Mermaid 图</span>
-                    </label>
-                  </>
-                )}
-
-                {activeProfile === "docs" && (
-                  <>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-[#4B5563] hover:bg-[#F1F2F4]">
-                      <Switch
-                        size="sm"
-                        checked={strictCitation}
-                        onCheckedChange={setStrictCitation}
-                        aria-label="严格引用合规模式"
-                      />
-                      <span>严格引用</span>
-                    </label>
-
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-[#4B5563] hover:bg-[#F1F2F4]">
-                      <Switch
-                        size="sm"
-                        checked={verifiedOnly}
-                        onCheckedChange={setVerifiedOnly}
-                        aria-label="仅优先已校验文档"
-                      />
-                      <ShieldCheck
-                        size={12}
-                        className={
-                          verifiedOnly ? "text-[#00C352]" : "text-[#6B7280]"
-                        }
-                        aria-hidden="true"
-                      />
-                      <span>优先已校验</span>
-                    </label>
-                  </>
-                )}
-
-                {activeProfile === "cross-kb" && (
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-[#4B5563] hover:bg-[#F1F2F4]">
-                    <Switch
-                      size="sm"
-                      checked={compareMode}
-                      onCheckedChange={setCompareMode}
-                      aria-label="跨库对比视角"
+                  {isBusy ? (
+                    <Square
+                      size={11}
+                      className="fill-current"
+                      aria-hidden="true"
                     />
-                    <GitCompare size={12} aria-hidden="true" />
-                    <span>跨库对比视角</span>
-                  </label>
-                )}
-              </PromptInputTools>
-
-              <PromptInputSubmit
-                status={status}
-                disabled={!isBusy && !input.trim()}
-                onStop={() => void stop()}
-                className="bg-[#256FE8] text-white hover:bg-[#3782FF]"
-              />
-            </PromptInputFooter>
-          </PromptInput>
+                  ) : (
+                    <ArrowUp size={15} aria-hidden="true" />
+                  )}
+                </PromptInputSubmit>
+              </PromptInputFooter>
+            </PromptInput>
+          </div>
         </div>
       </div>
     </section>
@@ -1304,25 +1565,22 @@ function QaWorkbenchInner({
       <PageShell>
         <KbAdaptiveHeaderBar
           workspaceId={wsId}
-          kbs={kbs}
           allKbsSelected={allKbsSelected}
-          selectedKbIds={selectedKbIds}
-          activeProfile={activeProfile}
+          selectedKbCount={selectedKbs.length}
           singleKbProfile={singleKbProfile}
           activeSession={activeSession}
           hasMessages={messages.length > 0}
           isBusy={isBusy}
           canShare={canShare}
           isMobile={viewport === "mobile"}
+          sidebarCollapsed={sidebarCollapsed}
           inspectorOpen={inspectorOpen}
           citationCount={totalLatestCitations}
-          onSelectAllKbs={handleSelectAllKbs}
-          onToggleKb={handleToggleKb}
-          onRemoveKb={(kbId) => handleToggleKb(kbId, false)}
           onNewSession={handleNewSession}
           onExportMarkdown={handleExportMarkdown}
           onCreateShare={handleCreateShare}
           onRevokeShare={handleRevokeShare}
+          onToggleSidebar={handleToggleSidebar}
           onOpenSessionsSheet={() => setSessionsSheetOpen(true)}
           onToggleInspector={() => setInspectorOpen((prev) => !prev)}
           onOpenKbJobs={(kbId) => onJumpToKbJobs?.(kbId)}
@@ -1330,69 +1588,54 @@ function QaWorkbenchInner({
         />
 
         <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
-          {viewport === "desktop" ? (
-            <ResizablePanelGroup
-              key={inspectorOpen ? "qa-3pane" : "qa-2pane"}
-              orientation="horizontal"
-              defaultLayout={defaultLayout}
-              onLayoutChanged={onLayoutChanged}
-            >
-              <ResizablePanel
-                id="qa-sessions"
-                defaultSize="260px"
-                minSize="220px"
-                maxSize="340px"
-                collapsible
-                collapsedSize="0px"
-              >
-                {sidebarNode}
-              </ResizablePanel>
-              <ResizableHandle />
-              <ResizablePanel id="qa-main" minSize="480px">
-                {centerConversationNode}
-              </ResizablePanel>
-              {inspectorOpen && (
-                <>
-                  <ResizableHandle withHandle />
-                  <ResizablePanel
-                    id="qa-inspector"
-                    defaultSize="380px"
-                    minSize="320px"
-                    maxSize="520px"
-                  >
-                    {inspectorNode}
-                  </ResizablePanel>
-                </>
-              )}
-            </ResizablePanelGroup>
-          ) : viewport === "tablet" ? (
+          {viewport !== "mobile" ? (
             <>
-              <ResizablePanelGroup orientation="horizontal">
+              <ResizablePanelGroup
+                orientation="horizontal"
+                defaultLayout={defaultLayout}
+                onLayoutChanged={onLayoutChanged}
+                className="min-w-0 flex-1"
+              >
                 <ResizablePanel
-                  id="qa-tablet-sessions"
-                  defaultSize="250px"
+                  id="qa-sessions"
+                  panelRef={sidebarPanelRef}
+                  defaultSize="248px"
                   minSize="210px"
                   maxSize="320px"
                   collapsible
                   collapsedSize="0px"
+                  onResize={(size) => setSidebarCollapsed(size.inPixels <= 1)}
                 >
                   {sidebarNode}
                 </ResizablePanel>
-                <ResizableHandle />
-                <ResizablePanel id="qa-tablet-main" minSize="400px">
+                <ResizableHandle
+                  className={cn(sidebarCollapsed && "w-0 bg-transparent")}
+                />
+                <ResizablePanel id="qa-main" minSize="400px">
                   {centerConversationNode}
                 </ResizablePanel>
               </ResizablePanelGroup>
-              <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
-                <SheetContent
-                  side="right"
-                  showCloseButton={false}
-                  className="w-[400px] max-w-[92vw] p-0"
-                >
-                  <SheetTitle className="sr-only">证据与溯源检查器</SheetTitle>
+
+              {viewport === "desktop" && inspectorOpen && (
+                <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#EAECEF] bg-white">
                   {inspectorNode}
-                </SheetContent>
-              </Sheet>
+                </aside>
+              )}
+
+              {viewport === "tablet" && (
+                <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
+                  <SheetContent
+                    side="right"
+                    showCloseButton={false}
+                    className="w-[400px] max-w-[92vw] p-0"
+                  >
+                    <SheetTitle className="sr-only">
+                      证据与溯源检查器
+                    </SheetTitle>
+                    {inspectorNode}
+                  </SheetContent>
+                </Sheet>
+              )}
             </>
           ) : (
             <>

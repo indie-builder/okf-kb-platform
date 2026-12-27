@@ -184,8 +184,9 @@ export function QaFeedbackPopover({
         tooltip="有帮助"
         disabled={!messageId || submitting}
         className={cn(
-          feedback?.rating === "up" &&
-            "bg-[#E6F9EE] text-[#007A33] hover:bg-[#D5F4E2]",
+          feedback?.rating === "up"
+            ? "bg-[#E6F9EE] text-[#007A33] hover:bg-[#D5F4E2]"
+            : "text-[#9CA3AF] hover:text-[#0F0F10]",
         )}
         onClick={() => void handleThumbUp()}
       >
@@ -200,8 +201,9 @@ export function QaFeedbackPopover({
               tooltip="反馈问题与知识修订"
               disabled={!messageId}
               className={cn(
-                feedback?.rating === "down" &&
-                  "bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]",
+                feedback?.rating === "down"
+                  ? "bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]"
+                  : "text-[#9CA3AF] hover:text-[#0F0F10]",
               )}
             >
               <ThumbsDown size={13} aria-hidden="true" />

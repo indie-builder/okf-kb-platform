@@ -1,10 +1,7 @@
 import {
   ArrowLeft,
-  Bot,
-  Code2,
+  ChevronDown,
   Download,
-  FileText,
-  Layers,
   Loader2,
   PanelRight,
   Share2,
@@ -26,12 +23,8 @@ import {
 import { PageHeader, PageShell } from "@/components/layout/PageShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   ChatMessage,
@@ -50,9 +43,9 @@ import {
   extractMessageText,
   extractMeta,
   formatConversationMarkdown,
-  formatDurationMs,
   injectInlineCitationLinks,
   type OkfChatUIMessage,
+  trustStatusMeta,
 } from "./qa-helpers";
 
 interface QaShareViewProps {
@@ -164,8 +157,6 @@ export function QaShareView({
   };
 
   const profile = session?.activeProfile ?? "cross-kb";
-  const ProfileIcon =
-    profile === "code" ? Code2 : profile === "docs" ? FileText : Layers;
 
   const inspectorNode = (
     <OkfEvidenceInspector
@@ -183,7 +174,7 @@ export function QaShareView({
   );
 
   const conversationBody = (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-white">
       {loading ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[#6B7280]">
           <Loader2
@@ -205,16 +196,15 @@ export function QaShareView({
         </div>
       ) : (
         <Conversation>
-          <ConversationContent className="mx-auto w-full max-w-[780px] gap-6 px-6 py-6">
+          <ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-10 max-[860px]:px-4">
             {uiMessages.map((msg) => {
               const text = extractMessageText(msg);
               const citations = extractCitations(msg);
-              const meta = extractMeta(msg);
               if (msg.role === "user") {
                 return (
-                  <Message key={msg.id} from="user">
-                    <MessageContent>
-                      <p className="m-0 whitespace-pre-wrap text-[14px]">
+                  <Message key={msg.id} from="user" className="max-w-[76%]">
+                    <MessageContent className="rounded-[18px] bg-[#F4F5F7] px-4 py-2.5 text-[#0F0F10]">
+                      <p className="m-0 whitespace-pre-wrap text-[14.5px] leading-[1.6]">
                         {text}
                       </p>
                     </MessageContent>
@@ -231,37 +221,10 @@ export function QaShareView({
               return (
                 <Message key={msg.id} from="assistant" className="max-w-full">
                   <MessageContent className="w-full gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex size-5 items-center justify-center rounded-md bg-[#E6F0FF] text-[#256FE8]">
-                        <Bot size={13} aria-hidden="true" />
-                      </span>
-                      <span className="text-[13px] font-semibold text-[#0F0F10]">
-                        OKF Agent
-                      </span>
-                      {meta?.mode && (
-                        <Badge
-                          variant={
-                            meta.mode === "claude-agent-sdk"
-                              ? "accent"
-                              : "secondary"
-                          }
-                        >
-                          {meta.mode === "claude-agent-sdk"
-                            ? "Claude Agent"
-                            : "快速检索综合"}
-                        </Badge>
-                      )}
-                      {meta?.latencyMs != null && (
-                        <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
-                          {formatDurationMs(meta.latencyMs)}
-                        </span>
-                      )}
-                    </div>
-
                     <MessageResponse
                       mode="static"
                       linkSafety={{ enabled: false }}
-                      className="text-[15px] leading-[1.72]"
+                      className="text-[15px] leading-[1.75] text-[#1A1B1E] [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h3]:font-semibold [&_h3]:tracking-[-0.015em]"
                       components={{
                         a: ({ href, children, ...rest }) => {
                           if (href?.startsWith("#okf-cite-")) {
@@ -286,6 +249,7 @@ export function QaShareView({
                               href={href}
                               target="_blank"
                               rel="noreferrer"
+                              className="text-[#1B5FD6] hover:underline"
                               {...rest}
                             >
                               {children}
@@ -298,28 +262,52 @@ export function QaShareView({
                     </MessageResponse>
 
                     {citations.length > 0 && (
-                      <Sources defaultOpen>
-                        <SourcesTrigger count={citations.length} />
-                        <SourcesContent className="w-full">
+                      <Sources className="mb-0 overflow-visible rounded-none border-0 bg-transparent">
+                        <SourcesTrigger
+                          count={citations.length}
+                          className="group/src inline-flex w-fit items-center gap-1.5 rounded-full border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1 text-[12px] font-medium text-[#4B5563] transition-[background-color,border-color,color] duration-150 hover:border-[#D8DCE3] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+                        >
+                          <span>引用来源</span>
+                          <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+                            ({citations.length})
+                          </span>
+                          <ChevronDown
+                            size={12}
+                            className="text-[#9CA3AF] transition-transform duration-150 group-data-[open]/src:rotate-180"
+                            aria-hidden="true"
+                          />
+                        </SourcesTrigger>
+                        <SourcesContent className="mt-2.5 w-full border-0 bg-transparent p-0">
                           <div className="flex flex-wrap gap-1.5">
-                            {citations.map((cit, idx) => (
-                              <Source
-                                key={`${cit.kbId ?? ""}:${cit.ref}`}
-                                href={`#${cit.ref}`}
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  openCitation(msg.id, citations, cit);
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1 text-xs text-[#0F0F10] hover:border-[#B8D4FF] hover:bg-[#E6F0FF]/60"
-                              >
-                                <span className="font-mono text-[11px] font-semibold tabular-nums text-[#1B5FD6]">
-                                  [{cit.index ?? idx + 1}]
-                                </span>
-                                <span className="max-w-[220px] truncate font-medium">
-                                  {cit.title ?? cit.page}
-                                </span>
-                              </Source>
-                            ))}
+                            {citations.map((cit, idx) => {
+                              const trust = trustStatusMeta(cit.trustStatus);
+                              return (
+                                <Source
+                                  key={`${cit.kbId ?? ""}:${cit.ref}`}
+                                  href={`#${cit.ref}`}
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    openCitation(msg.id, citations, cit);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#F5F7FA] px-2.5 py-1 text-xs text-[#1F2937] transition-colors duration-150 hover:bg-[#EBF2FF] hover:text-[#1B5FD6]"
+                                >
+                                  <span className="font-mono text-[11px] font-semibold tabular-nums text-[#1B5FD6]">
+                                    [{cit.index ?? idx + 1}]
+                                  </span>
+                                  <span className="max-w-[220px] truncate">
+                                    {cit.title ?? cit.page}
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "size-1.5 shrink-0 rounded-full",
+                                      trust.dotClass,
+                                    )}
+                                    title={trust.label}
+                                    aria-hidden="true"
+                                  />
+                                </Source>
+                              );
+                            })}
                           </div>
                         </SourcesContent>
                       </Sources>
@@ -329,7 +317,7 @@ export function QaShareView({
               );
             })}
           </ConversationContent>
-          <ConversationScrollButton />
+          <ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
         </Conversation>
       )}
     </div>
@@ -349,40 +337,48 @@ export function QaShareView({
     <QaCitationInspectorContext.Provider value={inspectorContextValue}>
       <PageShell>
         <PageHeader
-          icon={<Share2 size={16} />}
+          className="px-4"
+          icon={<Share2 size={15} />}
           title={session?.title ?? "只读分享会话"}
-          meta={
-            <div className="flex items-center gap-2">
-              <Badge variant="accent">只读分享快照</Badge>
-              {session && (
-                <Badge variant="secondary" className="gap-1">
-                  <ProfileIcon size={12} aria-hidden="true" />
-                  {profile === "code"
-                    ? "代码库模式"
-                    : profile === "docs"
-                      ? "业务文档模式"
-                      : "跨库协同"}
-                </Badge>
-              )}
-            </div>
-          }
+          meta={<Badge variant="secondary">只读分享</Badge>}
           actions={
             <div className="flex items-center gap-1.5">
               {session && uiMessages.length > 0 && (
-                <Button variant="outline" size="sm" onClick={handleExport}>
-                  <Download size={13} aria-hidden="true" />
-                  导出 .md
+                <Button variant="outline" size="xs" onClick={handleExport}>
+                  <Download size={12.5} aria-hidden="true" />
+                  导出
                 </Button>
               )}
-              <Button
-                variant={inspectorOpen ? "secondary" : "outline"}
-                size="sm"
-                onClick={() => setInspectorOpen((prev) => !prev)}
-              >
-                <PanelRight size={14} aria-hidden="true" />
-                证据
-              </Button>
-              <Button variant="outline" size="sm" onClick={onBackToChat}>
+              {(inspectedCitations.length > 0 || inspectorOpen) && (
+                <Button
+                  variant={inspectorOpen ? "secondary" : "outline"}
+                  size="xs"
+                  className={cn(
+                    "gap-1.5",
+                    inspectorOpen &&
+                      "border-[#B8D4FF] bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#D6E7FF]",
+                  )}
+                  onClick={() => setInspectorOpen((prev) => !prev)}
+                >
+                  <PanelRight size={13} aria-hidden="true" />
+                  <span>来源</span>
+                  {inspectedCitations.length > 0 && (
+                    <>
+                      <span
+                        className={
+                          inspectorOpen ? "text-[#7AAEFF]" : "text-[#D1D5DB]"
+                        }
+                      >
+                        ·
+                      </span>
+                      <span className="font-mono text-[11px] tabular-nums">
+                        {inspectedCitations.length}
+                      </span>
+                    </>
+                  )}
+                </Button>
+              )}
+              <Button variant="ghost" size="xs" onClick={onBackToChat}>
                 <ArrowLeft size={13} aria-hidden="true" />
                 返回工作台
               </Button>
@@ -390,40 +386,24 @@ export function QaShareView({
           }
         />
 
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {isDesktop && inspectorOpen ? (
-            <ResizablePanelGroup orientation="horizontal">
-              <ResizablePanel id="share-main" minSize="480px">
-                {conversationBody}
-              </ResizablePanel>
-              <ResizableHandle withHandle />
-              <ResizablePanel
-                id="share-inspector"
-                defaultSize="380px"
-                minSize="320px"
-                maxSize="520px"
+        <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
+          {conversationBody}
+          {isDesktop && inspectorOpen && (
+            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#EAECEF] bg-white">
+              {inspectorNode}
+            </aside>
+          )}
+          {!isDesktop && (
+            <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
+              <SheetContent
+                side="right"
+                showCloseButton={false}
+                className="w-[92vw] max-w-[400px] p-0"
               >
+                <SheetTitle className="sr-only">证据与溯源检查器</SheetTitle>
                 {inspectorNode}
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          ) : (
-            <>
-              {conversationBody}
-              {!isDesktop && (
-                <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
-                  <SheetContent
-                    side="right"
-                    showCloseButton={false}
-                    className="w-[92vw] max-w-[420px] p-0"
-                  >
-                    <SheetTitle className="sr-only">
-                      证据与溯源检查器
-                    </SheetTitle>
-                    {inspectorNode}
-                  </SheetContent>
-                </Sheet>
-              )}
-            </>
+              </SheetContent>
+            </Sheet>
           )}
         </div>
       </PageShell>

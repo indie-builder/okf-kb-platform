@@ -1,13 +1,11 @@
 import {
-  Code2,
-  FileText,
   History,
-  Layers,
-  MessageSquarePlus,
+  Link2,
   MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
+  Plus,
   Search,
   Trash2,
   X,
@@ -21,7 +19,6 @@ import {
   AlertDialogDescription,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -42,8 +39,7 @@ import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { ChatSession, EffectiveQaProfile, KnowledgeBase } from "@/types";
-import { formatRelativeTime } from "./qa-helpers";
+import type { ChatSession, KnowledgeBase } from "@/types";
 
 interface QaSessionSidebarProps {
   sessions: ChatSession[];
@@ -63,31 +59,7 @@ interface QaSessionSidebarProps {
   onImportLegacy: () => Promise<void>;
 }
 
-function ProfileMiniIcon({ profile }: { profile: EffectiveQaProfile }) {
-  if (profile === "code") {
-    return (
-      <Code2 size={12} className="shrink-0 text-[#256FE8]" aria-hidden="true" />
-    );
-  }
-  if (profile === "docs") {
-    return (
-      <FileText
-        size={12}
-        className="shrink-0 text-[#4B5563]"
-        aria-hidden="true"
-      />
-    );
-  }
-  return (
-    <Layers size={12} className="shrink-0 text-[#6B7280]" aria-hidden="true" />
-  );
-}
-
-function groupSessions(sessions: ChatSession[]): Array<{
-  key: string;
-  label: string;
-  items: ChatSession[];
-}> {
+function groupSessions(sessions: ChatSession[]) {
   const pinned: ChatSession[] = [];
   const today: ChatSession[] = [];
   const last7d: ChatSession[] = [];
@@ -117,7 +89,7 @@ function groupSessions(sessions: ChatSession[]): Array<{
   }
 
   return [
-    { key: "pinned", label: "置顶会话", items: pinned },
+    { key: "pinned", label: "置顶", items: pinned },
     { key: "today", label: "今天", items: today },
     { key: "7d", label: "近 7 天", items: last7d },
     { key: "older", label: "更早", items: older },
@@ -167,89 +139,87 @@ export function QaSessionSidebar({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#FAFAFB]">
-      <div className="flex shrink-0 flex-col gap-2 border-b border-[#EAECEF] p-3">
-        <div className="flex items-center gap-1.5">
-          <InputGroup className="h-8 flex-1 bg-white">
-            <Search
-              size={13}
-              className="ml-2.5 shrink-0 text-[#9CA3AF]"
-              aria-hidden="true"
+      <div className="flex shrink-0 flex-col gap-2 px-3 pt-3 pb-2">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 w-full justify-start gap-2 rounded-[10px] border-[#E5E7EB] bg-white px-2.5 text-[13px] font-medium text-[#0F0F10] shadow-none hover:border-[#D8DCE3] hover:bg-[#F3F4F6]"
+          disabled={busy}
+          aria-label="新建问答会话"
+          onClick={onNewSession}
+        >
+          <Plus size={14} className="text-[#6B7280]" aria-hidden="true" />
+          <span>新建会话</span>
+          <span className="ml-auto font-mono text-[10.5px] font-normal text-[#9CA3AF]">
+            ⌘⇧O
+          </span>
+        </Button>
+
+        <InputGroup className="h-8 border-transparent bg-[#F1F2F4]/80 px-2.5 shadow-none hover:border-transparent hover:bg-[#ECEFF4]/80 focus-within:border-[#3782FF] focus-within:bg-white">
+          <Search
+            size={13}
+            className="shrink-0 text-[#9CA3AF]"
+            aria-hidden="true"
+          />
+          <Input
+            aria-label="搜索历史会话"
+            value={searchQuery}
+            onValueChange={onSearchChange}
+            placeholder="搜索会话..."
+            className="h-8 text-[12.5px]"
+          />
+          {searchQuery && (
+            <InputClear
+              aria-label="清空会话搜索"
+              onClick={() => onSearchChange("")}
             />
-            <Input
-              aria-label="搜索历史会话"
-              value={searchQuery}
-              onValueChange={onSearchChange}
-              placeholder="搜索会话标题或内容..."
-              className="h-8 text-[12.5px]"
-            />
-            {searchQuery && (
-              <InputClear
-                aria-label="清空会话搜索"
-                onClick={() => onSearchChange("")}
-              />
-            )}
-          </InputGroup>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            className="size-8 shrink-0 bg-white"
-            disabled={busy}
-            aria-label="新建问答会话"
-            onClick={onNewSession}
-          >
-            <MessageSquarePlus size={14} aria-hidden="true" />
-          </Button>
-        </div>
+          )}
+        </InputGroup>
 
         {legacySessionCount > 0 && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#B8D4FF] bg-[#E6F0FF]/70 px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2 rounded-[9px] bg-[#EBF2FF]/80 px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-[#1B5FD6]">
               <History size={13} className="shrink-0" aria-hidden="true" />
               <span className="truncate">
-                发现 {legacySessionCount} 条本地历史会话
+                {legacySessionCount} 条本地历史会话
               </span>
             </div>
             <Button
               size="xs"
               variant="default"
-              className="shrink-0"
+              className="h-6 shrink-0 px-2 text-[11px]"
               disabled={importingLegacy}
               onClick={() => void onImportLegacy()}
             >
-              {importingLegacy ? "导入中..." : "一键导入"}
+              {importingLegacy ? "导入中..." : "导入"}
             </Button>
           </div>
         )}
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-4 px-2 py-3">
+        <div className="flex flex-col gap-2 px-2 pt-1 pb-4">
           {loading && sessions.length === 0 ? (
-            <div className="flex flex-col gap-2 px-1">
-              <Skeleton className="h-10 w-full rounded-lg" />
-              <Skeleton className="h-10 w-full rounded-lg" />
-              <Skeleton className="h-10 w-full rounded-lg" />
+            <div className="flex flex-col gap-2 px-1 pt-2">
+              <Skeleton className="h-9 w-full rounded-[9px]" />
+              <Skeleton className="h-9 w-full rounded-[9px]" />
+              <Skeleton className="h-9 w-full rounded-[9px]" />
             </div>
           ) : groups.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-[#6B7280]">
-              {searchQuery.trim()
-                ? "未找到匹配的会话记录。"
-                : "暂无历史会话，在右侧提问即可自动创建并保存。"}
+            <div className="px-3 py-10 text-center text-xs text-[#9CA3AF]">
+              {searchQuery.trim() ? "未找到匹配的会话" : "暂无历史会话"}
             </div>
           ) : (
             groups.map((group) => (
-              <div key={group.key} className="flex flex-col gap-1">
-                <div className="flex items-center justify-between px-2 pb-0.5 text-[11px] font-semibold text-[#6B7280]">
-                  <span>{group.label}</span>
-                  <span className="font-mono tabular-nums">
-                    {group.items.length}
-                  </span>
+              <div key={group.key} className="flex flex-col gap-0.5">
+                <div className="px-2.5 pt-2.5 pb-1 text-[11px] font-medium text-[#9CA3AF]">
+                  {group.label}
                 </div>
                 {group.items.map((session) => {
                   const isActive = session.id === activeSessionId;
                   const scopeLabel =
                     session.kbIds.length === 0
-                      ? "全部知识库"
+                      ? "跨库"
                       : session.kbIds.length === 1
                         ? (kbNameMap.get(session.kbIds[0] ?? "") ?? "单库")
                         : `${session.kbIds.length} 个知识库`;
@@ -258,23 +228,23 @@ export function QaSessionSidebar({
                     <div
                       key={session.id}
                       className={cn(
-                        "group flex items-start gap-1 rounded-[10px] border px-2.5 py-2 transition-colors",
+                        "group relative flex items-center rounded-[9px] px-2.5 py-2 transition-colors duration-150",
                         isActive
-                          ? "border-[#B8D4FF] bg-[#E6F0FF]"
-                          : "border-transparent hover:bg-[#F1F2F4]",
+                          ? "bg-[#ECEFF4]/90 text-[#0F0F10]"
+                          : "text-[#374151] hover:bg-[#F1F2F4]",
                       )}
                     >
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => onSelectSession(session)}
-                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left outline-none disabled:cursor-not-allowed"
+                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left outline-none disabled:cursor-not-allowed"
                       >
                         <div className="flex items-center gap-1.5">
                           {session.pinned && (
                             <Pin
                               size={11}
-                              className="shrink-0 text-[#256FE8]"
+                              className="shrink-0 text-[#6B7280]"
                               aria-hidden="true"
                             />
                           )}
@@ -282,75 +252,76 @@ export function QaSessionSidebar({
                             className={cn(
                               "truncate text-[13px] leading-snug",
                               isActive
-                                ? "font-semibold text-[#0F0F10]"
-                                : "font-medium text-[#1F2937]",
+                                ? "font-medium text-[#0F0F10]"
+                                : "font-normal text-[#1F2937]",
                             )}
                           >
                             {session.title}
                           </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-                          <ProfileMiniIcon profile={session.activeProfile} />
-                          <span className="truncate">{scopeLabel}</span>
-                          <span className="text-[#D1D5DB]">·</span>
-                          <span className="shrink-0 font-mono tabular-nums">
-                            {formatRelativeTime(
-                              session.lastMessageAt ?? session.updatedAt,
-                            )}
-                          </span>
                           {session.shareToken && (
-                            <Badge
-                              variant="accent"
-                              className="px-1 py-0 text-[10px]"
-                            >
-                              已分享
-                            </Badge>
+                            <Link2
+                              size={11}
+                              className="shrink-0 text-[#9CA3AF]"
+                              aria-label="已开启只读分享"
+                            />
                           )}
                         </div>
+                        <span className="truncate text-[11px] leading-tight text-[#9CA3AF]">
+                          {scopeLabel}
+                        </span>
                       </button>
 
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          aria-label={`会话操作 ${session.title}`}
-                          className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#6B7280] opacity-70 hover:bg-white hover:text-[#0F0F10] group-hover:opacity-100"
-                        >
-                          <MoreHorizontal size={13} aria-hidden="true" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            onSelect={() => void onTogglePin(session)}
+                      <div
+                        className={cn(
+                          "pointer-events-none absolute top-0 right-0 bottom-0 flex items-center rounded-r-[9px] pr-1.5 pl-6 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[data-open]]:pointer-events-auto has-[[data-open]]:opacity-100",
+                          isActive
+                            ? "bg-gradient-to-l from-[#ECEFF4] via-[#ECEFF4]/95 to-transparent"
+                            : "bg-gradient-to-l from-[#F1F2F4] via-[#F1F2F4]/95 to-transparent",
+                        )}
+                      >
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            aria-label={`会话操作 ${session.title}`}
+                            className="size-6 rounded-md text-[#6B7280] hover:bg-white/80 hover:text-[#0F0F10]"
                           >
-                            {session.pinned ? (
-                              <>
-                                <PinOff size={13} aria-hidden="true" />
-                                取消置顶
-                              </>
-                            ) : (
-                              <>
-                                <Pin size={13} aria-hidden="true" />
-                                置顶会话
-                              </>
-                            )}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={() => {
-                              setRenamingSession(session);
-                              setRenameTitle(session.title);
-                            }}
-                          >
-                            <Pencil size={13} aria-hidden="true" />
-                            重命名
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            destructive
-                            onSelect={() => setDeletingSession(session)}
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                            删除会话
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                            <MoreHorizontal size={13} aria-hidden="true" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              onSelect={() => void onTogglePin(session)}
+                            >
+                              {session.pinned ? (
+                                <>
+                                  <PinOff size={13} aria-hidden="true" />
+                                  取消置顶
+                                </>
+                              ) : (
+                                <>
+                                  <Pin size={13} aria-hidden="true" />
+                                  置顶会话
+                                </>
+                              )}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() => {
+                                setRenamingSession(session);
+                                setRenameTitle(session.title);
+                              }}
+                            >
+                              <Pencil size={13} aria-hidden="true" />
+                              重命名
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              destructive
+                              onSelect={() => setDeletingSession(session)}
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                              删除会话
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
                     </div>
                   );
                 })}

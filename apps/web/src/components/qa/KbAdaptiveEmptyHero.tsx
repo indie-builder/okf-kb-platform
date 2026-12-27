@@ -1,18 +1,11 @@
 import {
+  ArrowUpRight,
   Code2,
   FileText,
   FolderPlus,
   Layers,
-  ShieldCheck,
-  Sparkles,
-  Wrench,
 } from "lucide-react";
-import {
-  ConversationEmptyState,
-  Suggestion,
-  Suggestions,
-} from "@/components/ai-elements";
-import { Badge } from "@/components/ui/badge";
+import { ConversationEmptyState, Suggestion } from "@/components/ai-elements";
 import { Button } from "@/components/ui/button";
 import type {
   EffectiveQaProfile,
@@ -42,12 +35,14 @@ const CODE_FALLBACK_STARTERS = [
   "梳理核心代码架构与关键模块之间的调用链路",
   "画出主要业务请求从入口到持久化层的时序图 (Mermaid)",
   "定位鉴权、限流与错误处理的核心源码路径与关键符号",
+  "总结当前仓库的关键目录职责与数据流边界",
 ];
 
 const DOCS_FALLBACK_STARTERS = [
   "总结该知识库的核心业务流程与标准操作规范 (SOP)",
   "列出当前最新生效的规则条文、审批条件与例外说明",
   "排查常见业务异常的处理步骤与责任分工",
+  "梳理关键角色权限与跨团队协作节点",
 ];
 
 export function KbAdaptiveEmptyHero({
@@ -62,18 +57,17 @@ export function KbAdaptiveEmptyHero({
 }: KbAdaptiveEmptyHeroProps) {
   if (kbs.length === 0) {
     return (
-      <ConversationEmptyState className="mx-auto max-w-[680px]">
+      <ConversationEmptyState className="mx-auto max-w-[640px] px-6 py-12">
         <div className="flex flex-col items-center gap-4">
-          <div className="flex size-12 items-center justify-center rounded-2xl border border-[#EAECEF] bg-[#FAFAFB] text-[#256FE8]">
-            <FolderPlus size={22} aria-hidden="true" />
+          <div className="flex size-10 items-center justify-center rounded-xl bg-[#F5F7FA] text-[#256FE8]">
+            <FolderPlus size={19} aria-hidden="true" />
           </div>
           <div className="space-y-1.5 text-center">
-            <h2 className="m-0 text-[18px] font-semibold tracking-tight text-[#0F0F10]">
+            <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-[#0F0F10]">
               当前项目尚未创建知识库
             </h2>
-            <p className="m-0 max-w-[440px] text-[13.5px] leading-relaxed text-[#6B7280]">
-              先创建首个 OKF v0.3 知识库并导入文档或代码仓库，即可启用带
-              Grounded Claims 溯源的智能问答工作台。
+            <p className="m-0 max-w-[420px] text-[13.5px] leading-relaxed text-[#6B7280]">
+              创建知识库并导入文档或代码仓库后，即可在此进行带原文溯源的智能问答。
             </p>
           </div>
           {canCreateKb && onOpenCreateKb && (
@@ -95,88 +89,111 @@ export function KbAdaptiveEmptyHero({
     (isCode
       ? "源码与架构级深度问答"
       : isDocs
-        ? "业务规则与 SOP 合规问答"
-        : "跨知识库协同智能问答");
+        ? "业务规则与流程问答"
+        : "有什么可以帮你？");
 
   const subtitle =
     singleKbProfile?.welcomeSubtitle ||
     (isCode
-      ? "围绕代码架构、调用链、接口定义与源码符号精确作答，支持路径提权与 Mermaid 架构图输出。"
+      ? "围绕代码架构、调用链路与源码符号精确解答，支持路径提权与架构图。"
       : isDocs
-        ? "基于已编译 OKF 文档与 Grounded Claims 提供可核验的流程与制度解答，自动标注人工校验与漂移状态。"
-        : "跨越多个知识库联合检索与精读，自动标注每条结论归属的知识库并高亮口径差异。");
+        ? "基于已编译文档与核验声明提供可溯源的业务规则和 SOP 解答。"
+        : "联合检索多个知识库，自动标注结论来源并识别跨库口径差异。");
 
-  const starters =
+  const starters = (
     singleKbProfile && singleKbProfile.starterQuestions.length > 0
       ? singleKbProfile.starterQuestions
       : isCode
         ? CODE_FALLBACK_STARTERS
         : isDocs
           ? DOCS_FALLBACK_STARTERS
-          : CROSS_KB_STARTERS;
+          : CROSS_KB_STARTERS
+  ).slice(0, 4);
 
   const HeroIcon = isCode ? Code2 : isDocs ? FileText : Layers;
+  const iconTone = isCode
+    ? "text-[#256FE8]"
+    : isDocs
+      ? "text-[#1F2937]"
+      : "text-[#6B7280]";
 
   return (
-    <ConversationEmptyState className="mx-auto max-w-[780px] px-6 py-10">
+    <ConversationEmptyState className="mx-auto max-w-[680px] px-6 py-10">
       <div className="flex w-full flex-col items-center gap-5">
-        <div className="flex size-12 items-center justify-center rounded-2xl border border-[#EAECEF] bg-[#FAFAFB] text-[#256FE8]">
-          <HeroIcon size={22} aria-hidden="true" />
+        <div className="flex flex-col items-center gap-2.5">
+          <div
+            className={`flex size-10 items-center justify-center rounded-xl bg-[#F5F7FA] ${iconTone}`}
+          >
+            <HeroIcon size={19} aria-hidden="true" />
+          </div>
+
+          {singleKbProfile && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5 text-[12px] text-[#6B7280]">
+              {singleKbProfile.readiness.verifiedPageCount > 0 && (
+                <span
+                  className="size-1.5 shrink-0 rounded-full bg-[#00C352]"
+                  title={`已校验 ${singleKbProfile.readiness.verifiedPageCount} 篇`}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="font-medium text-[#374151]">
+                {singleKbProfile.kbName}
+              </span>
+              <span className="text-[#D1D5DB]">·</span>
+              <span className="font-mono tabular-nums">
+                {singleKbProfile.readiness.pageCount} 篇文档
+              </span>
+              {singleKbProfile.readiness.driftIssueCount > 0 && (
+                <>
+                  <span className="text-[#D1D5DB]">·</span>
+                  <span className="text-[#9A4A00]">
+                    {singleKbProfile.readiness.driftIssueCount} 处漂移待核验
+                  </span>
+                </>
+              )}
+              {!singleKbProfile.readiness.compiled && onOpenKbJobs && (
+                <>
+                  <span className="text-[#D1D5DB]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenKbJobs(singleKbProfile.kbId)}
+                    className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-[#9A4A00] hover:underline"
+                  >
+                    <span>前往编译</span>
+                    <ArrowUpRight size={11} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-1.5 text-center">
-          <h2 className="m-0 text-[20px] font-bold tracking-tight text-[#0F0F10]">
+          <h2 className="m-0 text-[22px] font-semibold tracking-[-0.025em] text-[#0F0F10]">
             {title}
           </h2>
-          <p className="m-0 max-w-[560px] text-[13.5px] leading-relaxed text-[#6B7280]">
+          <p className="m-0 max-w-[480px] text-[13.5px] leading-relaxed text-[#6B7280]">
             {subtitle}
           </p>
         </div>
 
-        {singleKbProfile && (
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <Badge variant="secondary" className="font-mono tabular-nums">
-              {singleKbProfile.readiness.pageCount} 篇 OKF 文档
-            </Badge>
-            <Badge variant="secondary" className="font-mono tabular-nums">
-              {singleKbProfile.sourceStats.totalSources} 份原始资料
-            </Badge>
-            {singleKbProfile.readiness.verifiedPageCount > 0 && (
-              <Badge variant="success" className="gap-1 font-mono tabular-nums">
-                <ShieldCheck size={12} aria-hidden="true" />
-                {singleKbProfile.readiness.verifiedPageCount} 篇已校验
-              </Badge>
-            )}
-            {!singleKbProfile.readiness.compiled && onOpenKbJobs && (
-              <Button
-                variant="outline"
-                size="xs"
-                className="border-[#FCD99B] bg-[#FFF7E6] text-[#9A4A00] hover:bg-[#FEF3C7]"
-                onClick={() => onOpenKbJobs(singleKbProfile.kbId)}
-              >
-                <Wrench size={12} aria-hidden="true" />
-                前往编译知识库
-              </Button>
-            )}
-          </div>
-        )}
-
-        <div className="w-full max-w-[720px] space-y-2.5 pt-2">
-          <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-[#6B7280]">
-            <Sparkles size={12} className="text-[#3782FF]" aria-hidden="true" />
-            <span>推荐提问（基于当前知识库内容自动生成）</span>
-          </div>
-          <Suggestions className="flex-wrap justify-center whitespace-normal">
-            {starters.map((prompt) => (
-              <Suggestion
-                key={prompt}
-                suggestion={prompt}
-                disabled={busy}
-                className="h-auto max-w-full rounded-xl border-[#E5E7EB] bg-white px-3.5 py-2 text-left text-[12.5px] font-normal whitespace-normal text-[#1F2937] hover:border-[#B8D4FF] hover:bg-[#E6F0FF]/50 hover:text-[#1B5FD6]"
-                onClick={onSelectPrompt}
+        <div className="grid w-full max-w-[640px] grid-cols-1 gap-2.5 pt-2 sm:grid-cols-2">
+          {starters.map((prompt) => (
+            <Suggestion
+              key={prompt}
+              suggestion={prompt}
+              disabled={busy}
+              className="group/chip h-auto w-full items-start justify-between gap-2.5 rounded-xl border-[#EAECEF] bg-white px-3.5 py-2.5 text-left text-[13px] font-normal leading-snug whitespace-normal text-[#374151] shadow-none transition-[border-color,background-color,color] duration-150 hover:border-[#C7DCFF] hover:bg-[#F8FBFF] hover:text-[#0F0F10]"
+              onClick={onSelectPrompt}
+            >
+              <span className="line-clamp-2 flex-1">{prompt}</span>
+              <ArrowUpRight
+                size={14}
+                className="mt-0.5 shrink-0 text-[#9CA3AF] opacity-0 transition-[opacity,transform,color] duration-150 group-hover/chip:translate-x-0.5 group-hover/chip:-translate-y-0.5 group-hover/chip:text-[#256FE8] group-hover/chip:opacity-100"
+                aria-hidden="true"
               />
-            ))}
-          </Suggestions>
+            </Suggestion>
+          ))}
         </div>
       </div>
     </ConversationEmptyState>
