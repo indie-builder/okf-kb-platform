@@ -1091,6 +1091,7 @@ export class SectionIndexer {
   ): SectionIndexEntry[] {
     const units = splitH2Sections(markdown, pagePath, {
       maxExcerptCharacters: RETRIEVAL_LIMITS.excerptCharacters,
+      includeNonCurrent: true,
     });
     return units.map((unit) => {
       const identifiers = normalizeSearchText(unit.identifiers);

@@ -40,6 +40,49 @@ const BM25_K1 = 1.2;
 const BM25_B = 0.75;
 const DEFAULT_LOCAL_MAX_TOKENS = 8_000;
 const DEFAULT_LOCAL_MAX_PAGES = 12;
+const DEMOTED_LIFECYCLE_MULTIPLIER = 0.4;
+const DEMOTED_LIFECYCLE_STATUSES = new Set([
+  "deprecated",
+  "archived",
+  "superseded",
+]);
+
+export type LocalEpistemicRelation =
+  "supersedes" | "contradicts" | "corroborates" | "extends" | "complements";
+
+export type LocalNeighborRelation = LocalEpistemicRelation | "link";
+
+const EPISTEMIC_EDGE_WEIGHTS: Record<LocalNeighborRelation, number> = {
+  supersedes: 0.85,
+  contradicts: 0.48,
+  corroborates: 0.42,
+  extends: 0.38,
+  complements: 0.28,
+  link: 0.1,
+};
+
+const EPISTEMIC_RELATION_KEY_MAP: ReadonlyArray<
+  readonly [LocalEpistemicRelation, readonly string[]]
+> = [
+  ["supersedes", ["supersedes", "x-kc-supersedes", "x_kc_supersedes"]],
+  ["contradicts", ["contradicts", "x-kc-contradicts", "x_kc_contradicts"]],
+  ["corroborates", ["corroborates", "x-kc-corroborates", "x_kc_corroborates"]],
+  ["extends", ["extends", "x-kc-extends", "x_kc_extends"]],
+  ["complements", ["complements", "x-kc-complements", "x_kc_complements"]],
+];
+
+const SUPERSEDED_BY_KEYS = [
+  "superseded_by",
+  "x-kc-superseded-by",
+  "x-kc-superseded_by",
+  "x_kc_superseded_by",
+] as const;
+
+const RELATION_CONTAINER_KEYS = [
+  "relations",
+  "x-kc-relations",
+  "x_kc_relations",
+] as const;
 
 export interface LocalSearchOptions {
   query: string;
@@ -70,6 +113,7 @@ export interface LocalContextMatchedPage {
   score: number;
   sections: string[];
   trustStatus?: CitationTrustStatus;
+  status?: string;
 }
 
 export interface LocalContextNeighborPage {
@@ -78,6 +122,8 @@ export interface LocalContextNeighborPage {
   title: string;
   description?: string;
   reason: "link_neighbor";
+  relation?: LocalNeighborRelation;
+  weight?: number;
 }
 
 export interface LocalContextPackResponse {
@@ -89,11 +135,20 @@ export interface LocalContextPackResponse {
   warnings: string[];
 }
 
+interface RawEpistemicRelation {
+  relation: LocalEpistemicRelation;
+  target: string;
+  inverseSupersedes?: boolean;
+}
+
 interface LocalOkfPage {
   path: string;
   title: string;
   description: string;
   status?: string;
+  supersededBy?: string;
+  rawSupersededBy?: string;
+  rawRelations: RawEpistemicRelation[];
   rawSources: string[];
   sourcePaths: string[];
   tags: string[];
@@ -106,6 +161,8 @@ interface LocalOkfPage {
   staleAfter?: string;
   links: string[];
   backlinks: string[];
+  neighborEdges: Map<string, LocalNeighborRelation>;
+  contradictsPeers: Set<string>;
 }
 
 interface LocalOkfBundle {
@@ -146,6 +203,151 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function stringField(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function isDemotedLifecycleStatus(status: string | undefined): boolean {
+  return status !== undefined && DEMOTED_LIFECYCLE_STATUSES.has(status);
+}
+
+function lifecycleMultiplier(status: string | undefined): number {
+  return isDemotedLifecycleStatus(status) ? DEMOTED_LIFECYCLE_MULTIPLIER : 1;
+}
+
+function isEpistemicRelation(value: string): value is LocalEpistemicRelation {
+  return (
+    value === "supersedes" ||
+    value === "contradicts" ||
+    value === "corroborates" ||
+    value === "extends" ||
+    value === "complements"
+  );
+}
+
+function normalizeRelationTarget(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const unwrapped =
+    trimmed.startsWith("[[") && trimmed.endsWith("]]")
+      ? trimmed.slice(2, -2).split("|", 1)[0]
+      : trimmed;
+  const cleaned = unwrapped.split("#", 1)[0].trim();
+  return cleaned || undefined;
+}
+
+function extractRelationTargets(value: unknown): string[] {
+  if (typeof value === "string") {
+    const normalized = normalizeRelationTarget(value);
+    return normalized ? [normalized] : [];
+  }
+  if (Array.isArray(value)) {
+    return [
+      ...new Set(value.flatMap((entry) => extractRelationTargets(entry))),
+    ];
+  }
+  if (isRecord(value)) {
+    const candidate =
+      stringField(value.target) ??
+      stringField(value.page) ??
+      stringField(value.path) ??
+      stringField(value.ref) ??
+      stringField(value.resource);
+    const normalized = candidate
+      ? normalizeRelationTarget(candidate)
+      : undefined;
+    return normalized ? [normalized] : [];
+  }
+  return [];
+}
+
+function extractEpistemicMetadata(fields: Record<string, unknown>): {
+  rawSupersededBy?: string;
+  rawRelations: RawEpistemicRelation[];
+} {
+  const rawRelations: RawEpistemicRelation[] = [];
+  const supersededByTargets = SUPERSEDED_BY_KEYS.flatMap((key) =>
+    extractRelationTargets(fields[key]),
+  );
+  let rawSupersededBy = supersededByTargets[0];
+
+  for (const target of supersededByTargets) {
+    rawRelations.push({
+      relation: "supersedes",
+      target,
+      inverseSupersedes: true,
+    });
+  }
+
+  for (const [relation, keys] of EPISTEMIC_RELATION_KEY_MAP) {
+    for (const key of keys) {
+      for (const target of extractRelationTargets(fields[key])) {
+        rawRelations.push({ relation, target });
+      }
+    }
+  }
+
+  for (const containerKey of RELATION_CONTAINER_KEYS) {
+    const container = fields[containerKey];
+    if (Array.isArray(container)) {
+      for (const entry of container) {
+        if (!isRecord(entry)) continue;
+        const relRaw = (
+          stringField(entry.type) ??
+          stringField(entry.relation) ??
+          stringField(entry.kind)
+        )?.toLowerCase();
+        if (!relRaw) continue;
+        const isSupersededBy =
+          relRaw === "superseded_by" || relRaw === "superseded-by";
+        const relation: LocalEpistemicRelation | undefined = isSupersededBy
+          ? "supersedes"
+          : isEpistemicRelation(relRaw)
+            ? relRaw
+            : undefined;
+        if (!relation) continue;
+        for (const target of extractRelationTargets(entry)) {
+          if (isSupersededBy && !rawSupersededBy) {
+            rawSupersededBy = target;
+          }
+          rawRelations.push({
+            relation,
+            target,
+            ...(isSupersededBy ? { inverseSupersedes: true } : {}),
+          });
+        }
+      }
+    } else if (isRecord(container)) {
+      for (const [key, value] of Object.entries(container)) {
+        const normalizedKey = key
+          .trim()
+          .toLowerCase()
+          .replace(/^x[-_]kc[-_]/u, "");
+        const isSupersededBy =
+          normalizedKey === "superseded_by" ||
+          normalizedKey === "superseded-by";
+        const relation: LocalEpistemicRelation | undefined = isSupersededBy
+          ? "supersedes"
+          : isEpistemicRelation(normalizedKey)
+            ? normalizedKey
+            : undefined;
+        if (!relation) continue;
+        for (const target of extractRelationTargets(value)) {
+          if (isSupersededBy && !rawSupersededBy) {
+            rawSupersededBy = target;
+          }
+          rawRelations.push({
+            relation,
+            target,
+            ...(isSupersededBy ? { inverseSupersedes: true } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    ...(rawSupersededBy ? { rawSupersededBy } : {}),
+    rawRelations,
+  };
 }
 
 function extractRawSources(fields: Record<string, unknown>): string[] {
@@ -332,7 +534,26 @@ function resolvePageLinks(pages: LocalOkfPage[]): void {
     return undefined;
   };
 
+  const recordNeighborEdge = (
+    page: LocalOkfPage,
+    peerPath: string,
+    relation: LocalNeighborRelation,
+  ): void => {
+    const existing = page.neighborEdges.get(peerPath);
+    if (
+      !existing ||
+      EPISTEMIC_EDGE_WEIGHTS[relation] > EPISTEMIC_EDGE_WEIGHTS[existing]
+    ) {
+      page.neighborEdges.set(peerPath, relation);
+    }
+  };
+
   for (const page of pages) {
+    if (page.rawSupersededBy) {
+      const target = findTarget(page, page.rawSupersededBy, true);
+      page.supersededBy = target ? target.path : page.rawSupersededBy;
+    }
+
     const linked = new Set<string>();
     const addEdge = (target: LocalOkfPage | undefined): void => {
       if (!target || target.path === page.path || linked.has(target.path)) {
@@ -341,6 +562,8 @@ function resolvePageLinks(pages: LocalOkfPage[]): void {
       linked.add(target.path);
       page.links.push(target.path);
       target.backlinks.push(page.path);
+      recordNeighborEdge(page, target.path, "link");
+      recordNeighborEdge(target, page.path, "link");
     };
 
     for (const mdLink of extractMarkdownLinks(page.body)) {
@@ -348,6 +571,25 @@ function resolvePageLinks(pages: LocalOkfPage[]): void {
     }
     for (const wikiLink of extractWikilinks(page.body)) {
       addEdge(findTarget(page, wikiLink, true));
+    }
+
+    for (const rel of page.rawRelations) {
+      const target = findTarget(page, rel.target, true);
+      if (!target || target.path === page.path) continue;
+      recordNeighborEdge(page, target.path, rel.relation);
+      recordNeighborEdge(target, page.path, rel.relation);
+      if (rel.relation === "contradicts") {
+        page.contradictsPeers.add(target.path);
+        target.contradictsPeers.add(page.path);
+      }
+      if (
+        rel.relation === "supersedes" &&
+        !rel.inverseSupersedes &&
+        isDemotedLifecycleStatus(target.status) &&
+        !target.supersededBy
+      ) {
+        target.supersededBy = page.path;
+      }
     }
   }
 }
@@ -375,7 +617,13 @@ async function loadLocalOkfBundle(dir: string): Promise<LocalOkfBundle> {
     const absPath = path.join(rootDir, ...relPath.split("/"));
     const raw = await readFile(absPath, "utf8");
     const fields = parseFrontmatterFields(raw) ?? {};
-    if (!isCurrentOkfStatus(fields.status)) continue;
+    const status = stringField(fields.status)?.toLowerCase();
+    if (
+      !isCurrentOkfStatus(fields.status) &&
+      !isDemotedLifecycleStatus(status)
+    ) {
+      continue;
+    }
 
     const { body } = splitFrontmatter(raw);
     const trimmedBody = body.trim();
@@ -386,7 +634,7 @@ async function loadLocalOkfBundle(dir: string): Promise<LocalOkfBundle> {
       firstH1Heading(trimmedBody) ??
       path.posix.basename(relPath, ".md");
     const description = stringField(fields.description) ?? "";
-    const status = stringField(fields.status);
+    const epistemic = extractEpistemicMetadata(fields);
     const rawSources = extractRawSources(fields);
     const sourcePaths = [
       ...new Set(
@@ -399,7 +647,7 @@ async function loadLocalOkfBundle(dir: string): Promise<LocalOkfBundle> {
     const trust = computeTrustStatus(fields);
     const parsedSections = parseMarkdownSections(raw);
     const rawUnits = splitH2Sections(raw, relPath, {
-      includeNonCurrent: false,
+      includeNonCurrent: true,
     });
 
     const enrichedUnits = rawUnits.map((unit) => {
@@ -419,6 +667,10 @@ async function loadLocalOkfBundle(dir: string): Promise<LocalOkfBundle> {
       title,
       description,
       ...(status ? { status } : {}),
+      ...(epistemic.rawSupersededBy
+        ? { rawSupersededBy: epistemic.rawSupersededBy }
+        : {}),
+      rawRelations: epistemic.rawRelations,
       rawSources,
       sourcePaths,
       tags,
@@ -431,6 +683,8 @@ async function loadLocalOkfBundle(dir: string): Promise<LocalOkfBundle> {
       ...(trust.staleAfter ? { staleAfter: trust.staleAfter } : {}),
       links: [],
       backlinks: [],
+      neighborEdges: new Map(),
+      contradictsPeers: new Set(),
     };
 
     pages.push(page);
@@ -542,6 +796,7 @@ function scoreUnits(
       if (hintMatches > 0) {
         score = score * (1 + 0.35 * hintMatches) + 1.5 * hintMatches;
       }
+      score *= lifecycleMultiplier(bundle.pageByPath.get(unit.page)?.status);
       scored.push({ unit, score: Number(score.toFixed(6)) });
     }
   } else {
@@ -611,6 +866,10 @@ function scoreUnits(
       if (hintMatches > 0) {
         bm25 = bm25 * (1 + 0.35 * hintMatches) + 1.5 * hintMatches;
       }
+
+      bm25 *= lifecycleMultiplier(
+        bundle.pageByPath.get(entry.unit.page)?.status,
+      );
 
       scored.push({ unit: entry.unit, score: Number(bm25.toFixed(6)) });
     }
@@ -807,7 +1066,12 @@ export async function packLocalOkfContext(
       candidateMap.set(page.path, {
         page,
         reason: "file_match",
-        score: 100 + matchedFiles.length * 10,
+        score: Number(
+          (
+            (100 + matchedFiles.length * 10) *
+            lifecycleMultiplier(page.status)
+          ).toFixed(6),
+        ),
         preferredSections: [],
         matchedFiles,
       });
@@ -860,30 +1124,50 @@ export async function packLocalOkfContext(
     .slice(0, maxPages);
 
   const primaryPaths = new Set(ranked.map((item) => item.page.path));
-  const neighborCounts = new Map<string, number>();
+  const neighborScores = new Map<
+    string,
+    { score: number; relation: LocalNeighborRelation; bestWeight: number }
+  >();
 
   if (includeNeighbors) {
     for (const candidate of ranked) {
-      const connected = new Set([
-        ...candidate.page.links,
-        ...candidate.page.backlinks,
-      ]);
-      for (const neighborPath of connected) {
+      for (const [neighborPath, relation] of candidate.page.neighborEdges) {
         if (primaryPaths.has(neighborPath)) continue;
-        neighborCounts.set(
-          neighborPath,
-          (neighborCounts.get(neighborPath) ?? 0) + 1,
-        );
+        const neighborPage = bundle.pageByPath.get(neighborPath);
+        if (!neighborPage) continue;
+        const baseWeight = EPISTEMIC_EDGE_WEIGHTS[relation];
+        const weighted = baseWeight * lifecycleMultiplier(neighborPage.status);
+        const existing = neighborScores.get(neighborPath);
+        if (existing) {
+          existing.score = Number((existing.score + weighted).toFixed(6));
+          if (baseWeight > existing.bestWeight) {
+            existing.relation = relation;
+            existing.bestWeight = baseWeight;
+          }
+        } else {
+          neighborScores.set(neighborPath, {
+            score: Number(weighted.toFixed(6)),
+            relation,
+            bestWeight: baseWeight,
+          });
+        }
       }
     }
   }
 
-  const rankedNeighbors = [...neighborCounts.entries()]
+  const rankedNeighbors = [...neighborScores.entries()]
     .sort(
-      (left, right) => right[1] - left[1] || left[0].localeCompare(right[0]),
+      (left, right) =>
+        right[1].score - left[1].score ||
+        right[1].bestWeight - left[1].bestWeight ||
+        left[0].localeCompare(right[0]),
     )
-    .map(([neighborPath]) => bundle.pageByPath.get(neighborPath))
-    .filter((page): page is LocalOkfPage => page !== undefined);
+    .flatMap(([neighborPath, meta]) => {
+      const page = bundle.pageByPath.get(neighborPath);
+      return page
+        ? [{ page, relation: meta.relation, weight: meta.score }]
+        : [];
+    });
 
   const warnings: string[] = [];
   const matchedPages: LocalContextMatchedPage[] = [];
@@ -932,6 +1216,7 @@ export async function packLocalOkfContext(
   };
 
   let citationIndex = 1;
+  const seenContradictions = new Set<string>();
 
   for (const candidate of ranked) {
     if (truncated) break;
@@ -941,8 +1226,28 @@ export async function packLocalOkfContext(
       warnings.push(
         `[stale] ${page.path}: stale_after (${page.staleAfter}) has passed.`,
       );
+    }
+    if (isDemotedLifecycleStatus(page.status)) {
+      const replacementNote = page.supersededBy
+        ? `; superseded by ${page.supersededBy}`
+        : "";
+      warnings.push(
+        `[${page.status}] ${page.path}: page is ${page.status}${replacementNote}.`,
+      );
     } else if (page.status === "draft") {
       warnings.push(`[draft] ${page.path}: page status is draft.`);
+    }
+    for (const peerPath of [...page.contradictsPeers].sort((a, b) =>
+      a.localeCompare(b),
+    )) {
+      const pairKey = [page.path, peerPath]
+        .sort((a, b) => a.localeCompare(b))
+        .join("\0");
+      if (seenContradictions.has(pairKey)) continue;
+      seenContradictions.add(pairKey);
+      warnings.push(
+        `[contradicts] ${page.path} contradicts ${peerPath}; reconcile conflicting guidance.`,
+      );
     }
 
     const sections = selectPageSections(
@@ -954,6 +1259,7 @@ export async function packLocalOkfContext(
     const metaParts = [
       `reason: ${candidate.reason}`,
       `score: ${candidate.score}`,
+      ...(page.status ? [`status: ${page.status}`] : []),
       ...(includeProvenance ? [`trust: ${page.trustStatus}`] : []),
     ];
     const pageHeaderLines = [
@@ -1001,16 +1307,22 @@ export async function packLocalOkfContext(
       score: candidate.score,
       sections: includedAnchors,
       trustStatus: page.trustStatus,
+      ...(page.status ? { status: page.status } : {}),
     });
   }
 
   if (includeNeighbors && rankedNeighbors.length > 0 && !truncated) {
     const neighborLines: string[] = [];
-    for (const neighbor of rankedNeighbors) {
+    for (const entry of rankedNeighbors) {
+      const neighbor = entry.page;
       const summary =
         neighbor.description ||
         neighbor.body.replace(/\s+/gu, " ").trim().slice(0, 180);
-      const line = `- **${neighbor.title}** (\`${neighbor.path}\`) [link_neighbor]${summary ? `: ${summary}` : ""}`;
+      const badge =
+        entry.relation === "link"
+          ? "link_neighbor"
+          : `link_neighbor:${entry.relation}`;
+      const line = `- **${neighbor.title}** (\`${neighbor.path}\`) [${badge}]${summary ? `: ${summary}` : ""}`;
       const sectionPreview = `## Related Neighbor Pages\n\n${[...neighborLines, line].join("\n")}`;
       const candidateText = currentText
         ? `${currentText}\n\n${sectionPreview}`
@@ -1026,6 +1338,8 @@ export async function packLocalOkfContext(
         title: neighbor.title,
         ...(neighbor.description ? { description: neighbor.description } : {}),
         reason: "link_neighbor",
+        relation: entry.relation,
+        weight: entry.weight,
       });
     }
 

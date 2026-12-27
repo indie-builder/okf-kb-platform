@@ -675,10 +675,19 @@ export function createWikiPageWorkerMcpServer(
         }
         await ports.writePage(normalizedAssignedPath, args.markdown);
         hooks?.onPageWritten?.(normalizedAssignedPath, args.markdown);
+        const lintWarnings = ports.lintPage
+          ? await ports.lintPage(normalizedAssignedPath, args.markdown)
+          : undefined;
         return toJsonToolResult({
           written: true,
           path: normalizedAssignedPath,
           bytes: Buffer.byteLength(args.markdown, "utf8"),
+          ...(lintWarnings !== undefined
+            ? {
+                ...(lintWarnings.length > 0 ? { lintWarnings } : {}),
+                needsRepair: lintWarnings.length > 0,
+              }
+            : {}),
         });
       } catch (error) {
         return toErrorToolResult("write_page_failed", getErrorMessage(error));

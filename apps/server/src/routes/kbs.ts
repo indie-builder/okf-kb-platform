@@ -73,6 +73,26 @@ const PageClaimsBodySchema = z.object({
   operations: z.array(ClaimOperationSchema).min(1),
 });
 
+const CheckDuplicateBodySchema = z.object({
+  path: z.string().min(1).max(1000).optional(),
+  title: z.string().trim().min(1).max(500),
+  markdown: z.string(),
+  threshold: z.number().min(0).max(1).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+
+const CreateProposalBodySchema = CreateProposalInputSchema.extend({
+  blockOnDlp: z.boolean().optional(),
+});
+
+const FactSweepBodySchema = z.object({
+  targetPath: z.string().min(1).max(1000),
+  staleClaim: z.string().min(1).max(2000),
+  newFact: z.string().min(1).max(2000),
+  applyAsProposals: z.boolean().optional(),
+  summary: z.string().max(400).optional(),
+});
+
 export function createKbRoutes(kbService: KbService) {
   const routes = new Hono<{ Variables: AppVariables }>();
 
@@ -248,6 +268,17 @@ export function createKbRoutes(kbService: KbService) {
     return c.json(result);
   });
 
+  routes.post("/kbs/:kbId/pages/check-duplicate", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = CheckDuplicateBodySchema.parse(body);
+    const result = await kbService.checkDuplicatePages(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result);
+  });
+
   routes.delete("/kbs/:kbId/pages/content", async (c) => {
     const pagePath = c.req.query("path");
     if (!pagePath) {
@@ -334,6 +365,30 @@ export function createKbRoutes(kbService: KbService) {
     return c.json(graph);
   });
 
+  routes.get("/kbs/:kbId/lint", async (c) => {
+    const kbId = c.req.param("kbId");
+    const actor = c.get("principal") ?? c.get("auth");
+    const { etag } = await kbService.computeKbEtag(actor, kbId, "lint");
+    c.header("ETag", etag);
+    c.header("Cache-Control", "private, no-cache");
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      return c.body(null, 304);
+    }
+    const report = await kbService.lintKnowledgeBase(actor, kbId);
+    return c.json(report);
+  });
+
+  routes.post("/kbs/:kbId/facts/sweep", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = FactSweepBodySchema.parse(body);
+    const result = await kbService.runFactSweep(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result, result.createdProposals.length > 0 ? 201 : 200);
+  });
+
   routes.get("/kbs/:kbId/export/okf", async (c) => {
     const kbId = c.req.param("kbId");
     const actor = c.get("principal") ?? c.get("auth");
@@ -368,7 +423,7 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.post("/kbs/:kbId/proposals", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = CreateProposalInputSchema.parse(body);
+    const parsed = CreateProposalBodySchema.parse(body);
     const result = await kbService.createProposal(
       c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),

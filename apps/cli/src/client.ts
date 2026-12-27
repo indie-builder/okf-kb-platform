@@ -18,6 +18,7 @@ import {
   KbReadResponseSchema,
   KbSearchResponseSchema,
   KnowledgeBaseSchema,
+  OkfLintWarningSchema,
   OkfPageSchema,
   OkfPageSummarySchema,
   PageClaimsSchema,
@@ -65,6 +66,7 @@ import {
   type KbSearchMode,
   type KbSearchResponse,
   type KnowledgeBase,
+  type OkfLintWarningDto,
   type OkfPage,
   type OkfPageSummary,
   type PageDiff,
@@ -444,6 +446,113 @@ const GraphResponseSchema = z.looseObject({
 });
 
 export type GraphResponse = z.infer<typeof GraphResponseSchema>;
+
+const OkfWantedPageSchema = z.looseObject({
+  target: z.string().min(1),
+  count: z.number().int().nonnegative(),
+  referencedBy: z.array(z.string()).default([]),
+});
+
+export type OkfWantedPageDto = z.infer<typeof OkfWantedPageSchema>;
+
+const KbLintResponseSchema = z.looseObject({
+  pageCount: z.number().int().nonnegative(),
+  warnings: z.array(OkfLintWarningSchema),
+  wantedPages: z.array(OkfWantedPageSchema).default([]),
+});
+
+export interface KbLintResponse {
+  pageCount: number;
+  warnings: OkfLintWarningDto[];
+  wantedPages: OkfWantedPageDto[];
+}
+
+const DuplicateCandidateSchema = z.looseObject({
+  path: z.string().min(1),
+  title: z.string(),
+  score: z.number(),
+  reasons: z.array(z.string()).default([]),
+});
+
+export type DuplicateCandidateDto = z.infer<typeof DuplicateCandidateSchema>;
+
+const CheckDuplicateResponseSchema = z.looseObject({
+  kbId: z.string().min(1).optional(),
+  hasDuplicates: z.boolean(),
+  candidates: z.array(DuplicateCandidateSchema),
+});
+
+export type CheckDuplicateResponse = z.infer<
+  typeof CheckDuplicateResponseSchema
+>;
+
+export interface CheckDuplicatePayload {
+  path?: string;
+  title: string;
+  markdown: string;
+  threshold?: number;
+  limit?: number;
+}
+
+const FactSweepPlannedEditSchema = z.looseObject({
+  path: z.string().min(1),
+  classification: z.enum(["authoritative", "restatement"]),
+  matchCount: z.number().int().nonnegative(),
+  baseVersionHash: z.string().optional(),
+  diffText: z.string().optional(),
+});
+
+export type FactSweepPlannedEditDto = z.infer<
+  typeof FactSweepPlannedEditSchema
+>;
+
+const FactSweepHistoricalRecordSchema = z.looseObject({
+  path: z.string().min(1),
+  reason: z.string().min(1),
+  matchCount: z.number().int().nonnegative(),
+});
+
+export type FactSweepHistoricalRecordDto = z.infer<
+  typeof FactSweepHistoricalRecordSchema
+>;
+
+const FactSweepCreatedProposalSchema = z.looseObject({
+  id: z.string().min(1),
+  path: z.string().min(1),
+  status: z.string().min(1).optional(),
+  classification: z.enum(["authoritative", "restatement"]).optional(),
+  summary: z.string().optional(),
+});
+
+export type FactSweepCreatedProposalDto = z.infer<
+  typeof FactSweepCreatedProposalSchema
+>;
+
+const FactSweepResponseSchema = z.looseObject({
+  kbId: z.string().min(1).optional(),
+  applied: z.boolean().default(false),
+  targetPath: z.string().min(1),
+  targetTitle: z.string().optional(),
+  staleClaim: z.string(),
+  newFact: z.string(),
+  totalScanned: z.number().int().nonnegative().default(0),
+  totalAffected: z.number().int().nonnegative().default(0),
+  authoritative: FactSweepPlannedEditSchema.nullable().optional(),
+  restatements: z.array(FactSweepPlannedEditSchema).optional(),
+  plannedEdits: z.array(FactSweepPlannedEditSchema).default([]),
+  historicalPreserved: z.array(FactSweepHistoricalRecordSchema).default([]),
+  createdProposals: z.array(FactSweepCreatedProposalSchema).default([]),
+});
+
+export type FactSweepResponse = z.infer<typeof FactSweepResponseSchema>;
+
+export interface FactSweepPayload {
+  targetPath: string;
+  staleClaim: string;
+  newFact: string;
+  applyAsProposals?: boolean;
+  summary?: string;
+}
 
 const WireCitationSchema = z
   .looseObject({
@@ -1880,6 +1989,49 @@ export class OkfKbClient {
       },
     );
     return data.proposal;
+  }
+
+  async lintKb(kbId: string): Promise<KbLintResponse> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/lint`,
+      KbLintResponseSchema,
+      { method: "GET" },
+    );
+    return {
+      pageCount: data.pageCount,
+      warnings: data.warnings,
+      wantedPages: data.wantedPages,
+    };
+  }
+
+  async checkDuplicate(
+    kbId: string,
+    payload: CheckDuplicatePayload,
+  ): Promise<CheckDuplicateResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/check-duplicate`,
+      CheckDuplicateResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  async factSweep(
+    kbId: string,
+    payload: FactSweepPayload,
+  ): Promise<FactSweepResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/facts/sweep`,
+      FactSweepResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
   }
 }
 

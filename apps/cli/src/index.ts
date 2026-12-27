@@ -12,6 +12,7 @@ import {
 import { compileCommand } from "./commands/compile.js";
 import { contextCommand } from "./commands/context.js";
 import { doctorCommand } from "./commands/doctor.js";
+import { factSweepCommand } from "./commands/fact-sweep.js";
 import { initCommand } from "./commands/init.js";
 import { kbCommand } from "./commands/kb.js";
 import { mcpCommand } from "./commands/mcp.js";
@@ -48,13 +49,15 @@ Commands:
   workspace  list | create <name> | use <wsId> | api-key <list|create|revoke>
   api-key    list | create <name> | revoke <keyId>
              Manage workspace API keys
-  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | reindex [kbId]
+  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | lint [kbId] | reindex [kbId]
   source     list | sync <sourceId> | chunks <sourceId> | delete <sourceId>
              Manage knowledge base data sources
   page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path>
              Manage OKF wiki pages and Git revision history
   proposal   create <pagePath> | list | approve <proposalId> | reject <proposalId>
              Submit and review OKF page revision proposals
+  fact-sweep --target <path> --stale <oldClaim> --new <newFact> [--kb <kbId>] [--propose] [--summary <text>] [--json]
+             Tri-state fact sweep (authoritative in-place, restatement link refactor, historical preserved)
   verify     --diff [range] [--kb <kbId>] [--files <csv>] [--fail-on-drift] [--prompt] [--json]
              Check local git changes for claim/source drift against the knowledge base
   push       <fileOrDir> [--kb <kbId>] [--max-size <size>] [--concurrency <n>] [--dry-run] [--compile]
@@ -108,6 +111,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   source: sourceCommand,
   page: pageCommand,
   proposal: proposalCommand,
+  "fact-sweep": factSweepCommand,
   verify: verifyCommand,
   push: pushCommand,
   compile: compileCommand,

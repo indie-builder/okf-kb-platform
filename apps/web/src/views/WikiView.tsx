@@ -76,6 +76,11 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
   Dialog,
   DialogBackdrop,
   DialogClose,
@@ -134,6 +139,7 @@ import {
 } from "@/components/ui/tree";
 import { WikiHistoryDrawer } from "@/components/WikiHistoryDrawer";
 import { usePermissions } from "@/lib/auth-context";
+import { lintOkfClientDraft } from "@/lib/okf-client-lint";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -460,6 +466,7 @@ export function WikiView({
   const [editLayoutMode, setEditLayoutMode] = useState<EditLayoutMode>("split");
   const [draftMarkdown, setDraftMarkdown] = useState("");
   const [debouncedDraft, setDebouncedDraft] = useState("");
+  const [draftLintOpen, setDraftLintOpen] = useState(false);
   const [commitMessage, setCommitMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveConflict, setSaveConflict] = useState<{
@@ -518,10 +525,14 @@ export function WikiView({
     return () => media.removeEventListener("change", onChange);
   }, []);
 
+  const isEditing = mode === "edit";
+  const draftWarnings = useMemo(
+    () => (isEditing ? lintOkfClientDraft(draftMarkdown) : []),
+    [isEditing, draftMarkdown],
+  );
+
   const isDirty =
-    mode === "edit" &&
-    currentPage !== null &&
-    draftMarkdown !== currentPage.markdown;
+    isEditing && currentPage !== null && draftMarkdown !== currentPage.markdown;
 
   const runWithDirtyGuard = useCallback(
     (action: () => void) => {
@@ -2443,6 +2454,51 @@ export function WikiView({
                   </SegmentedControlItem>
                 </SegmentedControl>
               </div>
+
+              {draftWarnings.length > 0 && (
+                <Collapsible
+                  open={draftLintOpen}
+                  onOpenChange={setDraftLintOpen}
+                  className="shrink-0 rounded-none border-x-0 border-t-0 border-b border-[#EAECEF] bg-[#FFFBEB]/60"
+                >
+                  <CollapsibleTrigger className="justify-between px-4 py-1.5 text-[12px] font-normal text-[#9A4A00] hover:bg-[#FEF3C7]/40">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <AlertTriangle
+                        size={12}
+                        className="shrink-0 text-[#D97706]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        保存前校验：发现 {draftWarnings.length} 项待处理（DLP /
+                        Mermaid / 格式）
+                      </span>
+                    </span>
+                    <ChevronRight
+                      size={13}
+                      className={cn(
+                        "shrink-0 text-[#B45309] transition-transform duration-150",
+                        draftLintOpen && "rotate-90",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel className="max-h-[160px] overflow-y-auto border-t border-[#F3E8D2] bg-white px-4 py-2">
+                    <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                      {draftWarnings.map((warning, index) => (
+                        <li
+                          key={`${warning.code}-${index}`}
+                          className="flex items-start gap-2 text-[12px] leading-snug text-[#4B5563]"
+                        >
+                          <span className="mt-0.5 shrink-0 rounded bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[10.5px] text-[#9A4A00]">
+                            {warning.code}
+                          </span>
+                          <span>{warning.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </CollapsiblePanel>
+                </Collapsible>
+              )}
 
               {editLayoutMode === "split" ? (
                 <ResizablePanelGroup

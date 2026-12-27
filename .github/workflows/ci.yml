@@ -39,6 +39,12 @@ jobs:
       - name: Build
         run: bun run build
 
+      - name: Architecture & contract guard
+        run: bun scripts/arch-guard.ts
+
+      - name: Offline retrieval evaluation
+        run: bun run eval:retrieval
+
       - name: Test Python docreader service
         working-directory: services/docreader
         run: |

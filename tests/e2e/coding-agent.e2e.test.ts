@@ -676,7 +676,7 @@ Only principals allowed on KB B can read this token specification.
     expect(forbiddenPack.status).toBe(403);
   });
 
-  test("Full MCP protocol over /mcp: 18 tools, 4 resource templates, 4 prompts, and unauthorized KB rejection", async () => {
+  test("Full MCP protocol over /mcp: 20 tools, 4 resource templates, 5 prompts, and unauthorized KB rejection", async () => {
     const toolsListRes = await mcpRpc(baseUrl, kbAOnlyKey, "tools/list");
     expect(toolsListRes.status).toBe(200);
     const toolNames = asArray(asRecord(toolsListRes.json?.result).tools)
@@ -686,8 +686,10 @@ Only principals allowed on KB B can read this token specification.
       "kb_ask",
       "kb_begin",
       "kb_check_diff",
+      "kb_check_duplicate",
       "kb_compile_status",
       "kb_context",
+      "kb_fact_sweep",
       "kb_finish",
       "kb_ingest_source",
       "kb_inspect_page_claims",
@@ -853,6 +855,7 @@ Only principals allowed on KB B can read this token specification.
       "kb-orient-task",
       "kb-review-diff",
       "kb-update-docs",
+      "okf_distill_session",
     ]);
 
     const promptCalls: Array<{
@@ -882,6 +885,14 @@ Only principals allowed on KB B can read this token specification.
           kbId: kbAId,
         },
       },
+      {
+        name: "okf_distill_session",
+        arguments: {
+          kbId: kbAId,
+          topic: "Token Rotation Policy",
+          findingsSummary: "Session tokens now rotate on every refresh.",
+        },
+      },
     ];
     for (const promptCall of promptCalls) {
       const promptRes = await mcpRpc(
@@ -896,7 +907,12 @@ Only principals allowed on KB B can read this token specification.
       );
       expect(messages.length).toBeGreaterThan(0);
       const content = asRecord(messages[0]?.content);
-      expect(String(content.text ?? "").length).toBeGreaterThan(40);
+      const text = String(content.text ?? "");
+      expect(text.length).toBeGreaterThan(40);
+      if (promptCall.name === "okf_distill_session") {
+        expect(text).toContain("kb_check_duplicate");
+        expect(text).toContain("kb_propose_page");
+      }
     }
   });
 
@@ -1346,6 +1362,7 @@ flowchart TD
       "kb-orient-task",
       "kb-review-diff",
       "kb-update-docs",
+      "okf_distill_session",
     ];
 
     const agentToolsRes = await mcpRpc(
@@ -1361,6 +1378,7 @@ flowchart TD
       .sort();
     expect(agentToolNames).toEqual([
       "kb_check_diff",
+      "kb_check_duplicate",
       "kb_context",
       "kb_propose_page",
       "kb_read_batch",
@@ -1449,7 +1467,7 @@ flowchart TD
       "?profile=full",
     );
     expect(fullToolsRes.status).toBe(200);
-    expect(asArray(asRecord(fullToolsRes.json?.result).tools)).toHaveLength(18);
+    expect(asArray(asRecord(fullToolsRes.json?.result).tools)).toHaveLength(20);
 
     const headerAgentRes = await mcpRpc(
       baseUrl,
@@ -1465,6 +1483,7 @@ flowchart TD
       .sort();
     expect(headerToolNames).toEqual([
       "kb_check_diff",
+      "kb_check_duplicate",
       "kb_context",
       "kb_propose_page",
       "kb_read_batch",
@@ -2601,5 +2620,641 @@ CHECKPOINT_SENTINEL_UNTOUCHED
       expect(entry.profile).toBe("agent");
       expect(String(entry.endpointUrl)).toContain("profile=agent");
     }
+  });
+
+  test("Wave E/F: lifecycle demotion (0.4x) and typed epistemic graph context pack", async () => {
+    const kbRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "Epistemic Lifecycle KB",
+          description: "KB for lifecycle demotion and typed epistemic graph",
+          mode: "code",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const epistemicKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const pagesToSeed = [
+      {
+        path: "architecture/auth-v2.md",
+        markdown: `---
+type: 架构设计
+title: Auth V2 Rotation Contract
+description: Active epistemicTokenRotation architecture using Ed25519 keys.
+status: stable
+---
+
+# Auth V2 Rotation Contract
+
+## Token Rotation
+
+The epistemicTokenRotation service rotates Ed25519 signing keys every 24 hours.
+`,
+      },
+      {
+        path: "architecture/auth-v1.md",
+        markdown: `---
+type: 架构设计
+title: Auth V1 Legacy Rotation
+description: Deprecated epistemicTokenRotation design superseded by Auth V2.
+status: deprecated
+superseded_by: architecture/auth-v2.md
+---
+
+# Auth V1 Legacy Rotation
+
+## Legacy Token Rotation
+
+The epistemicTokenRotation v1 service used static HMAC keys for epistemicTokenRotation checks.
+`,
+      },
+      {
+        path: "architecture/auth-conflict.md",
+        markdown: `---
+type: 架构设计
+title: Auth Contradicting Notes
+description: Conflicting notes about signing key expiry windows.
+status: draft
+contradicts:
+  - architecture/auth-v2.md
+---
+
+# Auth Contradicting Notes
+
+## Conflicting Expiry
+
+Claims signing keys never expire in production clusters, opposing the active policy.
+`,
+      },
+    ];
+
+    for (const page of pagesToSeed) {
+      const writeRes = await httpRequest(
+        baseUrl,
+        `/api/v1/kbs/${epistemicKbId}/pages/content`,
+        {
+          method: "PUT",
+          cookie: ownerCookie,
+          origin: baseUrl,
+          body: {
+            path: page.path,
+            markdown: page.markdown,
+            message: `Seed ${page.path}`,
+          },
+        },
+      );
+      expect(writeRes.status).toBe(200);
+    }
+
+    const searchRes = await httpRequest(baseUrl, "/api/v1/search", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: epistemicKbId,
+        query: "epistemicTokenRotation",
+        mode: "bm25",
+      },
+    });
+    expect(searchRes.status).toBe(200);
+    const hits = asArray(searchRes.json?.results).map(asRecord);
+    const v2Idx = hits.findIndex(
+      (hit) => hit.page === "architecture/auth-v2.md",
+    );
+    const v1Idx = hits.findIndex(
+      (hit) => hit.page === "architecture/auth-v1.md",
+    );
+    expect(v2Idx).toBeGreaterThanOrEqual(0);
+    expect(v1Idx).toBeGreaterThan(v2Idx);
+    expect(Number(hits[v2Idx]?.score)).toBeGreaterThan(
+      Number(hits[v1Idx]?.score),
+    );
+    expect(hits[v1Idx]?.status).toBe("deprecated");
+    expect(String(hits[v1Idx]?.supersededBy ?? "")).toContain(
+      "architecture/auth-v2",
+    );
+
+    const packRes = await httpRequest(baseUrl, "/api/v1/context/pack", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: epistemicKbId,
+        query: "epistemicTokenRotation",
+        includeGraphNeighbors: true,
+        includeProvenance: true,
+        maxTokens: 6000,
+      },
+    });
+    expect(packRes.status).toBe(200);
+    const matched = asArray(packRes.json?.matchedPages).map(asRecord);
+    const neighbors = asArray(packRes.json?.neighborPages).map(asRecord);
+    const warnings = asArray(packRes.json?.warnings).map(String);
+
+    const v1Matched = matched.find(
+      (entry) => entry.page === "architecture/auth-v1.md",
+    );
+    expect(v1Matched).toBeDefined();
+    expect(v1Matched?.epistemicAlert).toBe("supersedes");
+    expect(v1Matched?.relation).toBe("supersedes");
+
+    const v2Matched = matched.find(
+      (entry) => entry.page === "architecture/auth-v2.md",
+    );
+    expect(v2Matched).toBeDefined();
+    expect(v2Matched?.epistemicAlert).toBe("supersedes");
+
+    const conflictNeighbor = neighbors.find(
+      (entry) => entry.page === "architecture/auth-conflict.md",
+    );
+    expect(conflictNeighbor).toBeDefined();
+    expect(conflictNeighbor?.relation).toBe("contradicts");
+    expect(conflictNeighbor?.epistemicAlert).toBe("contradicts");
+
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes("[deprecated]") &&
+          w.includes("architecture/auth-v1.md") &&
+          w.includes("architecture/auth-v2.md"),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some(
+        (w) =>
+          w.includes("[contradicts]") &&
+          w.includes("architecture/auth-conflict.md"),
+      ),
+    ).toBe(true);
+  });
+
+  test("Wave E/F: pre-write duplicate guard over REST and MCP kb_check_duplicate", async () => {
+    const overlappingDraft = {
+      title: "Authentication Flow",
+      markdown: buildAuthPageMarkdown({ status: "draft" }),
+    };
+
+    const restDupRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbAId}/pages/check-duplicate`,
+      {
+        method: "POST",
+        token: kbAOnlyKey,
+        body: overlappingDraft,
+      },
+    );
+    expect(restDupRes.status).toBe(200);
+    expect(restDupRes.json?.hasDuplicates).toBe(true);
+    const restCandidates = asArray(restDupRes.json?.candidates).map(asRecord);
+    expect(
+      restCandidates.some((candidate) => candidate.path === authPagePath),
+    ).toBe(true);
+
+    const mcpDupCall = await mcpRpc(baseUrl, kbAOnlyKey, "tools/call", {
+      name: "kb_check_duplicate",
+      arguments: {
+        kbId: kbAId,
+        ...overlappingDraft,
+      },
+    });
+    expect(mcpDupCall.status).toBe(200);
+    const mcpDupPayload = parseToolPayload(mcpDupCall.json);
+    expect(mcpDupPayload.hasDuplicates).toBe(true);
+    expect(
+      asArray(mcpDupPayload.candidates)
+        .map(asRecord)
+        .some((candidate) => candidate.path === authPagePath),
+    ).toBe(true);
+
+    const unrelatedDraft = {
+      title: "Quantum Telemetry Cooling",
+      markdown: `---
+type: 业务概念
+title: Quantum Telemetry Cooling
+description: Cryogenic helium loop calibration for optical sensors.
+status: draft
+---
+
+# Quantum Telemetry Cooling
+
+## Cryostat Calibration
+
+Helium pressure sensors stabilize superconducting coils at 4.2 Kelvin.
+`,
+    };
+
+    const restUniqueRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbAId}/pages/check-duplicate`,
+      {
+        method: "POST",
+        token: kbAOnlyKey,
+        body: unrelatedDraft,
+      },
+    );
+    expect(restUniqueRes.status).toBe(200);
+    expect(restUniqueRes.json?.hasDuplicates).toBe(false);
+    expect(asArray(restUniqueRes.json?.candidates)).toHaveLength(0);
+
+    const mcpUniqueCall = await mcpRpc(baseUrl, kbAOnlyKey, "tools/call", {
+      name: "kb_check_duplicate",
+      arguments: {
+        kbId: kbAId,
+        ...unrelatedDraft,
+      },
+    });
+    expect(mcpUniqueCall.status).toBe(200);
+    const mcpUniquePayload = parseToolPayload(mcpUniqueCall.json);
+    expect(mcpUniquePayload.hasDuplicates).toBe(false);
+    expect(asArray(mcpUniquePayload.candidates)).toHaveLength(0);
+  });
+
+  test("Wave E/F: strict OKF linter (/lint) and DLP proposal gate (blockOnDlp true vs false)", async () => {
+    const kbRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "Strict Lint & DLP KB",
+          description: "KB for strict OKF linter and DLP proposal gate",
+          mode: "docs",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const lintKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const leakedToken = "ghp_0123456789abcdefghij0123456789abcd";
+    const noisyMarkdown = `---
+type: 架构设计
+title: Strict Lint Target
+description: Page exercising DLP, stale verification, table escaped pipe, and wanted pages.
+status: draft
+generated:
+  by: okf-kb/compiler
+  at: "2026-06-15T12:00:00Z"
+verified:
+  - by: reviewer@okf.test
+    at: "2026-06-01T08:00:00Z"
+---
+
+# Strict Lint Target
+
+## Hygiene Violations
+
+Local file path: /Users/alice/secret/config.env
+Token sample: ${leakedToken}
+See missing spec: [Wanted Spec](../specs/wanted-target.md)
+
+| Column | Reference |
+| --- | --- |
+| Auth | [[Auth Spec\\|Alias]] |
+`;
+
+    const writeRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${lintKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          path: "architecture/lint-target.md",
+          markdown: noisyMarkdown,
+          message: "Seed lint target page",
+        },
+      },
+    );
+    expect(writeRes.status).toBe(200);
+
+    const lintRes = await httpRequest(baseUrl, `/api/v1/kbs/${lintKbId}/lint`, {
+      token: fullApiKey,
+    });
+    expect(lintRes.status).toBe(200);
+    const warnings = asArray(lintRes.json?.warnings).map(asRecord);
+    const warningCodes = new Set(warnings.map((w) => String(w.code)));
+    expect(warningCodes.has("dlp_leak")).toBe(true);
+    expect(warningCodes.has("stale_verification")).toBe(true);
+    expect(warningCodes.has("table_escaped_pipe")).toBe(true);
+    const wantedPages = asArray(lintRes.json?.wantedPages).map(asRecord);
+    expect(
+      wantedPages.some((entry) => entry.target === "specs/wanted-target.md"),
+    ).toBe(true);
+
+    const dlpProposalMarkdown = `---
+type: 运维手册
+title: Secret Leak Draft
+description: Proposal containing local path and token.
+status: draft
+---
+
+# Secret Leak Draft
+
+## Credentials
+
+Inspect /Users/alice/secret and token ${leakedToken}.
+`;
+
+    const blockedProposalRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${lintKbId}/proposals`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          path: "runbooks/secret-draft.md",
+          markdown: dlpProposalMarkdown,
+          summary: "Should be blocked by DLP guard",
+          blockOnDlp: true,
+        },
+      },
+    );
+    expect(blockedProposalRes.status).toBe(422);
+    const blockedError = asRecord(blockedProposalRes.json?.error);
+    expect(String(blockedError.message)).toContain("dlp_violation");
+    expect(asRecord(blockedError.details).reason).toBe("dlp_violation");
+
+    const allowedProposalRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${lintKbId}/proposals`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          path: "runbooks/secret-draft.md",
+          markdown: dlpProposalMarkdown,
+          summary: "Allowed when blockOnDlp is false",
+          blockOnDlp: false,
+        },
+      },
+    );
+    expect(allowedProposalRes.status).toBe(201);
+    const allowedProposal = asRecord(allowedProposalRes.json?.proposal);
+    const proposalWarnings = asArray(allowedProposal.lintWarnings).map(
+      asRecord,
+    );
+    expect(proposalWarnings.some((w) => w.code === "dlp_leak")).toBe(true);
+  });
+
+  test("Wave E/F: tri-state fact sweep (REST & MCP dry-run + applyAsProposals)", async () => {
+    const kbRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "Tri-State Fact Sweep KB",
+          description:
+            "KB verifying authoritative, restatement, and historical sweep",
+          mode: "docs",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const sweepKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const staleClaim = "Session timeout is 15 minutes";
+    const newFact = "Session timeout is 45 minutes";
+    const authoritativePath = "architecture/session-policy.md";
+    const restatementPath = "runbooks/session-ops.md";
+    const historicalPath = "archive/2025-old.md";
+
+    const sweepPages = [
+      {
+        path: authoritativePath,
+        markdown: `---
+type: 架构设计
+title: Session Policy
+description: Authoritative session lifetime specification.
+status: stable
+---
+
+# Session Policy
+
+## Timeout Rule
+
+${staleClaim} across all authenticated API sessions.
+`,
+      },
+      {
+        path: restatementPath,
+        markdown: `---
+type: 运维手册
+title: Session Operations Runbook
+description: Living operations guide referencing session timeouts.
+status: draft
+---
+
+# Session Operations Runbook
+
+## Triage Checks
+
+Remember that ${staleClaim} when diagnosing unexpected logouts.
+`,
+      },
+      {
+        path: historicalPath,
+        markdown: `---
+type: 历史归档
+title: 2025 Legacy Session Incident
+description: Historical incident record that must never be edited.
+status: deprecated
+---
+
+# 2025 Legacy Session Incident
+
+## Postmortem
+
+At the time of the incident, ${staleClaim}.
+`,
+      },
+    ];
+
+    for (const page of sweepPages) {
+      const res = await httpRequest(
+        baseUrl,
+        `/api/v1/kbs/${sweepKbId}/pages/content`,
+        {
+          method: "PUT",
+          cookie: ownerCookie,
+          origin: baseUrl,
+          body: {
+            path: page.path,
+            markdown: page.markdown,
+            message: `Seed ${page.path}`,
+          },
+        },
+      );
+      expect(res.status).toBe(200);
+    }
+
+    const dryRunRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${sweepKbId}/facts/sweep`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          targetPath: authoritativePath,
+          staleClaim,
+          newFact,
+          applyAsProposals: false,
+        },
+      },
+    );
+    expect(dryRunRes.status).toBe(200);
+    expect(dryRunRes.json?.applied).toBe(false);
+    expect(asRecord(dryRunRes.json?.authoritative).path).toBe(
+      authoritativePath,
+    );
+    const dryRestatements = asArray(dryRunRes.json?.restatements).map(asRecord);
+    expect(dryRestatements.map((item) => item.path)).toEqual([restatementPath]);
+    const dryHistorical = asArray(dryRunRes.json?.historicalPreserved).map(
+      asRecord,
+    );
+    expect(dryHistorical.map((item) => item.path)).toEqual([historicalPath]);
+    expect(asArray(dryRunRes.json?.createdProposals)).toHaveLength(0);
+
+    const mcpDryRun = await mcpRpc(baseUrl, fullApiKey, "tools/call", {
+      name: "kb_fact_sweep",
+      arguments: {
+        kbId: sweepKbId,
+        targetPath: authoritativePath,
+        staleClaim,
+        newFact,
+        applyAsProposals: false,
+      },
+    });
+    expect(mcpDryRun.status).toBe(200);
+    const mcpDryPayload = parseToolPayload(mcpDryRun.json);
+    expect(mcpDryPayload.applied).toBe(false);
+    expect(asRecord(mcpDryPayload.authoritative).path).toBe(authoritativePath);
+    expect(asArray(mcpDryPayload.restatements)).toHaveLength(1);
+    expect(asArray(mcpDryPayload.historicalPreserved)).toHaveLength(1);
+    expect(asArray(mcpDryPayload.createdProposals)).toHaveLength(0);
+
+    const proposalsBefore = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${sweepKbId}/proposals`,
+      { token: fullApiKey },
+    );
+    expect(proposalsBefore.status).toBe(200);
+    expect(asArray(proposalsBefore.json?.items)).toHaveLength(0);
+
+    const applyRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${sweepKbId}/facts/sweep`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          targetPath: authoritativePath,
+          staleClaim,
+          newFact,
+          applyAsProposals: true,
+        },
+      },
+    );
+    expect(applyRes.status).toBe(201);
+    expect(applyRes.json?.applied).toBe(true);
+    const createdProposals = asArray(applyRes.json?.createdProposals).map(
+      asRecord,
+    );
+    expect(createdProposals).toHaveLength(2);
+    const authProposal = createdProposals.find(
+      (p) => p.classification === "authoritative",
+    );
+    const restatementProposal = createdProposals.find(
+      (p) => p.classification === "restatement",
+    );
+    expect(authProposal?.path).toBe(authoritativePath);
+    expect(String(authProposal?.diffText)).toContain(newFact);
+    expect(restatementProposal?.path).toBe(restatementPath);
+    expect(String(restatementProposal?.diffText)).toContain(
+      "../architecture/session-policy.md",
+    );
+    expect(createdProposals.some((p) => p.path === historicalPath)).toBe(false);
+    const appliedHistorical = asArray(applyRes.json?.historicalPreserved).map(
+      asRecord,
+    );
+    expect(appliedHistorical.map((item) => item.path)).toEqual([
+      historicalPath,
+    ]);
+
+    const historicalAfter = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${sweepKbId}/pages/content?path=${encodeURIComponent(historicalPath)}`,
+      { token: fullApiKey },
+    );
+    expect(historicalAfter.status).toBe(200);
+    expect(String(asRecord(historicalAfter.json?.page).markdown)).toContain(
+      staleClaim,
+    );
+  });
+
+  test("Wave E/F + Shift-Left CLI smoke checks: init --hook pre-push --dry-run --json, fact-sweep --help, kb --help", async () => {
+    const cliRepoDir = createTempDir("okfkb-cli-wave-ef-");
+    const cliConfigDir = createTempDir("okfkb-cli-wave-ef-cfg-");
+    const cliEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) cliEnv[k] = v;
+    }
+    cliEnv.OKFKB_CONFIG_DIR = cliConfigDir;
+    cliEnv.OKFKB_API_URL = baseUrl;
+    cliEnv.OKFKB_API_KEY = kbAOnlyKey;
+
+    const runCli = async (args: string[]) => {
+      const proc = Bun.spawn(["node", CLI_DIST_ENTRY, ...args], {
+        cwd: cliRepoDir,
+        env: cliEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      return { exitCode, stdout, stderr };
+    };
+
+    const initHookRes = await runCli([
+      "init",
+      "--kb",
+      kbAId,
+      "--hook",
+      "pre-push",
+      "--dry-run",
+      "--json",
+    ]);
+    expect(initHookRes.exitCode).toBe(0);
+    const initHookJson = JSON.parse(initHookRes.stdout) as Record<
+      string,
+      unknown
+    >;
+    expect(initHookJson.dryRun).toBe(true);
+    const hooks = asArray(initHookJson.hooks).map(asRecord);
+    expect(hooks.some((h) => h.hook === "pre-push")).toBe(true);
+
+    const factSweepHelp = await runCli(["fact-sweep", "--help"]);
+    expect(factSweepHelp.exitCode).toBe(0);
+    expect(factSweepHelp.stdout).toContain("okfkb fact-sweep");
+    expect(factSweepHelp.stdout).toContain("--propose");
+
+    const kbHelp = await runCli(["kb", "--help"]);
+    expect(kbHelp.exitCode).toBe(0);
+    expect(kbHelp.stdout).toContain("lint");
   });
 });

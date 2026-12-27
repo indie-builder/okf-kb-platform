@@ -58,7 +58,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       {
         name: "MCP",
         description:
-          "Remote Streamable HTTP Model Context Protocol endpoint (18 tools with agent, read, and full profiles)",
+          "Remote Streamable HTTP Model Context Protocol endpoint (20 tools with agent, read, and full profiles, 4 resources, and 5 prompts)",
       },
     ],
     components: {
@@ -386,6 +386,83 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             totalAffectedPages: { type: "integer" },
             totalAffectedClaims: { type: "integer" },
             repairPrompt: { type: "string" },
+          },
+        },
+        OkfBundleLintReport: {
+          type: "object",
+          required: ["pageCount", "warnings", "wantedPages"],
+          properties: {
+            pageCount: { type: "integer" },
+            warnings: { type: "array", items: { type: "object" } },
+            wantedPages: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["target", "count", "referencedBy"],
+                properties: {
+                  target: { type: "string" },
+                  count: { type: "integer" },
+                  referencedBy: { type: "array", items: { type: "string" } },
+                },
+              },
+            },
+          },
+        },
+        CheckDuplicateResponse: {
+          type: "object",
+          required: ["kbId", "hasDuplicates", "candidates"],
+          properties: {
+            kbId: { type: "string" },
+            hasDuplicates: { type: "boolean" },
+            candidates: {
+              type: "array",
+              items: {
+                type: "object",
+                required: ["path", "title", "score", "reasons"],
+                properties: {
+                  path: { type: "string" },
+                  title: { type: "string" },
+                  score: { type: "number" },
+                  reasons: { type: "array", items: { type: "string" } },
+                },
+              },
+            },
+          },
+        },
+        FactSweepResponse: {
+          type: "object",
+          required: [
+            "kbId",
+            "applied",
+            "targetPath",
+            "targetTitle",
+            "staleClaim",
+            "newFact",
+            "totalScanned",
+            "totalAffected",
+            "authoritative",
+            "restatements",
+            "plannedEdits",
+            "historicalPreserved",
+            "createdProposals",
+          ],
+          properties: {
+            kbId: { type: "string" },
+            applied: { type: "boolean" },
+            targetPath: { type: "string" },
+            targetTitle: { type: "string" },
+            staleClaim: { type: "string" },
+            newFact: { type: "string" },
+            totalScanned: { type: "integer" },
+            totalAffected: { type: "integer" },
+            authoritative: { type: ["object", "null"] },
+            restatements: { type: "array", items: { type: "object" } },
+            plannedEdits: { type: "array", items: { type: "object" } },
+            historicalPreserved: { type: "array", items: { type: "object" } },
+            createdProposals: {
+              type: "array",
+              items: { $ref: "#/components/schemas/KbProposal" },
+            },
           },
         },
         ChatSession: {
@@ -1297,6 +1374,53 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           },
         },
       },
+      "/api/v1/kbs/{kbId}/pages/check-duplicate": {
+        post: {
+          tags: ["OKF Pages"],
+          summary:
+            "Pre-write duplicate guard checking candidate page title and Markdown against existing KB pages (kb:read)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["title", "markdown"],
+                  properties: {
+                    path: { type: "string" },
+                    title: { type: "string" },
+                    markdown: { type: "string" },
+                    threshold: { type: "number", minimum: 0, maximum: 1 },
+                    limit: { type: "integer", minimum: 1, maximum: 50 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Duplicate check candidates",
+              content: {
+                "application/json": {
+                  schema: {
+                    $ref: "#/components/schemas/CheckDuplicateResponse",
+                  },
+                },
+              },
+            },
+            "400": errorResponse,
+            "403": errorResponse,
+          },
+        },
+      },
       "/api/v1/kbs/{kbId}/pages/rollback": {
         post: {
           tags: ["OKF Pages"],
@@ -1315,7 +1439,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/api/v1/kbs/{kbId}/graph": {
         get: {
           tags: ["OKF Pages"],
-          summary: "Knowledge graph nodes and edges",
+          summary: "Knowledge graph nodes and typed epistemic edges",
           parameters: [
             {
               name: "kbId",
@@ -1325,6 +1449,84 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             },
           ],
           responses: { "200": { description: "WikiGraph" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/lint": {
+        get: {
+          tags: ["OKF Pages"],
+          summary:
+            "Run strict OKF bundle linter returning warnings (DLP, stale verification, Mermaid, broken links, orphans, escaped table pipes) and wantedPages",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "OKF bundle lint report",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/OkfBundleLintReport" },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/facts/sweep": {
+        post: {
+          tags: ["OKF Pages"],
+          summary:
+            "Plan or apply a tri-state fact sweep across authoritative and restatement pages while preserving historical pages (kb:read for dry-run, page:write for applyAsProposals: true)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["targetPath", "staleClaim", "newFact"],
+                  properties: {
+                    targetPath: { type: "string" },
+                    staleClaim: { type: "string" },
+                    newFact: { type: "string" },
+                    applyAsProposals: { type: "boolean" },
+                    summary: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Dry-run fact sweep plan",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/FactSweepResponse" },
+                },
+              },
+            },
+            "201": {
+              description: "Fact sweep applied and proposals created",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/FactSweepResponse" },
+                },
+              },
+            },
+            "400": errorResponse,
+            "403": errorResponse,
+          },
         },
       },
       "/api/v1/kbs/{kbId}/export/okf": {
@@ -1481,6 +1683,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
                     summary: { type: "string" },
                     baseVersionHash: { type: "string" },
                     claimOps: { type: "array", items: { type: "object" } },
+                    blockOnDlp: { type: "boolean" },
                   },
                 },
               },
@@ -1488,6 +1691,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           },
           responses: {
             "201": { description: "Proposal created" },
+            "422": errorResponse,
           },
         },
       },

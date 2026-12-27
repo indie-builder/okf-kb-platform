@@ -47,6 +47,8 @@ export const KbSearchResultSchema = z.object({
   sources: z.array(z.string().min(1)).optional(),
   sourceId: z.string().min(1).optional(),
   chunkIndex: z.number().int().nonnegative().optional(),
+  status: z.string().min(1).optional(),
+  supersededBy: z.string().min(1).optional(),
 });
 export type KbSearchResult = z.infer<typeof KbSearchResultSchema>;
 
@@ -256,6 +258,8 @@ export const ContextPackMatchedPageSchema = z.object({
   score: z.number(),
   sections: z.array(z.string().min(1)),
   trustStatus: CitationTrustStatusSchema.optional(),
+  relation: z.string().min(1).optional(),
+  epistemicAlert: z.enum(["supersedes", "contradicts"]).optional(),
 });
 export type ContextPackMatchedPage = z.infer<
   typeof ContextPackMatchedPageSchema
@@ -266,6 +270,8 @@ export const ContextPackNeighborPageSchema = z.object({
   page: z.string().min(1),
   title: z.string(),
   description: z.string().optional(),
+  relation: z.string().min(1).optional(),
+  epistemicAlert: z.enum(["supersedes", "contradicts"]).optional(),
 });
 export type ContextPackNeighborPage = z.infer<
   typeof ContextPackNeighborPageSchema

@@ -181,6 +181,12 @@ export interface WikiCompilerPorts {
   listExistingPages(): Promise<string[]>;
   readPage(path: string): Promise<string | null>;
   writePage(path: string, markdown: string): Promise<void>;
+  lintPage?: (
+    path: string,
+    markdown: string,
+  ) =>
+    | Promise<Array<{ code: string; message: string }>>
+    | Array<{ code: string; message: string }>;
   submitPlan(plan: WikiPlan): Promise<{ accepted: number }>;
   submitPage(
     input: SubmitPageInput,

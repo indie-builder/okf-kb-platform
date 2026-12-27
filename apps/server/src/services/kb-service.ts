@@ -21,16 +21,27 @@ import {
   createMapClaimsPreflightStore,
   createStorageVerificationPageStore,
   deserializeGeneratedProvenance,
+  detectDuplicatePages,
+  EPISTEMIC_EDGE_WEIGHTS,
   EvidenceResourceError,
   finalizeGeneratedProvenance,
   FsOkfStorage,
   hashConceptBody,
+  isDemotedOkfStatus,
   isExternalEvidenceUri,
+  LIFECYCLE_DEMOTION_MULTIPLIER,
   lintOkfBundle,
   lintOkfPage,
   listWikiConceptPaths,
   normalizeVirtualPath,
   OKF_VERSION,
+  planTriStateFactSweep,
+  type ClaimsVerificationEvent,
+  type DuplicateCandidate,
+  type EpistemicRelation,
+  type FactSweepHistoricalRecord,
+  type FrontmatterValidation,
+  type OkfBundleLintReport,
   type OkfLintWarning,
   type OkfStorageBackend,
   type ParsedHeadingSection,
@@ -47,9 +58,8 @@ import {
   synchronizeClaimSources,
   synchronizeWikiIndexes,
   validateOkfFrontmatter,
-  type ClaimsVerificationEvent,
-  type FrontmatterValidation,
   type WikiGraph,
+  type WikiNode,
 } from "@okf-kb/okf-core";
 import {
   type AddWorkspaceMemberInput,
@@ -93,6 +103,7 @@ import {
   type KbReadResponse,
   type KbSearchMode,
   type KbSearchResponse,
+  type KbSearchResult,
   type KnowledgeBase,
   type OkfActorEvent,
   type OkfPage,
@@ -147,6 +158,7 @@ import type {
   InspectedPageClaimsEntry,
 } from "./claims-service.js";
 import {
+  AppError,
   badRequest,
   conflict,
   errorMessage,
@@ -276,6 +288,56 @@ export interface WorkspaceOverview {
     apiKeyCount: number;
   };
   kbs: WorkspaceKbOverviewItem[];
+}
+
+export interface CheckDuplicatePagesInput {
+  path?: string;
+  title: string;
+  markdown: string;
+  threshold?: number;
+  limit?: number;
+}
+
+export interface CheckDuplicatePagesResponse {
+  kbId: string;
+  hasDuplicates: boolean;
+  candidates: DuplicateCandidate[];
+}
+
+export interface FactSweepInput {
+  targetPath: string;
+  staleClaim: string;
+  newFact: string;
+  applyAsProposals?: boolean;
+  summary?: string;
+}
+
+export interface FactSweepPlannedEdit {
+  path: string;
+  classification: "authoritative" | "restatement";
+  matchCount: number;
+  baseVersionHash?: string;
+  diffText: string;
+}
+
+export interface FactSweepCreatedProposal extends KbProposal {
+  classification: "authoritative" | "restatement";
+}
+
+export interface FactSweepResponse {
+  kbId: string;
+  applied: boolean;
+  targetPath: string;
+  targetTitle: string;
+  staleClaim: string;
+  newFact: string;
+  totalScanned: number;
+  totalAffected: number;
+  authoritative: FactSweepPlannedEdit | null;
+  restatements: FactSweepPlannedEdit[];
+  plannedEdits: FactSweepPlannedEdit[];
+  historicalPreserved: FactSweepHistoricalRecord[];
+  createdProposals: FactSweepCreatedProposal[];
 }
 
 export class KbService {
@@ -2074,17 +2136,224 @@ export class KbService {
     return buildOkfPage(relative, markdown);
   }
 
-  async getGraph(auth: AuthActor, kbId: string): Promise<WikiGraph> {
-    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+  private async getCachedGraphForKb(kb: KnowledgeBase): Promise<WikiGraph> {
     const versionTag = await this.getKbVersionTag(kb);
-    const cacheKey = `graph:${kbId}:${versionTag}`;
+    const cacheKey = `graph:${kb.id}:${versionTag}`;
     return this.cache.getOrSet(cacheKey, async () => {
-      const storage = this.storageManager.getKbStorage(kbId);
+      const storage = this.storageManager.getKbStorage(kb.id);
       return buildGraphFromStorage(storage, {
         rootName: kb.name,
         rootPath: "/",
       });
     });
+  }
+
+  private async applyLifecycleDemotion(
+    accessibleKbs: readonly KnowledgeBase[],
+    results: readonly KbSearchResult[],
+  ): Promise<KbSearchResult[]> {
+    const kbById = new Map(accessibleKbs.map((kb) => [kb.id, kb]));
+    const sectionKbIds = Array.from(
+      new Set(
+        results
+          .filter((hit) => hit.kind === "section")
+          .map((hit) => hit.kbId)
+          .filter((kbId) => kbById.has(kbId)),
+      ),
+    );
+    if (sectionKbIds.length === 0) {
+      return [...results];
+    }
+
+    const graphs = await Promise.all(
+      sectionKbIds.map(async (kbId) => {
+        const graph = await this.getCachedGraphForKb(kbById.get(kbId)!);
+        return [
+          kbId,
+          new Map<string, WikiNode>(graph.nodes.map((node) => [node.id, node])),
+        ] as const;
+      }),
+    );
+    const nodesByKbId = new Map(graphs);
+
+    return results
+      .map((hit) => {
+        if (hit.kind !== "section") return hit;
+        const nodeId = hit.page.replace(/^\/+/u, "").replace(/\.md$/iu, "");
+        const node = nodesByKbId.get(hit.kbId)?.get(nodeId);
+        if (!node) return hit;
+        const score = isDemotedOkfStatus(node.status)
+          ? Number((hit.score * LIFECYCLE_DEMOTION_MULTIPLIER).toFixed(6))
+          : hit.score;
+        return {
+          ...hit,
+          score,
+          ...(node.status ? { status: node.status } : {}),
+          ...(node.supersededBy ? { supersededBy: node.supersededBy } : {}),
+        };
+      })
+      .sort((a, b) => b.score - a.score);
+  }
+
+  async getGraph(auth: AuthActor, kbId: string): Promise<WikiGraph> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+    return this.getCachedGraphForKb(kb);
+  }
+
+  async lintKnowledgeBase(
+    auth: AuthActor,
+    kbId: string,
+  ): Promise<OkfBundleLintReport> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+    const versionTag = await this.getKbVersionTag(kb);
+    const cacheKey = `lint:${kbId}:${versionTag}`;
+    return this.cache.getOrSet(cacheKey, async () => {
+      const storage = this.storageManager.getKbStorage(kbId);
+      return lintOkfBundle(storage, { rootPath: "/" });
+    });
+  }
+
+  async checkDuplicatePages(
+    auth: AuthActor,
+    kbId: string,
+    input: CheckDuplicatePagesInput,
+  ): Promise<CheckDuplicatePagesResponse> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+    const graph = await this.getCachedGraphForKb(kb);
+    const existingPages = graph.nodes
+      .filter((node) => node.id !== "index" && !node.id.endsWith("/index"))
+      .map((node) => ({
+        path: `${node.id}.md`,
+        title: node.title,
+        description: node.description,
+        tags: node.tags,
+        body: node.body,
+      }));
+    const candidates = detectDuplicatePages(
+      {
+        ...(input.path ? { path: normalizePagePath(input.path) } : {}),
+        title: input.title,
+        markdown: input.markdown,
+      },
+      existingPages,
+      {
+        ...(input.threshold !== undefined
+          ? { threshold: input.threshold }
+          : {}),
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      },
+    );
+    return {
+      kbId,
+      hasDuplicates: candidates.length > 0,
+      candidates,
+    };
+  }
+
+  async runFactSweep(
+    auth: AuthActor,
+    kbId: string,
+    input: FactSweepInput,
+  ): Promise<FactSweepResponse> {
+    const applyAsProposals = Boolean(input.applyAsProposals);
+    const permission: Permission = applyAsProposals ? "page:write" : "kb:read";
+    await this.requireKbPermission(auth, kbId, permission);
+
+    const targetPath = normalizePagePath(input.targetPath);
+    if (!input.staleClaim.trim()) {
+      throw badRequest("staleClaim must not be empty.");
+    }
+    if (!input.newFact.trim()) {
+      throw badRequest("newFact must not be empty.");
+    }
+
+    const storage = this.storageManager.getKbStorage(kbId);
+    const conceptPaths = await listWikiConceptPaths(storage, "/");
+    const pages = await Promise.all(
+      conceptPaths.map(async (fullPath) => {
+        const relative = fullPath.replace(/^\/+/u, "");
+        const markdown = await storage.read(fullPath);
+        const versionHash = new Bun.CryptoHasher("sha256")
+          .update(markdown)
+          .digest("hex");
+        return { path: relative, markdown, versionHash };
+      }),
+    );
+
+    const plan = planTriStateFactSweep({
+      targetPath,
+      staleClaim: input.staleClaim,
+      newFact: input.newFact,
+      pages,
+    });
+
+    const toPlannedEdit = (
+      edit: NonNullable<typeof plan.authoritative>,
+    ): FactSweepPlannedEdit => ({
+      path: edit.path,
+      classification: edit.classification,
+      matchCount: edit.matchCount,
+      ...(edit.baseVersionHash !== undefined
+        ? { baseVersionHash: edit.baseVersionHash }
+        : {}),
+      diffText: buildUnifiedDiff(
+        edit.path,
+        edit.beforeMarkdown,
+        edit.afterMarkdown,
+      ),
+    });
+
+    const authoritative = plan.authoritative
+      ? toPlannedEdit(plan.authoritative)
+      : null;
+    const restatements = plan.restatements.map(toPlannedEdit);
+    const plannedEdits: FactSweepPlannedEdit[] = [
+      ...(authoritative ? [authoritative] : []),
+      ...restatements,
+    ];
+
+    const createdProposals: FactSweepCreatedProposal[] = [];
+    if (applyAsProposals) {
+      const rawEdits = [
+        ...(plan.authoritative ? [plan.authoritative] : []),
+        ...plan.restatements,
+      ];
+      for (const edit of rawEdits) {
+        const rawSummary =
+          input.summary?.trim() ||
+          (edit.classification === "authoritative"
+            ? `Fact sweep (authoritative): update "${plan.staleClaim}" -> "${plan.newFact}"`
+            : `Fact sweep (restatement): align with ${plan.targetPath}`);
+        const { proposal } = await this.createProposal(auth, kbId, {
+          path: edit.path,
+          markdown: edit.afterMarkdown,
+          summary: rawSummary.slice(0, 400),
+          ...(edit.baseVersionHash !== undefined
+            ? { baseVersionHash: edit.baseVersionHash }
+            : {}),
+        });
+        createdProposals.push({
+          ...proposal,
+          classification: edit.classification,
+        });
+      }
+    }
+
+    return {
+      kbId,
+      applied: applyAsProposals,
+      targetPath: plan.targetPath,
+      targetTitle: plan.targetTitle,
+      staleClaim: plan.staleClaim,
+      newFact: plan.newFact,
+      totalScanned: plan.totalScanned,
+      totalAffected: plan.totalAffected,
+      authoritative,
+      restatements,
+      plannedEdits,
+      historicalPreserved: plan.historicalPreserved,
+      createdProposals,
+    };
   }
 
   async exportOkfBundle(
@@ -2144,7 +2413,7 @@ export class KbService {
   async createProposal(
     auth: AuthActor,
     kbId: string,
-    input: CreateProposalInput,
+    input: CreateProposalInput & { blockOnDlp?: boolean },
   ): Promise<{ proposal: KbProposal }> {
     const resolved = await this.requireKbPermission(auth, kbId, "page:write");
     const { kb } = resolved;
@@ -2172,6 +2441,20 @@ export class KbService {
     const lintWarnings = lintOkfPage(relative, input.markdown, {
       existingPages,
     });
+    const dlpWarnings = lintWarnings.filter(
+      (warning) => warning.code === "dlp_leak",
+    );
+    if (input.blockOnDlp && dlpWarnings.length > 0) {
+      throw new AppError(
+        422,
+        "unprocessable_entity",
+        `Proposal blocked by DLP guard (dlp_violation): ${dlpWarnings.map((warning) => warning.message).join("; ")}`,
+        {
+          reason: "dlp_violation",
+          warnings: dlpWarnings,
+        },
+      );
+    }
 
     let preflightSummary: KbProposalPreflightSummary | null = null;
     const claimOps =
@@ -3577,6 +3860,18 @@ export class KbService {
           ).content;
           await fsBackend.write(clean, repaired);
         },
+        lintPage: async (pagePath, markdown) => {
+          const clean = normalizePagePath(pagePath);
+          const existing = new Set(
+            (await listWikiConceptPaths(fsBackend, "/")).map((p) =>
+              p.replace(/^\/+/u, ""),
+            ),
+          );
+          existing.add(clean);
+          return lintOkfPage(clean, markdown, { existingPages: existing }).map(
+            ({ code, message }) => ({ code, message }),
+          );
+        },
         submitPlan: async (plan: WikiPlan) => {
           plannedPaths = plan.pages.map((p) => normalizePagePath(p.path));
           await persistJob({
@@ -4316,16 +4611,35 @@ export class KbService {
     const scopeKey = `kbs:${[...scopedKbIds].sort().join(",")}`;
     const cacheKey = `search:${scopeKey}:${headShasHash}:${queryHash}`;
 
-    return this.cache.getOrSet(cacheKey, () =>
-      this.indexer.search({
+    const effectiveLimit = Math.min(
+      RETRIEVAL_LIMITS.searchResults,
+      Math.max(1, params.limit ?? RETRIEVAL_LIMITS.defaultSearchResults),
+    );
+    const candidateLimit = Math.min(
+      RETRIEVAL_LIMITS.searchResults,
+      Math.max(effectiveLimit * 2, effectiveLimit),
+    );
+
+    return this.cache.getOrSet(cacheKey, async () => {
+      const raw = await this.indexer.search({
         kbIds: scopedKbIds,
         query: params.query,
         paths: params.paths,
-        limit: params.limit,
+        limit: candidateLimit,
         mode,
         kbNameById,
-      }),
-    );
+      });
+      const ranked = await this.applyLifecycleDemotion(
+        accessibleKbs,
+        raw.results,
+      );
+      const results = ranked.slice(0, effectiveLimit);
+      return {
+        ...raw,
+        results,
+        total: results.length,
+      };
+    });
   }
 
   private async findReusableUploadSource(
@@ -4923,8 +5237,12 @@ export class KbService {
         mode: this.embeddingService.isEnabled() ? "hybrid" : "bm25",
         kbNameById,
       });
+      const demotedHits = await this.applyLifecycleDemotion(
+        accessibleKbs,
+        searchRes.results,
+      );
 
-      for (const hit of searchRes.results) {
+      for (const hit of demotedHits) {
         const kb = kbById.get(hit.kbId);
         if (!kb) continue;
         const key = `${kb.id}\0${hit.page}`;
@@ -5009,6 +5327,8 @@ export class KbService {
       sources: string[];
       driftIssueCount: number;
       unresolvedIssueCount: number;
+      relation?: string;
+      epistemicAlert?: "supersedes" | "contradicts";
     }
 
     const resolvedDetails: ResolvedPageDetail[] = [];
@@ -5129,7 +5449,7 @@ export class KbService {
     }
 
     const neighborCandidates: ContextPackNeighborPage[] = [];
-    if (includeGraphNeighbors && resolvedDetails.length > 0) {
+    if (resolvedDetails.length > 0) {
       const matchedPagesByKb = new Map<string, Set<string>>();
       for (const detail of resolvedDetails) {
         if (detail.candidate.sourceChunkContent !== undefined) continue;
@@ -5138,60 +5458,216 @@ export class KbService {
         matchedPagesByKb.set(detail.candidate.kb.id, set);
       }
 
-      const neighborScores = new Map<
-        string,
-        { neighbor: ContextPackNeighborPage; count: number }
-      >();
+      interface IncidentEdge {
+        otherId: string;
+        relation: EpistemicRelation;
+        weight: number;
+        direction: "out" | "in";
+      }
 
-      for (const [kbId, matchedNodeIds] of matchedPagesByKb) {
-        const graph = await this.getGraph(auth, kbId);
-        const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+      interface GraphIndex {
+        nodeById: Map<string, WikiNode>;
+        edgesByNodeId: Map<string, IncidentEdge[]>;
+      }
 
-        for (const nodeId of matchedNodeIds) {
-          const node = nodeById.get(nodeId);
-          if (!node) continue;
-          const adjacent = [...node.links, ...node.backlinks];
-          for (const adjId of adjacent) {
-            if (
-              matchedNodeIds.has(adjId) ||
-              adjId === "index" ||
-              adjId.endsWith("/index")
-            ) {
-              continue;
-            }
-            const adjNode = nodeById.get(adjId);
-            if (!adjNode) continue;
-            const key = `${kbId}\0${adjId}`;
-            const existing = neighborScores.get(key);
-            if (existing) {
-              existing.count += 1;
+      const graphIndexByKbId = new Map<string, GraphIndex>();
+      await Promise.all(
+        Array.from(matchedPagesByKb.keys()).map(async (kbId) => {
+          const kb = kbById.get(kbId);
+          if (!kb) return;
+          const graph = await this.getCachedGraphForKb(kb);
+          const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+          const edgesByNodeId = new Map<string, IncidentEdge[]>();
+          const pushEdge = (nodeId: string, edge: IncidentEdge) => {
+            const list = edgesByNodeId.get(nodeId);
+            if (list) {
+              list.push(edge);
             } else {
-              neighborScores.set(key, {
-                count: 1,
-                neighbor: {
+              edgesByNodeId.set(nodeId, [edge]);
+            }
+          };
+          for (const edge of graph.edges) {
+            const relation: EpistemicRelation = edge.relation ?? "links_to";
+            const weight = EPISTEMIC_EDGE_WEIGHTS[relation];
+            pushEdge(edge.source, {
+              otherId: edge.target,
+              relation,
+              weight,
+              direction: "out",
+            });
+            pushEdge(edge.target, {
+              otherId: edge.source,
+              relation,
+              weight,
+              direction: "in",
+            });
+          }
+          graphIndexByKbId.set(kbId, { nodeById, edgesByNodeId });
+        }),
+      );
+
+      for (const detail of resolvedDetails) {
+        if (detail.candidate.sourceChunkContent !== undefined) continue;
+        const graphIndex = graphIndexByKbId.get(detail.candidate.kb.id);
+        if (!graphIndex) continue;
+        const nodeId = detail.candidate.page.replace(/\.md$/iu, "");
+        const node = graphIndex.nodeById.get(nodeId);
+        const incidentEdges = graphIndex.edgesByNodeId.get(nodeId) ?? [];
+
+        const hasSupersedesEdge = incidentEdges.some(
+          (edge) => edge.relation === "supersedes",
+        );
+        const contradictedPages = Array.from(
+          new Set(
+            incidentEdges
+              .filter((edge) => edge.relation === "contradicts")
+              .map((edge) => `${edge.otherId}.md`),
+          ),
+        ).sort((a, b) => a.localeCompare(b));
+        const hasContradictsEdge = contradictedPages.length > 0;
+        const hasSupersededBy = Boolean(node?.supersededBy);
+
+        if (hasSupersedesEdge || hasSupersededBy) {
+          detail.epistemicAlert = "supersedes";
+        } else if (hasContradictsEdge) {
+          detail.epistemicAlert = "contradicts";
+        }
+
+        if (detail.epistemicAlert) {
+          detail.relation = detail.epistemicAlert;
+        } else {
+          let strongestRelation: EpistemicRelation | undefined;
+          let strongestWeight = EPISTEMIC_EDGE_WEIGHTS.links_to;
+          for (const edge of incidentEdges) {
+            if (edge.weight > strongestWeight) {
+              strongestWeight = edge.weight;
+              strongestRelation = edge.relation;
+            }
+          }
+          if (strongestRelation) {
+            detail.relation = strongestRelation;
+          }
+        }
+
+        if (node && (isDemotedOkfStatus(node.status) || hasSupersededBy)) {
+          const incomingSuperseder = incidentEdges.find(
+            (edge) => edge.relation === "supersedes" && edge.direction === "in",
+          )?.otherId;
+          const rawReplacement = node.supersededBy ?? incomingSuperseder;
+          const replacementPage = rawReplacement
+            ? graphIndex.nodeById.has(rawReplacement)
+              ? `${rawReplacement}.md`
+              : rawReplacement
+            : undefined;
+          const statusLabel = node.status ?? "superseded";
+          if (replacementPage) {
+            warnings.push(
+              `[${statusLabel}] ${detail.candidate.kb.name}/${detail.candidate.page}: page is ${statusLabel} — superseded by \`${replacementPage}\`.`,
+            );
+          } else {
+            warnings.push(
+              `[${statusLabel}] ${detail.candidate.kb.name}/${detail.candidate.page}: page status is "${statusLabel}" and may be outdated.`,
+            );
+          }
+        }
+
+        if (hasContradictsEdge) {
+          warnings.push(
+            `[contradicts] ${detail.candidate.kb.name}/${detail.candidate.page}: contradicts ${contradictedPages.map((p) => `\`${p}\``).join(", ")} — verify which page is authoritative.`,
+          );
+        }
+      }
+
+      if (includeGraphNeighbors) {
+        interface ScoredNeighbor {
+          kbId: string;
+          page: string;
+          title: string;
+          description?: string;
+          maxWeight: number;
+          bestRelation: EpistemicRelation;
+          matchedSources: Set<string>;
+          hasSupersedes: boolean;
+          hasContradicts: boolean;
+        }
+
+        const neighborScores = new Map<string, ScoredNeighbor>();
+
+        for (const [kbId, matchedNodeIds] of matchedPagesByKb) {
+          const graphIndex = graphIndexByKbId.get(kbId);
+          if (!graphIndex) continue;
+
+          for (const nodeId of matchedNodeIds) {
+            const incidentEdges = graphIndex.edgesByNodeId.get(nodeId) ?? [];
+            for (const edge of incidentEdges) {
+              const adjId = edge.otherId;
+              if (
+                matchedNodeIds.has(adjId) ||
+                adjId === "index" ||
+                adjId.endsWith("/index")
+              ) {
+                continue;
+              }
+              const adjNode = graphIndex.nodeById.get(adjId);
+              if (!adjNode) continue;
+              const key = `${kbId}\0${adjId}`;
+              const edgeIsSupersedes =
+                edge.relation === "supersedes" || Boolean(adjNode.supersededBy);
+              const edgeIsContradicts = edge.relation === "contradicts";
+              const existing = neighborScores.get(key);
+              if (existing) {
+                existing.matchedSources.add(nodeId);
+                if (edge.weight > existing.maxWeight) {
+                  existing.maxWeight = edge.weight;
+                  existing.bestRelation = edge.relation;
+                }
+                if (edgeIsSupersedes) existing.hasSupersedes = true;
+                if (edgeIsContradicts) existing.hasContradicts = true;
+              } else {
+                neighborScores.set(key, {
                   kbId,
                   page: `${adjNode.id}.md`,
                   title: adjNode.title,
                   ...(adjNode.description
                     ? { description: adjNode.description }
                     : {}),
-                },
-              });
+                  maxWeight: edge.weight,
+                  bestRelation: edge.relation,
+                  matchedSources: new Set([nodeId]),
+                  hasSupersedes: edgeIsSupersedes,
+                  hasContradicts: edgeIsContradicts,
+                });
+              }
             }
           }
         }
-      }
 
-      const sortedNeighbors = Array.from(neighborScores.values())
-        .sort(
-          (a, b) =>
-            b.count - a.count ||
-            a.neighbor.kbId.localeCompare(b.neighbor.kbId) ||
-            a.neighbor.page.localeCompare(b.neighbor.page),
-        )
-        .slice(0, 12)
-        .map((entry) => entry.neighbor);
-      neighborCandidates.push(...sortedNeighbors);
+        const sortedNeighbors = Array.from(neighborScores.values())
+          .sort(
+            (a, b) =>
+              b.maxWeight - a.maxWeight ||
+              b.matchedSources.size - a.matchedSources.size ||
+              a.kbId.localeCompare(b.kbId) ||
+              a.page.localeCompare(b.page),
+          )
+          .slice(0, 12)
+          .map((entry): ContextPackNeighborPage => {
+            const epistemicAlert = entry.hasSupersedes
+              ? "supersedes"
+              : entry.hasContradicts
+                ? "contradicts"
+                : undefined;
+            return {
+              kbId: entry.kbId,
+              page: entry.page,
+              title: entry.title,
+              ...(entry.description ? { description: entry.description } : {}),
+              relation: entry.bestRelation,
+              ...(epistemicAlert ? { epistemicAlert } : {}),
+            };
+          });
+        neighborCandidates.push(...sortedNeighbors);
+      }
     }
 
     const warningsBlock =
@@ -5409,6 +5885,10 @@ export class KbService {
         score: Number(detail.candidate.score.toFixed(6)),
         sections: includedSections,
         ...(includeProvenance ? { trustStatus: detail.trustStatus } : {}),
+        ...(detail.relation ? { relation: detail.relation } : {}),
+        ...(detail.epistemicAlert
+          ? { epistemicAlert: detail.epistemicAlert }
+          : {}),
       });
     }
 
@@ -5424,7 +5904,11 @@ export class KbService {
       let neighborUsed = headingTokens;
 
       for (const neighbor of neighborCandidates) {
-        const line = `- **${neighbor.title}** (\`${neighbor.page}\`)${neighbor.description ? ` — ${neighbor.description}` : ""}`;
+        const relationTag =
+          neighbor.relation && neighbor.relation !== "links_to"
+            ? ` [${neighbor.relation}]`
+            : "";
+        const line = `- **${neighbor.title}** (\`${neighbor.page}\`)${relationTag}${neighbor.description ? ` — ${neighbor.description}` : ""}`;
         const lineTokens = estimateTokens(line) + 1;
         if (currentTokens + neighborUsed + lineTokens <= l2BudgetLimit) {
           neighborLines.push(line);

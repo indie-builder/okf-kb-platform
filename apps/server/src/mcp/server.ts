@@ -103,7 +103,10 @@ function parseCsvList(raw?: string): string[] {
 const REQUIRED_KB_ID = { kbId: z.string().min(1) };
 const OPTIONAL_KB_ID = { kbId: z.string().min(1).optional() };
 
-const PROPOSE_PAGE_SCHEMA = CreateProposalInputSchema.extend(REQUIRED_KB_ID);
+const PROPOSE_PAGE_SCHEMA = CreateProposalInputSchema.extend({
+  ...REQUIRED_KB_ID,
+  blockOnDlp: z.boolean().optional(),
+});
 const LIST_PROPOSALS_SCHEMA = z.object({
   kbId: z.string().min(1),
   status: z
@@ -113,6 +116,22 @@ const LIST_PROPOSALS_SCHEMA = z.object({
   pageSize: z.number().int().min(1).max(100).optional(),
 });
 const CHECK_DIFF_SCHEMA = CheckDiffRequestSchema.extend(REQUIRED_KB_ID);
+const CHECK_DUPLICATE_SCHEMA = z.object({
+  kbId: z.string().min(1),
+  path: z.string().min(1).max(1000).optional(),
+  title: z.string().trim().min(1).max(500),
+  markdown: z.string(),
+  threshold: z.number().min(0).max(1).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+const FACT_SWEEP_SCHEMA = z.object({
+  kbId: z.string().min(1),
+  targetPath: z.string().min(1).max(1000),
+  staleClaim: z.string().min(1).max(2000),
+  newFact: z.string().min(1).max(2000),
+  applyAsProposals: z.boolean().optional(),
+  summary: z.string().max(400).optional(),
+});
 
 const SCOPED_TOOL_SCHEMAS = {
   kb_read: MCP_TOOL_SCHEMAS.kb_read.extend(OPTIONAL_KB_ID),
@@ -130,6 +149,8 @@ const SCOPED_TOOL_SCHEMAS = {
   kb_propose_page: PROPOSE_PAGE_SCHEMA.extend(OPTIONAL_KB_ID),
   kb_list_proposals: LIST_PROPOSALS_SCHEMA.extend(OPTIONAL_KB_ID),
   kb_check_diff: CHECK_DIFF_SCHEMA.extend(OPTIONAL_KB_ID),
+  kb_check_duplicate: CHECK_DUPLICATE_SCHEMA.extend(OPTIONAL_KB_ID),
+  kb_fact_sweep: FACT_SWEEP_SCHEMA.extend(OPTIONAL_KB_ID),
 } as const;
 
 export const MCP_PROFILES = ["agent", "read", "full"] as const;
@@ -141,6 +162,7 @@ const MCP_PROFILE_TOOLS: Record<McpProfile, ReadonlySet<string> | null> = {
     "kb_search",
     "kb_read_batch",
     "kb_check_diff",
+    "kb_check_duplicate",
     "kb_propose_page",
   ]),
   read: new Set(["kb_context", "kb_search", "kb_read", "kb_read_batch"]),
@@ -545,6 +567,7 @@ export function createScopedMcpServer(
           summary: args.summary,
           baseVersionHash: args.baseVersionHash,
           claimOps: args.claimOps,
+          blockOnDlp: args.blockOnDlp,
         }),
       );
     if (defaultKbId) {
@@ -636,6 +659,78 @@ export function createScopedMcpServer(
           inputSchema: CHECK_DIFF_SCHEMA,
         },
         handleCheckDiff,
+      );
+    }
+  }
+
+  if (includeTool("kb_check_duplicate")) {
+    const checkDuplicateDesc =
+      "Check a candidate OKF page title and Markdown draft against existing KB pages to detect near-duplicates before writing.";
+    const handleCheckDuplicate = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_check_duplicate>,
+    ) =>
+      runTool(() =>
+        kbService.checkDuplicatePages(auth, resolveKbId(args.kbId), {
+          path: args.path,
+          title: args.title,
+          markdown: args.markdown,
+          threshold: args.threshold,
+          limit: args.limit,
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_check_duplicate",
+        {
+          description: checkDuplicateDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_check_duplicate,
+        },
+        handleCheckDuplicate,
+      );
+    } else {
+      server.registerTool(
+        "kb_check_duplicate",
+        {
+          description: checkDuplicateDesc,
+          inputSchema: CHECK_DUPLICATE_SCHEMA,
+        },
+        handleCheckDuplicate,
+      );
+    }
+  }
+
+  if (includeTool("kb_fact_sweep")) {
+    const factSweepDesc =
+      "Plan or apply a tri-state fact sweep updating an authoritative page and restatement pages while strictly preserving historical records (dry-run by default; set applyAsProposals: true to create proposals).";
+    const handleFactSweep = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_fact_sweep>,
+    ) =>
+      runTool(() =>
+        kbService.runFactSweep(auth, resolveKbId(args.kbId), {
+          targetPath: args.targetPath,
+          staleClaim: args.staleClaim,
+          newFact: args.newFact,
+          applyAsProposals: args.applyAsProposals,
+          summary: args.summary,
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_fact_sweep",
+        {
+          description: factSweepDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_fact_sweep,
+        },
+        handleFactSweep,
+      );
+    } else {
+      server.registerTool(
+        "kb_fact_sweep",
+        {
+          description: factSweepDesc,
+          inputSchema: FACT_SWEEP_SCHEMA,
+        },
+        handleFactSweep,
       );
     }
   }
@@ -1028,6 +1123,53 @@ export function createScopedMcpServer(
       return {
         description:
           "Inspect affected pages/claims and update OKF documentation cleanly.",
+        messages: [{ role: "user", content: { type: "text", text } }],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    "okf_distill_session",
+    {
+      title: "Distill Session Findings into OKF",
+      description:
+        "Distill verified engineering findings into OKF knowledge base proposals with duplicate guard, contradiction/fact-sweep check, and DLP hygiene.",
+      argsSchema: {
+        kbId: z.string().optional().describe("Target Knowledge Base ID."),
+        topic: z
+          .string()
+          .optional()
+          .describe("Primary topic or subsystem covered in this session."),
+        findingsSummary: z
+          .string()
+          .optional()
+          .describe(
+            "Concise summary of verified engineering findings, decisions, or root causes to distill.",
+          ),
+      },
+    },
+    async (args) => {
+      const targetKbId = args.kbId?.trim() || defaultKbId;
+      const topic = args.topic?.trim();
+      const findingsSummary = args.findingsSummary?.trim();
+      const kbField = targetKbId ? { kbId: targetKbId } : {};
+
+      const text = [
+        "Distill the verified engineering findings from this session into clean OKF v0.3 knowledge base proposals.",
+        ...(targetKbId ? [`Target KB: ${targetKbId}`] : []),
+        ...(topic ? [`Topic: ${topic}`] : []),
+        ...(findingsSummary ? [`Findings Summary: ${findingsSummary}`] : []),
+        "",
+        "Workflow:",
+        `1. **Duplicate Guard**: Call \`kb_check_duplicate\` with ${JSON.stringify({ ...kbField, title: topic || "<candidate title>", markdown: "<draft markdown>" })} before creating any new page. If strong duplicate candidates exist, update the existing canonical page instead of fragmenting the wiki.`,
+        `2. **Contradiction & Fact-Sweep Check**: Call \`kb_context\` (or \`kb_search\`) to inspect existing claims, epistemic alerts (\`supersedes\`/\`contradicts\`), and deprecated pages. If a core fact changed across multiple pages, run \`kb_fact_sweep\` in dry-run mode (\`applyAsProposals: false\`) first, inspect authoritative vs. restatement edits and preserved historical pages, then re-run with \`applyAsProposals: true\` if appropriate. Set \`supersedes\`/\`contradicts\`/\`superseded_by\` frontmatter when superseding outdated docs.`,
+        "3. **DLP & Lint Hygiene**: Ensure the draft contains zero secrets, API keys, tokens, local workstation paths (`/Users/...`, `/home/...`), private Google Docs URLs, invisible/bidi Unicode characters, escaped-pipe wikilinks inside Markdown tables, broken relative links, or malformed Mermaid blocks.",
+        `4. **Submit Proposal**: Call \`kb_propose_page\` with ${JSON.stringify({ ...kbField, path: "<target.md>", markdown: "<final OKF v0.3 markdown>", summary: "<concise change summary>", blockOnDlp: true })} (plus \`claimOps\` when grounding code claims) for human review.`,
+      ].join("\n");
+
+      return {
+        description:
+          "Distill session findings through duplicate guard, contradiction/fact-sweep check, DLP hygiene, and kb_propose_page.",
         messages: [{ role: "user", content: { type: "text", text } }],
       };
     },

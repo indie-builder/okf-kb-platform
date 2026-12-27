@@ -1,4 +1,7 @@
-import { KnowledgeBaseModeSchema } from "@okf-kb/shared";
+import {
+  KnowledgeBaseModeSchema,
+  type OkfLintWarningDto,
+} from "@okf-kb/shared";
 import {
   CliError,
   formatPaginationFooter,
@@ -32,6 +35,7 @@ Subcommands:
                                                   List OKF pages in a KB
   claims [--kb <kbId>]                            Inspect grounded claims & drift issues
   graph [--kb <kbId>]                             Show knowledge graph summary
+  lint [kbId] [--kb <kbId>]                       Run OKF linter and inspect warnings & wanted pages
   reindex [kbId] [--kb <kbId>]                    Rebuild search index & vector embeddings
 
 Options:
@@ -460,6 +464,94 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       ]);
       process.stdout.write(
         `\n${formatTable(["PATH", "TYPE", "TITLE"], rows)}\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "lint") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${KB_USAGE}\n`);
+      return;
+    }
+
+    const config = await loadConfig();
+    const kbId = resolveKbId(
+      parsed.positionals[0] ?? parsed.strings.kb,
+      config,
+    );
+    const client = new OkfKbClient(config);
+    const report = await client.lintKb(kbId);
+
+    if (parsed.booleans.json) {
+      printJson({ kbId, ...report });
+      return;
+    }
+
+    process.stdout.write(
+      `Lint report for KB ${kbId}: ${report.pageCount} page(s), ${report.warnings.length} warning(s), ${report.wantedPages.length} wanted page(s).\n`,
+    );
+
+    if (report.warnings.length === 0 && report.wantedPages.length === 0) {
+      process.stdout.write("All OKF lint checks passed with no warnings.\n");
+      return;
+    }
+
+    const orderedCodes = [
+      "dlp_leak",
+      "stale_verification",
+      "invalid_mermaid",
+      "broken_link",
+      "orphan_page",
+      "expired_stale_after",
+      "table_escaped_pipe",
+    ] as const;
+
+    const grouped = new Map<string, OkfLintWarningDto[]>();
+    for (const warning of report.warnings) {
+      const list = grouped.get(warning.code) ?? [];
+      list.push(warning);
+      grouped.set(warning.code, list);
+    }
+
+    const allCodes = [
+      ...orderedCodes,
+      ...[...grouped.keys()].filter(
+        (code) => !(orderedCodes as readonly string[]).includes(code),
+      ),
+    ];
+
+    for (const code of allCodes) {
+      const items = grouped.get(code);
+      if (!items || items.length === 0) continue;
+      process.stdout.write(`\n[${code}] (${items.length}):\n`);
+      const rows = items.map((warning) => [
+        warning.page,
+        warning.target ?? warning.staleAfter ?? "-",
+        warning.message,
+      ]);
+      process.stdout.write(
+        `${formatTable(["PAGE", "TARGET", "MESSAGE"], rows)}\n`,
+      );
+    }
+
+    if (report.wantedPages.length > 0) {
+      const topWanted = [...report.wantedPages]
+        .sort((left, right) => right.count - left.count)
+        .slice(0, 20);
+      process.stdout.write(`\nTop Wanted Pages (${topWanted.length}):\n`);
+      const rows = topWanted.map((wanted) => [
+        wanted.target,
+        String(wanted.count),
+        wanted.referencedBy.join(", "),
+      ]);
+      process.stdout.write(
+        `${formatTable(["TARGET", "REFS", "REFERENCED BY"], rows)}\n`,
       );
     }
     return;
