@@ -2,9 +2,12 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   LogIn,
+  LogOut,
   Mail,
   ShieldCheck,
   UserPlus,
@@ -17,11 +20,14 @@ import {
   register,
   setupAdmin,
 } from "@/api";
+import { BrandEmblem } from "@/components/BrandEmblem";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { Input, InputGroup } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth-context";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   AuthStatus,
@@ -36,33 +42,71 @@ const INVITATION_ROLE_LABELS: Record<InvitationRole, string> = {
   viewer: "只读成员",
 };
 
-function AuthBrandEmblem() {
+function formatInviteExpiry(iso: string) {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return { label: iso, expired: false };
+  if (time <= Date.now()) {
+    return { label: "已过期", expired: true };
+  }
+  const relative = formatRelativeTime(iso);
+  const label = relative.includes("/") ? `${relative} 到期` : `${relative}过期`;
+  return { label, expired: false };
+}
+
+interface PasswordInputProps {
+  value: string;
+  onValueChange: (value: string) => void;
+  placeholder?: string;
+  autoComplete?: string;
+  required?: boolean;
+  invalid?: boolean;
+  "aria-label"?: string;
+}
+
+function PasswordInput({
+  value,
+  onValueChange,
+  placeholder,
+  autoComplete,
+  required,
+  invalid,
+  "aria-label": ariaLabel,
+}: PasswordInputProps) {
+  const [visible, setVisible] = useState(false);
+
   return (
-    <svg
-      width="32"
-      height="32"
-      viewBox="0 0 32 32"
-      fill="none"
-      aria-hidden="true"
+    <InputGroup
+      className={cn(
+        invalid &&
+          "border-[#D92D20] focus-within:border-[#D92D20] focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
+      )}
     >
-      <rect
-        width="32"
-        height="32"
-        rx="8"
-        fill="#161617"
-        stroke="#303032"
-        strokeWidth="1.2"
+      <Input
+        type={visible ? "text" : "password"}
+        data-agent-secret
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        value={value}
+        onValueChange={onValueChange}
+        placeholder={placeholder}
+        autoComplete={autoComplete}
+        required={required}
       />
-      <rect x="6.5" y="7.5" width="7.5" height="17" rx="2.5" fill="#3782FF" />
-      <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
-      <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
-      <path
-        d="M14 11.5H17.5M14 20.5H17.5"
-        stroke="#3E3E3F"
-        strokeWidth="1.65"
-        strokeLinecap="round"
-      />
-    </svg>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className="-mr-1 size-6 text-[#6B7280] hover:text-[#0F0F10]"
+        aria-label={visible ? "隐藏密码" : "显示密码"}
+        onClick={() => setVisible((prev) => !prev)}
+      >
+        {visible ? (
+          <EyeOff size={14} aria-hidden="true" />
+        ) : (
+          <Eye size={14} aria-hidden="true" />
+        )}
+      </Button>
+    </InputGroup>
   );
 }
 
@@ -83,10 +127,10 @@ function AuthCardShell({
 }: AuthCardShellProps) {
   return (
     <div className="flex min-h-full w-full flex-col items-center justify-center overflow-y-auto bg-[#F5F7FA] px-4 py-10">
-      <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_12px_28px_-4px_rgba(15,15,16,0.08)]">
+      <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
         <div className="mb-6 flex flex-col items-start gap-3">
           <div className="flex items-center gap-2.5">
-            <AuthBrandEmblem />
+            <BrandEmblem size={32} />
             <div className="flex items-baseline gap-2">
               <span className="text-[16px] font-bold tracking-tight text-[#0F0F10]">
                 OKF-KB
@@ -143,6 +187,10 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
   const [workspaceName, setWorkspaceName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const passwordTooShort = password.length > 0 && password.length < 10;
+  const confirmMismatch =
+    confirmPassword.length > 0 && password !== confirmPassword;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -201,30 +249,32 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
           />
         </Field>
 
-        <Field name="setupPassword">
+        <Field name="setupPassword" invalid={passwordTooShort}>
           <FieldLabel>登录密码（至少 10 位）</FieldLabel>
-          <Input
-            type="password"
-            data-agent-secret
+          <PasswordInput
             value={password}
             onValueChange={setPassword}
             placeholder="请输入至少 10 位安全密码"
             autoComplete="new-password"
+            invalid={passwordTooShort}
             required
           />
+          {passwordTooShort && (
+            <FieldError>密码长度至少需要 10 位字符</FieldError>
+          )}
         </Field>
 
-        <Field name="setupConfirmPassword">
+        <Field name="setupConfirmPassword" invalid={confirmMismatch}>
           <FieldLabel>确认密码</FieldLabel>
-          <Input
-            type="password"
-            data-agent-secret
+          <PasswordInput
             value={confirmPassword}
             onValueChange={setConfirmPassword}
             placeholder="再次输入登录密码"
             autoComplete="new-password"
+            invalid={confirmMismatch}
             required
           />
+          {confirmMismatch && <FieldError>两次输入的密码不一致</FieldError>}
         </Field>
 
         <Field name="setupWorkspaceName">
@@ -298,7 +348,7 @@ export function LoginView({
   return (
     <AuthCardShell
       title="登录 OKF-KB 控制台"
-      description="使用企业邮箱与密码登录，基于安全会话 Cookie 访问授权项目与知识库。"
+      description="使用企业邮箱与密码登录，访问授权项目与知识库。"
       error={error}
       footer={
         status?.setupRequired ? (
@@ -342,9 +392,7 @@ export function LoginView({
 
         <Field name="loginPassword">
           <FieldLabel>登录密码</FieldLabel>
-          <Input
-            type="password"
-            data-agent-secret
+          <PasswordInput
             value={password}
             onValueChange={setPassword}
             placeholder="请输入密码"
@@ -391,6 +439,9 @@ export function RegisterView({
   const [error, setError] = useState<string | null>(null);
 
   const registrationOpen = status?.registrationMode === "open";
+  const passwordTooShort = password.length > 0 && password.length < 10;
+  const confirmMismatch =
+    confirmPassword.length > 0 && password !== confirmPassword;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -478,30 +529,32 @@ export function RegisterView({
           />
         </Field>
 
-        <Field name="registerPassword">
+        <Field name="registerPassword" invalid={passwordTooShort}>
           <FieldLabel>设置密码（至少 10 位）</FieldLabel>
-          <Input
-            type="password"
-            data-agent-secret
+          <PasswordInput
             value={password}
             onValueChange={setPassword}
             placeholder="请输入至少 10 位安全密码"
             autoComplete="new-password"
+            invalid={passwordTooShort}
             required
           />
+          {passwordTooShort && (
+            <FieldError>密码长度至少需要 10 位字符</FieldError>
+          )}
         </Field>
 
-        <Field name="registerConfirmPassword">
+        <Field name="registerConfirmPassword" invalid={confirmMismatch}>
           <FieldLabel>确认密码</FieldLabel>
-          <Input
-            type="password"
-            data-agent-secret
+          <PasswordInput
             value={confirmPassword}
             onValueChange={setConfirmPassword}
             placeholder="再次输入密码"
             autoComplete="new-password"
+            invalid={confirmMismatch}
             required
           />
+          {confirmMismatch && <FieldError>两次输入的密码不一致</FieldError>}
         </Field>
 
         <Button
@@ -534,7 +587,7 @@ export function InviteAcceptView({
   onSuccess,
   onNavigateLogin,
 }: InviteAcceptViewProps) {
-  const { user, authenticated } = useAuth();
+  const { user, authenticated, logout } = useAuth();
   const [preview, setPreview] = useState<InvitationPreviewResponse | null>(
     null,
   );
@@ -545,7 +598,15 @@ export function InviteAcceptView({
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const passwordTooShort =
+    !preview?.userExists && password.length > 0 && password.length < 10;
+  const confirmMismatch =
+    !preview?.userExists &&
+    confirmPassword.length > 0 &&
+    password !== confirmPassword;
 
   useEffect(() => {
     let active = true;
@@ -571,6 +632,20 @@ export function InviteAcceptView({
       active = false;
     };
   }, [config, token]);
+
+  const handleSwitchAccount = async () => {
+    setSwitchingAccount(true);
+    setError(null);
+    try {
+      await logout();
+      setPassword("");
+      setConfirmPassword("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "退出当前账号失败");
+    } finally {
+      setSwitchingAccount(false);
+    }
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -620,13 +695,22 @@ export function InviteAcceptView({
         title="正在验证邀请链接"
         description="请稍候，正在核验您的项目邀请信息..."
       >
-        <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-[#6B7280]">
-          <Loader2
-            size={16}
-            className="animate-spin text-[#3782FF]"
-            aria-hidden="true"
-          />
-          <span>加载邀请详情...</span>
+        <div className="flex flex-col gap-4">
+          <div className="divide-y divide-[#F1F2F4] border-y border-[#F1F2F4]">
+            <div className="flex items-center justify-between py-2.5">
+              <Skeleton className="h-3.5 w-16" />
+              <Skeleton className="h-3.5 w-36" />
+            </div>
+            <div className="flex items-center justify-between py-2.5">
+              <Skeleton className="h-3.5 w-16" />
+              <Skeleton className="h-5 w-14 rounded-full" />
+            </div>
+            <div className="flex items-center justify-between py-2.5">
+              <Skeleton className="h-3.5 w-12" />
+              <Skeleton className="h-3.5 w-24" />
+            </div>
+          </div>
+          <Skeleton className="h-9 w-full rounded-[10px]" />
         </div>
       </AuthCardShell>
     );
@@ -650,6 +734,8 @@ export function InviteAcceptView({
     );
   }
 
+  const expiry = formatInviteExpiry(preview.expiresAt);
+
   return (
     <AuthCardShell
       title={`受邀加入「${preview.workspaceName}」`}
@@ -666,46 +752,80 @@ export function InviteAcceptView({
         </Button>
       }
     >
-      <div className="mb-5 flex flex-col gap-2 rounded-[12px] border border-[#EAECEF] bg-[#FAFAFB] p-3.5 text-[12.5px]">
-        <div className="flex items-center justify-between gap-2">
+      <div className="mb-5 divide-y divide-[#F1F2F4] border-y border-[#F1F2F4] text-[12.5px]">
+        <div className="flex items-center justify-between gap-2 py-2.5">
           <span className="text-[#6B7280]">受邀邮箱</span>
           <span className="inline-flex items-center gap-1.5 font-mono font-medium text-[#0F0F10]">
-            <Mail size={12} className="text-[#3782FF]" aria-hidden="true" />
+            <Mail size={12} className="text-[#6B7280]" aria-hidden="true" />
             {preview.emailMasked}
           </span>
         </div>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 py-2.5">
           <span className="text-[#6B7280]">授予角色</span>
-          <Badge variant="accent">
+          <Badge variant="secondary">
             {INVITATION_ROLE_LABELS[preview.role] ?? preview.role}
           </Badge>
         </div>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 py-2.5">
           <span className="text-[#6B7280]">有效期</span>
-          <span className="font-mono text-[12px] tabular-nums text-[#4B5563]">
-            {formatRelativeTime(preview.expiresAt)}
+          <span
+            className={cn(
+              "font-mono text-[12px] tabular-nums",
+              expiry.expired ? "font-medium text-[#B42318]" : "text-[#4B5563]",
+            )}
+            title={new Date(preview.expiresAt).toLocaleString("zh-CN")}
+          >
+            {expiry.label}
           </span>
         </div>
+        {authenticated && user && (
+          <div className="flex items-center justify-between gap-2 py-2.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[#0F0F10]">
+                <CheckCircle2
+                  size={13}
+                  className="shrink-0 text-[#00C352]"
+                  aria-hidden="true"
+                />
+                <span className="truncate">当前已登录：{user.name}</span>
+              </div>
+              <div className="truncate font-mono text-[11.5px] text-[#6B7280]">
+                {user.email}
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="shrink-0 text-[#6B7280] hover:text-[#0F0F10]"
+              disabled={switchingAccount}
+              onClick={() => void handleSwitchAccount()}
+            >
+              {switchingAccount ? (
+                <Loader2
+                  size={12}
+                  className="animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <LogOut size={12} aria-hidden="true" />
+              )}
+              退出并切换账号
+            </Button>
+          </div>
+        )}
       </div>
 
       <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
         {preview.userExists ? (
           authenticated && user ? (
-            <div className="rounded-[10px] border border-[#9BE8BA] bg-[#E6F9EE]/60 px-3.5 py-2.5 text-[12.5px] text-[#007A33]">
-              <div className="flex items-center gap-1.5 font-medium">
-                <CheckCircle2 size={14} aria-hidden="true" />
-                当前已登录为 {user.name} ({user.email})
-              </div>
-              <p className="m-0 mt-1 text-[12px] text-[#007A33]/85">
-                可直接点击下方按钮接受邀请并加入该项目。
-              </p>
-            </div>
+            <p className="m-0 text-[12.5px] leading-relaxed text-[#6B7280]">
+              请确认受邀邮箱与当前登录账号一致；若为不同账号，请先点击上方「退出并切换账号」。
+            </p>
           ) : (
             <Field name="inviteExistingPassword">
               <FieldLabel>验证已有账号密码</FieldLabel>
-              <Input
-                type="password"
-                data-agent-secret
+              <PasswordInput
                 value={password}
                 onValueChange={setPassword}
                 placeholder="请输入您的登录密码"
@@ -727,30 +847,32 @@ export function InviteAcceptView({
               />
             </Field>
 
-            <Field name="invitePassword">
+            <Field name="invitePassword" invalid={passwordTooShort}>
               <FieldLabel>设置登录密码（至少 10 位）</FieldLabel>
-              <Input
-                type="password"
-                data-agent-secret
+              <PasswordInput
                 value={password}
                 onValueChange={setPassword}
                 placeholder="请输入至少 10 位安全密码"
                 autoComplete="new-password"
+                invalid={passwordTooShort}
                 required
               />
+              {passwordTooShort && (
+                <FieldError>密码长度至少需要 10 位字符</FieldError>
+              )}
             </Field>
 
-            <Field name="inviteConfirmPassword">
+            <Field name="inviteConfirmPassword" invalid={confirmMismatch}>
               <FieldLabel>确认密码</FieldLabel>
-              <Input
-                type="password"
-                data-agent-secret
+              <PasswordInput
                 value={confirmPassword}
                 onValueChange={setConfirmPassword}
                 placeholder="再次输入密码"
                 autoComplete="new-password"
+                invalid={confirmMismatch}
                 required
               />
+              {confirmMismatch && <FieldError>两次输入的密码不一致</FieldError>}
             </Field>
           </>
         )}
@@ -758,7 +880,7 @@ export function InviteAcceptView({
         <Button
           type="submit"
           className="mt-1 h-9 w-full rounded-[10px]"
-          disabled={submitting}
+          disabled={submitting || expiry.expired}
         >
           {submitting ? (
             <Loader2 size={15} className="animate-spin" aria-hidden="true" />

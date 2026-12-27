@@ -8,13 +8,16 @@ import {
   Copy,
   Ellipsis,
   KeyRound,
+  Loader2,
   Mail,
   MoreHorizontal,
   Plus,
   RefreshCw,
   Save,
   ScrollText,
+  Search,
   Settings,
+  ShieldAlert,
   Trash2,
   UserPlus,
   Users,
@@ -42,6 +45,7 @@ import {
   PageSettingRow,
   PageSettingSection,
   PageShell,
+  PageToolbar,
 } from "@/components/layout/PageShell";
 import {
   AlertDialog,
@@ -51,8 +55,9 @@ import {
   AlertDialogDescription,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Collapsible,
@@ -75,7 +80,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from "@/components/ui/hover-card";
+import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import {
   Pagination,
   PaginationEllipsis,
@@ -85,6 +95,7 @@ import {
   PaginationNext,
   PaginationPrevious,
 } from "@/components/ui/pagination";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -92,9 +103,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useAuth, usePermissions } from "@/lib/auth-context";
 import type { GovernanceSubView } from "@/lib/router";
+import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
   ApiKey,
@@ -159,6 +185,38 @@ const PAGE_SIZE_ITEMS = [
   { value: "100", label: "100 条/页" },
 ];
 
+type AuditAuthFilter = "all" | AuthType;
+type AuditRoleFilter = "all" | RbacRole;
+
+const AUDIT_AUTH_FILTER_ITEMS: Array<{
+  value: AuditAuthFilter;
+  label: string;
+}> = [
+  { value: "all", label: "全部认证" },
+  { value: "session", label: "会话认证" },
+  { value: "api_key", label: "API 密钥" },
+  { value: "dev_fallback", label: "本地开发" },
+  { value: "system", label: "系统" },
+];
+
+const AUDIT_ROLE_FILTER_ITEMS: Array<{
+  value: AuditRoleFilter;
+  label: string;
+}> = [
+  { value: "all", label: "全部角色" },
+  { value: "owner", label: "所有者" },
+  { value: "admin", label: "管理员" },
+  { value: "editor", label: "编辑者" },
+  { value: "viewer", label: "只读成员" },
+];
+
+const AUTH_TYPE_LABELS: Record<AuthType, string> = {
+  session: "会话",
+  api_key: "API 密钥",
+  dev_fallback: "本地开发",
+  system: "系统",
+};
+
 type ExpiryPreset = "30d" | "90d" | "365d" | "never";
 
 const EXPIRY_PRESET_ITEMS: Array<{ value: ExpiryPreset; label: string }> = [
@@ -185,16 +243,6 @@ const SCOPE_LABELS: Record<ApiKeyScope, { label: string; desc: string }> = {
   },
 };
 
-const AUTH_TYPE_META: Record<
-  AuthType,
-  { label: string; variant: "accent" | "secondary" | "warning" }
-> = {
-  session: { label: "session", variant: "accent" },
-  api_key: { label: "api_key", variant: "secondary" },
-  dev_fallback: { label: "dev_fallback", variant: "warning" },
-  system: { label: "system", variant: "secondary" },
-};
-
 const EXTRA_AUDIT_LABELS: Record<string, string> = {
   "workspace.update": "更新项目配置",
   "workspace.delete": "删除项目空间",
@@ -212,17 +260,31 @@ const API_KEY_PRESETS: Array<{ label: string; role: RbacRole }> = [
   { label: "只读集成", role: "viewer" },
 ];
 
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function roleBadgeVariant(role: RbacRole) {
+  return role === "owner" ? ("accent" as const) : ("secondary" as const);
+}
+
 function computeExpiresAt(preset: ExpiryPreset): string | undefined {
   if (preset === "never") return undefined;
   const days = preset === "30d" ? 30 : preset === "90d" ? 90 : 365;
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
-function formatExpiryDate(iso?: string): string {
-  if (!iso) return "永不过期";
+function getExpiryMeta(iso?: string) {
+  if (!iso) return { text: "永不过期", tone: "muted" as const };
   const time = Date.parse(iso);
-  if (Number.isNaN(time)) return iso;
-  return new Date(time).toLocaleDateString("zh-CN");
+  if (Number.isNaN(time)) return { text: iso, tone: "muted" as const };
+  const dateText = new Date(time).toLocaleDateString("zh-CN");
+  const remaining = time - Date.now();
+  if (remaining <= 0) {
+    return { text: `已过期 (${dateText})`, tone: "expired" as const };
+  }
+  if (remaining <= SEVEN_DAYS_MS) {
+    return { text: `${dateText} · 即将到期`, tone: "soon" as const };
+  }
+  return { text: dateText, tone: "muted" as const };
 }
 
 function resolveFullInviteUrl(inviteUrl: string): string {
@@ -245,6 +307,50 @@ function formatAuditActionLabel(action: string): string {
   return EXTRA_AUDIT_LABELS[action] ?? localizeAuditAction(action);
 }
 
+function TableSkeletonRows({ cols }: { cols: number }) {
+  return (
+    <>
+      {["r1", "r2", "r3", "r4"].map((id) => (
+        <TableRow key={id}>
+          {Array.from({ length: cols }, (_, idx) => (
+            <TableCell
+              key={`${id}-${idx}`}
+              className={cn(idx === 0 && "pl-6", idx === cols - 1 && "pr-6")}
+            >
+              <Skeleton className="h-4 w-24" />
+            </TableCell>
+          ))}
+        </TableRow>
+      ))}
+    </>
+  );
+}
+
+function UnauthorizedSubView({
+  icon,
+  title,
+}: {
+  icon: React.ReactNode;
+  title: string;
+}) {
+  return (
+    <>
+      <PageHeader icon={icon} title={title} />
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 bg-white px-6 py-16 text-center">
+        <span className="flex size-10 items-center justify-center rounded-xl bg-[#F3F4F6] text-[#6B7280]">
+          <ShieldAlert size={20} aria-hidden="true" />
+        </span>
+        <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
+          无权访问「{title}」
+        </h2>
+        <p className="m-0 max-w-sm text-[13px] text-[#6B7280]">
+          当前项目角色缺少该模块的访问权限，请切换其他治理模块或联系项目所有者调整角色。
+        </p>
+      </div>
+    </>
+  );
+}
+
 export function ProjectGovernanceView({
   config,
   workspace,
@@ -265,6 +371,7 @@ export function ProjectGovernanceView({
   const canUpdateWorkspace = hasPermission("workspace:update");
   const canDeleteWorkspace = hasPermission("workspace:delete");
   const canTransferOwnership = hasPermission("workspace:transfer");
+  const canAccessSettings = canUpdateWorkspace || canDeleteWorkspace;
 
   const assignableMemberRoles = useMemo(
     () => ROLE_ITEMS.filter((item) => ROLE_WEIGHT[item.value] <= callerWeight),
@@ -307,6 +414,7 @@ export function ProjectGovernanceView({
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
   const [createKeyOpen, setCreateKeyOpen] = useState(false);
+  const [creatingKey, setCreatingKey] = useState(false);
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("");
   const [keyRole, setKeyRole] = useState<RbacRole>("editor");
@@ -326,6 +434,11 @@ export function ProjectGovernanceView({
   const [auditError, setAuditError] = useState<string | null>(null);
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState(25);
+  const [auditKeyword, setAuditKeyword] = useState("");
+  const [auditAuthFilter, setAuditAuthFilter] =
+    useState<AuditAuthFilter>("all");
+  const [auditRoleFilter, setAuditRoleFilter] =
+    useState<AuditRoleFilter>("all");
 
   const [wsName, setWsName] = useState(workspace?.name ?? "");
   const [wsDesc, setWsDesc] = useState(workspace?.description ?? "");
@@ -342,16 +455,18 @@ export function ProjectGovernanceView({
   }, [workspace?.id, workspace?.name, workspace?.description]);
 
   const loadMembers = useCallback(async () => {
-    if (!workspace) return;
+    if (!workspace || !canManageMembers) {
+      setMembers([]);
+      setInvitations([]);
+      return;
+    }
     setLoadingMembers(true);
     try {
       const [detail, invites] = await Promise.all([
         getWorkspaceWithMembers(config, workspace.id),
-        canManageMembers
-          ? listInvitations(config, workspace.id).catch(
-              (): WorkspaceInvitation[] => [],
-            )
-          : Promise.resolve([] as WorkspaceInvitation[]),
+        listInvitations(config, workspace.id).catch(
+          (): WorkspaceInvitation[] => [],
+        ),
       ]);
       setMembers(detail.members ?? []);
       setInvitations(
@@ -419,6 +534,28 @@ export function ProjectGovernanceView({
   useEffect(() => {
     void loadAudit();
   }, [loadAudit]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditKeyword.trim().toLowerCase();
+    return auditLogs.filter((log) => {
+      const authType = log.authType ?? "api_key";
+      if (auditAuthFilter !== "all" && authType !== auditAuthFilter) {
+        return false;
+      }
+      if (auditRoleFilter !== "all" && log.actorRole !== auditRoleFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return `${log.actorEmail ?? ""} ${log.actorKeyId ?? ""} ${log.actorUserId ?? ""} ${log.action} ${formatAuditActionLabel(log.action)} ${log.resourceType} ${log.resourceId ?? ""} ${log.requestId ?? ""} ${log.traceId ?? ""}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [auditLogs, auditKeyword, auditAuthFilter, auditRoleFilter]);
+
+  const hasAuditFilter =
+    Boolean(auditKeyword.trim()) ||
+    auditAuthFilter !== "all" ||
+    auditRoleFilter !== "all";
 
   const copyText = async (id: string, value: string) => {
     await navigator.clipboard.writeText(value);
@@ -506,6 +643,7 @@ export function ProjectGovernanceView({
         targetMemberId: member.id,
         demoteSelfTo: transferDemoteSelfTo,
       });
+      setPendingTransferMember(null);
       await Promise.all([refreshAuth(), loadMembers()]);
       void loadAudit();
       onNotify(`已将项目所有权转让给 ${member.email}`, "success");
@@ -538,7 +676,8 @@ export function ProjectGovernanceView({
 
   const handleCreateKey = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!workspace || !keyName.trim()) return;
+    if (!workspace || !keyName.trim() || creatingKey) return;
+    setCreatingKey(true);
     try {
       const created = await createApiKey(config, workspace.id, {
         name: keyName.trim(),
@@ -562,6 +701,8 @@ export function ProjectGovernanceView({
         err instanceof Error ? err.message : "创建 API 密钥失败",
         "error",
       );
+    } finally {
+      setCreatingKey(false);
     }
   };
 
@@ -630,485 +771,620 @@ export function ProjectGovernanceView({
   return (
     <PageShell>
       {activeView === "members" ? (
-        <>
-          <PageHeader
+        !canManageMembers ? (
+          <UnauthorizedSubView
             icon={<Users size={16} />}
             title="成员与权限 (RBAC)"
-            count={members.length}
-            meta={
-              <span className="text-[12px] text-[#6B7280]">
-                {workspace?.name ?? "默认项目"}
-              </span>
-            }
-            actions={
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={loadingMembers}
-                  onClick={() => void loadMembers()}
-                >
-                  <RefreshCw
-                    size={13}
-                    className={loadingMembers ? "animate-spin" : ""}
-                    aria-hidden="true"
-                  />
-                  刷新
-                </Button>
-                {canManageMembers && assignableInviteRoles.length > 0 && (
-                  <Button size="sm" onClick={() => setInviteOpen(true)}>
-                    <UserPlus size={14} aria-hidden="true" />
-                    邀请成员
-                  </Button>
-                )}
-              </>
-            }
           />
-
-          {createdInvite && (
-            <div
-              data-agent-hidden
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#9be8ba] bg-[#E6F9EE] px-6 py-3 text-[13px] text-[#007A33]"
-            >
-              <div className="min-w-0 flex-1 break-all">
-                <strong>
-                  邀请链接已生成（仅展示一次，受邀人 {createdInvite.email} ·{" "}
-                  {ROLE_LABELS[createdInvite.role]}）：
-                </strong>{" "}
-                <code className="rounded border border-[#9be8ba] bg-white px-1.5 py-0.5 font-mono text-xs text-[#0F0F10]">
-                  {createdInvite.url}
-                </code>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="xs"
-                  className="bg-white"
-                  onClick={() =>
-                    void copyText("invite-link", createdInvite.url)
-                  }
-                >
-                  {copiedId === "invite-link" ? (
-                    <Check size={12} aria-hidden="true" />
-                  ) : (
-                    <Copy size={12} aria-hidden="true" />
-                  )}
-                  {copiedId === "invite-link" ? "已复制" : "复制邀请链接"}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="关闭邀请链接横幅"
-                  onClick={() => setCreatedInvite(null)}
-                >
-                  <X size={13} aria-hidden="true" />
-                </Button>
-              </div>
-            </div>
-          )}
-
-          <div className="min-h-0 flex-1 overflow-y-auto bg-white">
-            {loadingMembers ? (
-              <div className="py-12 text-center text-[13px] text-[#6B7280]">
-                正在加载项目成员...
-              </div>
-            ) : members.length === 0 ? (
-              <div className="py-14 text-center text-[13px] text-[#6B7280]">
-                当前项目暂无成员记录，点击右上角「邀请成员」即可分配 RBAC 权限。
-              </div>
-            ) : (
-              <div className="flex flex-col">
-                <div className="grid grid-cols-[minmax(180px,1.2fr)_minmax(200px,1.3fr)_172px_120px_72px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[860px]:hidden">
-                  <span>成员</span>
-                  <span>邮箱</span>
-                  <span>RBAC 角色</span>
-                  <span>加入时间</span>
-                  <span className="text-right">操作</span>
-                </div>
-                <div className="divide-y divide-[#ECEEF2]">
-                  {members.map((member) => {
-                    const targetWeight = ROLE_WEIGHT[member.role];
-                    const canEditTarget =
-                      canManageMembers && callerWeight >= targetWeight;
-                    const canTransferToTarget =
-                      canTransferOwnership &&
-                      member.role !== "owner" &&
-                      member.userId !== user?.id;
-                    const memberRoleOptions = canEditTarget
-                      ? assignableMemberRoles
-                      : ROLE_ITEMS;
-                    const hasRowMenu = canEditTarget || canTransferToTarget;
-
-                    return (
-                      <div
-                        key={member.id}
-                        className="grid min-h-[52px] grid-cols-[minmax(180px,1.2fr)_minmax(200px,1.3fr)_172px_120px_72px] items-center gap-3 px-6 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC] max-[860px]:flex max-[860px]:flex-wrap max-[860px]:px-4"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span
-                            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-[#E6F0FF] font-mono text-[11px] font-semibold text-[#1B5FD6]"
-                            aria-hidden="true"
-                          >
-                            {initialsForMember(member)}
-                          </span>
-                          <span className="truncate text-[13.5px] font-medium text-[#0F0F10]">
-                            {member.name || member.userId}
-                          </span>
-                          {user?.id && member.userId === user.id && (
-                            <Badge variant="secondary">本人</Badge>
-                          )}
-                        </div>
-
-                        <div className="truncate font-mono text-[12px] text-[#6B7280]">
-                          {member.email}
-                        </div>
-
-                        <div>
-                          <Select
-                            items={memberRoleOptions}
-                            value={member.role}
-                            disabled={!canEditTarget}
-                            onValueChange={(val) => {
-                              if (
-                                val === "owner" ||
-                                val === "admin" ||
-                                val === "editor" ||
-                                val === "viewer"
-                              ) {
-                                void handleRoleChange(member, val);
-                              }
-                            }}
-                          >
-                            <SelectTrigger
-                              aria-label={`修改 ${member.email} 的角色`}
-                              className="h-8 w-[148px]"
-                            >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {memberRoleOptions.map((item) => (
-                                <SelectItem key={item.value} value={item.value}>
-                                  {item.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-
-                        <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                          {formatRelativeTime(member.createdAt)}
-                        </div>
-
-                        <div className="flex justify-end">
-                          {hasRowMenu && (
-                            <DropdownMenu>
-                              <DropdownMenuTrigger
-                                aria-label={`更多操作 ${member.email}`}
-                              >
-                                <MoreHorizontal size={15} aria-hidden="true" />
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent>
-                                {canTransferToTarget && (
-                                  <DropdownMenuItem
-                                    onSelect={() => {
-                                      setTransferDemoteSelfTo("admin");
-                                      setPendingTransferMember(member);
-                                    }}
-                                  >
-                                    <ArrowRightLeft
-                                      size={13}
-                                      aria-hidden="true"
-                                    />
-                                    转让所有权
-                                  </DropdownMenuItem>
-                                )}
-                                {canTransferToTarget && canEditTarget && (
-                                  <DropdownMenuSeparator />
-                                )}
-                                {canEditTarget && (
-                                  <DropdownMenuItem
-                                    destructive
-                                    onSelect={() =>
-                                      setPendingRemoveMember(member)
-                                    }
-                                  >
-                                    <Trash2 size={13} aria-hidden="true" />
-                                    移除成员
-                                  </DropdownMenuItem>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {canManageMembers && invitations.length > 0 && (
-              <div className="border-t border-[#EAECEF]">
-                <div className="flex items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2.5">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
-                    <Mail
+        ) : (
+          <>
+            <PageHeader
+              icon={<Users size={16} />}
+              title="成员与权限 (RBAC)"
+              count={members.length}
+              meta={
+                <span className="text-[12px] text-[#6B7280]">
+                  {workspace?.name ?? "默认项目"}
+                </span>
+              }
+              actions={
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingMembers}
+                    onClick={() => void loadMembers()}
+                  >
+                    <RefreshCw
                       size={13}
-                      className="text-[#3782FF]"
+                      className={loadingMembers ? "animate-spin" : ""}
                       aria-hidden="true"
                     />
-                    待接受邀请 ({invitations.length})
-                  </span>
-                  <span className="text-[11.5px] text-[#6B7280]">
-                    邀请链接有效期 7 天，接受后自动加入成员列表
-                  </span>
-                </div>
-                <div className="divide-y divide-[#ECEEF2]">
-                  {invitations.map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="grid min-h-[48px] grid-cols-[minmax(220px,1.5fr)_120px_140px_120px_72px] items-center gap-3 px-6 py-2.5 hover:bg-[#F8FAFC] max-[860px]:flex max-[860px]:flex-wrap max-[860px]:px-4"
-                    >
-                      <div className="truncate font-mono text-[12.5px] text-[#0F0F10]">
-                        {inv.email}
-                      </div>
-                      <div>
-                        <Badge variant="accent">
-                          {ROLE_LABELS[inv.role] ?? inv.role}
-                        </Badge>
-                      </div>
-                      <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                        到期：{formatExpiryDate(inv.expiresAt)}
-                      </div>
-                      <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                        {formatRelativeTime(inv.createdAt)}
-                      </div>
-                      <div className="flex justify-end">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            aria-label={`更多邀请操作 ${inv.email}`}
-                          >
-                            <MoreHorizontal size={15} aria-hidden="true" />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent>
-                            <DropdownMenuItem
-                              destructive
-                              onSelect={() => setPendingRevokeInvite(inv)}
-                            >
-                              <Trash2 size={13} aria-hidden="true" />
-                              撤销邀请
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </>
-      ) : activeView === "api-keys" ? (
-        <>
-          <PageHeader
-            icon={<KeyRound size={16} />}
-            title="API 密钥"
-            count={apiKeys.length}
-            meta={
-              <span className="text-[12px] text-[#6B7280]">
-                {workspace?.name ?? "默认项目"} · REST / MCP / CLI 鉴权凭据
-              </span>
-            }
-            actions={
-              canManageKeys ? (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setKeyRole(
-                      assignableMemberRoles.some((r) => r.value === "editor")
-                        ? "editor"
-                        : (assignableMemberRoles[0]?.value ?? "viewer"),
-                    );
-                    setCreateKeyOpen(true);
-                  }}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  创建 API 密钥
-                </Button>
-              ) : undefined
-            }
-          />
+                    刷新
+                  </Button>
+                  {assignableInviteRoles.length > 0 && (
+                    <Button size="sm" onClick={() => setInviteOpen(true)}>
+                      <UserPlus size={14} aria-hidden="true" />
+                      邀请成员
+                    </Button>
+                  )}
+                </>
+              }
+            />
 
-          {createdSecret && (
-            <div
-              data-agent-hidden
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#9be8ba] bg-[#E6F9EE] px-6 py-3 text-[13px] text-[#007A33]"
-            >
-              <div className="min-w-0 break-all">
-                <strong>新密钥明文（仅展示一次，请立即保存）：</strong>{" "}
-                <code className="rounded border border-[#9be8ba] bg-white px-1.5 py-0.5 font-mono text-xs text-[#0F0F10]">
-                  {createdSecret}
-                </code>
-              </div>
-              <Button
-                variant="outline"
-                size="xs"
-                className="bg-white"
-                onClick={() => void copyText("secret", createdSecret)}
+            {createdInvite && (
+              <div
+                data-agent-hidden
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#9be8ba] bg-[#E6F9EE] px-6 py-3 text-[13px] text-[#007A33]"
               >
-                <Copy size={12} aria-hidden="true" />
-                复制密钥
-              </Button>
-            </div>
-          )}
-
-          <div className="min-h-0 flex-1 overflow-y-auto bg-white">
-            {loadingKeys ? (
-              <div className="py-12 text-center text-[13px] text-[#6B7280]">
-                正在加载 API 密钥...
-              </div>
-            ) : apiKeys.length === 0 ? (
-              <div className="py-14 text-center text-[13px] text-[#6B7280]">
-                当前项目尚未创建 API 密钥，点击右上角「创建 API 密钥」生成。
-              </div>
-            ) : (
-              <div className="flex flex-col">
-                <div className="grid grid-cols-[minmax(170px,1.2fr)_110px_minmax(170px,1.3fr)_104px_110px_104px_56px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[1040px]:hidden">
-                  <span>密钥名称</span>
-                  <span>角色</span>
-                  <span>权限范围 (Scopes)</span>
-                  <span>知识库范围</span>
-                  <span>最近使用</span>
-                  <span>有效期</span>
-                  <span className="text-right">操作</span>
+                <div className="min-w-0 flex-1 break-all">
+                  <strong>
+                    邀请链接已生成（仅展示一次，受邀人 {createdInvite.email} ·{" "}
+                    {ROLE_LABELS[createdInvite.role]}）：
+                  </strong>{" "}
+                  <code className="rounded border border-[#9be8ba] bg-white px-1.5 py-0.5 font-mono text-xs text-[#0F0F10]">
+                    {createdInvite.url}
+                  </code>
                 </div>
-                <div className="divide-y divide-[#ECEEF2]">
-                  {apiKeys.map((key) => {
-                    const scopes = key.scopes ?? [];
-                    const kbCount = key.allowedKbIds?.length ?? 0;
-                    return (
-                      <div
-                        key={key.id}
-                        className="grid min-h-[54px] grid-cols-[minmax(170px,1.2fr)_110px_minmax(170px,1.3fr)_104px_110px_104px_56px] items-center gap-3 px-6 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC] max-[1040px]:flex max-[1040px]:flex-wrap max-[860px]:px-4"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
-                            {key.name}
-                          </div>
-                          <div className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                            {key.prefix}...
-                          </div>
-                        </div>
-
-                        <div>
-                          <Badge variant="success">
-                            {ROLE_LABELS[key.role] ?? key.role}
-                          </Badge>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1">
-                          {scopes.length === 0 ? (
-                            <Badge variant="secondary">角色全权限</Badge>
-                          ) : (
-                            <>
-                              {scopes.slice(0, 3).map((scope) => (
-                                <Badge
-                                  key={scope}
-                                  variant="accent"
-                                  className="font-mono text-[11px]"
-                                >
-                                  {scope}
-                                </Badge>
-                              ))}
-                              {scopes.length > 3 && (
-                                <Badge
-                                  variant="secondary"
-                                  className="font-mono text-[11px]"
-                                >
-                                  +{scopes.length - 3}
-                                </Badge>
-                              )}
-                            </>
-                          )}
-                        </div>
-
-                        <div className="font-mono text-[12px] tabular-nums text-[#4B5563]">
-                          {key.allowedKbIds && kbCount > 0
-                            ? `${kbCount} 个知识库`
-                            : "全部知识库"}
-                        </div>
-
-                        <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                          {formatRelativeTime(key.lastUsedAt)}
-                        </div>
-
-                        <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                          {formatExpiryDate(key.expiresAt)}
-                        </div>
-
-                        <div className="flex justify-end">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              aria-label={`更多操作 ${key.name}`}
-                            >
-                              <MoreHorizontal size={15} aria-hidden="true" />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent>
-                              <DropdownMenuItem
-                                destructive
-                                onSelect={() => setPendingRevokeKey(key)}
-                              >
-                                <Trash2 size={13} aria-hidden="true" />
-                                吊销密钥
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="bg-white"
+                    onClick={() =>
+                      void copyText("invite-link", createdInvite.url)
+                    }
+                  >
+                    {copiedId === "invite-link" ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                    {copiedId === "invite-link" ? "已复制" : "复制邀请链接"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="关闭邀请链接横幅"
+                    onClick={() => setCreatedInvite(null)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </Button>
                 </div>
               </div>
             )}
-          </div>
-        </>
+
+            <ScrollArea className="min-h-0 flex-1 bg-white">
+              {loadingMembers ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                      <TableHead className="pl-6">成员</TableHead>
+                      <TableHead>邮箱</TableHead>
+                      <TableHead>RBAC 角色</TableHead>
+                      <TableHead>加入时间</TableHead>
+                      <TableHead className="pr-6 text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableSkeletonRows cols={5} />
+                  </TableBody>
+                </Table>
+              ) : members.length === 0 ? (
+                <div className="py-14 text-center text-[13px] text-[#6B7280]">
+                  当前项目暂无成员记录，点击右上角「邀请成员」即可分配 RBAC
+                  权限。
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-b border-[#EAECEF] bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                      <TableHead className="min-w-[180px] pl-6">成员</TableHead>
+                      <TableHead className="min-w-[200px]">邮箱</TableHead>
+                      <TableHead className="w-[168px]">RBAC 角色</TableHead>
+                      <TableHead className="w-[120px]">加入时间</TableHead>
+                      <TableHead className="w-[68px] pr-6 text-right">
+                        操作
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {members.map((member) => {
+                      const targetWeight = ROLE_WEIGHT[member.role];
+                      const canEditTarget =
+                        canManageMembers && callerWeight >= targetWeight;
+                      const canTransferToTarget =
+                        canTransferOwnership &&
+                        member.role !== "owner" &&
+                        member.userId !== user?.id;
+                      const hasRowMenu = canEditTarget || canTransferToTarget;
+
+                      return (
+                        <TableRow
+                          key={member.id}
+                          className="group border-[#ECEEF2] hover:bg-[#F8FAFC]"
+                        >
+                          <TableCell className="pl-6">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <Avatar size="sm">
+                                <AvatarFallback className="bg-[#E6F0FF] font-mono text-[10.5px] font-semibold text-[#1B5FD6]">
+                                  {initialsForMember(member)}
+                                </AvatarFallback>
+                              </Avatar>
+                              <span className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                                {member.name || member.userId}
+                              </span>
+                              {user?.id && member.userId === user.id && (
+                                <Badge variant="secondary">本人</Badge>
+                              )}
+                            </div>
+                          </TableCell>
+
+                          <TableCell className="font-mono text-[12px] text-[#6B7280]">
+                            {member.email}
+                          </TableCell>
+
+                          <TableCell>
+                            {canEditTarget ? (
+                              <Select
+                                items={assignableMemberRoles}
+                                value={member.role}
+                                onValueChange={(val) => {
+                                  if (
+                                    val === "owner" ||
+                                    val === "admin" ||
+                                    val === "editor" ||
+                                    val === "viewer"
+                                  ) {
+                                    void handleRoleChange(member, val);
+                                  }
+                                }}
+                              >
+                                <SelectTrigger
+                                  aria-label={`修改 ${member.email} 的角色`}
+                                  className="h-8 w-[140px] border-transparent bg-transparent hover:border-[#D8DCE3] hover:bg-white focus-visible:border-[#3782FF]"
+                                >
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {assignableMemberRoles.map((item) => (
+                                    <SelectItem
+                                      key={item.value}
+                                      value={item.value}
+                                    >
+                                      {item.label}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            ) : (
+                              <Badge variant={roleBadgeVariant(member.role)}>
+                                {ROLE_LABELS[member.role] ?? member.role}
+                              </Badge>
+                            )}
+                          </TableCell>
+
+                          <TableCell className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                            {formatRelativeTime(member.createdAt)}
+                          </TableCell>
+
+                          <TableCell className="pr-6">
+                            <div className="flex justify-end">
+                              {hasRowMenu && (
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger
+                                    aria-label={`更多操作 ${member.email}`}
+                                    className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100"
+                                  >
+                                    <MoreHorizontal
+                                      size={15}
+                                      aria-hidden="true"
+                                    />
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent>
+                                    {canTransferToTarget && (
+                                      <DropdownMenuItem
+                                        onSelect={() => {
+                                          setTransferDemoteSelfTo("admin");
+                                          setPendingTransferMember(member);
+                                        }}
+                                      >
+                                        <ArrowRightLeft
+                                          size={13}
+                                          aria-hidden="true"
+                                        />
+                                        转让所有权
+                                      </DropdownMenuItem>
+                                    )}
+                                    {canTransferToTarget && canEditTarget && (
+                                      <DropdownMenuSeparator />
+                                    )}
+                                    {canEditTarget && (
+                                      <DropdownMenuItem
+                                        destructive
+                                        onSelect={() =>
+                                          setPendingRemoveMember(member)
+                                        }
+                                      >
+                                        <Trash2 size={13} aria-hidden="true" />
+                                        移除成员
+                                      </DropdownMenuItem>
+                                    )}
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+
+              {invitations.length > 0 && (
+                <div className="border-t border-[#EAECEF]">
+                  <div className="flex items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2.5">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
+                      <Mail
+                        size={13}
+                        className="text-[#6B7280]"
+                        aria-hidden="true"
+                      />
+                      待接受邀请 ({invitations.length})
+                    </span>
+                    <span className="text-[11.5px] text-[#6B7280]">
+                      邀请链接有效期 7 天，接受后自动加入成员列表
+                    </span>
+                  </div>
+                  <Table>
+                    <TableBody>
+                      {invitations.map((inv) => {
+                        const expiry = getExpiryMeta(inv.expiresAt);
+                        return (
+                          <TableRow
+                            key={inv.id}
+                            className="group border-[#ECEEF2] hover:bg-[#F8FAFC]"
+                          >
+                            <TableCell className="min-w-[200px] pl-6 font-mono text-[12.5px] text-[#0F0F10]">
+                              {inv.email}
+                            </TableCell>
+                            <TableCell className="w-[116px]">
+                              <Badge variant="secondary">
+                                {ROLE_LABELS[inv.role] ?? inv.role}
+                              </Badge>
+                            </TableCell>
+                            <TableCell
+                              className={cn(
+                                "w-[176px] font-mono text-[12px] tabular-nums",
+                                expiry.tone === "expired"
+                                  ? "font-medium text-[#B42318]"
+                                  : expiry.tone === "soon"
+                                    ? "font-medium text-[#9A4A00]"
+                                    : "text-[#6B7280]",
+                              )}
+                            >
+                              {expiry.text}
+                            </TableCell>
+                            <TableCell className="w-[120px] font-mono text-[12px] tabular-nums text-[#6B7280]">
+                              {formatRelativeTime(inv.createdAt)}
+                            </TableCell>
+                            <TableCell className="w-[68px] pr-6">
+                              <div className="flex justify-end">
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger
+                                    aria-label={`更多邀请操作 ${inv.email}`}
+                                    className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100"
+                                  >
+                                    <MoreHorizontal
+                                      size={15}
+                                      aria-hidden="true"
+                                    />
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent>
+                                    <DropdownMenuItem
+                                      destructive
+                                      onSelect={() =>
+                                        setPendingRevokeInvite(inv)
+                                      }
+                                    >
+                                      <Trash2 size={13} aria-hidden="true" />
+                                      撤销邀请
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </ScrollArea>
+          </>
+        )
+      ) : activeView === "api-keys" ? (
+        !canManageKeys ? (
+          <UnauthorizedSubView icon={<KeyRound size={16} />} title="API 密钥" />
+        ) : (
+          <>
+            <PageHeader
+              icon={<KeyRound size={16} />}
+              title="API 密钥"
+              count={apiKeys.length}
+              meta={
+                <span className="text-[12px] text-[#6B7280]">
+                  {workspace?.name ?? "默认项目"} · REST / MCP / CLI 鉴权凭据
+                </span>
+              }
+              actions={
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingKeys}
+                    onClick={() => void loadKeys()}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={loadingKeys ? "animate-spin" : ""}
+                      aria-hidden="true"
+                    />
+                    刷新
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setKeyRole(
+                        assignableMemberRoles.some((r) => r.value === "editor")
+                          ? "editor"
+                          : (assignableMemberRoles[0]?.value ?? "viewer"),
+                      );
+                      setCreateKeyOpen(true);
+                    }}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    创建 API 密钥
+                  </Button>
+                </>
+              }
+            />
+
+            {createdSecret && (
+              <div
+                data-agent-hidden
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#9be8ba] bg-[#E6F9EE] px-6 py-3 text-[13px] text-[#007A33]"
+              >
+                <div className="min-w-0 flex-1 break-all">
+                  <strong>新密钥明文（仅展示一次，请立即保存）：</strong>{" "}
+                  <code className="rounded border border-[#9be8ba] bg-white px-1.5 py-0.5 font-mono text-xs text-[#0F0F10]">
+                    {createdSecret}
+                  </code>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="bg-white"
+                    onClick={() => void copyText("secret", createdSecret)}
+                  >
+                    {copiedId === "secret" ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                    {copiedId === "secret" ? "已复制" : "复制密钥"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="关闭密钥明文横幅"
+                    onClick={() => setCreatedSecret(null)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <ScrollArea className="min-h-0 flex-1 bg-white">
+              {loadingKeys ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                      <TableHead className="pl-6">密钥名称</TableHead>
+                      <TableHead>角色</TableHead>
+                      <TableHead>权限范围 (Scopes)</TableHead>
+                      <TableHead>知识库范围</TableHead>
+                      <TableHead>最近使用</TableHead>
+                      <TableHead>有效期</TableHead>
+                      <TableHead className="pr-6 text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableSkeletonRows cols={7} />
+                  </TableBody>
+                </Table>
+              ) : apiKeys.length === 0 ? (
+                <div className="py-14 text-center text-[13px] text-[#6B7280]">
+                  当前项目尚未创建 API 密钥，点击右上角「创建 API 密钥」生成。
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-b border-[#EAECEF] bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                      <TableHead className="min-w-[170px] pl-6">
+                        密钥名称
+                      </TableHead>
+                      <TableHead className="w-[104px]">角色</TableHead>
+                      <TableHead className="min-w-[190px]">
+                        权限范围 (Scopes)
+                      </TableHead>
+                      <TableHead className="w-[112px]">知识库范围</TableHead>
+                      <TableHead className="w-[108px]">最近使用</TableHead>
+                      <TableHead className="w-[144px]">有效期</TableHead>
+                      <TableHead className="w-[64px] pr-6 text-right">
+                        操作
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {apiKeys.map((key) => {
+                      const scopes = key.scopes ?? [];
+                      const kbCount = key.allowedKbIds?.length ?? 0;
+                      const expiry = getExpiryMeta(key.expiresAt);
+                      return (
+                        <TableRow
+                          key={key.id}
+                          className="group border-[#ECEEF2] hover:bg-[#F8FAFC]"
+                        >
+                          <TableCell className="pl-6">
+                            <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                              {key.name}
+                            </div>
+                            <div className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                              {key.prefix}...
+                            </div>
+                          </TableCell>
+
+                          <TableCell>
+                            <Badge variant={roleBadgeVariant(key.role)}>
+                              {ROLE_LABELS[key.role] ?? key.role}
+                            </Badge>
+                          </TableCell>
+
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {scopes.length === 0 ? (
+                                <Badge variant="secondary">角色全权限</Badge>
+                              ) : (
+                                <>
+                                  {scopes.slice(0, 3).map((scope) => (
+                                    <Badge
+                                      key={scope}
+                                      variant="accent"
+                                      className="font-mono text-[11px]"
+                                    >
+                                      {scope}
+                                    </Badge>
+                                  ))}
+                                  {scopes.length > 3 && (
+                                    <HoverCard openDelay={150} closeDelay={100}>
+                                      <HoverCardTrigger asChild>
+                                        <button
+                                          type="button"
+                                          className="inline-flex cursor-pointer items-center rounded-full border border-[#EAECEF] bg-[#F3F4F6] px-2 py-0.5 font-mono text-[11px] font-medium text-[#4B5563] outline-none hover:bg-[#E5E7EB] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
+                                          aria-label={`查看全部 ${scopes.length} 项权限范围`}
+                                        >
+                                          +{scopes.length - 3}
+                                        </button>
+                                      </HoverCardTrigger>
+                                      <HoverCardContent
+                                        align="start"
+                                        className="w-[264px] p-3"
+                                      >
+                                        <div className="mb-2 text-[12px] font-semibold text-[#0F0F10]">
+                                          已授予权限 ({scopes.length})
+                                        </div>
+                                        <div className="flex flex-col gap-1.5">
+                                          {scopes.map((scope) => (
+                                            <div
+                                              key={scope}
+                                              className="flex flex-col text-[11.5px]"
+                                            >
+                                              <span className="font-mono font-medium text-[#0F0F10]">
+                                                {SCOPE_LABELS[scope].label}
+                                              </span>
+                                              <span className="text-[#6B7280]">
+                                                {SCOPE_LABELS[scope].desc}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </HoverCardContent>
+                                    </HoverCard>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </TableCell>
+
+                          <TableCell className="font-mono text-[12px] tabular-nums text-[#4B5563]">
+                            {key.allowedKbIds && kbCount > 0
+                              ? `${kbCount} 个知识库`
+                              : "全部知识库"}
+                          </TableCell>
+
+                          <TableCell className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                            {formatRelativeTime(key.lastUsedAt)}
+                          </TableCell>
+
+                          <TableCell
+                            className={cn(
+                              "font-mono text-[12px] tabular-nums",
+                              expiry.tone === "expired"
+                                ? "font-medium text-[#B42318]"
+                                : expiry.tone === "soon"
+                                  ? "font-medium text-[#9A4A00]"
+                                  : "text-[#6B7280]",
+                            )}
+                          >
+                            {expiry.text}
+                          </TableCell>
+
+                          <TableCell className="pr-6">
+                            <div className="flex justify-end">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger
+                                  aria-label={`更多操作 ${key.name}`}
+                                  className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100"
+                                >
+                                  <MoreHorizontal
+                                    size={15}
+                                    aria-hidden="true"
+                                  />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent>
+                                  <DropdownMenuItem
+                                    destructive
+                                    onSelect={() => setPendingRevokeKey(key)}
+                                  >
+                                    <Trash2 size={13} aria-hidden="true" />
+                                    吊销密钥
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </ScrollArea>
+          </>
+        )
       ) : activeView === "audit" ? (
-        <>
-          <PageHeader
+        !canReadAudit ? (
+          <UnauthorizedSubView
             icon={<ScrollText size={16} />}
             title="审计日志"
-            count={auditPagination?.total ?? auditLogs.length}
-            meta={
-              <span className="text-[12px] text-[#6B7280]">
-                {workspace?.name ?? "默认项目"} · 全链路 Request ID & Trace ID
-              </span>
-            }
-            actions={
-              <>
-                <Select
-                  items={PAGE_SIZE_ITEMS}
-                  value={String(auditPageSize)}
-                  onValueChange={(val) => {
-                    if (typeof val === "string" && val) {
-                      setAuditPageSize(Number(val));
-                      setAuditPage(1);
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    aria-label="审计日志每页条数"
-                    className="h-8 w-[112px]"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {PAGE_SIZE_ITEMS.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
+          />
+        ) : (
+          <>
+            <PageHeader
+              icon={<ScrollText size={16} />}
+              title="审计日志"
+              count={auditPagination?.total ?? auditLogs.length}
+              meta={
+                <span className="text-[12px] text-[#6B7280]">
+                  {workspace?.name ?? "默认项目"} · 全链路 Request ID & Trace ID
+                </span>
+              }
+              actions={
                 <Button
                   variant="outline"
                   size="sm"
@@ -1122,185 +1398,368 @@ export function ProjectGovernanceView({
                   />
                   刷新
                 </Button>
-              </>
-            }
-          />
+              }
+            />
 
-          {auditError && (
-            <div className="shrink-0 border-b border-[#fecdca] bg-[#FEF3F2] px-6 py-2.5 text-[13px] text-[#B42318]">
-              {auditError}
-            </div>
-          )}
+            <PageToolbar
+              left={
+                <>
+                  <InputGroup className="h-8 w-[240px] bg-white max-[640px]:w-full">
+                    <Search
+                      size={13}
+                      className="shrink-0 text-[#6B7280]"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      aria-label="搜索审计日志"
+                      className="h-8 text-[12.5px]"
+                      value={auditKeyword}
+                      onValueChange={setAuditKeyword}
+                      placeholder="按主体、动作、Trace ID 筛选..."
+                    />
+                    <InputClear aria-label="清空审计日志搜索">
+                      <X size={11} aria-hidden="true" />
+                    </InputClear>
+                  </InputGroup>
 
-          <div className="min-h-0 flex-1 overflow-y-auto bg-white">
-            {loadingAudit ? (
-              <div className="py-12 text-center text-[13px] text-[#6B7280]">
-                正在加载审计日志...
-              </div>
-            ) : auditLogs.length === 0 ? (
-              <div className="py-14 text-center text-[13px] text-[#6B7280]">
-                当前项目暂无治理审计记录。
-              </div>
-            ) : (
-              <div className="flex flex-col">
-                <div className="grid grid-cols-[100px_minmax(170px,1.1fr)_minmax(170px,1.1fr)_minmax(150px,1fr)_88px_124px_128px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[1140px]:hidden">
-                  <span>时间</span>
-                  <span>操作主体</span>
-                  <span>操作动作</span>
-                  <span>目标资源</span>
-                  <span>角色</span>
-                  <span>Request ID</span>
-                  <span className="text-right">Trace ID</span>
-                </div>
-                <div className="divide-y divide-[#ECEEF2]">
-                  {auditLogs.map((log) => {
-                    const traceId = log.traceId?.trim() || null;
-                    const copyKey = `trace-${log.id}`;
-                    const authType = log.authType ?? "api_key";
-                    const authMeta = AUTH_TYPE_META[authType] ?? {
-                      label: authType,
-                      variant: "secondary" as const,
-                    };
-                    const actorDisplay =
-                      log.actorEmail ||
-                      log.actorKeyId ||
-                      log.actorUserId ||
-                      "system";
+                  <Select
+                    items={AUDIT_AUTH_FILTER_ITEMS}
+                    value={auditAuthFilter}
+                    onValueChange={(val) => {
+                      if (
+                        val === "all" ||
+                        val === "session" ||
+                        val === "api_key" ||
+                        val === "dev_fallback" ||
+                        val === "system"
+                      ) {
+                        setAuditAuthFilter(val);
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label="按认证方式筛选"
+                      className="h-8 w-[112px] bg-white text-[12.5px]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {AUDIT_AUTH_FILTER_ITEMS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
 
-                    return (
-                      <div
-                        key={log.id}
-                        className="grid min-h-[50px] grid-cols-[100px_minmax(170px,1.1fr)_minmax(170px,1.1fr)_minmax(150px,1fr)_88px_124px_128px] items-center gap-3 px-6 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC] max-[1140px]:flex max-[1140px]:flex-wrap max-[860px]:px-4"
-                      >
-                        <div
-                          className="font-mono text-[12px] tabular-nums text-[#6B7280]"
-                          title={log.createdAt}
-                        >
-                          {formatRelativeTime(log.createdAt)}
-                        </div>
+                  <Select
+                    items={AUDIT_ROLE_FILTER_ITEMS}
+                    value={auditRoleFilter}
+                    onValueChange={(val) => {
+                      if (
+                        val === "all" ||
+                        val === "owner" ||
+                        val === "admin" ||
+                        val === "editor" ||
+                        val === "viewer"
+                      ) {
+                        setAuditRoleFilter(val);
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label="按角色筛选"
+                      className="h-8 w-[108px] bg-white text-[12.5px]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {AUDIT_ROLE_FILTER_ITEMS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
 
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className="truncate font-mono text-[12px] text-[#0F0F10]"
-                            title={actorDisplay}
-                          >
-                            {actorDisplay}
-                          </span>
-                          <Badge
-                            variant={authMeta.variant}
-                            className="shrink-0 font-mono text-[10.5px]"
-                          >
-                            {authMeta.label}
-                          </Badge>
-                        </div>
+                  {hasAuditFilter && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="text-[#6B7280]"
+                      onClick={() => {
+                        setAuditKeyword("");
+                        setAuditAuthFilter("all");
+                        setAuditRoleFilter("all");
+                      }}
+                    >
+                      重置
+                    </Button>
+                  )}
+                </>
+              }
+            />
 
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="truncate text-[13px] font-medium text-[#0F0F10]">
-                            {formatAuditActionLabel(log.action)}
-                          </span>
-                          <code className="hidden rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[10.5px] text-[#6B7280] 2xl:inline">
-                            {log.action}
-                          </code>
-                        </div>
-
-                        <div className="truncate text-[12.5px]">
-                          <span className="font-medium text-[#0F0F10]">
-                            {log.resourceType}
-                          </span>
-                          {log.resourceId && (
-                            <span className="font-mono text-[11.5px] text-[#6B7280]">
-                              {" / "}
-                              {log.resourceId}
-                            </span>
-                          )}
-                        </div>
-
-                        <div>
-                          <Badge variant="success">
-                            {ROLE_LABELS[log.actorRole] ?? log.actorRole}
-                          </Badge>
-                        </div>
-
-                        <div className="truncate font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                          {log.requestId ?? "-"}
-                        </div>
-
-                        <div className="flex justify-end font-mono text-[11.5px] tabular-nums">
-                          {traceId ? (
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              className="h-6 gap-1.5 px-1.5 font-mono text-[11px]"
-                              title={`${traceId}（点击复制）`}
-                              aria-label={`复制 Trace ID ${traceId.slice(0, 12)}`}
-                              onClick={() => void copyText(copyKey, traceId)}
-                            >
-                              <span>{traceId.slice(0, 12)}</span>
-                              {copiedId === copyKey ? (
-                                <Check size={11} aria-hidden="true" />
-                              ) : (
-                                <Copy size={11} aria-hidden="true" />
-                              )}
-                            </Button>
-                          ) : (
-                            <span className="text-[#9CA3AF]">-</span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+            {auditError && (
+              <div
+                role="alert"
+                className="shrink-0 border-b border-[#fecdca] bg-[#FEF3F2] px-6 py-2.5 text-[13px] text-[#B42318]"
+              >
+                {auditError}
               </div>
             )}
-          </div>
 
-          {auditLogs.length > 0 && (
-            <div className="flex h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#EAECEF] bg-[#FAFAFB] px-6 max-[860px]:h-auto max-[860px]:px-4 max-[860px]:py-2">
-              <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                第 {auditPagination?.page ?? auditPage} / {totalPages} 页 · 共{" "}
-                {auditPagination?.total ?? auditLogs.length} 条
-              </span>
+            <ScrollArea className="min-h-0 flex-1 bg-white">
+              {loadingAudit ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                      <TableHead className="pl-6">时间</TableHead>
+                      <TableHead>操作主体</TableHead>
+                      <TableHead>操作动作</TableHead>
+                      <TableHead>目标资源</TableHead>
+                      <TableHead>角色</TableHead>
+                      <TableHead>Request ID</TableHead>
+                      <TableHead className="pr-6 text-right">
+                        Trace ID
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    <TableSkeletonRows cols={7} />
+                  </TableBody>
+                </Table>
+              ) : auditLogs.length === 0 ? (
+                <div className="py-14 text-center text-[13px] text-[#6B7280]">
+                  当前项目暂无治理审计记录。
+                </div>
+              ) : filteredAuditLogs.length === 0 ? (
+                <div className="flex flex-col items-center gap-2.5 py-14 text-center text-[13px] text-[#6B7280]">
+                  <span>当前页没有符合筛选条件的审计记录。</span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setAuditKeyword("");
+                      setAuditAuthFilter("all");
+                      setAuditRoleFilter("all");
+                    }}
+                  >
+                    清空筛选
+                  </Button>
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-b border-[#EAECEF] bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                      <TableHead className="w-[104px] pl-6">时间</TableHead>
+                      <TableHead className="min-w-[180px]">操作主体</TableHead>
+                      <TableHead className="min-w-[160px]">操作动作</TableHead>
+                      <TableHead className="min-w-[160px]">目标资源</TableHead>
+                      <TableHead className="w-[96px]">角色</TableHead>
+                      <TableHead className="w-[128px]">Request ID</TableHead>
+                      <TableHead className="w-[128px] pr-6 text-right">
+                        Trace ID
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredAuditLogs.map((log) => {
+                      const traceId = log.traceId?.trim() || null;
+                      const copyKey = `trace-${log.id}`;
+                      const authType = log.authType ?? "api_key";
+                      const authLabel = AUTH_TYPE_LABELS[authType] ?? authType;
+                      const actorDisplay =
+                        log.actorEmail ||
+                        log.actorKeyId ||
+                        log.actorUserId ||
+                        "系统";
 
-              <Pagination
-                aria-label="审计日志分页导航"
-                page={auditPage}
-                pageCount={totalPages}
-                disabled={loadingAudit}
-                onPageChange={(nextPage) => setAuditPage(nextPage)}
-              >
-                <PaginationList>
-                  {({ items }) => (
-                    <>
-                      <PaginationItem>
-                        <PaginationPrevious>
-                          <ChevronLeft size={13} aria-hidden="true" />
-                          上一页
-                        </PaginationPrevious>
-                      </PaginationItem>
-                      {items.map((item) => (
-                        <PaginationItem key={item}>
-                          {typeof item === "number" ? (
-                            <PaginationLink page={item} />
-                          ) : (
-                            <PaginationEllipsis>
-                              <Ellipsis size={13} aria-hidden="true" />
-                            </PaginationEllipsis>
-                          )}
-                        </PaginationItem>
+                      return (
+                        <TableRow
+                          key={log.id}
+                          className="group border-[#ECEEF2] hover:bg-[#F8FAFC]"
+                        >
+                          <TableCell
+                            className="pl-6 font-mono text-[12px] tabular-nums text-[#6B7280]"
+                            title={log.createdAt}
+                          >
+                            {formatRelativeTime(log.createdAt)}
+                          </TableCell>
+
+                          <TableCell>
+                            <div className="min-w-0">
+                              <div
+                                className="max-w-[220px] truncate font-mono text-[12px] text-[#0F0F10]"
+                                title={actorDisplay}
+                              >
+                                {actorDisplay}
+                              </div>
+                              <div className="text-[11px] text-[#9CA3AF]">
+                                {authLabel}
+                              </div>
+                            </div>
+                          </TableCell>
+
+                          <TableCell>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <span
+                                    tabIndex={0}
+                                    className="inline-block max-w-[200px] cursor-default truncate text-[13px] font-medium text-[#0F0F10] outline-none"
+                                  >
+                                    {formatAuditActionLabel(log.action)}
+                                  </span>
+                                }
+                              />
+                              <TooltipContent className="font-mono text-[11px]">
+                                {log.action}
+                              </TooltipContent>
+                            </Tooltip>
+                          </TableCell>
+
+                          <TableCell className="max-w-[200px] truncate text-[12.5px]">
+                            <span className="font-medium text-[#0F0F10]">
+                              {log.resourceType}
+                            </span>
+                            {log.resourceId && (
+                              <span className="font-mono text-[11.5px] text-[#6B7280]">
+                                {" / "}
+                                {log.resourceId}
+                              </span>
+                            )}
+                          </TableCell>
+
+                          <TableCell>
+                            <Badge variant={roleBadgeVariant(log.actorRole)}>
+                              {ROLE_LABELS[log.actorRole] ?? log.actorRole}
+                            </Badge>
+                          </TableCell>
+
+                          <TableCell className="max-w-[128px] truncate font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                            {log.requestId ?? "-"}
+                          </TableCell>
+
+                          <TableCell className="pr-6 font-mono text-[11.5px] tabular-nums">
+                            <div className="flex justify-end">
+                              {traceId ? (
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  className="h-6 gap-1.5 px-1.5 font-mono text-[11px] text-[#6B7280] hover:text-[#0F0F10]"
+                                  title={`${traceId}（点击复制）`}
+                                  aria-label={`复制 Trace ID ${traceId.slice(0, 12)}`}
+                                  onClick={() =>
+                                    void copyText(copyKey, traceId)
+                                  }
+                                >
+                                  <span>{traceId.slice(0, 12)}</span>
+                                  {copiedId === copyKey ? (
+                                    <Check
+                                      size={11}
+                                      className="text-[#007A33]"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Copy
+                                      size={11}
+                                      className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </Button>
+                              ) : (
+                                <span className="text-[#9CA3AF]">-</span>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </ScrollArea>
+
+            {auditLogs.length > 0 && (
+              <div className="flex h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#EAECEF] bg-[#FAFAFB] px-6 max-[860px]:h-auto max-[860px]:px-4 max-[860px]:py-2">
+                <div className="flex items-center gap-3">
+                  <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                    第 {auditPagination?.page ?? auditPage} / {totalPages} 页 ·
+                    共 {auditPagination?.total ?? auditLogs.length} 条
+                  </span>
+                  <Select
+                    items={PAGE_SIZE_ITEMS}
+                    value={String(auditPageSize)}
+                    onValueChange={(val) => {
+                      if (typeof val === "string" && val) {
+                        setAuditPageSize(Number(val));
+                        setAuditPage(1);
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label="审计日志每页条数"
+                      className="h-7 w-[104px] bg-white text-[12px]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {PAGE_SIZE_ITEMS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
                       ))}
-                      <PaginationItem>
-                        <PaginationNext>
-                          下一页
-                          <ChevronRight size={13} aria-hidden="true" />
-                        </PaginationNext>
-                      </PaginationItem>
-                    </>
-                  )}
-                </PaginationList>
-              </Pagination>
-            </div>
-          )}
-        </>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {totalPages > 1 && (
+                  <Pagination
+                    aria-label="审计日志分页导航"
+                    page={auditPage}
+                    pageCount={totalPages}
+                    disabled={loadingAudit}
+                    onPageChange={(nextPage) => setAuditPage(nextPage)}
+                  >
+                    <PaginationList>
+                      {({ items }) => (
+                        <>
+                          <PaginationItem>
+                            <PaginationPrevious>
+                              <ChevronLeft size={13} aria-hidden="true" />
+                              上一页
+                            </PaginationPrevious>
+                          </PaginationItem>
+                          {items.map((item) => (
+                            <PaginationItem key={item}>
+                              {typeof item === "number" ? (
+                                <PaginationLink page={item} />
+                              ) : (
+                                <PaginationEllipsis>
+                                  <Ellipsis size={13} aria-hidden="true" />
+                                </PaginationEllipsis>
+                              )}
+                            </PaginationItem>
+                          ))}
+                          <PaginationItem>
+                            <PaginationNext>
+                              下一页
+                              <ChevronRight size={13} aria-hidden="true" />
+                            </PaginationNext>
+                          </PaginationItem>
+                        </>
+                      )}
+                    </PaginationList>
+                  </Pagination>
+                )}
+              </div>
+            )}
+          </>
+        )
+      ) : !canAccessSettings ? (
+        <UnauthorizedSubView icon={<Settings size={16} />} title="项目设置" />
       ) : (
         <>
           <PageHeader
@@ -1314,7 +1773,7 @@ export function ProjectGovernanceView({
             actions={
               canUpdateWorkspace ? (
                 <>
-                  {isWsDirty && <Badge variant="warning">有未保存修改</Badge>}
+                  {isWsDirty && <Badge variant="warning">未保存修改</Badge>}
                   <Button
                     type="submit"
                     form="workspace-settings-form"
@@ -1385,26 +1844,26 @@ export function ProjectGovernanceView({
                 title="危险操作"
                 description="以下操作仅项目所有者可执行，删除后数据不可恢复。"
               >
-                <div className="mt-4 rounded-xl border border-[#FECDCA] bg-[#FEF3F2]/40 px-5">
-                  <PageSettingRow
-                    label="删除当前项目"
-                    description={`永久删除「${workspace.name}」及其下属全部知识库、文档、原始资料、成员与 API 密钥。`}
-                  >
-                    <div className="flex justify-end">
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => {
-                          setDeleteSlugConfirm("");
-                          setDeleteWsOpen(true);
-                        }}
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                        删除项目
-                      </Button>
-                    </div>
-                  </PageSettingRow>
-                </div>
+                <PageSettingRow
+                  label="删除当前项目"
+                  description={`永久删除「${workspace.name}」及其下属全部知识库、文档、原始资料、成员与 API 密钥。`}
+                  className="[&>div:first-child>div:first-child]:text-[#B42318]"
+                >
+                  <div className="flex justify-end">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="border-[#FECDCA] text-[#B42318] hover:border-[#F97066] hover:bg-[#FEF3F2] hover:text-[#B42318]"
+                      onClick={() => {
+                        setDeleteSlugConfirm("");
+                        setDeleteWsOpen(true);
+                      }}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      删除项目
+                    </Button>
+                  </div>
+                </PageSettingRow>
               </PageSettingSection>
             )}
           </PageSettingBody>
@@ -1424,7 +1883,7 @@ export function ProjectGovernanceView({
             </div>
             <DialogClose
               aria-label="关闭邀请成员弹窗"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
             >
               <X size={15} aria-hidden="true" />
             </DialogClose>
@@ -1467,7 +1926,9 @@ export function ProjectGovernanceView({
               </Select>
             </Field>
             <div className="mt-1 flex justify-end gap-2">
-              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+              <DialogClose
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+              >
                 取消
               </DialogClose>
               <Button type="submit" size="sm" disabled={creatingInvite}>
@@ -1491,7 +1952,7 @@ export function ProjectGovernanceView({
             </div>
             <DialogClose
               aria-label="关闭创建密钥弹窗"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
             >
               <X size={15} aria-hidden="true" />
             </DialogClose>
@@ -1505,6 +1966,7 @@ export function ProjectGovernanceView({
                 return (
                   <Button
                     key={preset.label}
+                    type="button"
                     variant={active ? "secondary" : "outline"}
                     size="xs"
                     className="h-6 rounded-full px-2.5 text-[11.5px] font-normal"
@@ -1589,8 +2051,9 @@ export function ProjectGovernanceView({
             <Collapsible
               open={keyAdvancedOpen}
               onOpenChange={setKeyAdvancedOpen}
+              className="border-0 bg-transparent"
             >
-              <CollapsibleTrigger className="justify-between py-2 text-[12.5px] font-medium text-[#0F0F10]">
+              <CollapsibleTrigger className="justify-between rounded-[8px] px-0 py-1.5 text-[12.5px] font-medium text-[#0F0F10] hover:bg-transparent hover:text-[#1B5FD6]">
                 <span>
                   细粒度权限范围与知识库白名单
                   {keyScopes.length > 0 || keyAllowedKbIds.length > 0
@@ -1607,16 +2070,16 @@ export function ProjectGovernanceView({
                   aria-hidden="true"
                 />
               </CollapsibleTrigger>
-              <CollapsiblePanel className="flex max-h-[260px] flex-col gap-3.5 overflow-y-auto py-3">
-                <div className="flex flex-col gap-1.5">
+              <CollapsiblePanel className="flex max-h-[260px] flex-col gap-3.5 overflow-y-auto border-t border-[#F1F2F4] bg-transparent px-0 pt-3 pb-1">
+                <div className="flex flex-col gap-1">
                   <div className="text-[12px] font-semibold text-[#0F0F10]">
                     Scopes 限制（留空默认授予所选角色的全部权限）
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5 max-[520px]:grid-cols-1">
+                  <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 max-[520px]:grid-cols-1">
                     {API_KEY_SCOPES.map((scope) => (
                       <label
                         key={scope}
-                        className="flex cursor-pointer items-start gap-2 rounded-lg border border-[#EAECEF] px-2.5 py-1.5 hover:bg-[#FAFAFB]"
+                        className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-[#F8FAFC]"
                       >
                         <Checkbox
                           className="mt-0.5"
@@ -1638,7 +2101,7 @@ export function ProjectGovernanceView({
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1">
                   <div className="text-[12px] font-semibold text-[#0F0F10]">
                     知识库白名单（留空默认可访问项目内全部知识库）
                   </div>
@@ -1647,11 +2110,11 @@ export function ProjectGovernanceView({
                       当前项目暂无知识库。
                     </span>
                   ) : (
-                    <div className="flex flex-col gap-1">
+                    <div className="flex flex-col gap-0.5">
                       {kbs.map((kb) => (
                         <label
                           key={kb.id}
-                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[12.5px] text-[#0F0F10] hover:bg-[#FAFAFB]"
+                          className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[12.5px] text-[#0F0F10] hover:bg-[#F8FAFC]"
                         >
                           <Checkbox
                             checked={keyAllowedKbIds.includes(kb.id)}
@@ -1669,12 +2132,22 @@ export function ProjectGovernanceView({
             </Collapsible>
 
             <div className="mt-1 flex justify-end gap-2">
-              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+              <DialogClose
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+              >
                 取消
               </DialogClose>
-              <Button type="submit" size="sm">
-                <Plus size={14} aria-hidden="true" />
-                生成密钥
+              <Button type="submit" size="sm" disabled={creatingKey}>
+                {creatingKey ? (
+                  <Loader2
+                    size={13}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Plus size={14} aria-hidden="true" />
+                )}
+                {creatingKey ? "生成中..." : "生成密钥"}
               </Button>
             </div>
           </form>
@@ -1748,7 +2221,7 @@ export function ProjectGovernanceView({
       <AlertDialog
         open={pendingTransferMember !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingTransferMember(null);
+          if (!open && !transferring) setPendingTransferMember(null);
         }}
       >
         <AlertDialogBackdrop />
@@ -1784,20 +2257,27 @@ export function ProjectGovernanceView({
             </Select>
           </Field>
           <div className="flex justify-end gap-2">
-            <AlertDialogClose>取消</AlertDialogClose>
-            <AlertDialogClose
-              value="confirm"
-              destructive
-              disabled={transferring}
+            <AlertDialogClose disabled={transferring}>取消</AlertDialogClose>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={transferring || !pendingTransferMember}
               data-agent-confirm={`将项目 ${workspace?.name ?? ""} 的所有权转让给 ${pendingTransferMember?.email ?? ""}`}
               onClick={() => {
-                const target = pendingTransferMember;
-                setPendingTransferMember(null);
-                if (target) void handleTransferOwnership(target);
+                if (pendingTransferMember) {
+                  void handleTransferOwnership(pendingTransferMember);
+                }
               }}
             >
-              确认转让所有权
-            </AlertDialogClose>
+              {transferring && (
+                <Loader2
+                  size={13}
+                  className="animate-spin"
+                  aria-hidden="true"
+                />
+              )}
+              {transferring ? "转让中..." : "确认转让所有权"}
+            </Button>
           </div>
         </AlertDialogContent>
       </AlertDialog>
@@ -1835,7 +2315,12 @@ export function ProjectGovernanceView({
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={deleteWsOpen} onOpenChange={setDeleteWsOpen}>
+      <AlertDialog
+        open={deleteWsOpen}
+        onOpenChange={(open) => {
+          if (!deletingWs) setDeleteWsOpen(open);
+        }}
+      >
         <AlertDialogBackdrop />
         <AlertDialogContent>
           <AlertDialogTitle>
@@ -1859,10 +2344,10 @@ export function ProjectGovernanceView({
             />
           </Field>
           <div className="flex justify-end gap-2">
-            <AlertDialogClose>取消</AlertDialogClose>
-            <AlertDialogClose
-              value="confirm"
-              destructive
+            <AlertDialogClose disabled={deletingWs}>取消</AlertDialogClose>
+            <Button
+              variant="destructive"
+              size="sm"
               disabled={
                 deletingWs ||
                 !workspace ||
@@ -1871,8 +2356,15 @@ export function ProjectGovernanceView({
               data-agent-confirm={`永久删除项目 ${workspace?.name ?? ""} (${workspace?.slug ?? ""})`}
               onClick={() => void handleDeleteWorkspace()}
             >
+              {deletingWs && (
+                <Loader2
+                  size={13}
+                  className="animate-spin"
+                  aria-hidden="true"
+                />
+              )}
               {deletingWs ? "删除中..." : "确认永久删除"}
-            </AlertDialogClose>
+            </Button>
           </div>
         </AlertDialogContent>
       </AlertDialog>

@@ -1052,7 +1052,7 @@ function QaWorkbenchInner({
             onOpenKbJobs={onJumpToKbJobs}
           />
         ) : (
-          <ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-10 max-[860px]:px-4">
+          <ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-12 max-[860px]:px-4">
             {messages.map((msg, msgIndex) => {
               const isLast = msgIndex === messages.length - 1;
               const isStreamingMsg =
@@ -1169,9 +1169,9 @@ function QaWorkbenchInner({
                 "[&_[data-slot=input-group]]:shadow-[0_4px_20px_-6px_rgba(15,15,16,0.08)]",
                 "[&_[data-slot=input-group]]:transition-[border-color,box-shadow]",
                 "[&_[data-slot=input-group]]:duration-150",
-                "[&_[data-slot=input-group]:has([data-slot=input-group-control]:focus-visible)]:border-[#3782FF]",
-                "[&_[data-slot=input-group]:has([data-slot=input-group-control]:focus-visible)]:ring-0",
-                "[&_[data-slot=input-group]:has([data-slot=input-group-control]:focus-visible)]:shadow-[0_6px_24px_-6px_rgba(55,130,255,0.16),inset_0_0_0_1px_#3782FF]",
+                "[&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF]",
+                "[&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0",
+                "[&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_6px_24px_-6px_rgba(55,130,255,0.16),inset_0_0_0_1px_#3782FF]",
               )}
             >
               <PromptInputTextarea

@@ -1,19 +1,19 @@
-"use client";
-
-import * as React from "react";
+import {
+  Avatar as UiAvatar,
+  AvatarFallback as UiAvatarFallback,
+  AvatarImage as UiAvatarImage,
+} from "@ui-sdk/react/avatar";
+import type * as React from "react";
 import { cn } from "@/lib/utils";
-import { Avatar as AvatarPrimitive } from "radix-ui";
 
-function Avatar({
-  className,
-  size = "default",
-  ...props
-}: React.ComponentProps<typeof AvatarPrimitive.Root> & {
+type AvatarProps = Omit<React.ComponentProps<typeof UiAvatar>, "className"> & {
+  className?: string;
   size?: "default" | "sm" | "lg";
-}) {
+};
+
+function Avatar({ className, size = "default", ...props }: AvatarProps) {
   return (
-    <AvatarPrimitive.Root
-      data-slot="avatar"
+    <UiAvatar
       data-size={size}
       className={cn(
         "group/avatar relative flex size-8 shrink-0 overflow-hidden rounded-full select-none data-[size=lg]:size-10 data-[size=sm]:size-6",
@@ -24,26 +24,32 @@ function Avatar({
   );
 }
 
-function AvatarImage({
-  className,
-  ...props
-}: React.ComponentProps<typeof AvatarPrimitive.Image>) {
+type AvatarImageProps = Omit<
+  React.ComponentProps<typeof UiAvatarImage>,
+  "className"
+> & {
+  className?: string;
+};
+
+function AvatarImage({ className, ...props }: AvatarImageProps) {
   return (
-    <AvatarPrimitive.Image
-      data-slot="avatar-image"
+    <UiAvatarImage
       className={cn("aspect-square size-full", className)}
       {...props}
     />
   );
 }
 
-function AvatarFallback({
-  className,
-  ...props
-}: React.ComponentProps<typeof AvatarPrimitive.Fallback>) {
+type AvatarFallbackProps = Omit<
+  React.ComponentProps<typeof UiAvatarFallback>,
+  "className"
+> & {
+  className?: string;
+};
+
+function AvatarFallback({ className, ...props }: AvatarFallbackProps) {
   return (
-    <AvatarPrimitive.Fallback
-      data-slot="avatar-fallback"
+    <UiAvatarFallback
       className={cn(
         "flex size-full items-center justify-center rounded-full bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
         className,
@@ -100,9 +106,9 @@ function AvatarGroupCount({
 
 export {
   Avatar,
-  AvatarImage,
-  AvatarFallback,
   AvatarBadge,
+  AvatarFallback,
   AvatarGroup,
   AvatarGroupCount,
+  AvatarImage,
 };

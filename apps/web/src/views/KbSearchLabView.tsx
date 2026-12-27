@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -7,7 +6,6 @@ import {
   FileText,
   Layers,
   Link2,
-  Loader2,
   Search,
   ShieldCheck,
   Sparkles,
@@ -28,9 +26,20 @@ import {
   PageToolbar,
 } from "@/components/layout/PageShell";
 import { MarkdownView } from "@/components/MarkdownView";
+import {
+  parseEvidenceLineRange,
+  SourceChunkDrawer,
+  type SourceChunkHighlight,
+} from "@/components/SourceChunkDrawer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -38,6 +47,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -171,6 +188,17 @@ function extractHighlightTerms(query: string): string[] {
   const terms = new Set<string>();
   for (const token of rawTokens) {
     if (token.length >= 1) terms.add(token);
+    const cjkRuns = token.match(/[\u4e00-\u9fff]+/g);
+    if (cjkRuns) {
+      for (const run of cjkRuns) {
+        if (run.length >= 2) terms.add(run);
+        if (run.length >= 3) {
+          for (let i = 0; i <= run.length - 2; i += 1) {
+            terms.add(run.slice(i, i + 2));
+          }
+        }
+      }
+    }
   }
   return Array.from(terms).sort((a, b) => b.length - a.length);
 }
@@ -186,7 +214,7 @@ function renderHighlightedSnippet(text: string, query: string): ReactNode {
     idx % 2 === 1 ? (
       <mark
         key={`${idx}-${part}`}
-        className="rounded bg-[#FEF08A] px-0.5 font-medium text-[#0F0F10]"
+        className="rounded bg-[#E6F0FF] px-0.5 font-medium text-[#1B5FD6]"
       >
         {part}
       </mark>
@@ -209,6 +237,11 @@ export function KbSearchLabView({
   kb,
   onOpenInWiki,
 }: KbSearchLabViewProps) {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 960px)").matches
+      : true,
+  );
   const [query, setQuery] = useState("");
   const [executedQuery, setExecutedQuery] = useState("");
   const [searchMode, setSearchMode] = useState<KbSearchMode>("bm25");
@@ -226,9 +259,14 @@ export function KbSearchLabView({
   );
 
   const [selectedHitKey, setSelectedHitKey] = useState<string | null>(null);
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<KbReadResponse | null>(null);
+  const [chunkTarget, setChunkTarget] = useState<{
+    sourceId: string;
+    highlightLines: SourceChunkHighlight | null;
+  } | null>(null);
 
   const searchAbortRef = useRef<AbortController | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
@@ -237,16 +275,38 @@ export function KbSearchLabView({
   const resultsListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    let active = true;
+    const media = window.matchMedia("(min-width: 960px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsDesktop(event.matches);
+      if (event.matches) setMobilePreviewOpen(false);
+    };
+    setIsDesktop(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  const resetSearchState = useCallback(() => {
     searchAbortRef.current?.abort();
     previewAbortRef.current?.abort();
+    searchSeqRef.current += 1;
+    previewSeqRef.current += 1;
+    setSearching(false);
     setResults([]);
     setTotalHits(null);
     setLatencyMs(null);
     setExecutedQuery("");
     setSelectedHitKey(null);
     setPreviewData(null);
+    setPreviewError(null);
+    setPreviewLoading(false);
     setSearchError(null);
+    setMobilePreviewOpen(false);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    resetSearchState();
+    setQuery("");
     setRecentQueries(loadRecentQueries(kb.id));
     Promise.all([
       listPages(config, kb.id).catch((): OkfPageSummary[] => []),
@@ -263,7 +323,7 @@ export function KbSearchLabView({
       searchAbortRef.current?.abort();
       previewAbortRef.current?.abort();
     };
-  }, [config, kb.id]);
+  }, [config, kb.id, resetSearchState]);
 
   const sourceMap = useMemo(() => buildSourceDisplayMap(sources), [sources]);
   const starterQueries = useMemo(() => deriveStarterQueries(pages), [pages]);
@@ -274,14 +334,33 @@ export function KbSearchLabView({
     return top > 0 ? top : 1;
   }, [results]);
 
+  const openEvidenceSource = useCallback(
+    (resource: string) => {
+      const resolved = resolveSourceReference(resource, sourceMap);
+      const directMatch = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(
+        resource.split("#")[0] ?? "",
+      );
+      const sourceId = resolved.sourceId ?? directMatch?.[1];
+      if (!sourceId) return;
+      setChunkTarget({
+        sourceId,
+        highlightLines: parseEvidenceLineRange(resource),
+      });
+    },
+    [sourceMap],
+  );
+
   const loadSectionPreview = useCallback(
-    async (hit: KbSearchResult) => {
+    async (hit: KbSearchResult, openSheetOnMobile = false) => {
       previewAbortRef.current?.abort();
       const controller = new AbortController();
       previewAbortRef.current = controller;
       const seq = ++previewSeqRef.current;
 
       setSelectedHitKey(`${hit.page}#${hit.section}`);
+      if (openSheetOnMobile && !isDesktop) {
+        setMobilePreviewOpen(true);
+      }
       setPreviewLoading(true);
       setPreviewError(null);
       try {
@@ -306,7 +385,7 @@ export function KbSearchLabView({
         }
       }
     },
-    [config, kb.id],
+    [config, isDesktop, kb.id],
   );
 
   const executeSearch = useCallback(
@@ -315,7 +394,10 @@ export function KbSearchLabView({
       options?: { mode?: KbSearchMode; limit?: number },
     ) => {
       const trimmed = rawQuery.trim();
-      if (!trimmed) return;
+      if (!trimmed) {
+        resetSearchState();
+        return;
+      }
       const modeToUse = options?.mode ?? searchMode;
       const limitToUse = options?.limit ?? resultLimit;
 
@@ -354,7 +436,7 @@ export function KbSearchLabView({
         setResults(response.results);
         setTotalHits(response.total);
         if (response.results.length > 0) {
-          void loadSectionPreview(response.results[0]);
+          void loadSectionPreview(response.results[0], false);
         } else {
           setSelectedHitKey(null);
           setPreviewData(null);
@@ -373,7 +455,15 @@ export function KbSearchLabView({
         }
       }
     },
-    [config, kb.id, workspace?.id, searchMode, resultLimit, loadSectionPreview],
+    [
+      config,
+      kb.id,
+      workspace?.id,
+      searchMode,
+      resultLimit,
+      loadSectionPreview,
+      resetSearchState,
+    ],
   );
 
   const handleSearch = (event: React.FormEvent) => {
@@ -392,16 +482,29 @@ export function KbSearchLabView({
     if (results.length === 0) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      const inInput =
-        target?.tagName === "INPUT" ||
-        target?.tagName === "TEXTAREA" ||
-        target?.tagName === "SELECT" ||
-        target?.isContentEditable;
+      const inEditable = Boolean(
+        target?.closest(
+          "input, textarea, select, [contenteditable='true'], [role='combobox']",
+        ),
+      );
+      const inPopup = Boolean(
+        target?.closest(
+          "[role='listbox'], [role='menu'], [role='dialog'], [role='alertdialog']",
+        ) ||
+        document.querySelector(
+          "[role='listbox'][data-open], [role='listbox'][data-state='open'], [role='dialog'][data-open], [role='dialog'][data-state='open']",
+        ),
+      );
+      const inInteractive = Boolean(
+        target?.closest(
+          "button, a, input, textarea, select, [role='button'], [role='option'], [role='menuitem'], [contenteditable='true']",
+        ),
+      );
+
+      if (inPopup) return;
 
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        if (target?.tagName === "SELECT" || target?.tagName === "TEXTAREA") {
-          return;
-        }
+        if (inEditable) return;
         event.preventDefault();
         const delta = event.key === "ArrowDown" ? 1 : -1;
         const nextIdx =
@@ -410,7 +513,7 @@ export function KbSearchLabView({
             : (selectedIndex + delta + results.length) % results.length;
         const nextHit = results[nextIdx];
         if (nextHit) {
-          void loadSectionPreview(nextHit);
+          void loadSectionPreview(nextHit, false);
           const el = resultsListRef.current?.querySelector<HTMLElement>(
             `[data-search-hit-index="${nextIdx}"]`,
           );
@@ -420,7 +523,7 @@ export function KbSearchLabView({
       }
 
       if (event.key === "Enter" && selectedHit) {
-        if (!inInput || event.metaKey || event.ctrlKey) {
+        if (event.metaKey || event.ctrlKey || !inInteractive) {
           event.preventDefault();
           onOpenInWiki(selectedHit.page, selectedHit.section);
         }
@@ -430,10 +533,528 @@ export function KbSearchLabView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [results, selectedIndex, selectedHit, loadSectionPreview, onOpenInWiki]);
 
-  const activePipelineSteps =
-    searchMode === "bm25"
-      ? ["BM25 倒排权重", "中文三元组切词", "路径加权与 H2 章节定位"]
-      : ["精确短语匹配", "标题与锚点加权", "H2 章节级精准定位"];
+  const resultsPane = (
+    <div className="flex h-full min-h-0 flex-col bg-white">
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-5 text-[11.5px] font-medium text-[#6B7280]">
+        <span>排序召回结果</span>
+        <span className="font-mono tabular-nums">
+          {totalHits !== null
+            ? `${results.length} / ${totalHits} 章节 · ${SEARCH_MODE_LABELS[searchMode]}${latencyMs !== null ? ` · ${latencyMs} ms` : ""}`
+            : `${SEARCH_MODE_LABELS[searchMode]} · Top ${resultLimit}`}
+        </span>
+      </div>
+
+      <ScrollArea className="min-h-0 flex-1">
+        <div ref={resultsListRef}>
+          {searching ? (
+            <div className="flex flex-col divide-y divide-[#ECEEF2]">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="flex flex-col gap-2 px-5 py-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <Skeleton className="h-4 w-2/3" />
+                    <Skeleton className="h-4 w-12" />
+                  </div>
+                  <Skeleton className="h-3.5 w-full" />
+                  <Skeleton className="h-3.5 w-4/5" />
+                </div>
+              ))}
+            </div>
+          ) : results.length === 0 ? (
+            <div className="flex flex-col gap-6 px-6 py-8">
+              <div className="flex flex-col gap-1.5">
+                <div className="text-[14px] font-semibold text-[#0F0F10]">
+                  {totalHits === 0
+                    ? "未命中相关知识章节"
+                    : "输入关键词验证本库召回效果"}
+                </div>
+                <p className="m-0 text-[12.5px] leading-relaxed text-[#6B7280]">
+                  {totalHits === 0
+                    ? "建议尝试更简洁的关键词，或在右上角切换为「智能检索」以提升召回覆盖率。"
+                    : "检索结果按相关度得分降序展示，点击任意命中项即可查看完整原文与可信溯源。"}
+                </p>
+              </div>
+
+              {starterQueries.length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
+                    <Sparkles
+                      size={12}
+                      className="text-[#3782FF]"
+                      aria-hidden="true"
+                    />
+                    <span>推荐测试检索词（来自本库文档）</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {starterQueries.map((sample) => (
+                      <Button
+                        key={sample}
+                        variant="outline"
+                        size="xs"
+                        className="h-7 rounded-lg bg-[#FAFAFB] px-2.5 text-[12px] font-normal text-[#0F0F10] hover:border-[#3782FF]/60 hover:bg-[#E6F0FF]/50 hover:text-[#1B5FD6]"
+                        onClick={() => {
+                          setQuery(sample);
+                          void executeSearch(sample);
+                        }}
+                      >
+                        {sample}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {recentQueries.length > 0 && (
+                <div className="flex flex-col gap-2 border-t border-[#F1F2F4] pt-5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
+                      <Clock size={12} aria-hidden="true" />
+                      最近检索历史
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="h-5 px-1.5 text-[11px] text-[#6B7280]"
+                      onClick={() => {
+                        setRecentQueries([]);
+                        saveRecentQueries(kb.id, []);
+                      }}
+                    >
+                      清空
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {recentQueries.map((item) => (
+                      <Button
+                        key={item}
+                        variant="ghost"
+                        size="xs"
+                        className="h-6 rounded-md bg-[#F3F4F6] px-2 text-[11.5px] font-normal text-[#4B5563] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]"
+                        onClick={() => {
+                          setQuery(item);
+                          void executeSearch(item);
+                        }}
+                      >
+                        {item}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-[#ECEEF2]">
+              {results.map((hit, idx) => {
+                const key = `${hit.page}#${hit.section}`;
+                const active = key === selectedHitKey;
+                const relPct = Math.max(
+                  12,
+                  Math.min(100, Math.round((hit.score / maxResultScore) * 100)),
+                );
+                return (
+                  <Button
+                    key={key}
+                    data-search-hit-index={idx}
+                    variant="ghost"
+                    className={cn(
+                      "flex h-auto w-full flex-col items-stretch gap-2 rounded-none px-5 py-3.5 text-left whitespace-normal transition-colors duration-100 hover:bg-[#F8FAFC]",
+                      active && "bg-[#E6F0FF]/50 hover:bg-[#E6F0FF]/65",
+                    )}
+                    onClick={() => void loadSectionPreview(hit, true)}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-baseline gap-2">
+                        <span
+                          className={cn(
+                            "shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+                            active
+                              ? "bg-[#256FE8] text-white"
+                              : "bg-[#F3F4F6] text-[#4B5563]",
+                          )}
+                        >
+                          #{idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className={cn(
+                              "truncate text-[13.5px] font-semibold",
+                              active ? "text-[#1B5FD6]" : "text-[#0F0F10]",
+                            )}
+                          >
+                            {hit.title}
+                          </div>
+                          {hit.heading && (
+                            <div className="truncate text-[12px] font-normal text-[#6B7280]">
+                              {hit.heading}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[#1B5FD6]">
+                          {hit.score.toFixed(3)}
+                        </span>
+                        <div className="h-1 w-14 overflow-hidden rounded-full bg-[#EAECEF]">
+                          <div
+                            className="h-full rounded-full bg-[#3782FF]"
+                            style={{ width: `${relPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="m-0 line-clamp-2 text-[12.5px] font-normal leading-relaxed text-[#4B5563]">
+                      {renderHighlightedSnippet(hit.content, executedQuery)}
+                    </p>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </ScrollArea>
+
+      {results.length > 0 && (
+        <div className="flex h-8 shrink-0 items-center justify-between border-t border-[#EAECEF] bg-[#FAFAFB] px-5 text-[11px] text-[#6B7280]">
+          <span>↑↓ 切换命中章节</span>
+          <span>⌘↵ 在文档中打开</span>
+        </div>
+      )}
+    </div>
+  );
+
+  const previewPane = (
+    <div className="flex h-full min-h-0 min-w-0 flex-col bg-white">
+      {!selectedHit ? (
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="mx-auto flex max-w-[640px] flex-col gap-6 px-8 py-8 max-[860px]:px-5">
+            <div className="flex items-start justify-between gap-3 border-b border-[#EAECEF] pb-5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Layers
+                    size={16}
+                    className="text-[#3782FF]"
+                    aria-hidden="true"
+                  />
+                  <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
+                    检索索引概览
+                  </h2>
+                </div>
+                <p className="m-0 mt-1 text-[12.5px] text-[#6B7280]">
+                  {pages.length > 0
+                    ? "支持按 H2 章节粒度实时验证召回相关度与原文溯源。"
+                    : "当前知识库尚无已编译文档，接入资料并编译后即可在此测试检索召回。"}
+                </p>
+              </div>
+              {pages.length > 0 ? (
+                <Badge variant="success">
+                  <CheckCircle2 size={11} aria-hidden="true" />
+                  索引就绪
+                </Badge>
+              ) : (
+                <Badge variant="secondary">尚无索引</Badge>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 divide-x divide-[#EAECEF] border-b border-[#EAECEF] pb-5">
+              <div className="flex flex-col gap-0.5 pr-4">
+                <span className="text-[11.5px] text-[#6B7280]">已索引文档</span>
+                <span className="font-mono text-[17px] font-semibold tabular-nums text-[#0F0F10]">
+                  {pages.length} 篇
+                </span>
+              </div>
+              <div className="flex flex-col gap-0.5 px-4">
+                <span className="text-[11.5px] text-[#6B7280]">
+                  关联原始资料
+                </span>
+                <span className="font-mono text-[17px] font-semibold tabular-nums text-[#0F0F10]">
+                  {sources.length} 份
+                </span>
+              </div>
+              <div className="flex flex-col gap-0.5 pl-4">
+                <span className="text-[11.5px] text-[#6B7280]">知识库模式</span>
+                <span className="text-[15px] font-semibold text-[#0F0F10]">
+                  {KB_MODE_LABELS[kb.mode]}
+                </span>
+              </div>
+            </div>
+
+            {pages.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <div className="text-[12px] font-semibold text-[#4B5563]">
+                  已入库核心文档
+                </div>
+                <div className="divide-y divide-[#ECEEF2] border-t border-[#ECEEF2]">
+                  {pages.slice(0, 6).map((page) => (
+                    <Button
+                      key={page.path}
+                      variant="ghost"
+                      className="h-auto w-full justify-between gap-3 rounded-none px-1 py-2.5 text-left hover:bg-[#FAFAFB]"
+                      onClick={() => onOpenInWiki(page.path)}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <BookOpen
+                          size={13}
+                          className="shrink-0 text-[#3782FF]"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate text-[13px] font-medium text-[#0F0F10]">
+                          {page.title}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11.5px] font-normal text-[#6B7280]">
+                        {localizeOkfType(page.type)}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </ScrollArea>
+      ) : (
+        <>
+          <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 max-[860px]:px-4">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate font-mono text-[12px] text-[#6B7280]">
+                {selectedHit.page}
+              </span>
+              <Badge
+                variant="accent"
+                className="shrink-0 font-mono tabular-nums"
+              >
+                相关度 {selectedHit.score.toFixed(3)}
+              </Badge>
+            </div>
+            <Button
+              size="xs"
+              onClick={() =>
+                onOpenInWiki(selectedHit.page, selectedHit.section)
+              }
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+              在文档中打开
+            </Button>
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="px-7 py-6 max-[860px]:px-4">
+              {previewLoading ? (
+                <div className="mx-auto flex max-w-[72ch] flex-col gap-4">
+                  <Skeleton className="h-6 w-2/3" />
+                  <Skeleton className="h-4 w-5/6" />
+                  <Skeleton className="mt-2 h-4 w-full" />
+                  <Skeleton className="h-4 w-11/12" />
+                  <Skeleton className="h-4 w-4/5" />
+                  <Skeleton className="mt-3 h-24 w-full rounded-xl" />
+                </div>
+              ) : previewError ? (
+                <div className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+                  {previewError}
+                </div>
+              ) : previewData ? (
+                <div className="mx-auto flex max-w-[72ch] flex-col gap-6">
+                  <div className="border-b border-[#EAECEF] pb-4">
+                    <h2 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
+                      {previewData.title ?? previewData.page}
+                      {selectedHit.heading ? ` · ${selectedHit.heading}` : ""}
+                    </h2>
+                    {selectedHit.description && (
+                      <p className="m-0 mt-1.5 text-[13.5px] leading-relaxed text-[#4B5563]">
+                        {selectedHit.description}
+                      </p>
+                    )}
+                    {previewData.provenance &&
+                      previewData.provenance.sources.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          <Link2
+                            size={12}
+                            className="text-[#6B7280]"
+                            aria-hidden="true"
+                          />
+                          {previewData.provenance.sources.map((src) => {
+                            const resolved = resolveSourceReference(
+                              src.resource,
+                              sourceMap,
+                              src.label,
+                            );
+                            const clickable =
+                              Boolean(resolved.sourceId) ||
+                              /^doc:\/\/src_/i.test(src.resource);
+                            if (clickable) {
+                              return (
+                                <button
+                                  key={`${src.id ?? ""}-${src.resource}`}
+                                  type="button"
+                                  onClick={() =>
+                                    openEvidenceSource(src.resource)
+                                  }
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#b8d4ff] bg-[#E6F0FF]/45 px-2 py-0.5 text-[11.5px] font-medium text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
+                                >
+                                  <FileText
+                                    size={11}
+                                    className="text-[#3782FF]"
+                                    aria-hidden="true"
+                                  />
+                                  <span>{resolved.name}</span>
+                                  {resolved.detail && (
+                                    <span className="font-normal text-[#4B5563]">
+                                      · {resolved.detail}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            }
+                            return (
+                              <span
+                                key={`${src.id ?? ""}-${src.resource}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#EAECEF] bg-[#FAFAFB] px-2 py-0.5 text-[11.5px] font-medium text-[#0F0F10]"
+                              >
+                                <FileText
+                                  size={11}
+                                  className="text-[#3782FF]"
+                                  aria-hidden="true"
+                                />
+                                {resolved.name}
+                                {resolved.detail ? ` · ${resolved.detail}` : ""}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                  </div>
+
+                  <div className="flex flex-col gap-5">
+                    {previewData.sections.map((sec) => {
+                      const startsWithHeading = /^\s*#{1,3}\s+/.test(
+                        sec.content,
+                      );
+                      return (
+                        <div key={sec.section} className="flex flex-col gap-2">
+                          {!startsWithHeading && (
+                            <div className="text-[14px] font-semibold text-[#0F0F10]">
+                              {sec.heading ?? sec.section}
+                            </div>
+                          )}
+                          <MarkdownView
+                            markdown={sec.content}
+                            currentPath={previewData.page}
+                            compact
+                            onNavigateWiki={(page, section) =>
+                              onOpenInWiki(page, section)
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {previewData.provenance && (
+                    <div className="border-t border-[#EAECEF] pt-5">
+                      <div className="mb-3 flex items-center gap-1.5 text-[13px] font-semibold text-[#0F0F10]">
+                        <ShieldCheck
+                          size={15}
+                          className="text-[#3782FF]"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          可信溯源声明 ({previewData.provenance.claims.length})
+                        </span>
+                      </div>
+
+                      {previewData.provenance.claims.length === 0 ? (
+                        <p className="m-0 text-[12.5px] text-[#6B7280]">
+                          该章节暂无显式溯源声明条目。
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-[#ECEEF2] border-t border-[#ECEEF2]">
+                          {previewData.provenance.claims.map((claim, idx) => (
+                            <div
+                              key={claim.id}
+                              className="flex flex-col gap-1.5 py-3"
+                            >
+                              <div className="flex items-baseline gap-2">
+                                <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[#6B7280]">
+                                  #{idx + 1}
+                                </span>
+                                <span className="text-[13px] leading-relaxed text-[#0F0F10]">
+                                  {claim.statement || "关联知识声明"}
+                                </span>
+                              </div>
+                              {claim.evidence.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pl-6">
+                                  {claim.evidence.map((ev) => {
+                                    const resolved = resolveSourceReference(
+                                      ev.resource,
+                                      sourceMap,
+                                    );
+                                    const clickable =
+                                      Boolean(resolved.sourceId) ||
+                                      /^doc:\/\/src_/i.test(ev.resource);
+                                    if (clickable) {
+                                      return (
+                                        <button
+                                          key={`${ev.resource}-${ev.version}`}
+                                          type="button"
+                                          onClick={() =>
+                                            openEvidenceSource(ev.resource)
+                                          }
+                                          title={`点击预览原始切片：${ev.resource}`}
+                                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#b8d4ff] bg-[#E6F0FF]/45 px-2 py-0.5 text-[11.5px] text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
+                                        >
+                                          <FileText
+                                            size={11}
+                                            className="text-[#3782FF]"
+                                            aria-hidden="true"
+                                          />
+                                          <span className="font-medium">
+                                            {resolved.name}
+                                          </span>
+                                          {resolved.detail && (
+                                            <span className="text-[#4B5563]">
+                                              · {resolved.detail}
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    }
+                                    return (
+                                      <span
+                                        key={`${ev.resource}-${ev.version}`}
+                                        className="inline-flex items-center gap-1 rounded-md border border-[#EAECEF] bg-[#FAFAFB] px-2 py-0.5 text-[11.5px] text-[#4B5563]"
+                                      >
+                                        <FileText
+                                          size={11}
+                                          className="text-[#6B7280]"
+                                          aria-hidden="true"
+                                        />
+                                        <span className="font-medium text-[#0F0F10]">
+                                          {resolved.name}
+                                        </span>
+                                        {resolved.detail && (
+                                          <span className="text-[#6B7280]">
+                                            · {resolved.detail}
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          </ScrollArea>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <PageShell>
@@ -464,10 +1085,21 @@ export function KbSearchLabView({
                 aria-label="在当前知识库中检索"
                 className="h-7 text-[12.5px]"
                 value={query}
-                onValueChange={setQuery}
+                onValueChange={(next) => {
+                  setQuery(next);
+                  if (!next.trim()) {
+                    resetSearchState();
+                  }
+                }}
                 placeholder={`在「${kb.name}」中输入关键词或业务问题...`}
               />
-              <InputClear aria-label="清空知识检索输入">
+              <InputClear
+                aria-label="清空知识检索输入"
+                onClick={() => {
+                  setQuery("");
+                  resetSearchState();
+                }}
+              >
                 <X size={11} aria-hidden="true" />
               </InputClear>
             </InputGroup>
@@ -478,13 +1110,6 @@ export function KbSearchLabView({
               className="h-7 px-3"
               disabled={searching || !query.trim()}
             >
-              {searching ? (
-                <Loader2
-                  size={12}
-                  className="animate-spin"
-                  aria-hidden="true"
-                />
-              ) : null}
               {searching ? "检索中..." : "运行检索"}
             </Button>
           </form>
@@ -555,493 +1180,62 @@ export function KbSearchLabView({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden bg-white max-[960px]:flex-col">
-        <aside className="flex w-[42%] min-w-[320px] shrink-0 flex-col border-r border-[#EAECEF] bg-white max-[960px]:h-[45%] max-[960px]:w-full max-[960px]:border-r-0 max-[960px]:border-b">
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-5 text-[11.5px] font-medium text-[#6B7280]">
-            <span>排序召回结果</span>
-            <span className="font-mono tabular-nums">
-              {totalHits !== null
-                ? `${results.length} / ${totalHits} 章节 · ${SEARCH_MODE_LABELS[searchMode]}${latencyMs !== null ? ` · ${latencyMs} ms` : ""}`
-                : `${SEARCH_MODE_LABELS[searchMode]} · Top ${resultLimit}`}
-            </span>
-          </div>
-
-          <div ref={resultsListRef} className="min-h-0 flex-1 overflow-y-auto">
-            {searching ? (
-              <div className="flex items-center justify-center gap-2 py-14 text-[13px] text-[#6B7280]">
-                <Loader2
-                  size={15}
-                  className="animate-spin text-[#3782FF]"
-                  aria-hidden="true"
-                />
-                正在计算章节相关度排序...
-              </div>
-            ) : results.length === 0 ? (
-              <div className="flex flex-col gap-6 px-6 py-8">
-                <div className="flex flex-col gap-1.5">
-                  <div className="text-[14px] font-semibold text-[#0F0F10]">
-                    {totalHits === 0
-                      ? "未命中相关知识章节"
-                      : "输入关键词验证本库召回效果"}
-                  </div>
-                  <p className="m-0 text-[12.5px] leading-relaxed text-[#6B7280]">
-                    {totalHits === 0
-                      ? "建议尝试更简洁的关键词，或在右上角切换为「智能检索」以提升召回覆盖率。"
-                      : "检索结果按相关度得分降序展示，点击任意命中项即可在右侧查看完整原文与可信溯源。"}
-                  </p>
-                </div>
-
-                {starterQueries.length > 0 && (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
-                      <Sparkles
-                        size={12}
-                        className="text-[#3782FF]"
-                        aria-hidden="true"
-                      />
-                      <span>推荐测试检索词（来自本库文档）</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {starterQueries.map((sample) => (
-                        <Button
-                          key={sample}
-                          variant="outline"
-                          size="xs"
-                          className="h-7 rounded-lg bg-[#FAFAFB] px-2.5 text-[12px] font-normal text-[#0F0F10] hover:border-[#3782FF]/60 hover:bg-[#E6F0FF]/50 hover:text-[#1B5FD6]"
-                          onClick={() => {
-                            setQuery(sample);
-                            void executeSearch(sample);
-                          }}
-                        >
-                          {sample}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {recentQueries.length > 0 && (
-                  <div className="flex flex-col gap-2 border-t border-[#F1F2F4] pt-5">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
-                        <Clock size={12} aria-hidden="true" />
-                        最近检索历史
-                      </span>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="h-5 px-1.5 text-[11px] text-[#6B7280]"
-                        onClick={() => {
-                          setRecentQueries([]);
-                          saveRecentQueries(kb.id, []);
-                        }}
-                      >
-                        清空
-                      </Button>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {recentQueries.map((item) => (
-                        <Button
-                          key={item}
-                          variant="ghost"
-                          size="xs"
-                          className="h-6 rounded-md bg-[#F3F4F6] px-2 text-[11.5px] font-normal text-[#4B5563] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]"
-                          onClick={() => {
-                            setQuery(item);
-                            void executeSearch(item);
-                          }}
-                        >
-                          {item}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="divide-y divide-[#ECEEF2]">
-                {results.map((hit, idx) => {
-                  const key = `${hit.page}#${hit.section}`;
-                  const active = key === selectedHitKey;
-                  const relPct = Math.max(
-                    12,
-                    Math.min(
-                      100,
-                      Math.round((hit.score / maxResultScore) * 100),
-                    ),
-                  );
-                  return (
-                    <Button
-                      key={key}
-                      data-search-hit-index={idx}
-                      variant="ghost"
-                      className={cn(
-                        "flex h-auto w-full flex-col items-stretch gap-2 rounded-none px-5 py-3.5 text-left whitespace-normal transition-colors duration-100 hover:bg-[#F8FAFC]",
-                        active && "bg-[#E6F0FF]/50 hover:bg-[#E6F0FF]/65",
-                      )}
-                      onClick={() => void loadSectionPreview(hit)}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex min-w-0 items-baseline gap-2">
-                          <span
-                            className={cn(
-                              "shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
-                              active
-                                ? "bg-[#256FE8] text-white"
-                                : "bg-[#F3F4F6] text-[#4B5563]",
-                            )}
-                          >
-                            #{idx + 1}
-                          </span>
-                          <div className="min-w-0">
-                            <div
-                              className={cn(
-                                "truncate text-[13.5px] font-semibold",
-                                active ? "text-[#1B5FD6]" : "text-[#0F0F10]",
-                              )}
-                            >
-                              {hit.title}
-                            </div>
-                            {hit.heading && (
-                              <div className="truncate text-[12px] font-normal text-[#6B7280]">
-                                {hit.heading}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex shrink-0 flex-col items-end gap-1">
-                          <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[#1B5FD6]">
-                            {hit.score.toFixed(3)}
-                          </span>
-                          <div className="h-1 w-14 overflow-hidden rounded-full bg-[#EAECEF]">
-                            <div
-                              className="h-full rounded-full bg-[#3782FF]"
-                              style={{ width: `${relPct}%` }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      <p className="m-0 line-clamp-2 text-[12.5px] font-normal leading-relaxed text-[#4B5563]">
-                        {renderHighlightedSnippet(hit.content, executedQuery)}
-                      </p>
-                    </Button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </aside>
-
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#FAFAFB]/40">
-          {!selectedHit ? (
-            <div className="min-h-0 flex-1 overflow-y-auto px-8 py-8 max-[860px]:px-4">
-              <div className="mx-auto flex max-w-[640px] flex-col gap-6">
-                <div className="flex items-start justify-between gap-3 border-b border-[#EAECEF] pb-5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <Layers
-                        size={16}
-                        className="text-[#3782FF]"
-                        aria-hidden="true"
-                      />
-                      <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
-                        索引就绪概览
-                      </h2>
-                    </div>
-                    <p className="m-0 mt-1 text-[12.5px] text-[#6B7280]">
-                      本知识库已完成 OKF
-                      章节切分与全文倒排索引，支持即时验证召回准确度与原文溯源。
-                    </p>
-                  </div>
-                  <Badge variant="success">
-                    <CheckCircle2 size={11} aria-hidden="true" />
-                    索引就绪
-                  </Badge>
-                </div>
-
-                <div className="grid grid-cols-3 divide-x divide-[#EAECEF] overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
-                  <div className="flex flex-col gap-0.5 px-4 py-3.5">
-                    <span className="text-[11.5px] text-[#6B7280]">
-                      已索引文档
-                    </span>
-                    <span className="font-mono text-[17px] font-semibold tabular-nums text-[#0F0F10]">
-                      {pages.length} 篇
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-0.5 px-4 py-3.5">
-                    <span className="text-[11.5px] text-[#6B7280]">
-                      关联原始资料
-                    </span>
-                    <span className="font-mono text-[17px] font-semibold tabular-nums text-[#0F0F10]">
-                      {sources.length} 份
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-0.5 px-4 py-3.5">
-                    <span className="text-[11.5px] text-[#6B7280]">
-                      知识库模式
-                    </span>
-                    <span className="text-[15px] font-semibold text-[#0F0F10]">
-                      {KB_MODE_LABELS[kb.mode]}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-2.5 rounded-xl border border-[#EAECEF] bg-white p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12.5px] font-semibold text-[#0F0F10]">
-                      当前召回管线 · {SEARCH_MODE_LABELS[searchMode]}
-                    </span>
-                    <span className="font-mono text-[11.5px] text-[#6B7280]">
-                      Top {resultLimit}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {activePipelineSteps.map((step, i) => (
-                      <div key={step} className="flex items-center gap-2">
-                        <span className="rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1 text-[12px] font-medium text-[#0F0F10]">
-                          {step}
-                        </span>
-                        {i < activePipelineSteps.length - 1 && (
-                          <ArrowRight
-                            size={12}
-                            className="text-[#9CA3AF]"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {pages.length > 0 && (
-                  <div className="flex flex-col gap-2">
-                    <div className="text-[12px] font-semibold text-[#4B5563]">
-                      已入库核心文档
-                    </div>
-                    <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
-                      {pages.slice(0, 5).map((page) => (
-                        <Button
-                          key={page.path}
-                          variant="ghost"
-                          className="h-auto w-full justify-between gap-3 rounded-none px-4 py-2.5 text-left hover:bg-[#F8FAFC]"
-                          onClick={() => onOpenInWiki(page.path)}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <BookOpen
-                              size={13}
-                              className="shrink-0 text-[#3782FF]"
-                              aria-hidden="true"
-                            />
-                            <span className="truncate text-[13px] font-medium text-[#0F0F10]">
-                              {page.title}
-                            </span>
-                          </div>
-                          <span className="shrink-0 text-[11.5px] font-normal text-[#6B7280]">
-                            {localizeOkfType(page.type)}
-                          </span>
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-[13px] font-semibold text-[#0F0F10]">
-                    {selectedHit.title}
-                    {selectedHit.heading ? ` · ${selectedHit.heading}` : ""}
-                  </span>
-                  <Badge variant="accent" className="font-mono tabular-nums">
-                    相关度 {selectedHit.score.toFixed(3)}
-                  </Badge>
-                </div>
-                <Button
-                  size="xs"
-                  onClick={() =>
-                    onOpenInWiki(selectedHit.page, selectedHit.section)
-                  }
-                >
-                  <ExternalLink size={12} aria-hidden="true" />
-                  在文档中打开
-                </Button>
-              </div>
-
-              <div className="min-h-0 flex-1 overflow-y-auto bg-white px-7 py-6 max-[860px]:px-4">
-                {previewLoading ? (
-                  <div className="flex items-center gap-2 py-12 text-[13px] text-[#6B7280]">
-                    <Loader2
-                      size={15}
-                      className="animate-spin text-[#3782FF]"
-                      aria-hidden="true"
-                    />
-                    正在读取完整章节与溯源声明...
-                  </div>
-                ) : previewError ? (
-                  <div className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
-                    {previewError}
-                  </div>
-                ) : previewData ? (
-                  <div className="mx-auto flex max-w-[72ch] flex-col gap-6">
-                    <div className="border-b border-[#EAECEF] pb-4">
-                      <h2 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
-                        {previewData.title ?? previewData.page}
-                        {selectedHit.heading ? ` · ${selectedHit.heading}` : ""}
-                      </h2>
-                      {selectedHit.description && (
-                        <p className="m-0 mt-1.5 text-[13.5px] leading-relaxed text-[#4B5563]">
-                          {selectedHit.description}
-                        </p>
-                      )}
-                      {previewData.provenance &&
-                        previewData.provenance.sources.length > 0 && (
-                          <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                            <Link2
-                              size={12}
-                              className="text-[#6B7280]"
-                              aria-hidden="true"
-                            />
-                            {previewData.provenance.sources.map((src) => {
-                              const resolved = resolveSourceReference(
-                                src.resource,
-                                sourceMap,
-                                src.label,
-                              );
-                              return (
-                                <span
-                                  key={`${src.id ?? ""}-${src.resource}`}
-                                  className="inline-flex items-center gap-1 rounded-md border border-[#EAECEF] bg-[#FAFAFB] px-2 py-0.5 text-[11.5px] font-medium text-[#0F0F10]"
-                                >
-                                  <FileText
-                                    size={11}
-                                    className="text-[#3782FF]"
-                                    aria-hidden="true"
-                                  />
-                                  {resolved.name}
-                                  {resolved.detail
-                                    ? ` · ${resolved.detail}`
-                                    : ""}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                    </div>
-
-                    <div className="flex flex-col gap-5">
-                      {previewData.sections.map((sec) => {
-                        const startsWithHeading = /^\s*#{1,3}\s+/.test(
-                          sec.content,
-                        );
-                        return (
-                          <div
-                            key={sec.section}
-                            className="flex flex-col gap-2"
-                          >
-                            {!startsWithHeading && (
-                              <div className="text-[14px] font-semibold text-[#0F0F10]">
-                                {sec.heading ?? sec.section}
-                              </div>
-                            )}
-                            <MarkdownView
-                              markdown={sec.content}
-                              currentPath={previewData.page}
-                              compact
-                              onNavigateWiki={(page, section) =>
-                                onOpenInWiki(page, section)
-                              }
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {previewData.provenance && (
-                      <div className="border-t border-[#EAECEF] pt-5">
-                        <div className="mb-3 flex items-center justify-between">
-                          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#0F0F10]">
-                            <ShieldCheck
-                              size={15}
-                              className="text-[#00C352]"
-                              aria-hidden="true"
-                            />
-                            <span>
-                              可信溯源声明 (
-                              {previewData.provenance.claims.length})
-                            </span>
-                          </div>
-                          <Badge variant="success">
-                            <CheckCircle2 size={11} aria-hidden="true" />
-                            已校验
-                          </Badge>
-                        </div>
-
-                        {previewData.provenance.claims.length === 0 ? (
-                          <p className="m-0 text-[12.5px] text-[#6B7280]">
-                            该章节暂无显式溯源声明条目。
-                          </p>
-                        ) : (
-                          <div className="divide-y divide-[#ECEEF2] rounded-xl border border-[#EAECEF] bg-white">
-                            {previewData.provenance.claims.map((claim, idx) => (
-                              <div
-                                key={claim.id}
-                                className="flex flex-col gap-1.5 px-4 py-3"
-                              >
-                                <div className="flex items-baseline gap-2">
-                                  <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[#6B7280]">
-                                    #{idx + 1}
-                                  </span>
-                                  <span className="text-[13px] leading-relaxed text-[#0F0F10]">
-                                    {claim.statement || "已验证知识声明"}
-                                  </span>
-                                </div>
-                                {claim.evidence.length > 0 && (
-                                  <div className="flex flex-wrap gap-1.5 pl-6">
-                                    {claim.evidence.map((ev) => {
-                                      const resolved = resolveSourceReference(
-                                        ev.resource,
-                                        sourceMap,
-                                      );
-                                      return (
-                                        <span
-                                          key={`${ev.resource}-${ev.version}`}
-                                          className="inline-flex items-center gap-1 rounded-md border border-[#EAECEF] bg-[#FAFAFB] px-2 py-0.5 text-[11.5px] text-[#4B5563]"
-                                        >
-                                          <FileText
-                                            size={11}
-                                            className="text-[#6B7280]"
-                                            aria-hidden="true"
-                                          />
-                                          <span className="font-medium text-[#0F0F10]">
-                                            {resolved.name}
-                                          </span>
-                                          {resolved.detail && (
-                                            <span className="text-[#6B7280]">
-                                              · {resolved.detail}
-                                            </span>
-                                          )}
-                                        </span>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            </>
-          )}
-        </section>
+      <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
+        {isDesktop ? (
+          <ResizablePanelGroup
+            orientation="horizontal"
+            className="min-h-0 flex-1"
+          >
+            <ResizablePanel
+              id="search-results"
+              defaultSize="42%"
+              minSize="30%"
+              maxSize="60%"
+            >
+              {resultsPane}
+            </ResizablePanel>
+            <ResizableHandle />
+            <ResizablePanel id="search-preview" minSize="40%">
+              {previewPane}
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        ) : (
+          <div className="min-h-0 min-w-0 flex-1">{resultsPane}</div>
+        )}
       </div>
+
+      {!isDesktop && (
+        <Sheet open={mobilePreviewOpen} onOpenChange={setMobilePreviewOpen}>
+          <SheetContent
+            side="right"
+            showCloseButton={false}
+            className="w-full max-w-[92vw] gap-0 p-0"
+          >
+            <SheetHeader className="sr-only">
+              <SheetTitle>
+                {selectedHit?.title ?? "章节原文与溯源预览"}
+              </SheetTitle>
+              <SheetDescription>
+                查看命中章节的完整原文与可信溯源
+              </SheetDescription>
+            </SheetHeader>
+            {previewPane}
+          </SheetContent>
+        </Sheet>
+      )}
+
+      <SourceChunkDrawer
+        config={config}
+        kbId={kb.id}
+        sourceId={chunkTarget?.sourceId ?? null}
+        initialSource={
+          chunkTarget
+            ? (sources.find((s) => s.id === chunkTarget.sourceId) ?? null)
+            : null
+        }
+        highlightLines={chunkTarget?.highlightLines}
+        onClose={() => setChunkTarget(null)}
+      />
     </PageShell>
   );
 }

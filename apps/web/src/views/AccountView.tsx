@@ -1,11 +1,14 @@
 import {
   ArrowLeft,
+  Eye,
+  EyeOff,
   KeyRound,
   Laptop,
+  Loader2,
   LogOut,
+  MoreHorizontal,
   RefreshCw,
   Save,
-  Shield,
   Terminal,
   Trash2,
   User as UserIcon,
@@ -32,11 +35,23 @@ import {
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input, InputGroup } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import type { ApiConfig, SessionInfo } from "@/types";
@@ -47,6 +62,101 @@ interface AccountViewProps {
   onBackToWorkspace: () => void;
   onSignedOut: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
+}
+
+function getInitials(name?: string | null, email?: string | null) {
+  const source = (name || email || "OK").trim();
+  if (!source) return "OK";
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+function summarizeUserAgent(ua: string) {
+  const trimmed = ua.trim();
+  if (!trimmed) return "";
+  if (/okfkb|curl|bun|node|python/i.test(trimmed)) {
+    const token = trimmed.split(/\s+/)[0] ?? trimmed;
+    return token.slice(0, 32);
+  }
+  const browser = /Edg\//i.test(trimmed)
+    ? "Edge"
+    : /Chrome\//i.test(trimmed) && !/Chromium/i.test(trimmed)
+      ? "Chrome"
+      : /Firefox\//i.test(trimmed)
+        ? "Firefox"
+        : /Safari\//i.test(trimmed)
+          ? "Safari"
+          : "浏览器";
+  const os = /iPhone|iPad|iOS/i.test(trimmed)
+    ? "iOS"
+    : /Android/i.test(trimmed)
+      ? "Android"
+      : /Mac OS X|Macintosh/i.test(trimmed)
+        ? "macOS"
+        : /Windows/i.test(trimmed)
+          ? "Windows"
+          : /Linux/i.test(trimmed)
+            ? "Linux"
+            : "";
+  return os ? `${browser} · ${os}` : browser;
+}
+
+interface SecretFieldInputProps {
+  "aria-label": string;
+  value: string;
+  onValueChange: (value: string) => void;
+  autoComplete: string;
+  placeholder: string;
+  invalid?: boolean;
+}
+
+function SecretFieldInput({
+  "aria-label": ariaLabel,
+  value,
+  onValueChange,
+  autoComplete,
+  placeholder,
+  invalid,
+}: SecretFieldInputProps) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <InputGroup
+      className={cn(
+        invalid &&
+          "border-[#D92D20] focus-within:border-[#D92D20] focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
+      )}
+    >
+      <Input
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        type={visible ? "text" : "password"}
+        data-agent-secret
+        value={value}
+        onValueChange={onValueChange}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        required
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className="-mr-1 size-6 text-[#6B7280] hover:text-[#0F0F10]"
+        aria-label={visible ? "隐藏密码" : "显示密码"}
+        onClick={() => setVisible((prev) => !prev)}
+      >
+        {visible ? (
+          <EyeOff size={14} aria-hidden="true" />
+        ) : (
+          <Eye size={14} aria-hidden="true" />
+        )}
+      </Button>
+    </InputGroup>
+  );
 }
 
 export function AccountView({
@@ -69,9 +179,13 @@ export function AccountView({
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [pendingRevokeSession, setPendingRevokeSession] =
     useState<SessionInfo | null>(null);
+  const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [revokingAll, setRevokingAll] = useState(false);
 
   const isSessionAuth = principal?.kind === "session";
+  const newPasswordTooShort = newPassword.length > 0 && newPassword.length < 10;
+  const confirmMismatch =
+    confirmPassword.length > 0 && newPassword !== confirmPassword;
 
   useEffect(() => {
     setDisplayName(user?.name ?? "");
@@ -167,6 +281,7 @@ export function AccountView({
     setRevokingAll(true);
     try {
       await logoutAll(config);
+      setRevokeAllOpen(false);
       await refreshAuth();
       onSignedOut();
       onNotify("已退出并吊销所有活跃会话", "info");
@@ -185,23 +300,13 @@ export function AccountView({
       <PageHeader
         icon={<UserIcon size={16} />}
         title="账号与会话"
-        meta={
-          user ? (
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-[12px] text-[#6B7280]">
-                {user.email}
-              </span>
-              {user.systemRole === "platform_admin" && (
-                <Badge variant="accent">
-                  <Shield size={11} aria-hidden="true" />
-                  平台管理员
-                </Badge>
-              )}
-            </div>
-          ) : undefined
-        }
         actions={
-          <Button variant="outline" size="sm" onClick={onBackToWorkspace}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-[861px]:hidden"
+            onClick={onBackToWorkspace}
+          >
             <ArrowLeft size={13} aria-hidden="true" />
             返回工作台
           </Button>
@@ -212,8 +317,8 @@ export function AccountView({
         {!isSessionAuth && (
           <div className="rounded-xl border border-[#B8D4FF] bg-[#E6F0FF]/55 px-4 py-3 text-[13px] text-[#1B5FD6]">
             {principal?.kind === "dev_fallback"
-              ? "当前处于本地开发免登模式（AUTH_REQUIRED=false），密码修改与多设备会话管理仅在启用会话登录后可用。"
-              : "当前通过 API Key 覆盖模式访问，如需管理个人资料与登录会话，请在「系统与监控」清除 API Key 覆盖并使用邮箱登录。"}
+              ? "当前处于本地开发免登模式，密码修改与多设备会话管理仅在启用会话登录后可用。"
+              : "当前通过 API 密钥覆盖模式访问，如需管理个人资料与登录会话，请在「系统与监控」清除覆盖并使用邮箱登录。"}
           </div>
         )}
 
@@ -237,12 +342,24 @@ export function AccountView({
             }
           >
             <PageSettingRow
-              label="登录邮箱"
+              label="账号身份"
               description="账号唯一登录标识，用于项目邀请与审计记录归属。"
             >
-              <code className="font-mono text-[13px] text-[#0F0F10]">
-                {user?.email ?? "local@dev"}
-              </code>
+              <div className="flex items-center gap-3">
+                <Avatar size="lg">
+                  <AvatarFallback className="bg-[#E6F0FF] font-mono text-[13px] font-semibold text-[#1B5FD6]">
+                    {getInitials(user?.name, user?.email)}
+                  </AvatarFallback>
+                </Avatar>
+                <div className="min-w-0">
+                  <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                    {user?.name ?? "本地开发用户"}
+                  </div>
+                  <code className="block truncate font-mono text-[12px] text-[#6B7280]">
+                    {user?.email ?? "local@dev"}
+                  </code>
+                </div>
+              </div>
             </PageSettingRow>
 
             <PageSettingRow
@@ -291,7 +408,9 @@ export function AccountView({
                     changingPassword ||
                     !currentPassword ||
                     !newPassword ||
-                    !confirmPassword
+                    !confirmPassword ||
+                    newPasswordTooShort ||
+                    confirmMismatch
                   }
                 >
                   <KeyRound size={12} aria-hidden="true" />
@@ -303,48 +422,57 @@ export function AccountView({
                 label="当前密码"
                 description="验证您当前的账号登录密码。"
               >
-                <Input
+                <SecretFieldInput
                   aria-label="当前密码"
-                  type="password"
-                  data-agent-secret
                   value={currentPassword}
                   onValueChange={setCurrentPassword}
                   autoComplete="current-password"
                   placeholder="请输入当前密码"
-                  required
                 />
               </PageSettingRow>
 
               <PageSettingRow
                 label="新密码"
                 description="长度需在 10 至 128 位字符之间。"
+                align="start"
               >
-                <Input
-                  aria-label="新密码"
-                  type="password"
-                  data-agent-secret
-                  value={newPassword}
-                  onValueChange={setNewPassword}
-                  autoComplete="new-password"
-                  placeholder="请输入至少 10 位新密码"
-                  required
-                />
+                <div className="flex flex-col gap-1">
+                  <SecretFieldInput
+                    aria-label="新密码"
+                    value={newPassword}
+                    onValueChange={setNewPassword}
+                    autoComplete="new-password"
+                    placeholder="请输入至少 10 位新密码"
+                    invalid={newPasswordTooShort}
+                  />
+                  {newPasswordTooShort && (
+                    <span className="text-[12px] text-[#B42318]">
+                      新密码长度至少需要 10 位字符
+                    </span>
+                  )}
+                </div>
               </PageSettingRow>
 
               <PageSettingRow
                 label="确认新密码"
                 description="请再次输入新密码以确认无误。"
+                align="start"
               >
-                <Input
-                  aria-label="确认新密码"
-                  type="password"
-                  data-agent-secret
-                  value={confirmPassword}
-                  onValueChange={setConfirmPassword}
-                  autoComplete="new-password"
-                  placeholder="再次输入新密码"
-                  required
-                />
+                <div className="flex flex-col gap-1">
+                  <SecretFieldInput
+                    aria-label="确认新密码"
+                    value={confirmPassword}
+                    onValueChange={setConfirmPassword}
+                    autoComplete="new-password"
+                    placeholder="再次输入新密码"
+                    invalid={confirmMismatch}
+                  />
+                  {confirmMismatch && (
+                    <span className="text-[12px] text-[#B42318]">
+                      两次输入的新密码不一致
+                    </span>
+                  )}
+                </div>
               </PageSettingRow>
             </PageSettingSection>
           </form>
@@ -353,7 +481,7 @@ export function AccountView({
         {isSessionAuth && (
           <PageSettingSection
             title="活跃登录会话"
-            description="查看当前所有已授权的 Web 浏览器与 CLI 终端会话，可随时单独吊销或一键全部退出。"
+            description="查看当前所有已授权的 Web 浏览器与 CLI 终端会话，可随时单独吊销或全部退出。"
             actions={
               <>
                 <Button
@@ -369,59 +497,52 @@ export function AccountView({
                   />
                   刷新
                 </Button>
-                <AlertDialog>
-                  <AlertDialogTrigger
-                    className={cn(
-                      buttonVariants({
-                        variant: "destructive",
-                        size: "xs",
-                      }),
-                    )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    aria-label="会话批量操作"
                     disabled={revokingAll || sessions.length === 0}
                   >
-                    <LogOut size={12} aria-hidden="true" />
-                    退出全部会话
-                  </AlertDialogTrigger>
-                  <AlertDialogBackdrop />
-                  <AlertDialogContent>
-                    <AlertDialogTitle>
-                      退出并吊销全部活跃会话？
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      将立即吊销包括当前浏览器与所有已登录 CLI 在内的全部{" "}
-                      {sessions.length} 个会话，之后需重新登录。
-                    </AlertDialogDescription>
-                    <div className="flex justify-end gap-2">
-                      <AlertDialogClose>取消</AlertDialogClose>
-                      <AlertDialogClose
-                        value="confirm"
-                        destructive
-                        data-agent-confirm="退出并吊销当前账号的全部活跃会话"
-                        onClick={() => void handleRevokeAllSessions()}
-                      >
-                        确认全部退出
-                      </AlertDialogClose>
-                    </div>
-                  </AlertDialogContent>
-                </AlertDialog>
+                    <MoreHorizontal size={15} aria-hidden="true" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuItem
+                      destructive
+                      onSelect={() => setRevokeAllOpen(true)}
+                    >
+                      <LogOut size={13} aria-hidden="true" />
+                      退出全部会话
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </>
             }
           >
             {loadingSessions ? (
-              <div className="py-8 text-center text-[13px] text-[#6B7280]">
-                正在加载活跃会话...
+              <div className="divide-y divide-[#F1F2F4]">
+                {["s1", "s2", "s3"].map((id) => (
+                  <div key={id} className="flex items-center gap-3 py-3.5">
+                    <Skeleton className="size-8 rounded-lg" />
+                    <div className="flex flex-1 flex-col gap-1.5">
+                      <Skeleton className="h-3.5 w-44" />
+                      <Skeleton className="h-3 w-64" />
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : sessions.length === 0 ? (
               <div className="py-8 text-center text-[13px] text-[#6B7280]">
                 暂无活跃会话记录。
               </div>
             ) : (
-              <div className="mt-3 overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
-                <div className="divide-y divide-[#ECEEF2]">
-                  {sessions.map((session) => (
+              <div className="divide-y divide-[#F1F2F4]">
+                {sessions.map((session) => {
+                  const uaSummary = session.userAgent
+                    ? summarizeUserAgent(session.userAgent)
+                    : null;
+                  return (
                     <div
                       key={session.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 hover:bg-[#F8FAFC]"
+                      className="group flex flex-wrap items-center justify-between gap-3 py-3.5"
                     >
                       <div className="flex min-w-0 items-start gap-3">
                         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#F3F4F6] text-[#4B5563]">
@@ -445,12 +566,23 @@ export function AccountView({
                               {session.ipAddress || "未知 IP"}
                             </span>
                           </div>
-                          {session.userAgent && (
-                            <div
-                              className="mt-0.5 max-w-[460px] truncate text-[12px] text-[#6B7280]"
-                              title={session.userAgent}
-                            >
-                              {session.userAgent}
+                          {uaSummary && session.userAgent && (
+                            <div className="mt-0.5">
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <span
+                                      tabIndex={0}
+                                      className="inline-block max-w-[460px] cursor-default truncate text-[12px] text-[#6B7280] outline-none"
+                                    >
+                                      {uaSummary}
+                                    </span>
+                                  }
+                                />
+                                <TooltipContent className="max-w-[360px] break-all font-mono text-[11px]">
+                                  {session.userAgent}
+                                </TooltipContent>
+                              </Tooltip>
                             </div>
                           )}
                           <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
@@ -464,23 +596,66 @@ export function AccountView({
                         </div>
                       </div>
 
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        className="border-[#FECDCA] text-[#B42318] hover:bg-[#FEF3F2]"
-                        onClick={() => setPendingRevokeSession(session)}
-                      >
-                        <Trash2 size={12} aria-hidden="true" />
-                        吊销
-                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          aria-label={`会话操作 ${session.ipAddress || session.id}`}
+                          className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100"
+                        >
+                          <MoreHorizontal size={15} aria-hidden="true" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent>
+                          <DropdownMenuItem
+                            destructive
+                            onSelect={() => setPendingRevokeSession(session)}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                            吊销会话
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
             )}
           </PageSettingSection>
         )}
       </PageSettingBody>
+
+      <AlertDialog
+        open={revokeAllOpen}
+        onOpenChange={(open) => {
+          if (!revokingAll) setRevokeAllOpen(open);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>退出并吊销全部活跃会话？</AlertDialogTitle>
+          <AlertDialogDescription>
+            将立即吊销包括当前浏览器与所有已登录 CLI 在内的全部{" "}
+            {sessions.length} 个会话，之后需重新登录。
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose disabled={revokingAll}>取消</AlertDialogClose>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={revokingAll}
+              data-agent-confirm="退出并吊销当前账号的全部活跃会话"
+              onClick={() => void handleRevokeAllSessions()}
+            >
+              {revokingAll && (
+                <Loader2
+                  size={13}
+                  className="animate-spin"
+                  aria-hidden="true"
+                />
+              )}
+              {revokingAll ? "退出中..." : "确认全部退出"}
+            </Button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog
         open={pendingRevokeSession !== null}

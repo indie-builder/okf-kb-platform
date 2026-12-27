@@ -1,14 +1,22 @@
 import {
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   Download,
-  Loader2,
+  RotateCcw,
   Save,
   Settings,
   Trash2,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { deleteKb, exportOkf, updateKb } from "@/api";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import {
@@ -29,6 +37,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -37,6 +50,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
@@ -50,6 +64,7 @@ import type {
   KnowledgeBaseMode,
   Workspace,
 } from "@/types";
+
 const GraphView = lazy(() =>
   import("@/views/GraphView").then((m) => ({ default: m.GraphView })),
 );
@@ -74,13 +89,34 @@ const WikiView = lazy(() =>
 
 function SubViewFallback() {
   return (
-    <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
-      <Loader2
-        size={15}
-        className="animate-spin text-[#3782FF]"
-        aria-hidden="true"
-      />
-      <span>正在加载模块...</span>
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
+      <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#EAECEF] px-6">
+        <div className="flex items-center gap-2.5">
+          <Skeleton className="size-4 rounded" />
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-4 w-16 rounded-full" />
+        </div>
+        <div className="flex items-center gap-2">
+          <Skeleton className="h-7 w-20 rounded-md" />
+          <Skeleton className="h-7 w-7 rounded-md" />
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 gap-6 p-6">
+        <div className="hidden w-56 shrink-0 flex-col gap-2.5 md:flex">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-5 w-4/5" />
+          <Skeleton className="h-5 w-3/4" />
+          <Skeleton className="h-5 w-5/6" />
+          <Skeleton className="h-5 w-2/3" />
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
+          <Skeleton className="h-7 w-2/5" />
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-4 w-5/6" />
+          <Skeleton className="mt-2 h-32 w-full rounded-xl" />
+        </div>
+      </div>
     </div>
   );
 }
@@ -128,12 +164,17 @@ const QA_PROFILE_MODE_ITEMS = [
   { value: "docs", label: "文档库模式" },
 ];
 
-function parsePinnedQuestionsText(raw: string): string[] {
+const MAX_PINNED_QUESTIONS = 12;
+
+function getNonEmptyLines(raw: string): string[] {
   return raw
     .split("\n")
     .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 12);
+    .filter(Boolean);
+}
+
+function parsePinnedQuestionsText(raw: string): string[] {
+  return getNonEmptyLines(raw).slice(0, MAX_PINNED_QUESTIONS);
 }
 
 function buildNormalizedQaConfig(draft: {
@@ -237,23 +278,36 @@ export function KnowledgeBaseDetailView({
   const [qaCustomInstructions, setQaCustomInstructions] = useState(
     kb.qaConfig?.customInstructions ?? "",
   );
+  const [advancedQaOpen, setAdvancedQaOpen] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [copiedKbId, setCopiedKbId] = useState(false);
+  const [pendingLeaveView, setPendingLeaveView] = useState<KbSubView | null>(
+    null,
+  );
+
+  const prevViewRef = useRef<KbSubView>(activeView);
+  const prevKbIdRef = useRef<string>(kb.id);
+  const bypassDirtyGuardRef = useRef(false);
+
+  const resetDraftToKb = useCallback((source: KnowledgeBase) => {
+    setEditName(source.name);
+    setEditDesc(source.description ?? "");
+    setEditMode(source.mode);
+    setEditLang(normalizeLanguage(source.language));
+    setQaProfileMode(source.qaConfig?.profileMode ?? "auto");
+    setQaWelcomeTitle(source.qaConfig?.welcomeTitle ?? "");
+    setQaWelcomeSubtitle(source.qaConfig?.welcomeSubtitle ?? "");
+    setQaPinnedText((source.qaConfig?.pinnedQuestions ?? []).join("\n"));
+    setQaAutoStarters(source.qaConfig?.autoStarterQuestions ?? true);
+    setQaAnswerTemplate(source.qaConfig?.answerTemplate ?? "");
+    setQaDefaultStrict(source.qaConfig?.defaultStrictCitation ?? false);
+    setQaCustomInstructions(source.qaConfig?.customInstructions ?? "");
+  }, []);
 
   useEffect(() => {
-    setEditName(kb.name);
-    setEditDesc(kb.description ?? "");
-    setEditMode(kb.mode);
-    setEditLang(normalizeLanguage(kb.language));
-    setQaProfileMode(kb.qaConfig?.profileMode ?? "auto");
-    setQaWelcomeTitle(kb.qaConfig?.welcomeTitle ?? "");
-    setQaWelcomeSubtitle(kb.qaConfig?.welcomeSubtitle ?? "");
-    setQaPinnedText((kb.qaConfig?.pinnedQuestions ?? []).join("\n"));
-    setQaAutoStarters(kb.qaConfig?.autoStarterQuestions ?? true);
-    setQaAnswerTemplate(kb.qaConfig?.answerTemplate ?? "");
-    setQaDefaultStrict(kb.qaConfig?.defaultStrictCitation ?? false);
-    setQaCustomInstructions(kb.qaConfig?.customInstructions ?? "");
-  }, [kb]);
+    resetDraftToKb(kb);
+    setPendingLeaveView(null);
+  }, [kb, resetDraftToKb]);
 
   const draftQaConfig = buildNormalizedQaConfig({
     profileMode: qaProfileMode,
@@ -269,11 +323,56 @@ export function KnowledgeBaseDetailView({
   const storedQaConfig = normalizeStoredQaConfig(kb.qaConfig);
 
   const isDirty =
-    editName.trim() !== kb.name.trim() ||
-    editDesc.trim() !== (kb.description ?? "").trim() ||
-    editMode !== kb.mode ||
-    editLang !== normalizeLanguage(kb.language) ||
-    JSON.stringify(draftQaConfig) !== JSON.stringify(storedQaConfig);
+    canUpdateKb &&
+    (editName.trim() !== kb.name.trim() ||
+      editDesc.trim() !== (kb.description ?? "").trim() ||
+      editMode !== kb.mode ||
+      editLang !== normalizeLanguage(kb.language) ||
+      JSON.stringify(draftQaConfig) !== JSON.stringify(storedQaConfig));
+
+  useEffect(() => {
+    if (prevKbIdRef.current !== kb.id) {
+      prevKbIdRef.current = kb.id;
+      prevViewRef.current = activeView;
+      bypassDirtyGuardRef.current = false;
+      return;
+    }
+
+    if (
+      prevViewRef.current === "settings" &&
+      activeView !== "settings" &&
+      isDirty &&
+      !bypassDirtyGuardRef.current
+    ) {
+      setPendingLeaveView(activeView);
+      onNavigateView("settings");
+      return;
+    }
+
+    bypassDirtyGuardRef.current = false;
+    prevViewRef.current = activeView;
+  }, [activeView, isDirty, kb.id, onNavigateView]);
+
+  useEffect(() => {
+    if (activeView !== "settings" || !isDirty) return undefined;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [activeView, isDirty]);
+
+  const navigateWithDirtyGuard = useCallback(
+    (target: KbSubView) => {
+      if (activeView === "settings" && target !== "settings" && isDirty) {
+        setPendingLeaveView(target);
+        return;
+      }
+      onNavigateView(target);
+    },
+    [activeView, isDirty, onNavigateView],
+  );
 
   const handleCopyKbId = async () => {
     try {
@@ -304,14 +403,13 @@ export function KnowledgeBaseDetailView({
     }
   };
 
-  const handleSaveKbSettings = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!editName.trim() || !isDirty) return;
+  const saveKbSettings = useCallback(async () => {
+    if (!canUpdateKb || !editName.trim() || !isDirty || savingSettings) return;
     setSavingSettings(true);
     try {
       await updateKb(config, kb.id, {
         name: editName.trim(),
-        description: editDesc.trim() || undefined,
+        description: editDesc.trim(),
         mode: editMode,
         language: editLang.trim() || "zh-CN",
         qaConfig: draftQaConfig,
@@ -326,7 +424,37 @@ export function KnowledgeBaseDetailView({
     } finally {
       setSavingSettings(false);
     }
+  }, [
+    canUpdateKb,
+    config,
+    draftQaConfig,
+    editDesc,
+    editLang,
+    editMode,
+    editName,
+    isDirty,
+    kb.id,
+    onKbUpdated,
+    onNotify,
+    savingSettings,
+  ]);
+
+  const handleSaveKbSettings = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await saveKbSettings();
   };
+
+  useEffect(() => {
+    if (activeView !== "settings" || !canUpdateKb) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveKbSettings();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeView, canUpdateKb, saveKbSettings]);
 
   const handleDeleteKb = async () => {
     try {
@@ -437,6 +565,12 @@ export function KnowledgeBaseDetailView({
 
   const pageCount = kbStats?.pageCount ?? kb.pageCount ?? 0;
   const sourceCount = kbStats?.sourceCount ?? 0;
+  const pinnedLineCount = getNonEmptyLines(qaPinnedText).length;
+  const configuredAdvancedCount = [
+    pinnedLineCount > 0,
+    qaAnswerTemplate.trim().length > 0,
+    qaCustomInstructions.trim().length > 0,
+  ].filter(Boolean).length;
 
   return (
     <PageShell>
@@ -447,7 +581,21 @@ export function KnowledgeBaseDetailView({
         actions={
           canUpdateKb ? (
             <>
-              {isDirty && <Badge variant="warning">有未保存修改</Badge>}
+              {isDirty && (
+                <>
+                  <Badge variant="warning">有未保存修改</Badge>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={savingSettings}
+                    onClick={() => resetDraftToKb(kb)}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    放弃修改
+                  </Button>
+                </>
+              )}
               <Button
                 type="submit"
                 form="kb-settings-form"
@@ -455,7 +603,7 @@ export function KnowledgeBaseDetailView({
                 disabled={savingSettings || !isDirty || !editName.trim()}
               >
                 <Save size={13} aria-hidden="true" />
-                {savingSettings ? "保存中..." : "保存修改"}
+                {savingSettings ? "保存中..." : "保存修改 (⌘S)"}
               </Button>
             </>
           ) : (
@@ -544,7 +692,7 @@ export function KnowledgeBaseDetailView({
 
             <PageSettingRow
               label="知识库简介"
-              description="简要说明覆盖的业务域、核心系统或团队维护约定。"
+              description="简要说明覆盖的业务域、核心系统或团队维护约定，留空可清除现有简介。"
               align="start"
             >
               <Textarea
@@ -560,7 +708,7 @@ export function KnowledgeBaseDetailView({
 
           <PageSettingSection
             title="智能问答体验配置"
-            description="定制单库智能问答工作台的 Profile 形态、欢迎语、推荐提问、合规引用默认行为与系统指令。"
+            description="定制单库智能问答工作台的 Profile 形态、欢迎语、推荐提问与合规引用默认行为。"
           >
             <PageSettingRow
               label="问答 Profile 模式"
@@ -619,21 +767,6 @@ export function KnowledgeBaseDetailView({
             </PageSettingRow>
 
             <PageSettingRow
-              label="固定推荐提问"
-              description="每行一条（最多 12 条），展示在问答初始界面供成员一键提问。"
-              align="start"
-            >
-              <Textarea
-                aria-label="固定推荐提问"
-                rows={3}
-                value={qaPinnedText}
-                onValueChange={setQaPinnedText}
-                disabled={!canUpdateKb}
-                placeholder={"梳理核心调用链路与鉴权流程\n总结常见故障排查 SOP"}
-              />
-            </PageSettingRow>
-
-            <PageSettingRow
               label="自动生成推荐提问"
               description="结合当前知识库的 index.md 与高价值页面自动补全推荐提问。"
             >
@@ -667,41 +800,113 @@ export function KnowledgeBaseDetailView({
               </div>
             </PageSettingRow>
 
-            <PageSettingRow
-              label="回答结构模板"
-              description="可选，约束 Agent 输出的段落结构（如结论、依据条文、适用前提）。"
-              align="start"
-            >
-              <Textarea
-                aria-label="回答结构模板"
-                rows={3}
-                value={qaAnswerTemplate}
-                onValueChange={setQaAnswerTemplate}
-                disabled={!canUpdateKb}
-                placeholder="例如：先给出 1 句明确结论，再按步骤列出操作要点并标注 [n] 引用..."
-              />
-            </PageSettingRow>
+            <div className="pt-4">
+              <Collapsible
+                open={advancedQaOpen}
+                onOpenChange={setAdvancedQaOpen}
+              >
+                <CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-[#0F0F10]">
+                  <span className="flex items-center gap-2">
+                    <ChevronDown
+                      size={14}
+                      className={cn(
+                        "shrink-0 text-[#6B7280] transition-transform duration-150",
+                        !advancedQaOpen && "-rotate-90",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>高级提示词与固定提问配置</span>
+                    <span className="text-[12px] font-normal text-[#6B7280]">
+                      固定推荐提问 · 回答结构模板 · 自定义系统指令
+                    </span>
+                  </span>
+                  {configuredAdvancedCount > 0 && (
+                    <Badge variant="secondary" className="font-mono">
+                      已配置 {configuredAdvancedCount} 项
+                    </Badge>
+                  )}
+                </CollapsibleTrigger>
+                <CollapsibleContent className="px-4 py-1">
+                  <PageSettingRow
+                    label="固定推荐提问"
+                    description="每行一条（最多 12 条），展示在问答初始界面供成员一键提问。"
+                    align="start"
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <Textarea
+                        aria-label="固定推荐提问"
+                        rows={3}
+                        value={qaPinnedText}
+                        onValueChange={setQaPinnedText}
+                        disabled={!canUpdateKb}
+                        placeholder={
+                          "梳理核心调用链路与鉴权流程\n总结常见故障排查 SOP"
+                        }
+                      />
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span
+                          className={cn(
+                            pinnedLineCount > MAX_PINNED_QUESTIONS
+                              ? "font-medium text-[#B42318]"
+                              : "text-[#6B7280]",
+                          )}
+                        >
+                          {pinnedLineCount > MAX_PINNED_QUESTIONS
+                            ? `超出 ${MAX_PINNED_QUESTIONS} 条的部分将在保存时忽略`
+                            : "每行将解析为一条独立快捷提问"}
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono tabular-nums",
+                            pinnedLineCount > MAX_PINNED_QUESTIONS
+                              ? "font-semibold text-[#B42318]"
+                              : "text-[#6B7280]",
+                          )}
+                        >
+                          {pinnedLineCount}/{MAX_PINNED_QUESTIONS}
+                        </span>
+                      </div>
+                    </div>
+                  </PageSettingRow>
 
-            <PageSettingRow
-              label="自定义系统指令"
-              description="附加到当前知识库问答 Agent 的 System Prompt，用于声明术语口径或业务边界。"
-              align="start"
-            >
-              <Textarea
-                aria-label="自定义系统指令"
-                rows={3}
-                value={qaCustomInstructions}
-                onValueChange={setQaCustomInstructions}
-                disabled={!canUpdateKb}
-                placeholder="例如：回答涉及金额与风控策略时，必须标注生效版本与负责人..."
-              />
-            </PageSettingRow>
+                  <PageSettingRow
+                    label="回答结构模板"
+                    description="可选，约束 Agent 输出的段落结构（如结论、依据条文、适用前提）。"
+                    align="start"
+                  >
+                    <Textarea
+                      aria-label="回答结构模板"
+                      rows={3}
+                      value={qaAnswerTemplate}
+                      onValueChange={setQaAnswerTemplate}
+                      disabled={!canUpdateKb}
+                      placeholder="例如：先给出 1 句明确结论，再按步骤列出操作要点并标注 [n] 引用..."
+                    />
+                  </PageSettingRow>
+
+                  <PageSettingRow
+                    label="自定义系统指令"
+                    description="附加到当前知识库问答 Agent 的 System Prompt，用于声明术语口径或业务边界。"
+                    align="start"
+                  >
+                    <Textarea
+                      aria-label="自定义系统指令"
+                      rows={3}
+                      value={qaCustomInstructions}
+                      onValueChange={setQaCustomInstructions}
+                      disabled={!canUpdateKb}
+                      placeholder="例如：回答涉及金额与风控策略时，必须标注生效版本与负责人..."
+                    />
+                  </PageSettingRow>
+                </CollapsibleContent>
+              </Collapsible>
+            </div>
           </PageSettingSection>
         </form>
 
         <PageSettingSection
-          title="知识库标识与开放接入"
-          description="查看当前知识库的只读唯一标识、规范标准与资产统计，或配置 IDE 与 AI Agent 接入。"
+          title="知识库标识与迁移"
+          description="查看当前知识库的唯一标识、规范标准、资产统计，或配置开放接入与导出 OKF v0.3 知识包。"
         >
           <PageSettingRow
             label="知识库 ID"
@@ -767,37 +972,28 @@ export function KnowledgeBaseDetailView({
             label="MCP 与 CLI 接入"
             description="在 Claude Code、Cursor、Codex 或命令行中直接检索与问答本知识库。"
           >
-            <div className="flex justify-end">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => onNavigateView("integrations")}
-              >
-                配置 MCP 与 CLI 接入
-                <ArrowRight size={13} aria-hidden="true" />
-              </Button>
-            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigateWithDirtyGuard("integrations")}
+            >
+              配置 MCP 与 CLI 接入
+              <ArrowRight size={13} aria-hidden="true" />
+            </Button>
           </PageSettingRow>
-        </PageSettingSection>
 
-        <PageSettingSection
-          title="数据导出与迁移"
-          description="导出遵循 Open Knowledge Format (OKF) v0.3 规范的完整可移植知识包。"
-        >
           <PageSettingRow
             label="导出完整知识包"
-            description="下载包含所有知识文档、Frontmatter 元数据、溯源声明与目录结构的标准 JSON 文件。"
+            description="下载遵循 OKF v0.3 规范的标准 JSON 包，包含所有文档、Frontmatter、溯源声明与目录结构。"
           >
-            <div className="flex justify-end">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void handleExport()}
-              >
-                <Download size={13} aria-hidden="true" />
-                导出 OKF 知识包
-              </Button>
-            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleExport()}
+            >
+              <Download size={13} aria-hidden="true" />
+              导出 OKF 知识包
+            </Button>
           </PageSettingRow>
         </PageSettingSection>
 
@@ -806,52 +1002,81 @@ export function KnowledgeBaseDetailView({
             title="危险操作"
             description="以下操作不可撤销，请确认不再需要当前知识库内的文档与历史记录。"
           >
-            <div className="mt-4 rounded-xl border border-[#FECDCA] bg-[#FEF3F2]/40 px-5">
-              <PageSettingRow
-                label="删除当前知识库"
-                description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与检索索引。`}
-              >
-                <div className="flex justify-end">
-                  <AlertDialog>
-                    <AlertDialogTrigger
-                      className={cn(
-                        buttonVariants({
-                          variant: "destructive",
-                          size: "sm",
-                        }),
-                      )}
+            <PageSettingRow
+              label="删除当前知识库"
+              description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与检索索引。`}
+            >
+              <AlertDialog>
+                <AlertDialogTrigger
+                  className={cn(
+                    buttonVariants({
+                      variant: "destructive",
+                      size: "sm",
+                    }),
+                  )}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  删除知识库
+                </AlertDialogTrigger>
+                <AlertDialogBackdrop />
+                <AlertDialogContent>
+                  <AlertDialogTitle>
+                    确认删除知识库「{kb.name}」？
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    该操作将永久删除「{kb.name}」及其所有知识文档、Git
+                    历史与原始资料，并返回项目知识库列表。
+                  </AlertDialogDescription>
+                  <div className="flex justify-end gap-2">
+                    <AlertDialogClose>取消</AlertDialogClose>
+                    <AlertDialogClose
+                      value="confirm"
+                      destructive
+                      data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
+                      onClick={() => void handleDeleteKb()}
                     >
-                      <Trash2 size={13} aria-hidden="true" />
-                      删除知识库
-                    </AlertDialogTrigger>
-                    <AlertDialogBackdrop />
-                    <AlertDialogContent>
-                      <AlertDialogTitle>
-                        确认删除知识库「{kb.name}」？
-                      </AlertDialogTitle>
-                      <AlertDialogDescription>
-                        该操作将永久删除「{kb.name}」及其所有知识文档、Git
-                        历史与原始资料，并返回项目知识库列表。
-                      </AlertDialogDescription>
-                      <div className="flex justify-end gap-2">
-                        <AlertDialogClose>取消</AlertDialogClose>
-                        <AlertDialogClose
-                          value="confirm"
-                          destructive
-                          data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
-                          onClick={() => void handleDeleteKb()}
-                        >
-                          确认永久删除
-                        </AlertDialogClose>
-                      </div>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                </div>
-              </PageSettingRow>
-            </div>
+                      确认永久删除
+                    </AlertDialogClose>
+                  </div>
+                </AlertDialogContent>
+              </AlertDialog>
+            </PageSettingRow>
           </PageSettingSection>
         )}
       </PageSettingBody>
+
+      <AlertDialog
+        open={pendingLeaveView !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingLeaveView(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>放弃未保存的知识库设置？</AlertDialogTitle>
+          <AlertDialogDescription>
+            当前页面包含尚未保存的配置修改，离开设置视图将丢弃这些更改。
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose>继续编辑</AlertDialogClose>
+            <AlertDialogClose
+              value="confirm"
+              destructive
+              onClick={() => {
+                const target = pendingLeaveView;
+                setPendingLeaveView(null);
+                resetDraftToKb(kb);
+                if (target) {
+                  bypassDirtyGuardRef.current = true;
+                  onNavigateView(target);
+                }
+              }}
+            >
+              放弃并离开
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </PageShell>
   );
 }

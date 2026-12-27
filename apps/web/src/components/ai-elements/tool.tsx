@@ -1,11 +1,11 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
-  CollapsibleContent,
+  CollapsiblePanel as CollapsibleContent,
   CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+} from "@ui-sdk/react/collapsible";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { DynamicToolUIPart, ToolUIPart } from "ai";
 import {
@@ -21,11 +21,19 @@ import { isValidElement } from "react";
 
 import { CodeBlock } from "./code-block";
 
-export type ToolProps = ComponentProps<typeof Collapsible>;
+export type ToolProps = Omit<
+  ComponentProps<typeof Collapsible>,
+  "className"
+> & {
+  className?: string;
+};
 
 export const Tool = ({ className, ...props }: ToolProps) => (
   <Collapsible
-    className={cn("group not-prose mb-4 w-full rounded-md border", className)}
+    className={cn(
+      "group not-prose mb-4 w-full rounded-xl border border-[#EAECEF] bg-white",
+      className,
+    )}
     {...props}
   />
 );
@@ -95,17 +103,22 @@ export const ToolHeader = ({
         <span className="font-medium text-sm">{title ?? derivedName}</span>
         {getStatusBadge(state)}
       </div>
-      <ChevronDownIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
+      <ChevronDownIcon className="size-4 text-muted-foreground transition-transform group-data-[open]:rotate-180" />
     </CollapsibleTrigger>
   );
 };
 
-export type ToolContentProps = ComponentProps<typeof CollapsibleContent>;
+export type ToolContentProps = Omit<
+  ComponentProps<typeof CollapsibleContent>,
+  "className"
+> & {
+  className?: string;
+};
 
 export const ToolContent = ({ className, ...props }: ToolContentProps) => (
   <CollapsibleContent
     className={cn(
-      "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 space-y-4 p-4 text-popover-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
+      "data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 space-y-3 p-3 text-popover-foreground outline-none data-[closed]:animate-out data-[open]:animate-in",
       className,
     )}
     {...props}
@@ -117,13 +130,13 @@ export type ToolInputProps = ComponentProps<"div"> & {
 };
 
 export const ToolInput = ({ className, input, ...props }: ToolInputProps) => (
-  <div className={cn("space-y-2 overflow-hidden", className)} {...props}>
-    <h4 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
-      Parameters
-    </h4>
-    <div className="rounded-md bg-muted/50">
-      <CodeBlock code={JSON.stringify(input, null, 2)} language="json" />
-    </div>
+  <div className={cn("space-y-1.5 overflow-hidden", className)} {...props}>
+    <h4 className="m-0 text-[11px] font-medium text-[#6B7280]">参数</h4>
+    <CodeBlock
+      className="rounded-lg border-[#EAECEF] bg-white [&_pre]:max-h-[200px] [&_pre]:!bg-transparent [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed"
+      code={JSON.stringify(input, null, 2)}
+      language="json"
+    />
   </div>
 );
 
@@ -146,28 +159,34 @@ export const ToolOutput = ({
 
   if (typeof output === "object" && !isValidElement(output)) {
     Output = (
-      <CodeBlock code={JSON.stringify(output, null, 2)} language="json" />
+      <CodeBlock
+        className="rounded-lg border-[#EAECEF] bg-white [&_pre]:max-h-[220px] [&_pre]:!bg-transparent [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed"
+        code={JSON.stringify(output, null, 2)}
+        language="json"
+      />
     );
   } else if (typeof output === "string") {
-    Output = <CodeBlock code={output} language="json" />;
+    Output = (
+      <CodeBlock
+        className="rounded-lg border-[#EAECEF] bg-white [&_pre]:max-h-[220px] [&_pre]:!bg-transparent [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed"
+        code={output}
+        language="json"
+      />
+    );
   }
 
   return (
-    <div className={cn("space-y-2", className)} {...props}>
-      <h4 className="font-medium text-muted-foreground text-xs uppercase tracking-wide">
-        {errorText ? "Error" : "Result"}
+    <div className={cn("space-y-1.5 overflow-hidden", className)} {...props}>
+      <h4 className="m-0 text-[11px] font-medium text-[#6B7280]">
+        {errorText ? "错误" : "返回结果"}
       </h4>
-      <div
-        className={cn(
-          "overflow-x-auto rounded-md text-xs [&_table]:w-full",
-          errorText
-            ? "bg-destructive/10 text-destructive"
-            : "bg-muted/50 text-foreground",
-        )}
-      >
-        {errorText && <div>{errorText}</div>}
-        {Output}
-      </div>
+      {errorText ? (
+        <div className="overflow-x-auto rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-2.5 py-2 text-xs text-[#B42318]">
+          {errorText}
+        </div>
+      ) : (
+        Output
+      )}
     </div>
   );
 };

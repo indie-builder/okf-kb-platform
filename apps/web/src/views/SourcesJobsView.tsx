@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronRight,
   Database,
   ExternalLink,
   FileSearch,
@@ -15,9 +16,10 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  Settings2,
   ShieldAlert,
-  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -67,6 +69,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
   Dialog,
   DialogBackdrop,
   DialogClose,
@@ -84,6 +91,12 @@ import {
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import {
+  Progress,
+  ProgressIndicator,
+  ProgressTrack,
+} from "@/components/ui/progress";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
   SegmentedControl,
   SegmentedControlItem,
 } from "@/components/ui/segmented-control";
@@ -94,6 +107,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
@@ -108,12 +131,6 @@ import type {
   OkfPageSummary,
   SyncConnectionListResponse,
 } from "@/types";
-
-const ExternalSyncPanel = lazy(() =>
-  import("@/components/ExternalSyncPanel").then((m) => ({
-    default: m.ExternalSyncPanel,
-  })),
-);
 import {
   buildSourceDisplayMap,
   formatCompactCharCount,
@@ -125,6 +142,12 @@ import {
   normalizeWikiPath,
   resolveSourceReference,
 } from "@/utils/markdown";
+
+const ExternalSyncPanel = lazy(() =>
+  import("@/components/ExternalSyncPanel").then((m) => ({
+    default: m.ExternalSyncPanel,
+  })),
+);
 
 interface SourcesJobsViewProps {
   config: ApiConfig;
@@ -166,6 +189,9 @@ const COMPILER_MODE_ITEMS = [
   { value: "claude-agent-sdk", label: "Agent 智能编译" },
   { value: "fallback", label: "快速模板编译" },
 ];
+
+const ACCEPTED_FILE_EXTENSIONS =
+  ".pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.md,.mdx,.txt,.rst,.json,.yaml,.yml,.toml,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.kt,.sql";
 
 const ACTIVE_JOB_STATUSES = new Set<CompileJobStatus>([
   "pending",
@@ -338,6 +364,12 @@ function extractTrackedClaimPages(
   return rows;
 }
 
+function formatJobTypeLabel(type: CompileJob["type"]): string {
+  if (type === "compile") return "OKF 知识编译";
+  if (type === "sync") return "原始资料同步";
+  return "证据一致性校验";
+}
+
 export function SourcesJobsView({
   config,
   kb,
@@ -360,8 +392,14 @@ export function SourcesJobsView({
   const [externalConnCount, setExternalConnCount] = useState<number>(0);
   const lastExternalCountRef = useRef<number | null>(null);
   const [syncRefreshSignal, setSyncRefreshSignal] = useState(0);
+  const [syncAddSignal, setSyncAddSignal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    current: number;
+    total: number;
+    filename: string;
+  } | null>(null);
   const [compilingMode, setCompilingMode] = useState<
     "incremental" | "full" | null
   >(null);
@@ -373,6 +411,7 @@ export function SourcesJobsView({
     () => new Set(),
   );
   const [batchSyncing, setBatchSyncing] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
 
   const [sourceQuery, setSourceQuery] = useState("");
@@ -397,6 +436,9 @@ export function SourcesJobsView({
   );
   const [chunkReloadTick, setChunkReloadTick] = useState(0);
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [expandedJobIds, setExpandedJobIds] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const [compileOptionsOpen, setCompileOptionsOpen] = useState(false);
   const [compileModeDraft, setCompileModeDraft] = useState<
@@ -408,6 +450,19 @@ export function SourcesJobsView({
   const [compileInstructions, setCompileInstructions] = useState("");
   const [compileMaxPages, setCompileMaxPages] = useState("");
   const [compileForce, setCompileForce] = useState(false);
+
+  const handleAddDialogOpenChange = (open: boolean) => {
+    setAddDialogOpen(open);
+    if (!open) {
+      setAddTab("file");
+      setPasteName("");
+      setPasteContent("");
+      setUrlValue("");
+      setUrlName("");
+      setShowCustomUrlName(false);
+      setDragActive(false);
+    }
+  };
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -604,22 +659,44 @@ export function SourcesJobsView({
 
   const handleFileUpload = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
     setSubmitting(true);
-    try {
-      const uploaded: DataSource[] = [];
-      for (const file of Array.from(fileList)) {
+    const uploaded: DataSource[] = [];
+    const failedNames: string[] = [];
+
+    for (let idx = 0; idx < files.length; idx += 1) {
+      const file = files[idx];
+      setUploadProgress({
+        current: idx + 1,
+        total: files.length,
+        filename: file.name,
+      });
+      try {
         const created = await uploadSourceFile(config, kb.id, file);
         uploaded.push(created);
+        setSources((prev) => [created, ...prev]);
+      } catch {
+        failedNames.push(file.name);
       }
-      setSources((prev) => [...uploaded, ...prev]);
-      setAddDialogOpen(false);
+    }
+
+    setSubmitting(false);
+    setUploadProgress(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+
+    if (uploaded.length > 0) {
       onBadgesChanged?.();
+    }
+    if (failedNames.length === 0) {
+      handleAddDialogOpenChange(false);
       onNotify(`已成功上传并解析 ${uploaded.length} 份文件`, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "文件上传失败", "error");
-    } finally {
-      setSubmitting(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+    } else if (uploaded.length > 0) {
+      onNotify(
+        `已上传 ${uploaded.length} 份文件，${failedNames.length} 份失败（${failedNames.slice(0, 2).join("、")}）`,
+        "error",
+      );
+    } else {
+      onNotify(`文件上传失败（${failedNames[0] ?? "未知错误"}）`, "error");
     }
   };
 
@@ -670,9 +747,7 @@ export function SourcesJobsView({
         mimeType: "text/markdown",
       });
       setSources((prev) => [created, ...prev]);
-      setPasteName("");
-      setPasteContent("");
-      setAddDialogOpen(false);
+      handleAddDialogOpenChange(false);
       onBadgesChanged?.();
       onNotify(`已添加文本资料「${created.name}」`, "success");
     } catch (err) {
@@ -700,10 +775,7 @@ export function SourcesJobsView({
         config: { url: cleanUrl },
       });
       setSources((prev) => [created, ...prev]);
-      setUrlName("");
-      setUrlValue("");
-      setShowCustomUrlName(false);
-      setAddDialogOpen(false);
+      handleAddDialogOpenChange(false);
       onBadgesChanged?.();
       onNotify(`已抓取网页来源「${created.name}」`, "success");
     } catch (err) {
@@ -768,41 +840,72 @@ export function SourcesJobsView({
     const targets = sources.filter((s) => selectedSourceIds.has(s.id));
     if (targets.length === 0) return;
     setBatchSyncing(true);
-    try {
-      let ok = 0;
-      for (const src of targets) {
+    let okCount = 0;
+    let failCount = 0;
+    for (const src of targets) {
+      try {
         const res = await syncSource(config, kb.id, src.id);
         setSources((prev) =>
           prev.map((s) => (s.id === src.id ? res.source : s)),
         );
-        ok += 1;
+        okCount += 1;
+      } catch {
+        failCount += 1;
       }
+    }
+    setBatchSyncing(false);
+    if (okCount > 0) {
       onBadgesChanged?.();
-      onNotify(`已批量重新同步 ${ok} 份资料`, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "批量同步失败", "error");
-    } finally {
-      setBatchSyncing(false);
+    }
+    if (failCount === 0) {
+      onNotify(`已批量重新同步 ${okCount} 份资料`, "success");
+    } else if (okCount > 0) {
+      onNotify(`已重新同步 ${okCount} 份资料，${failCount} 份失败`, "error");
+    } else {
+      onNotify("批量同步失败，请稍后重试", "error");
     }
   };
 
   const handleBatchDelete = async () => {
     const targets = sources.filter((s) => selectedSourceIds.has(s.id));
     if (targets.length === 0) return;
-    try {
-      for (const src of targets) {
+    setBatchDeleting(true);
+    const deletedIds = new Set<string>();
+    const failedIds = new Set<string>();
+
+    for (const src of targets) {
+      try {
         await deleteSource(config, kb.id, src.id);
+        deletedIds.add(src.id);
+      } catch {
+        failedIds.add(src.id);
       }
-      const deletedSet = new Set(targets.map((t) => t.id));
-      setSources((prev) => prev.filter((s) => !deletedSet.has(s.id)));
-      setSelectedSourceIds(new Set());
-      if (chunkDrawerSource && deletedSet.has(chunkDrawerSource.id)) {
+    }
+
+    if (deletedIds.size > 0) {
+      setSources((prev) => prev.filter((s) => !deletedIds.has(s.id)));
+      setSelectedSourceIds((prev) => {
+        const next = new Set(prev);
+        for (const id of deletedIds) next.delete(id);
+        return next;
+      });
+      if (chunkDrawerSource && deletedIds.has(chunkDrawerSource.id)) {
         setChunkDrawerSource(null);
       }
       onBadgesChanged?.();
-      onNotify(`已批量移除 ${targets.length} 份资料`, "info");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "批量移除失败", "error");
+    }
+
+    setBatchDeleting(false);
+
+    if (failedIds.size === 0) {
+      onNotify(`已批量移除 ${deletedIds.size} 份资料`, "info");
+    } else if (deletedIds.size > 0) {
+      onNotify(
+        `已移除 ${deletedIds.size} 份资料，${failedIds.size} 份移除失败`,
+        "error",
+      );
+    } else {
+      onNotify("批量移除失败，请稍后重试", "error");
     }
   };
 
@@ -863,6 +966,15 @@ export function SourcesJobsView({
     });
   };
 
+  const toggleJobExpanded = (jobId: string, nextOpen: boolean) => {
+    setExpandedJobIds((prev) => {
+      const next = new Set(prev);
+      if (nextOpen) next.add(jobId);
+      else next.delete(jobId);
+      return next;
+    });
+  };
+
   const uploadDropZone = (
     <div
       className={cn(
@@ -886,20 +998,27 @@ export function SourcesJobsView({
         ref={fileInputRef}
         type="file"
         multiple
+        accept={ACCEPTED_FILE_EXTENSIONS}
         aria-label="选择要上传的本地文件"
         className="sr-only"
         onChange={(e) => void handleFileUpload(e.target.files)}
       />
       <div className="flex size-10 items-center justify-center rounded-xl bg-[#E6F0FF] text-[#256FE8]">
-        <Upload size={18} aria-hidden="true" />
+        {submitting ? (
+          <Loader2 size={18} className="animate-spin" aria-hidden="true" />
+        ) : (
+          <Upload size={18} aria-hidden="true" />
+        )}
       </div>
       <div className="text-[13.5px] font-semibold text-[#0F0F10]">
-        {submitting
-          ? "正在上传并自动解析文档切片..."
-          : "拖拽 PDF、Word、Excel、PPT、Markdown 或源码文件到此处"}
+        {uploadProgress
+          ? `正在上传 (${uploadProgress.current}/${uploadProgress.total})：${uploadProgress.filename}`
+          : submitting
+            ? "正在上传并自动解析文档切片..."
+            : "拖拽 PDF、Word、Excel、PPT、Markdown 或源码文件到此处"}
       </div>
       <span className="text-[12px] text-[#6B7280]">
-        系统将自动完成结构化解析与分块，上传后可随时触发知识编译
+        支持 .pdf / .docx / .xlsx / .pptx / .md / 常见源码，自动结构化分块
       </span>
       <Button
         variant="outline"
@@ -943,34 +1062,48 @@ export function SourcesJobsView({
             </div>
           }
           actions={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setSyncRefreshSignal((n) => n + 1)}
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              刷新
-            </Button>
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="刷新外部同步列表"
+                onClick={() => setSyncRefreshSignal((n) => n + 1)}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+              </Button>
+              {canManageSync && externalConnCount > 0 && (
+                <Button
+                  size="sm"
+                  onClick={() => setSyncAddSignal((n) => n + 1)}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  添加同步通道
+                </Button>
+              )}
+            </>
           }
         />
 
         <Suspense
           fallback={
-            <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
-              <Loader2
-                size={15}
-                className="animate-spin text-[#3782FF]"
-                aria-hidden="true"
-              />
-              <span>正在加载外部同步面板...</span>
+            <div className="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-4 px-6 py-6">
+              <Skeleton className="h-5 w-44" />
+              <div className="grid grid-cols-2 gap-4 max-[760px]:grid-cols-1">
+                {["sp1", "sp2"].map((id) => (
+                  <Skeleton key={id} className="h-[132px] w-full rounded-xl" />
+                ))}
+              </div>
             </div>
           }
         >
           <ExternalSyncPanel
             config={config}
             kb={kb}
+            canManageSync={canManageSync}
             refreshSignal={syncRefreshSignal}
+            openAddSignal={syncAddSignal}
             onConnectionsCountChange={handleExternalCountChange}
+            onNavigateJobs={() => onNavigateSection("jobs")}
             onSyncCompleted={(spawnedCompileJob) => {
               void loadAll();
               onBadgesChanged?.();
@@ -986,8 +1119,21 @@ export function SourcesJobsView({
   }
 
   if (section === "jobs") {
-    const latestJob = jobs[0] ?? null;
-    const historyJobs = jobs.slice(1);
+    const featuredJob = activeJobs[0] ?? jobs[0] ?? null;
+    const historyJobs = featuredJob
+      ? jobs.filter((job) => job.id !== featuredJob.id)
+      : [];
+    const featuredProgress = featuredJob
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              featuredJob.status === "complete" ? 100 : featuredJob.progress,
+            ),
+          ),
+        )
+      : 0;
 
     return (
       <PageShell>
@@ -1013,45 +1159,60 @@ export function SourcesJobsView({
           actions={
             <>
               <Button
-                variant="outline"
-                size="sm"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="刷新编译与校验状态"
                 onClick={() => void loadAll()}
                 disabled={loading}
               >
                 <RefreshCw
-                  size={13}
+                  size={14}
                   className={loading ? "animate-spin" : ""}
                   aria-hidden="true"
                 />
-                刷新
               </Button>
               {canRunCompile && (
                 <>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      aria-label="更多编译操作"
+                      className="size-8 rounded-[8px] border border-[#D8DCE3] bg-white text-[#4B5563] hover:bg-[#F8FAFC] hover:text-[#0F0F10]"
+                    >
+                      <MoreHorizontal size={15} aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent>
+                      <DropdownMenuItem
+                        disabled={
+                          compilingMode !== null || activeJobs.length > 0
+                        }
+                        onSelect={() => void handleCompile("full")}
+                      >
+                        <RotateCcw size={13} aria-hidden="true" />
+                        全量重编
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          setCompileModeDraft("incremental");
+                          setCompileOptionsOpen(true);
+                        }}
+                      >
+                        <Settings2 size={13} aria-hidden="true" />
+                        高级编译参数
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+
                   <Button
-                    variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setCompileModeDraft("incremental");
-                      setCompileOptionsOpen(true);
-                    }}
-                  >
-                    高级选项
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={compilingMode !== null}
-                    onClick={() => void handleCompile("full")}
-                  >
-                    {compilingMode === "full" ? "排队中..." : "全量重编"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={compilingMode !== null}
+                    disabled={compilingMode !== null || activeJobs.length > 0}
                     onClick={() => void handleCompile("incremental")}
                   >
                     <Play size={12} aria-hidden="true" />
-                    {compilingMode === "incremental" ? "排队中..." : "增量编译"}
+                    {compilingMode === "incremental"
+                      ? "排队中..."
+                      : activeJobs.length > 0
+                        ? "编译中..."
+                        : "增量编译"}
                   </Button>
                 </>
               )}
@@ -1086,12 +1247,14 @@ export function SourcesJobsView({
           <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
             <span className="text-[12px] text-[#6B7280]">最近编译</span>
             <span className="font-mono text-[13px] font-medium tabular-nums text-[#4B5563]">
-              {latestJob ? formatRelativeTime(latestJob.updatedAt) : "尚无记录"}
+              {featuredJob
+                ? formatRelativeTime(featuredJob.updatedAt)
+                : "尚无记录"}
             </span>
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+        <ScrollArea className="min-h-0 flex-1 bg-white">
           <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-8 px-6 py-6 max-[860px]:px-4">
             <section className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
@@ -1105,7 +1268,23 @@ export function SourcesJobsView({
                 </span>
               </div>
 
-              {!latestJob ? (
+              {loading && jobs.length === 0 ? (
+                <div className="flex flex-col gap-4 rounded-xl border border-[#EAECEF] bg-white p-5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <Skeleton className="h-5 w-28" />
+                      <Skeleton className="h-5 w-16 rounded-md" />
+                    </div>
+                    <Skeleton className="h-4 w-24" />
+                  </div>
+                  <Skeleton className="h-1.5 w-full rounded-full" />
+                  <div className="grid grid-cols-4 gap-3 max-[640px]:grid-cols-2">
+                    {["st1", "st2", "st3", "st4"].map((id) => (
+                      <Skeleton key={id} className="h-5 w-24" />
+                    ))}
+                  </div>
+                </div>
+              ) : !featuredJob ? (
                 <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-5 py-5">
                   <div>
                     <div className="text-[13.5px] font-semibold text-[#0F0F10]">
@@ -1127,34 +1306,30 @@ export function SourcesJobsView({
                   )}
                 </div>
               ) : (
-                <div className="flex flex-col gap-5 rounded-xl border border-[#EAECEF] bg-white p-5">
+                <div className="flex flex-col gap-4 rounded-xl border border-[#EAECEF] bg-white p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span className="text-[14px] font-semibold text-[#0F0F10]">
-                        {latestJob.type === "compile"
-                          ? "OKF 知识编译"
-                          : latestJob.type === "sync"
-                            ? "原始资料同步"
-                            : "证据一致性校验"}
+                        {formatJobTypeLabel(featuredJob.type)}
                       </span>
                       <Badge
                         variant={
-                          latestJob.status === "complete"
+                          featuredJob.status === "complete"
                             ? "success"
-                            : latestJob.status === "failed"
+                            : featuredJob.status === "failed"
                               ? "destructive"
                               : "accent"
                         }
                       >
-                        {localizeJobStatus(latestJob.status)}
+                        {localizeJobStatus(featuredJob.status)}
                       </Badge>
                       {(() => {
                         const stepText = localizeJobStep(
-                          latestJob.currentStep ?? latestJob.message,
-                          latestJob.status,
+                          featuredJob.currentStep ?? featuredJob.message,
+                          featuredJob.status,
                         );
                         return stepText &&
-                          stepText !== localizeJobStatus(latestJob.status) ? (
+                          stepText !== localizeJobStatus(featuredJob.status) ? (
                           <span className="text-[12.5px] text-[#6B7280]">
                             {stepText}
                           </span>
@@ -1163,40 +1338,51 @@ export function SourcesJobsView({
                     </div>
 
                     <div className="flex items-center gap-4 font-mono text-[12px] tabular-nums text-[#6B7280]">
-                      {latestJob.totalPages !== undefined && (
+                      {featuredJob.totalPages !== undefined && (
                         <span className="font-medium text-[#0F0F10]">
-                          {latestJob.completedPages ?? 0} /{" "}
-                          {latestJob.totalPages} 篇文档
+                          {featuredJob.completedPages ?? 0} /{" "}
+                          {featuredJob.totalPages} 篇文档
                         </span>
                       )}
-                      <span>{formatRelativeTime(latestJob.updatedAt)}</span>
+                      <span className="font-semibold text-[#0F0F10]">
+                        {featuredProgress}%
+                      </span>
+                      <span>{formatRelativeTime(featuredJob.updatedAt)}</span>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-4 items-center gap-2 max-[640px]:grid-cols-2 max-[640px]:gap-3">
+                  <Progress
+                    value={featuredProgress}
+                    aria-label="最新编译流水线进度"
+                  >
+                    <ProgressTrack className="h-1.5 bg-[#ECEEF2]">
+                      <ProgressIndicator
+                        className={cn(
+                          featuredJob.status === "complete"
+                            ? "bg-[#00C352]"
+                            : featuredJob.status === "failed"
+                              ? "bg-[#D92D20]"
+                              : "bg-[#3782FF]",
+                        )}
+                      />
+                    </ProgressTrack>
+                  </Progress>
+
+                  <div className="grid grid-cols-4 items-center gap-2 pt-1 max-[640px]:grid-cols-2 max-[640px]:gap-3">
                     {PIPELINE_STAGES.map((stage, idx) => {
-                      const st = stageState(latestJob, stage.key);
+                      const st = stageState(featuredJob, stage.key);
                       const prevDone =
                         idx > 0 &&
-                        stageState(latestJob, PIPELINE_STAGES[idx - 1].key) ===
-                          "done";
+                        stageState(
+                          featuredJob,
+                          PIPELINE_STAGES[idx - 1].key,
+                        ) === "done";
                       return (
                         <div
                           key={stage.key}
-                          className="flex items-center gap-2"
+                          className="flex min-w-0 items-center gap-2"
                         >
-                          <div
-                            className={cn(
-                              "flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 py-2",
-                              st === "done"
-                                ? "border-[#9BE8BA] bg-[#E6F9EE]/50 text-[#007A33]"
-                                : st === "active"
-                                  ? "border-[#B8D4FF] bg-[#E6F0FF]/60 text-[#1B5FD6]"
-                                  : st === "failed"
-                                    ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
-                                    : "border-[#EAECEF] bg-[#FAFAFB] text-[#6B7280]",
-                            )}
-                          >
+                          <div className="flex min-w-0 items-center gap-2">
                             {st === "done" ? (
                               <CheckCircle2
                                 size={14}
@@ -1224,15 +1410,26 @@ export function SourcesJobsView({
                                 aria-hidden="true"
                               />
                             )}
-                            <span className="truncate text-[12.5px] font-medium">
+                            <span
+                              className={cn(
+                                "truncate text-[12.5px]",
+                                st === "done"
+                                  ? "font-medium text-[#0F0F10]"
+                                  : st === "active"
+                                    ? "font-semibold text-[#1B5FD6]"
+                                    : st === "failed"
+                                      ? "font-semibold text-[#B42318]"
+                                      : "text-[#6B7280]",
+                              )}
+                            >
                               {stage.label}
                             </span>
                           </div>
                           {idx < PIPELINE_STAGES.length - 1 && (
                             <div
                               className={cn(
-                                "h-px w-3 shrink-0 max-[640px]:hidden",
-                                st === "done" ? "bg-[#00C352]" : "bg-[#EAECEF]",
+                                "h-px flex-1 max-[640px]:hidden",
+                                st === "done" ? "bg-[#9BE8BA]" : "bg-[#ECEEF2]",
                               )}
                               aria-hidden="true"
                             />
@@ -1242,9 +1439,9 @@ export function SourcesJobsView({
                     })}
                   </div>
 
-                  {latestJob.error && (
-                    <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12.5px] text-[#B42318]">
-                      {latestJob.error}
+                  {featuredJob.error && (
+                    <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[12px] break-words whitespace-pre-wrap text-[#B42318]">
+                      {featuredJob.error}
                     </div>
                   )}
                 </div>
@@ -1252,51 +1449,118 @@ export function SourcesJobsView({
 
               {historyJobs.length > 0 && (
                 <div className="overflow-hidden rounded-xl border border-[#EAECEF]">
-                  <div className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-[11.5px] font-medium text-[#6B7280]">
+                  <div className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-[11.5px] font-medium text-[#6B7280] max-[640px]:grid-cols-[1fr_84px_88px]">
                     <span>历史编译记录</span>
                     <span>状态</span>
-                    <span>产出规模</span>
+                    <span className="max-[640px]:hidden">产出规模</span>
                     <span className="text-right">完成时间</span>
                   </div>
                   <div className="divide-y divide-[#ECEEF2]">
                     {(showAllHistory
                       ? historyJobs
                       : historyJobs.slice(0, 8)
-                    ).map((job) => (
-                      <div
-                        key={job.id}
-                        className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC]"
-                      >
-                        <div className="truncate font-medium text-[#0F0F10]">
-                          {job.type === "compile"
-                            ? "OKF 知识编译"
-                            : job.type === "sync"
-                              ? "原始资料同步"
-                              : "证据一致性校验"}
-                        </div>
-                        <div>
-                          <Badge
-                            variant={
-                              job.status === "complete"
-                                ? "success"
-                                : job.status === "failed"
-                                  ? "destructive"
-                                  : "warning"
-                            }
+                    ).map((job) => {
+                      const canInspect = Boolean(
+                        job.status === "failed" || job.error,
+                      );
+                      const isExpanded = expandedJobIds.has(job.id);
+                      const stepLabel = localizeJobStep(
+                        job.currentStep ?? job.message,
+                        job.status,
+                      );
+
+                      if (!canInspect) {
+                        return (
+                          <div
+                            key={job.id}
+                            className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]"
                           >
-                            {localizeJobStatus(job.status)}
-                          </Badge>
-                        </div>
-                        <div className="font-mono text-[12px] tabular-nums text-[#4B5563]">
-                          {job.totalPages !== undefined
-                            ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
-                            : `${Math.round(job.progress)}%`}
-                        </div>
-                        <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
-                          {formatRelativeTime(job.updatedAt)}
-                        </div>
-                      </div>
-                    ))}
+                            <div className="truncate font-medium text-[#0F0F10]">
+                              {formatJobTypeLabel(job.type)}
+                            </div>
+                            <div>
+                              <Badge
+                                variant={
+                                  job.status === "complete"
+                                    ? "success"
+                                    : "warning"
+                                }
+                              >
+                                {localizeJobStatus(job.status)}
+                              </Badge>
+                            </div>
+                            <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
+                              {job.totalPages !== undefined
+                                ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
+                                : `${Math.round(job.progress)}%`}
+                            </div>
+                            <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
+                              {formatRelativeTime(job.updatedAt)}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <Collapsible
+                          key={job.id}
+                          open={isExpanded}
+                          onOpenChange={(next) =>
+                            toggleJobExpanded(job.id, next)
+                          }
+                          className="rounded-none border-0 bg-white"
+                        >
+                          <CollapsibleTrigger className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]">
+                            <div className="flex min-w-0 items-center gap-1.5 font-medium text-[#0F0F10]">
+                              <ChevronRight
+                                size={13}
+                                className={cn(
+                                  "shrink-0 text-[#6B7280] transition-transform duration-150",
+                                  isExpanded && "rotate-90",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">
+                                {formatJobTypeLabel(job.type)}
+                              </span>
+                            </div>
+                            <div>
+                              <Badge variant="destructive">
+                                {localizeJobStatus(job.status)}
+                              </Badge>
+                            </div>
+                            <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
+                              {job.totalPages !== undefined
+                                ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
+                                : `${Math.round(job.progress)}%`}
+                            </div>
+                            <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
+                              {formatRelativeTime(job.updatedAt)}
+                            </div>
+                          </CollapsibleTrigger>
+                          <CollapsiblePanel className="border-t border-[#ECEEF2] bg-[#FAFAFB] px-4 py-3">
+                            <div className="flex flex-col gap-2 text-[12px]">
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#4B5563]">
+                                <span>
+                                  任务 ID：
+                                  <code className="font-mono text-[11.5px] text-[#0F0F10]">
+                                    {job.id}
+                                  </code>
+                                </span>
+                                {stepLabel && (
+                                  <span>失败阶段：{stepLabel}</span>
+                                )}
+                              </div>
+                              <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[11.5px] break-words whitespace-pre-wrap text-[#B42318]">
+                                {job.error ||
+                                  job.message ||
+                                  "未记录详细错误信息"}
+                              </div>
+                            </div>
+                          </CollapsiblePanel>
+                        </Collapsible>
+                      );
+                    })}
                   </div>
                   {historyJobs.length > 8 && (
                     <div className="border-t border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-center">
@@ -1318,9 +1582,14 @@ export function SourcesJobsView({
             <section className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                    内容溯源与一致性校验
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                      内容溯源与一致性校验
+                    </h2>
+                    <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                      {trackedClaimPages.length} 篇 · {totalClaimsCount} 条声明
+                    </span>
+                  </div>
                   <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
                     实时比对每篇知识文档的溯源声明与原始资料版本，确保内容持续准确可信。
                   </p>
@@ -1328,7 +1597,7 @@ export function SourcesJobsView({
                 {canRunCompile && issues.length > 0 && (
                   <Button
                     size="xs"
-                    disabled={compilingMode !== null}
+                    disabled={compilingMode !== null || activeJobs.length > 0}
                     onClick={() => void handleCompile("incremental")}
                   >
                     <Play size={12} aria-hidden="true" />
@@ -1417,64 +1686,68 @@ export function SourcesJobsView({
               )}
 
               <div className="overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
-                <div className="flex items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2.5">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
-                    <ShieldCheck
-                      size={14}
-                      className="text-[#00C352]"
-                      aria-hidden="true"
-                    />
-                    分文档溯源健康清单 ({trackedClaimPages.length})
-                  </span>
-                  <span className="text-[11.5px] text-[#6B7280]">
-                    共 {totalClaimsCount} 条可信声明
-                  </span>
-                </div>
-
-                {trackedClaimPages.length === 0 ? (
+                {loading && claimsData === null ? (
+                  <div className="divide-y divide-[#ECEEF2] px-4">
+                    {["c1", "c2", "c3"].map((id) => (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-4 py-3.5"
+                      >
+                        <div className="flex flex-col gap-1.5">
+                          <Skeleton className="h-4 w-44" />
+                          <Skeleton className="h-3 w-28" />
+                        </div>
+                        <Skeleton className="h-4 w-20" />
+                      </div>
+                    ))}
+                  </div>
+                ) : trackedClaimPages.length === 0 ? (
                   <div className="px-6 py-10 text-center text-[13px] text-[#6B7280]">
                     当前尚未生成溯源声明记录。导入资料并运行编译后，此处将自动追踪每篇文档的证据一致性。
                   </div>
                 ) : (
-                  <>
-                    <div className="grid grid-cols-[minmax(220px,1.8fr)_110px_110px_124px_100px] items-center gap-3 border-b border-[#EAECEF] bg-white px-4 py-2 text-[11.5px] font-medium text-[#6B7280] max-[720px]:hidden">
-                      <span>知识文档</span>
-                      <span>溯源声明</span>
-                      <span>关联资料</span>
-                      <span>一致性状态</span>
-                      <span className="text-right">操作</span>
-                    </div>
-                    <div className="divide-y divide-[#ECEEF2]">
+                  <Table>
+                    <TableHeader className="bg-[#FAFAFB]">
+                      <TableRow className="hover:bg-[#FAFAFB]">
+                        <TableHead className="px-4">知识文档</TableHead>
+                        <TableHead className="w-[110px]">溯源声明</TableHead>
+                        <TableHead className="w-[110px]">关联资料</TableHead>
+                        <TableHead className="w-[124px]">一致性状态</TableHead>
+                        <TableHead className="w-[100px] px-4 text-right">
+                          操作
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
                       {trackedClaimPages.map((row) => (
-                        <div
+                        <TableRow
                           key={row.path}
-                          className="grid grid-cols-[minmax(220px,1.8fr)_110px_110px_124px_100px] items-center gap-3 px-4 py-3 transition-colors duration-100 hover:bg-[#F8FAFC] max-[720px]:flex max-[720px]:flex-wrap"
+                          className="border-[#ECEEF2] hover:bg-[#F8FAFC]"
                         >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <FileText
-                              size={14}
-                              className="shrink-0 text-[#3782FF]"
-                              aria-hidden="true"
-                            />
-                            <div className="min-w-0">
-                              <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
-                                {row.title}
-                              </div>
-                              <div className="truncate font-mono text-[11px] text-[#9CA3AF]">
-                                {row.path}
+                          <TableCell className="px-4">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <FileText
+                                size={14}
+                                className="shrink-0 text-[#3782FF]"
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                                  {row.title}
+                                </div>
+                                <div className="truncate font-mono text-[11px] text-[#9CA3AF]">
+                                  {row.path}
+                                </div>
                               </div>
                             </div>
-                          </div>
-
-                          <div className="font-mono text-[12.5px] tabular-nums text-[#0F0F10]">
-                            {row.claimCount} 条声明
-                          </div>
-
-                          <div className="font-mono text-[12.5px] tabular-nums text-[#4B5563]">
-                            {row.sourceCount} 份资料
-                          </div>
-
-                          <div>
+                          </TableCell>
+                          <TableCell className="font-mono text-[12.5px] tabular-nums text-[#0F0F10]">
+                            {row.claimCount} 条
+                          </TableCell>
+                          <TableCell className="font-mono text-[12.5px] tabular-nums text-[#4B5563]">
+                            {row.sourceCount} 份
+                          </TableCell>
+                          <TableCell>
                             {row.issueCount > 0 ? (
                               <Badge variant="warning">
                                 {row.issueCount} 项待复核
@@ -1489,9 +1762,8 @@ export function SourcesJobsView({
                                 证据一致
                               </span>
                             )}
-                          </div>
-
-                          <div className="flex justify-end">
+                          </TableCell>
+                          <TableCell className="px-4 text-right">
                             <Button
                               variant="ghost"
                               size="xs"
@@ -1501,16 +1773,16 @@ export function SourcesJobsView({
                               查看文档
                               <ArrowRight size={12} aria-hidden="true" />
                             </Button>
-                          </div>
-                        </div>
+                          </TableCell>
+                        </TableRow>
                       ))}
-                    </div>
-                  </>
+                    </TableBody>
+                  </Table>
                 )}
               </div>
             </section>
           </div>
-        </div>
+        </ScrollArea>
 
         <Dialog open={compileOptionsOpen} onOpenChange={setCompileOptionsOpen}>
           <DialogBackdrop />
@@ -1523,8 +1795,14 @@ export function SourcesJobsView({
                 </DialogDescription>
               </div>
               <DialogClose
-                aria-label="关闭高级编译弹窗"
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="关闭高级编译弹窗"
+                    className="text-[#6B7280] hover:text-[#0F0F10]"
+                  />
+                }
               >
                 <X size={15} aria-hidden="true" />
               </DialogClose>
@@ -1608,24 +1886,26 @@ export function SourcesJobsView({
                 />
               </Field>
 
-              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#0F0F10]">
-                <Checkbox
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2.5">
+                <span className="text-[12.5px] font-medium text-[#0F0F10]">
+                  强制重编（覆盖已人工校验或未变更的页面）
+                </span>
+                <Switch
+                  size="sm"
+                  aria-label="强制重编"
                   checked={compileForce}
-                  onCheckedChange={(checked) =>
-                    setCompileForce(Boolean(checked))
-                  }
+                  onCheckedChange={setCompileForce}
                 />
-                <span>强制重编（覆盖已人工校验或未变更的页面）</span>
-              </label>
+              </div>
 
               <div className="mt-1 flex justify-end gap-2">
-                <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                <DialogClose render={<Button variant="ghost" size="sm" />}>
                   取消
                 </DialogClose>
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={compilingMode !== null}
+                  disabled={compilingMode !== null || activeJobs.length > 0}
                 >
                   <Play size={12} aria-hidden="true" />
                   {compilingMode !== null ? "排队中..." : "启动编译"}
@@ -1684,29 +1964,43 @@ export function SourcesJobsView({
           actions={
             <>
               <Button
-                variant="outline"
-                size="sm"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="刷新原始资料列表"
                 onClick={() => void loadAll()}
                 disabled={loading}
               >
                 <RefreshCw
-                  size={13}
+                  size={14}
                   className={loading ? "animate-spin" : ""}
                   aria-hidden="true"
                 />
-                刷新
               </Button>
-              {canRunCompile && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={compilingMode !== null || sources.length === 0}
-                  onClick={() => void handleCompile("incremental")}
-                >
-                  <Play size={12} aria-hidden="true" />
-                  {compilingMode !== null ? "排队编译中..." : "触发编译"}
-                </Button>
-              )}
+              {canRunCompile &&
+                (activeJobs.length > 0 ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onNavigateSection("jobs")}
+                  >
+                    <Loader2
+                      size={12}
+                      className="animate-spin text-[#3782FF]"
+                      aria-hidden="true"
+                    />
+                    编译中 · 查看进度
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={compilingMode !== null || sources.length === 0}
+                    onClick={() => void handleCompile("incremental")}
+                  >
+                    <Play size={12} aria-hidden="true" />
+                    {compilingMode !== null ? "排队编译中..." : "触发编译"}
+                  </Button>
+                ))}
               {canWriteSource && (
                 <Button size="sm" onClick={() => setAddDialogOpen(true)}>
                   <Plus size={14} aria-hidden="true" />
@@ -1716,49 +2010,6 @@ export function SourcesJobsView({
             </>
           }
         />
-
-        <div className="grid h-[52px] shrink-0 grid-cols-4 divide-x divide-[#EAECEF] border-b border-[#EAECEF] bg-white max-[860px]:h-auto max-[860px]:grid-cols-2">
-          <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">资料总数</span>
-            <span className="font-mono text-[14px] font-semibold tabular-nums text-[#0F0F10]">
-              {sources.length} 份
-            </span>
-          </div>
-          <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">解析就绪</span>
-            <span className="inline-flex items-center gap-1.5 font-mono text-[14px] font-semibold tabular-nums text-[#007A33]">
-              <span
-                className={cn(
-                  "size-1.5 rounded-full",
-                  sourceStats.readyCount === sources.length
-                    ? "bg-[#00C352]"
-                    : "bg-[#F59E0B]",
-                )}
-                aria-hidden="true"
-              />
-              {sourceStats.readyCount} / {sources.length}
-            </span>
-          </div>
-          <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">总切片与字数</span>
-            <span className="font-mono text-[13px] font-semibold tabular-nums text-[#0F0F10]">
-              {sourceStats.totalChunks > 0
-                ? `${sourceStats.totalChunks} 分块 · ${formatCompactCharCount(sourceStats.totalChars)}`
-                : "待解析"}
-            </span>
-          </div>
-          <Button
-            variant="ghost"
-            className="h-full w-full justify-between rounded-none px-6 text-[12px] font-normal text-[#6B7280] hover:bg-[#F8FAFC] hover:text-[#1B5FD6] max-[860px]:px-4 max-[860px]:py-2.5"
-            onClick={() => onNavigateSection("sync")}
-          >
-            <span>外部同步通道</span>
-            <span className="inline-flex items-center gap-1 font-mono text-[13px] font-semibold tabular-nums text-[#1B5FD6]">
-              {externalConnCount} 个已连接
-              <ArrowRight size={13} aria-hidden="true" />
-            </span>
-          </Button>
-        </div>
 
         <PageToolbar
           left={
@@ -1826,7 +2077,7 @@ export function SourcesJobsView({
                   variant="outline"
                   size="xs"
                   className="h-7 bg-white"
-                  disabled={batchSyncing}
+                  disabled={batchSyncing || batchDeleting}
                   onClick={() => void handleBatchSync()}
                 >
                   <RefreshCw
@@ -1834,36 +2085,103 @@ export function SourcesJobsView({
                     className={batchSyncing ? "animate-spin" : ""}
                     aria-hidden="true"
                   />
-                  批量重新同步
+                  {batchSyncing ? "同步中..." : "批量重新同步"}
                 </Button>
                 <Button
                   variant="outline"
                   size="xs"
                   className="h-7 border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
+                  disabled={batchDeleting || batchSyncing}
                   onClick={() => setBatchDeleteOpen(true)}
                 >
-                  <Trash2 size={12} aria-hidden="true" />
-                  批量移除
+                  {batchDeleting ? (
+                    <Loader2
+                      size={12}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Trash2 size={12} aria-hidden="true" />
+                  )}
+                  {batchDeleting ? "移除中..." : "批量移除"}
                 </Button>
                 <Button
                   variant="ghost"
                   size="xs"
                   className="h-7 px-2 text-[#6B7280]"
+                  disabled={batchDeleting}
                   onClick={() => setSelectedSourceIds(new Set())}
                 >
                   取消选择
                 </Button>
               </div>
             ) : (
-              <span className="text-[12px] text-[#6B7280]">
-                点击任意资料行可查看解析切片详情
-              </span>
+              <div className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                {sources.length > 0 && (
+                  <>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          sourceStats.readyCount === sources.length
+                            ? "bg-[#00C352]"
+                            : "bg-[#F59E0B]",
+                        )}
+                        aria-hidden="true"
+                      />
+                      就绪 {sourceStats.readyCount}/{sources.length}
+                    </span>
+                    {sourceStats.totalChunks > 0 && (
+                      <span className="max-[1080px]:hidden">
+                        {sourceStats.totalChunks} 分块 ·{" "}
+                        {formatCompactCharCount(sourceStats.totalChars)}
+                      </span>
+                    )}
+                    <span
+                      className="h-3 w-px bg-[#D8DCE3] max-[760px]:hidden"
+                      aria-hidden="true"
+                    />
+                  </>
+                )}
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 px-1.5 font-sans text-[12px] text-[#1B5FD6] hover:bg-[#E6F0FF]"
+                  onClick={() => onNavigateSection("sync")}
+                >
+                  <Plug size={11} aria-hidden="true" />
+                  {externalConnCount} 个外部同步
+                </Button>
+              </div>
             )
           }
         />
 
-        <div className="min-h-0 flex-1 overflow-y-auto bg-white">
-          {sources.length === 0 && !loading ? (
+        <ScrollArea className="min-h-0 flex-1 bg-white">
+          {loading && sources.length === 0 ? (
+            <div className="divide-y divide-[#ECEEF2] px-6">
+              {["sk1", "sk2", "sk3", "sk4", "sk5"].map((id) => (
+                <div
+                  key={id}
+                  className="flex h-[56px] items-center justify-between gap-4"
+                >
+                  <div className="flex items-center gap-3">
+                    <Skeleton className="size-4 rounded" />
+                    <Skeleton className="h-6 w-9 rounded-md" />
+                    <div className="flex flex-col gap-1.5">
+                      <Skeleton className="h-3.5 w-48" />
+                      <Skeleton className="h-3 w-32" />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-6">
+                    <Skeleton className="h-3.5 w-16" />
+                    <Skeleton className="h-3.5 w-20" />
+                    <Skeleton className="h-3.5 w-14" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : sources.length === 0 ? (
             canWriteSource ? (
               <div className="mx-auto flex max-w-2xl flex-col gap-5 px-6 py-10">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1895,32 +2213,45 @@ export function SourcesJobsView({
               </div>
             )
           ) : filteredSources.length === 0 ? (
-            <div className="py-14 text-center text-[13px] text-[#6B7280]">
-              未找到匹配的原始资料。
+            <div className="flex flex-col items-center gap-2.5 py-14 text-center text-[13px] text-[#6B7280]">
+              <span>未找到匹配的原始资料。</span>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  setSourceQuery("");
+                  setChannelFilter("all");
+                }}
+              >
+                重置筛选
+              </Button>
             </div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[32px_minmax(240px,1.8fr)_104px_150px_100px_112px_56px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[920px]:hidden">
-                {canWriteSource ? (
-                  <Checkbox
-                    aria-label="全选当前筛选资料"
-                    checked={allFilteredSelected}
-                    onCheckedChange={(checked) =>
-                      toggleSelectAllFiltered(Boolean(checked))
-                    }
-                  />
-                ) : (
-                  <span aria-hidden="true" />
-                )}
-                <span>资料名称</span>
-                <span>来源渠道</span>
-                <span>切片与规模</span>
-                <span>解析状态</span>
-                <span>最近更新</span>
-                <span className="text-right">操作</span>
-              </div>
-
-              <div className="divide-y divide-[#ECEEF2]">
+            <Table>
+              <TableHeader className="bg-[#FAFAFB]">
+                <TableRow className="border-[#EAECEF] hover:bg-[#FAFAFB]">
+                  <TableHead className="w-[44px] pl-6">
+                    {canWriteSource && (
+                      <Checkbox
+                        aria-label="全选当前筛选资料"
+                        checked={allFilteredSelected}
+                        onCheckedChange={(checked) =>
+                          toggleSelectAllFiltered(Boolean(checked))
+                        }
+                      />
+                    )}
+                  </TableHead>
+                  <TableHead>资料名称</TableHead>
+                  <TableHead className="w-[104px]">来源渠道</TableHead>
+                  <TableHead className="w-[152px]">切片与规模</TableHead>
+                  <TableHead className="w-[96px]">解析状态</TableHead>
+                  <TableHead className="w-[112px]">最近更新</TableHead>
+                  <TableHead className="w-[56px] pr-6 text-right">
+                    操作
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {filteredSources.map((src) => {
                   const formatMeta = getSourceFormatMeta(src);
                   const subtitle = formatSourceSubtitle(src);
@@ -1928,16 +2259,26 @@ export function SourcesJobsView({
                   const charCount = getNumericMeta(src, "char_count");
                   const isChecked = selectedSourceIds.has(src.id);
                   return (
-                    <div
+                    <TableRow
                       key={src.id}
+                      tabIndex={0}
                       onClick={() => openChunkDrawer(src)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openChunkDrawer(src);
+                        }
+                      }}
                       className={cn(
-                        "grid min-h-[56px] cursor-pointer grid-cols-[32px_minmax(240px,1.8fr)_104px_150px_100px_112px_56px] items-center gap-3 px-6 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC] max-[920px]:flex max-[920px]:flex-wrap max-[920px]:px-4",
-                        isChecked && "bg-[#E6F0FF]/35 hover:bg-[#E6F0FF]/50",
+                        "group h-[56px] cursor-pointer border-[#ECEEF2] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
+                        isChecked
+                          ? "bg-[#E6F0FF]/35 hover:bg-[#E6F0FF]/50"
+                          : "hover:bg-[#F8FAFC]",
                       )}
                     >
-                      <div
-                        className="flex items-center"
+                      <TableCell
+                        className="pl-6"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {canWriteSource && (
@@ -1949,47 +2290,47 @@ export function SourcesJobsView({
                             }
                           />
                         )}
-                      </div>
+                      </TableCell>
 
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span
-                          className={cn(
-                            "flex h-7 w-9 shrink-0 items-center justify-center rounded-lg font-mono text-[10.5px] font-bold",
-                            formatMeta.bg,
-                            formatMeta.text,
-                          )}
-                        >
-                          {formatMeta.label}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
-                            {src.name}
+                      <TableCell className="max-w-[380px]">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span
+                            className={cn(
+                              "flex h-6 w-9 shrink-0 items-center justify-center rounded-md font-mono text-[10.5px] font-semibold",
+                              formatMeta.bg,
+                              formatMeta.text,
+                            )}
+                          >
+                            {formatMeta.label}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                              {src.name}
+                            </div>
+                            {subtitle && (
+                              <div
+                                className="truncate font-mono text-[11.5px] text-[#6B7280]"
+                                title={subtitle}
+                              >
+                                {subtitle}
+                              </div>
+                            )}
+                            {src.error && (
+                              <div className="truncate text-[11.5px] text-[#B42318]">
+                                {src.error}
+                              </div>
+                            )}
                           </div>
-                          {subtitle && (
-                            <div
-                              className="truncate font-mono text-[11.5px] text-[#6B7280]"
-                              title={subtitle}
-                            >
-                              {subtitle}
-                            </div>
-                          )}
-                          {src.error && (
-                            <div className="text-[11.5px] text-[#B42318]">
-                              {src.error}
-                            </div>
-                          )}
                         </div>
-                      </div>
+                      </TableCell>
 
-                      <div>
-                        <Badge variant="secondary">
-                          {localizeSourceType(
-                            getSourceConnectorProvider(src) || src.type,
-                          )}
-                        </Badge>
-                      </div>
+                      <TableCell className="text-[12px] text-[#6B7280]">
+                        {localizeSourceType(
+                          getSourceConnectorProvider(src) || src.type,
+                        )}
+                      </TableCell>
 
-                      <div className="font-mono text-[12px] tabular-nums text-[#4B5563]">
+                      <TableCell className="font-mono text-[12px] tabular-nums text-[#4B5563]">
                         {chunkCount > 0 ? (
                           <span>
                             <strong className="font-medium text-[#0F0F10]">
@@ -2003,9 +2344,9 @@ export function SourcesJobsView({
                         ) : (
                           <span className="text-[#9CA3AF]">—</span>
                         )}
-                      </div>
+                      </TableCell>
 
-                      <div>
+                      <TableCell>
                         <span
                           className={cn(
                             "inline-flex items-center gap-1.5 text-[12px] font-medium",
@@ -2029,64 +2370,69 @@ export function SourcesJobsView({
                           />
                           {localizeSourceStatus(src.status)}
                         </span>
-                      </div>
+                      </TableCell>
 
-                      <div className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                      <TableCell className="font-mono text-[12px] tabular-nums text-[#6B7280]">
                         {formatRelativeTime(src.lastSyncedAt ?? src.updatedAt)}
-                      </div>
+                      </TableCell>
 
-                      <div
-                        className="flex items-center justify-end"
+                      <TableCell
+                        className="pr-6 text-right"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            aria-label={`更多操作 ${src.name}`}
-                          >
-                            <MoreHorizontal size={15} aria-hidden="true" />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent>
-                            <DropdownMenuItem
-                              onSelect={() => openChunkDrawer(src)}
+                        <div className="flex justify-end">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              aria-label={`更多操作 ${src.name}`}
+                              className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100"
                             >
-                              <FileSearch size={13} aria-hidden="true" />
-                              查看切片详情
-                            </DropdownMenuItem>
-                            {canWriteSource && (
-                              <>
-                                <DropdownMenuItem
-                                  disabled={syncingId === src.id}
-                                  onSelect={() => void handleSyncSource(src)}
-                                >
-                                  <RefreshCw
-                                    size={13}
-                                    className={
-                                      syncingId === src.id ? "animate-spin" : ""
-                                    }
-                                    aria-hidden="true"
-                                  />
-                                  重新同步
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  destructive
-                                  onSelect={() => setPendingDeleteSource(src)}
-                                >
-                                  <Trash2 size={13} aria-hidden="true" />
-                                  移除资料
-                                </DropdownMenuItem>
-                              </>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
-                    </div>
+                              <MoreHorizontal size={15} aria-hidden="true" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent>
+                              <DropdownMenuItem
+                                onSelect={() => openChunkDrawer(src)}
+                              >
+                                <FileSearch size={13} aria-hidden="true" />
+                                查看切片详情
+                              </DropdownMenuItem>
+                              {canWriteSource && (
+                                <>
+                                  <DropdownMenuItem
+                                    disabled={syncingId === src.id}
+                                    onSelect={() => void handleSyncSource(src)}
+                                  >
+                                    <RefreshCw
+                                      size={13}
+                                      className={
+                                        syncingId === src.id
+                                          ? "animate-spin"
+                                          : ""
+                                      }
+                                      aria-hidden="true"
+                                    />
+                                    重新同步
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    destructive
+                                    onSelect={() => setPendingDeleteSource(src)}
+                                  >
+                                    <Trash2 size={13} aria-hidden="true" />
+                                    移除资料
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </TableCell>
+                    </TableRow>
                   );
                 })}
-              </div>
-            </div>
+              </TableBody>
+            </Table>
           )}
-        </div>
+        </ScrollArea>
 
         {pageDropActive && (
           <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#3782FF] bg-[#E6F0FF]/90 text-center">
@@ -2118,7 +2464,7 @@ export function SourcesJobsView({
         onClose={() => setChunkDrawerSource(null)}
       />
 
-      <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
+      <Dialog open={addDialogOpen} onOpenChange={handleAddDialogOpenChange}>
         <DialogBackdrop />
         <DialogContent className="max-w-xl">
           <div className="flex items-start justify-between gap-3">
@@ -2130,8 +2476,14 @@ export function SourcesJobsView({
               </DialogDescription>
             </div>
             <DialogClose
-              aria-label="关闭添加资料弹窗"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="关闭添加资料弹窗"
+                  className="text-[#6B7280] hover:text-[#0F0F10]"
+                />
+              }
             >
               <X size={15} aria-hidden="true" />
             </DialogClose>
@@ -2187,7 +2539,7 @@ export function SourcesJobsView({
                 />
               </Field>
               <div className="flex justify-end gap-2">
-                <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                <DialogClose render={<Button variant="ghost" size="sm" />}>
                   取消
                 </DialogClose>
                 <Button type="submit" size="sm" disabled={submitting}>
@@ -2239,7 +2591,7 @@ export function SourcesJobsView({
                 </Field>
               )}
               <div className="flex justify-end gap-2">
-                <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                <DialogClose render={<Button variant="ghost" size="sm" />}>
                   取消
                 </DialogClose>
                 <Button type="submit" size="sm" disabled={submitting}>

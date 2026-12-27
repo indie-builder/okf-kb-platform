@@ -42,7 +42,7 @@ import {
   ToolOutput,
 } from "@/components/ai-elements";
 import { Button } from "@/components/ui/button";
-import { CollapsibleTrigger } from "@/components/ui/collapsible";
+import { CollapsibleTrigger } from "@ui-sdk/react/collapsible";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -378,9 +378,9 @@ export function QaMessageItem({
           <ChainOfThought
             open={cotOpen}
             onOpenChange={setCotOpen}
-            className="space-y-1.5 [&>div]:overflow-visible [&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent"
+            className="space-y-1.5"
           >
-            <ChainOfThoughtHeader className="w-fit gap-1.5 rounded-md px-0 py-0.5 text-[12.5px] font-normal text-[#6B7280] hover:bg-transparent hover:text-[#0F0F10] [&>svg:first-child]:hidden [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-[#9CA3AF]">
+            <ChainOfThoughtHeader className="w-fit cursor-pointer gap-1.5 rounded-md px-0 py-0.5 text-[12.5px] font-normal text-[#6B7280] hover:text-[#0F0F10] [&>svg:first-child]:hidden [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-[#9CA3AF]">
               {isStreaming ? (
                 <span className="inline-flex items-center gap-2">
                   <span
@@ -389,7 +389,7 @@ export function QaMessageItem({
                   />
                   <Shimmer as="span" className="text-[12.5px] font-normal">
                     {activeStepName
-                      ? `正在执行 ${activeStepName}...`
+                      ? `正在执行 ${activeStepName.replace(/^mcp__.*?__/, "")}...`
                       : summarizeToolTrajectory(toolParts, meta?.latencyMs)}
                   </Shimmer>
                 </span>
@@ -399,7 +399,7 @@ export function QaMessageItem({
                 </span>
               )}
             </ChainOfThoughtHeader>
-            <ChainOfThoughtContent className="mt-1 ml-1 space-y-2.5 border-t-0 border-l border-[#EAECEF] bg-transparent py-1 pr-0 pl-3.5">
+            <ChainOfThoughtContent className="mt-1.5 space-y-2.5 pl-1 [&>div:last-child>div:first-child>div]:hidden">
               {toolParts.map((part) => {
                 const output =
                   part.state === "output-available"
@@ -411,20 +411,24 @@ export function QaMessageItem({
                 const StepIcon = part.toolName.includes("search")
                   ? Search
                   : FileSearch;
+                const displayToolName = part.toolName.replace(
+                  /^mcp__.*?__/,
+                  "",
+                );
                 return (
                   <ChainOfThoughtStep
                     key={part.toolCallId}
                     icon={StepIcon}
                     status={running ? "active" : "complete"}
-                    className="text-xs [&>div:first-child>svg]:size-3.5"
+                    className="text-xs [&>div:first-child>svg]:size-3.5 [&>div:first-child>svg]:text-[#9CA3AF]"
                     label={
                       running ? (
                         <Shimmer as="span" className="text-xs">
-                          {`${part.toolName} 执行中...`}
+                          {`${displayToolName} 执行中...`}
                         </Shimmer>
                       ) : (
                         <span className="font-mono text-[12px] text-[#374151]">
-                          {part.toolName}
+                          {displayToolName}
                           {output?.durationMs != null
                             ? ` · ${formatDurationMs(output.durationMs)}`
                             : ""}
@@ -454,16 +458,16 @@ export function QaMessageItem({
                       </ChainOfThoughtSearchResults>
                     )}
 
-                    <Tool className="mb-0 overflow-visible rounded-none border-0 bg-transparent">
-                      <CollapsibleTrigger className="w-fit gap-1 px-0 py-0.5 text-[11.5px] font-normal text-[#9CA3AF] hover:bg-transparent hover:text-[#374151]">
+                    <Tool className="group/raw mb-0 rounded-none border-0 bg-transparent">
+                      <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-md py-0.5 text-[11.5px] font-normal text-[#9CA3AF] outline-none transition-colors hover:text-[#374151] focus-visible:text-[#0F0F10]">
                         <span>查看原始返回</span>
                         <ChevronDown
                           size={11}
-                          className="transition-transform duration-150 group-data-[open]:rotate-180"
+                          className="transition-transform duration-150 group-data-[open]/raw:rotate-180"
                           aria-hidden="true"
                         />
                       </CollapsibleTrigger>
-                      <ToolContent className="mt-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] p-2.5">
+                      <ToolContent className="mt-1.5 space-y-2.5 rounded-xl border border-[#EAECEF] bg-[#FAFAFB]/70 p-3">
                         <ToolInput input={part.input} />
                         <ToolOutput
                           output={
@@ -539,10 +543,10 @@ export function QaMessageItem({
         ) : null}
 
         {citations.length > 0 && (
-          <Sources className="mb-0 overflow-visible rounded-none border-0 bg-transparent">
+          <Sources className="mb-0">
             <SourcesTrigger
               count={citations.length}
-              className="group/src inline-flex w-fit items-center gap-1.5 rounded-full border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1 text-[12px] font-medium text-[#4B5563] transition-[background-color,border-color,color] duration-150 hover:border-[#D8DCE3] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+              className="group/src inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1 text-[12px] font-medium text-[#4B5563] outline-none transition-[background-color,border-color,color] duration-150 hover:border-[#D8DCE3] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
             >
               <span>引用来源</span>
               <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
@@ -554,7 +558,7 @@ export function QaMessageItem({
                 aria-hidden="true"
               />
             </SourcesTrigger>
-            <SourcesContent className="mt-2.5 w-full gap-2.5 border-0 bg-transparent p-0">
+            <SourcesContent className="mt-2.5 w-full gap-2.5">
               {groupedCitations ? (
                 groupedCitations.map((group) => {
                   const ModeIcon =

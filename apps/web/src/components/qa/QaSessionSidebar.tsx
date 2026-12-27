@@ -197,8 +197,8 @@ export function QaSessionSidebar({
         )}
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-2 px-2 pt-1 pb-4">
+      <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div[style*='table']]:!block [&_[data-slot=scroll-area-viewport]>div[style*='table']]:w-full [&_[data-slot=scroll-area-viewport]>div[style*='table']]:min-w-0">
+        <div className="flex w-full min-w-0 flex-col gap-2 px-2 pt-1 pb-4">
           {loading && sessions.length === 0 ? (
             <div className="flex flex-col gap-2 px-1 pt-2">
               <Skeleton className="h-9 w-full rounded-[9px]" />
@@ -238,9 +238,9 @@ export function QaSessionSidebar({
                         type="button"
                         disabled={busy}
                         onClick={() => onSelectSession(session)}
-                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left outline-none disabled:cursor-not-allowed"
+                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 overflow-hidden text-left outline-none disabled:cursor-not-allowed"
                       >
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
                           {session.pinned && (
                             <Pin
                               size={11}

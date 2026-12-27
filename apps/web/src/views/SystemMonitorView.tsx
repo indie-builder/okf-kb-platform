@@ -3,6 +3,9 @@ import {
   Check,
   ChevronDown,
   ExternalLink,
+  Eye,
+  EyeOff,
+  MoreHorizontal,
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
@@ -21,7 +24,13 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input, InputGroup } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -29,18 +38,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/lib/auth-context";
 import type {
   ApiConfig,
   HealthCheckStatus,
   HealthReadyResponse,
 } from "@/types";
+import { formatRelativeTime } from "@/utils/markdown";
 
 interface SystemMonitorViewProps {
   config: ApiConfig;
   health: HealthReadyResponse | null;
   healthError: string | null;
   checkingHealth: boolean;
+  lastCheckedAt?: string | null;
   onSaveConfig: (next: ApiConfig) => void;
   onRecheckHealth: () => void;
 }
@@ -65,15 +77,60 @@ function inferEndpointPreset(url: string): ServerEndpointPreset {
   return "custom";
 }
 
-function ProbeStatusPill({ probe }: { probe?: HealthCheckStatus }) {
+function ProbeStatusPill({
+  probe,
+  loading,
+}: {
+  probe?: HealthCheckStatus;
+  loading?: boolean;
+}) {
+  if (loading) {
+    return <Skeleton className="h-5 w-14 rounded-full" />;
+  }
   if (!probe) return <Badge variant="secondary">未知</Badge>;
   if (probe.configured === false) {
     return <Badge variant="secondary">未配置</Badge>;
   }
   return probe.ok ? (
-    <Badge variant="success">正常 Ready</Badge>
+    <Badge variant="success">就绪</Badge>
   ) : (
-    <Badge variant="destructive">异常 Down</Badge>
+    <Badge variant="destructive">异常</Badge>
+  );
+}
+
+function ProbeResultCell({
+  probe,
+  loading,
+  fallbackText,
+}: {
+  probe?: HealthCheckStatus;
+  loading: boolean;
+  fallbackText: string;
+}) {
+  const showErrorDetail = Boolean(
+    probe && probe.configured !== false && !probe.ok && probe.detail,
+  );
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex items-center justify-end gap-3">
+        {loading ? (
+          <Skeleton className="h-4 w-14" />
+        ) : (
+          <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+            {probe?.latencyMs !== undefined
+              ? `${Math.round(probe.latencyMs)} ms`
+              : fallbackText}
+          </span>
+        )}
+        <ProbeStatusPill probe={probe} loading={loading} />
+      </div>
+      {!loading && showErrorDetail && (
+        <p className="m-0 max-w-[360px] break-words text-right text-[12px] leading-snug text-[#B42318]">
+          {probe?.detail}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -82,11 +139,13 @@ export function SystemMonitorView({
   health,
   healthError,
   checkingHealth,
+  lastCheckedAt,
   onSaveConfig,
   onRecheckHealth,
 }: SystemMonitorViewProps) {
   const { status, principal, user } = useAuth();
   const [apiKey, setApiKey] = useState(config.apiKey);
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [advancedAuthOpen, setAdvancedAuthOpen] = useState(() =>
     Boolean(config.apiKey.trim()),
   );
@@ -117,33 +176,37 @@ export function SystemMonitorView({
         ? LOCAL_GATEWAY_URL
         : customUrl.trim();
 
+  const isDirty =
+    apiKey.trim() !== config.apiKey.trim() ||
+    resolvedServerUrl !== config.serverUrl.trim();
+  const isDefaultDraft = !apiKey.trim() && endpointPreset === "same-origin";
+
   const hasApiKeyOverride = Boolean(config.apiKey.trim());
   const activeAuthMode = hasApiKeyOverride
     ? {
-        label: "API Key Override",
+        label: "API 密钥覆盖",
         variant: "warning" as const,
-        detail: "已启用手动 API Key 覆盖，优先于浏览器 Cookie 会话。",
+        detail: "已启用手动 API 密钥覆盖，优先于当前浏览器会话。",
       }
     : principal?.kind === "session"
       ? {
-          label: "Session Cookie",
+          label: "会话认证",
           variant: "success" as const,
           detail: user
-            ? `当前通过 HttpOnly 会话 Cookie 认证（${user.email}）。`
-            : "当前通过 HttpOnly 会话 Cookie 认证。",
+            ? `当前已登录为 ${user.email}。`
+            : "当前通过登录会话访问控制台。",
         }
       : principal?.kind === "dev_fallback"
         ? {
-            label: "Dev Fallback",
+            label: "本地开发模式",
             variant: "accent" as const,
-            detail:
-              "服务端未开启强制鉴权（AUTH_REQUIRED=false），自动以本地开发身份访问。",
+            detail: "服务端未开启强制鉴权，自动以本地开发身份访问。",
           }
         : principal?.kind === "api_key"
           ? {
-              label: "API Key Override",
+              label: "API 密钥覆盖",
               variant: "warning" as const,
-              detail: "当前通过 API Key 凭据认证。",
+              detail: "当前通过 API 密钥凭据认证。",
             }
           : {
               label: "未认证",
@@ -151,8 +214,11 @@ export function SystemMonitorView({
               detail: "尚未建立有效认证凭据。",
             };
 
+  const initialProbeLoading = checkingHealth && !health;
+
   const handleSave = (event: React.FormEvent) => {
     event.preventDefault();
+    if (!isDirty) return;
     onSaveConfig({ apiKey: apiKey.trim(), serverUrl: resolvedServerUrl });
   };
 
@@ -162,37 +228,18 @@ export function SystemMonitorView({
         icon={<Activity size={16} />}
         title="系统与监控"
         meta={
-          health ? (
+          initialProbeLoading ? (
+            <Skeleton className="h-5 w-14 rounded-full" />
+          ) : health ? (
             <Badge variant={health.status === "ok" ? "success" : "warning"}>
-              {health.status === "ok" ? "运行正常" : "部分降级"}
+              {health.status === "ok" ? "就绪" : "降级"}
             </Badge>
+          ) : healthError ? (
+            <Badge variant="destructive">异常</Badge>
           ) : undefined
         }
         actions={
           <>
-            <Button
-              variant="outline"
-              size="sm"
-              render={
-                <a href={docsUrl} target="_blank" rel="noopener noreferrer" />
-              }
-            >
-              <ExternalLink size={13} aria-hidden="true" />
-              OpenAPI (/docs)
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              render={
-                <a
-                  href={openApiUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                />
-              }
-            >
-              openapi.json
-            </Button>
             <Button
               size="sm"
               disabled={checkingHealth}
@@ -205,13 +252,39 @@ export function SystemMonitorView({
               />
               刷新探针
             </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger aria-label="接口文档与更多操作">
+                <MoreHorizontal size={15} aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    window.open(docsUrl, "_blank", "noopener,noreferrer")
+                  }
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  OpenAPI 文档 (/docs)
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    window.open(openApiUrl, "_blank", "noopener,noreferrer")
+                  }
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  OpenAPI Schema (openapi.json)
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </>
         }
       />
 
       <PageSettingBody>
         {healthError && (
-          <div className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+          <div
+            role="alert"
+            className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]"
+          >
             服务端探针异常：{healthError}
           </div>
         )}
@@ -219,30 +292,50 @@ export function SystemMonitorView({
         <PageSettingSection
           title="子系统就绪探针 (/health/ready)"
           description="实时检测核心运行时、关系数据库、缓存、文档解析服务及对象存储的就绪状态与响应延迟。"
+          actions={
+            lastCheckedAt ? (
+              <span className="font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
+                上次检测：{formatRelativeTime(lastCheckedAt)}
+              </span>
+            ) : undefined
+          }
         >
           <PageSettingRow
             label="Server Runtime"
             description={`${health?.runtime ?? "bun"} · role=${health?.role ?? "all"} · storage=${health?.storageMode ?? "sqlite"}`}
           >
             <div className="flex items-center justify-end gap-3">
-              <code className="font-mono text-[12px] text-[#6B7280]">
-                v{health?.version ?? "0.1.0"}
-              </code>
-              <Badge
-                variant={
-                  !health
-                    ? "secondary"
-                    : health.status === "ok"
-                      ? "success"
-                      : "warning"
-                }
-              >
-                {!health
-                  ? "检测中"
-                  : health.status === "ok"
-                    ? "正常 Ready"
-                    : "部分降级"}
-              </Badge>
+              {initialProbeLoading ? (
+                <>
+                  <Skeleton className="h-4 w-12" />
+                  <Skeleton className="h-5 w-14 rounded-full" />
+                </>
+              ) : (
+                <>
+                  <code className="font-mono text-[12px] text-[#6B7280]">
+                    v{health?.version ?? "0.1.0"}
+                  </code>
+                  <Badge
+                    variant={
+                      !health
+                        ? healthError
+                          ? "destructive"
+                          : "secondary"
+                        : health.status === "ok"
+                          ? "success"
+                          : "warning"
+                    }
+                  >
+                    {!health
+                      ? healthError
+                        ? "异常"
+                        : "检测中"
+                      : health.status === "ok"
+                        ? "就绪"
+                        : "降级"}
+                  </Badge>
+                </>
+              )}
             </div>
           </PageSettingRow>
 
@@ -250,44 +343,42 @@ export function SystemMonitorView({
             label="Database"
             description="核心元数据、RBAC 权限、同步任务与检索索引存储。"
           >
-            <div className="flex items-center justify-end gap-3">
-              <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                {health?.checks?.database?.latencyMs !== undefined
-                  ? `${Math.round(health.checks.database.latencyMs)} ms`
-                  : "等待探针"}
-              </span>
-              <ProbeStatusPill probe={health?.checks?.database} />
-            </div>
+            <ProbeResultCell
+              probe={health?.checks?.database}
+              loading={initialProbeLoading}
+              fallbackText="等待探针"
+            />
           </PageSettingRow>
 
           <PageSettingRow
             label="Redis"
             description="分布式队列、速率限制与热数据缓存（未配置时自动回退本地内存）。"
           >
-            <div className="flex items-center justify-end gap-3">
-              <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                {health?.checks?.redis?.latencyMs !== undefined
-                  ? `${Math.round(health.checks.redis.latencyMs)} ms`
-                  : health?.checks?.redis?.configured === false
-                    ? "本地内存缓存"
-                    : "等待探针"}
-              </span>
-              <ProbeStatusPill probe={health?.checks?.redis} />
-            </div>
+            <ProbeResultCell
+              probe={health?.checks?.redis}
+              loading={initialProbeLoading}
+              fallbackText={
+                health?.checks?.redis?.configured === false
+                  ? "本地内存缓存"
+                  : "等待探针"
+              }
+            />
           </PageSettingRow>
 
           <PageSettingRow
             label="Python Docreader"
             description="PDF / DOCX / XLSX / PPTX 多格式文档结构化解析服务。"
           >
-            <div className="flex items-center justify-end gap-3">
-              <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                {health?.checks?.docreader?.latencyMs !== undefined
-                  ? `${Math.round(health.checks.docreader.latencyMs)} ms`
-                  : health?.checks?.docreader?.detail || "内联解析回退可用"}
-              </span>
-              <ProbeStatusPill probe={health?.checks?.docreader} />
-            </div>
+            <ProbeResultCell
+              probe={health?.checks?.docreader}
+              loading={initialProbeLoading}
+              fallbackText={
+                health?.checks?.docreader?.ok !== false &&
+                health?.checks?.docreader?.detail
+                  ? health.checks.docreader.detail
+                  : "内联解析回退可用"
+              }
+            />
           </PageSettingRow>
 
           <PageSettingRow
@@ -298,21 +389,26 @@ export function SystemMonitorView({
                 : "local filesystem"
             }
           >
-            <div className="flex items-center justify-end gap-3">
-              <ProbeStatusPill probe={health?.checks?.objectStore} />
-            </div>
+            <ProbeResultCell
+              probe={health?.checks?.objectStore}
+              loading={initialProbeLoading}
+              fallbackText=""
+            />
           </PageSettingRow>
         </PageSettingSection>
 
         <form onSubmit={handleSave}>
           <PageSettingSection
             title="认证状态与控制台连接"
-            description="控制台默认使用安全会话 Cookie 通信；仅在本地联调或排查特定密钥权限时需手动覆盖 API Key。"
+            description="控制台默认使用当前登录会话通信；仅在本地联调或排查特定密钥权限时需手动覆盖 API 密钥。"
             actions={
               <>
+                {isDirty && <Badge variant="warning">未保存修改</Badge>}
                 <Button
+                  type="button"
                   variant="ghost"
                   size="xs"
+                  disabled={isDefaultDraft}
                   onClick={() => {
                     setApiKey("");
                     setEndpointPreset("same-origin");
@@ -321,7 +417,7 @@ export function SystemMonitorView({
                 >
                   恢复默认
                 </Button>
-                <Button type="submit" size="xs">
+                <Button type="submit" size="xs" disabled={!isDirty}>
                   <Check size={12} aria-hidden="true" />
                   保存连接配置
                 </Button>
@@ -334,10 +430,8 @@ export function SystemMonitorView({
             >
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {status && (
-                  <span className="font-mono text-[11.5px] text-[#6B7280]">
-                    {status.authRequired
-                      ? "AUTH_REQUIRED=true"
-                      : "AUTH_REQUIRED=false"}
+                  <span className="text-[12px] text-[#6B7280]">
+                    {status.authRequired ? "强制鉴权已开启" : "免登模式"}
                   </span>
                 )}
                 <Badge variant={activeAuthMode.variant}>
@@ -396,16 +490,17 @@ export function SystemMonitorView({
 
             <PageSettingRow
               label="高级开发调试"
-              description="仅用于验证指定 API Key 权限或跨环境联调；留空时自动使用 Cookie 会话。"
+              description="仅用于验证指定 API 密钥权限或跨环境联调；留空时自动使用当前登录会话。"
               align="start"
             >
               <Collapsible
                 open={advancedAuthOpen}
                 onOpenChange={setAdvancedAuthOpen}
+                className="border-0 bg-transparent"
               >
-                <CollapsibleTrigger className="justify-between py-2 text-[12.5px] font-medium text-[#0F0F10]">
+                <CollapsibleTrigger className="justify-between rounded-[8px] px-0 py-1.5 text-[12.5px] font-medium text-[#0F0F10] hover:bg-transparent hover:text-[#1B5FD6]">
                   <span>
-                    手动 API Key 覆盖
+                    手动 API 密钥覆盖
                     {hasApiKeyOverride ? "（已启用）" : "（未启用）"}
                   </span>
                   <ChevronDown
@@ -418,33 +513,45 @@ export function SystemMonitorView({
                     aria-hidden="true"
                   />
                 </CollapsibleTrigger>
-                <CollapsiblePanel className="flex flex-col gap-2.5 py-3">
-                  <Input
-                    aria-label="手动 API Key 覆盖"
-                    type="password"
-                    data-agent-secret
-                    value={apiKey}
-                    onValueChange={setApiKey}
-                    placeholder="留空则使用默认 Cookie 会话认证"
-                  />
+                <CollapsiblePanel className="flex flex-col gap-2.5 border-t-0 bg-transparent px-0 pt-2 pb-0">
+                  <InputGroup>
+                    <Input
+                      aria-label="手动 API 密钥覆盖"
+                      type={apiKeyVisible ? "text" : "password"}
+                      data-agent-secret
+                      value={apiKey}
+                      onValueChange={setApiKey}
+                      placeholder="留空则使用默认登录会话认证"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="-mr-1 size-6 text-[#6B7280] hover:text-[#0F0F10]"
+                      aria-label={apiKeyVisible ? "隐藏密钥" : "显示密钥"}
+                      onClick={() => setApiKeyVisible((prev) => !prev)}
+                    >
+                      {apiKeyVisible ? (
+                        <EyeOff size={14} aria-hidden="true" />
+                      ) : (
+                        <Eye size={14} aria-hidden="true" />
+                      )}
+                    </Button>
+                  </InputGroup>
                   <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#6B7280]">
                     <span>
-                      填入后会附加 Authorization Bearer 请求头并覆盖当前会话。
+                      填入后会附加 Authorization Bearer
+                      请求头并覆盖当前会话，点击上方「保存连接配置」生效。
                     </span>
                     {apiKey.trim() && (
                       <Button
+                        type="button"
                         variant="ghost"
                         size="xs"
                         className="h-6 shrink-0 px-2 text-[#1B5FD6]"
-                        onClick={() => {
-                          setApiKey("");
-                          onSaveConfig({
-                            apiKey: "",
-                            serverUrl: resolvedServerUrl,
-                          });
-                        }}
+                        onClick={() => setApiKey("")}
                       >
-                        清除覆盖
+                        清除输入
                       </Button>
                     )}
                   </div>

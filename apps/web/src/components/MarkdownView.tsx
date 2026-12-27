@@ -1,10 +1,21 @@
+import { cjk } from "@streamdown/cjk";
+import { code } from "@streamdown/code";
+import { math } from "@streamdown/math";
+import { mermaid } from "@streamdown/mermaid";
 import { useEffect, useMemo, useRef } from "react";
 import {
-  renderMarkdownHtml,
+  defaultComponents,
+  defaultRehypePlugins,
+  Streamdown,
+  type StreamdownProps,
+  type StreamdownTranslations,
+} from "streamdown";
+import {
+  isSafeUrl,
+  prepareMarkdownBody,
   resolveRelativeWikiPath,
   slugifyHeading,
 } from "../utils/markdown";
-import { renderMermaidSvg } from "../utils/mermaid";
 
 interface MarkdownViewProps {
   markdown: string;
@@ -14,6 +25,84 @@ interface MarkdownViewProps {
   omitLeadingTitle?: string;
   omitLeadingDescription?: string;
   onNavigateWiki?: (path: string, section?: string) => void;
+}
+
+interface HastNode {
+  type: string;
+  value?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+}
+
+function extractHastText(node: HastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  if (!node.children) return "";
+  return node.children.map(extractHastText).join("");
+}
+
+function rehypeHeadingSlugs() {
+  return (tree: HastNode) => {
+    const slugs = new Map<string, number>();
+    const walk = (node: HastNode) => {
+      if (
+        node.type === "element" &&
+        node.tagName &&
+        /^h[1-6]$/.test(node.tagName)
+      ) {
+        const depth = Number(node.tagName[1]);
+        const plain = extractHastText(node);
+        const base = slugifyHeading(plain) || `section-${depth}`;
+        const count = slugs.get(base) ?? 0;
+        slugs.set(base, count + 1);
+        const id = count === 0 ? base : `${base}-${count}`;
+        node.properties = { ...node.properties, id };
+      }
+      if (node.children) {
+        for (const child of node.children) walk(child);
+      }
+    };
+    walk(tree);
+  };
+}
+
+const streamdownPlugins = { cjk, code, math, mermaid };
+
+const streamdownRehypePlugins: NonNullable<StreamdownProps["rehypePlugins"]> = [
+  defaultRehypePlugins.sanitize,
+  defaultRehypePlugins.undoubleClobberPrefix,
+  defaultRehypePlugins.harden,
+  rehypeHeadingSlugs,
+];
+
+const streamdownTranslations: Partial<StreamdownTranslations> = {
+  close: "关闭",
+  copied: "已复制",
+  copyCode: "复制代码",
+  copyLink: "复制链接",
+  copyTable: "复制表格",
+  copyTableAsCsv: "复制为 CSV",
+  copyTableAsMarkdown: "复制为 Markdown",
+  copyTableAsTsv: "复制为 TSV",
+  downloadDiagram: "下载图表",
+  downloadFile: "下载文件",
+  downloadImage: "下载图片",
+  downloadTable: "下载表格",
+  errorMermaid: "Mermaid 图表渲染失败",
+  exitFullscreen: "退出全屏",
+  imageNotAvailable: "图片加载失败",
+  resetView: "重置视图",
+  viewFullscreen: "全屏查看",
+  zoomIn: "放大",
+  zoomOut: "缩小",
+};
+
+function decodeHashSection(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
 }
 
 export function MarkdownView({
@@ -26,9 +115,9 @@ export function MarkdownView({
   onNavigateWiki,
 }: MarkdownViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const html = useMemo(
+  const preparedMarkdown = useMemo(
     () =>
-      renderMarkdownHtml(markdown, {
+      prepareMarkdownBody(markdown, {
         omitLeadingTitle,
         omitLeadingDescription,
       }),
@@ -51,111 +140,115 @@ export function MarkdownView({
       return () => window.clearTimeout(timer);
     }
     return undefined;
-  }, [activeSection, html]);
+  }, [activeSection, preparedMarkdown]);
 
-  useEffect(() => {
-    const root = containerRef.current;
-    if (!root) return;
-    const blocks = root.querySelectorAll<HTMLElement>("[data-mermaid-block]");
-    for (const block of blocks) {
-      const code = block.querySelector("pre code")?.textContent ?? "";
-      const diagram = block.querySelector<HTMLElement>(".md-mermaid-diagram");
-      const toggleBtn = block.querySelector<HTMLButtonElement>(
-        "[data-toggle-mermaid]",
-      );
-      if (!diagram) continue;
-      const svg = renderMermaidSvg(code);
-      if (svg) {
-        diagram.innerHTML = svg;
-        block.setAttribute("data-mermaid-rendered", "true");
-        block.setAttribute("data-show-source", "false");
-        if (toggleBtn) {
-          toggleBtn.style.display = "";
-          toggleBtn.textContent = "查看源码";
+  const components = useMemo<StreamdownProps["components"]>(
+    () => ({
+      a: ({
+        href,
+        title,
+        children,
+        node: _node,
+        target: _target,
+        rel: _rel,
+        className: _className,
+        ...rest
+      }) => {
+        const safeHref = href ?? "";
+        if (!isSafeUrl(safeHref)) {
+          return <span>{children}</span>;
         }
-      } else {
-        diagram.innerHTML = "";
-        block.removeAttribute("data-mermaid-rendered");
-        block.setAttribute("data-show-source", "true");
-        if (toggleBtn) toggleBtn.style.display = "none";
-      }
-    }
-  }, [html]);
-
-  const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    const targetEl = event.target as HTMLElement | null;
-
-    const copyBtn = targetEl?.closest<HTMLButtonElement>("[data-copy-code]");
-    if (copyBtn) {
-      event.preventDefault();
-      const wrapper = copyBtn.closest(".md-code-block, .md-mermaid-block");
-      const codeText = wrapper?.querySelector("pre code")?.textContent ?? "";
-      if (codeText) {
-        void navigator.clipboard.writeText(codeText).then(
-          () => {
-            const original = copyBtn.textContent ?? "复制";
-            copyBtn.textContent = "已复制";
-            window.setTimeout(() => {
-              copyBtn.textContent = original;
-            }, 1600);
-          },
-          () => undefined,
+        if (/^https?:\/\//i.test(safeHref)) {
+          return (
+            <a
+              href={safeHref}
+              title={title}
+              target="_blank"
+              rel="noopener noreferrer"
+              {...rest}
+            >
+              {children}
+            </a>
+          );
+        }
+        if (safeHref.startsWith("#")) {
+          const sectionId = decodeHashSection(safeHref.slice(1));
+          return (
+            <a
+              href={safeHref}
+              title={title}
+              onClick={(event) => {
+                event.preventDefault();
+                const root = containerRef.current;
+                if (!root) return;
+                const target =
+                  root.querySelector<HTMLElement>(
+                    `[id="${CSS.escape(sectionId)}"]`,
+                  ) ??
+                  root.querySelector<HTMLElement>(
+                    `[id="${CSS.escape(slugifyHeading(sectionId))}"]`,
+                  );
+                target?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+              {...rest}
+            >
+              {children}
+            </a>
+          );
+        }
+        return (
+          <a
+            href={safeHref}
+            title={title}
+            className="wiki-link"
+            onClick={(event) => {
+              if (!onNavigateWiki) return;
+              event.preventDefault();
+              const resolved = resolveRelativeWikiPath(currentPath, safeHref);
+              onNavigateWiki(resolved.path, resolved.section);
+            }}
+            {...rest}
+          >
+            {children}
+          </a>
         );
-      }
-      return;
-    }
-
-    const toggleMermaidBtn = targetEl?.closest<HTMLButtonElement>(
-      "[data-toggle-mermaid]",
-    );
-    if (toggleMermaidBtn) {
-      event.preventDefault();
-      const block = toggleMermaidBtn.closest<HTMLElement>(
-        "[data-mermaid-block]",
-      );
-      if (block) {
-        const nextShowSource =
-          block.getAttribute("data-show-source") !== "true";
-        block.setAttribute(
-          "data-show-source",
-          nextShowSource ? "true" : "false",
+      },
+      img: ({ src, alt, title, node, ...rest }) => {
+        const safeSrc = src ?? "";
+        if (!isSafeUrl(safeSrc)) {
+          return <>{alt ?? ""}</>;
+        }
+        return (
+          <defaultComponents.img
+            src={safeSrc}
+            alt={alt}
+            title={title}
+            node={node}
+            loading="lazy"
+            {...rest}
+          />
         );
-        toggleMermaidBtn.textContent = nextShowSource ? "查看图表" : "查看源码";
-      }
-      return;
-    }
-
-    const anchor = targetEl?.closest("a");
-    if (!anchor) return;
-
-    const sectionHref = anchor.getAttribute("data-section-href");
-    if (sectionHref && containerRef.current) {
-      event.preventDefault();
-      const target =
-        containerRef.current.querySelector<HTMLElement>(
-          `[id="${CSS.escape(sectionHref)}"]`,
-        ) ??
-        containerRef.current.querySelector<HTMLElement>(
-          `[id="${CSS.escape(slugifyHeading(sectionHref))}"]`,
-        );
-      target?.scrollIntoView({ behavior: "smooth", block: "start" });
-      return;
-    }
-
-    const wikiHref = anchor.getAttribute("data-wiki-href");
-    if (wikiHref && onNavigateWiki) {
-      event.preventDefault();
-      const resolved = resolveRelativeWikiPath(currentPath, wikiHref);
-      onNavigateWiki(resolved.path, resolved.section);
-    }
-  };
+      },
+    }),
+    [currentPath, onNavigateWiki],
+  );
 
   return (
     <div
       ref={containerRef}
-      onClick={handleClick}
       className={compact ? "md-prose md-prose-compact" : "md-prose"}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    >
+      <Streamdown
+        mode="static"
+        plugins={streamdownPlugins}
+        rehypePlugins={streamdownRehypePlugins}
+        linkSafety={{ enabled: false }}
+        tableMaxHeight={0}
+        translations={streamdownTranslations}
+        components={components}
+      >
+        {preparedMarkdown}
+      </Streamdown>
+    </div>
   );
 }

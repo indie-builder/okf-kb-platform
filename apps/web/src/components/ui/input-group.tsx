@@ -23,6 +23,7 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
 
         // Focus state.
         "has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:ring-[3px] has-[[data-slot=input-group-control]:focus-visible]:ring-ring/50",
+        "has-[[data-input-group-control]:focus-visible]:border-ring has-[[data-input-group-control]:focus-visible]:ring-[3px] has-[[data-input-group-control]:focus-visible]:ring-ring/50",
 
         // Error state.
         "has-[[data-slot][aria-invalid=true]]:border-destructive has-[[data-slot][aria-invalid=true]]:ring-destructive/20 dark:has-[[data-slot][aria-invalid=true]]:ring-destructive/40",
@@ -133,8 +134,9 @@ function InputGroupInput({
   return (
     <Input
       data-slot="input-group-control"
+      data-input-group-control=""
       className={cn(
-        "flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent",
+        "flex-1 rounded-none border-0 bg-transparent shadow-none hover:border-0 focus:border-0 focus:shadow-none focus-visible:ring-0 focus-visible:shadow-none aria-invalid:border-0 aria-invalid:focus:border-0 aria-invalid:focus:shadow-none dark:bg-transparent",
         className,
       )}
       {...props}
@@ -149,8 +151,9 @@ function InputGroupTextarea({
   return (
     <Textarea
       data-slot="input-group-control"
+      data-input-group-control=""
       className={cn(
-        "flex-1 resize-none rounded-none border-0 bg-transparent py-3 shadow-none focus-visible:ring-0 dark:bg-transparent",
+        "flex-1 resize-none rounded-none border-0 bg-transparent py-3 shadow-none hover:border-0 focus:border-0 focus:shadow-none focus-visible:ring-0 focus-visible:shadow-none aria-invalid:border-0 aria-invalid:focus:border-0 aria-invalid:focus:shadow-none dark:bg-transparent",
         className,
       )}
       {...props}

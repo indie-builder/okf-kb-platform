@@ -1,6 +1,8 @@
 import {
   Activity,
+  AlertCircle,
   ArrowLeft,
+  ArrowUpRight,
   BookOpen,
   Check,
   ChevronRight,
@@ -20,6 +22,7 @@ import {
   PanelLeftOpen,
   Plug,
   Plus,
+  RefreshCw,
   ScrollText,
   Search,
   Settings,
@@ -49,10 +52,17 @@ import {
   listSyncConnections,
   listWorkspaces,
 } from "@/api";
+import { BrandEmblem } from "@/components/BrandEmblem";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import {
+  MobileNavProvider,
+  PageHeader,
+  PageShell,
+} from "@/components/layout/PageShell";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
   DialogBackdrop,
@@ -70,6 +80,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -77,6 +88,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
 import { notifyToast, Toaster } from "@/components/ui/toast";
 import {
   Tooltip,
@@ -228,40 +246,10 @@ const EMPTY_KB_META: ActiveKbMeta = {
   hasActiveJob: false,
 };
 
-function BrandEmblem() {
-  return (
-    <svg
-      width="26"
-      height="26"
-      viewBox="0 0 32 32"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect
-        width="32"
-        height="32"
-        rx="8"
-        fill="#161617"
-        stroke="#303032"
-        strokeWidth="1.2"
-      />
-      <rect x="6.5" y="7.5" width="7.5" height="17" rx="2.5" fill="#3782FF" />
-      <circle cx="21" cy="11.5" r="3.5" fill="#FFFFFF" />
-      <circle cx="21" cy="20.5" r="3.5" fill="#00C352" />
-      <path
-        d="M14 11.5H17.5M14 20.5H17.5"
-        stroke="#3E3E3F"
-        strokeWidth="1.65"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
 function SidebarKbModeIcon({ mode }: { mode: KnowledgeBaseMode }) {
   if (mode === "docs") {
     return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#00C352]/15 text-[#00C352]">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white/75">
         <FileText size={15} aria-hidden="true" />
       </span>
     );
@@ -359,9 +347,12 @@ function AppContent({
   const [health, setHealth] = useState<HealthReadyResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
+  const [healthCheckedAt, setHealthCheckedAt] = useState<string | null>(null);
+  const [retryingAuth, setRetryingAuth] = useState(false);
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
+  const [loadingKbs, setLoadingKbs] = useState(true);
   const [overviewTick, setOverviewTick] = useState(0);
 
   const [kbMeta, setKbMeta] = useState<ActiveKbMeta>(EMPTY_KB_META);
@@ -387,8 +378,13 @@ function AppContent({
   const [showKbDesc, setShowKbDesc] = useState(false);
   const [creatingKb, setCreatingKb] = useState(false);
 
+  const authBootstrapFailed = Boolean(
+    !auth.loading && auth.error && !auth.authenticated,
+  );
+
   const consoleReady =
     !auth.loading &&
+    !authBootstrapFailed &&
     !auth.status?.setupRequired &&
     (!auth.status?.authRequired || auth.authenticated);
 
@@ -399,7 +395,7 @@ function AppContent({
   }, [route]);
 
   useEffect(() => {
-    if (auth.loading) return;
+    if (auth.loading || authBootstrapFailed) return;
     if (auth.status?.setupRequired) {
       if (route.section !== "setup") {
         navigate({ section: "setup" }, true);
@@ -428,6 +424,7 @@ function AppContent({
     }
   }, [
     auth.loading,
+    authBootstrapFailed,
     auth.status?.setupRequired,
     auth.status?.authRequired,
     auth.authenticated,
@@ -465,12 +462,13 @@ function AppContent({
       setHealth(null);
       setHealthError(err instanceof Error ? err.message : "服务连接失败");
     } finally {
+      setHealthCheckedAt(new Date().toISOString());
       setCheckingHealth(false);
     }
   }, [config]);
 
-  const reloadWorkspaces = useCallback(async () => {
-    if (!consoleReady) return;
+  const reloadWorkspaces = useCallback(async (): Promise<Workspace[]> => {
+    if (!consoleReady) return [];
     try {
       const list = await listWorkspaces(config);
       setWorkspaces(list);
@@ -483,16 +481,20 @@ function AppContent({
         const fallback = list.find((w) => w.id === "ws-default") ?? list[0];
         navigate({ section: "kbs", wsId: fallback.id }, true);
       }
+      return list;
     } catch (err) {
       notify(err instanceof Error ? err.message : "加载项目列表失败", "error");
+      return [];
     }
   }, [consoleReady, config, notify, route, activeWsId, navigate]);
 
   const reloadKbs = useCallback(async () => {
     if (!consoleReady || !activeWsId) {
       setKbs([]);
+      setLoadingKbs(false);
       return;
     }
+    setLoadingKbs(true);
     try {
       const list = await listKbs(config, activeWsId);
       setKbs(list);
@@ -502,6 +504,8 @@ function AppContent({
         err instanceof Error ? err.message : "加载知识库列表失败",
         "error",
       );
+    } finally {
+      setLoadingKbs(false);
     }
   }, [consoleReady, config, activeWsId, notify]);
 
@@ -759,6 +763,10 @@ function AppContent({
     setSidebarOpen(false);
   };
 
+  const openMobileNav = useCallback(() => {
+    setSidebarOpen(true);
+  }, []);
+
   if (auth.loading) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#F5F7FA] text-[13px] text-[#6B7280]">
@@ -768,6 +776,74 @@ function AppContent({
           aria-hidden="true"
         />
         <span>正在初始化控制台会话...</span>
+        <Toaster />
+      </div>
+    );
+  }
+
+  if (authBootstrapFailed) {
+    const hasCustomConnection = Boolean(
+      config.serverUrl.trim() || config.apiKey.trim(),
+    );
+    return (
+      <div className="flex min-h-full w-full flex-col items-center justify-center bg-[#F5F7FA] px-4 py-10">
+        <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
+          <div className="mb-5 flex items-center gap-2.5">
+            <BrandEmblem size={30} />
+            <div className="flex items-baseline gap-2">
+              <span className="text-[16px] font-bold tracking-tight text-[#0F0F10]">
+                OKF-KB
+              </span>
+              <span className="font-mono text-[11px] text-[#6B7280]">v0.3</span>
+            </div>
+          </div>
+
+          <h1 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
+            无法连接认证服务
+          </h1>
+          <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#6B7280]">
+            控制台未能获取服务端认证状态，请确认后端服务已启动并检查网络连接。
+          </p>
+
+          <div
+            role="alert"
+            className="mt-4 flex items-start gap-2 rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
+          >
+            <AlertCircle
+              size={15}
+              className="mt-0.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">{auth.error}</span>
+          </div>
+
+          <div className="mt-5 flex flex-col gap-2">
+            <Button
+              className="h-9 w-full rounded-[10px]"
+              disabled={retryingAuth}
+              onClick={() => {
+                setRetryingAuth(true);
+                void auth.refreshAuth().finally(() => setRetryingAuth(false));
+              }}
+            >
+              <RefreshCw
+                size={14}
+                className={retryingAuth ? "animate-spin" : ""}
+                aria-hidden="true"
+              />
+              {retryingAuth ? "正在重试..." : "重试连接"}
+            </Button>
+            {hasCustomConnection && (
+              <Button
+                variant="outline"
+                className="h-9 w-full rounded-[10px]"
+                onClick={() => onSaveConfig({ apiKey: "", serverUrl: "" })}
+              >
+                恢复默认同源连接配置
+              </Button>
+            )}
+          </div>
+        </div>
         <Toaster />
       </div>
     );
@@ -828,17 +904,13 @@ function AppContent({
     );
   }
 
-  const isDevMode =
-    auth.status?.authRequired === false ||
-    auth.principal?.kind === "dev_fallback";
-
   const userDisplayName =
     auth.user?.name ||
-    (auth.principal?.kind === "api_key" ? "API Key 凭据" : "本地开发用户");
+    (auth.principal?.kind === "api_key" ? "API 密钥凭据" : "本地开发用户");
   const userDisplayEmail =
     auth.user?.email ||
     (auth.principal?.kind === "api_key"
-      ? (auth.principal.apiKeyId ?? "API Key Override")
+      ? (auth.principal.apiKeyId ?? "API 密钥覆盖")
       : "local@dev");
   const userInitials = getUserInitials(auth.user?.name, auth.user?.email);
 
@@ -847,25 +919,24 @@ function AppContent({
       <DropdownMenuTrigger
         aria-label="账号与会话菜单"
         className={cn(
-          "inline-flex cursor-pointer items-center rounded-[8px] border border-[#303032] bg-[#161617] text-white/90 outline-none transition-[border-color,background-color,color,box-shadow] duration-150 hover:border-[#4A4A4D] hover:bg-[#1C1C1D] hover:text-white focus-visible:border-[#3782FF] focus-visible:shadow-[inset_0_0_0_1px_#3782FF] data-open:border-[#3782FF] data-open:shadow-[inset_0_0_0_1px_#3782FF]",
+          "inline-flex cursor-pointer items-center text-white/85 outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white",
           compact
-            ? "size-8 justify-center"
-            : "h-10 w-full justify-between gap-2 px-2",
+            ? "size-9 justify-center rounded-[10px]"
+            : "h-9 w-full justify-between gap-2 rounded-[8px] px-2",
         )}
       >
         <span className="flex min-w-0 items-center gap-2">
-          <span
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-[#3782FF]/20 font-mono text-[10.5px] font-semibold text-[#93C5FD]"
-            aria-hidden="true"
-          >
-            {userInitials}
-          </span>
+          <Avatar size="sm">
+            <AvatarFallback className="bg-[#3782FF]/20 font-mono text-[10.5px] font-semibold text-[#93C5FD]">
+              {userInitials}
+            </AvatarFallback>
+          </Avatar>
           {!compact && (
             <span className="flex min-w-0 flex-col text-left leading-tight">
               <span className="truncate text-[12.5px] font-medium text-white">
                 {userDisplayName}
               </span>
-              <span className="truncate font-mono text-[10.5px] text-white/50">
+              <span className="truncate font-mono text-[10.5px] text-white/45">
                 {userDisplayEmail}
               </span>
             </span>
@@ -874,7 +945,7 @@ function AppContent({
         {!compact && (
           <ChevronsUpDown
             size={13}
-            className="shrink-0 text-white/45"
+            className="shrink-0 text-white/40"
             aria-hidden="true"
           />
         )}
@@ -1012,6 +1083,13 @@ function AppContent({
           key: "qa",
           label: "智能问答",
           icon: <MessageSquareText size={16} aria-hidden="true" />,
+          badge: (
+            <ArrowUpRight
+              size={13}
+              className="ml-auto shrink-0 text-white/35"
+              aria-hidden="true"
+            />
+          ),
         },
       ],
     },
@@ -1143,860 +1221,885 @@ function AppContent({
     route.kbView === "wiki" &&
     activeDetailKb !== null;
 
-  const mobileBarTitle =
-    route.section === "kb"
-      ? (activeDetailKb?.name ?? "知识库")
-      : route.section === "governance"
-        ? "项目治理"
-        : route.section === "account"
-          ? "账号与会话"
-          : (activeWorkspace?.name ?? "OKF-KB");
+  const renderExpandedSidebar = (inMobileSheet: boolean) => (
+    <div className="flex h-full flex-col">
+      {sidebarMode === "primary" ? (
+        <>
+          <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
+            <div className="flex items-center gap-2.5">
+              <BrandEmblem size={26} />
+              <div className="flex items-baseline gap-2">
+                <span className="text-[15px] font-semibold tracking-tight text-white">
+                  OKF-KB
+                </span>
+                <span className="font-mono text-[11px] text-white/45">
+                  v0.3
+                </span>
+              </div>
+            </div>
+
+            {inMobileSheet ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                onClick={() => setSidebarOpen(false)}
+                aria-label="关闭侧边导航栏"
+              >
+                <X size={16} aria-hidden="true" />
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                      onClick={() => setSidebarCollapsed(true)}
+                      aria-label="收起左侧菜单栏"
+                    >
+                      <PanelLeftClose size={15} aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <TooltipContent>收起菜单栏</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+
+          <div className="border-b border-sidebar-border px-3 py-2.5">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                aria-label="切换当前项目"
+                className="flex h-9 w-full items-center justify-between gap-2 rounded-[8px] px-2.5 text-[13.5px] font-medium text-white outline-none transition-[background-color,box-shadow] duration-150 hover:bg-[#1C1C1D] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D]"
+              >
+                <span className="min-w-0 truncate">
+                  {activeWorkspace?.name ?? "默认项目"}
+                </span>
+                <ChevronsUpDown
+                  size={14}
+                  className="shrink-0 text-white/45"
+                  aria-hidden="true"
+                />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-[224px]">
+                {workspaceItems.map((ws) => {
+                  const isActive =
+                    ws.value === (activeWorkspace?.id ?? activeWsId);
+                  return (
+                    <DropdownMenuItem
+                      key={ws.value}
+                      onSelect={() => switchWorkspace(ws.value)}
+                      className={cn(
+                        "justify-between gap-2",
+                        isActive &&
+                          "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]",
+                      )}
+                    >
+                      <span className="min-w-0 truncate">{ws.label}</span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {ws.role && (
+                          <Badge
+                            variant={isActive ? "accent" : "secondary"}
+                            className="px-1.5 py-0 text-[10.5px]"
+                          >
+                            {ROLE_LABELS[ws.role]}
+                          </Badge>
+                        )}
+                        {isActive && (
+                          <Check
+                            size={13}
+                            className="shrink-0 text-[#3782FF]"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
+                    </DropdownMenuItem>
+                  );
+                })}
+                {canCreateWorkspace && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setSidebarOpen(false);
+                        setCreateProjectOpen(true);
+                      }}
+                    >
+                      <Plus size={13} aria-hidden="true" />
+                      新建项目
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            <nav
+              aria-label="项目主导航"
+              className="flex flex-col gap-5 px-3 py-4"
+            >
+              {primaryNavGroups.map((group) => (
+                <div key={group.label} className="flex flex-col gap-1">
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                    {group.label}
+                  </div>
+                  {group.items.map((item) => (
+                    <Button
+                      key={item.key}
+                      variant="ghost"
+                      className={cn(
+                        "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                        item.active &&
+                          "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
+                      )}
+                      onClick={item.onClick}
+                    >
+                      {item.icon}
+                      <span className="truncate">{item.label}</span>
+                      {item.drillDown && (
+                        <ChevronRight
+                          size={14}
+                          className="ml-auto shrink-0 text-white/35"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </Button>
+                  ))}
+                </div>
+              ))}
+            </nav>
+          </ScrollArea>
+
+          <div className="flex flex-col gap-1 border-t border-sidebar-border p-2.5">
+            {renderSidebarUserMenu(false)}
+            <ConnectionPopover
+              tone="sidebar"
+              health={health}
+              healthError={healthError}
+              checkingHealth={checkingHealth}
+              lastCheckedAt={healthCheckedAt}
+              onRecheck={() => void runHealthCheck()}
+              onOpenSystemMonitor={openSystemMonitor}
+            />
+          </div>
+        </>
+      ) : sidebarMode === "kb" ? (
+        <>
+          <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
+              onClick={() => {
+                navigate({ section: "kbs", wsId: activeWsId });
+                setSidebarOpen(false);
+              }}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>返回知识库体系</span>
+            </Button>
+
+            {inMobileSheet ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                onClick={() => setSidebarOpen(false)}
+                aria-label="关闭侧边导航栏"
+              >
+                <X size={16} aria-hidden="true" />
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                      onClick={() => setSidebarCollapsed(true)}
+                      aria-label="收起左侧菜单栏"
+                    >
+                      <PanelLeftClose size={15} aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <TooltipContent>收起菜单栏</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5 border-b border-sidebar-border px-4 py-3">
+            <SidebarKbModeIcon mode={activeDetailKb?.mode ?? "hybrid"} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-semibold text-white">
+                {activeDetailKb?.name ??
+                  (loadingKbs ? "加载知识库..." : "知识库")}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-white/50">
+                {activeDetailKb
+                  ? `${KB_MODE_LABELS[activeDetailKb.mode]} · ${kbMeta.pageCount} 篇文档`
+                  : route.section === "kb"
+                    ? route.kbId
+                    : ""}
+              </div>
+            </div>
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            <nav
+              aria-label="知识库二级导航"
+              className="flex flex-col gap-5 px-3 py-4"
+            >
+              {kbNavGroups.map((group) => (
+                <div key={group.label} className="flex flex-col gap-1">
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                    {group.label}
+                  </div>
+                  {group.items.map((item) => {
+                    const active =
+                      route.section === "kb" && route.kbView === item.key;
+                    return (
+                      <Button
+                        key={item.key}
+                        variant="ghost"
+                        className={cn(
+                          "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                          active &&
+                            "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
+                        )}
+                        onClick={() => {
+                          if (item.key === "qa") {
+                            if (route.section === "kb") {
+                              navigate({
+                                section: "chat",
+                                wsId: route.wsId,
+                                kbId: route.kbId,
+                              });
+                              setSidebarOpen(false);
+                            }
+                            return;
+                          }
+                          navigateKbView(item.key);
+                        }}
+                      >
+                        {item.icon}
+                        <span className="truncate">{item.label}</span>
+                        {item.badge}
+                      </Button>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+          </ScrollArea>
+
+          <div className="flex flex-col gap-1 border-t border-sidebar-border p-2.5">
+            {renderSidebarUserMenu(false)}
+            <ConnectionPopover
+              tone="sidebar"
+              health={health}
+              healthError={healthError}
+              checkingHealth={checkingHealth}
+              lastCheckedAt={healthCheckedAt}
+              onRecheck={() => void runHealthCheck()}
+              onOpenSystemMonitor={openSystemMonitor}
+            />
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
+              onClick={() => {
+                navigate({ section: "kbs", wsId: activeWsId });
+                setSidebarOpen(false);
+              }}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>返回工作台</span>
+            </Button>
+
+            {inMobileSheet ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                onClick={() => setSidebarOpen(false)}
+                aria-label="关闭侧边导航栏"
+              >
+                <X size={16} aria-hidden="true" />
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                      onClick={() => setSidebarCollapsed(true)}
+                      aria-label="收起左侧菜单栏"
+                    >
+                      <PanelLeftClose size={15} aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <TooltipContent>收起菜单栏</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5 border-b border-sidebar-border px-4 py-3">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
+              <Shield size={15} aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-semibold text-white">
+                项目治理
+              </div>
+              <div className="mt-0.5 truncate text-[11px] text-white/50">
+                {activeWorkspace?.name ?? "默认项目"}
+              </div>
+            </div>
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            <nav
+              aria-label="项目治理二级导航"
+              className="flex flex-col gap-5 px-3 py-4"
+            >
+              {govNavGroups.map((group) => (
+                <div key={group.label} className="flex flex-col gap-1">
+                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                    {group.label}
+                  </div>
+                  {group.items.map((item) => {
+                    const active =
+                      route.section === "governance" &&
+                      route.govView === item.key;
+                    return (
+                      <Button
+                        key={item.key}
+                        variant="ghost"
+                        className={cn(
+                          "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                          active &&
+                            "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
+                        )}
+                        onClick={() => navigateGovView(item.key)}
+                      >
+                        {item.icon}
+                        <span className="truncate">{item.label}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+          </ScrollArea>
+
+          <div className="flex flex-col gap-1 border-t border-sidebar-border p-2.5">
+            {renderSidebarUserMenu(false)}
+            <ConnectionPopover
+              tone="sidebar"
+              health={health}
+              healthError={healthError}
+              checkingHealth={checkingHealth}
+              lastCheckedAt={healthCheckedAt}
+              onRecheck={() => void runHealthCheck()}
+              onOpenSystemMonitor={openSystemMonitor}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-white">
       {!isImmersive && (
-        <aside
-          data-chrome="dark"
-          className={cn(
-            "flex h-full shrink-0 flex-col border-r border-[#262626] bg-[#0F0F10] text-sidebar-foreground transition-[width,transform] duration-150 ease-out max-[860px]:fixed max-[860px]:inset-y-0 max-[860px]:left-0 max-[860px]:z-35 max-[860px]:w-[240px]",
-            sidebarCollapsed ? "min-[861px]:w-[64px]" : "min-[861px]:w-[240px]",
-            sidebarOpen
-              ? "max-[860px]:translate-x-0"
-              : "max-[860px]:-translate-x-full",
-          )}
-        >
-          {sidebarCollapsed ? (
-            <div className="hidden h-full flex-col items-center py-3 min-[861px]:flex">
-              {sidebarMode === "primary" ? (
-                <div className="flex h-9 w-full items-center justify-center">
-                  <BrandEmblem />
-                </div>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-9 rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white"
-                        onClick={() =>
-                          navigate({ section: "kbs", wsId: activeWsId })
-                        }
-                        aria-label={
-                          sidebarMode === "kb" ? "返回知识库体系" : "返回工作台"
-                        }
-                      >
-                        <ArrowLeft size={16} aria-hidden="true" />
-                      </Button>
-                    }
-                  />
-                  <TooltipContent side="right">
-                    {sidebarMode === "kb" ? "返回知识库体系" : "返回工作台"}
-                  </TooltipContent>
-                </Tooltip>
-              )}
-
-              <div className="mt-1.5 flex flex-col items-center">
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-9 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                        onClick={() => setSidebarCollapsed(false)}
-                        aria-label="展开左侧菜单栏"
-                      >
-                        <PanelLeftOpen size={17} aria-hidden="true" />
-                      </Button>
-                    }
-                  />
-                  <TooltipContent side="right">展开菜单栏</TooltipContent>
-                </Tooltip>
-              </div>
-
-              <div className="my-2.5 h-px w-8 bg-[#262626]" />
-
-              {sidebarMode === "primary" ? (
-                <nav
-                  aria-label="项目主导航"
-                  className="flex flex-1 flex-col items-center gap-1.5"
-                >
-                  {primaryNavGroups
-                    .flatMap((g) => g.items)
-                    .map((item) => (
-                      <Tooltip key={item.key}>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label={item.label}
-                              className={cn(
-                                "size-10 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                                item.active &&
-                                  "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
-                              )}
-                              onClick={item.onClick}
-                            >
-                              {item.icon}
-                            </Button>
-                          }
-                        />
-                        <TooltipContent side="right">
-                          {item.label}
-                        </TooltipContent>
-                      </Tooltip>
-                    ))}
-                </nav>
-              ) : sidebarMode === "kb" ? (
-                <nav
-                  aria-label="知识库二级导航"
-                  className="flex flex-1 flex-col items-center gap-1"
-                >
-                  {kbNavGroups
-                    .flatMap((g) => g.items)
-                    .map((item) => {
-                      const active =
-                        route.section === "kb" && route.kbView === item.key;
-                      return (
-                        <Tooltip key={item.key}>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                aria-label={item.label}
-                                className={cn(
-                                  "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                                  active &&
-                                    "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
-                                )}
-                                onClick={() => {
-                                  if (item.key === "qa") {
-                                    if (route.section === "kb") {
-                                      navigate({
-                                        section: "chat",
-                                        wsId: route.wsId,
-                                        kbId: route.kbId,
-                                      });
-                                      setSidebarOpen(false);
-                                    }
-                                    return;
-                                  }
-                                  navigateKbView(item.key);
-                                }}
-                              >
-                                {item.icon}
-                                {item.dotTone && (
-                                  <span
-                                    className={cn(
-                                      "absolute top-1.5 right-1.5 size-1.5 rounded-full",
-                                      item.dotTone === "blue"
-                                        ? "bg-[#3782FF]"
-                                        : "bg-[#F59E0B]",
-                                    )}
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </Button>
-                            }
-                          />
-                          <TooltipContent side="right">
-                            {item.label}
-                          </TooltipContent>
-                        </Tooltip>
-                      );
-                    })}
-                </nav>
-              ) : (
-                <nav
-                  aria-label="项目治理二级导航"
-                  className="flex flex-1 flex-col items-center gap-1.5"
-                >
-                  {govNavGroups
-                    .flatMap((g) => g.items)
-                    .map((item) => {
-                      const active =
-                        route.section === "governance" &&
-                        route.govView === item.key;
-                      return (
-                        <Tooltip key={item.key}>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                aria-label={item.label}
-                                className={cn(
-                                  "size-10 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                                  active &&
-                                    "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
-                                )}
-                                onClick={() => navigateGovView(item.key)}
-                              >
-                                {item.icon}
-                              </Button>
-                            }
-                          />
-                          <TooltipContent side="right">
-                            {item.label}
-                          </TooltipContent>
-                        </Tooltip>
-                      );
-                    })}
-                </nav>
-              )}
-
-              <div className="flex flex-col items-center gap-2 border-t border-[#262626] pt-3">
-                {renderSidebarUserMenu(true)}
-                <ConnectionPopover
-                  tone="sidebar"
-                  compact
-                  health={health}
-                  healthError={healthError}
-                  checkingHealth={checkingHealth}
-                  onRecheck={() => void runHealthCheck()}
-                  onOpenSystemMonitor={openSystemMonitor}
-                />
-              </div>
-            </div>
-          ) : null}
-
-          <div
+        <>
+          <aside
+            data-chrome="dark"
             className={cn(
-              "flex h-full flex-col",
-              sidebarCollapsed && "min-[861px]:hidden",
+              "hidden h-full shrink-0 flex-col border-r border-[#262626] bg-[#0F0F10] text-sidebar-foreground transition-[width] duration-150 ease-out min-[861px]:flex",
+              sidebarCollapsed ? "w-[64px]" : "w-[240px]",
             )}
           >
-            {sidebarMode === "primary" ? (
-              <>
-                <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
-                  <div className="flex items-center gap-2.5">
-                    <BrandEmblem />
-                    <div className="flex items-baseline gap-2">
-                      <span className="text-[15px] font-semibold tracking-tight text-white">
-                        OKF-KB
-                      </span>
-                      <span className="font-mono text-[11px] text-white/50">
-                        v0.3
-                      </span>
-                    </div>
+            {sidebarCollapsed ? (
+              <div className="flex h-full flex-col items-center py-3">
+                {sidebarMode === "primary" ? (
+                  <div className="flex h-9 w-full items-center justify-center">
+                    <BrandEmblem size={26} />
                   </div>
-
-                  <div className="flex items-center gap-1">
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
-                            onClick={() => setSidebarCollapsed(true)}
-                            aria-label="收起左侧菜单栏"
-                          >
-                            <PanelLeftClose size={15} aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                      <TooltipContent>收起菜单栏</TooltipContent>
-                    </Tooltip>
-
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="hidden text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
-                      onClick={() => setSidebarOpen(false)}
-                      aria-label="关闭侧边导航栏"
-                    >
-                      <X size={16} aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="border-b border-sidebar-border px-3.5 py-3.5">
-                  <div className="mb-1.5 flex items-center justify-between px-0.5">
-                    <span className="text-[11px] font-medium text-white/45">
-                      当前项目
-                    </span>
-                    {isDevMode && (
-                      <span className="rounded bg-[#3782FF]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#93C5FD]">
-                        本地开发模式
-                      </span>
-                    )}
-                  </div>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      aria-label="切换当前项目"
-                      className="flex h-8 w-full items-center justify-between gap-2 rounded-[8px] border border-[#303032] bg-[#161617] px-2.5 text-[13px] font-medium text-white hover:border-[#4A4A4D] hover:bg-[#1C1C1D] hover:text-white focus-visible:border-[#3782FF] focus-visible:shadow-[inset_0_0_0_1px_#3782FF] data-open:border-[#3782FF] data-open:bg-[#1C1C1D] data-open:text-white data-open:shadow-[inset_0_0_0_1px_#3782FF]"
-                    >
-                      <span className="min-w-0 truncate">
-                        {activeWorkspace?.name ?? "默认项目"}
-                      </span>
-                      <ChevronsUpDown
-                        size={14}
-                        className="shrink-0 opacity-60"
-                        aria-hidden="true"
-                      />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-[224px]">
-                      {workspaceItems.map((ws) => {
-                        const isActive =
-                          ws.value === (activeWorkspace?.id ?? activeWsId);
-                        return (
-                          <DropdownMenuItem
-                            key={ws.value}
-                            onSelect={() => switchWorkspace(ws.value)}
-                            className={cn(
-                              "justify-between gap-2",
-                              isActive &&
-                                "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]",
-                            )}
-                          >
-                            <span className="min-w-0 truncate">{ws.label}</span>
-                            <span className="flex shrink-0 items-center gap-1.5">
-                              {ws.role && (
-                                <Badge
-                                  variant={isActive ? "accent" : "secondary"}
-                                  className="px-1.5 py-0 text-[10.5px]"
-                                >
-                                  {ROLE_LABELS[ws.role]}
-                                </Badge>
-                              )}
-                              {isActive && (
-                                <Check
-                                  size={13}
-                                  className="shrink-0 text-[#3782FF]"
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </span>
-                          </DropdownMenuItem>
-                        );
-                      })}
-                      {canCreateWorkspace && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onSelect={() => setCreateProjectOpen(true)}
-                          >
-                            <Plus size={13} aria-hidden="true" />
-                            新建项目
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-
-                <nav
-                  aria-label="项目主导航"
-                  className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
-                >
-                  {primaryNavGroups.map((group) => (
-                    <div key={group.label} className="flex flex-col gap-1">
-                      <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                        {group.label}
-                      </div>
-                      {group.items.map((item) => (
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
                         <Button
-                          key={item.key}
                           variant="ghost"
-                          className={cn(
-                            "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                            item.active &&
-                              "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
-                          )}
-                          onClick={item.onClick}
+                          size="icon"
+                          className="size-9 rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white"
+                          onClick={() =>
+                            navigate({ section: "kbs", wsId: activeWsId })
+                          }
+                          aria-label={
+                            sidebarMode === "kb"
+                              ? "返回知识库体系"
+                              : "返回工作台"
+                          }
                         >
-                          {item.icon}
-                          <span className="truncate">{item.label}</span>
-                          {item.drillDown && (
-                            <ChevronRight
-                              size={14}
-                              className="ml-auto shrink-0 text-white/35"
-                              aria-hidden="true"
-                            />
-                          )}
+                          <ArrowLeft size={16} aria-hidden="true" />
                         </Button>
-                      ))}
-                    </div>
-                  ))}
-                </nav>
-
-                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
-                  {renderSidebarUserMenu(false)}
-                  <ConnectionPopover
-                    tone="sidebar"
-                    health={health}
-                    healthError={healthError}
-                    checkingHealth={checkingHealth}
-                    onRecheck={() => void runHealthCheck()}
-                    onOpenSystemMonitor={openSystemMonitor}
-                  />
-                </div>
-              </>
-            ) : sidebarMode === "kb" ? (
-              <>
-                <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
-                    onClick={() => {
-                      navigate({ section: "kbs", wsId: activeWsId });
-                      setSidebarOpen(false);
-                    }}
-                  >
-                    <ArrowLeft size={14} aria-hidden="true" />
-                    <span>返回知识库体系</span>
-                  </Button>
-
-                  <div className="flex items-center gap-1">
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
-                            onClick={() => setSidebarCollapsed(true)}
-                            aria-label="收起左侧菜单栏"
-                          >
-                            <PanelLeftClose size={15} aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                      <TooltipContent>收起菜单栏</TooltipContent>
-                    </Tooltip>
-
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="hidden text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
-                      onClick={() => setSidebarOpen(false)}
-                      aria-label="关闭侧边导航栏"
-                    >
-                      <X size={16} aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="border-b border-sidebar-border px-3.5 py-3">
-                  <div className="flex items-center gap-2.5 rounded-xl border border-[#262626] bg-[#161617] p-2.5">
-                    <SidebarKbModeIcon
-                      mode={activeDetailKb?.mode ?? "hybrid"}
+                      }
                     />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-semibold text-white">
-                        {activeDetailKb?.name ?? "加载知识库..."}
-                      </div>
-                      <div className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-white/50">
-                        {activeDetailKb
-                          ? `${KB_MODE_LABELS[activeDetailKb.mode]} · ${kbMeta.pageCount} 篇文档`
-                          : route.section === "kb"
-                            ? route.kbId
-                            : ""}
-                      </div>
-                    </div>
-                  </div>
+                    <TooltipContent side="right">
+                      {sidebarMode === "kb" ? "返回知识库体系" : "返回工作台"}
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+
+                <div className="mt-1.5 flex flex-col items-center">
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+                          onClick={() => setSidebarCollapsed(false)}
+                          aria-label="展开左侧菜单栏"
+                        >
+                          <PanelLeftOpen size={17} aria-hidden="true" />
+                        </Button>
+                      }
+                    />
+                    <TooltipContent side="right">展开菜单栏</TooltipContent>
+                  </Tooltip>
                 </div>
 
-                <nav
-                  aria-label="知识库二级导航"
-                  className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
-                >
-                  {kbNavGroups.map((group) => (
-                    <div key={group.label} className="flex flex-col gap-1">
-                      <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                        {group.label}
-                      </div>
-                      {group.items.map((item) => {
+                <div className="my-2.5 h-px w-8 bg-[#262626]" />
+
+                {sidebarMode === "primary" ? (
+                  <nav
+                    aria-label="项目主导航"
+                    className="flex flex-1 flex-col items-center gap-1.5"
+                  >
+                    {primaryNavGroups
+                      .flatMap((g) => g.items)
+                      .map((item) => (
+                        <Tooltip key={item.key}>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={item.label}
+                                className={cn(
+                                  "size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                                  item.active &&
+                                    "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                                )}
+                                onClick={item.onClick}
+                              >
+                                {item.icon}
+                              </Button>
+                            }
+                          />
+                          <TooltipContent side="right">
+                            {item.label}
+                          </TooltipContent>
+                        </Tooltip>
+                      ))}
+                  </nav>
+                ) : sidebarMode === "kb" ? (
+                  <nav
+                    aria-label="知识库二级导航"
+                    className="flex flex-1 flex-col items-center gap-1"
+                  >
+                    {kbNavGroups
+                      .flatMap((g) => g.items)
+                      .map((item) => {
                         const active =
                           route.section === "kb" && route.kbView === item.key;
                         return (
-                          <Button
-                            key={item.key}
-                            variant="ghost"
-                            className={cn(
-                              "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                              active &&
-                                "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
-                            )}
-                            onClick={() => {
-                              if (item.key === "qa") {
-                                if (route.section === "kb") {
-                                  navigate({
-                                    section: "chat",
-                                    wsId: route.wsId,
-                                    kbId: route.kbId,
-                                  });
-                                  setSidebarOpen(false);
-                                }
-                                return;
+                          <Tooltip key={item.key}>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={item.label}
+                                  className={cn(
+                                    "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                                    active &&
+                                      "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                                  )}
+                                  onClick={() => {
+                                    if (item.key === "qa") {
+                                      if (route.section === "kb") {
+                                        navigate({
+                                          section: "chat",
+                                          wsId: route.wsId,
+                                          kbId: route.kbId,
+                                        });
+                                        setSidebarOpen(false);
+                                      }
+                                      return;
+                                    }
+                                    navigateKbView(item.key);
+                                  }}
+                                >
+                                  {item.icon}
+                                  {item.dotTone && (
+                                    <span
+                                      className={cn(
+                                        "absolute top-1.5 right-1.5 size-1.5 rounded-full",
+                                        item.dotTone === "blue"
+                                          ? "bg-[#3782FF]"
+                                          : "bg-[#F59E0B]",
+                                      )}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </Button>
                               }
-                              navigateKbView(item.key);
-                            }}
-                          >
-                            {item.icon}
-                            <span className="truncate">{item.label}</span>
-                            {item.badge}
-                          </Button>
+                            />
+                            <TooltipContent side="right">
+                              {item.label}
+                            </TooltipContent>
+                          </Tooltip>
                         );
                       })}
-                    </div>
-                  ))}
-                </nav>
-
-                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
-                  {renderSidebarUserMenu(false)}
-                  <ConnectionPopover
-                    tone="sidebar"
-                    health={health}
-                    healthError={healthError}
-                    checkingHealth={checkingHealth}
-                    onRecheck={() => void runHealthCheck()}
-                    onOpenSystemMonitor={openSystemMonitor}
-                  />
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
-                    onClick={() => {
-                      navigate({ section: "kbs", wsId: activeWsId });
-                      setSidebarOpen(false);
-                    }}
+                  </nav>
+                ) : (
+                  <nav
+                    aria-label="项目治理二级导航"
+                    className="flex flex-1 flex-col items-center gap-1.5"
                   >
-                    <ArrowLeft size={14} aria-hidden="true" />
-                    <span>返回工作台</span>
-                  </Button>
-
-                  <div className="flex items-center gap-1">
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white max-[860px]:hidden"
-                            onClick={() => setSidebarCollapsed(true)}
-                            aria-label="收起左侧菜单栏"
-                          >
-                            <PanelLeftClose size={15} aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                      <TooltipContent>收起菜单栏</TooltipContent>
-                    </Tooltip>
-
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="hidden text-sidebar-muted hover:bg-[#262626] hover:text-white max-[860px]:inline-flex"
-                      onClick={() => setSidebarOpen(false)}
-                      aria-label="关闭侧边导航栏"
-                    >
-                      <X size={16} aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="border-b border-sidebar-border px-3.5 py-3">
-                  <div className="flex items-center gap-2.5 rounded-xl border border-[#262626] bg-[#161617] p-2.5">
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
-                      <Shield size={15} aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-semibold text-white">
-                        项目治理
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-white/50">
-                        {activeWorkspace?.name ?? "默认项目"}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <nav
-                  aria-label="项目治理二级导航"
-                  className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4"
-                >
-                  {govNavGroups.map((group) => (
-                    <div key={group.label} className="flex flex-col gap-1">
-                      <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                        {group.label}
-                      </div>
-                      {group.items.map((item) => {
+                    {govNavGroups
+                      .flatMap((g) => g.items)
+                      .map((item) => {
                         const active =
                           route.section === "governance" &&
                           route.govView === item.key;
                         return (
-                          <Button
-                            key={item.key}
-                            variant="ghost"
-                            className={cn(
-                              "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                              active &&
-                                "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
-                            )}
-                            onClick={() => navigateGovView(item.key)}
-                          >
-                            {item.icon}
-                            <span className="truncate">{item.label}</span>
-                          </Button>
+                          <Tooltip key={item.key}>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={item.label}
+                                  className={cn(
+                                    "size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+                                    active &&
+                                      "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                                  )}
+                                  onClick={() => navigateGovView(item.key)}
+                                >
+                                  {item.icon}
+                                </Button>
+                              }
+                            />
+                            <TooltipContent side="right">
+                              {item.label}
+                            </TooltipContent>
+                          </Tooltip>
                         );
                       })}
-                    </div>
-                  ))}
-                </nav>
+                  </nav>
+                )}
 
-                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
-                  {renderSidebarUserMenu(false)}
+                <div className="flex flex-col items-center gap-1.5 border-t border-[#262626] pt-2.5">
+                  {renderSidebarUserMenu(true)}
                   <ConnectionPopover
                     tone="sidebar"
+                    compact
                     health={health}
                     healthError={healthError}
                     checkingHealth={checkingHealth}
+                    lastCheckedAt={healthCheckedAt}
                     onRecheck={() => void runHealthCheck()}
                     onOpenSystemMonitor={openSystemMonitor}
                   />
                 </div>
-              </>
+              </div>
+            ) : (
+              renderExpandedSidebar(false)
             )}
-          </div>
-        </aside>
+          </aside>
+
+          <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
+            <SheetContent
+              side="left"
+              showCloseButton={false}
+              data-chrome="dark"
+              className="w-[260px] gap-0 border-r border-[#262626] bg-[#0F0F10] p-0 text-sidebar-foreground sm:max-w-[260px]"
+            >
+              <SheetTitle className="sr-only">项目导航栏</SheetTitle>
+              <SheetDescription className="sr-only">
+                切换项目空间与控制台功能模块
+              </SheetDescription>
+              {renderExpandedSidebar(true)}
+            </SheetContent>
+          </Sheet>
+        </>
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
-        {!isImmersive && (
-          <div className="hidden h-[52px] shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
+        {!isImmersive && route.section === "chat" && !route.shareToken && (
+          <div className="hidden h-11 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
             <Button
               variant="ghost"
               size="icon-sm"
-              onClick={() => setSidebarOpen(true)}
+              onClick={openMobileNav}
               aria-label="打开项目导航栏"
             >
               <Menu size={18} aria-hidden="true" />
             </Button>
-            <span className="truncate text-[14px] font-semibold text-[#0F0F10]">
-              {mobileBarTitle}
+            <span className="truncate text-[13.5px] font-semibold text-[#0F0F10]">
+              {activeWorkspace?.name ?? "跨库智能问答"}
             </span>
             <span className="size-7" aria-hidden="true" />
           </div>
         )}
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-          <ErrorBoundary
-            resetKey={`${route.section}:${activeWsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
-          >
-            <Suspense fallback={<ViewLoadingFallback />}>
-              {route.section === "account" ? (
-                <AccountView
-                  config={config}
-                  onBackToWorkspace={() =>
-                    navigate({ section: "kbs", wsId: activeWsId })
-                  }
-                  onSignedOut={() => {
-                    if (auth.status?.authRequired) {
-                      navigate({ section: "login" }, true);
+          <MobileNavProvider onOpen={isImmersive ? null : openMobileNav}>
+            <ErrorBoundary
+              resetKey={`${route.section}:${activeWsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
+            >
+              <Suspense fallback={<ViewLoadingFallback />}>
+                {route.section === "account" ? (
+                  <AccountView
+                    config={config}
+                    onBackToWorkspace={() =>
+                      navigate({ section: "kbs", wsId: activeWsId })
                     }
-                  }}
-                  onNotify={notify}
-                />
-              ) : route.section === "kbs" ? (
-                <KnowledgeBaseListView
-                  config={config}
-                  workspace={activeWorkspace}
-                  refreshTick={overviewTick}
-                  onOpenCreateKb={() => {
-                    if (!canCreateKb) {
-                      notify("当前角色没有创建知识库的权限", "error");
-                      return;
-                    }
-                    setCreateKbOpen(true);
-                  }}
-                  onEnterKb={(kbId, view) =>
-                    navigate({
-                      section: "kb",
-                      wsId: activeWsId,
-                      kbId,
-                      kbView: view ?? "wiki",
-                    })
-                  }
-                  onKbsChanged={reloadKbs}
-                  onNotify={notify}
-                />
-              ) : route.section === "kb" ? (
-                activeDetailKb ? (
-                  <KnowledgeBaseDetailView
+                    onSignedOut={() => {
+                      if (auth.status?.authRequired) {
+                        navigate({ section: "login" }, true);
+                      }
+                    }}
+                    onNotify={notify}
+                  />
+                ) : route.section === "kbs" ? (
+                  <KnowledgeBaseListView
                     config={config}
                     workspace={activeWorkspace}
-                    kb={activeDetailKb}
-                    kbStats={{
-                      pageCount: kbMeta.pageCount,
-                      sourceCount: kbMeta.sourceCount,
+                    refreshTick={overviewTick}
+                    onOpenCreateKb={() => {
+                      if (!canCreateKb) {
+                        notify("当前角色没有创建知识库的权限", "error");
+                        return;
+                      }
+                      setCreateKbOpen(true);
                     }}
-                    activeView={route.kbView}
-                    requestedPage={route.page}
-                    requestedSection={route.pageSection}
-                    immersive={isImmersive}
-                    onToggleImmersive={() =>
-                      setImmersiveReader((prev) => !prev)
-                    }
-                    onNavigateView={navigateKbView}
-                    onOpenGovernanceApiKeys={() =>
-                      navigate({
-                        section: "governance",
-                        wsId: activeWsId,
-                        govView: "api-keys",
-                      })
-                    }
-                    onOpenWikiPage={(page, section) =>
+                    onEnterKb={(kbId, view) =>
                       navigate({
                         section: "kb",
                         wsId: activeWsId,
-                        kbId: activeDetailKb.id,
-                        kbView: "wiki",
-                        page,
-                        pageSection: section,
+                        kbId,
+                        kbView: view ?? "wiki",
                       })
                     }
-                    onSyncWikiPath={(pagePath) => {
-                      if (route.page === pagePath) return;
-                      navigate(
-                        {
+                    onKbsChanged={reloadKbs}
+                    onNotify={notify}
+                  />
+                ) : route.section === "kb" ? (
+                  activeDetailKb ? (
+                    <KnowledgeBaseDetailView
+                      config={config}
+                      workspace={activeWorkspace}
+                      kb={activeDetailKb}
+                      kbStats={{
+                        pageCount: kbMeta.pageCount,
+                        sourceCount: kbMeta.sourceCount,
+                      }}
+                      activeView={route.kbView}
+                      requestedPage={route.page}
+                      requestedSection={route.pageSection}
+                      immersive={isImmersive}
+                      onToggleImmersive={() =>
+                        setImmersiveReader((prev) => !prev)
+                      }
+                      onNavigateView={navigateKbView}
+                      onOpenGovernanceApiKeys={() =>
+                        navigate({
+                          section: "governance",
+                          wsId: activeWsId,
+                          govView: "api-keys",
+                        })
+                      }
+                      onOpenWikiPage={(page, section) =>
+                        navigate({
                           section: "kb",
                           wsId: activeWsId,
                           kbId: activeDetailKb.id,
                           kbView: "wiki",
-                          page: pagePath,
-                        },
-                        !route.page,
-                      );
-                    }}
-                    onKbUpdated={async () => {
-                      await reloadKbs();
-                      refreshKbBadges();
-                    }}
-                    onKbDeleted={async () => {
-                      await reloadKbs();
-                      navigate({ section: "kbs", wsId: activeWsId });
-                    }}
-                    onBadgesChanged={refreshKbBadges}
-                    onNotify={notify}
-                  />
-                ) : (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
-                    <p className="m-0 text-sm text-[#6B7280]">
-                      正在加载知识库，或该知识库已不存在。
-                    </p>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        navigate({ section: "kbs", wsId: activeWsId })
+                          page,
+                          pageSection: section,
+                        })
                       }
-                    >
-                      返回知识库列表
-                    </Button>
-                  </div>
-                )
-              ) : route.section === "chat" ? (
-                <CrossKbChatView
-                  config={config}
-                  workspace={activeWorkspace}
-                  kbs={kbs}
-                  requestedKbId={route.kbId}
-                  requestedSessionId={route.sessionId}
-                  shareToken={route.shareToken}
-                  onSyncChatRoute={(next, replace) =>
-                    navigate(
-                      {
-                        section: "chat",
-                        wsId: activeWsId,
-                        kbId: next.kbId,
-                        sessionId: next.sessionId,
-                      },
-                      replace,
-                    )
-                  }
-                  onExitSharedView={() =>
-                    navigate({ section: "chat", wsId: activeWsId })
-                  }
-                  onJumpToCitation={openKbPageFromAnywhere}
-                  onJumpToKbJobs={(kbId) =>
-                    navigate({
-                      section: "kb",
-                      wsId: activeWsId,
-                      kbId,
-                      kbView: "jobs",
-                    })
-                  }
-                  onOpenCreateKb={() => {
-                    if (!canCreateKb) {
-                      notify("当前角色没有创建知识库的权限", "error");
-                      return;
-                    }
-                    setCreateKbOpen(true);
-                  }}
-                  onNotify={notify}
-                />
-              ) : route.section === "governance" ? (
-                canAccessGovernance ? (
-                  <ProjectGovernanceView
+                      onSyncWikiPath={(pagePath) => {
+                        if (route.page === pagePath) return;
+                        navigate(
+                          {
+                            section: "kb",
+                            wsId: activeWsId,
+                            kbId: activeDetailKb.id,
+                            kbView: "wiki",
+                            page: pagePath,
+                          },
+                          !route.page,
+                        );
+                      }}
+                      onKbUpdated={async () => {
+                        await reloadKbs();
+                        refreshKbBadges();
+                      }}
+                      onKbDeleted={async () => {
+                        await reloadKbs();
+                        navigate({ section: "kbs", wsId: activeWsId });
+                      }}
+                      onBadgesChanged={refreshKbBadges}
+                      onNotify={notify}
+                    />
+                  ) : loadingKbs ? (
+                    <PageShell>
+                      <PageHeader title="正在加载知识库..." />
+                      <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-8 py-8">
+                        <Skeleton className="h-7 w-56" />
+                        <Skeleton className="h-4 w-full" />
+                        <Skeleton className="h-4 w-5/6" />
+                        <Skeleton className="h-4 w-2/3" />
+                      </div>
+                    </PageShell>
+                  ) : (
+                    <PageShell>
+                      <PageHeader title="知识库不存在" />
+                      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
+                        <p className="m-0 text-sm text-[#6B7280]">
+                          未找到该知识库，可能已被删除或您没有访问权限。
+                        </p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            navigate({ section: "kbs", wsId: activeWsId })
+                          }
+                        >
+                          返回知识库体系
+                        </Button>
+                      </div>
+                    </PageShell>
+                  )
+                ) : route.section === "chat" ? (
+                  <CrossKbChatView
                     config={config}
                     workspace={activeWorkspace}
                     kbs={kbs}
-                    activeView={route.govView}
-                    onWorkspaceUpdated={reloadWorkspaces}
-                    onWorkspaceDeleted={async () => {
-                      await reloadWorkspaces();
-                      const remaining = workspaces.filter(
-                        (w) => w.id !== activeWorkspace?.id,
-                      );
+                    requestedKbId={route.kbId}
+                    requestedSessionId={route.sessionId}
+                    shareToken={route.shareToken}
+                    onSyncChatRoute={(next, replace) =>
                       navigate(
                         {
-                          section: "kbs",
-                          wsId: remaining[0]?.id ?? "ws-default",
+                          section: "chat",
+                          wsId: activeWsId,
+                          kbId: next.kbId,
+                          sessionId: next.sessionId,
                         },
-                        true,
-                      );
+                        replace,
+                      )
+                    }
+                    onExitSharedView={() =>
+                      navigate({ section: "chat", wsId: activeWsId })
+                    }
+                    onJumpToCitation={openKbPageFromAnywhere}
+                    onJumpToKbJobs={(kbId) =>
+                      navigate({
+                        section: "kb",
+                        wsId: activeWsId,
+                        kbId,
+                        kbView: "jobs",
+                      })
+                    }
+                    onOpenCreateKb={() => {
+                      if (!canCreateKb) {
+                        notify("当前角色没有创建知识库的权限", "error");
+                        return;
+                      }
+                      setCreateKbOpen(true);
                     }}
                     onNotify={notify}
                   />
+                ) : route.section === "governance" ? (
+                  canAccessGovernance ? (
+                    <ProjectGovernanceView
+                      config={config}
+                      workspace={activeWorkspace}
+                      kbs={kbs}
+                      activeView={route.govView}
+                      onWorkspaceUpdated={async () => {
+                        await reloadWorkspaces();
+                      }}
+                      onWorkspaceDeleted={async () => {
+                        const deletedId = activeWorkspace?.id;
+                        const freshList = await reloadWorkspaces();
+                        const nextWs =
+                          freshList.find((w) => w.id !== deletedId) ??
+                          freshList[0];
+                        if (nextWs) {
+                          navigate({ section: "kbs", wsId: nextWs.id }, true);
+                        }
+                      }}
+                      onNotify={notify}
+                    />
+                  ) : (
+                    <PageShell>
+                      <PageHeader
+                        icon={<Shield size={16} />}
+                        title="项目治理"
+                      />
+                      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
+                        <p className="m-0 text-sm text-[#6B7280]">
+                          当前角色没有项目治理权限，请联系项目管理员。
+                        </p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            navigate({ section: "kbs", wsId: activeWsId })
+                          }
+                        >
+                          返回知识库体系
+                        </Button>
+                      </div>
+                    </PageShell>
+                  )
                 ) : (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
-                    <p className="m-0 text-sm text-[#6B7280]">
-                      当前角色没有项目治理权限，请联系项目管理员。
-                    </p>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        navigate({ section: "kbs", wsId: activeWsId })
-                      }
-                    >
-                      返回知识库体系
-                    </Button>
-                  </div>
-                )
-              ) : (
-                <SystemMonitorView
-                  config={config}
-                  health={health}
-                  healthError={healthError}
-                  checkingHealth={checkingHealth}
-                  onSaveConfig={onSaveConfig}
-                  onRecheckHealth={() => void runHealthCheck()}
-                />
-              )}
-            </Suspense>
-          </ErrorBoundary>
+                  <SystemMonitorView
+                    config={config}
+                    health={health}
+                    healthError={healthError}
+                    checkingHealth={checkingHealth}
+                    lastCheckedAt={healthCheckedAt}
+                    onSaveConfig={onSaveConfig}
+                    onRecheckHealth={() => void runHealthCheck()}
+                  />
+                )}
+              </Suspense>
+            </ErrorBoundary>
+          </MobileNavProvider>
         </main>
       </div>
 
@@ -2013,7 +2116,7 @@ function AppContent({
             </div>
             <DialogClose
               aria-label="关闭新建项目弹窗"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
             >
               <X size={15} aria-hidden="true" />
             </DialogClose>
@@ -2033,6 +2136,7 @@ function AppContent({
               {PROJECT_PRESETS.map((preset) => (
                 <Button
                   key={preset}
+                  type="button"
                   variant="outline"
                   size="xs"
                   className="h-6 rounded-full px-2.5 text-[11.5px] font-normal text-[#4B5563]"
@@ -2054,6 +2158,7 @@ function AppContent({
             ) : (
               <div>
                 <Button
+                  type="button"
                   variant="ghost"
                   size="xs"
                   className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
@@ -2065,7 +2170,9 @@ function AppContent({
               </div>
             )}
             <div className="mt-1 flex items-center justify-end gap-2">
-              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+              <DialogClose
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+              >
                 取消
               </DialogClose>
               <Button type="submit" size="sm" disabled={creatingProject}>
@@ -2090,7 +2197,7 @@ function AppContent({
             </div>
             <DialogClose
               aria-label="关闭新建知识库弹窗"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
             >
               <X size={15} aria-hidden="true" />
             </DialogClose>
@@ -2103,6 +2210,7 @@ function AppContent({
                 return (
                   <Button
                     key={scene.label}
+                    type="button"
                     variant={active ? "secondary" : "outline"}
                     size="xs"
                     className={cn(
@@ -2189,6 +2297,7 @@ function AppContent({
             ) : (
               <div>
                 <Button
+                  type="button"
                   variant="ghost"
                   size="xs"
                   className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
@@ -2200,7 +2309,9 @@ function AppContent({
               </div>
             )}
             <div className="mt-1 flex items-center justify-end gap-2">
-              <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+              <DialogClose
+                className={buttonVariants({ variant: "ghost", size: "sm" })}
+              >
                 取消
               </DialogClose>
               <Button type="submit" size="sm" disabled={creatingKb}>

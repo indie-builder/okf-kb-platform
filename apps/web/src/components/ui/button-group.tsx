@@ -1,8 +1,8 @@
+import { type RenderProp, renderElement } from "@ui-sdk/react/primitive";
 import { cva, type VariantProps } from "class-variance-authority";
-import { cn } from "@/lib/utils";
-import { Slot } from "radix-ui";
-
+import * as React from "react";
 import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 
 const buttonGroupVariants = cva(
   "flex w-fit items-stretch has-[>[data-slot=button-group]]:gap-2 [&>*]:focus-visible:relative [&>*]:focus-visible:z-10 has-[select[aria-hidden=true]:last-child]:[&>[data-slot=select-trigger]:last-of-type]:rounded-r-md [&>[data-slot=select-trigger]:not([class*='w-'])]:w-fit [&>input]:flex-1",
@@ -40,20 +40,28 @@ function ButtonGroup({
 function ButtonGroupText({
   className,
   asChild = false,
+  render,
+  children,
   ...props
 }: React.ComponentProps<"div"> & {
   asChild?: boolean;
+  render?: RenderProp;
 }) {
-  const Comp = asChild ? Slot.Root : "div";
+  const mergedClassName = cn(
+    "flex items-center gap-2 rounded-md border bg-muted px-4 text-sm font-medium shadow-xs [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
+    className,
+  );
+  const useAsChild = asChild && !render && React.isValidElement(children);
 
-  return (
-    <Comp
-      className={cn(
-        "flex items-center gap-2 rounded-md border bg-muted px-4 text-sm font-medium shadow-xs [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
-        className,
-      )}
-      {...props}
-    />
+  return renderElement(
+    "div",
+    {
+      ...props,
+      "data-slot": "button-group-text",
+      className: mergedClassName,
+      ...(useAsChild ? {} : { children }),
+    },
+    render ?? (useAsChild ? children : undefined),
   );
 }
 

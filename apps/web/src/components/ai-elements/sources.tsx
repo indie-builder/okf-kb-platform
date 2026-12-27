@@ -2,14 +2,19 @@
 
 import {
   Collapsible,
-  CollapsibleContent,
+  CollapsiblePanel as CollapsibleContent,
   CollapsibleTrigger,
-} from "@/components/ui/collapsible";
+} from "@ui-sdk/react/collapsible";
 import { cn } from "@/lib/utils";
 import { BookIcon, ChevronDownIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 
-export type SourcesProps = ComponentProps<typeof Collapsible>;
+export type SourcesProps = Omit<
+  ComponentProps<typeof Collapsible>,
+  "className"
+> & {
+  className?: string;
+};
 
 export const Sources = ({ className, ...props }: SourcesProps) => (
   <Collapsible
@@ -18,7 +23,11 @@ export const Sources = ({ className, ...props }: SourcesProps) => (
   />
 );
 
-export type SourcesTriggerProps = ComponentProps<typeof CollapsibleTrigger> & {
+export type SourcesTriggerProps = Omit<
+  ComponentProps<typeof CollapsibleTrigger>,
+  "className"
+> & {
+  className?: string;
   count: number;
 };
 
@@ -41,7 +50,12 @@ export const SourcesTrigger = ({
   </CollapsibleTrigger>
 );
 
-export type SourcesContentProps = ComponentProps<typeof CollapsibleContent>;
+export type SourcesContentProps = Omit<
+  ComponentProps<typeof CollapsibleContent>,
+  "className"
+> & {
+  className?: string;
+};
 
 export const SourcesContent = ({
   className,
@@ -50,7 +64,7 @@ export const SourcesContent = ({
   <CollapsibleContent
     className={cn(
       "mt-3 flex w-fit flex-col gap-2",
-      "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
+      "data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 outline-none data-[closed]:animate-out data-[open]:animate-in",
       className,
     )}
     {...props}

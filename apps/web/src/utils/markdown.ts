@@ -162,7 +162,7 @@ export function slugifyHeading(text: string): string {
     .replace(/^-|-$/g, "");
 }
 
-function isSafeUrl(href: string): boolean {
+export function isSafeUrl(href: string): boolean {
   const trimmed = href.trim().toLowerCase();
   if (!trimmed) return false;
   if (
@@ -329,11 +329,18 @@ const sharedHtmlMarked = new Marked({
   renderer: htmlRenderer,
 });
 
+export function prepareMarkdownBody(
+  markdown: string,
+  options?: RenderMarkdownOptions,
+): string {
+  return stripDuplicateLeadingBlocks(stripFrontmatter(markdown), options);
+}
+
 export function renderMarkdownHtml(
   markdown: string,
   options?: RenderMarkdownOptions,
 ): string {
-  const body = stripDuplicateLeadingBlocks(stripFrontmatter(markdown), options);
+  const body = prepareMarkdownBody(markdown, options);
   activeHtmlSlugs = new Map();
   try {
     const output = sharedHtmlMarked.parse(body, { async: false });
@@ -387,6 +394,14 @@ export function formatRelativeTime(iso?: string): string {
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return iso;
   const diffSec = Math.floor((Date.now() - time) / 1000);
+  if (diffSec < -10) {
+    const aheadSec = -diffSec;
+    if (aheadSec < 60) return "1 分钟内";
+    if (aheadSec < 3600) return `${Math.floor(aheadSec / 60)} 分钟后`;
+    if (aheadSec < 86400) return `${Math.floor(aheadSec / 3600)} 小时后`;
+    if (aheadSec < 86400 * 30) return `${Math.floor(aheadSec / 86400)} 天后`;
+    return new Date(time).toLocaleDateString("zh-CN");
+  }
   if (diffSec < 60) return "刚刚";
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
