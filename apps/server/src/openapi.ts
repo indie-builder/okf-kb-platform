@@ -954,6 +954,21 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           },
         },
       },
+      "/api/v1/chat": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Vercel AI SDK UI Message Stream chat endpoint wrapping Claude Agent SDK Q&A (viewer+)",
+          responses: {
+            "200": {
+              description:
+                "SSE UI Message Stream (x-vercel-ai-ui-message-stream: v1)",
+            },
+            "400": errorResponse,
+            "403": errorResponse,
+          },
+        },
+      },
       "/api/v1/connectors/plugins": {
         get: {
           tags: ["External Sync"],

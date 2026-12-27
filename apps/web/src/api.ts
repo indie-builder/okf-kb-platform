@@ -18,9 +18,6 @@ import type {
   GroundingIssue,
   HealthReadyResponse,
   HealthResponse,
-  KbAskMessage,
-  KbAskStreamEvent,
-  KbCitation,
   KbClaimsResponse,
   KbReadResponse,
   KbSearchMode,
@@ -854,134 +851,14 @@ export async function readKbSections(
   });
 }
 
-function parseSseDataBlock(block: string): KbAskStreamEvent | null {
-  const dataLines = block
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trimStart());
-  if (dataLines.length === 0) return null;
-  const raw = dataLines.join("\n").trim();
-  if (!raw || raw === "[DONE]") return null;
-  return JSON.parse(raw) as KbAskStreamEvent;
-}
-
-export async function streamAsk(
-  config: ApiConfig,
-  input: {
-    kbId?: string;
-    kbIds?: string[];
-    workspaceId?: string;
-    question: string;
-    conversationHistory?: KbAskMessage[];
-  },
-  onEvent: (event: KbAskStreamEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  const url = `${resolveBaseUrl(config)}/api/v1/ask`;
-  const effectiveKbIds =
-    input.kbIds && input.kbIds.length > 0
-      ? input.kbIds
-      : input.kbId
-        ? [input.kbId]
-        : undefined;
-  const payload: Record<string, unknown> = {
-    workspaceId: input.workspaceId,
-    question: input.question,
-    stream: true,
-    conversationHistory: input.conversationHistory,
+export function getChatEndpointConfig(config: ApiConfig): {
+  api: string;
+  headers: Record<string, string>;
+} {
+  return {
+    api: `${resolveBaseUrl(config)}/api/v1/chat`,
+    headers: buildHeaders(config),
   };
-  if (effectiveKbIds && effectiveKbIds.length === 1) {
-    payload.kbId = effectiveKbIds[0];
-    payload.kbIds = effectiveKbIds;
-  } else if (effectiveKbIds && effectiveKbIds.length > 1) {
-    payload.kbIds = effectiveKbIds;
-  }
-  const response = await fetch(url, {
-    method: "POST",
-    signal,
-    headers: buildHeaders(config, {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    }),
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    let parsed: unknown = text;
-    if (text.startsWith("{")) parsed = JSON.parse(text) as unknown;
-    const info = extractErrorInfo(
-      parsed,
-      `Ask request failed (${response.status})`,
-      response.headers.get("x-request-id"),
-      response.headers.get("traceparent"),
-    );
-    throw new ApiClientError(response.status, info.message, {
-      code: info.code,
-      requestId: info.requestId,
-      traceId: info.traceId,
-      details: info.details,
-    });
-  }
-
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.includes("application/json") || !response.body) {
-    const json = (await response.json()) as {
-      answer?: string;
-      citations?: KbCitation[];
-      mode?: "claude-agent-sdk" | "extractive-fallback";
-      toolCalls?: Array<{
-        tool: string;
-        input: Record<string, unknown>;
-        summary?: string;
-      }>;
-    };
-    if (Array.isArray(json.toolCalls)) {
-      json.toolCalls.forEach((call) => {
-        onEvent({ type: "tool_call", tool: call.tool, input: call.input });
-        if (call.summary) {
-          onEvent({
-            type: "tool_result",
-            tool: call.tool,
-            summary: call.summary,
-          });
-        }
-      });
-    }
-    if (json.answer) onEvent({ type: "delta", text: json.answer });
-    if (json.citations?.length) {
-      onEvent({ type: "citations", citations: json.citations });
-    }
-    onEvent({
-      type: "done",
-      answer: json.answer ?? "",
-      citations: json.citations ?? [],
-      mode: json.mode ?? "extractive-fallback",
-    });
-    return;
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  for (;;) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    buffer += decoder.decode(chunk.value, { stream: true });
-    const parts = buffer.split(/\r?\n\r?\n/);
-    buffer = parts.pop() ?? "";
-    for (const part of parts) {
-      const event = parseSseDataBlock(part);
-      if (event) onEvent(event);
-    }
-  }
-
-  const trailing = buffer + decoder.decode();
-  if (trailing.trim()) {
-    const event = parseSseDataBlock(trailing);
-    if (event) onEvent(event);
-  }
 }
 
 export async function listConnectorPlugins(

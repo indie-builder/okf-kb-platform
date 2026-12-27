@@ -185,6 +185,7 @@ export async function createServerRuntime(
         "Retry-After",
         "Mcp-Session-Id",
         "MCP-Protocol-Version",
+        "x-vercel-ai-ui-message-stream",
       ],
     }),
   );

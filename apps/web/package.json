@@ -10,9 +10,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ai-sdk/react": "^4.0.217",
     "@okf-kb/shared": "workspace:*",
     "@ui-sdk/core": "^0.1.0-beta.26",
     "@ui-sdk/react": "^0.1.0-beta.26",
+    "ai": "^7.1.21",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.96.0",

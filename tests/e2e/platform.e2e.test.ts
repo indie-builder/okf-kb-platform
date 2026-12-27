@@ -1794,6 +1794,36 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
         );
         expect(delRes.exitCode).toBe(0);
       }
+
+      const chatRes = await fetch(`${baseUrl}/api/v1/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${DEV_API_KEY}`,
+        },
+        body: JSON.stringify({
+          workspaceId: "ws-default",
+          kbIds: [syncKbId],
+          messages: [
+            {
+              id: "e2e-u1",
+              role: "user",
+              parts: [{ type: "text", text: "What is the Clearing Window?" }],
+            },
+          ],
+        }),
+      });
+      expect(chatRes.status).toBe(200);
+      expect(chatRes.headers.get("x-vercel-ai-ui-message-stream")).toBe("v1");
+      const chatStreamText = await chatRes.text();
+      expect(chatStreamText).toContain('"type":"start"');
+      expect(chatStreamText).toContain('"type":"tool-input-available"');
+      expect(chatStreamText).toContain('"type":"tool-output-available"');
+      expect(chatStreamText).toContain('"type":"text-delta"');
+      expect(chatStreamText).toContain('"type":"data-citations"');
+      expect(chatStreamText).toContain('"type":"source-document"');
+      expect(chatStreamText).toContain('"type":"data-meta"');
+      expect(chatStreamText).toContain('"type":"finish"');
     } finally {
       mockUpstream.stop(true);
     }
