@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -104,6 +105,16 @@ export async function createServerRuntime(
   const storageManager = new StorageManager(config.dataDir, objectStore);
   const jobQueue = new JobQueue(config.redisUrl);
   await jobQueue.init();
+  if (jobQueue.isRedisConfigured()) {
+    storageManager.attachRedisSync({
+      get: (kbId) => jobQueue.getRedisHeadSha(kbId),
+      set: (kbId, sha) => jobQueue.publishHeadSha(kbId, sha),
+      del: (kbId) => jobQueue.deleteRedisHeadSha(kbId),
+    });
+    await jobQueue.subscribeHeadShaInvalidation((kbId, sha) => {
+      storageManager.applyRemoteHeadSha(kbId, sha);
+    });
+  }
   authService.setRedisProvider(() => jobQueue.getRedisClient());
   const cache = new TieredCache({
     maxEntries: config.cacheMaxEntries,
@@ -168,6 +179,15 @@ export async function createServerRuntime(
       jobQueue,
       logger,
       pollMs: config.workerPollMs,
+      compileJobStaleSec: config.compileJobStaleSec,
+      onRecoverStaleJobs: (staleBeforeIso) =>
+        db.recoverStaleRunningJobs(
+          staleBeforeIso ??
+            new Date(
+              Date.now() - config.compileJobStaleSec * 1000,
+            ).toISOString(),
+          "Recovered stale running compile job after worker interruption",
+        ),
     });
     kbService.setOnLocalJobQueued(() => {
       void worker?.pollOnce();
@@ -204,6 +224,7 @@ export async function createServerRuntime(
         "Content-Type",
         "Authorization",
         "X-API-Key",
+        "X-Metrics-Token",
         "X-OKF-KB-Id",
         "X-OKF-MCP-Profile",
         "X-Request-Id",
@@ -360,6 +381,38 @@ export async function createServerRuntime(
 
   app.get("/docs", (c) => c.html(renderOpenApiDocsHtml()));
 
+  if (config.metricsEnabled) {
+    app.get("/metrics", (c) => {
+      if (config.metricsToken) {
+        const authHeader = c.req.header("authorization") ?? "";
+        const bearerMatch = /^Bearer\s+(.+)$/iu.exec(authHeader.trim());
+        const presented =
+          bearerMatch?.[1]?.trim() ??
+          c.req.header("x-metrics-token")?.trim() ??
+          "";
+        if (!presented || !constantTimeEqual(presented, config.metricsToken)) {
+          const requestId = c.get("requestId");
+          const traceId = c.get("traceId");
+          return c.json(
+            {
+              error: {
+                code: "unauthorized",
+                message: "Invalid or missing metrics token.",
+                ...(requestId ? { requestId } : {}),
+                ...(traceId ? { traceId } : {}),
+              },
+            },
+            401,
+          );
+        }
+      }
+      return c.body(metrics.toPrometheusText(), 200, {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+    });
+  }
+
   const bodySizeMiddleware = createBodySizeLimitMiddleware({
     maxJsonBodyBytes: config.maxJsonBodyBytes,
     maxUploadBytes: config.maxUploadBytes,
@@ -424,6 +477,15 @@ export async function createServerRuntime(
       metrics.flushAndStop(logger);
     },
   };
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  if (aBuf.length !== bBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(aBuf, bBuf);
 }
 
 async function checkDocreaderHealth(

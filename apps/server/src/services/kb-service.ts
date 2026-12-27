@@ -67,6 +67,7 @@ import {
   type BatchReadItemResult,
   type BatchReadRequest,
   type BatchReadResponse,
+  type ChatFeedback,
   type ChatProfileBadge,
   type CheckDiffChangedFile,
   type CheckDiffRequest,
@@ -79,6 +80,7 @@ import {
   type ContextPackRequest,
   type ContextPackResponse,
   type CreateApiKeyInput,
+  type CreateKbFaqInput,
   type CreateKnowledgeBaseInput,
   type CreateProposalInput,
   type CreateWorkspaceInput,
@@ -92,6 +94,8 @@ import {
   type InspectedClaim,
   type KbAskStreamEvent,
   type KbCitation,
+  type KbFaq,
+  type KbFaqListResponse,
   type KbPlanPageEntry,
   type KbProposal,
   type KbProposalListResponse,
@@ -117,11 +121,14 @@ import {
   RETRIEVAL_LIMITS,
   type ReviewProposalInput,
   type TransferOwnershipInput,
+  type UpdateKbFaqInput,
   type UpdateKnowledgeBaseInput,
   type UpdateWorkspaceInput,
+  type UsageEventKind,
   type Workspace,
   type WorkspaceInvitation,
   type WorkspaceMember,
+  type WorkspaceUsageSummary,
 } from "@okf-kb/shared";
 import type { ServerConfig } from "../config.js";
 import { fetchSourceContent } from "../connectors/index.js";
@@ -164,6 +171,7 @@ import {
   errorMessage,
   forbidden,
   notFound,
+  tooManyRequests,
 } from "./errors.js";
 import {
   canGrantPermissions,
@@ -340,6 +348,16 @@ export interface FactSweepResponse {
   createdProposals: FactSweepCreatedProposal[];
 }
 
+export interface CreateFaqFromFeedbackInput {
+  feedbackId: string;
+  question?: string;
+  answer: string;
+  similarQuestions?: string[];
+  sourcePage?: string;
+  tags?: string[];
+  resolveFeedback?: boolean;
+}
+
 export class KbService {
   readonly db: DatabaseStore;
   readonly config: ServerConfig;
@@ -417,6 +435,331 @@ export class KbService {
 
   setOnLocalJobQueued(handler: () => void): void {
     this.onLocalJobQueued = handler;
+  }
+
+  async recordUsageBestEffort(
+    workspaceId: string,
+    kbId: string | null | undefined,
+    kind: UsageEventKind,
+    inputTokens: number,
+    outputTokens: number,
+    model?: string | null,
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
+    const safeInput = Math.max(0, Math.round(inputTokens));
+    const safeOutput = Math.max(0, Math.round(outputTokens));
+    const totalTokens = safeInput + safeOutput;
+    this.metrics?.recordTokens(kind, totalTokens);
+    await this.db
+      .recordUsageEvent({
+        id: `usg_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+        workspaceId,
+        kbId: kbId ?? null,
+        kind,
+        model: model ?? null,
+        inputTokens: safeInput,
+        outputTokens: safeOutput,
+        totalTokens,
+        metadata,
+        createdAt: new Date().toISOString(),
+      })
+      .catch(() => undefined);
+  }
+
+  async assertWorkspaceTokenQuota(workspaceId: string): Promise<void> {
+    const monthlyQuotaTokens = this.config.workspaceMonthlyTokenQuota;
+    if (monthlyQuotaTokens <= 0) return;
+    const sinceIso = new Date(
+      Date.now() - 30 * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    const summary = await this.db.getWorkspaceUsageSummary({
+      workspaceId,
+      sinceIso,
+      periodDays: 30,
+      monthlyQuotaTokens,
+    });
+    if (summary.quotaExceeded) {
+      throw tooManyRequests("Workspace monthly token quota exceeded");
+    }
+  }
+
+  async getWorkspaceUsage(
+    auth: AuthActor,
+    workspaceId: string,
+    days?: number,
+  ): Promise<WorkspaceUsageSummary> {
+    await this.authService.assertWorkspacePermission(
+      auth,
+      workspaceId,
+      "kb:read",
+    );
+    const workspace = await this.db.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw notFound(`Workspace "${workspaceId}" not found.`);
+    }
+    const periodDays = Math.min(365, Math.max(1, Math.trunc(days ?? 30)));
+    const sinceIso = new Date(
+      Date.now() - periodDays * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    return this.db.getWorkspaceUsageSummary({
+      workspaceId,
+      sinceIso,
+      periodDays,
+      monthlyQuotaTokens: this.config.workspaceMonthlyTokenQuota,
+    });
+  }
+
+  private assertKbPageLimit(kb: KnowledgeBase, pageExists: boolean): void {
+    if (this.config.kbMaxPages <= 0 || pageExists) return;
+    const currentCount = kb.pageCount ?? 0;
+    if (currentCount >= this.config.kbMaxPages) {
+      throw new AppError(
+        422,
+        "unprocessable_entity",
+        "Knowledge base page limit reached",
+        {
+          kbId: kb.id,
+          pageCount: currentCount,
+          maxPages: this.config.kbMaxPages,
+        },
+      );
+    }
+  }
+
+  async listFaqs(
+    auth: AuthActor,
+    kbId: string,
+    params: {
+      enabledOnly?: boolean;
+      q?: string;
+      page?: number;
+      pageSize?: number;
+    } = {},
+  ): Promise<KbFaqListResponse> {
+    await this.requireKbPermission(auth, kbId, "kb:read");
+    const page = Math.max(1, Math.trunc(params.page ?? 1));
+    const pageSize = Math.min(
+      100,
+      Math.max(1, Math.trunc(params.pageSize ?? 20)),
+    );
+    const { items, total } = await this.db.listKbFaqs({
+      kbId,
+      enabledOnly: params.enabledOnly,
+      q: params.q,
+      page,
+      pageSize,
+    });
+    return {
+      items,
+      pagination: buildPaginationMeta(total, (page - 1) * pageSize, pageSize),
+    };
+  }
+
+  async createFaq(
+    auth: AuthActor,
+    kbId: string,
+    input: CreateKbFaqInput,
+  ): Promise<{ faq: KbFaq }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const principal = toPrincipal(auth);
+    const now = new Date().toISOString();
+    const faq: KbFaq = {
+      id: `faq_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+      kbId: kb.id,
+      workspaceId: kb.workspaceId,
+      question: input.question.trim(),
+      similarQuestions: (input.similarQuestions ?? [])
+        .map((q) => q.trim())
+        .filter(Boolean),
+      answer: input.answer.trim(),
+      sourcePage: input.sourcePage?.trim() || null,
+      tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
+      enabled: input.enabled ?? true,
+      hitCount: 0,
+      createdBy:
+        principal.email ?? principal.userId ?? principal.actorName ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const created = await this.db.createKbFaq(faq);
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "faq.create",
+      "kb_faq",
+      created.id,
+      { kbId: kb.id, question: created.question },
+      resolved,
+    );
+    return { faq: created };
+  }
+
+  async updateFaq(
+    auth: AuthActor,
+    kbId: string,
+    faqId: string,
+    input: UpdateKbFaqInput,
+  ): Promise<{ faq: KbFaq }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const patch: Partial<KbFaq> = {
+      updatedAt: new Date().toISOString(),
+      ...(input.question !== undefined
+        ? { question: input.question.trim() }
+        : {}),
+      ...(input.similarQuestions !== undefined
+        ? {
+            similarQuestions: input.similarQuestions
+              .map((q) => q.trim())
+              .filter(Boolean),
+          }
+        : {}),
+      ...(input.answer !== undefined ? { answer: input.answer.trim() } : {}),
+      ...(input.sourcePage !== undefined
+        ? { sourcePage: input.sourcePage ? input.sourcePage.trim() : null }
+        : {}),
+      ...(input.tags !== undefined
+        ? { tags: input.tags.map((t) => t.trim()).filter(Boolean) }
+        : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+    };
+    const updated = await this.db.updateKbFaq(kbId, faqId, patch);
+    if (!updated) {
+      throw notFound(`FAQ "${faqId}" not found.`);
+    }
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "faq.update",
+      "kb_faq",
+      faqId,
+      { kbId, fields: Object.keys(input) },
+      resolved,
+    );
+    return { faq: updated };
+  }
+
+  async deleteFaq(
+    auth: AuthActor,
+    kbId: string,
+    faqId: string,
+  ): Promise<{ deleted: true }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const deleted = await this.db.deleteKbFaq(kbId, faqId);
+    if (!deleted) {
+      throw notFound(`FAQ "${faqId}" not found.`);
+    }
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "faq.delete",
+      "kb_faq",
+      faqId,
+      { kbId },
+      resolved,
+    );
+    return { deleted: true };
+  }
+
+  async createFaqFromFeedback(
+    auth: AuthActor,
+    kbId: string,
+    input: CreateFaqFromFeedbackInput,
+  ): Promise<{ faq: KbFaq; feedback: ChatFeedback }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const feedback = await this.db.getChatFeedbackById(input.feedbackId);
+    if (
+      !feedback ||
+      feedback.workspaceId !== kb.workspaceId ||
+      (feedback.targetKbId && feedback.targetKbId !== kb.id)
+    ) {
+      throw notFound(
+        `Feedback "${input.feedbackId}" not found in knowledge base "${kbId}".`,
+      );
+    }
+
+    let question = input.question?.trim() ?? "";
+    if (!question) {
+      const [message, sessionMessages, session] = await Promise.all([
+        this.db.getChatMessage(feedback.messageId),
+        this.db.listChatMessages(feedback.sessionId),
+        this.db.getChatSession(feedback.sessionId),
+      ]);
+      if (message?.parentMessageId) {
+        const parent = sessionMessages.find(
+          (item) => item.id === message.parentMessageId,
+        );
+        if (parent?.plainText?.trim()) {
+          question = parent.plainText.trim();
+        }
+      }
+      if (!question) {
+        const msgIdx = sessionMessages.findIndex(
+          (item) => item.id === feedback.messageId,
+        );
+        const searchPool =
+          msgIdx > 0 ? sessionMessages.slice(0, msgIdx) : sessionMessages;
+        const nearestUser = [...searchPool]
+          .reverse()
+          .find(
+            (item) => item.role === "user" && item.plainText.trim().length > 0,
+          );
+        if (nearestUser) {
+          question = nearestUser.plainText.trim();
+        }
+      }
+      if (!question && session?.title?.trim()) {
+        question = session.title.trim();
+      }
+    }
+
+    if (!question) {
+      throw badRequest(
+        "Unable to infer question from feedback; provide 'question' explicitly.",
+      );
+    }
+
+    const { faq } = await this.createFaq(auth, kbId, {
+      question,
+      answer: input.answer,
+      similarQuestions: input.similarQuestions,
+      sourcePage: input.sourcePage ?? feedback.targetPage ?? undefined,
+      tags: input.tags ?? feedback.tags,
+    });
+
+    let updatedFeedback: ChatFeedback = feedback;
+    if (input.resolveFeedback !== false) {
+      const now = new Date().toISOString();
+      const noteSuffix = `Resolved via FAQ ${faq.id}`;
+      const nextComment = feedback.comment?.trim()
+        ? `${feedback.comment.trim()} (${noteSuffix})`
+        : noteSuffix;
+      const persisted = await this.db.updateChatFeedbackGovernance(
+        feedback.targetKbId ?? kb.id,
+        feedback.id,
+        {
+          governanceStatus: "resolved",
+          comment: nextComment,
+          updatedAt: now,
+        },
+      );
+      if (persisted) {
+        updatedFeedback = persisted;
+      } else {
+        updatedFeedback = await this.db.upsertChatFeedback({
+          ...feedback,
+          targetKbId: feedback.targetKbId ?? kb.id,
+          governanceStatus: "resolved",
+          comment: nextComment,
+          updatedAt: now,
+        });
+      }
+    }
+
+    return { faq, feedback: updatedFeedback };
   }
 
   private async recordAudit(
@@ -1697,6 +2040,7 @@ export class KbService {
     const relative = normalizePagePath(input.path);
     const storage = await this.storageManager.initializeKbStorage(kbId);
     const exists = await storage.exists(relative);
+    this.assertKbPageLimit(kb, exists);
     const existingMarkdown = exists ? await storage.read(relative) : null;
 
     if (
@@ -2615,6 +2959,7 @@ export class KbService {
 
     const storage = await this.storageManager.initializeKbStorage(kbId);
     const exists = await storage.exists(proposal.path);
+    this.assertKbPageLimit(kb, exists);
     const currentVersionHash = exists
       ? new Bun.CryptoHasher("sha256")
           .update(await storage.read(proposal.path))
@@ -3139,6 +3484,8 @@ export class KbService {
             config,
             dataDir: this.config.dataDir,
             docreaderUrl: this.config.docreaderUrl,
+            docreaderAuthToken: this.config.docreaderAuthToken,
+            docreaderTimeoutMs: this.config.docreaderTimeoutMs,
             requestId: auth.requestId,
           }),
       );
@@ -3270,6 +3617,8 @@ export class KbService {
           config: existing.config,
           dataDir: this.config.dataDir,
           docreaderUrl: this.config.docreaderUrl,
+          docreaderAuthToken: this.config.docreaderAuthToken,
+          docreaderTimeoutMs: this.config.docreaderTimeoutMs,
           requestId: auth.requestId,
         });
 
@@ -3476,6 +3825,7 @@ export class KbService {
   ): Promise<CompileJob> {
     const resolved = await this.requireKbPermission(auth, kbId, "compile:run");
     const { kb } = resolved;
+    await this.assertWorkspaceTokenQuota(kb.workspaceId);
     if (params.resumeJobId) {
       const priorJob = await this.db.getCompileJob(params.resumeJobId);
       if (!priorJob) {
@@ -3826,6 +4176,8 @@ export class KbService {
         : [];
       const completedPaths = new Set<string>(checkpointCompletedPages);
       const producerActor = "okf-kb/compiler";
+      let compileInputTokens = 0;
+      let compileOutputTokens = 0;
 
       const ports: WikiCompilerPorts = {
         listSources: async () => descriptors,
@@ -3835,7 +4187,9 @@ export class KbService {
             throw new Error(`Source not found: ${sourceId}`);
           }
           const fullText = await reader();
-          return sliceSourceText(fullText, range);
+          const sliced = sliceSourceText(fullText, range);
+          compileInputTokens += estimateTokens(sliced);
+          return sliced;
         },
         listRepoFiles: (input) => repoExplorer.listRepoFiles(input),
         readRepoFile: (input) => repoExplorer.readRepoFile(input),
@@ -3858,6 +4212,7 @@ export class KbService {
             clean,
             resolveConceptTypeLabel(language),
           ).content;
+          compileOutputTokens += estimateTokens(repaired);
           await fsBackend.write(clean, repaired);
         },
         lintPage: async (pagePath, markdown) => {
@@ -4066,6 +4421,27 @@ export class KbService {
       this.metrics?.recordJobOutcome(
         "complete",
         Math.round((performance.now() - jobStart) * 100) / 100,
+      );
+      const fallbackInputChars = sources.reduce((sum, source) => {
+        const count = source.metadata.char_count;
+        return sum + (typeof count === "number" && count > 0 ? count : 0);
+      }, 0);
+      const estimatedInputTokens =
+        compileInputTokens > 0
+          ? compileInputTokens
+          : Math.ceil(fallbackInputChars / 4);
+      await this.recordUsageBestEffort(
+        kb.workspaceId,
+        kb.id,
+        "compile",
+        estimatedInputTokens,
+        compileOutputTokens,
+        result.mode,
+        {
+          jobId: job.id,
+          compileMode,
+          completedPages: result.completedCount,
+        },
       );
     } catch (error) {
       await persistJob({
@@ -4620,7 +4996,7 @@ export class KbService {
       Math.max(effectiveLimit * 2, effectiveLimit),
     );
 
-    return this.cache.getOrSet(cacheKey, async () => {
+    const baseResponse = await this.cache.getOrSet(cacheKey, async () => {
       const raw = await this.indexer.search({
         kbIds: scopedKbIds,
         query: params.query,
@@ -4629,6 +5005,21 @@ export class KbService {
         mode,
         kbNameById,
       });
+      if (raw.hybridUsed) {
+        const usageWorkspaceId =
+          params.workspaceId ?? accessibleKbs[0]?.workspaceId;
+        if (usageWorkspaceId) {
+          await this.recordUsageBestEffort(
+            usageWorkspaceId,
+            scopedKbIds.length === 1 ? scopedKbIds[0] : null,
+            "embedding",
+            Math.max(1, estimateTokens(params.query)),
+            0,
+            this.embeddingService.getModelId(),
+            { mode },
+          );
+        }
+      }
       const ranked = await this.applyLifecycleDemotion(
         accessibleKbs,
         raw.results,
@@ -4640,6 +5031,58 @@ export class KbService {
         total: results.length,
       };
     });
+
+    const enabledFaqs = await this.db.listEnabledKbFaqsForSearch(scopedKbIds);
+    const matchedFaqs = enabledFaqs
+      .map((faq) => ({ faq, score: scoreFaqMatch(params.query, faq) }))
+      .filter((entry) => entry.score >= 0.52)
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.faq.hitCount - a.faq.hitCount ||
+          b.faq.updatedAt.localeCompare(a.faq.updatedAt),
+      )
+      .slice(0, Math.min(2, effectiveLimit));
+
+    let finalResponse = baseResponse;
+    if (matchedFaqs.length > 0) {
+      const topScore = baseResponse.results.reduce(
+        (max, item) => Math.max(max, item.score),
+        0,
+      );
+      const faqHits: KbSearchResult[] = matchedFaqs.map(({ faq, score }) => {
+        void this.db.incrementKbFaqHit(faq.kbId, faq.id).catch(() => undefined);
+        return {
+          kind: "section",
+          kbId: faq.kbId,
+          kbName: kbNameById.get(faq.kbId),
+          page: `faq/${faq.id}`,
+          section: "faq",
+          ref: [`faq/${faq.id}`, "faq"],
+          title: faq.question,
+          heading: "标准问答 FAQ",
+          content: faq.answer,
+          score: Math.max(topScore * 1.15, score * 10),
+          ...(faq.sourcePage ? { sources: [faq.sourcePage] } : {}),
+        };
+      });
+      const merged = [...faqHits, ...baseResponse.results].slice(
+        0,
+        effectiveLimit,
+      );
+      finalResponse = {
+        ...baseResponse,
+        results: merged,
+        total: merged.length,
+      };
+    }
+
+    this.metrics?.recordSearch(
+      mode,
+      Boolean(finalResponse.hybridUsed),
+      Boolean(finalResponse.reranked),
+    );
+    return finalResponse;
   }
 
   private async findReusableUploadSource(
@@ -4689,6 +5132,37 @@ export class KbService {
     },
   ): Promise<KbReadResponse> {
     const { kb } = await this.requireKbPermission(auth, input.kbId, "kb:read");
+    const faqId = extractFaqPageId(input.page);
+    if (faqId) {
+      const faq = await this.db.getKbFaq(input.kbId, faqId);
+      if (!faq) {
+        throw notFound(
+          `FAQ "${faqId}" not found in knowledge base "${input.kbId}".`,
+        );
+      }
+      return {
+        kbId: input.kbId,
+        page: `faq/${faq.id}`,
+        title: faq.question,
+        sections: [
+          {
+            section: "faq",
+            heading: "标准问答 FAQ",
+            content: faq.answer,
+          },
+        ],
+        ...(input.includeProvenance
+          ? {
+              provenance: {
+                sources: faq.sourcePage
+                  ? [{ resource: faq.sourcePage, label: faq.question }]
+                  : [],
+                claims: [],
+              },
+            }
+          : {}),
+      };
+    }
     const sourceChunkId = extractSourceChunkPageId(input.page);
     if (sourceChunkId) {
       const source = await this.db.getDataSource(input.kbId, sourceChunkId);
@@ -4845,6 +5319,37 @@ export class KbService {
 
     for (const item of input.items) {
       const kb = kbById.get(item.kbId)!;
+      const faqId = extractFaqPageId(item.page);
+      if (faqId) {
+        const faq = await this.db.getKbFaq(kb.id, faqId);
+        if (!faq) {
+          throw notFound(
+            `FAQ "${faqId}" not found in knowledge base "${kb.id}".`,
+          );
+        }
+        const pagePath = `faq/${faq.id}`;
+        const sectionKey = `${kb.id}\0${pagePath}\0faq`;
+        if (!seenKeys.has(sectionKey)) {
+          seenKeys.add(sectionKey);
+          candidates.push({
+            kbId: kb.id,
+            kbName: kb.name,
+            page: pagePath,
+            title: faq.question,
+            section: "faq",
+            heading: "标准问答 FAQ",
+            content: faq.answer,
+            trustStatus: "verified",
+            ...(item.includeProvenance
+              ? {
+                  sources: faq.sourcePage ? [faq.sourcePage] : [],
+                  claims: [],
+                }
+              : {}),
+          });
+        }
+        continue;
+      }
       const sourceChunkId = extractSourceChunkPageId(item.page);
 
       if (sourceChunkId) {
@@ -6008,6 +6513,35 @@ export class KbService {
           input.kbId,
           "kb:read",
         );
+        const faqId = extractFaqPageId(input.pagePath);
+        if (faqId) {
+          const faq = await this.db.getKbFaq(input.kbId, faqId);
+          if (!faq) {
+            throw notFound(`FAQ "${faqId}" not found in KB "${input.kbId}".`);
+          }
+          return {
+            kbId: input.kbId,
+            kbName: kb.name,
+            kbMode: kb.mode,
+            pagePath: `faq/${faq.id}`,
+            title: faq.question,
+            type: "faq",
+            description: "Standard FAQ entry",
+            tags: faq.tags,
+            content: faq.answer,
+            sections: [
+              {
+                anchor: "faq",
+                heading: "标准问答 FAQ",
+                content: faq.answer,
+              },
+            ],
+            sources: faq.sourcePage ? [faq.sourcePage] : [],
+            verified: faq.createdBy ? [faq.createdBy] : [],
+            trustStatus: "verified",
+            availableAnchors: ["faq"],
+          };
+        }
         const sourceChunkId = extractSourceChunkPageId(input.pagePath);
         if (sourceChunkId) {
           const source = await this.db.getDataSource(input.kbId, sourceChunkId);
@@ -6141,11 +6675,21 @@ export class KbService {
     auth: AuthActor,
     params: AskParams,
   ): AsyncGenerator<KbAskStreamEvent, void, void> {
-    await this.validateRetrievalScope(auth, {
+    const { accessibleKbs } = await this.validateRetrievalScope(auth, {
       workspaceId: params.workspaceId,
       kbId: params.kbId,
       kbIds: params.kbIds,
     });
+    const workspaceIds = Array.from(
+      new Set(
+        params.workspaceId
+          ? [params.workspaceId]
+          : accessibleKbs.map((kb) => kb.workspaceId),
+      ),
+    );
+    for (const wsId of workspaceIds) {
+      await this.assertWorkspaceTokenQuota(wsId);
+    }
     const ports = this.buildQaSearchPort(auth, {
       workspaceId: params.workspaceId,
       kbId: params.kbId,
@@ -6163,6 +6707,29 @@ export class KbService {
         mode: params.mode ?? "auto",
         anthropicApiKey: this.config.anthropicApiKey,
       })) {
+        if (event.type === "done") {
+          const targetWsId = workspaceIds[0];
+          if (targetWsId) {
+            const inputTokens =
+              event.inputTokens && event.inputTokens > 0
+                ? event.inputTokens
+                : estimateTokens(params.question);
+            const outputTokens =
+              event.outputTokens && event.outputTokens > 0
+                ? event.outputTokens
+                : estimateTokens(event.answer);
+            await this.recordUsageBestEffort(
+              targetWsId,
+              params.kbId ??
+                (accessibleKbs.length === 1 ? accessibleKbs[0]?.id : null),
+              "qa",
+              inputTokens,
+              outputTokens,
+              event.mode,
+              { stream: true },
+            );
+          }
+        }
         yield mapAgentStreamEvent(event);
       }
     } catch (error) {
@@ -6183,11 +6750,21 @@ export class KbService {
     }>;
     mode: "claude-agent-sdk" | "extractive-fallback";
   }> {
-    await this.validateRetrievalScope(auth, {
+    const { accessibleKbs } = await this.validateRetrievalScope(auth, {
       workspaceId: params.workspaceId,
       kbId: params.kbId,
       kbIds: params.kbIds,
     });
+    const workspaceIds = Array.from(
+      new Set(
+        params.workspaceId
+          ? [params.workspaceId]
+          : accessibleKbs.map((kb) => kb.workspaceId),
+      ),
+    );
+    for (const wsId of workspaceIds) {
+      await this.assertWorkspaceTokenQuota(wsId);
+    }
     const ports = this.buildQaSearchPort(auth, {
       workspaceId: params.workspaceId,
       kbId: params.kbId,
@@ -6204,6 +6781,27 @@ export class KbService {
       mode: params.mode ?? "auto",
       anthropicApiKey: this.config.anthropicApiKey,
     });
+
+    const targetWsId = workspaceIds[0];
+    if (targetWsId) {
+      const inputTokens =
+        result.inputTokens && result.inputTokens > 0
+          ? result.inputTokens
+          : estimateTokens(params.question);
+      const outputTokens =
+        result.outputTokens && result.outputTokens > 0
+          ? result.outputTokens
+          : estimateTokens(result.answer);
+      await this.recordUsageBestEffort(
+        targetWsId,
+        params.kbId ??
+          (accessibleKbs.length === 1 ? accessibleKbs[0]?.id : null),
+        "qa",
+        inputTokens,
+        outputTokens,
+        result.mode,
+      );
+    }
 
     return {
       answer: result.answer,
@@ -6527,10 +7125,165 @@ export class KbService {
   }
 }
 
+function extractFaqPageId(rawPath: string): string | null {
+  const clean = rawPath.trim().replace(/^\/+/u, "");
+  const match = /^faq\/([^/]+)$/u.exec(clean);
+  return match?.[1] ?? null;
+}
+
 function extractSourceChunkPageId(rawPath: string): string | null {
   const clean = rawPath.trim().replace(/^\/+/u, "");
   const match = /^sources\/([^/]+)$/u.exec(clean);
   return match?.[1] ?? null;
+}
+
+const FAQ_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "do",
+  "does",
+  "did",
+  "can",
+  "could",
+  "should",
+  "would",
+  "how",
+  "what",
+  "where",
+  "when",
+  "why",
+  "who",
+  "to",
+  "of",
+  "in",
+  "on",
+  "for",
+  "with",
+  "at",
+  "by",
+  "from",
+  "i",
+  "we",
+  "you",
+]);
+
+function normalizeFaqText(text: string): string {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(
+      /[^\p{Letter}\p{Number}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\s]/gu,
+      " ",
+    )
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function extractFaqWordTokens(normalized: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const match of normalized.matchAll(/[a-z0-9]+/gu)) {
+    const token = match[0];
+    if (token.length >= 2 && !FAQ_STOP_WORDS.has(token)) {
+      tokens.add(token);
+    }
+  }
+  return tokens;
+}
+
+function extractCjkBigrams(normalized: string): Set<string> {
+  const runs = normalized.match(
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu,
+  );
+  const bigrams = new Set<string>();
+  if (!runs) return bigrams;
+  for (const run of runs) {
+    const chars = Array.from(run);
+    if (chars.length === 1) {
+      bigrams.add(chars[0]!);
+      continue;
+    }
+    for (let i = 0; i < chars.length - 1; i += 1) {
+      bigrams.add(`${chars[i]}${chars[i + 1]}`);
+    }
+  }
+  return bigrams;
+}
+
+function setOverlapMetrics(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): { jaccard: number; dice: number } {
+  if (left.size === 0 || right.size === 0) {
+    return { jaccard: 0, dice: 0 };
+  }
+  let intersection = 0;
+  for (const item of left) {
+    if (right.has(item)) intersection += 1;
+  }
+  const union = left.size + right.size - intersection;
+  return {
+    jaccard: union > 0 ? intersection / union : 0,
+    dice: (2 * intersection) / (left.size + right.size),
+  };
+}
+
+function scoreFaqPair(queryNorm: string, candidateNorm: string): number {
+  if (!queryNorm || !candidateNorm) return 0;
+  if (queryNorm === candidateNorm) return 1;
+
+  const minLen = Math.min(queryNorm.length, candidateNorm.length);
+  const maxLen = Math.max(queryNorm.length, candidateNorm.length);
+  const hasCjk =
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(
+      queryNorm,
+    );
+  const minSubstrLen = hasCjk ? 2 : 3;
+  if (
+    minLen >= minSubstrLen &&
+    (candidateNorm.includes(queryNorm) || queryNorm.includes(candidateNorm))
+  ) {
+    return Math.min(0.99, 0.95 + 0.04 * (minLen / maxLen));
+  }
+
+  const qWords = extractFaqWordTokens(queryNorm);
+  const cWords = extractFaqWordTokens(candidateNorm);
+  const qCjk = extractCjkBigrams(queryNorm);
+  const cCjk = extractCjkBigrams(candidateNorm);
+
+  const qCombined = new Set<string>([...qWords, ...qCjk]);
+  const cCombined = new Set<string>([...cWords, ...cCjk]);
+  const combined = setOverlapMetrics(qCombined, cCombined);
+  const cjkMetrics = setOverlapMetrics(qCjk, cCjk);
+  const wordMetrics = setOverlapMetrics(qWords, cWords);
+
+  return Math.max(
+    combined.jaccard,
+    wordMetrics.jaccard,
+    cjkMetrics.dice * 0.92,
+    combined.dice * 0.85,
+  );
+}
+
+export function scoreFaqMatch(
+  query: string,
+  faq: Pick<KbFaq, "question" | "similarQuestions">,
+): number {
+  const queryNorm = normalizeFaqText(query);
+  if (!queryNorm) return 0;
+  let best = scoreFaqPair(queryNorm, normalizeFaqText(faq.question));
+  for (const similar of faq.similarQuestions) {
+    const candidateScore = scoreFaqPair(queryNorm, normalizeFaqText(similar));
+    if (candidateScore > best) {
+      best = candidateScore;
+    }
+  }
+  return Math.round(best * 1000) / 1000;
 }
 
 export function normalizePagePath(rawPath: string): string {

@@ -51,6 +51,7 @@ import {
   PageShell,
   PageToolbar,
 } from "@/components/layout/PageShell";
+import { KbFaqManager } from "@/components/quality/KbFaqManager";
 import { KbFeedbackQueue } from "@/components/quality/KbFeedbackQueue";
 import { KbProposalQueue } from "@/components/quality/KbProposalQueue";
 import {
@@ -548,6 +549,7 @@ export function SourcesJobsView({
   );
   const [feedbackRefreshSignal, setFeedbackRefreshSignal] = useState(0);
   const [proposalRefreshSignal, setProposalRefreshSignal] = useState(0);
+  const [faqRefreshSignal, setFaqRefreshSignal] = useState(0);
   const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
   const [openProposalCount, setOpenProposalCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -1394,6 +1396,7 @@ export function SourcesJobsView({
                   void loadAll();
                   setFeedbackRefreshSignal((n) => n + 1);
                   setProposalRefreshSignal((n) => n + 1);
+                  setFaqRefreshSignal((n) => n + 1);
                 }}
                 disabled={loading}
               >
@@ -1879,6 +1882,16 @@ export function SourcesJobsView({
                 navigateToWiki(pagePath, openProvenance)
               }
               onOpenCountChange={handleOpenFeedbackCountChange}
+              onFaqCreated={() => setFaqRefreshSignal((n) => n + 1)}
+              onNotify={onNotify}
+            />
+
+            <KbFaqManager
+              config={config}
+              kbId={kb.id}
+              canWritePages={canGovernFeedback}
+              refreshSignal={faqRefreshSignal}
+              onNavigateWiki={(pagePath) => navigateToWiki(pagePath, false)}
               onNotify={onNotify}
             />
 

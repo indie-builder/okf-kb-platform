@@ -15,6 +15,7 @@ import type {
   EffectiveQaProfile,
   InvitationRole,
   KbCitation,
+  KbFaq,
   KbProposal,
   KbProposalPreflightSummary,
   KbProposalStatus,
@@ -30,13 +31,16 @@ import type {
   SyncRunStatus,
   SyncTrigger,
   SystemRole,
+  UsageEventKind,
+  UsageKindBreakdown,
   User,
   UserStatus,
   Workspace,
   WorkspaceInvitation,
   WorkspaceMember,
+  WorkspaceUsageSummary,
 } from "@okf-kb/shared";
-import { API_KEY_SCOPES } from "@okf-kb/shared";
+import { API_KEY_SCOPES, USAGE_EVENT_KINDS } from "@okf-kb/shared";
 import { SQL } from "bun";
 import {
   and,
@@ -44,10 +48,12 @@ import {
   desc,
   eq,
   gt,
+  gte,
   ilike,
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   or,
@@ -69,6 +75,7 @@ import {
   dataSources,
   externalSyncConnections,
   kbEmbeddings,
+  kbFaqs,
   kbProposals,
   kbRuns,
   knowledgeBases,
@@ -77,6 +84,7 @@ import {
   sessions,
   sourceChunks,
   syncRunLogs,
+  usageEvents,
   users,
   wikiSections,
   workspaceInvitations,
@@ -106,6 +114,7 @@ import type {
   StoredSyncConnection,
   StoredUserRecord,
   StoredWorkspaceInvitationRecord,
+  UsageEventRecord,
   WorkspaceKbAggregate,
   WorkspaceMembershipWithWorkspace,
 } from "./types.js";
@@ -2092,6 +2101,34 @@ export class PostgresDatabaseStore implements DatabaseStore {
     });
   }
 
+  async recoverStaleRunningJobs(
+    staleBeforeIso: string,
+    errorMessage: string,
+  ): Promise<number> {
+    const now = new Date().toISOString();
+    const rows = await this.db
+      .update(compileJobs)
+      .set({
+        status: "failed",
+        error: errorMessage,
+        finishedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          inArray(compileJobs.status, [
+            "running",
+            "planning",
+            "generating",
+            "finalizing",
+          ]),
+          lt(compileJobs.updatedAt, staleBeforeIso),
+        ),
+      )
+      .returning({ id: compileJobs.id });
+    return rows.length;
+  }
+
   async createAuditLog(entry: AuditLogRecord): Promise<void> {
     await this.db.insert(auditLogs).values({
       id: entry.id,
@@ -3391,6 +3428,270 @@ export class PostgresDatabaseStore implements DatabaseStore {
     return Number(rows[0]?.count ?? 0);
   }
 
+  async createKbFaq(faq: KbFaq): Promise<KbFaq> {
+    const rows = await this.db
+      .insert(kbFaqs)
+      .values({
+        id: faq.id,
+        kbId: faq.kbId,
+        workspaceId: faq.workspaceId,
+        question: faq.question,
+        similarQuestionsJson: JSON.stringify(faq.similarQuestions),
+        answer: faq.answer,
+        sourcePage: faq.sourcePage ?? null,
+        tagsJson: JSON.stringify(faq.tags),
+        enabled: faq.enabled,
+        hitCount: faq.hitCount,
+        createdBy: faq.createdBy ?? null,
+        createdAt: faq.createdAt,
+        updatedAt: faq.updatedAt,
+      })
+      .returning();
+    return rows[0] ? mapPgKbFaq(rows[0]) : faq;
+  }
+
+  async getKbFaq(kbId: string, faqId: string): Promise<KbFaq | null> {
+    const rows = await this.db
+      .select()
+      .from(kbFaqs)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .limit(1);
+    return rows[0] ? mapPgKbFaq(rows[0]) : null;
+  }
+
+  async listKbFaqs(params: {
+    kbId: string;
+    enabledOnly?: boolean;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{ items: KbFaq[]; total: number }> {
+    const page = Math.max(1, Math.trunc(params.page ?? 1));
+    const pageSize = Math.max(
+      1,
+      Math.min(200, Math.trunc(params.pageSize ?? 50)),
+    );
+    const offset = (page - 1) * pageSize;
+    const conditions: DrizzleSql[] = [eq(kbFaqs.kbId, params.kbId)];
+    if (params.enabledOnly) {
+      conditions.push(eq(kbFaqs.enabled, true));
+    }
+    const needle = params.q?.trim();
+    if (needle) {
+      const pattern = `%${escapePgLike(needle)}%`;
+      conditions.push(
+        sql`(${kbFaqs.question} ILIKE ${pattern} ESCAPE '\\' OR ${kbFaqs.similarQuestionsJson} ILIKE ${pattern} ESCAPE '\\' OR ${kbFaqs.answer} ILIKE ${pattern} ESCAPE '\\' OR ${kbFaqs.tagsJson} ILIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const totalRows = await this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(kbFaqs)
+      .where(whereClause);
+    const rows = await this.db
+      .select()
+      .from(kbFaqs)
+      .where(whereClause)
+      .orderBy(desc(kbFaqs.updatedAt), desc(kbFaqs.createdAt))
+      .limit(pageSize)
+      .offset(offset);
+    return {
+      items: rows.map(mapPgKbFaq),
+      total: Number(totalRows[0]?.count ?? 0),
+    };
+  }
+
+  async updateKbFaq(
+    kbId: string,
+    faqId: string,
+    patch: Partial<KbFaq>,
+  ): Promise<KbFaq | null> {
+    const existingRows = await this.db
+      .select()
+      .from(kbFaqs)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .limit(1);
+    if (!existingRows[0]) return null;
+    const updates: Partial<typeof kbFaqs.$inferInsert> = {
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    if (patch.question !== undefined) {
+      updates.question = patch.question;
+    }
+    if (patch.similarQuestions !== undefined) {
+      updates.similarQuestionsJson = JSON.stringify(patch.similarQuestions);
+    }
+    if (patch.answer !== undefined) {
+      updates.answer = patch.answer;
+    }
+    if (patch.sourcePage !== undefined) {
+      updates.sourcePage = patch.sourcePage ?? null;
+    }
+    if (patch.tags !== undefined) {
+      updates.tagsJson = JSON.stringify(patch.tags);
+    }
+    if (patch.enabled !== undefined) {
+      updates.enabled = patch.enabled;
+    }
+    if (patch.hitCount !== undefined) {
+      updates.hitCount = patch.hitCount;
+    }
+    if (patch.createdBy !== undefined) {
+      updates.createdBy = patch.createdBy ?? null;
+    }
+    const updated = await this.db
+      .update(kbFaqs)
+      .set(updates)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .returning();
+    return updated[0] ? mapPgKbFaq(updated[0]) : null;
+  }
+
+  async deleteKbFaq(kbId: string, faqId: string): Promise<boolean> {
+    const rows = await this.db
+      .delete(kbFaqs)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .returning({ id: kbFaqs.id });
+    return rows.length > 0;
+  }
+
+  async incrementKbFaqHit(kbId: string, faqId: string): Promise<void> {
+    await this.db
+      .update(kbFaqs)
+      .set({ hitCount: sql`${kbFaqs.hitCount} + 1` })
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)));
+  }
+
+  async listEnabledKbFaqsForSearch(kbIds: readonly string[]): Promise<KbFaq[]> {
+    if (kbIds.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(kbFaqs)
+      .where(and(inArray(kbFaqs.kbId, [...kbIds]), eq(kbFaqs.enabled, true)))
+      .orderBy(desc(kbFaqs.hitCount), desc(kbFaqs.updatedAt));
+    return rows.map(mapPgKbFaq);
+  }
+
+  async recordUsageEvent(event: UsageEventRecord): Promise<void> {
+    const inputTokens = Math.max(0, Math.trunc(event.inputTokens));
+    const outputTokens = Math.max(0, Math.trunc(event.outputTokens));
+    const totalTokens =
+      event.totalTokens !== undefined
+        ? Math.max(0, Math.trunc(event.totalTokens))
+        : inputTokens + outputTokens;
+    await this.db.insert(usageEvents).values({
+      id: event.id,
+      workspaceId: event.workspaceId,
+      kbId: event.kbId ?? null,
+      kind: event.kind,
+      model: event.model ?? null,
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      metadataJson: JSON.stringify(event.metadata ?? {}),
+      createdAt: event.createdAt,
+    });
+  }
+
+  async getWorkspaceUsageSummary(params: {
+    workspaceId: string;
+    sinceIso: string;
+    periodDays: number;
+    monthlyQuotaTokens: number;
+  }): Promise<WorkspaceUsageSummary> {
+    const baseWhere = and(
+      eq(usageEvents.workspaceId, params.workspaceId),
+      gte(usageEvents.createdAt, params.sinceIso),
+    );
+    const kindRows = await this.db
+      .select({
+        kind: usageEvents.kind,
+        count: sql<number>`count(*)`,
+        inputTokens: sql<number>`coalesce(sum(${usageEvents.inputTokens}), 0)`,
+        outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)`,
+        totalTokens: sql<number>`coalesce(sum(${usageEvents.totalTokens}), 0)`,
+      })
+      .from(usageEvents)
+      .where(baseWhere)
+      .groupBy(usageEvents.kind);
+
+    const kbRows = await this.db
+      .select({
+        kbId: usageEvents.kbId,
+        totalEvents: sql<number>`count(*)`,
+        totalTokens: sql<number>`coalesce(sum(${usageEvents.totalTokens}), 0)`,
+      })
+      .from(usageEvents)
+      .where(and(baseWhere, isNotNull(usageEvents.kbId)))
+      .groupBy(usageEvents.kbId)
+      .orderBy(
+        desc(sql<number>`coalesce(sum(${usageEvents.totalTokens}), 0)`),
+        asc(usageEvents.kbId),
+      );
+
+    let totalEvents = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalTokens = 0;
+    const byKind: UsageKindBreakdown[] = [];
+
+    for (const row of kindRows) {
+      const count = Number(row.count ?? 0);
+      const inputTokens = Number(row.inputTokens ?? 0);
+      const outputTokens = Number(row.outputTokens ?? 0);
+      const rowTotalTokens = Number(row.totalTokens ?? 0);
+      totalEvents += count;
+      totalInputTokens += inputTokens;
+      totalOutputTokens += outputTokens;
+      totalTokens += rowTotalTokens;
+      if (isPgUsageEventKind(row.kind)) {
+        byKind.push({
+          kind: row.kind,
+          count,
+          inputTokens,
+          outputTokens,
+          totalTokens: rowTotalTokens,
+        });
+      }
+    }
+
+    byKind.sort(
+      (left, right) =>
+        right.totalTokens - left.totalTokens ||
+        left.kind.localeCompare(right.kind),
+    );
+
+    const byKb = kbRows.flatMap((row) =>
+      row.kbId
+        ? [
+            {
+              kbId: row.kbId,
+              totalEvents: Number(row.totalEvents ?? 0),
+              totalTokens: Number(row.totalTokens ?? 0),
+            },
+          ]
+        : [],
+    );
+
+    const monthlyQuotaTokens = Math.max(
+      0,
+      Math.trunc(params.monthlyQuotaTokens),
+    );
+    return {
+      workspaceId: params.workspaceId,
+      periodDays: params.periodDays,
+      totalEvents,
+      totalInputTokens,
+      totalOutputTokens,
+      totalTokens,
+      monthlyQuotaTokens,
+      quotaExceeded:
+        monthlyQuotaTokens > 0 && totalTokens >= monthlyQuotaTokens,
+      byKind,
+      byKb,
+    };
+  }
+
   async deleteKbSections(kbId: string): Promise<void> {
     await this.db.delete(wikiSections).where(eq(wikiSections.kbId, kbId));
   }
@@ -4202,4 +4503,32 @@ function mapPgKbEmbedding(
     ),
     updatedAt: row.updatedAt,
   };
+}
+
+function mapPgKbFaq(row: typeof kbFaqs.$inferSelect): KbFaq {
+  const similar = parseJsonValue<unknown>(row.similarQuestionsJson);
+  const tags = parseJsonValue<unknown>(row.tagsJson);
+  return {
+    id: row.id,
+    kbId: row.kbId,
+    workspaceId: row.workspaceId,
+    question: row.question,
+    similarQuestions: Array.isArray(similar)
+      ? similar.filter((item): item is string => typeof item === "string")
+      : [],
+    answer: row.answer,
+    sourcePage: row.sourcePage ?? null,
+    tags: Array.isArray(tags)
+      ? tags.filter((item): item is string => typeof item === "string")
+      : [],
+    enabled: Boolean(row.enabled),
+    hitCount: row.hitCount,
+    createdBy: row.createdBy ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function isPgUsageEventKind(value: string): value is UsageEventKind {
+  return (USAGE_EVENT_KINDS as readonly string[]).includes(value);
 }

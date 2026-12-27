@@ -196,11 +196,21 @@ export function createRetrievalRoutes(
       return c.json(result);
     }
 
-    await kbService.validateRetrievalScope(actor, {
+    const { accessibleKbs } = await kbService.validateRetrievalScope(actor, {
       workspaceId: askParams.workspaceId,
       kbId: askParams.kbId,
       kbIds: askParams.kbIds,
     });
+    const askWorkspaceIds = Array.from(
+      new Set(
+        askParams.workspaceId
+          ? [askParams.workspaceId]
+          : accessibleKbs.map((kb) => kb.workspaceId),
+      ),
+    );
+    for (const wsId of askWorkspaceIds) {
+      await kbService.assertWorkspaceTokenQuota(wsId);
+    }
 
     const ports = kbService.buildQaSearchPort(actor, {
       workspaceId: askParams.workspaceId,
@@ -228,6 +238,26 @@ export function createRetrievalRoutes(
             abortController,
           })) {
             if (abortController.signal.aborted || streamClosed) break;
+            if (rawEvent.type === "done" && askWorkspaceIds[0]) {
+              const inTokens =
+                rawEvent.inputTokens && rawEvent.inputTokens > 0
+                  ? rawEvent.inputTokens
+                  : Math.max(1, Math.ceil(askParams.question.length / 4));
+              const outTokens =
+                rawEvent.outputTokens && rawEvent.outputTokens > 0
+                  ? rawEvent.outputTokens
+                  : Math.ceil(rawEvent.answer.length / 4);
+              void kbService.recordUsageBestEffort(
+                askWorkspaceIds[0],
+                askParams.kbId ??
+                  (accessibleKbs.length === 1 ? accessibleKbs[0]?.id : null),
+                "qa",
+                inTokens,
+                outTokens,
+                rawEvent.mode,
+                { stream: true },
+              );
+            }
             const event = mapAgentStreamEvent(rawEvent);
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify(event)}\n\n`),
@@ -312,6 +342,16 @@ export function createRetrievalRoutes(
       kbId: parsed.kbId,
       kbIds: parsed.kbIds,
     });
+    const chatWorkspaceIds = Array.from(
+      new Set(
+        parsed.workspaceId
+          ? [parsed.workspaceId]
+          : accessibleKbs.map((kb) => kb.workspaceId),
+      ),
+    );
+    for (const wsId of chatWorkspaceIds) {
+      await kbService.assertWorkspaceTokenQuota(wsId);
+    }
 
     const scopeProfile = await kbService.resolveChatScopeProfile(
       actor,
@@ -593,6 +633,26 @@ export function createRetrievalRoutes(
             persistedParts.length > 1 ||
             finalAborted
           ) {
+            const meteredInput =
+              inputTokens && inputTokens > 0
+                ? inputTokens
+                : Math.max(1, Math.ceil(question.length / 4));
+            const meteredOutput =
+              outputTokens && outputTokens > 0
+                ? outputTokens
+                : Math.ceil(plainTextBuffer.length / 4);
+            void kbService.recordUsageBestEffort(
+              turn.session.workspaceId,
+              parsed.kbId ??
+                (turn.session.kbIds.length === 1
+                  ? turn.session.kbIds[0]
+                  : null),
+              "qa",
+              meteredInput,
+              meteredOutput,
+              resolvedMode ?? "chat",
+              { sessionId: turn.session.id },
+            );
             await chatService
               .persistAssistantMessage({
                 id: turn.assistantMessageId,

@@ -23,6 +23,8 @@ import type {
   CreateApiKeyInput,
   CreateChatSessionInput,
   CreateInvitationResponse,
+  CreateKbFaqFromFeedbackInput,
+  CreateKbFaqInput,
   CreateKnowledgeBaseInput,
   CreateSyncConnectionInput,
   CreateWorkspaceInput,
@@ -37,6 +39,8 @@ import type {
   ImportChatSessionsResponse,
   InvitationPreviewResponse,
   KbClaimsResponse,
+  KbFaq,
+  KbFaqListResponse,
   KbFeedbackListResponse,
   KbProposal,
   KbProposalListResponse,
@@ -80,6 +84,7 @@ import type {
   TriggerSyncRunResponse,
   UpdateChatFeedbackGovernanceInput,
   UpdateChatSessionInput,
+  UpdateKbFaqInput,
   UpdateKnowledgeBaseInput,
   UpdateProfileInput,
   UpdateSyncConnectionInput,
@@ -93,6 +98,7 @@ import type {
   WorkspaceInvitation,
   WorkspaceMember,
   WorkspaceOverview,
+  WorkspaceUsageSummary,
 } from "./types";
 
 export class ApiClientError extends Error {
@@ -302,7 +308,9 @@ function shouldUseShortCache(path: string): boolean {
     !path.startsWith("/api/v1/users/me") &&
     !path.startsWith("/api/v1/chat/") &&
     !path.includes("/chat/sessions") &&
-    !path.includes("/proposals")
+    !path.includes("/proposals") &&
+    !path.includes("/faqs") &&
+    !path.includes("/usage")
   );
 }
 
@@ -1887,4 +1895,125 @@ export async function listSyncLogs(
     logs: data.logs ?? [],
     pagination: data.pagination,
   };
+}
+
+export async function listKbFaqs(
+  config: ApiConfig,
+  kbId: string,
+  params: {
+    q?: string;
+    enabledOnly?: boolean;
+    page?: number;
+    pageSize?: number;
+  } = {},
+): Promise<KbFaqListResponse> {
+  const query = new URLSearchParams();
+  if (params.q?.trim()) query.set("q", params.q.trim());
+  if (params.enabledOnly !== undefined) {
+    query.set("enabledOnly", String(params.enabledOnly));
+  }
+  if (params.page !== undefined) query.set("page", String(params.page));
+  if (params.pageSize !== undefined) {
+    query.set("pageSize", String(params.pageSize));
+  }
+  const qs = query.toString();
+  const data = await requestJson<KbFaqListResponse | KbFaq[]>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return {
+      items: data,
+      pagination: {
+        page: params.page ?? 1,
+        pageSize: params.pageSize ?? Math.max(data.length, 1),
+        total: data.length,
+        totalPages: 1,
+        hasNext: false,
+        hasPrev: false,
+        nextCursor: null,
+      },
+    };
+  }
+  return {
+    items: data.items ?? [],
+    pagination: data.pagination,
+  };
+}
+
+export async function createKbFaq(
+  config: ApiConfig,
+  kbId: string,
+  input: CreateKbFaqInput,
+): Promise<KbFaq> {
+  const data = await requestJson<{ faq?: KbFaq } & Partial<KbFaq>>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.faq ?? (data as KbFaq);
+}
+
+export async function updateKbFaq(
+  config: ApiConfig,
+  kbId: string,
+  faqId: string,
+  input: UpdateKbFaqInput,
+): Promise<KbFaq> {
+  const data = await requestJson<{ faq?: KbFaq } & Partial<KbFaq>>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/${encodeURIComponent(faqId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.faq ?? (data as KbFaq);
+}
+
+export async function deleteKbFaq(
+  config: ApiConfig,
+  kbId: string,
+  faqId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/${encodeURIComponent(faqId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function createKbFaqFromFeedback(
+  config: ApiConfig,
+  kbId: string,
+  input: CreateKbFaqFromFeedbackInput,
+): Promise<{ faq: KbFaq; feedback?: ChatFeedback }> {
+  const data = await requestJson<
+    { faq?: KbFaq; feedback?: ChatFeedback } & Partial<KbFaq>
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/from-feedback`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return {
+    faq: data.faq ?? (data as KbFaq),
+    feedback: data.feedback,
+  };
+}
+
+export async function getWorkspaceUsage(
+  config: ApiConfig,
+  workspaceId: string,
+  days = 30,
+): Promise<WorkspaceUsageSummary> {
+  const query = new URLSearchParams({ days: String(days) }).toString();
+  const data = await requestJson<
+    { usage?: WorkspaceUsageSummary } & Partial<WorkspaceUsageSummary>
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/usage?${query}`,
+  );
+  return data.usage ?? (data as WorkspaceUsageSummary);
 }

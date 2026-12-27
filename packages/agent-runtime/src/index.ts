@@ -54,4 +54,9 @@ export {
   streamKbQaAgent,
 } from "./qa-agent.js";
 
+export {
+  rewriteConversationalQuery,
+  type QueryRewriteResult,
+} from "./query-rewrite.js";
+
 export { compileKnowledgeBaseWithAgent } from "./wiki-compiler.js";

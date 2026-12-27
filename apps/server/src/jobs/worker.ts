@@ -4,6 +4,8 @@ import type { SyncService } from "../services/sync-service.js";
 import type { JobQueue } from "./queue.js";
 
 const SCHEDULE_CHECK_INTERVAL_MS = 30_000;
+const STALE_RECOVERY_INTERVAL_MS = 60_000;
+const DEFAULT_COMPILE_JOB_STALE_SEC = 900;
 
 export class CompileWorker {
   private readonly kbService: KbService;
@@ -11,8 +13,13 @@ export class CompileWorker {
   private readonly jobQueue: JobQueue;
   private readonly logger: Logger;
   private readonly pollMs: number;
+  private readonly compileJobStaleSec: number;
+  private readonly onRecoverStaleJobs?: (
+    staleBeforeIso: string,
+  ) => Promise<number>;
   private timer: ReturnType<typeof setInterval> | null = null;
   private scheduleTimer: ReturnType<typeof setInterval> | null = null;
+  private staleRecoveryTimer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private polling = false;
 
@@ -22,17 +29,31 @@ export class CompileWorker {
     jobQueue: JobQueue;
     logger: Logger;
     pollMs: number;
+    compileJobStaleSec?: number;
+    onRecoverStaleJobs?: (staleBeforeIso: string) => Promise<number>;
+    recoverStaleRunningJobs?: (staleBeforeIso: string) => Promise<number>;
   }) {
     this.kbService = deps.kbService;
     this.syncService = deps.syncService;
     this.jobQueue = deps.jobQueue;
     this.logger = deps.logger;
     this.pollMs = deps.pollMs;
+    this.compileJobStaleSec =
+      deps.compileJobStaleSec ?? DEFAULT_COMPILE_JOB_STALE_SEC;
+    this.onRecoverStaleJobs =
+      deps.onRecoverStaleJobs ?? deps.recoverStaleRunningJobs;
   }
 
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
+
+    if (this.onRecoverStaleJobs) {
+      await this.recoverStaleJobsOnce();
+      this.staleRecoveryTimer = setInterval(() => {
+        void this.recoverStaleJobsOnce();
+      }, STALE_RECOVERY_INTERVAL_MS);
+    }
 
     await this.jobQueue.subscribeWorkerWakeup(() => {
       void this.pollOnce();
@@ -62,8 +83,35 @@ export class CompileWorker {
       clearInterval(this.scheduleTimer);
       this.scheduleTimer = null;
     }
+    if (this.staleRecoveryTimer) {
+      clearInterval(this.staleRecoveryTimer);
+      this.staleRecoveryTimer = null;
+    }
     await this.jobQueue.drain(timeoutMs);
     this.logger.info("compile_worker_stopped");
+  }
+
+  async recoverStaleJobsOnce(): Promise<number> {
+    if (!this.running || !this.onRecoverStaleJobs) return 0;
+    try {
+      const staleBeforeIso = new Date(
+        Date.now() - this.compileJobStaleSec * 1_000,
+      ).toISOString();
+      const count = await this.onRecoverStaleJobs(staleBeforeIso);
+      if (count > 0) {
+        this.logger.warn("compile_jobs_recovered", {
+          count,
+          staleSec: this.compileJobStaleSec,
+          staleBeforeIso,
+        });
+      }
+      return count;
+    } catch (error) {
+      this.logger.error("compile_jobs_recovery_error", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 0;
+    }
   }
 
   private async tickSchedules(): Promise<void> {

@@ -2,6 +2,7 @@ import {
   API_KEY_SCOPES,
   ApiKeyScopeSchema,
   RbacRoleSchema,
+  USAGE_EVENT_KINDS,
   type ApiKeyScope,
 } from "@okf-kb/shared";
 import {
@@ -25,6 +26,7 @@ Subcommands:
   create <name> [--slug <slug>] [--description <desc>] [--use]
                                                   Create a workspace
   use <wsId>                                      Set active workspace in config
+  usage [wsId] [--days <n>] [--json]              Show workspace token usage and quota summary
   api-key <list|create|revoke> [options]          Manage workspace API keys
 
 Options:
@@ -439,6 +441,75 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
     process.stdout.write(
       `Active workspace set to ${match.name} (${match.id})\n`,
     );
+    return;
+  }
+
+  if (sub === "usage") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      days: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${WORKSPACE_USAGE}\n`);
+      return;
+    }
+
+    const days = parsed.strings.days
+      ? parsePositiveInt(parsed.strings.days, "days")
+      : 30;
+    const config = await loadConfig();
+    const workspaceId = parsed.positionals[0]?.trim() || config.workspaceId;
+    const client = new OkfKbClient(config);
+    const usage = await client.getWorkspaceUsage(workspaceId, days);
+
+    if (parsed.booleans.json) {
+      printJson(usage);
+      return;
+    }
+
+    const quotaLine =
+      usage.monthlyQuotaTokens > 0
+        ? `${usage.quotaExceeded ? "EXCEEDED" : "OK"} (${usage.totalTokens.toLocaleString("en-US")} / ${usage.monthlyQuotaTokens.toLocaleString("en-US")} tokens, ${((usage.totalTokens / usage.monthlyQuotaTokens) * 100).toFixed(1)}%)`
+        : "Unlimited";
+
+    process.stdout.write(
+      [
+        `Workspace Usage (${usage.workspaceId}) — Last ${usage.periodDays} day(s)`,
+        `  Total Events:  ${usage.totalEvents.toLocaleString("en-US")}`,
+        `  Total Tokens:  ${usage.totalTokens.toLocaleString("en-US")} (input: ${usage.totalInputTokens.toLocaleString("en-US")}, output: ${usage.totalOutputTokens.toLocaleString("en-US")})`,
+        `  Quota Status:  ${quotaLine}`,
+      ].join("\n") + "\n",
+    );
+
+    const byKindMap = new Map(usage.byKind.map((entry) => [entry.kind, entry]));
+    const kindRows = USAGE_EVENT_KINDS.map((kind) => {
+      const item = byKindMap.get(kind);
+      return [
+        kind,
+        (item?.count ?? 0).toLocaleString("en-US"),
+        (item?.inputTokens ?? 0).toLocaleString("en-US"),
+        (item?.outputTokens ?? 0).toLocaleString("en-US"),
+        (item?.totalTokens ?? 0).toLocaleString("en-US"),
+      ];
+    });
+    process.stdout.write(
+      `\nBreakdown by Kind:\n${formatTable(["KIND", "EVENTS", "INPUT TOKENS", "OUTPUT TOKENS", "TOTAL TOKENS"], kindRows)}\n`,
+    );
+
+    process.stdout.write("\nTop Knowledge Bases:\n");
+    if (usage.byKb.length === 0) {
+      process.stdout.write("  (none)\n");
+    } else {
+      const kbRows = usage.byKb.map((entry) => [
+        entry.kbId,
+        entry.totalEvents.toLocaleString("en-US"),
+        entry.totalTokens.toLocaleString("en-US"),
+      ]);
+      process.stdout.write(
+        `${formatTable(["KB ID", "EVENTS", "TOTAL TOKENS"], kbRows)}\n`,
+      );
+    }
     return;
   }
 

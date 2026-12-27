@@ -95,6 +95,24 @@ export function createWorkspaceRoutes(kbService: KbService) {
     return c.json(overview);
   });
 
+  routes.get("/workspaces/:wsId/usage", async (c) => {
+    const rawDays = c.req.query("days");
+    let days = 30;
+    if (rawDays !== undefined && rawDays.trim() !== "") {
+      const parsed = Number(rawDays.trim());
+      if (!Number.isFinite(parsed)) {
+        throw badRequest("Query parameter 'days' must be a valid number.");
+      }
+      days = Math.min(365, Math.max(1, Math.trunc(parsed)));
+    }
+    const summary = await kbService.getWorkspaceUsage(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("wsId"),
+      days,
+    );
+    return c.json(summary);
+  });
+
   routes.get("/workspaces/:wsId/invitations", async (c) => {
     const invitations = await kbService.listWorkspaceInvitations(
       c.get("principal") ?? c.get("auth"),

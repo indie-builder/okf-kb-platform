@@ -58,7 +58,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       {
         name: "MCP",
         description:
-          "Remote Streamable HTTP Model Context Protocol endpoint (20 tools with agent, read, and full profiles, 4 resources, and 5 prompts)",
+          "Remote Streamable HTTP Model Context Protocol endpoint (21 tools with agent, read, and full profiles, 4 resources, and 5 prompts)",
       },
     ],
     components: {
@@ -526,6 +526,64 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             updatedAt: { type: "string" },
           },
         },
+        KbFaq: {
+          type: "object",
+          required: [
+            "id",
+            "kbId",
+            "workspaceId",
+            "question",
+            "similarQuestions",
+            "answer",
+            "tags",
+            "enabled",
+            "hitCount",
+            "createdAt",
+            "updatedAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            kbId: { type: "string" },
+            workspaceId: { type: "string" },
+            question: { type: "string" },
+            similarQuestions: { type: "array", items: { type: "string" } },
+            answer: { type: "string" },
+            sourcePage: { type: ["string", "null"] },
+            tags: { type: "array", items: { type: "string" } },
+            enabled: { type: "boolean" },
+            hitCount: { type: "integer", minimum: 0 },
+            createdBy: { type: ["string", "null"] },
+            createdAt: { type: "string" },
+            updatedAt: { type: "string" },
+          },
+        },
+        WorkspaceUsageSummary: {
+          type: "object",
+          required: [
+            "workspaceId",
+            "periodDays",
+            "totalEvents",
+            "totalInputTokens",
+            "totalOutputTokens",
+            "totalTokens",
+            "monthlyQuotaTokens",
+            "quotaExceeded",
+            "byKind",
+            "byKb",
+          ],
+          properties: {
+            workspaceId: { type: "string" },
+            periodDays: { type: "integer", minimum: 1 },
+            totalEvents: { type: "integer", minimum: 0 },
+            totalInputTokens: { type: "integer", minimum: 0 },
+            totalOutputTokens: { type: "integer", minimum: 0 },
+            totalTokens: { type: "integer", minimum: 0 },
+            monthlyQuotaTokens: { type: "integer", minimum: 0 },
+            quotaExceeded: { type: "boolean" },
+            byKind: { type: "array", items: { type: "object" } },
+            byKb: { type: "array", items: { type: "object" } },
+          },
+        },
       },
     },
     paths: {
@@ -577,6 +635,25 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           summary: "Interactive API Explorer",
           security: [],
           responses: { "200": { description: "HTML explorer" } },
+        },
+      },
+      "/metrics": {
+        get: {
+          tags: ["Health"],
+          summary:
+            "Prometheus text exposition metrics (optional Bearer or X-Metrics-Token auth when METRICS_TOKEN is set)",
+          security: [],
+          responses: {
+            "200": {
+              description: "Prometheus text format metrics",
+              content: {
+                "text/plain": {
+                  schema: { type: "string" },
+                },
+              },
+            },
+            "401": errorResponse,
+          },
         },
       },
       "/api/v1/auth/status": {
@@ -981,6 +1058,46 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: {
             "200": {
               description: "Workspace overview with summary KPIs and KB stats",
+            },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/usage": {
+        get: {
+          tags: ["Workspaces"],
+          summary:
+            "Get workspace token usage summary and monthly quota status (kb:read)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "days",
+              in: "query",
+              required: false,
+              schema: {
+                type: "integer",
+                minimum: 1,
+                maximum: 365,
+                default: 30,
+              },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Workspace usage summary",
+              content: {
+                "application/json": {
+                  schema: {
+                    $ref: "#/components/schemas/WorkspaceUsageSummary",
+                  },
+                },
+              },
             },
             "403": errorResponse,
             "404": errorResponse,
@@ -2703,6 +2820,179 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           ],
           responses: {
             "200": { description: "Updated feedback item" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/faqs": {
+        get: {
+          tags: ["Knowledge Bases"],
+          summary: "List curated FAQ entries for a knowledge base (kb:read)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "enabledOnly",
+              in: "query",
+              required: false,
+              schema: { type: "boolean" },
+            },
+            {
+              name: "q",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+            },
+            {
+              name: "page",
+              in: "query",
+              required: false,
+              schema: { type: "integer", default: 1 },
+            },
+            {
+              name: "pageSize",
+              in: "query",
+              required: false,
+              schema: { type: "integer", default: 20, maximum: 100 },
+            },
+          ],
+          responses: {
+            "200": { description: "Paginated FAQ list" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+        post: {
+          tags: ["Knowledge Bases"],
+          summary: "Create a curated FAQ entry (page:write)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["question", "answer"],
+                  properties: {
+                    question: { type: "string" },
+                    similarQuestions: {
+                      type: "array",
+                      items: { type: "string" },
+                    },
+                    answer: { type: "string" },
+                    sourcePage: { type: ["string", "null"] },
+                    tags: { type: "array", items: { type: "string" } },
+                    enabled: { type: "boolean" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "FAQ created" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/faqs/{faqId}": {
+        patch: {
+          tags: ["Knowledge Bases"],
+          summary: "Update a curated FAQ entry (page:write)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "faqId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated FAQ" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+        delete: {
+          tags: ["Knowledge Bases"],
+          summary: "Delete a curated FAQ entry (page:write)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "faqId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "FAQ deleted" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/faqs/from-feedback": {
+        post: {
+          tags: ["Knowledge Bases"],
+          summary:
+            "Convert a chat feedback item into a curated FAQ entry and optionally resolve the feedback (page:write)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["feedbackId", "answer"],
+                  properties: {
+                    feedbackId: { type: "string" },
+                    question: { type: "string" },
+                    answer: { type: "string" },
+                    similarQuestions: {
+                      type: "array",
+                      items: { type: "string" },
+                    },
+                    sourcePage: { type: "string" },
+                    tags: { type: "array", items: { type: "string" } },
+                    resolveFeedback: { type: "boolean", default: true },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "FAQ created from feedback" },
             "403": errorResponse,
             "404": errorResponse,
           },

@@ -1,5 +1,9 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { createKbQueryMcpServer, KB_QUERY_ALLOWED_TOOLS } from "./mcp-tools.js";
+import {
+  rewriteConversationalQuery,
+  type QueryRewriteResult,
+} from "./query-rewrite.js";
 import type {
   EffectiveQaProfile,
   KbCitation,
@@ -108,7 +112,10 @@ function resolveQaMode(options: KbQaAgentOptions): KbQaMode {
     : "extractive-fallback";
 }
 
-function buildQaPrompt(options: KbQaAgentOptions): string {
+function buildQaPrompt(
+  options: KbQaAgentOptions,
+  rewrite?: QueryRewriteResult,
+): string {
   const parts: string[] = [];
 
   if (options.kbId) {
@@ -132,6 +139,9 @@ function buildQaPrompt(options: KbQaAgentOptions): string {
   }
 
   parts.push(`Question:\n${options.question}`);
+  if (rewrite?.wasRewritten) {
+    parts.push(`[Disambiguated search query hint: ${rewrite.rewritten}]`);
+  }
   return parts.join("\n\n");
 }
 
@@ -433,8 +443,9 @@ function buildExtractiveAnswer(
   reads: ReadSectionResult[],
   hits: SearchHit[],
   citations: KbCitation[],
+  searchQuery?: string,
 ): string {
-  const tokens = tokenizeQuery(options.question);
+  const tokens = tokenizeQuery(searchQuery ?? options.question);
 
   if (reads.length === 0 && hits.length === 0) {
     if (options.strictCitation) {
@@ -592,6 +603,7 @@ async function* streamWithClaudeSdk(
   options: KbQaAgentOptions,
 ): AsyncGenerator<KbQaStreamEvent, void, void> {
   const startedAt = performance.now();
+  const rewrite = rewriteConversationalQuery(options.question, options.history);
   let ttftMs: number | undefined;
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
@@ -614,7 +626,7 @@ async function* streamWithClaudeSdk(
     : undefined;
 
   const queryStream = query({
-    prompt: buildQaPrompt(options),
+    prompt: buildQaPrompt(options, rewrite),
     options: {
       mcpServers: {
         "okf-kb": mcpServer,
@@ -762,6 +774,7 @@ async function* streamWithExtractiveFallback(
   options: KbQaAgentOptions,
 ): AsyncGenerator<KbQaStreamEvent, void, void> {
   const startedAt = performance.now();
+  const rewrite = rewriteConversationalQuery(options.question, options.history);
   let ttftMs: number | undefined;
   let aborted = false;
   let discoveredKbIds: string[] = [];
@@ -794,7 +807,7 @@ async function* streamWithExtractiveFallback(
   }
 
   const searchInput = {
-    query: options.question,
+    query: rewrite.rewritten,
     ...(options.kbId ? { kbId: options.kbId } : {}),
     ...(options.kbIds && options.kbIds.length > 0
       ? { kbIds: options.kbIds }
@@ -914,7 +927,13 @@ async function* streamWithExtractiveFallback(
   }
 
   const citations = mergeCitations(reads, hits, options.verifiedOnly);
-  const fullAnswer = buildExtractiveAnswer(options, reads, hits, citations);
+  const fullAnswer = buildExtractiveAnswer(
+    options,
+    reads,
+    hits,
+    citations,
+    rewrite.rewritten,
+  );
   let streamedAnswer = "";
 
   if (!aborted) {

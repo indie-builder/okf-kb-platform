@@ -10,6 +10,7 @@ import type {
   CompileJob,
   DataSource,
   EffectiveQaProfile,
+  KbFaq,
   KbPlanPageEntry,
   KbProposal,
   KbProposalStatus,
@@ -23,11 +24,13 @@ import type {
   SyncRunLog,
   SyncRunStatus,
   SystemRole,
+  UsageEventKind,
   User,
   UserStatus,
   Workspace,
   WorkspaceInvitation,
   WorkspaceMember,
+  WorkspaceUsageSummary,
 } from "@okf-kb/shared";
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type { MigrationResult } from "./migrator.js";
@@ -257,6 +260,19 @@ export interface KbEmbeddingRecord {
   contentHash: string;
   vectorBlob: Uint8Array;
   updatedAt: string;
+}
+
+export interface UsageEventRecord {
+  id: string;
+  workspaceId: string;
+  kbId?: string | null;
+  kind: UsageEventKind;
+  model?: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens?: number;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface DatabaseStore {
@@ -493,6 +509,10 @@ export interface DatabaseStore {
   ): Promise<void>;
   getCompileJobOptions(jobId: string): Promise<Record<string, unknown>>;
   claimNextPendingCompileJob(): Promise<CompileJob | null>;
+  recoverStaleRunningJobs(
+    staleBeforeIso: string,
+    errorMessage: string,
+  ): Promise<number>;
 
   createAuditLog(entry: AuditLogRecord): Promise<void>;
   listAuditLogs(
@@ -673,4 +693,30 @@ export interface DatabaseStore {
     targetKind?: KbEmbeddingTargetKind;
   }): Promise<KbEmbeddingRecord[]>;
   countKbEmbeddings(kbId: string, model?: string): Promise<number>;
+
+  createKbFaq(faq: KbFaq): Promise<KbFaq>;
+  getKbFaq(kbId: string, faqId: string): Promise<KbFaq | null>;
+  listKbFaqs(params: {
+    kbId: string;
+    enabledOnly?: boolean;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{ items: KbFaq[]; total: number }>;
+  updateKbFaq(
+    kbId: string,
+    faqId: string,
+    patch: Partial<KbFaq>,
+  ): Promise<KbFaq | null>;
+  deleteKbFaq(kbId: string, faqId: string): Promise<boolean>;
+  incrementKbFaqHit(kbId: string, faqId: string): Promise<void>;
+  listEnabledKbFaqsForSearch(kbIds: readonly string[]): Promise<KbFaq[]>;
+
+  recordUsageEvent(event: UsageEventRecord): Promise<void>;
+  getWorkspaceUsageSummary(params: {
+    workspaceId: string;
+    sinceIso: string;
+    periodDays: number;
+    monthlyQuotaTokens: number;
+  }): Promise<WorkspaceUsageSummary>;
 }

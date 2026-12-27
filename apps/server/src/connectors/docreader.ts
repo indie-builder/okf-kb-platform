@@ -60,9 +60,15 @@ export interface ParseDocumentInput {
   requestId?: string;
 }
 
+export interface DocreaderRequestOptions {
+  authToken?: string;
+  timeoutMs?: number;
+}
+
 export async function parseDocumentWithDocreader(
   input: ParseDocumentInput,
   docreaderUrl?: string,
+  options?: DocreaderRequestOptions,
 ): Promise<DocreaderParseResponse> {
   if (docreaderUrl) {
     const endpoint = `${docreaderUrl.replace(/\/+$/u, "")}/parse`;
@@ -71,11 +77,22 @@ export async function parseDocumentWithDocreader(
     const traceparent = traceCtx
       ? formatTraceparent(traceCtx.traceId, traceCtx.spanId)
       : undefined;
+    const authToken =
+      options?.authToken?.trim() ||
+      process.env.DOCREADER_AUTH_TOKEN?.trim() ||
+      undefined;
+    const rawTimeoutMs =
+      options?.timeoutMs ?? Number(process.env.DOCREADER_TIMEOUT_MS);
+    const timeoutMs =
+      Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0
+        ? rawTimeoutMs
+        : 120_000;
     try {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(authToken ? { "X-Docreader-Token": authToken } : {}),
           ...(requestId ? { "X-Request-Id": requestId } : {}),
           ...(traceparent ? { traceparent } : {}),
         },
@@ -84,11 +101,19 @@ export async function parseDocumentWithDocreader(
           content_base64: Buffer.from(input.content).toString("base64"),
           ...(input.mimeType ? { mime_type: input.mimeType } : {}),
         }),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (response.ok) {
         const json: unknown = await response.json();
         return DocreaderParseResponseSchema.parse(json);
+      }
+      if (response.status === 401 || response.status === 403) {
+        const errBody = await response.text();
+        throw new AppError(
+          502,
+          "bad_gateway",
+          `Docreader authentication failed (${response.status}): ${errBody}`,
+        );
       }
       if (response.status >= 400 && response.status < 500) {
         const errBody = await response.text();
@@ -100,7 +125,6 @@ export async function parseDocumentWithDocreader(
       if (error instanceof AppError) {
         throw error;
       }
-      // Fall through to inline text parser when docreader service is unreachable
     }
   }
 

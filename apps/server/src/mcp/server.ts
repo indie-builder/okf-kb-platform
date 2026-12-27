@@ -132,6 +132,13 @@ const FACT_SWEEP_SCHEMA = z.object({
   applyAsProposals: z.boolean().optional(),
   summary: z.string().max(400).optional(),
 });
+const LIST_FAQS_SCHEMA = z.object({
+  kbId: z.string().min(1),
+  enabledOnly: z.boolean().optional(),
+  q: z.string().max(500).optional(),
+  page: z.number().int().min(1).optional(),
+  pageSize: z.number().int().min(1).max(100).optional(),
+});
 
 const SCOPED_TOOL_SCHEMAS = {
   kb_read: MCP_TOOL_SCHEMAS.kb_read.extend(OPTIONAL_KB_ID),
@@ -151,6 +158,7 @@ const SCOPED_TOOL_SCHEMAS = {
   kb_check_diff: CHECK_DIFF_SCHEMA.extend(OPTIONAL_KB_ID),
   kb_check_duplicate: CHECK_DUPLICATE_SCHEMA.extend(OPTIONAL_KB_ID),
   kb_fact_sweep: FACT_SWEEP_SCHEMA.extend(OPTIONAL_KB_ID),
+  kb_list_faqs: LIST_FAQS_SCHEMA.extend(OPTIONAL_KB_ID),
 } as const;
 
 export const MCP_PROFILES = ["agent", "read", "full"] as const;
@@ -731,6 +739,41 @@ export function createScopedMcpServer(
           inputSchema: FACT_SWEEP_SCHEMA,
         },
         handleFactSweep,
+      );
+    }
+  }
+
+  if (includeTool("kb_list_faqs")) {
+    const listFaqsDesc =
+      "List curated FAQ standard Q&A entries for a knowledge base with optional search filter and pagination.";
+    const handleListFaqs = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_list_faqs>,
+    ) =>
+      runTool(() =>
+        kbService.listFaqs(auth, resolveKbId(args.kbId), {
+          enabledOnly: args.enabledOnly,
+          q: args.q,
+          page: args.page,
+          pageSize: args.pageSize,
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_list_faqs",
+        {
+          description: listFaqsDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_list_faqs,
+        },
+        handleListFaqs,
+      );
+    } else {
+      server.registerTool(
+        "kb_list_faqs",
+        {
+          description: listFaqsDesc,
+          inputSchema: LIST_FAQS_SCHEMA,
+        },
+        handleListFaqs,
       );
     }
   }

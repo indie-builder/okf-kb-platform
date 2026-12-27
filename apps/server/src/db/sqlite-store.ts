@@ -18,6 +18,7 @@ import type {
   EffectiveQaProfile,
   InvitationRole,
   KbCitation,
+  KbFaq,
   KbProposal,
   KbProposalPreflightSummary,
   KbProposalStatus,
@@ -33,23 +34,28 @@ import type {
   SyncRunStatus,
   SyncTrigger,
   SystemRole,
+  UsageEventKind,
+  UsageKindBreakdown,
   User,
   UserStatus,
   Workspace,
   WorkspaceInvitation,
   WorkspaceMember,
+  WorkspaceUsageSummary,
 } from "@okf-kb/shared";
-import { API_KEY_SCOPES } from "@okf-kb/shared";
+import { API_KEY_SCOPES, USAGE_EVENT_KINDS } from "@okf-kb/shared";
 import {
   and,
   asc,
   desc,
   eq,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
   like,
+  lt,
   lte,
   ne,
   or,
@@ -71,6 +77,7 @@ import {
   dataSources,
   externalSyncConnections,
   kbEmbeddings,
+  kbFaqs,
   kbProposals,
   kbRuns,
   knowledgeBases,
@@ -79,6 +86,7 @@ import {
   sourceChunks,
   sqliteSchema,
   syncRunLogs,
+  usageEvents,
   users,
   wikiSections,
   workspaceInvitations,
@@ -108,6 +116,7 @@ import type {
   StoredSyncConnection,
   StoredUserRecord,
   StoredWorkspaceInvitationRecord,
+  UsageEventRecord,
   WorkspaceKbAggregate,
   WorkspaceMembershipWithWorkspace,
 } from "./types.js";
@@ -2251,6 +2260,35 @@ export class SqliteDatabaseStore implements DatabaseStore {
     });
   }
 
+  async recoverStaleRunningJobs(
+    staleBeforeIso: string,
+    errorMessage: string,
+  ): Promise<number> {
+    const now = new Date().toISOString();
+    const rows = this.db()
+      .update(compileJobs)
+      .set({
+        status: "failed",
+        error: errorMessage,
+        finishedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          inArray(compileJobs.status, [
+            "running",
+            "planning",
+            "generating",
+            "finalizing",
+          ]),
+          lt(compileJobs.updatedAt, staleBeforeIso),
+        ),
+      )
+      .returning({ id: compileJobs.id })
+      .all();
+    return rows.length;
+  }
+
   async createAuditLog(entry: AuditLogRecord): Promise<void> {
     this.db()
       .insert(auditLogs)
@@ -3618,6 +3656,282 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return Number(row?.count ?? 0);
   }
 
+  async createKbFaq(faq: KbFaq): Promise<KbFaq> {
+    const inserted = this.db()
+      .insert(kbFaqs)
+      .values({
+        id: faq.id,
+        kbId: faq.kbId,
+        workspaceId: faq.workspaceId,
+        question: faq.question,
+        similarQuestionsJson: JSON.stringify(faq.similarQuestions),
+        answer: faq.answer,
+        sourcePage: faq.sourcePage ?? null,
+        tagsJson: JSON.stringify(faq.tags),
+        enabled: faq.enabled ? 1 : 0,
+        hitCount: faq.hitCount,
+        createdBy: faq.createdBy ?? null,
+        createdAt: faq.createdAt,
+        updatedAt: faq.updatedAt,
+      })
+      .returning()
+      .get();
+    return inserted ? mapKbFaq(inserted) : faq;
+  }
+
+  async getKbFaq(kbId: string, faqId: string): Promise<KbFaq | null> {
+    const row = this.db()
+      .select()
+      .from(kbFaqs)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .get();
+    return row ? mapKbFaq(row) : null;
+  }
+
+  async listKbFaqs(params: {
+    kbId: string;
+    enabledOnly?: boolean;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }): Promise<{ items: KbFaq[]; total: number }> {
+    const page = Math.max(1, Math.trunc(params.page ?? 1));
+    const pageSize = Math.max(
+      1,
+      Math.min(200, Math.trunc(params.pageSize ?? 50)),
+    );
+    const offset = (page - 1) * pageSize;
+    const conditions: DrizzleSql[] = [eq(kbFaqs.kbId, params.kbId)];
+    if (params.enabledOnly) {
+      conditions.push(eq(kbFaqs.enabled, 1));
+    }
+    const needle = params.q?.trim().toLowerCase();
+    if (needle) {
+      const pattern = `%${escapeSqliteLike(needle)}%`;
+      conditions.push(
+        sql`(lower(${kbFaqs.question}) LIKE ${pattern} ESCAPE '\\' OR lower(${kbFaqs.similarQuestionsJson}) LIKE ${pattern} ESCAPE '\\' OR lower(${kbFaqs.answer}) LIKE ${pattern} ESCAPE '\\' OR lower(${kbFaqs.tagsJson}) LIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const totalRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(kbFaqs)
+      .where(whereClause)
+      .get();
+    const rows = this.db()
+      .select()
+      .from(kbFaqs)
+      .where(whereClause)
+      .orderBy(desc(kbFaqs.updatedAt), desc(kbFaqs.createdAt))
+      .limit(pageSize)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map(mapKbFaq),
+      total: Number(totalRow?.count ?? 0),
+    };
+  }
+
+  async updateKbFaq(
+    kbId: string,
+    faqId: string,
+    patch: Partial<KbFaq>,
+  ): Promise<KbFaq | null> {
+    const existing = this.db()
+      .select()
+      .from(kbFaqs)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .get();
+    if (!existing) return null;
+    const updates: Partial<typeof kbFaqs.$inferInsert> = {
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    if (patch.question !== undefined) {
+      updates.question = patch.question;
+    }
+    if (patch.similarQuestions !== undefined) {
+      updates.similarQuestionsJson = JSON.stringify(patch.similarQuestions);
+    }
+    if (patch.answer !== undefined) {
+      updates.answer = patch.answer;
+    }
+    if (patch.sourcePage !== undefined) {
+      updates.sourcePage = patch.sourcePage ?? null;
+    }
+    if (patch.tags !== undefined) {
+      updates.tagsJson = JSON.stringify(patch.tags);
+    }
+    if (patch.enabled !== undefined) {
+      updates.enabled = patch.enabled ? 1 : 0;
+    }
+    if (patch.hitCount !== undefined) {
+      updates.hitCount = patch.hitCount;
+    }
+    if (patch.createdBy !== undefined) {
+      updates.createdBy = patch.createdBy ?? null;
+    }
+    const updated = this.db()
+      .update(kbFaqs)
+      .set(updates)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .returning()
+      .get();
+    return updated ? mapKbFaq(updated) : null;
+  }
+
+  async deleteKbFaq(kbId: string, faqId: string): Promise<boolean> {
+    const deleted = this.db()
+      .delete(kbFaqs)
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .returning({ id: kbFaqs.id })
+      .get();
+    return Boolean(deleted);
+  }
+
+  async incrementKbFaqHit(kbId: string, faqId: string): Promise<void> {
+    this.db()
+      .update(kbFaqs)
+      .set({ hitCount: sql`${kbFaqs.hitCount} + 1` })
+      .where(and(eq(kbFaqs.kbId, kbId), eq(kbFaqs.id, faqId)))
+      .run();
+  }
+
+  async listEnabledKbFaqsForSearch(kbIds: readonly string[]): Promise<KbFaq[]> {
+    if (kbIds.length === 0) return [];
+    const rows = this.db()
+      .select()
+      .from(kbFaqs)
+      .where(and(inArray(kbFaqs.kbId, [...kbIds]), eq(kbFaqs.enabled, 1)))
+      .orderBy(desc(kbFaqs.hitCount), desc(kbFaqs.updatedAt))
+      .all();
+    return rows.map(mapKbFaq);
+  }
+
+  async recordUsageEvent(event: UsageEventRecord): Promise<void> {
+    const inputTokens = Math.max(0, Math.trunc(event.inputTokens));
+    const outputTokens = Math.max(0, Math.trunc(event.outputTokens));
+    const totalTokens =
+      event.totalTokens !== undefined
+        ? Math.max(0, Math.trunc(event.totalTokens))
+        : inputTokens + outputTokens;
+    this.db()
+      .insert(usageEvents)
+      .values({
+        id: event.id,
+        workspaceId: event.workspaceId,
+        kbId: event.kbId ?? null,
+        kind: event.kind,
+        model: event.model ?? null,
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        metadataJson: JSON.stringify(event.metadata ?? {}),
+        createdAt: event.createdAt,
+      })
+      .run();
+  }
+
+  async getWorkspaceUsageSummary(params: {
+    workspaceId: string;
+    sinceIso: string;
+    periodDays: number;
+    monthlyQuotaTokens: number;
+  }): Promise<WorkspaceUsageSummary> {
+    const baseWhere = and(
+      eq(usageEvents.workspaceId, params.workspaceId),
+      gte(usageEvents.createdAt, params.sinceIso),
+    );
+    const kindRows = this.db()
+      .select({
+        kind: usageEvents.kind,
+        count: sql<number>`count(*)`,
+        inputTokens: sql<number>`coalesce(sum(${usageEvents.inputTokens}), 0)`,
+        outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)`,
+        totalTokens: sql<number>`coalesce(sum(${usageEvents.totalTokens}), 0)`,
+      })
+      .from(usageEvents)
+      .where(baseWhere)
+      .groupBy(usageEvents.kind)
+      .all();
+
+    const kbRows = this.db()
+      .select({
+        kbId: usageEvents.kbId,
+        totalEvents: sql<number>`count(*)`,
+        totalTokens: sql<number>`coalesce(sum(${usageEvents.totalTokens}), 0)`,
+      })
+      .from(usageEvents)
+      .where(and(baseWhere, isNotNull(usageEvents.kbId)))
+      .groupBy(usageEvents.kbId)
+      .orderBy(
+        desc(sql<number>`coalesce(sum(${usageEvents.totalTokens}), 0)`),
+        asc(usageEvents.kbId),
+      )
+      .all();
+
+    let totalEvents = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalTokens = 0;
+    const byKind: UsageKindBreakdown[] = [];
+
+    for (const row of kindRows) {
+      const count = Number(row.count ?? 0);
+      const inputTokens = Number(row.inputTokens ?? 0);
+      const outputTokens = Number(row.outputTokens ?? 0);
+      const rowTotalTokens = Number(row.totalTokens ?? 0);
+      totalEvents += count;
+      totalInputTokens += inputTokens;
+      totalOutputTokens += outputTokens;
+      totalTokens += rowTotalTokens;
+      if (isUsageEventKind(row.kind)) {
+        byKind.push({
+          kind: row.kind,
+          count,
+          inputTokens,
+          outputTokens,
+          totalTokens: rowTotalTokens,
+        });
+      }
+    }
+
+    byKind.sort(
+      (left, right) =>
+        right.totalTokens - left.totalTokens ||
+        left.kind.localeCompare(right.kind),
+    );
+
+    const byKb = kbRows.flatMap((row) =>
+      row.kbId
+        ? [
+            {
+              kbId: row.kbId,
+              totalEvents: Number(row.totalEvents ?? 0),
+              totalTokens: Number(row.totalTokens ?? 0),
+            },
+          ]
+        : [],
+    );
+
+    const monthlyQuotaTokens = Math.max(
+      0,
+      Math.trunc(params.monthlyQuotaTokens),
+    );
+    return {
+      workspaceId: params.workspaceId,
+      periodDays: params.periodDays,
+      totalEvents,
+      totalInputTokens,
+      totalOutputTokens,
+      totalTokens,
+      monthlyQuotaTokens,
+      quotaExceeded:
+        monthlyQuotaTokens > 0 && totalTokens >= monthlyQuotaTokens,
+      byKind,
+      byKb,
+    };
+  }
+
   async deleteKbSections(kbId: string): Promise<void> {
     const raw = this.rawDb();
     this.db().transaction((tx) => {
@@ -4669,4 +4983,32 @@ function mapKbEmbedding(
     ),
     updatedAt: row.updatedAt,
   };
+}
+
+function mapKbFaq(row: typeof kbFaqs.$inferSelect): KbFaq {
+  const similar = safeJsonParse<unknown>(row.similarQuestionsJson, []);
+  const tags = safeJsonParse<unknown>(row.tagsJson, []);
+  return {
+    id: row.id,
+    kbId: row.kbId,
+    workspaceId: row.workspaceId,
+    question: row.question,
+    similarQuestions: Array.isArray(similar)
+      ? similar.filter((item): item is string => typeof item === "string")
+      : [],
+    answer: row.answer,
+    sourcePage: row.sourcePage ?? null,
+    tags: Array.isArray(tags)
+      ? tags.filter((item): item is string => typeof item === "string")
+      : [],
+    enabled: row.enabled === 1,
+    hitCount: row.hitCount,
+    createdBy: row.createdBy ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function isUsageEventKind(value: string): value is UsageEventKind {
+  return (USAGE_EVENT_KINDS as readonly string[]).includes(value);
 }

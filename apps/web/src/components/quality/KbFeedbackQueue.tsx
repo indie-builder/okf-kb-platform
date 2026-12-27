@@ -1,15 +1,32 @@
 import {
+  BookPlus,
   CheckCircle2,
   ExternalLink,
   FileText,
   Flag,
+  Loader2,
   Play,
   RotateCcw,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listKbFeedback, updateKbFeedback } from "@/api";
+import {
+  createKbFaqFromFeedback,
+  listKbFeedback,
+  updateKbFeedback,
+} from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -18,6 +35,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -59,6 +77,8 @@ interface KbFeedbackQueueProps {
   onTriggerCompile: () => void;
   onNavigateWiki: (pagePath: string, openProvenance?: boolean) => void;
   onOpenCountChange?: (count: number) => void;
+  onFeedbackUpdated?: () => void;
+  onFaqCreated?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -74,12 +94,19 @@ export function KbFeedbackQueue({
   onTriggerCompile,
   onNavigateWiki,
   onOpenCountChange,
+  onFeedbackUpdated,
+  onFaqCreated,
   onNotify,
 }: KbFeedbackQueueProps) {
   const [items, setItems] = useState<ChatFeedback[]>([]);
   const [loading, setLoading] = useState(canGovern);
   const [filter, setFilter] = useState<FeedbackFilter>("pending");
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [convertTarget, setConvertTarget] = useState<ChatFeedback | null>(null);
+  const [faqQuestion, setFaqQuestion] = useState("");
+  const [faqAnswer, setFaqAnswer] = useState("");
+  const [faqSourcePage, setFaqSourcePage] = useState("");
+  const [converting, setConverting] = useState(false);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const scrolledHighlightRef = useRef<string | null>(null);
   const onOpenCountChangeRef = useRef(onOpenCountChange);
@@ -210,6 +237,7 @@ export function KbFeedbackQueue({
           : nextStatus === "resolved"
             ? "已标记为已解决"
             : "已重新打开该反馈工单";
+      onFeedbackUpdated?.();
       onNotify(label, "success");
     } catch (err) {
       onNotify(
@@ -218,6 +246,60 @@ export function KbFeedbackQueue({
       );
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const openConvertDialog = (item: ChatFeedback) => {
+    setConvertTarget(item);
+    setFaqQuestion(item.comment?.trim() ?? "");
+    setFaqAnswer("");
+    setFaqSourcePage(item.targetPage?.trim() ?? "");
+  };
+
+  const handleConvertSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canGovern || !convertTarget || converting) return;
+    const trimmedAnswer = faqAnswer.trim();
+    if (!trimmedAnswer) return;
+    const target = convertTarget;
+    const trimmedQuestion = faqQuestion.trim();
+    const trimmedSourcePage = faqSourcePage.trim();
+
+    setConverting(true);
+    try {
+      const result = await createKbFaqFromFeedback(config, kbId, {
+        feedbackId: target.id,
+        ...(trimmedQuestion ? { question: trimmedQuestion } : {}),
+        answer: trimmedAnswer,
+        ...(trimmedSourcePage ? { sourcePage: trimmedSourcePage } : {}),
+        resolveFeedback: true,
+      });
+      setItems((prev) => {
+        const nextList = prev.map((entry) =>
+          entry.id === target.id
+            ? (result.feedback ?? {
+                ...entry,
+                governanceStatus: "resolved" as const,
+              })
+            : entry,
+        );
+        notifyPendingCount(nextList);
+        return nextList;
+      });
+      setConvertTarget(null);
+      setFaqQuestion("");
+      setFaqAnswer("");
+      setFaqSourcePage("");
+      onFeedbackUpdated?.();
+      onFaqCreated?.();
+      onNotify("已转为标准问答 FAQ 并解决该反馈", "success");
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "转换为标准问答 FAQ 失败",
+        "error",
+      );
+    } finally {
+      setConverting(false);
     }
   };
 
@@ -448,16 +530,30 @@ export function KbFeedbackQueue({
                     </Button>
                   )}
                   {item.governanceStatus !== "resolved" ? (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="bg-white text-[#4B5563] hover:text-[#0F0F10]"
-                      disabled={isBusy}
-                      onClick={() => void handleStatusChange(item, "resolved")}
-                    >
-                      <CheckCircle2 size={12} aria-hidden="true" />
-                      标记已解决
-                    </Button>
+                    <>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="bg-white text-[#4B5563] hover:text-[#0F0F10]"
+                        disabled={isBusy}
+                        onClick={() => openConvertDialog(item)}
+                      >
+                        <BookPlus size={12} aria-hidden="true" />
+                        转为 FAQ
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="bg-white text-[#4B5563] hover:text-[#0F0F10]"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handleStatusChange(item, "resolved")
+                        }
+                      >
+                        <CheckCircle2 size={12} aria-hidden="true" />
+                        标记已解决
+                      </Button>
+                    </>
                   ) : (
                     <Button
                       variant="ghost"
@@ -475,6 +571,118 @@ export function KbFeedbackQueue({
           );
         })}
       </div>
+
+      <Dialog
+        open={convertTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !converting) {
+            setConvertTarget(null);
+            setFaqQuestion("");
+            setFaqAnswer("");
+            setFaqSourcePage("");
+          }
+        }}
+      >
+        <DialogBackdrop />
+        <DialogContent className="max-w-lg">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <DialogTitle>将反馈转为标准问答 FAQ</DialogTitle>
+              <DialogDescription>
+                保存后将新增一条标准问答并自动将该反馈标记为已解决。
+              </DialogDescription>
+            </div>
+            <DialogClose
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="关闭转为 FAQ 弹窗"
+                  className="text-[#6B7280] hover:text-[#0F0F10]"
+                />
+              }
+            >
+              <X size={15} aria-hidden="true" />
+            </DialogClose>
+          </div>
+
+          {convertTarget &&
+            (convertTarget.comment || convertTarget.tags.length > 0) && (
+              <div className="rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#4B5563]">
+                <div className="font-medium text-[#0F0F10]">原反馈上下文</div>
+                {convertTarget.comment && (
+                  <p className="m-0 mt-1 leading-relaxed">
+                    {convertTarget.comment}
+                  </p>
+                )}
+                {convertTarget.tags.length > 0 && (
+                  <div className="mt-1 text-[11.5px] text-[#6B7280]">
+                    标签：
+                    {convertTarget.tags
+                      .map((tag) => FEEDBACK_TAG_LABELS[tag] ?? tag)
+                      .join(" · ")}
+                  </div>
+                )}
+              </div>
+            )}
+
+          <form className="flex flex-col gap-3" onSubmit={handleConvertSubmit}>
+            <Field name="convertFaqQuestion">
+              <FieldLabel>标准问题（留空则自动使用原提问）</FieldLabel>
+              <Input
+                value={faqQuestion}
+                onValueChange={setFaqQuestion}
+                placeholder="输入提炼后的标准问题，或留空自动提取原提问"
+              />
+            </Field>
+
+            <Field name="convertFaqAnswer">
+              <FieldLabel>标准答案</FieldLabel>
+              <Textarea
+                rows={5}
+                value={faqAnswer}
+                onValueChange={setFaqAnswer}
+                placeholder="填写准确、可直接复用的标准答案..."
+                required
+              />
+            </Field>
+
+            <Field name="convertFaqSourcePage">
+              <FieldLabel>关联 OKF 文档路径（可选）</FieldLabel>
+              <Input
+                className="font-mono"
+                value={faqSourcePage}
+                onValueChange={setFaqSourcePage}
+                placeholder="例如：architecture/auth.md"
+              />
+            </Field>
+
+            <div className="mt-1 flex justify-end gap-2">
+              <DialogClose
+                render={
+                  <Button variant="ghost" size="sm" disabled={converting} />
+                }
+              >
+                取消
+              </DialogClose>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={converting || !faqAnswer.trim()}
+              >
+                {converting && (
+                  <Loader2
+                    size={12}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                {converting ? "转换中..." : "创建 FAQ 并解决反馈"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

@@ -13,6 +13,8 @@ import {
   DataSourceSchema,
   ExternalSyncConnectionSchema,
   GroundingIssueSchema,
+  KbFaqListResponseSchema,
+  KbFaqSchema,
   KbProposalListResponseSchema,
   KbProposalSchema,
   KbReadResponseSchema,
@@ -32,6 +34,7 @@ import {
   TestSyncConnectionResponseSchema,
   UserSchema,
   WorkspaceSchema,
+  WorkspaceUsageSummarySchema,
   type ApiKey,
   type AuthMeResponse,
   type AuthStatus,
@@ -48,6 +51,7 @@ import {
   type CreateApiKeyInput,
   type CreateApiKeyResponse,
   type CreateDataSourceInput,
+  type CreateKbFaqInput,
   type CreateKnowledgeBaseInput,
   type CreateProposalInput,
   type CreateSyncConnectionInput,
@@ -58,6 +62,8 @@ import {
   type GroundingIssue,
   type KbAskStreamEvent,
   type KbCitation,
+  type KbFaq,
+  type KbFaqListResponse,
   type KbProposal,
   type KbProposalListResponse,
   type KbProposalStatus,
@@ -78,10 +84,12 @@ import {
   type TestSyncConnectionInput,
   type TestSyncConnectionResponse,
   type TriggerSyncRunInput,
+  type UpdateKbFaqInput,
   type UpdateKnowledgeBaseInput,
   type UpdateSyncConnectionInput,
   type UpsertOkfPageInput,
   type Workspace,
+  type WorkspaceUsageSummary,
 } from "@okf-kb/shared";
 import { z } from "zod";
 import { CliError, type SortOrder } from "./args.js";
@@ -171,8 +179,19 @@ export interface ListProposalsParams extends ListPaginationParams {
   status?: KbProposalStatus | "all";
 }
 
+export interface ListFaqsParams {
+  q?: string;
+  page?: number;
+  pageSize?: number;
+  enabledOnly?: boolean;
+}
+
 const ProposalEnvelopeSchema = z.object({
   proposal: KbProposalSchema,
+});
+
+const FaqEnvelopeSchema = z.object({
+  faq: KbFaqSchema,
 });
 
 const AuditLogSchema = z.object({
@@ -2033,14 +2052,93 @@ export class OkfKbClient {
       },
     );
   }
+
+  async listFaqs(
+    kbId: string,
+    params?: ListFaqsParams,
+  ): Promise<KbFaqListResponse> {
+    const query = new URLSearchParams();
+    const q = params?.q?.trim();
+    if (q) query.set("q", q);
+    if (params?.page !== undefined) query.set("page", String(params.page));
+    if (params?.pageSize !== undefined) {
+      query.set("pageSize", String(params.pageSize));
+    }
+    if (params?.enabledOnly !== undefined) {
+      query.set("enabledOnly", String(params.enabledOnly));
+    }
+    const qs = query.toString();
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs${qs ? `?${qs}` : ""}`,
+      KbFaqListResponseSchema,
+      { method: "GET" },
+    );
+  }
+
+  async createFaq(kbId: string, input: CreateKbFaqInput): Promise<KbFaq> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs`,
+      FaqEnvelopeSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.faq;
+  }
+
+  async updateFaq(
+    kbId: string,
+    faqId: string,
+    input: UpdateKbFaqInput,
+  ): Promise<KbFaq> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/${encodeURIComponent(faqId)}`,
+      FaqEnvelopeSchema,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.faq;
+  }
+
+  async deleteFaq(kbId: string, faqId: string): Promise<{ deleted: boolean }> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/${encodeURIComponent(faqId)}`,
+      DeletedEnvelopeSchema,
+      { method: "DELETE" },
+    );
+  }
+
+  async getWorkspaceUsage(
+    workspaceId: string,
+    days?: number,
+  ): Promise<WorkspaceUsageSummary> {
+    const query = new URLSearchParams();
+    if (days !== undefined) query.set("days", String(days));
+    const qs = query.toString();
+    return this.requestJson(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/usage${qs ? `?${qs}` : ""}`,
+      WorkspaceUsageSummarySchema,
+      { method: "GET" },
+    );
+  }
 }
 
 export type {
   AuthMeResponse,
   AuthStatus,
   CheckDiffResponse,
+  CreateKbFaqInput,
   KbCitation,
+  KbFaq,
+  KbFaqListResponse,
   KbProposal,
   KbProposalListResponse,
   SyncRunLog,
+  UpdateKbFaqInput,
+  WorkspaceUsageSummary,
 };

@@ -37,6 +37,7 @@ export type {
   ConnectorPluginManifest,
   CreateApiKeyInput,
   CreateChatSessionInput,
+  CreateKbFaqInput,
   CreateKnowledgeBaseInput,
   CreateProposalInput,
   CreateSyncConnectionInput,
@@ -59,6 +60,8 @@ export type {
   KbAskMessage,
   KbAskStreamEvent,
   KbCitation,
+  KbFaq,
+  KbFaqListResponse,
   KbProposal,
   KbProposalStatus,
   KbQaConfig,
@@ -106,15 +109,20 @@ export type {
   TriggerSyncRunInput,
   UpdateChatFeedbackGovernanceInput,
   UpdateChatSessionInput,
+  UpdateKbFaqInput,
   UpdateKnowledgeBaseInput,
   UpdateProfileInput,
   UpdateSyncConnectionInput,
   UpdateWorkspaceInput,
+  UsageEventKind,
+  UsageKbBreakdown,
+  UsageKindBreakdown,
   User,
   UserStatus,
   Workspace,
   WorkspaceInvitation,
   WorkspaceMember,
+  WorkspaceUsageSummary,
 } from "@okf-kb/shared";
 
 export interface ChatSessionListResponse {
@@ -130,6 +138,16 @@ export interface ChatSessionDetailResponse {
 export interface KbFeedbackListResponse {
   feedback: import("@okf-kb/shared").ChatFeedback[];
   pagination?: PaginationMeta;
+}
+
+export interface CreateKbFaqFromFeedbackInput {
+  feedbackId: string;
+  question?: string;
+  answer: string;
+  similarQuestions?: string[];
+  sourcePage?: string;
+  tags?: string[];
+  resolveFeedback?: boolean;
 }
 
 export interface KbProposalListResponse {

@@ -30,6 +30,7 @@ import {
   createInvitation,
   deleteApiKey,
   deleteWorkspace,
+  getWorkspaceUsage,
   getWorkspaceWithMembers,
   listApiKeys,
   listAuditLogs,
@@ -135,6 +136,7 @@ import type {
   Workspace,
   WorkspaceInvitation,
   WorkspaceMember,
+  WorkspaceUsageSummary,
 } from "@/types";
 import { formatRelativeTime, localizeAuditAction } from "@/utils/markdown";
 
@@ -309,6 +311,16 @@ function formatAuditActionLabel(action: string): string {
   return EXTRA_AUDIT_LABELS[action] ?? localizeAuditAction(action);
 }
 
+function formatCompactTokens(value: number): string {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1).replace(/\.0$/u, "")}M`;
+  }
+  if (value >= 1_000) {
+    return `${(value / 1_000).toFixed(1).replace(/\.0$/u, "")}k`;
+  }
+  return value.toLocaleString("en-US");
+}
+
 function TableSkeletonRows({ cols }: { cols: number }) {
   return (
     <>
@@ -449,6 +461,10 @@ export function ProjectGovernanceView({
   const [deleteWsOpen, setDeleteWsOpen] = useState(false);
   const [deleteSlugConfirm, setDeleteSlugConfirm] = useState("");
   const [deletingWs, setDeletingWs] = useState(false);
+  const [usageSummary, setUsageSummary] =
+    useState<WorkspaceUsageSummary | null>(null);
+  const [loadingUsage, setLoadingUsage] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
 
   useEffect(() => {
     setWsName(workspace?.name ?? "");
@@ -528,11 +544,36 @@ export function ProjectGovernanceView({
     }
   }, [workspace, auditPage, auditPageSize, config, canReadAudit]);
 
+  const loadUsage = useCallback(async () => {
+    if (!workspace || !canAccessSettings) {
+      setUsageSummary(null);
+      setUsageError(null);
+      return;
+    }
+    setLoadingUsage(true);
+    setUsageError(null);
+    try {
+      const summary = await getWorkspaceUsage(config, workspace.id, 30);
+      setUsageSummary(summary);
+    } catch (err) {
+      setUsageSummary(null);
+      setUsageError(err instanceof Error ? err.message : "加载用量统计失败");
+    } finally {
+      setLoadingUsage(false);
+    }
+  }, [workspace, config, canAccessSettings]);
+
   useEffect(() => {
     setAuditPage(1);
     void loadMembers();
     void loadKeys();
   }, [workspace?.id, loadMembers, loadKeys]);
+
+  useEffect(() => {
+    if (activeView === "settings") {
+      void loadUsage();
+    }
+  }, [activeView, loadUsage]);
 
   useEffect(() => {
     void loadAudit();
@@ -1852,6 +1893,172 @@ export function ProjectGovernanceView({
                 </PageSettingRow>
               </PageSettingSection>
             </form>
+
+            {workspace && (
+              <PageSettingSection
+                title="用量与配额（近 30 天）"
+                description="统计当前项目空间近 30 天的模型调用次数、Token 消耗及月度配额使用状态。"
+                actions={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="刷新项目用量统计"
+                    disabled={loadingUsage}
+                    onClick={() => void loadUsage()}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={loadingUsage ? "animate-spin" : ""}
+                      aria-hidden="true"
+                    />
+                  </Button>
+                }
+              >
+                {loadingUsage && !usageSummary ? (
+                  <>
+                    <PageSettingRow label="调用与 Token 消耗">
+                      <Skeleton className="h-4 w-48" />
+                    </PageSettingRow>
+                    <PageSettingRow label="月度配额状态">
+                      <Skeleton className="h-4 w-36" />
+                    </PageSettingRow>
+                    <PageSettingRow label="类型分布">
+                      <Skeleton className="h-4 w-56" />
+                    </PageSettingRow>
+                  </>
+                ) : usageError ? (
+                  <PageSettingRow label="统计状态">
+                    <span className="text-[12.5px] text-[#6B7280]">
+                      {usageError}
+                    </span>
+                  </PageSettingRow>
+                ) : usageSummary ? (
+                  <>
+                    <PageSettingRow
+                      label="调用与 Token 消耗"
+                      description="包含知识编译、智能问答与向量检索产生的累计调用与 Token。"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-[#0F0F10]">
+                        <span className="font-mono font-medium tabular-nums">
+                          {usageSummary.totalEvents.toLocaleString("en-US")}{" "}
+                          次调用
+                        </span>
+                        <span className="text-[#D1D5DB]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span
+                          className="font-mono font-medium tabular-nums"
+                          title={`输入 ${usageSummary.totalInputTokens.toLocaleString("en-US")} / 输出 ${usageSummary.totalOutputTokens.toLocaleString("en-US")}`}
+                        >
+                          {formatCompactTokens(usageSummary.totalTokens)} tokens
+                        </span>
+                      </div>
+                    </PageSettingRow>
+
+                    <PageSettingRow
+                      label="月度配额状态"
+                      description="由服务端 WORKSPACE_MONTHLY_TOKEN_QUOTA 控制，超额后将暂停编译与问答。"
+                    >
+                      <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
+                        {usageSummary.monthlyQuotaTokens === 0 ? (
+                          <span className="text-[#4B5563]">无限制</span>
+                        ) : (
+                          <>
+                            <span className="font-mono tabular-nums text-[#0F0F10]">
+                              {formatCompactTokens(usageSummary.totalTokens)} /{" "}
+                              {formatCompactTokens(
+                                usageSummary.monthlyQuotaTokens,
+                              )}{" "}
+                              tokens
+                            </span>
+                            {usageSummary.quotaExceeded && (
+                              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#B42318]">
+                                <span
+                                  className="size-1.5 rounded-full bg-[#D92D20]"
+                                  aria-hidden="true"
+                                />
+                                已超额
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </PageSettingRow>
+
+                    <PageSettingRow
+                      label="类型分布"
+                      description="按编译、问答与向量分别汇总 Token 消耗。"
+                    >
+                      {(() => {
+                        const kindMap = new Map(
+                          usageSummary.byKind.map((entry) => [
+                            entry.kind,
+                            entry,
+                          ]),
+                        );
+                        const compileTokens =
+                          kindMap.get("compile")?.totalTokens ?? 0;
+                        const qaTokens = kindMap.get("qa")?.totalTokens ?? 0;
+                        const embeddingTokens =
+                          kindMap.get("embedding")?.totalTokens ?? 0;
+                        const rerankTokens =
+                          kindMap.get("rerank")?.totalTokens ?? 0;
+                        return (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[12.5px] tabular-nums text-[#4B5563]">
+                            <span>
+                              编译{" "}
+                              <strong className="font-medium text-[#0F0F10]">
+                                {formatCompactTokens(compileTokens)}
+                              </strong>
+                            </span>
+                            <span className="text-[#D1D5DB]" aria-hidden="true">
+                              /
+                            </span>
+                            <span>
+                              问答{" "}
+                              <strong className="font-medium text-[#0F0F10]">
+                                {formatCompactTokens(qaTokens)}
+                              </strong>
+                            </span>
+                            <span className="text-[#D1D5DB]" aria-hidden="true">
+                              /
+                            </span>
+                            <span>
+                              向量{" "}
+                              <strong className="font-medium text-[#0F0F10]">
+                                {formatCompactTokens(embeddingTokens)}
+                              </strong>
+                            </span>
+                            {rerankTokens > 0 && (
+                              <>
+                                <span
+                                  className="text-[#D1D5DB]"
+                                  aria-hidden="true"
+                                >
+                                  /
+                                </span>
+                                <span>
+                                  重排{" "}
+                                  <strong className="font-medium text-[#0F0F10]">
+                                    {formatCompactTokens(rerankTokens)}
+                                  </strong>
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </PageSettingRow>
+                  </>
+                ) : (
+                  <PageSettingRow label="调用与 Token 消耗">
+                    <span className="text-[12.5px] text-[#6B7280]">
+                      暂无用量记录
+                    </span>
+                  </PageSettingRow>
+                )}
+              </PageSettingSection>
+            )}
 
             {canDeleteWorkspace && workspace && (
               <PageSettingSection

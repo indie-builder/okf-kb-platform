@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -97,7 +98,35 @@ class ParseJsonRequest(BaseModel):
     mime_type: str | None = None
 
 
-def create_app(max_upload_bytes: int | None = None) -> FastAPI:
+def _resolve_auth_token(explicit: str | None = None) -> str | None:
+    raw = explicit if explicit is not None else os.getenv("DOCREADER_AUTH_TOKEN")
+    if not raw:
+        return None
+    trimmed = raw.strip()
+    return trimmed or None
+
+
+def _verify_parse_auth(request: Request, expected_token: str | None) -> None:
+    if not expected_token:
+        return
+    header_token = (request.headers.get("x-docreader-token") or "").strip()
+    if header_token and hmac.compare_digest(header_token, expected_token):
+        return
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        bearer_token = auth_header[7:].strip()
+        if bearer_token and hmac.compare_digest(bearer_token, expected_token):
+            return
+    raise HTTPException(
+        status_code=401,
+        detail="Unauthorized: missing or invalid docreader auth token",
+    )
+
+
+def create_app(
+    max_upload_bytes: int | None = None,
+    auth_token: str | None = None,
+) -> FastAPI:
     application = FastAPI(title="OKF-KB Docreader", version="0.1.0")
     logger = _configure_logger()
     started_at = time.monotonic()
@@ -178,6 +207,7 @@ def create_app(max_upload_bytes: int | None = None) -> FastAPI:
 
     @application.post("/parse")
     async def parse(request: Request) -> dict[str, Any]:
+        _verify_parse_auth(request, _resolve_auth_token(auth_token))
         limit_bytes = current_limit()
         content_type = (request.headers.get("content-type") or "").lower()
         raw_content_length = request.headers.get("content-length")

@@ -2,9 +2,11 @@ import {
   CheckDiffRequestSchema,
   ClaimOperationSchema,
   CompileJobTypeSchema,
+  CreateKbFaqInputSchema,
   CreateProposalInputSchema,
   DataSourceTypeSchema,
   ReviewProposalInputSchema,
+  UpdateKbFaqInputSchema,
   UpdateKnowledgeBaseInputSchema,
   UpsertOkfPageInputSchema,
 } from "@okf-kb/shared";
@@ -91,6 +93,19 @@ const FactSweepBodySchema = z.object({
   newFact: z.string().min(1).max(2000),
   applyAsProposals: z.boolean().optional(),
   summary: z.string().max(400).optional(),
+});
+
+const CreateFaqFromFeedbackBodySchema = z.object({
+  feedbackId: z.string().trim().min(1),
+  question: z.string().trim().min(1).max(2000).optional(),
+  answer: z.string().trim().min(1).max(50000),
+  similarQuestions: z
+    .array(z.string().trim().min(1).max(2000))
+    .max(50)
+    .optional(),
+  sourcePage: z.string().max(1000).optional(),
+  tags: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+  resolveFeedback: z.boolean().optional(),
 });
 
 export function createKbRoutes(kbService: KbService) {
@@ -622,6 +637,70 @@ export function createKbRoutes(kbService: KbService) {
       c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       query,
+    );
+    return c.json(result);
+  });
+
+  routes.get("/kbs/:kbId/faqs", async (c) => {
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "updatedAt",
+      sortOrder: "desc",
+    });
+    const rawEnabledOnly = c.req.query("enabledOnly")?.trim().toLowerCase();
+    const enabledOnly = rawEnabledOnly === "true" || rawEnabledOnly === "1";
+    const result = await kbService.listFaqs(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      {
+        enabledOnly: enabledOnly || undefined,
+        q: query.q,
+        page: query.page,
+        pageSize: query.pageSize,
+      },
+    );
+    return c.json(result);
+  });
+
+  routes.post("/kbs/:kbId/faqs", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = CreateKbFaqInputSchema.parse(body);
+    const result = await kbService.createFaq(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result, 201);
+  });
+
+  routes.post("/kbs/:kbId/faqs/from-feedback", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = CreateFaqFromFeedbackBodySchema.parse(body);
+    const result = await kbService.createFaqFromFeedback(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result, 201);
+  });
+
+  routes.patch("/kbs/:kbId/faqs/:faqId", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = UpdateKbFaqInputSchema.parse(body);
+    const result = await kbService.updateFaq(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      c.req.param("faqId"),
+      parsed,
+    );
+    return c.json(result);
+  });
+
+  routes.delete("/kbs/:kbId/faqs/:faqId", async (c) => {
+    const result = await kbService.deleteFaq(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      c.req.param("faqId"),
     );
     return c.json(result);
   });

@@ -549,6 +549,60 @@ export const kbEmbeddings = sqliteTable(
   ],
 );
 
+export const kbFaqs = sqliteTable(
+  "kb_faqs",
+  {
+    id: text("id").primaryKey(),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    question: text("question").notNull(),
+    similarQuestionsJson: text("similar_questions_json")
+      .notNull()
+      .default("[]"),
+    answer: text("answer").notNull(),
+    sourcePage: text("source_page"),
+    tagsJson: text("tags_json").notNull().default("[]"),
+    enabled: integer("enabled").notNull().default(1),
+    hitCount: integer("hit_count").notNull().default(0),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_kb_faqs_kb_enabled").on(
+      table.kbId,
+      table.enabled,
+      table.updatedAt,
+    ),
+  ],
+);
+
+export const usageEvents = sqliteTable(
+  "usage_events",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    kbId: text("kb_id"),
+    kind: text("kind").notNull(),
+    model: text("model"),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    totalTokens: integer("total_tokens").notNull().default(0),
+    metadataJson: text("metadata_json").notNull().default("{}"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_usage_events_ws_created").on(table.workspaceId, table.createdAt),
+    index("idx_usage_events_kb_created").on(table.kbId, table.createdAt),
+  ],
+);
+
 export const sqliteSchema = {
   workspaces,
   users,
@@ -572,4 +626,6 @@ export const sqliteSchema = {
   chatFeedback,
   kbProposals,
   kbEmbeddings,
+  kbFaqs,
+  usageEvents,
 };

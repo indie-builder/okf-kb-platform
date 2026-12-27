@@ -275,6 +275,7 @@ describe("OKF-KB platform system E2E", () => {
       "0008_chat_and_qa_profile",
       "0009_kb_proposals",
       "0010_hybrid_embeddings",
+      "0011_faq_usage",
     ]);
     expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
 
@@ -304,6 +305,7 @@ describe("OKF-KB platform system E2E", () => {
       "0008_chat_and_qa_profile",
       "0009_kb_proposals",
       "0010_hybrid_embeddings",
+      "0011_faq_usage",
     ]);
 
     const port = reservePort();
@@ -718,6 +720,7 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
         "kb_finish",
         "kb_ingest_source",
         "kb_inspect_page_claims",
+        "kb_list_faqs",
         "kb_list_kbs",
         "kb_list_proposals",
         "kb_list_workspaces",

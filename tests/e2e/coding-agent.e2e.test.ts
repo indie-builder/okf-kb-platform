@@ -676,7 +676,7 @@ Only principals allowed on KB B can read this token specification.
     expect(forbiddenPack.status).toBe(403);
   });
 
-  test("Full MCP protocol over /mcp: 20 tools, 4 resource templates, 5 prompts, and unauthorized KB rejection", async () => {
+  test("Full MCP protocol over /mcp: 21 tools, 4 resource templates, 5 prompts, and unauthorized KB rejection", async () => {
     const toolsListRes = await mcpRpc(baseUrl, kbAOnlyKey, "tools/list");
     expect(toolsListRes.status).toBe(200);
     const toolNames = asArray(asRecord(toolsListRes.json?.result).tools)
@@ -693,6 +693,7 @@ Only principals allowed on KB B can read this token specification.
       "kb_finish",
       "kb_ingest_source",
       "kb_inspect_page_claims",
+      "kb_list_faqs",
       "kb_list_kbs",
       "kb_list_proposals",
       "kb_list_workspaces",
@@ -1467,7 +1468,11 @@ flowchart TD
       "?profile=full",
     );
     expect(fullToolsRes.status).toBe(200);
-    expect(asArray(asRecord(fullToolsRes.json?.result).tools)).toHaveLength(20);
+    const fullToolNames = asArray(asRecord(fullToolsRes.json?.result).tools)
+      .map((entry) => String(asRecord(entry).name))
+      .sort();
+    expect(fullToolNames).toHaveLength(21);
+    expect(fullToolNames).toContain("kb_list_faqs");
 
     const headerAgentRes = await mcpRpc(
       baseUrl,
@@ -3256,5 +3261,644 @@ At the time of the incident, ${staleClaim}.
     const kbHelp = await runCli(["kb", "--help"]);
     expect(kbHelp.exitCode).toBe(0);
     expect(kbHelp.stdout).toContain("lint");
+
+    const faqHelp = await runCli(["faq", "--help"]);
+    expect(faqHelp.exitCode).toBe(0);
+    expect(faqHelp.stdout).toContain("okfkb faq");
+    expect(faqHelp.stdout).toContain("list");
+    expect(faqHelp.stdout).toContain("add");
+    expect(faqHelp.stdout).toContain("delete");
+
+    const workspaceHelp = await runCli(["workspace", "--help"]);
+    expect(workspaceHelp.exitCode).toBe(0);
+    expect(workspaceHelp.stdout).toContain("usage");
+  });
+
+  test("Wave G: Prometheus /metrics text exposition and optional token protection", async () => {
+    const searchRes = await httpRequest(baseUrl, "/api/v1/search", {
+      method: "POST",
+      token: fullApiKey,
+      body: { kbId: kbAId, query: "authentication", mode: "bm25" },
+    });
+    expect(searchRes.status).toBe(200);
+
+    const openMetrics = await httpRequest(baseUrl, "/metrics");
+    expect(openMetrics.status).toBe(200);
+    expect(openMetrics.headers.get("content-type")).toContain(
+      "text/plain; version=0.0.4",
+    );
+    expect(openMetrics.text).toContain("okf_http_requests_total");
+    expect(openMetrics.text).toContain("okf_search_requests_total");
+
+    const metricsToken = "prom-secret-token-wave-g-001";
+    const metricsDataDir = createTempDir("okfkb-metrics-token-");
+    const metricsConfig = loadConfig({
+      NODE_ENV: "production",
+      AUTH_REQUIRED: "false",
+      STORAGE_MODE: "sqlite",
+      SERVER_ROLE: "api",
+      DATA_DIR: metricsDataDir,
+      API_KEY_SECRET: PROD_SECRET,
+      METRICS_ENABLED: "true",
+      METRICS_TOKEN: metricsToken,
+      LOG_LEVEL: "error",
+      RATE_LIMIT_RPM: "10000",
+      ANTHROPIC_API_KEY: "",
+      DOCREADER_URL: "",
+      REDIS_URL: "",
+    });
+    const metricsRuntime = await createServerRuntime(metricsConfig);
+    extraRuntimes.push(metricsRuntime);
+    const metricsServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: metricsRuntime.app.fetch,
+    });
+    extraServers.push(metricsServer);
+    const metricsBaseUrl = `http://127.0.0.1:${metricsServer.port}`;
+
+    const unauthRes = await httpRequest(metricsBaseUrl, "/metrics");
+    expect(unauthRes.status).toBe(401);
+
+    const wrongTokenRes = await httpRequest(metricsBaseUrl, "/metrics", {
+      token: "wrong-token",
+    });
+    expect(wrongTokenRes.status).toBe(401);
+
+    const bearerRes = await httpRequest(metricsBaseUrl, "/metrics", {
+      token: metricsToken,
+    });
+    expect(bearerRes.status).toBe(200);
+    expect(bearerRes.headers.get("content-type")).toContain(
+      "text/plain; version=0.0.4",
+    );
+    expect(bearerRes.text).toContain("okf_http_requests_total");
+
+    const headerRes = await httpRequest(metricsBaseUrl, "/metrics", {
+      headers: { "X-Metrics-Token": metricsToken },
+    });
+    expect(headerRes.status).toBe(200);
+    expect(headerRes.text).toContain("okf_http_requests_total");
+  });
+
+  test("Wave G: stale running compile job recovery transitions abandoned job to failed", async () => {
+    expect(runtime).not.toBeNull();
+    const db = runtime!.db;
+    const staleJobId = "job_stale_recovery_e2e";
+    const staleTs = new Date(Date.now() - 3_600_000).toISOString();
+    const recoveryReason =
+      "Recovered stale running compile job after worker interruption";
+
+    await db.upsertCompileJob({
+      id: staleJobId,
+      kbId: kbAId,
+      workspaceId: "ws-default",
+      type: "compile",
+      status: "running",
+      progress: 42,
+      currentStep: "generating",
+      message: "In progress before simulated worker crash",
+      startedAt: staleTs,
+      createdAt: staleTs,
+      updatedAt: staleTs,
+    });
+
+    const recoveredCount = await db.recoverStaleRunningJobs(
+      new Date(Date.now() - 60_000).toISOString(),
+      recoveryReason,
+    );
+    expect(recoveredCount).toBe(1);
+
+    const recoveredJob = await db.getCompileJob(staleJobId);
+    expect(recoveredJob).not.toBeNull();
+    expect(recoveredJob?.status).toBe("failed");
+    expect(recoveredJob?.error).toBe(recoveryReason);
+    expect(typeof recoveredJob?.finishedAt).toBe("string");
+  });
+
+  test("Wave G: usage metering, workspace monthly token quota (429), and KB max pages limit (422)", async () => {
+    const askRes = await httpRequest(baseUrl, "/api/v1/ask", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: kbAId,
+        question: "How does token validation work?",
+        mode: "fallback",
+        stream: false,
+      },
+    });
+    expect(askRes.status).toBe(200);
+
+    const usageRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/usage?days=30",
+      { token: fullApiKey },
+    );
+    expect(usageRes.status).toBe(200);
+    expect(usageRes.json?.workspaceId).toBe("ws-default");
+    expect(Number(usageRes.json?.totalEvents)).toBeGreaterThanOrEqual(1);
+    expect(Number(usageRes.json?.totalTokens)).toBeGreaterThan(0);
+    const byKind = asArray(usageRes.json?.byKind).map(asRecord);
+    const qaKind = byKind.find((entry) => entry.kind === "qa");
+    expect(qaKind).toBeDefined();
+    expect(Number(qaKind?.count)).toBeGreaterThanOrEqual(1);
+
+    const quotaDevKey = "okf_wave_g_quota_dev_key";
+    const quotaDataDir = createTempDir("okfkb-quota-limits-");
+    const quotaConfig = loadConfig({
+      NODE_ENV: "development",
+      AUTH_REQUIRED: "false",
+      DEV_API_KEY: quotaDevKey,
+      STORAGE_MODE: "sqlite",
+      SERVER_ROLE: "api",
+      DATA_DIR: quotaDataDir,
+      API_KEY_SECRET: PROD_SECRET,
+      WORKSPACE_MONTHLY_TOKEN_QUOTA: "10",
+      KB_MAX_PAGES: "1",
+      LOG_LEVEL: "error",
+      RATE_LIMIT_RPM: "10000",
+      ANTHROPIC_API_KEY: "",
+      DOCREADER_URL: "",
+      REDIS_URL: "",
+    });
+    const quotaRuntime = await createServerRuntime(quotaConfig);
+    extraRuntimes.push(quotaRuntime);
+    const quotaServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: quotaRuntime.app.fetch,
+    });
+    extraServers.push(quotaServer);
+    const quotaBaseUrl = `http://127.0.0.1:${quotaServer.port}`;
+
+    const createKbRes = await httpRequest(
+      quotaBaseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        token: quotaDevKey,
+        body: {
+          name: "Quota & Page Limit KB",
+          description: "Testing 422 max pages and 429 monthly token quota",
+          mode: "docs",
+          language: "en",
+        },
+      },
+    );
+    expect(createKbRes.status).toBe(201);
+    const quotaKbId = String(asRecord(createKbRes.json?.kb).id);
+
+    const firstPageRes = await httpRequest(
+      quotaBaseUrl,
+      `/api/v1/kbs/${quotaKbId}/pages/content`,
+      {
+        method: "PUT",
+        token: quotaDevKey,
+        body: {
+          path: "architecture/page-one.md",
+          markdown: buildAuthPageMarkdown({ status: "draft" }),
+          message: "Create initial page within limit",
+        },
+      },
+    );
+    expect(firstPageRes.status).toBe(200);
+
+    const updateExistingPageRes = await httpRequest(
+      quotaBaseUrl,
+      `/api/v1/kbs/${quotaKbId}/pages/content`,
+      {
+        method: "PUT",
+        token: quotaDevKey,
+        body: {
+          path: "architecture/page-one.md",
+          markdown: buildAuthPageMarkdown({
+            status: "draft",
+            extraNote: "Updated existing page remains permitted at kbMaxPages.",
+          }),
+          message: "Update existing page at limit",
+        },
+      },
+    );
+    expect(updateExistingPageRes.status).toBe(200);
+
+    const secondPageRes = await httpRequest(
+      quotaBaseUrl,
+      `/api/v1/kbs/${quotaKbId}/pages/content`,
+      {
+        method: "PUT",
+        token: quotaDevKey,
+        body: {
+          path: "architecture/page-two.md",
+          markdown: buildRolloverRunbookMarkdown(),
+          message: "Should exceed kbMaxPages",
+        },
+      },
+    );
+    expect(secondPageRes.status).toBe(422);
+    expect(String(asRecord(secondPageRes.json?.error).message)).toContain(
+      "page limit",
+    );
+
+    const firstQuotaAsk = await httpRequest(quotaBaseUrl, "/api/v1/ask", {
+      method: "POST",
+      token: quotaDevKey,
+      body: {
+        kbId: quotaKbId,
+        question: "Explain HMAC-SHA256 validation and session lifecycle.",
+        mode: "fallback",
+        stream: false,
+      },
+    });
+    expect(firstQuotaAsk.status).toBe(200);
+
+    const quotaUsage = await httpRequest(
+      quotaBaseUrl,
+      "/api/v1/workspaces/ws-default/usage",
+      { token: quotaDevKey },
+    );
+    expect(quotaUsage.status).toBe(200);
+    expect(quotaUsage.json?.monthlyQuotaTokens).toBe(10);
+    expect(quotaUsage.json?.quotaExceeded).toBe(true);
+
+    const secondQuotaAsk = await httpRequest(quotaBaseUrl, "/api/v1/ask", {
+      method: "POST",
+      token: quotaDevKey,
+      body: {
+        kbId: quotaKbId,
+        question: "Second question should be throttled by workspace quota.",
+        mode: "fallback",
+        stream: false,
+      },
+    });
+    expect(secondQuotaAsk.status).toBe(429);
+
+    const blockedCompile = await httpRequest(
+      quotaBaseUrl,
+      `/api/v1/kbs/${quotaKbId}/compile`,
+      {
+        method: "POST",
+        token: quotaDevKey,
+        body: { mode: "full" },
+      },
+    );
+    expect(blockedCompile.status).toBe(429);
+  });
+
+  test("Wave H: FAQ CRUD, MCP kb_list_faqs, search boost + hitCount, faq/<id> read, and feedback-to-FAQ resolution", async () => {
+    const kbRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "FAQ & Feedback KB",
+          description:
+            "KB verifying WeKnora-style FAQ layer and feedback conversion",
+          mode: "docs",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const faqKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const ssoPagePath = "architecture/sso-guide.md";
+    const seedRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${faqKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          path: ssoPagePath,
+          markdown: `---
+type: 架构设计
+title: Enterprise SSO Guide
+description: OIDC and SAML single sign-on integration details.
+status: stable
+---
+
+# Enterprise SSO Guide
+
+## Callback Configuration
+
+Configure the SSO callback endpoint and timeout parameters in the workspace console.
+`,
+          message: "Seed SSO guide",
+        },
+      },
+    );
+    expect(seedRes.status).toBe(200);
+
+    const createFaqRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${faqKbId}/faqs`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          question: "如何配置企业 SSO 回调地址？",
+          similarQuestions: [
+            "SSO callback URL 在哪里设置",
+            "OIDC redirect URI 配置位置",
+          ],
+          answer:
+            "在工作区设置的单点登录页面填写 https://kb.example.com/auth/callback 并保存生效。",
+          sourcePage: ssoPagePath,
+          tags: ["sso", "oidc"],
+        },
+      },
+    );
+    expect(createFaqRes.status).toBe(201);
+    const createdFaq = asRecord(createFaqRes.json?.faq);
+    const faqId = String(createdFaq.id);
+    expect(faqId.startsWith("faq_")).toBe(true);
+    expect(asArray(createdFaq.similarQuestions)).toEqual([
+      "SSO callback URL 在哪里设置",
+      "OIDC redirect URI 配置位置",
+    ]);
+
+    const listFaqRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${faqKbId}/faqs`,
+      { token: fullApiKey },
+    );
+    expect(listFaqRes.status).toBe(200);
+    const listedFaqs = asArray(listFaqRes.json?.items).map(asRecord);
+    expect(listedFaqs.some((item) => item.id === faqId)).toBe(true);
+
+    const mcpFaqRes = await mcpRpc(baseUrl, fullApiKey, "tools/call", {
+      name: "kb_list_faqs",
+      arguments: { kbId: faqKbId },
+    });
+    expect(mcpFaqRes.status).toBe(200);
+    const mcpFaqPayload = parseToolPayload(mcpFaqRes.json);
+    expect(
+      asArray(mcpFaqPayload.items)
+        .map(asRecord)
+        .some((item) => item.id === faqId),
+    ).toBe(true);
+
+    const faqSearchRes = await httpRequest(baseUrl, "/api/v1/search", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: faqKbId,
+        query: "SSO callback URL 在哪里设置",
+        mode: "bm25",
+      },
+    });
+    expect(faqSearchRes.status).toBe(200);
+    const faqSearchHits = asArray(faqSearchRes.json?.results).map(asRecord);
+    expect(faqSearchHits.length).toBeGreaterThan(0);
+    expect(faqSearchHits[0]?.page).toBe(`faq/${faqId}`);
+
+    await Bun.sleep(50);
+    const afterSearchFaqs = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${faqKbId}/faqs`,
+      { token: fullApiKey },
+    );
+    expect(afterSearchFaqs.status).toBe(200);
+    const updatedFaq = asArray(afterSearchFaqs.json?.items)
+      .map(asRecord)
+      .find((item) => item.id === faqId);
+    expect(Number(updatedFaq?.hitCount)).toBeGreaterThanOrEqual(1);
+
+    const faqReadRes = await httpRequest(baseUrl, "/api/v1/read", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: faqKbId,
+        page: `faq/${faqId}`,
+        sections: ["faq"],
+        includeProvenance: true,
+      },
+    });
+    expect(faqReadRes.status).toBe(200);
+    expect(faqReadRes.json?.page).toBe(`faq/${faqId}`);
+    const readSections = asArray(faqReadRes.json?.sections).map(asRecord);
+    expect(readSections.length).toBe(1);
+    expect(String(readSections[0]?.content)).toContain(
+      "https://kb.example.com/auth/callback",
+    );
+    const readProvenance = asRecord(faqReadRes.json?.provenance);
+    expect(
+      asArray(readProvenance.sources)
+        .map(asRecord)
+        .some((s) => s.resource === ssoPagePath),
+    ).toBe(true);
+
+    const chatRes = await httpRequest(baseUrl, "/api/v1/chat", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: faqKbId,
+        mode: "fallback",
+        messages: [
+          {
+            role: "user",
+            content: "SSO 回调超时时间默认是多少秒？",
+          },
+        ],
+      },
+    });
+    expect(chatRes.status).toBe(200);
+
+    const sessionsRes = await httpRequest(
+      baseUrl,
+      `/api/v1/workspaces/ws-default/chat/sessions?kbId=${faqKbId}`,
+      { token: fullApiKey },
+    );
+    expect(sessionsRes.status).toBe(200);
+    const chatSessionId = String(
+      asRecord(asArray(sessionsRes.json?.sessions)[0]).id,
+    );
+
+    const detailRes = await httpRequest(
+      baseUrl,
+      `/api/v1/chat/sessions/${chatSessionId}`,
+      { token: fullApiKey },
+    );
+    expect(detailRes.status).toBe(200);
+    const assistantMsg = asArray(detailRes.json?.messages)
+      .map(asRecord)
+      .find((m) => m.role === "assistant");
+    expect(assistantMsg).toBeDefined();
+    const assistantMessageId = String(assistantMsg?.id);
+
+    const feedbackRes = await httpRequest(
+      baseUrl,
+      `/api/v1/chat/messages/${assistantMessageId}/feedback`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          rating: "down",
+          tags: ["incomplete"],
+          comment: "Missing default SSO callback timeout value",
+          targetKbId: faqKbId,
+          targetPage: ssoPagePath,
+        },
+      },
+    );
+    expect(feedbackRes.status).toBe(201);
+    const feedbackId = String(asRecord(feedbackRes.json?.feedback).id);
+
+    const fromFeedbackRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${faqKbId}/faqs/from-feedback`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          feedbackId,
+          answer:
+            "SSO 回调默认超时为 30 秒，可通过环境变量 OIDC_CALLBACK_TIMEOUT_SEC 调整。",
+          similarQuestions: ["OIDC callback timeout 默认值"],
+        },
+      },
+    );
+    expect(fromFeedbackRes.status).toBe(201);
+    const feedbackFaq = asRecord(fromFeedbackRes.json?.faq);
+    const resolvedFeedback = asRecord(fromFeedbackRes.json?.feedback);
+    expect(String(feedbackFaq.id).startsWith("faq_")).toBe(true);
+    expect(String(feedbackFaq.question)).toContain("SSO 回调超时");
+    expect(resolvedFeedback.id).toBe(feedbackId);
+    expect(resolvedFeedback.governanceStatus).toBe("resolved");
+
+    const resolvedListRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${faqKbId}/feedback?status=resolved`,
+      { token: fullApiKey },
+    );
+    expect(resolvedListRes.status).toBe(200);
+    expect(
+      asArray(resolvedListRes.json?.feedback)
+        .map(asRecord)
+        .some((item) => item.id === feedbackId),
+    ).toBe(true);
+  });
+
+  test("Wave H: multi-turn conversational query rewrite resolves ZH/EN pronoun coreference to grounded citations", async () => {
+    const kbRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "Multi-Turn Query Rewrite KB",
+          description: "KB verifying pronoun coreference query rewriting",
+          mode: "code",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const rewriteKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const redisPagePath = "architecture/redis-cache.md";
+    const sessionTokenPagePath = "architecture/session-token.md";
+
+    for (const page of [
+      {
+        path: redisPagePath,
+        markdown: `---
+type: 架构设计
+title: Redis Cache
+description: Distributed Redis cache TTL configuration and eviction behavior.
+status: stable
+---
+
+# Redis Cache
+
+## 默认超时配置
+
+Redis Cache 的默认超时通过环境变量 \`REDIS_CACHE_TTL_SEC\` 配置，默认值为 300 秒。
+`,
+      },
+      {
+        path: sessionTokenPagePath,
+        markdown: `---
+type: 架构设计
+title: Session Token
+description: Session token expiration policy and renewal workflow.
+status: stable
+---
+
+# Session Token
+
+## Token Expiration
+
+When a Session Token expires, the gateway rejects requests with HTTP 401 and prompts renewal via refresh token.
+`,
+      },
+    ]) {
+      const res = await httpRequest(
+        baseUrl,
+        `/api/v1/kbs/${rewriteKbId}/pages/content`,
+        {
+          method: "PUT",
+          cookie: ownerCookie,
+          origin: baseUrl,
+          body: {
+            path: page.path,
+            markdown: page.markdown,
+            message: `Seed ${page.path}`,
+          },
+        },
+      );
+      expect(res.status).toBe(200);
+    }
+
+    const zhAskRes = await httpRequest(baseUrl, "/api/v1/ask", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: rewriteKbId,
+        mode: "fallback",
+        stream: false,
+        history: [
+          { role: "user", content: "介绍一下 Redis Cache 的架构设计" },
+          {
+            role: "assistant",
+            content: "Redis Cache 负责缓存热点检索结果和会话状态。",
+          },
+        ],
+        question: "它的默认超时怎么配？",
+      },
+    });
+    expect(zhAskRes.status).toBe(200);
+    const zhCitations = asArray(zhAskRes.json?.citations).map(asRecord);
+    expect(zhCitations.some((c) => c.page === redisPagePath)).toBe(true);
+    expect(String(zhAskRes.json?.answer)).toContain("REDIS_CACHE_TTL_SEC");
+
+    const enAskRes = await httpRequest(baseUrl, "/api/v1/ask", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: rewriteKbId,
+        mode: "fallback",
+        stream: false,
+        history: [
+          { role: "user", content: "How does Session Token work?" },
+          {
+            role: "assistant",
+            content:
+              "Session Token authenticates API requests with a bounded lifetime.",
+          },
+        ],
+        question: "What happens when it expires?",
+      },
+    });
+    expect(enAskRes.status).toBe(200);
+    const enCitations = asArray(enAskRes.json?.citations).map(asRecord);
+    expect(enCitations.some((c) => c.page === sessionTokenPagePath)).toBe(true);
+    expect(String(enAskRes.json?.answer)).toContain("HTTP 401");
   });
 });

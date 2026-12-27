@@ -13,6 +13,7 @@ import { compileCommand } from "./commands/compile.js";
 import { contextCommand } from "./commands/context.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { factSweepCommand } from "./commands/fact-sweep.js";
+import { faqCommand } from "./commands/faq.js";
 import { initCommand } from "./commands/init.js";
 import { kbCommand } from "./commands/kb.js";
 import { mcpCommand } from "./commands/mcp.js";
@@ -46,10 +47,12 @@ Commands:
              Check config, /health/ready (DB/Redis/Docreader/ObjectStore), API auth, and /mcp reachability
   audit      [--workspace <wsId>] [--limit <n>] [--json]
              Display workspace governance audit logs
-  workspace  list | create <name> | use <wsId> | api-key <list|create|revoke>
+  workspace  list | create <name> | use <wsId> | usage [wsId] | api-key <list|create|revoke>
   api-key    list | create <name> | revoke <keyId>
              Manage workspace API keys
   kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | lint [kbId] | reindex [kbId]
+  faq        list | add --question <q> --answer <a> | delete <faqId>
+             Manage standard Q&A (FAQ) entries in a knowledge base
   source     list | sync <sourceId> | chunks <sourceId> | delete <sourceId>
              Manage knowledge base data sources
   page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path>
@@ -112,6 +115,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   page: pageCommand,
   proposal: proposalCommand,
   "fact-sweep": factSweepCommand,
+  faq: faqCommand,
   verify: verifyCommand,
   push: pushCommand,
   compile: compileCommand,

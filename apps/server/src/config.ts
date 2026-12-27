@@ -47,6 +47,13 @@ export interface ServerConfig {
   databaseUrl?: string;
   redisUrl?: string;
   docreaderUrl?: string;
+  docreaderAuthToken?: string;
+  docreaderTimeoutMs: number;
+  compileJobStaleSec: number;
+  metricsEnabled: boolean;
+  metricsToken?: string;
+  workspaceMonthlyTokenQuota: number;
+  kbMaxPages: number;
   anthropicApiKey?: string;
   apiKeySecret: string;
   credentialEncryptionKey: string;
@@ -185,6 +192,13 @@ const EnvSchema = z
     DATABASE_URL: optionalUrl,
     REDIS_URL: optionalUrl,
     DOCREADER_URL: optionalUrl,
+    DOCREADER_AUTH_TOKEN: optionalNonEmpty,
+    DOCREADER_TIMEOUT_MS: intInRange(120_000, 5_000, 600_000),
+    COMPILE_JOB_STALE_SEC: intInRange(900, 60, 86_400),
+    METRICS_ENABLED: booleanFlag(true),
+    METRICS_TOKEN: optionalNonEmpty,
+    WORKSPACE_MONTHLY_TOKEN_QUOTA: intInRange(0, 0, 1_000_000_000),
+    KB_MAX_PAGES: intInRange(0, 0, 100_000),
     ANTHROPIC_API_KEY: optionalNonEmpty,
     API_KEY_SECRET: z.preprocess(
       (v) =>
@@ -370,6 +384,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databaseUrl: data.DATABASE_URL,
     redisUrl: data.REDIS_URL,
     docreaderUrl: data.DOCREADER_URL,
+    docreaderAuthToken: data.DOCREADER_AUTH_TOKEN,
+    docreaderTimeoutMs: data.DOCREADER_TIMEOUT_MS,
+    compileJobStaleSec: data.COMPILE_JOB_STALE_SEC,
+    metricsEnabled: data.METRICS_ENABLED,
+    metricsToken: data.METRICS_TOKEN,
+    workspaceMonthlyTokenQuota: data.WORKSPACE_MONTHLY_TOKEN_QUOTA,
+    kbMaxPages: data.KB_MAX_PAGES,
     anthropicApiKey: data.ANTHROPIC_API_KEY,
     apiKeySecret: data.API_KEY_SECRET,
     credentialEncryptionKey:

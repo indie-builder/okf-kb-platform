@@ -124,6 +124,8 @@ export interface ConnectorFetchInput {
   config: Record<string, unknown>;
   dataDir: string;
   docreaderUrl?: string;
+  docreaderAuthToken?: string;
+  docreaderTimeoutMs?: number;
   requestId?: string;
 }
 
@@ -182,6 +184,10 @@ async function fetchUploadSource(
       requestId: input.requestId,
     },
     input.docreaderUrl,
+    {
+      authToken: input.docreaderAuthToken,
+      timeoutMs: input.docreaderTimeoutMs,
+    },
   );
 
   return {
@@ -259,6 +265,10 @@ async function fetchUrlSource(
       requestId: input.requestId,
     },
     input.docreaderUrl,
+    {
+      authToken: input.docreaderAuthToken,
+      timeoutMs: input.docreaderTimeoutMs,
+    },
   );
 
   return {
