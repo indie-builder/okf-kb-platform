@@ -93,6 +93,45 @@ export interface IndexedSectionHit {
   score: number;
 }
 
+export interface SourceChunkSearchQuery {
+  workspaceId?: string;
+  kbIds?: string[];
+  query: string;
+  terms: string[];
+  limit: number;
+  mode: KbSearchMode;
+}
+
+export interface IndexedSourceChunkHit {
+  chunkId: string;
+  kbId: string;
+  workspaceId: string;
+  sourceId: string;
+  sourceName: string;
+  sourceUri?: string;
+  chunkIndex: number;
+  content: string;
+  score: number;
+}
+
+export interface SqlPaginationOptions {
+  limit: number;
+  offset: number;
+  sortBy?: string;
+  sortOrder?: "asc" | "desc";
+  q?: string;
+}
+
+export interface WorkspaceKbAggregate {
+  kbId: string;
+  sourceCount: number;
+  sourcesDigest: string;
+  claimsPageCount: number;
+  claimsDigest: string;
+  lastJobStatus: string | null;
+  lastCompiledAt: string | null;
+}
+
 export interface KbRunPlan {
   pages: KbPlanPageEntry[];
   removePages?: string[];
@@ -191,6 +230,11 @@ export interface DatabaseStore {
   deleteKnowledgeBase(kbId: string): Promise<boolean>;
 
   listDataSources(kbId: string): Promise<DataSource[]>;
+  listDataSourcesPaginated(
+    kbId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: DataSource[]; total: number }>;
+  getKbSourcesDigest(kbId: string): Promise<string>;
   getDataSource(kbId: string, sourceId: string): Promise<DataSource | null>;
   findDataSourceByContentHash(
     kbId: string,
@@ -215,8 +259,20 @@ export interface DatabaseStore {
     kbId: string,
     sourceId: string,
   ): Promise<SourceChunkRecord[]>;
+  listSourceChunksPaginated(
+    kbId: string,
+    sourceId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: SourceChunkRecord[]; total: number }>;
 
   listCompileJobs(kbId: string): Promise<CompileJob[]>;
+  listCompileJobsPaginated(
+    kbId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: CompileJob[]; total: number }>;
+  getWorkspaceKbAggregates(
+    workspaceId: string,
+  ): Promise<Map<string, WorkspaceKbAggregate>>;
   getCompileJob(jobId: string): Promise<CompileJob | null>;
   upsertCompileJob(job: CompileJob): Promise<CompileJob>;
   saveCompileJobOptions(
@@ -240,6 +296,7 @@ export interface DatabaseStore {
   updateKbRun(run: KbRunRecord): Promise<KbRunRecord>;
 
   getPageClaims(kbId: string, page: string): Promise<PageClaims | null>;
+  getPageClaimsUpdatedAt(kbId: string, page: string): Promise<string | null>;
   listKbPageClaims(kbId: string): Promise<Map<string, PageClaims>>;
   upsertPageClaims(
     kbId: string,
@@ -264,6 +321,9 @@ export interface DatabaseStore {
   deletePageSections(kbId: string, page: string): Promise<void>;
   deleteKbSections(kbId: string): Promise<void>;
   searchSections(query: SectionSearchQuery): Promise<IndexedSectionHit[]>;
+  searchSourceChunks(
+    query: SourceChunkSearchQuery,
+  ): Promise<IndexedSourceChunkHit[]>;
 
   listExternalSyncConnections(kbId?: string): Promise<StoredSyncConnection[]>;
   listScheduledSyncConnections(): Promise<StoredSyncConnection[]>;

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -194,7 +195,8 @@ def create_app(max_upload_bytes: int | None = None) -> FastAPI:
             except (ValueError, ValidationError) as exc:
                 raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
             try:
-                return parse_base64_document(
+                return await asyncio.to_thread(
+                    parse_base64_document,
                     filename=payload.filename,
                     content_base64=payload.content_base64,
                     mime_type=payload.mime_type,
@@ -236,7 +238,12 @@ def create_app(max_upload_bytes: int | None = None) -> FastAPI:
             finally:
                 await form.close()
             try:
-                return parse_document(filename=filename, content=data, mime_type=mime_type)
+                return await asyncio.to_thread(
+                    parse_document,
+                    filename=filename,
+                    content=data,
+                    mime_type=mime_type,
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 

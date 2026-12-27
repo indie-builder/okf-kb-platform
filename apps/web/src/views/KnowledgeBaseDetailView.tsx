@@ -3,12 +3,14 @@ import {
   Check,
   Copy,
   Download,
+  Loader2,
   Save,
   Settings,
   Trash2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { deleteKb, exportOkf, updateKb } from "@/api";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import {
   PageHeader,
   PageSettingBody,
@@ -44,11 +46,40 @@ import type {
   KnowledgeBaseMode,
   Workspace,
 } from "@/types";
-import { GraphView } from "@/views/GraphView";
-import { KbIntegrationsView } from "@/views/KbIntegrationsView";
-import { KbSearchLabView } from "@/views/KbSearchLabView";
-import { SourcesJobsView } from "@/views/SourcesJobsView";
-import { WikiView } from "@/views/WikiView";
+const GraphView = lazy(() =>
+  import("@/views/GraphView").then((m) => ({ default: m.GraphView })),
+);
+const KbIntegrationsView = lazy(() =>
+  import("@/views/KbIntegrationsView").then((m) => ({
+    default: m.KbIntegrationsView,
+  })),
+);
+const KbSearchLabView = lazy(() =>
+  import("@/views/KbSearchLabView").then((m) => ({
+    default: m.KbSearchLabView,
+  })),
+);
+const SourcesJobsView = lazy(() =>
+  import("@/views/SourcesJobsView").then((m) => ({
+    default: m.SourcesJobsView,
+  })),
+);
+const WikiView = lazy(() =>
+  import("@/views/WikiView").then((m) => ({ default: m.WikiView })),
+);
+
+function SubViewFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
+      <Loader2
+        size={15}
+        className="animate-spin text-[#3782FF]"
+        aria-hidden="true"
+      />
+      <span>正在加载模块...</span>
+    </div>
+  );
+}
 
 interface KnowledgeBaseDetailViewProps {
   config: ApiConfig;
@@ -66,6 +97,7 @@ interface KnowledgeBaseDetailViewProps {
   onNavigateView: (view: KbSubView) => void;
   onOpenGovernanceApiKeys: () => void;
   onOpenWikiPage: (page: string, section?: string) => void;
+  onSyncWikiPath?: (pagePath: string) => void;
   onKbUpdated: () => Promise<void>;
   onKbDeleted: () => Promise<void>;
   onBadgesChanged: () => void;
@@ -103,6 +135,7 @@ export function KnowledgeBaseDetailView({
   onNavigateView,
   onOpenGovernanceApiKeys,
   onOpenWikiPage,
+  onSyncWikiPath,
   onKbUpdated,
   onKbDeleted,
   onBadgesChanged,
@@ -194,28 +227,39 @@ export function KnowledgeBaseDetailView({
 
   if (activeView === "wiki") {
     return (
-      <WikiView
-        key={kb.id}
-        config={config}
-        kb={kb}
-        requestedPath={requestedPage}
-        requestedSection={requestedSection}
-        immersive={immersive}
-        onToggleImmersive={onToggleImmersive}
-        onNotify={onNotify}
-      />
+      <ErrorBoundary resetKey={`wiki:${kb.id}`} label="知识文档">
+        <Suspense fallback={<SubViewFallback />}>
+          <WikiView
+            key={kb.id}
+            config={config}
+            kb={kb}
+            requestedPath={requestedPage}
+            requestedSection={requestedSection}
+            immersive={immersive}
+            onToggleImmersive={onToggleImmersive}
+            onPathChange={onSyncWikiPath}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
   if (activeView === "graph") {
     return (
-      <GraphView
-        key={kb.id}
-        config={config}
-        kb={kb}
-        onOpenInWiki={(pagePath, section) => onOpenWikiPage(pagePath, section)}
-        onNotify={onNotify}
-      />
+      <ErrorBoundary resetKey={`graph:${kb.id}`} label="知识图谱">
+        <Suspense fallback={<SubViewFallback />}>
+          <GraphView
+            key={kb.id}
+            config={config}
+            kb={kb}
+            onOpenInWiki={(pagePath, section) =>
+              onOpenWikiPage(pagePath, section)
+            }
+            onNotify={onNotify}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -225,42 +269,56 @@ export function KnowledgeBaseDetailView({
     activeView === "jobs"
   ) {
     return (
-      <SourcesJobsView
-        key={kb.id}
-        config={config}
-        kb={kb}
-        section={activeView}
-        onNavigateSection={(next) => onNavigateView(next)}
-        onOpenInWiki={(pagePath) => onOpenWikiPage(pagePath)}
-        onKbUpdated={() => void onKbUpdated()}
-        onBadgesChanged={onBadgesChanged}
-        onNotify={onNotify}
-      />
+      <ErrorBoundary resetKey={`${activeView}:${kb.id}`} label="资料与编译">
+        <Suspense fallback={<SubViewFallback />}>
+          <SourcesJobsView
+            key={kb.id}
+            config={config}
+            kb={kb}
+            section={activeView}
+            onNavigateSection={(next) => onNavigateView(next)}
+            onOpenInWiki={(pagePath) => onOpenWikiPage(pagePath)}
+            onKbUpdated={() => void onKbUpdated()}
+            onBadgesChanged={onBadgesChanged}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
   if (activeView === "search") {
     return (
-      <KbSearchLabView
-        key={kb.id}
-        config={config}
-        workspace={workspace}
-        kb={kb}
-        onOpenInWiki={(pagePath, section) => onOpenWikiPage(pagePath, section)}
-      />
+      <ErrorBoundary resetKey={`search:${kb.id}`} label="知识检索">
+        <Suspense fallback={<SubViewFallback />}>
+          <KbSearchLabView
+            key={kb.id}
+            config={config}
+            workspace={workspace}
+            kb={kb}
+            onOpenInWiki={(pagePath, section) =>
+              onOpenWikiPage(pagePath, section)
+            }
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
   if (activeView === "integrations") {
     return (
-      <KbIntegrationsView
-        key={kb.id}
-        config={config}
-        workspace={workspace}
-        kb={kb}
-        onOpenApiKeys={onOpenGovernanceApiKeys}
-        onNotify={onNotify}
-      />
+      <ErrorBoundary resetKey={`integrations:${kb.id}`} label="开放接入">
+        <Suspense fallback={<SubViewFallback />}>
+          <KbIntegrationsView
+            key={kb.id}
+            config={config}
+            workspace={workspace}
+            kb={kb}
+            onOpenApiKeys={onOpenGovernanceApiKeys}
+            onNotify={onNotify}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 

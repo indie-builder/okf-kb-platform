@@ -3,6 +3,13 @@ import { RedisClient } from "bun";
 
 export const WORKER_WAKEUP_CHANNEL = "okf:compile:wakeup";
 
+const KB_LOCK_TTL_MS = 10 * 60 * 1000;
+const KB_LOCK_MAX_ATTEMPTS = 20;
+const KB_LOCK_BASE_DELAY_MS = 100;
+const KB_LOCK_MAX_DELAY_MS = 2_000;
+const RELEASE_LOCK_LUA =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
+
 export interface JobEventPayload {
   jobId: string;
   kbId: string;
@@ -133,6 +140,18 @@ export class JobQueue {
       .catch(() => undefined)
       .then(async () => {
         const releaseLock = await this.acquireLock(kbId, jobId);
+        if (!releaseLock) {
+          await this.publishEvent({
+            jobId,
+            kbId,
+            status: "failed",
+            progress: 0,
+            message: `Failed to acquire distributed lock for KB ${kbId}.`,
+          });
+          throw new Error(
+            `Failed to acquire distributed lock for KB ${kbId} (job ${jobId}).`,
+          );
+        }
         try {
           await task();
         } finally {
@@ -142,22 +161,22 @@ export class JobQueue {
 
     this.activeChains.set(kbId, run);
     this.pendingTasks.add(run);
-    void run.finally(() => {
-      this.pendingTasks.delete(run);
-      if (this.activeChains.get(kbId) === run) {
-        this.activeChains.delete(kbId);
-      }
-    });
+    void run
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingTasks.delete(run);
+        if (this.activeChains.get(kbId) === run) {
+          this.activeChains.delete(kbId);
+        }
+      });
   }
 
   async publishEvent(event: JobEventPayload): Promise<void> {
     const client = this.getRedisClient();
     if (!client) return;
-    try {
-      await client.publish(`okf:jobs:${event.jobId}`, JSON.stringify(event));
-    } catch {
-      // Non-fatal notification failure
-    }
+    await client
+      .publish(`okf:jobs:${event.jobId}`, JSON.stringify(event))
+      .catch(() => undefined);
   }
 
   async acquireNamedLock(
@@ -171,42 +190,66 @@ export class JobQueue {
     const token = randomUUID();
     try {
       const acquired = await client.set(lockKey, token, "NX", "PX", ttlMs);
-      if (!acquired) return null;
+      if (acquired !== "OK") return null;
       return async () => {
         const active = this.getRedisClient();
         if (!active) return;
-        const current = await active.get(lockKey).catch(() => null);
-        if (current === token) {
-          await active.del(lockKey).catch(() => undefined);
-        }
+        await active
+          .eval(RELEASE_LOCK_LUA, 1, lockKey, token)
+          .catch(() => undefined);
       };
     } catch {
-      return async () => undefined;
+      return null;
     }
   }
 
   private async acquireLock(
     kbId: string,
     jobId: string,
-  ): Promise<() => Promise<void>> {
+  ): Promise<(() => Promise<void>) | null> {
     const client = this.getRedisClient();
     if (!client) {
       return async () => undefined;
     }
     const lockKey = `okf:lock:kb:${kbId}`;
     const token = `${jobId}:${randomUUID()}`;
-    try {
-      await client.set(lockKey, token, "NX", "PX", 10 * 60 * 1000);
-      return async () => {
-        const active = this.getRedisClient();
-        if (!active) return;
-        const current = await active.get(lockKey).catch(() => null);
-        if (current === token) {
-          await active.del(lockKey).catch(() => undefined);
+
+    for (let attempt = 0; attempt < KB_LOCK_MAX_ATTEMPTS; attempt += 1) {
+      const activeClient = this.getRedisClient();
+      if (!activeClient) {
+        return null;
+      }
+      try {
+        const acquired = await activeClient.set(
+          lockKey,
+          token,
+          "NX",
+          "PX",
+          KB_LOCK_TTL_MS,
+        );
+        if (acquired === "OK") {
+          return async () => {
+            const active = this.getRedisClient();
+            if (!active) return;
+            await active
+              .eval(RELEASE_LOCK_LUA, 1, lockKey, token)
+              .catch(() => undefined);
+          };
         }
-      };
-    } catch {
-      return async () => undefined;
+      } catch {
+        return null;
+      }
+
+      if (attempt + 1 < KB_LOCK_MAX_ATTEMPTS) {
+        const backoff = Math.min(
+          KB_LOCK_MAX_DELAY_MS,
+          KB_LOCK_BASE_DELAY_MS * 2 ** attempt,
+        );
+        const jitter = Math.floor(Math.random() * 50);
+        await Bun.sleep(backoff + jitter);
+      }
     }
+
+    return null;
   }
 }

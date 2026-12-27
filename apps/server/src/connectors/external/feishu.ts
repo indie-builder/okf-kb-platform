@@ -14,12 +14,14 @@ import {
   fetchJson,
   hashContent,
   isRecord,
+  mapWithConcurrency,
   normalizeBaseUrl,
 } from "./plugin.js";
 
 const FEISHU_DEFAULT_BASE_URL = "https://open.feishu.cn";
 const LARK_DEFAULT_BASE_URL = "https://open.larksuite.com";
 const MAX_DOCS_PER_SYNC = 200;
+const FETCH_CONCURRENCY = 6;
 
 interface FeishuApiResponse<T = unknown> {
   code?: number;
@@ -409,6 +411,7 @@ async function listWikiNodesRecursive(
   spaceId: string,
   parentNodeToken?: string,
   visited = new Set<string>(),
+  state: { truncated: boolean; count: number } = { truncated: false, count: 0 },
 ): Promise<FeishuWikiNode[]> {
   const results: FeishuWikiNode[] = [];
   let pageToken = "";
@@ -433,25 +436,33 @@ async function listWikiNodesRecursive(
       const nodeToken = node.node_token ?? "";
       if (!nodeToken || visited.has(nodeToken)) continue;
       visited.add(nodeToken);
+      state.count += 1;
+      if (state.count > MAX_DOCS_PER_SYNC) {
+        state.truncated = true;
+      }
       results.push(node);
-      if (node.has_child && results.length < MAX_DOCS_PER_SYNC) {
+      if (node.has_child && state.count <= MAX_DOCS_PER_SYNC) {
         const children = await listWikiNodesRecursive(
           baseUrl,
           token,
           spaceId,
           nodeToken,
           visited,
+          state,
         );
         results.push(...children);
       }
-      if (results.length >= MAX_DOCS_PER_SYNC) break;
+      if (state.count > MAX_DOCS_PER_SYNC) {
+        state.truncated = true;
+        break;
+      }
     }
 
-    if (
-      !data.has_more ||
-      !data.page_token ||
-      results.length >= MAX_DOCS_PER_SYNC
-    ) {
+    if (state.count > MAX_DOCS_PER_SYNC) {
+      if (data.has_more) state.truncated = true;
+      break;
+    }
+    if (!data.has_more || !data.page_token) {
       break;
     }
     pageToken = data.page_token;
@@ -465,6 +476,7 @@ async function listDriveFilesRecursive(
   token: string,
   folderToken: string,
   visited = new Set<string>(),
+  state: { truncated: boolean; count: number } = { truncated: false, count: 0 },
 ): Promise<FeishuDriveFile[]> {
   if (visited.has(folderToken)) return [];
   visited.add(folderToken);
@@ -488,24 +500,34 @@ async function listDriveFilesRecursive(
     for (const file of data.files ?? []) {
       if (!file.token) continue;
       if (file.type === "folder") {
-        const children = await listDriveFilesRecursive(
-          baseUrl,
-          token,
-          file.token,
-          visited,
-        );
-        results.push(...children);
+        if (state.count <= MAX_DOCS_PER_SYNC) {
+          const children = await listDriveFilesRecursive(
+            baseUrl,
+            token,
+            file.token,
+            visited,
+            state,
+          );
+          results.push(...children);
+        }
       } else {
+        state.count += 1;
+        if (state.count > MAX_DOCS_PER_SYNC) {
+          state.truncated = true;
+        }
         results.push(file);
       }
-      if (results.length >= MAX_DOCS_PER_SYNC) break;
+      if (state.count > MAX_DOCS_PER_SYNC) {
+        state.truncated = true;
+        break;
+      }
     }
 
-    if (
-      !data.has_more ||
-      !data.next_page_token ||
-      results.length >= MAX_DOCS_PER_SYNC
-    ) {
+    if (state.count > MAX_DOCS_PER_SYNC) {
+      if (data.has_more) state.truncated = true;
+      break;
+    }
+    if (!data.has_more || !data.next_page_token) {
       break;
     }
     pageToken = data.next_page_token;
@@ -793,12 +815,16 @@ function createFeishuConnectorPlugin(
       const token = await resolveAccessToken(baseUrl, config);
 
       const candidates: FeishuDocCandidate[] = [];
+      const discoveryState = { truncated: false, count: 0 };
 
       if (config.spaceId) {
         const nodes = await listWikiNodesRecursive(
           baseUrl,
           token,
           config.spaceId,
+          undefined,
+          new Set<string>(),
+          discoveryState,
         );
         for (const node of nodes) {
           if (!node.node_token || !node.obj_token) continue;
@@ -826,6 +852,8 @@ function createFeishuConnectorPlugin(
           baseUrl,
           token,
           config.folderToken,
+          new Set<string>(),
+          discoveryState,
         );
         for (const file of files) {
           if (!file.token) continue;
@@ -847,37 +875,39 @@ function createFeishuConnectorPlugin(
         }
       }
 
-      for (const docId of config.documentIds ?? []) {
-        const cleanDocId = docId.trim();
-        if (!cleanDocId) continue;
-        let title = cleanDocId;
-        let revision = "";
-        try {
+      const explicitDocIds = (config.documentIds ?? [])
+        .map((docId) => docId.trim())
+        .filter(Boolean);
+      const explicitCandidates = await mapWithConcurrency(
+        explicitDocIds,
+        FETCH_CONCURRENCY,
+        async (cleanDocId): Promise<FeishuDocCandidate> => {
+          let title = cleanDocId;
+          let revision = "";
           const meta = await feishuGet<{
             document?: { title?: string; revision_id?: number };
           }>(
             baseUrl,
             token,
             `/open-apis/docx/v1/documents/${encodeURIComponent(cleanDocId)}`,
-          );
-          if (meta.document?.title) title = meta.document.title;
-          if (meta.document?.revision_id !== undefined) {
+          ).catch(() => null);
+          if (meta?.document?.title) title = meta.document.title;
+          if (meta?.document?.revision_id !== undefined) {
             revision = String(meta.document.revision_id);
           }
-        } catch {
-          // Proceed with direct block/raw_content fetch
-        }
-        candidates.push({
-          externalUri: `${variant}://doc/${cleanDocId}`,
-          docId: cleanDocId,
-          title,
-          editTime: revision,
-          metadata: {
-            provider: variant,
+          return {
+            externalUri: `${variant}://doc/${cleanDocId}`,
             docId: cleanDocId,
-          },
-        });
-      }
+            title,
+            editTime: revision,
+            metadata: {
+              provider: variant,
+              docId: cleanDocId,
+            },
+          };
+        },
+      );
+      candidates.push(...explicitCandidates);
 
       const prevItems: Record<
         string,
@@ -905,7 +935,16 @@ function createFeishuConnectorPlugin(
         { editTime: string; contentHash?: string }
       > = {};
 
-      for (const candidate of candidates.slice(0, MAX_DOCS_PER_SYNC)) {
+      const totalDiscovered = candidates.length;
+      const truncated =
+        discoveryState.truncated || totalDiscovered > MAX_DOCS_PER_SYNC;
+      const selectedCandidates = candidates.slice(0, MAX_DOCS_PER_SYNC);
+      const toFetch: Array<{
+        candidate: FeishuDocCandidate;
+        prev?: { editTime: string; contentHash?: string };
+      }> = [];
+
+      for (const candidate of selectedCandidates) {
         const prev = prevItems[candidate.externalUri];
         if (
           syncMode === "incremental" &&
@@ -917,15 +956,29 @@ function createFeishuConnectorPlugin(
           skipped += 1;
           continue;
         }
+        toFetch.push({ candidate, prev });
+      }
 
-        const markdown = await fetchDocxMarkdown(
-          baseUrl,
-          token,
-          candidate.docId,
-          candidate.title,
-        );
-        const contentHash = hashContent(markdown);
+      const fetchedDocs = await mapWithConcurrency(
+        toFetch,
+        FETCH_CONCURRENCY,
+        async ({ candidate, prev }) => {
+          const markdown = await fetchDocxMarkdown(
+            baseUrl,
+            token,
+            candidate.docId,
+            candidate.title,
+          );
+          return {
+            candidate,
+            prev,
+            markdown,
+            contentHash: hashContent(markdown),
+          };
+        },
+      );
 
+      for (const { candidate, prev, markdown, contentHash } of fetchedDocs) {
         if (
           syncMode === "incremental" &&
           prev &&
@@ -975,6 +1028,8 @@ function createFeishuConnectorPlugin(
         deleted,
         skipped,
         nextCursor: { items: nextItems },
+        truncated,
+        totalDiscovered,
       };
     },
   };

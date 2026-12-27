@@ -113,14 +113,13 @@ export function GraphView({
   const [darkCanvas, setDarkCanvas] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hubPanelOpen, setHubPanelOpen] = useState(true);
-  const [hoveredInfo, setHoveredInfo] = useState<{
-    node: WikiNode;
-    clientX: number;
-    clientY: number;
-  } | null>(null);
+  const [hoveredNode, setHoveredNode] = useState<WikiNode | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
+  const hoverPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const simNodesRef = useRef<SimNode[]>([]);
   const simEdgesRef = useRef<SimEdge[]>([]);
@@ -542,6 +541,10 @@ export function GraphView({
       }
     }
 
+    if (zoomLabelRef.current) {
+      zoomLabelRef.current.textContent = `${Math.round(cam.zoom * 100)}%`;
+    }
+
     ctx.restore();
   }, []);
 
@@ -690,14 +693,37 @@ export function GraphView({
 
   const findNodeAt = (worldX: number, worldY: number): SimNode | null => {
     const nodes = simNodesRef.current;
+    const visible = visibleSetRef.current;
     for (let i = nodes.length - 1; i >= 0; i -= 1) {
       const n = nodes[i];
+      if (!visible.has(n.id)) continue;
       const dx = worldX - n.x;
       const dy = worldY - n.y;
       const hitRadius = n.r + 5 / cameraRef.current.zoom;
       if (dx * dx + dy * dy <= hitRadius * hitRadius) return n;
     }
     return null;
+  };
+
+  const positionTooltip = (clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const x = Math.min(
+      clientX - (rect?.left ?? 0) + 14,
+      (rect?.width ?? 600) - 230,
+    );
+    const y = Math.max(16, clientY - (rect?.top ?? 0) - 12);
+    hoverPosRef.current = { x, y };
+    if (tooltipRef.current) {
+      tooltipRef.current.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    }
+  };
+
+  const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    const world = screenToWorld(event.clientX, event.clientY);
+    const hit = findNodeAt(world.x, world.y);
+    if (hit) {
+      onOpenInWiki(`${hit.id}.md`);
+    }
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -745,19 +771,13 @@ export function GraphView({
     }
     const hit = findNodeAt(world.x, world.y);
     const nextHover = hit ? hit.id : null;
+    if (hit) {
+      positionTooltip(event.clientX, event.clientY);
+    }
     if (nextHover !== hoveredIdRef.current) {
       hoveredIdRef.current = nextHover;
+      setHoveredNode(hit);
       scheduleFrame();
-    }
-    if (hit) {
-      const rect = containerRef.current?.getBoundingClientRect();
-      setHoveredInfo({
-        node: hit,
-        clientX: event.clientX - (rect?.left ?? 0),
-        clientY: event.clientY - (rect?.top ?? 0),
-      });
-    } else {
-      setHoveredInfo(null);
     }
   };
 
@@ -806,13 +826,44 @@ export function GraphView({
     }
   };
 
-  const zoomBy = (factor: number) => {
-    cameraRef.current = {
-      ...cameraRef.current,
-      zoom: Math.min(3.5, Math.max(0.25, cameraRef.current.zoom * factor)),
+  const zoomBy = useCallback(
+    (factor: number) => {
+      cameraRef.current = {
+        ...cameraRef.current,
+        zoom: Math.min(3.5, Math.max(0.25, cameraRef.current.zoom * factor)),
+      };
+      scheduleFrame();
+    },
+    [scheduleFrame],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        zoomBy(1.22);
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        zoomBy(0.82);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        fitView();
+      } else if (event.key === "Escape") {
+        setSelectedId(null);
+      }
     };
-    scheduleFrame();
-  };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomBy, fitView]);
 
   return (
     <PageShell>
@@ -975,32 +1026,30 @@ export function GraphView({
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onDoubleClick={handleDoubleClick}
                 onPointerLeave={() => {
                   hoveredIdRef.current = null;
-                  setHoveredInfo(null);
+                  setHoveredNode(null);
                   scheduleFrame();
                 }}
                 onWheel={handleWheel}
               />
 
-              {hoveredInfo && (
+              {hoveredNode && (
                 <div
+                  ref={tooltipRef}
                   className={cn(
-                    "pointer-events-none absolute z-6 max-w-[230px] rounded-xl border px-3 py-2",
+                    "pointer-events-none absolute top-0 left-0 z-6 max-w-[230px] rounded-xl border px-3 py-2 will-change-transform",
                     darkCanvas
                       ? "border-[#303032] bg-[#161617] text-white shadow-[0_12px_28px_-4px_rgba(0,0,0,0.45)]"
                       : "border-[#EAECEF] bg-white text-[#0F0F10] shadow-[0_12px_28px_-4px_rgba(15,15,16,0.14)]",
                   )}
                   style={{
-                    left: Math.min(
-                      hoveredInfo.clientX + 14,
-                      (containerRef.current?.clientWidth ?? 600) - 230,
-                    ),
-                    top: Math.max(16, hoveredInfo.clientY - 12),
+                    transform: `translate3d(${Math.round(hoverPosRef.current.x)}px, ${Math.round(hoverPosRef.current.y)}px, 0)`,
                   }}
                 >
                   <div className="text-[13px] font-semibold">
-                    {hoveredInfo.node.title}
+                    {hoveredNode.title}
                   </div>
                   <div
                     className={cn(
@@ -1008,10 +1057,10 @@ export function GraphView({
                       darkCanvas ? "text-white/70" : "text-[#6B7280]",
                     )}
                   >
-                    <span>{localizeOkfType(hoveredInfo.node.type)}</span>
+                    <span>{localizeOkfType(hoveredNode.type)}</span>
                     <span className="font-mono tabular-nums">
-                      出链 {hoveredInfo.node.links.length} · 入链{" "}
-                      {hoveredInfo.node.backlinks.length}
+                      出链 {hoveredNode.links.length} · 入链{" "}
+                      {hoveredNode.backlinks.length}
                     </span>
                   </div>
                 </div>
@@ -1026,6 +1075,15 @@ export function GraphView({
                     : "border-[#EAECEF] bg-white/95 shadow-[0_8px_24px_-4px_rgba(15,15,16,0.12)]",
                 )}
               >
+                <span
+                  ref={zoomLabelRef}
+                  className={cn(
+                    "px-2 font-mono text-[11px] tabular-nums",
+                    darkCanvas ? "text-white/65" : "text-[#6B7280]",
+                  )}
+                >
+                  100%
+                </span>
                 <Tooltip>
                   <TooltipTrigger
                     render={

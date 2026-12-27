@@ -27,7 +27,14 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   createKb,
   createWorkspace,
@@ -41,6 +48,7 @@ import {
   listWorkspaces,
 } from "@/api";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -93,11 +101,44 @@ import type {
   SyncConnectionListResponse,
   Workspace,
 } from "@/types";
-import { CrossKbChatView } from "@/views/CrossKbChatView";
-import { KnowledgeBaseDetailView } from "@/views/KnowledgeBaseDetailView";
-import { KnowledgeBaseListView } from "@/views/KnowledgeBaseListView";
-import { ProjectGovernanceView } from "@/views/ProjectGovernanceView";
-import { SystemMonitorView } from "@/views/SystemMonitorView";
+const CrossKbChatView = lazy(() =>
+  import("@/views/CrossKbChatView").then((m) => ({
+    default: m.CrossKbChatView,
+  })),
+);
+const KnowledgeBaseDetailView = lazy(() =>
+  import("@/views/KnowledgeBaseDetailView").then((m) => ({
+    default: m.KnowledgeBaseDetailView,
+  })),
+);
+const KnowledgeBaseListView = lazy(() =>
+  import("@/views/KnowledgeBaseListView").then((m) => ({
+    default: m.KnowledgeBaseListView,
+  })),
+);
+const ProjectGovernanceView = lazy(() =>
+  import("@/views/ProjectGovernanceView").then((m) => ({
+    default: m.ProjectGovernanceView,
+  })),
+);
+const SystemMonitorView = lazy(() =>
+  import("@/views/SystemMonitorView").then((m) => ({
+    default: m.SystemMonitorView,
+  })),
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
+      <Loader2
+        size={15}
+        className="animate-spin text-[#3782FF]"
+        aria-hidden="true"
+      />
+      <span>正在加载视图...</span>
+    </div>
+  );
+}
 
 const STORAGE_CONFIG_KEY = "okf_kb_api_config_v1";
 const STORAGE_WS_KEY = "okf_kb_active_workspace_v1";
@@ -417,6 +458,41 @@ export function App() {
       cancelled = true;
     };
   }, [activeKbId, config, kbBadgeTick]);
+
+  useEffect(() => {
+    if (!activeKbId || !kbMeta.hasActiveJob) return undefined;
+    let cancelled = false;
+    let polling = false;
+    const checkActiveJobs = async () => {
+      if (cancelled || polling || document.hidden) return;
+      polling = true;
+      try {
+        const jobs = await listJobs(config, activeKbId);
+        if (cancelled) return;
+        const stillActive = jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status));
+        if (!stillActive) {
+          setKbMeta((prev) => ({ ...prev, hasActiveJob: false }));
+          setKbBadgeTick((n) => n + 1);
+        }
+      } catch {
+        return;
+      } finally {
+        polling = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void checkActiveJobs();
+    }, 3000);
+    const onVisibility = () => {
+      if (!document.hidden) void checkActiveJobs();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [activeKbId, kbMeta.hasActiveJob, config]);
 
   useEffect(() => {
     void runHealthCheck();
@@ -1357,106 +1433,129 @@ export function App() {
         )}
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-          {route.section === "kbs" ? (
-            <KnowledgeBaseListView
-              config={config}
-              workspace={activeWorkspace}
-              refreshTick={overviewTick}
-              onOpenCreateKb={() => setCreateKbOpen(true)}
-              onEnterKb={(kbId, view) =>
-                navigate({
-                  section: "kb",
-                  wsId: route.wsId,
-                  kbId,
-                  kbView: view ?? "wiki",
-                })
-              }
-              onKbsChanged={reloadKbs}
-              onNotify={notify}
-            />
-          ) : route.section === "kb" ? (
-            activeDetailKb ? (
-              <KnowledgeBaseDetailView
-                config={config}
-                workspace={activeWorkspace}
-                kb={activeDetailKb}
-                kbStats={{
-                  pageCount: kbMeta.pageCount,
-                  sourceCount: kbMeta.sourceCount,
-                }}
-                activeView={route.kbView}
-                requestedPage={route.page}
-                requestedSection={route.pageSection}
-                immersive={isImmersive}
-                onToggleImmersive={() => setImmersiveReader((prev) => !prev)}
-                onNavigateView={navigateKbView}
-                onOpenGovernanceApiKeys={() =>
-                  navigate({
-                    section: "governance",
-                    wsId: route.wsId,
-                    govView: "api-keys",
-                  })
-                }
-                onOpenWikiPage={(page, section) =>
-                  navigate({
-                    section: "kb",
-                    wsId: route.wsId,
-                    kbId: activeDetailKb.id,
-                    kbView: "wiki",
-                    page,
-                    pageSection: section,
-                  })
-                }
-                onKbUpdated={async () => {
-                  await reloadKbs();
-                  refreshKbBadges();
-                }}
-                onKbDeleted={async () => {
-                  await reloadKbs();
-                  navigate({ section: "kbs", wsId: route.wsId });
-                }}
-                onBadgesChanged={refreshKbBadges}
-                onNotify={notify}
-              />
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
-                <p className="m-0 text-sm text-[#6B7280]">
-                  正在加载知识库，或该知识库已不存在。
-                </p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => navigate({ section: "kbs", wsId: route.wsId })}
-                >
-                  返回知识库列表
-                </Button>
-              </div>
-            )
-          ) : route.section === "chat" ? (
-            <CrossKbChatView
-              config={config}
-              workspace={activeWorkspace}
-              kbs={kbs}
-              onJumpToCitation={openKbPageFromAnywhere}
-              onNotify={notify}
-            />
-          ) : route.section === "governance" ? (
-            <ProjectGovernanceView
-              config={config}
-              workspace={activeWorkspace}
-              activeView={route.govView}
-              onNotify={notify}
-            />
-          ) : (
-            <SystemMonitorView
-              config={config}
-              health={health}
-              healthError={healthError}
-              checkingHealth={checkingHealth}
-              onSaveConfig={handleSaveConfig}
-              onRecheckHealth={() => void runHealthCheck()}
-            />
-          )}
+          <ErrorBoundary
+            resetKey={`${route.section}:${route.wsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
+          >
+            <Suspense fallback={<ViewLoadingFallback />}>
+              {route.section === "kbs" ? (
+                <KnowledgeBaseListView
+                  config={config}
+                  workspace={activeWorkspace}
+                  refreshTick={overviewTick}
+                  onOpenCreateKb={() => setCreateKbOpen(true)}
+                  onEnterKb={(kbId, view) =>
+                    navigate({
+                      section: "kb",
+                      wsId: route.wsId,
+                      kbId,
+                      kbView: view ?? "wiki",
+                    })
+                  }
+                  onKbsChanged={reloadKbs}
+                  onNotify={notify}
+                />
+              ) : route.section === "kb" ? (
+                activeDetailKb ? (
+                  <KnowledgeBaseDetailView
+                    config={config}
+                    workspace={activeWorkspace}
+                    kb={activeDetailKb}
+                    kbStats={{
+                      pageCount: kbMeta.pageCount,
+                      sourceCount: kbMeta.sourceCount,
+                    }}
+                    activeView={route.kbView}
+                    requestedPage={route.page}
+                    requestedSection={route.pageSection}
+                    immersive={isImmersive}
+                    onToggleImmersive={() =>
+                      setImmersiveReader((prev) => !prev)
+                    }
+                    onNavigateView={navigateKbView}
+                    onOpenGovernanceApiKeys={() =>
+                      navigate({
+                        section: "governance",
+                        wsId: route.wsId,
+                        govView: "api-keys",
+                      })
+                    }
+                    onOpenWikiPage={(page, section) =>
+                      navigate({
+                        section: "kb",
+                        wsId: route.wsId,
+                        kbId: activeDetailKb.id,
+                        kbView: "wiki",
+                        page,
+                        pageSection: section,
+                      })
+                    }
+                    onSyncWikiPath={(pagePath) => {
+                      if (route.page === pagePath) return;
+                      navigate(
+                        {
+                          section: "kb",
+                          wsId: route.wsId,
+                          kbId: activeDetailKb.id,
+                          kbView: "wiki",
+                          page: pagePath,
+                        },
+                        !route.page,
+                      );
+                    }}
+                    onKbUpdated={async () => {
+                      await reloadKbs();
+                      refreshKbBadges();
+                    }}
+                    onKbDeleted={async () => {
+                      await reloadKbs();
+                      navigate({ section: "kbs", wsId: route.wsId });
+                    }}
+                    onBadgesChanged={refreshKbBadges}
+                    onNotify={notify}
+                  />
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
+                    <p className="m-0 text-sm text-[#6B7280]">
+                      正在加载知识库，或该知识库已不存在。
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        navigate({ section: "kbs", wsId: route.wsId })
+                      }
+                    >
+                      返回知识库列表
+                    </Button>
+                  </div>
+                )
+              ) : route.section === "chat" ? (
+                <CrossKbChatView
+                  config={config}
+                  workspace={activeWorkspace}
+                  kbs={kbs}
+                  onJumpToCitation={openKbPageFromAnywhere}
+                  onNotify={notify}
+                />
+              ) : route.section === "governance" ? (
+                <ProjectGovernanceView
+                  config={config}
+                  workspace={activeWorkspace}
+                  activeView={route.govView}
+                  onNotify={notify}
+                />
+              ) : (
+                <SystemMonitorView
+                  config={config}
+                  health={health}
+                  healthError={healthError}
+                  checkingHealth={checkingHealth}
+                  onSaveConfig={handleSaveConfig}
+                  onRecheckHealth={() => void runHealthCheck()}
+                />
+              )}
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 

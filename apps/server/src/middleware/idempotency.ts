@@ -8,9 +8,14 @@ const IDEMPOTENT_POST_PATTERNS = [
   /^\/api\/v1\/workspaces\/[^/]+\/kbs$/u,
   /^\/api\/v1\/kbs\/[^/]+\/sources$/u,
   /^\/api\/v1\/kbs\/[^/]+\/compile$/u,
+  /^\/api\/v1\/kbs\/[^/]+\/sync-connections$/u,
 ];
 
 const SAFE_IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/u;
+const MAX_MEMORY_ENTRIES = 2000;
+const IN_FLIGHT_LOCK_TTL_MS = 30_000;
+const RELEASE_LOCK_LUA =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
 
 interface CachedIdempotencyRecord {
   fingerprint: string;
@@ -29,6 +34,7 @@ export function createIdempotencyMiddleware(
   options: IdempotencyOptions,
 ): MiddlewareHandler<{ Variables: AppVariables }> {
   const memoryStore = new Map<string, CachedIdempotencyRecord>();
+  const inFlight = new Map<string, string>();
 
   const readRecord = async (
     cacheKey: string,
@@ -36,13 +42,13 @@ export function createIdempotencyMiddleware(
   ): Promise<CachedIdempotencyRecord | null> => {
     const redis = options.getRedis();
     if (redis) {
-      try {
-        const raw = await redis.get(`okf:idem:${cacheKey}`);
-        if (raw) {
+      const raw = await redis.get(`okf:idem:${cacheKey}`).catch(() => null);
+      if (raw) {
+        try {
           return JSON.parse(raw) as CachedIdempotencyRecord;
+        } catch {
+          return null;
         }
-      } catch {
-        // Fall through to memory cache
       }
     }
 
@@ -61,28 +67,93 @@ export function createIdempotencyMiddleware(
   ): Promise<void> => {
     const redis = options.getRedis();
     if (redis) {
-      try {
-        await redis.set(
+      const wrote = await redis
+        .set(
           `okf:idem:${cacheKey}`,
           JSON.stringify(record),
           "EX",
           options.ttlSec,
-        );
-        return;
-      } catch {
-        // Fall through to memory cache
-      }
+        )
+        .then(() => true)
+        .catch(() => false);
+      if (wrote) return;
     }
 
     const now = Date.now();
-    if (memoryStore.size > 2000) {
+    memoryStore.delete(cacheKey);
+    if (memoryStore.size >= MAX_MEMORY_ENTRIES) {
       for (const [k, entry] of memoryStore) {
         if (entry.expiresAt <= now) {
           memoryStore.delete(k);
         }
       }
+      while (memoryStore.size >= MAX_MEMORY_ENTRIES) {
+        const oldestKey = memoryStore.keys().next().value;
+        if (oldestKey === undefined) break;
+        memoryStore.delete(oldestKey);
+      }
     }
     memoryStore.set(cacheKey, record);
+  };
+
+  const acquireInFlightLock = async (
+    cacheKey: string,
+    fingerprint: string,
+  ): Promise<(() => Promise<void>) | null> => {
+    if (inFlight.has(cacheKey)) {
+      return null;
+    }
+    const redis = options.getRedis();
+    const lockKey = `okf:idem:lock:${cacheKey}`;
+    let acquiredRedisLock = false;
+    if (redis) {
+      const acquired = await redis
+        .set(lockKey, fingerprint, "NX", "PX", IN_FLIGHT_LOCK_TTL_MS)
+        .catch(() => "FALLBACK" as const);
+      if (acquired !== "FALLBACK") {
+        if (acquired !== "OK") {
+          return null;
+        }
+        acquiredRedisLock = true;
+      }
+    }
+
+    inFlight.set(cacheKey, fingerprint);
+    return async () => {
+      inFlight.delete(cacheKey);
+      if (acquiredRedisLock) {
+        const active = options.getRedis();
+        if (active) {
+          await active
+            .eval(RELEASE_LOCK_LUA, 1, lockKey, fingerprint)
+            .catch(() => undefined);
+        }
+      }
+    };
+  };
+
+  const buildReplayResponse = (
+    c: Parameters<MiddlewareHandler<{ Variables: AppVariables }>>[0],
+    cached: CachedIdempotencyRecord,
+    fingerprint: string,
+  ) => {
+    if (cached.fingerprint !== fingerprint) {
+      throw conflict(
+        "Idempotency-Key was already used with a different request payload.",
+      );
+    }
+    const headers = new Headers();
+    headers.set("Content-Type", cached.contentType);
+    headers.set("Idempotency-Replayed", "true");
+    headers.set("X-Request-Id", c.get("requestId"));
+    const traceId = c.get("traceId");
+    if (traceId) {
+      headers.set("X-Idempotency-Trace-Id", traceId);
+    }
+    return new Response(cached.body, {
+      status: cached.status,
+      headers,
+    });
   };
 
   return async (c, next) => {
@@ -124,39 +195,38 @@ export function createIdempotencyMiddleware(
 
     const cached = await readRecord(cacheKey, now);
     if (cached) {
-      if (cached.fingerprint !== fingerprint) {
-        throw conflict(
-          "Idempotency-Key was already used with a different request payload.",
-        );
-      }
-      const headers = new Headers();
-      headers.set("Content-Type", cached.contentType);
-      headers.set("Idempotency-Replayed", "true");
-      headers.set("X-Request-Id", c.get("requestId"));
-      const traceId = c.get("traceId");
-      if (traceId) {
-        headers.set("X-Idempotency-Trace-Id", traceId);
-      }
-      return new Response(cached.body, {
-        status: cached.status,
-        headers,
-      });
+      return buildReplayResponse(c, cached, fingerprint);
     }
 
-    await next();
+    const releaseInFlight = await acquireInFlightLock(cacheKey, fingerprint);
+    if (!releaseInFlight) {
+      const raced = await readRecord(cacheKey, Date.now());
+      if (raced) {
+        return buildReplayResponse(c, raced, fingerprint);
+      }
+      throw conflict(
+        "A request with this Idempotency-Key is already in progress.",
+      );
+    }
 
-    if (c.res.status < 500) {
-      const responseClone = c.res.clone();
-      const bodyText = await responseClone.text();
-      const contentType =
-        responseClone.headers.get("content-type") ?? "application/json";
-      await writeRecord(cacheKey, {
-        fingerprint,
-        status: c.res.status,
-        contentType,
-        body: bodyText,
-        expiresAt: now + options.ttlSec * 1000,
-      });
+    try {
+      await next();
+
+      if (c.res.status < 500) {
+        const responseClone = c.res.clone();
+        const bodyText = await responseClone.text();
+        const contentType =
+          responseClone.headers.get("content-type") ?? "application/json";
+        await writeRecord(cacheKey, {
+          fingerprint,
+          status: c.res.status,
+          contentType,
+          body: bodyText,
+          expiresAt: now + options.ttlSec * 1000,
+        });
+      }
+    } finally {
+      await releaseInFlight();
     }
   };
 }

@@ -1,29 +1,40 @@
 import {
+  ApiKeySchema,
+  BrowseSyncResourcesResponseSchema,
   ClaimSchema,
   CompileJobSchema,
   ConnectorPluginListResponseSchema,
+  CreateApiKeyResponseSchema,
   DataSourceSchema,
   ExternalSyncConnectionSchema,
   GroundingIssueSchema,
   KbReadResponseSchema,
   KbSearchResponseSchema,
   KnowledgeBaseSchema,
+  OkfPageSchema,
   OkfPageSummarySchema,
   PageClaimsSchema,
+  PageDiffSchema,
+  PageRevisionSchema,
   RbacRoleSchema,
   SyncConnectionListResponseSchema,
   SyncRunLogListResponseSchema,
   SyncRunLogSchema,
   TestSyncConnectionResponseSchema,
   WorkspaceSchema,
+  type ApiKey,
+  type BrowseSyncResourcesInput,
   type Claim,
   type CompileJob,
   type ConnectorPluginManifest,
+  type CreateApiKeyInput,
+  type CreateApiKeyResponse,
   type CreateDataSourceInput,
   type CreateKnowledgeBaseInput,
   type CreateSyncConnectionInput,
   type CreateWorkspaceInput,
   type DataSource,
+  type ExternalResourceItem,
   type ExternalSyncConnection,
   type GroundingIssue,
   type KbAskStreamEvent,
@@ -33,12 +44,19 @@ import {
   type KbSearchMode,
   type KbSearchResponse,
   type KnowledgeBase,
+  type OkfPage,
   type OkfPageSummary,
+  type PageDiff,
+  type PageRevision,
   type SyncConnectionListResponse,
   type SyncRunLog,
   type SyncRunLogListResponse,
+  type TestSyncConnectionInput,
   type TestSyncConnectionResponse,
   type TriggerSyncRunInput,
+  type UpdateKnowledgeBaseInput,
+  type UpdateSyncConnectionInput,
+  type UpsertOkfPageInput,
   type Workspace,
 } from "@okf-kb/shared";
 import { z } from "zod";
@@ -60,6 +78,9 @@ const HealthCheckStatusSchema = z.looseObject({
   latencyMs: z.number().optional(),
   url: z.string().optional(),
   detail: z.string().optional(),
+  backend: z.string().optional(),
+  bucket: z.string().optional(),
+  endpoint: z.string().optional(),
 });
 
 export type HealthCheckStatus = z.infer<typeof HealthCheckStatusSchema>;
@@ -74,6 +95,7 @@ const HealthReadyResponseSchema = z.looseObject({
     database: HealthCheckStatusSchema,
     redis: HealthCheckStatusSchema,
     docreader: HealthCheckStatusSchema,
+    objectStore: HealthCheckStatusSchema.optional(),
   }),
 });
 
@@ -208,6 +230,95 @@ const DeletedEnvelopeSchema = z.object({
 
 const PagesEnvelopeSchema = z.object({
   pages: z.array(OkfPageSummarySchema),
+  pagination: PaginationMetaSchema.optional(),
+});
+
+const FrontmatterValidationSchema = z.looseObject({
+  valid: z.boolean(),
+  issues: z.array(z.looseObject({ code: z.string(), message: z.string() })),
+});
+
+const InspectedClaimSchema = z.looseObject({
+  id: z.string().min(1),
+  statement: z.string().optional(),
+  status: z.string().optional(),
+  evidence: z
+    .array(
+      z.looseObject({
+        resource: z.string().min(1),
+        version: z.string().optional(),
+      }),
+    )
+    .optional(),
+});
+
+const PageContentResponseSchema = z.object({
+  page: OkfPageSchema,
+  claims: z.array(InspectedClaimSchema),
+  validation: FrontmatterValidationSchema,
+});
+
+export type PageContentResponse = z.infer<typeof PageContentResponseSchema>;
+
+const UpsertPageResponseSchema = z.object({
+  page: OkfPageSchema,
+  validation: FrontmatterValidationSchema,
+  repaired: z.boolean(),
+});
+
+export type UpsertPageResponse = z.infer<typeof UpsertPageResponseSchema>;
+
+const PageHistoryEnvelopeSchema = z.object({
+  revisions: z.array(PageRevisionSchema),
+  pagination: PaginationMetaSchema.optional(),
+});
+
+const PageDiffEnvelopeSchema = z.object({
+  diff: PageDiffSchema,
+});
+
+const PageEnvelopeSchema = z.object({
+  page: OkfPageSchema,
+});
+
+const SourcesEnvelopeSchema = z.object({
+  sources: z.array(DataSourceSchema),
+  pagination: PaginationMetaSchema.optional(),
+});
+
+const SourceChunkSchema = z.object({
+  id: z.string().min(1),
+  sourceId: z.string().min(1),
+  kbId: z.string().min(1),
+  chunkIndex: z.number().int().nonnegative(),
+  content: z.string(),
+  heading: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()),
+});
+
+export type SourceChunk = z.infer<typeof SourceChunkSchema>;
+
+const SourceChunksEnvelopeSchema = z.object({
+  source: DataSourceSchema,
+  chunks: z.array(SourceChunkSchema),
+  pagination: PaginationMetaSchema.optional(),
+});
+
+const SyncSourceResponseSchema = z.object({
+  source: DataSourceSchema,
+  driftIssues: z.array(GroundingIssueSchema),
+});
+
+export type SyncSourceResponse = z.infer<typeof SyncSourceResponseSchema>;
+
+const JobsEnvelopeSchema = z.object({
+  jobs: z.array(CompileJobSchema),
+  pagination: PaginationMetaSchema.optional(),
+});
+
+const ApiKeysEnvelopeSchema = z.object({
+  apiKeys: z.array(ApiKeySchema),
+  pagination: PaginationMetaSchema.optional(),
 });
 
 const ClaimsArrayItemSchema = z.looseObject({
@@ -361,6 +472,34 @@ export interface CompilePayload {
   force?: boolean;
   language?: string;
   compilerMode?: "auto" | "claude-agent-sdk" | "fallback";
+  instructions?: string;
+  maxPages?: number;
+}
+
+export interface RollbackPagePayload {
+  path: string;
+  revisionSha: string;
+  message?: string;
+  authorName?: string;
+  authorEmail?: string;
+}
+
+async function fetchAllPages<T>(
+  fetchPage: (
+    page: number,
+    pageSize: number,
+  ) => Promise<{ items: T[]; pagination?: PaginationMeta }>,
+  pageSize = 100,
+): Promise<T[]> {
+  const all: T[] = [];
+  let page = 1;
+  while (true) {
+    const { items, pagination } = await fetchPage(page, pageSize);
+    all.push(...items);
+    if (!pagination || !pagination.hasNext || items.length === 0) break;
+    page += 1;
+  }
+  return all;
 }
 
 let defaultRequestTimeoutMs: number | undefined;
@@ -536,9 +675,41 @@ export class OkfKbClient {
   private async fetchEndpoint(
     endpoint: string,
     init: RequestInit = {},
+    options?: { connectTimeoutOnly?: boolean },
   ): Promise<Response> {
     const url = `${this.serverUrl}${endpoint}`;
     const timeoutMs = this.effectiveTimeoutMs();
+
+    if (options?.connectTimeoutOnly && timeoutMs !== undefined) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort(
+          new DOMException(
+            `Request to ${url} timed out after ${timeoutMs}ms`,
+            "TimeoutError",
+          ),
+        );
+      }, timeoutMs);
+      const signal = init.signal
+        ? AbortSignal.any([init.signal, controller.signal])
+        : controller.signal;
+
+      try {
+        const response = await fetch(url, { ...init, signal });
+        clearTimeout(timer);
+        return response;
+      } catch (error) {
+        clearTimeout(timer);
+        if (isTimeoutError(error)) {
+          throw new CliError(
+            `Request to ${url} timed out after ${timeoutMs}ms`,
+          );
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new CliError(`Failed to connect to ${url}: ${detail}`);
+      }
+    }
+
     const timeoutSignal =
       timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : undefined;
     const signal =
@@ -563,8 +734,9 @@ export class OkfKbClient {
   private async requestRaw(
     endpoint: string,
     init: RequestInit = {},
+    options?: { connectTimeoutOnly?: boolean },
   ): Promise<Response> {
-    const response = await this.fetchEndpoint(endpoint, init);
+    const response = await this.fetchEndpoint(endpoint, init, options);
     if (!response.ok) {
       const headerRequestId =
         response.headers.get("x-request-id")?.trim() || undefined;
@@ -766,8 +938,10 @@ export class OkfKbClient {
   }
 
   async listWorkspaces(): Promise<Workspace[]> {
-    const data = await this.listWorkspacesPage();
-    return data.workspaces;
+    return fetchAllPages(async (page, pageSize) => {
+      const data = await this.listWorkspacesPage({ page, pageSize });
+      return { items: data.workspaces, pagination: data.pagination };
+    });
   }
 
   async createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
@@ -783,6 +957,51 @@ export class OkfKbClient {
     return data.workspace;
   }
 
+  async listApiKeysPage(
+    workspaceId: string,
+    params?: ListPaginationParams,
+  ): Promise<{ apiKeys: ApiKey[]; pagination?: PaginationMeta }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys${query}`,
+      ApiKeysEnvelopeSchema,
+      { method: "GET" },
+    );
+  }
+
+  async listApiKeys(workspaceId: string): Promise<ApiKey[]> {
+    return fetchAllPages(async (page, pageSize) => {
+      const data = await this.listApiKeysPage(workspaceId, { page, pageSize });
+      return { items: data.apiKeys, pagination: data.pagination };
+    });
+  }
+
+  async createApiKey(
+    workspaceId: string,
+    input: CreateApiKeyInput,
+  ): Promise<CreateApiKeyResponse> {
+    return this.requestJson(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys`,
+      CreateApiKeyResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async revokeApiKey(
+    workspaceId: string,
+    keyId: string,
+  ): Promise<{ deleted: boolean }> {
+    return this.requestJson(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys/${encodeURIComponent(keyId)}`,
+      DeletedEnvelopeSchema,
+      { method: "DELETE" },
+    );
+  }
+
   async listKbsPage(
     workspaceId: string,
     params?: ListPaginationParams,
@@ -796,8 +1015,10 @@ export class OkfKbClient {
   }
 
   async listKbs(workspaceId: string): Promise<KnowledgeBase[]> {
-    const data = await this.listKbsPage(workspaceId);
-    return data.kbs;
+    return fetchAllPages(async (page, pageSize) => {
+      const data = await this.listKbsPage(workspaceId, { page, pageSize });
+      return { items: data.kbs, pagination: data.pagination };
+    });
   }
 
   async createKb(
@@ -814,6 +1035,115 @@ export class OkfKbClient {
       },
     );
     return data.kb;
+  }
+
+  async updateKb(
+    kbId: string,
+    input: UpdateKnowledgeBaseInput,
+  ): Promise<KnowledgeBase> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}`,
+      KbEnvelopeSchema,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.kb;
+  }
+
+  async deleteKb(kbId: string): Promise<{ deleted: boolean }> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}`,
+      DeletedEnvelopeSchema,
+      { method: "DELETE" },
+    );
+  }
+
+  async listSourcesPage(
+    kbId: string,
+    params?: ListPaginationParams,
+  ): Promise<{ sources: DataSource[]; pagination?: PaginationMeta }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sources${query}`,
+      SourcesEnvelopeSchema,
+      { method: "GET" },
+    );
+  }
+
+  async listSources(kbId: string): Promise<DataSource[]> {
+    return fetchAllPages(async (page, pageSize) => {
+      const data = await this.listSourcesPage(kbId, { page, pageSize });
+      return { items: data.sources, pagination: data.pagination };
+    });
+  }
+
+  async listSourceChunksPage(
+    kbId: string,
+    sourceId: string,
+    params?: ListPaginationParams,
+  ): Promise<{
+    source: DataSource;
+    chunks: SourceChunk[];
+    pagination?: PaginationMeta;
+  }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sources/${encodeURIComponent(sourceId)}/chunks${query}`,
+      SourceChunksEnvelopeSchema,
+      { method: "GET" },
+    );
+  }
+
+  async listSourceChunks(
+    kbId: string,
+    sourceId: string,
+  ): Promise<{ source: DataSource; chunks: SourceChunk[] }> {
+    let source: DataSource | undefined;
+    const chunks = await fetchAllPages(async (page, pageSize) => {
+      const data = await this.listSourceChunksPage(kbId, sourceId, {
+        page,
+        pageSize,
+      });
+      source = data.source;
+      return { items: data.chunks, pagination: data.pagination };
+    });
+    if (!source) {
+      const first = await this.listSourceChunksPage(kbId, sourceId, {
+        page: 1,
+        pageSize: 1,
+      });
+      source = first.source;
+    }
+    return { source, chunks };
+  }
+
+  async syncSource(
+    kbId: string,
+    sourceId: string,
+  ): Promise<SyncSourceResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sources/${encodeURIComponent(sourceId)}/sync`,
+      SyncSourceResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      },
+    );
+  }
+
+  async deleteSource(
+    kbId: string,
+    sourceId: string,
+  ): Promise<{ deleted: boolean }> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sources/${encodeURIComponent(sourceId)}`,
+      DeletedEnvelopeSchema,
+      { method: "DELETE" },
+    );
   }
 
   async pushSourceJson(
@@ -881,6 +1211,25 @@ export class OkfKbClient {
     return data.job;
   }
 
+  async listJobsPage(
+    kbId: string,
+    params?: ListPaginationParams,
+  ): Promise<{ jobs: CompileJob[]; pagination?: PaginationMeta }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/jobs${query}`,
+      JobsEnvelopeSchema,
+      { method: "GET" },
+    );
+  }
+
+  async listJobs(kbId: string): Promise<CompileJob[]> {
+    return fetchAllPages(async (page, pageSize) => {
+      const data = await this.listJobsPage(kbId, { page, pageSize });
+      return { items: data.jobs, pagination: data.pagination };
+    });
+  }
+
   async search(input: SearchPayload): Promise<KbSearchResponse> {
     return this.requestJson("/api/v1/search", KbSearchResponseSchema, {
       method: "POST",
@@ -906,14 +1255,18 @@ export class OkfKbClient {
   }
 
   async *askStream(input: AskPayload): AsyncGenerator<KbAskStreamEvent> {
-    const response = await this.requestRaw("/api/v1/ask", {
-      method: "POST",
-      headers: this.headers({
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-      }),
-      body: JSON.stringify({ ...input, stream: true }),
-    });
+    const response = await this.requestRaw(
+      "/api/v1/ask",
+      {
+        method: "POST",
+        headers: this.headers({
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        }),
+        body: JSON.stringify({ ...input, stream: true }),
+      },
+      { connectTimeoutOnly: true },
+    );
 
     const contentType = response.headers.get("content-type") ?? "";
     if (contentType.includes("application/json")) {
@@ -1007,13 +1360,119 @@ export class OkfKbClient {
     );
   }
 
-  async listPages(kbId: string): Promise<OkfPageSummary[]> {
-    const data = await this.requestJson(
-      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages`,
+  async listPagesPage(
+    kbId: string,
+    params?: ListPaginationParams,
+  ): Promise<{ pages: OkfPageSummary[]; pagination?: PaginationMeta }> {
+    const query = buildListQuery(params);
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages${query}`,
       PagesEnvelopeSchema,
       { method: "GET" },
     );
-    return data.pages;
+  }
+
+  async listPages(kbId: string): Promise<OkfPageSummary[]> {
+    return fetchAllPages(async (page, pageSize) => {
+      const data = await this.listPagesPage(kbId, { page, pageSize });
+      return { items: data.pages, pagination: data.pagination };
+    });
+  }
+
+  async getPageContent(
+    kbId: string,
+    pagePath: string,
+  ): Promise<PageContentResponse> {
+    const query = new URLSearchParams({ path: pagePath }).toString();
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/content?${query}`,
+      PageContentResponseSchema,
+      { method: "GET" },
+    );
+  }
+
+  async upsertPageContent(
+    kbId: string,
+    input: UpsertOkfPageInput,
+  ): Promise<UpsertPageResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/content`,
+      UpsertPageResponseSchema,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async deletePageContent(
+    kbId: string,
+    pagePath: string,
+  ): Promise<{ deleted: boolean }> {
+    const query = new URLSearchParams({ path: pagePath }).toString();
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/content?${query}`,
+      DeletedEnvelopeSchema,
+      { method: "DELETE" },
+    );
+  }
+
+  async getPageHistoryPage(
+    kbId: string,
+    pagePath?: string,
+    params?: ListPaginationParams,
+  ): Promise<{ revisions: PageRevision[]; pagination?: PaginationMeta }> {
+    const query = new URLSearchParams();
+    if (pagePath) query.set("path", pagePath);
+    if (params?.page !== undefined) query.set("page", String(params.page));
+    if (params?.pageSize !== undefined) {
+      query.set("pageSize", String(params.pageSize));
+    }
+    if (params?.sortOrder !== undefined) {
+      query.set("sortOrder", params.sortOrder);
+    }
+    const qs = query.toString();
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/history${qs ? `?${qs}` : ""}`,
+      PageHistoryEnvelopeSchema,
+      { method: "GET" },
+    );
+  }
+
+  async getPageDiff(
+    kbId: string,
+    pagePath: string,
+    fromSha: string,
+    toSha = "HEAD",
+  ): Promise<PageDiff> {
+    const query = new URLSearchParams({
+      path: pagePath,
+      from: fromSha,
+      to: toSha,
+    }).toString();
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/diff?${query}`,
+      PageDiffEnvelopeSchema,
+      { method: "GET" },
+    );
+    return data.diff;
+  }
+
+  async rollbackPage(
+    kbId: string,
+    input: RollbackPagePayload,
+  ): Promise<OkfPage> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/rollback`,
+      PageEnvelopeSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.page;
   }
 
   async getClaims(kbId: string): Promise<ClaimsEnvelope> {
@@ -1073,6 +1532,71 @@ export class OkfKbClient {
       },
     );
     return data.connection;
+  }
+
+  async updateSyncConnection(
+    kbId: string,
+    connId: string,
+    input: UpdateSyncConnectionInput,
+  ): Promise<ExternalSyncConnection> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}`,
+      SyncConnectionEnvelopeSchema,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.connection;
+  }
+
+  async testSyncConnectionAdHoc(
+    kbId: string,
+    input: TestSyncConnectionInput,
+  ): Promise<TestSyncConnectionResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/test`,
+      TestSyncConnectionResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async browseSyncResourcesAdHoc(
+    kbId: string,
+    input: BrowseSyncResourcesInput,
+  ): Promise<ExternalResourceItem[]> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/browse`,
+      BrowseSyncResourcesResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.items;
+  }
+
+  async browseSyncResources(
+    kbId: string,
+    connId: string,
+    parentId?: string,
+  ): Promise<ExternalResourceItem[]> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections/${encodeURIComponent(connId)}/browse`,
+      BrowseSyncResourcesResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(parentId ? { parentId } : {}),
+      },
+    );
+    return data.items;
   }
 
   async testSyncConnection(

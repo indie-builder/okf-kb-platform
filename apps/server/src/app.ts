@@ -252,11 +252,13 @@ export async function createServerRuntime(
   );
 
   app.get("/health/ready", async (c) => {
-    const [dbPing, redisPing, docreaderCheck] = await Promise.all([
-      db.ping(),
-      jobQueue.pingRedis(),
-      checkDocreaderHealth(config.docreaderUrl),
-    ]);
+    const [dbPing, redisPing, docreaderCheck, objectStoreCheck] =
+      await Promise.all([
+        db.ping(),
+        jobQueue.pingRedis(),
+        checkDocreaderHealth(config.docreaderUrl),
+        Promise.resolve(objectStore.healthCheck()),
+      ]);
 
     const database: HealthCheckStatus = {
       ok: dbPing.ok,
@@ -275,7 +277,8 @@ export async function createServerRuntime(
 
     const anyOptionalFailed =
       (redis.configured === true && !redis.ok) ||
-      (docreaderCheck.configured === true && !docreaderCheck.ok);
+      (docreaderCheck.configured === true && !docreaderCheck.ok) ||
+      (objectStoreCheck.configured === true && !objectStoreCheck.ok);
 
     const status = !database.ok || anyOptionalFailed ? "degraded" : "ok";
     const httpStatus = database.ok ? 200 : 503;
@@ -291,7 +294,7 @@ export async function createServerRuntime(
           database,
           redis,
           docreader: docreaderCheck,
-          objectStore: objectStore.healthCheck(),
+          objectStore: objectStoreCheck,
         },
       },
       httpStatus,

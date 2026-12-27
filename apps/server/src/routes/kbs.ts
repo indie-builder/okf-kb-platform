@@ -1,4 +1,5 @@
 import {
+  ClaimOperationSchema,
   CompileJobTypeSchema,
   DataSourceTypeSchema,
   UpdateKnowledgeBaseInputSchema,
@@ -10,7 +11,10 @@ import { matchesIfNoneMatch } from "../lib/cache.js";
 import { paginateItems, parsePaginationQuery } from "../lib/pagination.js";
 import type { AppVariables } from "../services/auth.js";
 import { badRequest } from "../services/errors.js";
-import type { KbService } from "../services/kb-service.js";
+import {
+  type KbService,
+  PageVersionConflictError,
+} from "../services/kb-service.js";
 
 const RollbackBodySchema = z
   .object({
@@ -47,6 +51,17 @@ const CompileBodySchema = z.object({
   compilerMode: z.enum(["auto", "claude-agent-sdk", "fallback"]).optional(),
   instructions: z.string().max(4000).optional(),
   maxPages: z.number().int().min(1).max(100).optional(),
+  sourceIds: z.array(z.string().min(1)).max(200).optional(),
+});
+
+const VerifyPageBodySchema = z.object({
+  path: z.string().min(1).max(1000),
+  note: z.string().min(1).max(1000).optional(),
+});
+
+const PageClaimsBodySchema = z.object({
+  path: z.string().min(1).max(1000),
+  operations: z.array(ClaimOperationSchema).min(1),
 });
 
 export function createKbRoutes(kbService: KbService) {
@@ -141,7 +156,57 @@ export function createKbRoutes(kbService: KbService) {
   routes.put("/kbs/:kbId/pages/content", async (c) => {
     const body = await parseJsonBody(c.req.raw);
     const parsed = UpsertOkfPageInputSchema.parse(body);
-    const result = await kbService.upsertPageContent(
+    const kbId = c.req.param("kbId");
+    const ifMatch = c.req.header("if-match");
+    try {
+      const result = await kbService.upsertPageContent(c.get("auth"), kbId, {
+        ...parsed,
+        ...(ifMatch !== undefined ? { ifMatch } : {}),
+      });
+      const { etag } = await kbService.computeKbEtag(
+        c.get("auth"),
+        kbId,
+        "page",
+        result.page.path,
+      );
+      c.header("ETag", etag);
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof PageVersionConflictError) {
+        const requestId = c.get("requestId");
+        const traceId = c.get("traceId");
+        return c.json(
+          {
+            error: {
+              code: "version_conflict",
+              message: error.message,
+              currentVersionHash: error.currentVersionHash,
+              ...(requestId ? { requestId } : {}),
+              ...(traceId ? { traceId } : {}),
+            },
+          },
+          error.status,
+        );
+      }
+      throw error;
+    }
+  });
+
+  routes.post("/kbs/:kbId/pages/verify", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = VerifyPageBodySchema.parse(body);
+    const result = await kbService.verifyPage(
+      c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result);
+  });
+
+  routes.post("/kbs/:kbId/pages/claims", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = PageClaimsBodySchema.parse(body);
+    const result = await kbService.applyPageClaims(
       c.get("auth"),
       c.req.param("kbId"),
       parsed,
@@ -270,19 +335,12 @@ export function createKbRoutes(kbService: KbService) {
       sortBy: "createdAt",
       sortOrder: "desc",
     });
-    const all = await kbService.listSources(c.get("auth"), c.req.param("kbId"));
-    const { items: sources, pagination } = paginateItems(all, query, {
-      filterText: (src) =>
-        `${src.name} ${src.type} ${src.uri ?? ""} ${src.status}`,
-      sorters: {
-        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
-        updatedAt: (a, b) => a.updatedAt.localeCompare(b.updatedAt),
-        name: (a, b) => a.name.localeCompare(b.name),
-        type: (a, b) => a.type.localeCompare(b.type),
-      },
-      defaultSortBy: "createdAt",
-    });
-    return c.json({ sources, pagination });
+    const result = await kbService.listSourcesPaginated(
+      c.get("auth"),
+      c.req.param("kbId"),
+      query,
+    );
+    return c.json(result);
   });
 
   routes.post("/kbs/:kbId/sources", async (c) => {
@@ -336,19 +394,13 @@ export function createKbRoutes(kbService: KbService) {
       sortBy: "chunkIndex",
       sortOrder: "asc",
     });
-    const { source, chunks: allChunks } = await kbService.listSourceChunks(
+    const result = await kbService.listSourceChunksPaginated(
       c.get("auth"),
       c.req.param("kbId"),
       c.req.param("sourceId"),
+      query,
     );
-    const { items: chunks, pagination } = paginateItems(allChunks, query, {
-      filterText: (ch) => `${ch.heading ?? ""} ${ch.content}`,
-      sorters: {
-        chunkIndex: (a, b) => a.chunkIndex - b.chunkIndex,
-      },
-      defaultSortBy: "chunkIndex",
-    });
-    return c.json({ source, chunks, pagination });
+    return c.json(result);
   });
 
   routes.post("/kbs/:kbId/sources/:sourceId/sync", async (c) => {
@@ -386,21 +438,12 @@ export function createKbRoutes(kbService: KbService) {
       sortBy: "createdAt",
       sortOrder: "desc",
     });
-    const all = await kbService.listCompileJobs(
+    const result = await kbService.listCompileJobsPaginated(
       c.get("auth"),
       c.req.param("kbId"),
+      query,
     );
-    const { items: jobs, pagination } = paginateItems(all, query, {
-      filterText: (job) =>
-        `${job.id} ${job.status} ${job.type} ${job.message ?? ""}`,
-      sorters: {
-        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
-        updatedAt: (a, b) => a.updatedAt.localeCompare(b.updatedAt),
-        status: (a, b) => a.status.localeCompare(b.status),
-      },
-      defaultSortBy: "createdAt",
-    });
-    return c.json({ jobs, pagination });
+    return c.json(result);
   });
 
   return routes;

@@ -9,6 +9,7 @@ export interface ObjectStoreHealth {
   configured: boolean;
   bucket?: string;
   endpoint?: string;
+  latencyMs?: number;
   detail?: string;
 }
 
@@ -24,7 +25,8 @@ export interface ObjectStore {
   getBytes(key: string): Promise<Uint8Array | null>;
   exists(key: string): Promise<boolean>;
   delete(key: string): Promise<void>;
-  healthCheck(): ObjectStoreHealth;
+  deletePrefix(prefix: string): Promise<void>;
+  healthCheck(): ObjectStoreHealth | Promise<ObjectStoreHealth>;
 }
 
 function normalizeObjectKey(key: string): string {
@@ -162,14 +164,74 @@ export class BunS3ObjectStore implements ObjectStore {
     await this.client.delete(normalizeObjectKey(key));
   }
 
-  healthCheck(): ObjectStoreHealth {
-    return {
-      ok: true,
-      backend: "s3",
-      configured: true,
-      bucket: this.bucket,
-      ...(this.endpoint ? { endpoint: this.endpoint } : {}),
-    };
+  async deletePrefix(prefix: string): Promise<void> {
+    const clean = normalizeObjectKey(prefix);
+    const normalizedPrefix = clean.endsWith("/") ? clean : `${clean}/`;
+    const seenTokens = new Set<string>();
+    let continuationToken: string | undefined;
+    let startAfter: string | undefined;
+
+    for (;;) {
+      const page = await this.client.list({
+        prefix: normalizedPrefix,
+        maxKeys: 1000,
+        ...(continuationToken ? { continuationToken } : {}),
+        ...(!continuationToken && startAfter ? { startAfter } : {}),
+      });
+      const keys = (page.contents ?? [])
+        .map((item) => item.key)
+        .filter(Boolean);
+      for (let i = 0; i < keys.length; i += 16) {
+        await Promise.all(
+          keys.slice(i, i + 16).map((key) => this.client.delete(key)),
+        );
+      }
+      if (!page.isTruncated || keys.length === 0) break;
+      if (page.nextContinuationToken) {
+        if (seenTokens.has(page.nextContinuationToken)) break;
+        seenTokens.add(page.nextContinuationToken);
+        continuationToken = page.nextContinuationToken;
+      } else {
+        const lastKey = keys[keys.length - 1];
+        if (!lastKey || lastKey === startAfter) break;
+        startAfter = lastKey;
+      }
+    }
+  }
+
+  async healthCheck(): Promise<ObjectStoreHealth> {
+    const start = performance.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.client.list({ maxKeys: 1 }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error("S3 health probe timed out after 3000ms."));
+          }, 3_000);
+        }),
+      ]);
+      return {
+        ok: true,
+        backend: "s3",
+        configured: true,
+        bucket: this.bucket,
+        ...(this.endpoint ? { endpoint: this.endpoint } : {}),
+        latencyMs: Math.round((performance.now() - start) * 100) / 100,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        backend: "s3",
+        configured: true,
+        bucket: this.bucket,
+        ...(this.endpoint ? { endpoint: this.endpoint } : {}),
+        latencyMs: Math.round((performance.now() - start) * 100) / 100,
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 }
 

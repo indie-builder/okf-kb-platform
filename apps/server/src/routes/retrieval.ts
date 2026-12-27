@@ -1,6 +1,12 @@
 import {
+  type KbCitation as AgentCitation,
+  type KbQaStreamEvent,
+  streamKbQaAgent,
+} from "@okf-kb/agent-runtime";
+import {
   type KbAskMessage,
   KbAskMessageSchema,
+  type KbAskStreamEvent,
   type KbCitation,
   KbReadRequestSchema,
   RETRIEVAL_LIMITS,
@@ -145,26 +151,58 @@ export function createRetrievalRoutes(kbService: KbService) {
       }
     }
 
+    const ports = kbService.buildQaSearchPort(auth, {
+      workspaceId: askParams.workspaceId,
+      kbId: askParams.kbId,
+      kbIds: askParams.kbIds,
+    });
+    const { abortController, cleanup } = createLinkedAbortController(
+      c.req.raw.signal,
+    );
+
     const encoder = new TextEncoder();
+    let streamClosed = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
-          for await (const event of kbService.streamAsk(auth, askParams)) {
+          for await (const rawEvent of streamKbQaAgent({
+            question: askParams.question,
+            ports,
+            kbId: askParams.kbId,
+            kbIds: askParams.kbIds,
+            history: askParams.history,
+            maxTurns: askParams.maxTurns,
+            mode: askParams.mode ?? "auto",
+            abortController,
+          })) {
+            if (abortController.signal.aborted || streamClosed) break;
+            const event = mapAgentStreamEvent(rawEvent);
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify(event)}\n\n`),
             );
           }
         } catch (error) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ type: "error", message })}\n\n`,
-            ),
-          );
+          if (!abortController.signal.aborted && !streamClosed) {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ type: "error", message })}\n\n`,
+              ),
+            );
+          }
         } finally {
-          controller.close();
+          cleanup();
+          if (!streamClosed) {
+            streamClosed = true;
+            controller.close();
+          }
         }
+      },
+      cancel() {
+        streamClosed = true;
+        abortController.abort();
+        cleanup();
       },
     });
 
@@ -232,6 +270,15 @@ export function createRetrievalRoutes(kbService: KbService) {
       history,
     };
 
+    const ports = kbService.buildQaSearchPort(auth, {
+      workspaceId: askParams.workspaceId,
+      kbId: askParams.kbId,
+      kbIds: askParams.kbIds,
+    });
+    const { abortController, cleanup } = createLinkedAbortController(
+      c.req.raw.signal,
+    );
+
     const stream = createUIMessageStream<OkfChatUIMessage>({
       execute: async ({ writer }) => {
         let activeTextId: string | null = null;
@@ -267,7 +314,18 @@ export function createRetrievalRoutes(kbService: KbService) {
         writer.write({ type: "start" });
 
         try {
-          for await (const event of kbService.streamAsk(auth, askParams)) {
+          for await (const rawEvent of streamKbQaAgent({
+            question: askParams.question,
+            ports,
+            kbId: askParams.kbId,
+            kbIds: askParams.kbIds,
+            history: askParams.history,
+            maxTurns: askParams.maxTurns,
+            mode: askParams.mode ?? "auto",
+            abortController,
+          })) {
+            if (abortController.signal.aborted) break;
+            const event = mapAgentStreamEvent(rawEvent);
             switch (event.type) {
               case "tool_call": {
                 closeTextBlock();
@@ -342,10 +400,14 @@ export function createRetrievalRoutes(kbService: KbService) {
             }
           }
         } catch (error) {
-          closeTextBlock();
-          const message =
-            error instanceof Error ? error.message : String(error);
-          writer.write({ type: "error", errorText: message });
+          if (!abortController.signal.aborted) {
+            closeTextBlock();
+            const message =
+              error instanceof Error ? error.message : String(error);
+            writer.write({ type: "error", errorText: message });
+          }
+        } finally {
+          cleanup();
         }
       },
     });
@@ -354,6 +416,78 @@ export function createRetrievalRoutes(kbService: KbService) {
   });
 
   return routes;
+}
+
+function createLinkedAbortController(signal: AbortSignal) {
+  const abortController = new AbortController();
+  const onAbort = () => {
+    abortController.abort(signal.reason);
+  };
+  if (signal.aborted) {
+    abortController.abort(signal.reason);
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    abortController,
+    cleanup: () => {
+      signal.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+function mapCitation(citation: AgentCitation): KbCitation {
+  return {
+    kbId: citation.kbId,
+    page: citation.pagePath,
+    ...(citation.sectionAnchor ? { section: citation.sectionAnchor } : {}),
+    ref: citation.sectionAnchor
+      ? `${citation.pagePath}#${citation.sectionAnchor}`
+      : citation.pagePath,
+    title: citation.title,
+    ...(citation.excerpt ? { excerpt: citation.excerpt } : {}),
+  };
+}
+
+function mapAgentStreamEvent(event: KbQaStreamEvent): KbAskStreamEvent {
+  switch (event.type) {
+    case "tool_call":
+      return {
+        type: "tool_call",
+        tool: event.tool,
+        input: toRecord(event.input),
+      };
+    case "tool_result":
+      return {
+        type: "tool_result",
+        tool: event.tool,
+        summary: event.summary,
+      };
+    case "delta":
+      return {
+        type: "delta",
+        text: event.text,
+      };
+    case "citations":
+      return {
+        type: "citations",
+        citations: event.citations.map(mapCitation),
+      };
+    case "done":
+      return {
+        type: "done",
+        answer: event.answer,
+        citations: event.citations.map(mapCitation),
+        mode: event.mode,
+      };
+  }
+}
+
+function toRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return value === undefined ? {} : { value };
 }
 
 async function parseJsonBody(request: Request): Promise<unknown> {

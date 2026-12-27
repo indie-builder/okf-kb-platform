@@ -15,7 +15,16 @@ import type {
   WorkspaceMember,
 } from "@okf-kb/shared";
 import { SQL } from "bun";
-import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  isNotNull,
+  isNull,
+  type SQL as DrizzleSql,
+  sql,
+} from "drizzle-orm";
 import { type BunSQLDatabase, drizzle } from "drizzle-orm/bun-sql";
 import { computePathBoost } from "../rag/indexer.js";
 import { applyPostgresMigrations, type MigrationResult } from "./migrator.js";
@@ -41,13 +50,17 @@ import type {
   DatabaseStore,
   DbPingResult,
   IndexedSectionHit,
+  IndexedSourceChunkHit,
   KbRunPlan,
   KbRunRecord,
   SectionIndexEntry,
   SectionSearchQuery,
   SourceChunkRecord,
+  SourceChunkSearchQuery,
+  SqlPaginationOptions,
   StoredApiKeyRecord,
   StoredSyncConnection,
+  WorkspaceKbAggregate,
 } from "./types.js";
 
 type PgOrm = BunSQLDatabase<typeof postgresSchema>;
@@ -64,6 +77,18 @@ interface PgSectionHitRow {
   prose: string;
   source_paths: string[];
   excerpt: string;
+  score: number;
+}
+
+interface PgChunkHitRow {
+  chunk_id: string;
+  kb_id: string;
+  workspace_id: string;
+  source_id: string;
+  source_name: string;
+  source_uri: string | null;
+  chunk_index: number;
+  content: string;
   score: number;
 }
 
@@ -412,6 +437,68 @@ export class PostgresDatabaseStore implements DatabaseStore {
     return rows.map(mapPgDataSource);
   }
 
+  async listDataSourcesPaginated(
+    kbId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: DataSource[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [eq(dataSources.kbId, kbId)];
+    const needle = options.q?.trim();
+    if (needle) {
+      const pattern = `%${escapePgLike(needle)}%`;
+      conditions.push(
+        sql`(${dataSources.name} || ' ' || ${dataSources.type} || ' ' || coalesce(${dataSources.uri}, '') || ' ' || ${dataSources.status}) ILIKE ${pattern} ESCAPE '\\'`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const sortColumn =
+      options.sortBy === "updatedAt"
+        ? dataSources.updatedAt
+        : options.sortBy === "name"
+          ? dataSources.name
+          : options.sortBy === "type"
+            ? dataSources.type
+            : dataSources.createdAt;
+    const orderExpr =
+      options.sortOrder === "asc" ? asc(sortColumn) : desc(sortColumn);
+    const [countRows, rows] = await Promise.all([
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(dataSources)
+        .where(whereClause),
+      this.db
+        .select()
+        .from(dataSources)
+        .where(whereClause)
+        .orderBy(orderExpr, desc(dataSources.id))
+        .limit(limit)
+        .offset(offset),
+    ]);
+    return {
+      items: rows.map(mapPgDataSource),
+      total: Number(countRows[0]?.count ?? 0),
+    };
+  }
+
+  async getKbSourcesDigest(kbId: string): Promise<string> {
+    const rows = await this.sqlClient.unsafe<
+      Array<{ id: string; content_hash: string | null; updated_at: string }>
+    >(
+      "SELECT id, content_hash, updated_at FROM data_sources WHERE kb_id = $1 ORDER BY id ASC",
+      [kbId],
+    );
+    if (rows.length === 0) return "empty";
+    return new Bun.CryptoHasher("sha256")
+      .update(
+        rows
+          .map((r) => `${r.id}:${r.content_hash ?? ""}:${r.updated_at}`)
+          .join("|"),
+      )
+      .digest("hex")
+      .slice(0, 16);
+  }
+
   async getDataSource(
     kbId: string,
     sourceId: string,
@@ -580,6 +667,55 @@ export class PostgresDatabaseStore implements DatabaseStore {
     }));
   }
 
+  async listSourceChunksPaginated(
+    kbId: string,
+    sourceId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: SourceChunkRecord[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [
+      eq(sourceChunks.kbId, kbId),
+      eq(sourceChunks.sourceId, sourceId),
+    ];
+    const needle = options.q?.trim();
+    if (needle) {
+      const pattern = `%${escapePgLike(needle)}%`;
+      conditions.push(
+        sql`(${sourceChunks.content} ILIKE ${pattern} ESCAPE '\\' OR coalesce(${sourceChunks.metadataJson}->>'heading', '') ILIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const orderExpr =
+      options.sortOrder === "desc"
+        ? desc(sourceChunks.chunkIndex)
+        : asc(sourceChunks.chunkIndex);
+    const [countRows, rows] = await Promise.all([
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(sourceChunks)
+        .where(whereClause),
+      this.db
+        .select()
+        .from(sourceChunks)
+        .where(whereClause)
+        .orderBy(orderExpr)
+        .limit(limit)
+        .offset(offset),
+    ]);
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        sourceId: row.sourceId,
+        kbId: row.kbId,
+        chunkIndex: row.chunkIndex,
+        content: row.content,
+        metadata: asRecord(row.metadataJson),
+      })),
+      total: Number(countRows[0]?.count ?? 0),
+    };
+  }
+
   async listCompileJobs(kbId: string): Promise<CompileJob[]> {
     const rows = await this.db
       .select()
@@ -587,6 +723,156 @@ export class PostgresDatabaseStore implements DatabaseStore {
       .where(eq(compileJobs.kbId, kbId))
       .orderBy(desc(compileJobs.createdAt));
     return rows.map(mapPgCompileJob);
+  }
+
+  async listCompileJobsPaginated(
+    kbId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: CompileJob[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [eq(compileJobs.kbId, kbId)];
+    const needle = options.q?.trim();
+    if (needle) {
+      const pattern = `%${escapePgLike(needle)}%`;
+      conditions.push(
+        sql`(${compileJobs.id} || ' ' || ${compileJobs.status} || ' ' || ${compileJobs.type} || ' ' || coalesce(${compileJobs.message}, '')) ILIKE ${pattern} ESCAPE '\\'`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const sortColumn =
+      options.sortBy === "updatedAt"
+        ? compileJobs.updatedAt
+        : options.sortBy === "status"
+          ? compileJobs.status
+          : compileJobs.createdAt;
+    const orderExpr =
+      options.sortOrder === "asc" ? asc(sortColumn) : desc(sortColumn);
+    const [countRows, rows] = await Promise.all([
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(compileJobs)
+        .where(whereClause),
+      this.db
+        .select()
+        .from(compileJobs)
+        .where(whereClause)
+        .orderBy(orderExpr, desc(compileJobs.id))
+        .limit(limit)
+        .offset(offset),
+    ]);
+    return {
+      items: rows.map(mapPgCompileJob),
+      total: Number(countRows[0]?.count ?? 0),
+    };
+  }
+
+  async getWorkspaceKbAggregates(
+    workspaceId: string,
+  ): Promise<Map<string, WorkspaceKbAggregate>> {
+    const result = new Map<string, WorkspaceKbAggregate>();
+    const ensure = (kbId: string): WorkspaceKbAggregate => {
+      let existing = result.get(kbId);
+      if (!existing) {
+        existing = {
+          kbId,
+          sourceCount: 0,
+          sourcesDigest: "empty",
+          claimsPageCount: 0,
+          claimsDigest: "empty",
+          lastJobStatus: null,
+          lastCompiledAt: null,
+        };
+        result.set(kbId, existing);
+      }
+      return existing;
+    };
+
+    const [sourceRows, claimRows, latestJobRows, lastCompleteRows] =
+      await Promise.all([
+        this.sqlClient.unsafe<
+          Array<{
+            kb_id: string;
+            id: string;
+            content_hash: string | null;
+            updated_at: string;
+          }>
+        >(
+          `SELECT ds.kb_id, ds.id, ds.content_hash, ds.updated_at
+           FROM data_sources ds
+           JOIN knowledge_bases kb ON kb.id = ds.kb_id
+           WHERE kb.workspace_id = $1
+           ORDER BY ds.kb_id ASC, ds.id ASC`,
+          [workspaceId],
+        ),
+        this.sqlClient.unsafe<
+          Array<{ kb_id: string; page: string; updated_at: string }>
+        >(
+          `SELECT pc.kb_id, pc.page, pc.updated_at
+           FROM page_claims pc
+           JOIN knowledge_bases kb ON kb.id = pc.kb_id
+           WHERE kb.workspace_id = $1
+           ORDER BY pc.kb_id ASC, pc.page ASC`,
+          [workspaceId],
+        ),
+        this.sqlClient.unsafe<Array<{ kb_id: string; status: string }>>(
+          `SELECT kb_id, status FROM (
+             SELECT kb_id, status,
+                    ROW_NUMBER() OVER (PARTITION BY kb_id ORDER BY created_at DESC, id DESC) AS rn
+             FROM compile_jobs
+             WHERE workspace_id = $1
+           ) ranked WHERE rn = 1`,
+          [workspaceId],
+        ),
+        this.sqlClient.unsafe<
+          Array<{ kb_id: string; compiled_at: string | null }>
+        >(
+          `SELECT kb_id, MAX(coalesce(finished_at, updated_at)) AS compiled_at
+           FROM compile_jobs
+           WHERE workspace_id = $1 AND status = 'complete'
+           GROUP BY kb_id`,
+          [workspaceId],
+        ),
+      ]);
+
+    const sourcePartsByKb = new Map<string, string[]>();
+    for (const row of sourceRows) {
+      const agg = ensure(row.kb_id);
+      agg.sourceCount += 1;
+      const parts = sourcePartsByKb.get(row.kb_id) ?? [];
+      parts.push(`${row.id}:${row.content_hash ?? ""}:${row.updated_at}`);
+      sourcePartsByKb.set(row.kb_id, parts);
+    }
+    for (const [kbId, parts] of sourcePartsByKb) {
+      ensure(kbId).sourcesDigest = new Bun.CryptoHasher("sha256")
+        .update(parts.join("|"))
+        .digest("hex")
+        .slice(0, 16);
+    }
+
+    const claimPartsByKb = new Map<string, string[]>();
+    for (const row of claimRows) {
+      const agg = ensure(row.kb_id);
+      agg.claimsPageCount += 1;
+      const parts = claimPartsByKb.get(row.kb_id) ?? [];
+      parts.push(`${row.page}:${row.updated_at}`);
+      claimPartsByKb.set(row.kb_id, parts);
+    }
+    for (const [kbId, parts] of claimPartsByKb) {
+      ensure(kbId).claimsDigest = new Bun.CryptoHasher("sha256")
+        .update(parts.join("|"))
+        .digest("hex")
+        .slice(0, 16);
+    }
+
+    for (const row of latestJobRows) {
+      ensure(row.kb_id).lastJobStatus = row.status;
+    }
+    for (const row of lastCompleteRows) {
+      ensure(row.kb_id).lastCompiledAt = row.compiled_at;
+    }
+
+    return result;
   }
 
   async getCompileJob(jobId: string): Promise<CompileJob | null> {
@@ -798,6 +1084,18 @@ export class PostgresDatabaseStore implements DatabaseStore {
       : null;
   }
 
+  async getPageClaimsUpdatedAt(
+    kbId: string,
+    page: string,
+  ): Promise<string | null> {
+    const rows = await this.db
+      .select({ updatedAt: pageClaims.updatedAt })
+      .from(pageClaims)
+      .where(and(eq(pageClaims.kbId, kbId), eq(pageClaims.page, page)))
+      .limit(1);
+    return rows[0]?.updatedAt ?? null;
+  }
+
   async listKbPageClaims(kbId: string): Promise<Map<string, PageClaims>> {
     const rows = await this.db
       .select()
@@ -841,29 +1139,83 @@ export class PostgresDatabaseStore implements DatabaseStore {
     entries: readonly SectionIndexEntry[],
   ): Promise<void> {
     await this.db.transaction(async (tx) => {
-      await tx
-        .delete(wikiSections)
+      const existingRows = await tx
+        .select({
+          section: wikiSections.section,
+          contentHash: wikiSections.contentHash,
+        })
+        .from(wikiSections)
         .where(and(eq(wikiSections.kbId, kbId), eq(wikiSections.page, page)));
-      if (entries.length > 0) {
-        const now = new Date().toISOString();
-        await tx.insert(wikiSections).values(
-          entries.map((entry) => ({
-            kbId: entry.kbId,
-            workspaceId: entry.workspaceId,
-            page: entry.page,
-            section: entry.section,
-            ref: entry.ref,
-            title: entry.title,
-            heading: entry.heading,
-            description: entry.description,
-            identifiers: entry.identifiers,
-            prose: entry.prose,
-            sourcePaths: entry.sourcePaths,
-            excerpt: entry.excerpt,
-            contentHash: entry.contentHash ?? null,
-            updatedAt: now,
-          })),
+      const existingMap = new Map(
+        existingRows.map((row) => [row.section, row.contentHash]),
+      );
+      const nextSections = new Set(entries.map((entry) => entry.section));
+      const toRemove = existingRows
+        .map((row) => row.section)
+        .filter((section) => !nextSections.has(section));
+      const toUpsert = entries.filter((entry) => {
+        const existingHash = existingMap.get(entry.section);
+        return (
+          existingHash === undefined ||
+          existingHash === null ||
+          entry.contentHash === undefined ||
+          existingHash !== entry.contentHash
         );
+      });
+
+      for (const section of toRemove) {
+        await tx
+          .delete(wikiSections)
+          .where(
+            and(
+              eq(wikiSections.kbId, kbId),
+              eq(wikiSections.page, page),
+              eq(wikiSections.section, section),
+            ),
+          );
+      }
+
+      if (toUpsert.length > 0) {
+        const now = new Date().toISOString();
+        await tx
+          .insert(wikiSections)
+          .values(
+            toUpsert.map((entry) => ({
+              kbId: entry.kbId,
+              workspaceId: entry.workspaceId,
+              page: entry.page,
+              section: entry.section,
+              ref: entry.ref,
+              title: entry.title,
+              heading: entry.heading,
+              description: entry.description,
+              identifiers: entry.identifiers,
+              prose: entry.prose,
+              sourcePaths: entry.sourcePaths,
+              excerpt: entry.excerpt,
+              contentHash: entry.contentHash ?? null,
+              updatedAt: now,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: [
+              wikiSections.kbId,
+              wikiSections.page,
+              wikiSections.section,
+            ],
+            set: {
+              ref: sql`excluded.ref`,
+              title: sql`excluded.title`,
+              heading: sql`excluded.heading`,
+              description: sql`excluded.description`,
+              identifiers: sql`excluded.identifiers`,
+              prose: sql`excluded.prose`,
+              sourcePaths: sql`excluded.source_paths`,
+              excerpt: sql`excluded.excerpt`,
+              contentHash: sql`excluded.content_hash`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          });
       }
     });
   }
@@ -880,30 +1232,92 @@ export class PostgresDatabaseStore implements DatabaseStore {
     entries: readonly SectionIndexEntry[],
   ): Promise<void> {
     await this.db.transaction(async (tx) => {
-      await tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId));
-      if (entries.length > 0) {
+      const existingRows = await tx
+        .select({
+          page: wikiSections.page,
+          section: wikiSections.section,
+          contentHash: wikiSections.contentHash,
+        })
+        .from(wikiSections)
+        .where(eq(wikiSections.kbId, kbId));
+      const existingMap = new Map(
+        existingRows.map((row) => [
+          `${row.page}\0${row.section}`,
+          row.contentHash,
+        ]),
+      );
+      const nextKeys = new Set(
+        entries.map((entry) => `${entry.page}\0${entry.section}`),
+      );
+      const toRemove = existingRows.filter(
+        (row) => !nextKeys.has(`${row.page}\0${row.section}`),
+      );
+      const toUpsert = entries.filter((entry) => {
+        const existingHash = existingMap.get(`${entry.page}\0${entry.section}`);
+        return (
+          existingHash === undefined ||
+          existingHash === null ||
+          entry.contentHash === undefined ||
+          existingHash !== entry.contentHash
+        );
+      });
+
+      for (const row of toRemove) {
+        await tx
+          .delete(wikiSections)
+          .where(
+            and(
+              eq(wikiSections.kbId, kbId),
+              eq(wikiSections.page, row.page),
+              eq(wikiSections.section, row.section),
+            ),
+          );
+      }
+
+      if (toUpsert.length > 0) {
         const now = new Date().toISOString();
         const BATCH_SIZE = 200;
-        for (let i = 0; i < entries.length; i += BATCH_SIZE) {
-          const batch = entries.slice(i, i + BATCH_SIZE);
-          await tx.insert(wikiSections).values(
-            batch.map((entry) => ({
-              kbId: entry.kbId,
-              workspaceId: entry.workspaceId,
-              page: entry.page,
-              section: entry.section,
-              ref: entry.ref,
-              title: entry.title,
-              heading: entry.heading,
-              description: entry.description,
-              identifiers: entry.identifiers,
-              prose: entry.prose,
-              sourcePaths: entry.sourcePaths,
-              excerpt: entry.excerpt,
-              contentHash: entry.contentHash ?? null,
-              updatedAt: now,
-            })),
-          );
+        for (let i = 0; i < toUpsert.length; i += BATCH_SIZE) {
+          const batch = toUpsert.slice(i, i + BATCH_SIZE);
+          await tx
+            .insert(wikiSections)
+            .values(
+              batch.map((entry) => ({
+                kbId: entry.kbId,
+                workspaceId: entry.workspaceId,
+                page: entry.page,
+                section: entry.section,
+                ref: entry.ref,
+                title: entry.title,
+                heading: entry.heading,
+                description: entry.description,
+                identifiers: entry.identifiers,
+                prose: entry.prose,
+                sourcePaths: entry.sourcePaths,
+                excerpt: entry.excerpt,
+                contentHash: entry.contentHash ?? null,
+                updatedAt: now,
+              })),
+            )
+            .onConflictDoUpdate({
+              target: [
+                wikiSections.kbId,
+                wikiSections.page,
+                wikiSections.section,
+              ],
+              set: {
+                ref: sql`excluded.ref`,
+                title: sql`excluded.title`,
+                heading: sql`excluded.heading`,
+                description: sql`excluded.description`,
+                identifiers: sql`excluded.identifiers`,
+                prose: sql`excluded.prose`,
+                sourcePaths: sql`excluded.source_paths`,
+                excerpt: sql`excluded.excerpt`,
+                contentHash: sql`excluded.content_hash`,
+                updatedAt: sql`excluded.updated_at`,
+              },
+            });
         }
       }
     });
@@ -1125,15 +1539,119 @@ export class PostgresDatabaseStore implements DatabaseStore {
       .slice(0, search.limit);
   }
 
+  async searchSourceChunks(
+    search: SourceChunkSearchQuery,
+  ): Promise<IndexedSourceChunkHit[]> {
+    const limit = Math.max(1, Math.min(50, search.limit));
+    const hasCjk = PG_CJK_CHAR_PATTERN.test(search.query);
+
+    if (search.mode !== "exact" && !hasCjk) {
+      const tsParams: unknown[] = [search.query];
+      const tsFilters: string[] = [];
+      if (search.workspaceId) {
+        tsParams.push(search.workspaceId);
+        tsFilters.push(`kb.workspace_id = $${tsParams.length}`);
+      }
+      if (search.kbIds && search.kbIds.length > 0) {
+        tsParams.push(this.sqlClient.array(search.kbIds, "TEXT"));
+        tsFilters.push(`sc.kb_id = ANY($${tsParams.length})`);
+      }
+      tsParams.push(limit);
+      const limitParam = `$${tsParams.length}`;
+      const scopeSql =
+        tsFilters.length > 0 ? `AND ${tsFilters.join(" AND ")}` : "";
+
+      const rows = await this.sqlClient.unsafe<PgChunkHitRow[]>(
+        `SELECT sc.id AS chunk_id, sc.kb_id, kb.workspace_id, sc.source_id,
+                ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content,
+                ts_rank_cd(
+                  setweight(to_tsvector('simple', ds.name), 'A') ||
+                  setweight(to_tsvector('simple', sc.content), 'C'),
+                  plainto_tsquery('simple', $1)
+                )::double precision AS score
+         FROM source_chunks sc
+         JOIN data_sources ds ON ds.id = sc.source_id
+         JOIN knowledge_bases kb ON kb.id = sc.kb_id
+         WHERE to_tsvector('simple', ds.name || ' ' || sc.content) @@ plainto_tsquery('simple', $1) ${scopeSql}
+         ORDER BY score DESC, sc.chunk_index ASC
+         LIMIT ${limitParam}`,
+        tsParams,
+      );
+      if (rows.length > 0) {
+        return rows.map(mapPgChunkHit);
+      }
+    }
+
+    const needles = buildPgSearchNeedles(search.query, search.terms);
+    if (needles.length === 0) return [];
+
+    const params: unknown[] = [];
+    const scoreParts: string[] = [];
+    const matchParts: string[] = [];
+    for (const needle of needles) {
+      params.push(`%${escapePgLike(needle)}%`);
+      const p = `$${params.length}`;
+      scoreParts.push(
+        `(CASE WHEN ds.name ILIKE ${p} ESCAPE '\\' THEN 4 ELSE 0 END + CASE WHEN sc.content ILIKE ${p} ESCAPE '\\' THEN 1 ELSE 0 END)`,
+      );
+      matchParts.push(
+        `(ds.name ILIKE ${p} ESCAPE '\\' OR sc.content ILIKE ${p} ESCAPE '\\')`,
+      );
+    }
+
+    const scopeFilters: string[] = [`(${matchParts.join(" OR ")})`];
+    if (search.workspaceId) {
+      params.push(search.workspaceId);
+      scopeFilters.push(`kb.workspace_id = $${params.length}`);
+    }
+    if (search.kbIds && search.kbIds.length > 0) {
+      params.push(this.sqlClient.array(search.kbIds, "TEXT"));
+      scopeFilters.push(`sc.kb_id = ANY($${params.length})`);
+    }
+    params.push(limit);
+    const limitParam = `$${params.length}`;
+
+    const rows = await this.sqlClient.unsafe<PgChunkHitRow[]>(
+      `SELECT sc.id AS chunk_id, sc.kb_id, kb.workspace_id, sc.source_id,
+              ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content,
+              (${scoreParts.join(" + ")})::double precision AS score
+       FROM source_chunks sc
+       JOIN data_sources ds ON ds.id = sc.source_id
+       JOIN knowledge_bases kb ON kb.id = sc.kb_id
+       WHERE ${scopeFilters.join(" AND ")}
+       ORDER BY score DESC, sc.chunk_index ASC
+       LIMIT ${limitParam}`,
+      params,
+    );
+    return rows.map(mapPgChunkHit);
+  }
+
   private async runExactSearch(
     search: SectionSearchQuery,
     limit: number,
   ): Promise<IndexedSectionHit[]> {
-    const pattern = `%${search.query.trim()}%`;
-    const params: unknown[] = [pattern];
-    const filters: string[] = [
-      "(title ILIKE $1 OR heading ILIKE $1 OR description ILIKE $1 OR identifiers ILIKE $1 OR prose ILIKE $1)",
-    ];
+    const needles = buildPgSearchNeedles(search.query, search.terms);
+    if (needles.length === 0) return [];
+
+    const params: unknown[] = [];
+    const scoreParts: string[] = [];
+    const matchParts: string[] = [];
+    for (const needle of needles) {
+      params.push(`%${escapePgLike(needle)}%`);
+      const p = `$${params.length}`;
+      scoreParts.push(
+        `(CASE WHEN title ILIKE ${p} ESCAPE '\\' THEN 8 ELSE 0 END +
+          CASE WHEN heading ILIKE ${p} ESCAPE '\\' THEN 6 ELSE 0 END +
+          CASE WHEN description ILIKE ${p} ESCAPE '\\' THEN 4 ELSE 0 END +
+          CASE WHEN identifiers ILIKE ${p} ESCAPE '\\' THEN 3 ELSE 0 END +
+          CASE WHEN prose ILIKE ${p} ESCAPE '\\' THEN 1 ELSE 0 END)`,
+      );
+      matchParts.push(
+        `((title || ' ' || heading || ' ' || description || ' ' || identifiers || ' ' || prose) ILIKE ${p} ESCAPE '\\')`,
+      );
+    }
+
+    const filters: string[] = [`(${matchParts.join(" OR ")})`];
     if (search.workspaceId) {
       params.push(search.workspaceId);
       filters.push(`workspace_id = $${params.length}`);
@@ -1147,11 +1665,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
 
     const rows = await this.sqlClient.unsafe<PgSectionHitRow[]>(
       `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
-              (CASE WHEN title ILIKE $1 THEN 8 ELSE 0 END +
-               CASE WHEN heading ILIKE $1 THEN 6 ELSE 0 END +
-               CASE WHEN description ILIKE $1 THEN 4 ELSE 0 END +
-               CASE WHEN identifiers ILIKE $1 THEN 3 ELSE 0 END +
-               CASE WHEN prose ILIKE $1 THEN 1 ELSE 0 END)::double precision AS score
+              (${scoreParts.join(" + ")})::double precision AS score
        FROM wiki_sections
        WHERE ${filters.join(" AND ")}
        ORDER BY score DESC
@@ -1165,6 +1679,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
     search: SectionSearchQuery,
     limit: number,
   ): Promise<IndexedSectionHit[]> {
+    const hasCjk = PG_CJK_CHAR_PATTERN.test(search.query);
     const params: unknown[] = [];
     const filters: string[] = [];
 
@@ -1177,7 +1692,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
       filters.push(`kb_id = ANY($${params.length})`);
     }
 
-    if (this.hasPgSearch) {
+    if (this.hasPgSearch && !hasCjk) {
       const escaped = search.terms
         .map((t) => t.replaceAll('"', "").trim())
         .filter(Boolean)
@@ -1204,47 +1719,86 @@ export class PostgresDatabaseStore implements DatabaseStore {
             return rows.map(mapPgSectionHit);
           }
         } catch {
-          // Fall back to PostgreSQL full-text search
+          void 0;
         }
       }
     }
 
-    const tsParams: unknown[] = [search.query];
-    const tsFilters: string[] = [];
-    if (search.workspaceId) {
-      tsParams.push(search.workspaceId);
-      tsFilters.push(`workspace_id = $${tsParams.length}`);
-    }
-    if (search.kbIds && search.kbIds.length > 0) {
-      tsParams.push(this.sqlClient.array(search.kbIds, "TEXT"));
-      tsFilters.push(`kb_id = ANY($${tsParams.length})`);
-    }
-    tsParams.push(limit);
-    const limitParam = `$${tsParams.length}`;
-    const scopeSql =
-      tsFilters.length > 0 ? `AND ${tsFilters.join(" AND ")}` : "";
+    if (!hasCjk) {
+      const tsParams: unknown[] = [search.query];
+      const tsFilters: string[] = [];
+      if (search.workspaceId) {
+        tsParams.push(search.workspaceId);
+        tsFilters.push(`workspace_id = $${tsParams.length}`);
+      }
+      if (search.kbIds && search.kbIds.length > 0) {
+        tsParams.push(this.sqlClient.array(search.kbIds, "TEXT"));
+        tsFilters.push(`kb_id = ANY($${tsParams.length})`);
+      }
+      tsParams.push(limit);
+      const limitParam = `$${tsParams.length}`;
+      const scopeSql =
+        tsFilters.length > 0 ? `AND ${tsFilters.join(" AND ")}` : "";
 
-    const rows = await this.sqlClient.unsafe<PgSectionHitRow[]>(
-      `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
-              ts_rank_cd(
-                setweight(to_tsvector('simple', title), 'A') ||
-                setweight(to_tsvector('simple', heading), 'A') ||
-                setweight(to_tsvector('simple', description), 'B') ||
-                setweight(to_tsvector('simple', identifiers), 'C') ||
-                setweight(to_tsvector('simple', prose), 'D'),
-                plainto_tsquery('simple', $1)
-              ) AS score
-       FROM wiki_sections
-       WHERE (
-         to_tsvector('simple', title || ' ' || heading || ' ' || description || ' ' || identifiers || ' ' || prose)
-         @@ plainto_tsquery('simple', $1)
-       ) ${scopeSql}
-       ORDER BY score DESC
-       LIMIT ${limitParam}`,
-      tsParams,
-    );
-    return rows.map(mapPgSectionHit);
+      const rows = await this.sqlClient.unsafe<PgSectionHitRow[]>(
+        `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
+                ts_rank_cd(
+                  setweight(to_tsvector('simple', title), 'A') ||
+                  setweight(to_tsvector('simple', heading), 'A') ||
+                  setweight(to_tsvector('simple', description), 'B') ||
+                  setweight(to_tsvector('simple', identifiers), 'C') ||
+                  setweight(to_tsvector('simple', prose), 'D'),
+                  plainto_tsquery('simple', $1)
+                ) AS score
+         FROM wiki_sections
+         WHERE (
+           to_tsvector('simple', title || ' ' || heading || ' ' || description || ' ' || identifiers || ' ' || prose)
+           @@ plainto_tsquery('simple', $1)
+         ) ${scopeSql}
+         ORDER BY score DESC
+         LIMIT ${limitParam}`,
+        tsParams,
+      );
+      if (rows.length > 0) {
+        return rows.map(mapPgSectionHit);
+      }
+    }
+
+    return this.runExactSearch(search, limit);
   }
+}
+
+const PG_CJK_CHAR_PATTERN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function escapePgLike(value: string): string {
+  return value
+    .replaceAll("\\", "\\\\")
+    .replaceAll("%", "\\%")
+    .replaceAll("_", "\\_");
+}
+
+function buildPgSearchNeedles(
+  rawQuery: string,
+  terms: readonly string[],
+): string[] {
+  return Array.from(new Set([rawQuery.trim(), ...terms.map((t) => t.trim())]))
+    .filter((value) => value.length > 0)
+    .slice(0, 12);
+}
+
+function mapPgChunkHit(row: PgChunkHitRow): IndexedSourceChunkHit {
+  return {
+    chunkId: row.chunk_id,
+    kbId: row.kb_id,
+    workspaceId: row.workspace_id,
+    sourceId: row.source_id,
+    sourceName: row.source_name,
+    ...(row.source_uri ? { sourceUri: row.source_uri } : {}),
+    chunkIndex: row.chunk_index,
+    content: row.content,
+    score: Math.max(0.001, Number(row.score ?? 0)),
+  };
 }
 
 function parseJsonValue<T>(value: unknown): T | undefined {

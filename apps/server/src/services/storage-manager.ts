@@ -103,12 +103,8 @@ export class StorageManager {
         recursive: true,
         force: true,
       }),
-      ...(this.objectStore instanceof LocalObjectStore
-        ? [
-            this.objectStore.deletePrefix(`sources/${kbId}`),
-            this.objectStore.deletePrefix(`raw/${kbId}`),
-          ]
-        : []),
+      this.objectStore.deletePrefix(`sources/${kbId}`),
+      this.objectStore.deletePrefix(`raw/${kbId}`),
     ]);
   }
 

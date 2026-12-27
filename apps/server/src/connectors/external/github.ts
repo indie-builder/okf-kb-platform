@@ -15,14 +15,17 @@ import {
   fetchJson,
   hashContent,
   isRecord,
+  mapWithConcurrency,
   normalizeBaseUrl,
   normalizeExtensions,
   normalizePathPrefixes,
+  safeFetch,
   shouldIncludeFilePath,
 } from "./plugin.js";
 
 const DEFAULT_GITHUB_API = "https://api.github.com";
 const MAX_FILES_PER_SYNC = 200;
+const FETCH_CONCURRENCY = 6;
 
 interface GitHubRepoInfo {
   full_name?: string;
@@ -210,7 +213,7 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
     incremental: true,
     browse: true,
     deletions: true,
-    webhook: true,
+    webhook: false,
   },
   configFields: [
     {
@@ -322,10 +325,13 @@ async function fetchGitHubFileContent(
   token?: string,
 ): Promise<string> {
   const url = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeGitHubPath(filePath)}?ref=${encodeURIComponent(ref)}`;
-  const response = await fetch(url, {
-    headers: buildHeaders(token, "application/vnd.github.raw+json"),
-    signal: AbortSignal.timeout(20_000),
-  });
+  const response = await safeFetch(
+    url,
+    {
+      headers: buildHeaders(token, "application/vnd.github.raw+json"),
+    },
+    20_000,
+  );
   if (!response.ok) {
     throw new Error(
       `GitHub file fetch failed (${response.status}) for ${filePath}`,
@@ -627,96 +633,106 @@ export const githubConnectorPlugin: ConnectorPlugin<GitHubSyncConfig> = {
       prevBranch === branch &&
       Object.keys(prevFiles).length > 0
     ) {
-      try {
-        const { data: cmp } = await fetchJson<GitHubCompareResponse>(
-          `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/compare/${encodeURIComponent(prevCommitSha)}...${encodeURIComponent(headSha)}`,
-          { headers },
-        );
-        if (Array.isArray(cmp.files) && cmp.files.length < 300) {
-          const nextFiles: Record<string, string> = { ...prevFiles };
-          const touched = new Set<string>();
+      const cmpResult = await fetchJson<GitHubCompareResponse>(
+        `${apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/compare/${encodeURIComponent(prevCommitSha)}...${encodeURIComponent(headSha)}`,
+        { headers },
+      ).catch(() => null);
+      const cmp = cmpResult?.data;
+      if (cmp && Array.isArray(cmp.files) && cmp.files.length < 300) {
+        const nextFiles: Record<string, string> = { ...prevFiles };
+        const touched = new Set<string>();
+        const toFetch: Array<{ filename: string; sha?: string }> = [];
 
-          for (const diff of cmp.files) {
-            const filename = diff.filename?.replace(/^\/+/u, "");
-            const previousFilename = diff.previous_filename?.replace(
-              /^\/+/u,
-              "",
-            );
+        for (const diff of cmp.files) {
+          const filename = diff.filename?.replace(/^\/+/u, "");
+          const previousFilename = diff.previous_filename?.replace(/^\/+/u, "");
 
-            if (diff.status === "removed" && filename) {
-              if (filename in nextFiles) {
-                delete nextFiles[filename];
-                deleted.push(
-                  buildGitHubUri(config.owner, config.repo, branch, filename),
-                );
-              }
-              touched.add(filename);
-              continue;
-            }
-
-            if (
-              diff.status === "renamed" &&
-              previousFilename &&
-              previousFilename in nextFiles
-            ) {
-              delete nextFiles[previousFilename];
+          if (diff.status === "removed" && filename) {
+            if (filename in nextFiles) {
+              delete nextFiles[filename];
               deleted.push(
-                buildGitHubUri(
-                  config.owner,
-                  config.repo,
-                  branch,
-                  previousFilename,
-                ),
+                buildGitHubUri(config.owner, config.repo, branch, filename),
               );
-              touched.add(previousFilename);
-            }
-
-            if (
-              !filename ||
-              !shouldIncludeFilePath(filename, prefixes, extensions)
-            ) {
-              continue;
             }
             touched.add(filename);
+            continue;
+          }
+
+          if (
+            diff.status === "renamed" &&
+            previousFilename &&
+            previousFilename in nextFiles
+          ) {
+            delete nextFiles[previousFilename];
+            deleted.push(
+              buildGitHubUri(
+                config.owner,
+                config.repo,
+                branch,
+                previousFilename,
+              ),
+            );
+            touched.add(previousFilename);
+          }
+
+          if (
+            !filename ||
+            !shouldIncludeFilePath(filename, prefixes, extensions)
+          ) {
+            continue;
+          }
+          touched.add(filename);
+          toFetch.push({ filename, sha: diff.sha });
+        }
+
+        const fetchedItems = await mapWithConcurrency(
+          toFetch,
+          FETCH_CONCURRENCY,
+          async (entry) => {
             const content = await fetchGitHubFileContent(
               apiBase,
               config.owner,
               config.repo,
               headSha,
-              filename,
+              entry.filename,
               config.token,
             );
-            const item = buildSyncItem(
-              config.owner,
-              config.repo,
-              branch,
-              filename,
-              content,
-              headSha,
-            );
-            const existed = filename in prevFiles;
-            nextFiles[filename] = diff.sha ?? item.contentHash;
-            if (existed) {
-              updated.push(item);
-            } else {
-              added.push(item);
-            }
+            return {
+              filename: entry.filename,
+              sha: entry.sha,
+              item: buildSyncItem(
+                config.owner,
+                config.repo,
+                branch,
+                entry.filename,
+                content,
+                headSha,
+              ),
+            };
+          },
+        );
+
+        for (const { filename, sha, item } of fetchedItems) {
+          const existed = filename in prevFiles;
+          nextFiles[filename] = sha ?? item.contentHash;
+          if (existed) {
+            updated.push(item);
+          } else {
+            added.push(item);
           }
-
-          skipped = Object.keys(prevFiles).filter(
-            (p) => !touched.has(p),
-          ).length;
-
-          return {
-            added,
-            updated,
-            deleted,
-            skipped,
-            nextCursor: { commitSha: headSha, branch, files: nextFiles },
-          };
         }
-      } catch {
-        // Fall through to full tree sync on compare failure / force-push
+
+        skipped = Object.keys(prevFiles).filter((p) => !touched.has(p)).length;
+
+        return {
+          added,
+          updated,
+          deleted,
+          skipped,
+          nextCursor: { commitSha: headSha, branch, files: nextFiles },
+          truncated: false,
+          totalDiscovered: Object.keys(nextFiles).length,
+        };
       }
     }
 
@@ -725,16 +741,20 @@ export const githubConnectorPlugin: ConnectorPlugin<GitHubSyncConfig> = {
       { headers },
     );
 
-    const blobs = (treeData.tree ?? [])
-      .filter(
-        (entry): entry is { path: string; type: string; sha?: string } =>
-          entry.type === "blob" &&
-          typeof entry.path === "string" &&
-          shouldIncludeFilePath(entry.path, prefixes, extensions),
-      )
-      .slice(0, MAX_FILES_PER_SYNC);
+    const matchingBlobs = (treeData.tree ?? []).filter(
+      (entry): entry is { path: string; type: string; sha?: string } =>
+        entry.type === "blob" &&
+        typeof entry.path === "string" &&
+        shouldIncludeFilePath(entry.path, prefixes, extensions),
+    );
+    const totalDiscovered = matchingBlobs.length;
+    const truncated =
+      Boolean(treeData.truncated) || totalDiscovered > MAX_FILES_PER_SYNC;
+    const blobs = matchingBlobs.slice(0, MAX_FILES_PER_SYNC);
 
     const nextFiles: Record<string, string> = {};
+    const blobsToFetch: Array<{ cleanPath: string; blobSha: string }> = [];
+
     for (const blob of blobs) {
       const cleanPath = blob.path.replace(/^\/+/u, "");
       const blobSha = blob.sha ?? "";
@@ -747,23 +767,37 @@ export const githubConnectorPlugin: ConnectorPlugin<GitHubSyncConfig> = {
         skipped += 1;
         continue;
       }
+      blobsToFetch.push({ cleanPath, blobSha });
+    }
 
-      const content = await fetchGitHubFileContent(
-        apiBase,
-        config.owner,
-        config.repo,
-        headSha,
-        cleanPath,
-        config.token,
-      );
-      const item = buildSyncItem(
-        config.owner,
-        config.repo,
-        branch,
-        cleanPath,
-        content,
-        headSha,
-      );
+    const fetchedBlobs = await mapWithConcurrency(
+      blobsToFetch,
+      FETCH_CONCURRENCY,
+      async ({ cleanPath, blobSha }) => {
+        const content = await fetchGitHubFileContent(
+          apiBase,
+          config.owner,
+          config.repo,
+          headSha,
+          cleanPath,
+          config.token,
+        );
+        return {
+          cleanPath,
+          blobSha,
+          item: buildSyncItem(
+            config.owner,
+            config.repo,
+            branch,
+            cleanPath,
+            content,
+            headSha,
+          ),
+        };
+      },
+    );
+
+    for (const { cleanPath, blobSha, item } of fetchedBlobs) {
       nextFiles[cleanPath] = blobSha || item.contentHash;
       if (cleanPath in prevFiles) {
         updated.push(item);
@@ -786,6 +820,8 @@ export const githubConnectorPlugin: ConnectorPlugin<GitHubSyncConfig> = {
       deleted,
       skipped,
       nextCursor: { commitSha: headSha, branch, files: nextFiles },
+      truncated,
+      totalDiscovered,
     };
   },
 };

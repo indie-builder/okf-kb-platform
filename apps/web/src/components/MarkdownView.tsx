@@ -4,6 +4,7 @@ import {
   resolveRelativeWikiPath,
   slugifyHeading,
 } from "../utils/markdown";
+import { renderMermaidSvg } from "../utils/mermaid";
 
 interface MarkdownViewProps {
   markdown: string;
@@ -52,8 +53,79 @@ export function MarkdownView({
     return undefined;
   }, [activeSection, html]);
 
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    const blocks = root.querySelectorAll<HTMLElement>("[data-mermaid-block]");
+    for (const block of blocks) {
+      const code = block.querySelector("pre code")?.textContent ?? "";
+      const diagram = block.querySelector<HTMLElement>(".md-mermaid-diagram");
+      const toggleBtn = block.querySelector<HTMLButtonElement>(
+        "[data-toggle-mermaid]",
+      );
+      if (!diagram) continue;
+      const svg = renderMermaidSvg(code);
+      if (svg) {
+        diagram.innerHTML = svg;
+        block.setAttribute("data-mermaid-rendered", "true");
+        block.setAttribute("data-show-source", "false");
+        if (toggleBtn) {
+          toggleBtn.style.display = "";
+          toggleBtn.textContent = "查看源码";
+        }
+      } else {
+        diagram.innerHTML = "";
+        block.removeAttribute("data-mermaid-rendered");
+        block.setAttribute("data-show-source", "true");
+        if (toggleBtn) toggleBtn.style.display = "none";
+      }
+    }
+  }, [html]);
+
   const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    const anchor = (event.target as HTMLElement | null)?.closest("a");
+    const targetEl = event.target as HTMLElement | null;
+
+    const copyBtn = targetEl?.closest<HTMLButtonElement>("[data-copy-code]");
+    if (copyBtn) {
+      event.preventDefault();
+      const wrapper = copyBtn.closest(".md-code-block, .md-mermaid-block");
+      const codeText = wrapper?.querySelector("pre code")?.textContent ?? "";
+      if (codeText) {
+        void navigator.clipboard.writeText(codeText).then(
+          () => {
+            const original = copyBtn.textContent ?? "复制";
+            copyBtn.textContent = "已复制";
+            window.setTimeout(() => {
+              copyBtn.textContent = original;
+            }, 1600);
+          },
+          () => undefined,
+        );
+      }
+      return;
+    }
+
+    const toggleMermaidBtn = targetEl?.closest<HTMLButtonElement>(
+      "[data-toggle-mermaid]",
+    );
+    if (toggleMermaidBtn) {
+      event.preventDefault();
+      const block = toggleMermaidBtn.closest<HTMLElement>(
+        "[data-mermaid-block]",
+      );
+      if (block) {
+        const nextShowSource =
+          block.getAttribute("data-show-source") !== "true";
+        block.setAttribute(
+          "data-show-source",
+          nextShowSource ? "true" : "false",
+        );
+        toggleMermaidBtn.textContent = nextShowSource ? "查看图表" : "查看源码";
+      }
+      return;
+    }
+
+    const anchor = targetEl?.closest("a");
     if (!anchor) return;
 
     const sectionHref = anchor.getAttribute("data-section-href");

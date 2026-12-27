@@ -23,16 +23,21 @@ function extractProtocolVersion(message: JSONRPCMessage): string | undefined {
 }
 
 export async function runMcpStdioBridge(
-  config: Pick<CliConfig, "serverUrl" | "apiKey">,
+  config: Pick<CliConfig, "serverUrl" | "apiKey"> & { kbId?: string },
 ): Promise<void> {
   const endpointUrl = new URL(`${config.serverUrl.replace(/\/+$/u, "")}/mcp`);
+  const kbId = config.kbId?.trim() || undefined;
+  if (kbId) {
+    endpointUrl.searchParams.set("kbId", kbId);
+  }
+
+  const headers: Record<string, string> = {
+    ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+    ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
+  };
 
   const remote = new StreamableHTTPClientTransport(endpointUrl, {
-    requestInit: {
-      headers: config.apiKey
-        ? { Authorization: `Bearer ${config.apiKey}` }
-        : {},
-    },
+    requestInit: { headers },
   });
   const stdio = new StdioServerTransport();
 

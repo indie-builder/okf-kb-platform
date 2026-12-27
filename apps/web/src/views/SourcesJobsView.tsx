@@ -9,7 +9,6 @@ import {
   FileText,
   FileUp,
   Globe,
-  Layers,
   Loader2,
   MoreHorizontal,
   Play,
@@ -23,7 +22,15 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   createSourceJson,
   deleteSource,
@@ -31,19 +38,23 @@ import {
   getJob,
   listJobs,
   listPages,
-  listSourceChunks,
   listSources,
   listSyncConnections,
   syncSource,
   triggerCompile,
   uploadSourceFile,
 } from "@/api";
-import { ExternalSyncPanel } from "@/components/ExternalSyncPanel";
 import {
   PageHeader,
   PageShell,
   PageToolbar,
 } from "@/components/layout/PageShell";
+import {
+  formatSourceSubtitle,
+  getSourceFilename,
+  getSourceFormatMeta,
+  SourceChunkDrawer,
+} from "@/components/SourceChunkDrawer";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -64,14 +75,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  Drawer,
-  DrawerBackdrop,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerTitle,
-} from "@/components/ui/drawer";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -80,14 +83,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
-import {
-  Pagination,
-  PaginationItem,
-  PaginationLink,
-  PaginationList,
-  PaginationNext,
-  PaginationPrevious,
-} from "@/components/ui/pagination";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -110,10 +105,14 @@ import type {
   KbClaimsResponse,
   KnowledgeBase,
   OkfPageSummary,
-  PaginationMeta,
-  SourceChunkItem,
   SyncConnectionListResponse,
 } from "@/types";
+
+const ExternalSyncPanel = lazy(() =>
+  import("@/components/ExternalSyncPanel").then((m) => ({
+    default: m.ExternalSyncPanel,
+  })),
+);
 import {
   buildSourceDisplayMap,
   formatCompactCharCount,
@@ -139,16 +138,32 @@ interface SourcesJobsViewProps {
 
 type AddSourceTab = "file" | "paste" | "url";
 type ChannelFilter =
-  "all" | "upload" | "url" | "github" | "gitlab" | "feishu" | "lark";
+  | "all"
+  | "upload"
+  | "git"
+  | "url"
+  | "feishu"
+  | "notion"
+  | "github"
+  | "gitlab"
+  | "lark";
 
 const CHANNEL_FILTER_ITEMS: Array<{ value: ChannelFilter; label: string }> = [
   { value: "all", label: "全部渠道" },
   { value: "upload", label: "本地上传" },
   { value: "url", label: "网页抓取" },
+  { value: "git", label: "代码仓库" },
   { value: "github", label: "GitHub" },
   { value: "gitlab", label: "GitLab" },
   { value: "feishu", label: "飞书" },
   { value: "lark", label: "Lark" },
+  { value: "notion", label: "Notion" },
+];
+
+const COMPILER_MODE_ITEMS = [
+  { value: "auto", label: "自动选择" },
+  { value: "claude-agent-sdk", label: "Agent 智能编译" },
+  { value: "fallback", label: "快速模板编译" },
 ];
 
 const ACTIVE_JOB_STATUSES = new Set<CompileJobStatus>([
@@ -165,136 +180,96 @@ const PIPELINE_STAGES: Array<{ key: CompileJobStatus; label: string }> = [
   { key: "complete", label: "发布就绪" },
 ];
 
+function inferFailedStage(job: CompileJob): CompileJobStatus {
+  const stepText =
+    `${job.currentStep ?? ""} ${job.message ?? ""}`.toLowerCase();
+  if (
+    stepText.includes("finaliz") ||
+    stepText.includes("index") ||
+    stepText.includes("graph") ||
+    stepText.includes("verify") ||
+    job.progress >= 80
+  ) {
+    return "finalizing";
+  }
+  if (
+    stepText.includes("generat") ||
+    stepText.includes("compil") ||
+    (job.completedPages !== undefined && job.completedPages > 0) ||
+    job.progress >= 30
+  ) {
+    return "generating";
+  }
+  return "planning";
+}
+
 function stageState(
-  jobStatus: CompileJobStatus,
+  job: CompileJob,
   stage: CompileJobStatus,
 ): "done" | "active" | "pending" | "failed" {
-  if (jobStatus === "failed")
-    return stage === "planning" ? "failed" : "pending";
-  if (jobStatus === "complete") return "done";
   const keys = PIPELINE_STAGES.map((s) => s.key);
-  const currentIdx = keys.indexOf(jobStatus);
   const stageIdx = keys.indexOf(stage);
+  if (job.status === "failed") {
+    const failedIdx = keys.indexOf(inferFailedStage(job));
+    if (stageIdx < failedIdx) return "done";
+    if (stageIdx === failedIdx) return "failed";
+    return "pending";
+  }
+  if (job.status === "complete") return "done";
+  const currentIdx = keys.indexOf(job.status);
   if (currentIdx === -1) return stageIdx === 0 ? "active" : "pending";
   if (stageIdx < currentIdx) return "done";
   if (stageIdx === currentIdx) return "active";
   return "pending";
 }
 
+function getSourceConnectorProvider(src: DataSource): string {
+  const metaProvider = src.metadata?.connectorType;
+  if (typeof metaProvider === "string" && metaProvider.trim()) {
+    return metaProvider.trim().toLowerCase();
+  }
+  const configProvider = src.config?.connectorType;
+  if (typeof configProvider === "string" && configProvider.trim()) {
+    return configProvider.trim().toLowerCase();
+  }
+  const uri = (src.uri ?? "").toLowerCase();
+  if (uri.includes("gitlab")) return "gitlab";
+  if (uri.includes("github")) return "github";
+  if (uri.includes("larksuite")) return "lark";
+  if (uri.includes("feishu")) return "feishu";
+  if (uri.includes("notion")) return "notion";
+  return "";
+}
+
+function matchesChannelFilter(src: DataSource, filter: ChannelFilter): boolean {
+  if (filter === "all") return true;
+  const provider = getSourceConnectorProvider(src);
+  if (filter === "upload" || filter === "url" || filter === "git") {
+    return src.type === filter;
+  }
+  if (filter === "notion") {
+    return src.type === "notion" || provider === "notion";
+  }
+  if (filter === "github") {
+    return provider === "github";
+  }
+  if (filter === "gitlab") {
+    return provider === "gitlab";
+  }
+  if (filter === "lark") {
+    return provider === "lark";
+  }
+  if (filter === "feishu") {
+    return (
+      provider === "feishu" || (src.type === "feishu" && provider !== "lark")
+    );
+  }
+  return false;
+}
+
 function getNumericMeta(src: DataSource, key: string): number {
   const val = src.metadata?.[key];
   return typeof val === "number" && Number.isFinite(val) ? val : 0;
-}
-
-function getSourceFilename(src: DataSource): string | undefined {
-  if (typeof src.metadata?.filename === "string" && src.metadata.filename) {
-    return src.metadata.filename;
-  }
-  if (typeof src.config?.filename === "string" && src.config.filename) {
-    return src.config.filename;
-  }
-  return undefined;
-}
-
-function formatSourceSubtitle(src: DataSource): string | null {
-  const filename = getSourceFilename(src);
-  if (filename) return filename;
-  if (!src.uri || src.uri.startsWith("doc://")) return null;
-  if (/^https?:\/\//i.test(src.uri)) {
-    try {
-      const parsed = new URL(src.uri);
-      return `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`;
-    } catch {
-      return src.uri;
-    }
-  }
-  return src.uri;
-}
-
-function getSourceFormatMeta(src: DataSource): {
-  label: string;
-  bg: string;
-  text: string;
-} {
-  if (src.type === "url") {
-    return { label: "WEB", bg: "bg-[#E6F0FF]", text: "text-[#1B5FD6]" };
-  }
-  if (src.type === "git") {
-    return { label: "GIT", bg: "bg-[#F3F4F6]", text: "text-[#0F0F10]" };
-  }
-  if (src.type === "feishu") {
-    return { label: "飞书", bg: "bg-[#E6F0FF]", text: "text-[#1B5FD6]" };
-  }
-  if (src.type === "notion") {
-    return { label: "DOC", bg: "bg-[#F3F4F6]", text: "text-[#0F0F10]" };
-  }
-  const filename = (getSourceFilename(src) ?? src.name).toLowerCase();
-  const parser =
-    typeof src.metadata?.parser === "string"
-      ? src.metadata.parser.toLowerCase()
-      : "";
-  if (filename.endsWith(".pdf") || parser === "pdf") {
-    return { label: "PDF", bg: "bg-[#FEF3F2]", text: "text-[#B42318]" };
-  }
-  if (
-    filename.endsWith(".docx") ||
-    filename.endsWith(".doc") ||
-    parser === "docx"
-  ) {
-    return { label: "DOC", bg: "bg-[#E6F0FF]", text: "text-[#1B5FD6]" };
-  }
-  if (
-    filename.endsWith(".xlsx") ||
-    filename.endsWith(".xls") ||
-    filename.endsWith(".csv") ||
-    parser === "xlsx"
-  ) {
-    return { label: "XLS", bg: "bg-[#E6F9EE]", text: "text-[#007A33]" };
-  }
-  if (filename.endsWith(".pptx") || parser === "pptx") {
-    return { label: "PPT", bg: "bg-[#FFF7E6]", text: "text-[#9A4A00]" };
-  }
-  if (
-    filename.endsWith(".md") ||
-    filename.endsWith(".mdx") ||
-    parser === "markdown"
-  ) {
-    return { label: "MD", bg: "bg-[#E6F0FF]", text: "text-[#1B5FD6]" };
-  }
-  if (/\.(ts|tsx|js|jsx|py|go|rs|java|sql|json|ya?ml)$/.test(filename)) {
-    return { label: "CODE", bg: "bg-[#F3E8FF]", text: "text-[#6D28D9]" };
-  }
-  return { label: "TXT", bg: "bg-[#F3F4F6]", text: "text-[#4B5563]" };
-}
-
-function localizeParserName(parser?: unknown): string {
-  if (typeof parser !== "string" || !parser.trim()) return "文档解析";
-  const lower = parser.trim().toLowerCase();
-  if (lower === "markdown") return "Markdown 解析";
-  if (lower === "pdf") return "PDF 解析";
-  if (lower === "docx") return "Word 解析";
-  if (lower === "xlsx") return "Excel 解析";
-  if (lower === "pptx") return "PPT 解析";
-  if (lower === "html" || lower === "web") return "网页正文解析";
-  return `${parser} 解析`;
-}
-
-function formatChunkLocation(chunk: SourceChunkItem): string | null {
-  const lines = chunk.metadata?.loc?.lines;
-  if (lines && typeof lines.from === "number" && typeof lines.to === "number") {
-    return lines.from === lines.to
-      ? `第 ${lines.from} 行`
-      : `第 ${lines.from}–${lines.to} 行`;
-  }
-  const pageNum = chunk.metadata?.pageNumber ?? chunk.metadata?.loc?.pageNumber;
-  if (typeof pageNum === "number" && pageNum > 0) {
-    return `第 ${pageNum} 页`;
-  }
-  const heading = chunk.metadata?.heading ?? chunk.metadata?.loc?.heading;
-  if (typeof heading === "string" && heading.trim()) {
-    return heading.trim();
-  }
-  return null;
 }
 
 interface TrackedClaimPageRow {
@@ -414,14 +389,19 @@ export function SourcesJobsView({
   const [chunkDrawerSource, setChunkDrawerSource] = useState<DataSource | null>(
     null,
   );
-  const [chunks, setChunks] = useState<SourceChunkItem[]>([]);
-  const [chunksPagination, setChunksPagination] =
-    useState<PaginationMeta | null>(null);
-  const [chunksLoading, setChunksLoading] = useState(false);
-  const [chunksError, setChunksError] = useState<string | null>(null);
-  const [chunkQueryInput, setChunkQueryInput] = useState("");
-  const [appliedChunkQuery, setAppliedChunkQuery] = useState("");
-  const [chunkPage, setChunkPage] = useState(1);
+  const [chunkReloadTick, setChunkReloadTick] = useState(0);
+  const [showAllHistory, setShowAllHistory] = useState(false);
+
+  const [compileOptionsOpen, setCompileOptionsOpen] = useState(false);
+  const [compileModeDraft, setCompileModeDraft] = useState<
+    "incremental" | "full"
+  >("incremental");
+  const [compilerMode, setCompilerMode] = useState<
+    "auto" | "claude-agent-sdk" | "fallback"
+  >("auto");
+  const [compileInstructions, setCompileInstructions] = useState("");
+  const [compileMaxPages, setCompileMaxPages] = useState("");
+  const [compileForce, setCompileForce] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -469,14 +449,26 @@ export function SourcesJobsView({
     () => jobs.filter((job) => ACTIVE_JOB_STATUSES.has(job.status)),
     [jobs],
   );
+  const activeJobIdsKey = useMemo(
+    () => activeJobs.map((job) => job.id).join(","),
+    [activeJobs],
+  );
+  const activeJobIdsRef = useRef<string[]>([]);
+  activeJobIdsRef.current = activeJobs.map((job) => job.id);
 
   useEffect(() => {
-    if (activeJobs.length === 0) return undefined;
+    if (!activeJobIdsKey) return undefined;
+    let cancelled = false;
+    let inFlight = false;
     const poll = async () => {
+      const ids = activeJobIdsRef.current;
+      if (cancelled || inFlight || document.hidden || ids.length === 0) return;
+      inFlight = true;
       try {
         const refreshed = await Promise.all(
-          activeJobs.map((job) => getJob(config, job.id)),
+          ids.map((id) => getJob(config, id)),
         );
+        if (cancelled) return;
         const byId = new Map(refreshed.map((j) => [j.id, j]));
         let justCompleted = false;
         setJobs((prev) =>
@@ -499,64 +491,42 @@ export function SourcesJobsView({
             getClaims(config, kb.id).catch(() => null),
             listPages(config, kb.id).catch(() => null),
           ]);
-          if (latestClaims) setClaimsData(latestClaims);
-          if (latestPages) setPages(latestPages);
+          if (!cancelled) {
+            if (latestClaims) setClaimsData(latestClaims);
+            if (latestPages) setPages(latestPages);
+          }
         }
       } catch {
         return;
+      } finally {
+        inFlight = false;
       }
     };
     const timer = window.setInterval(() => {
       void poll();
     }, 1500);
-    return () => window.clearInterval(timer);
-  }, [activeJobs, config, kb.id, onKbUpdated, onBadgesChanged]);
-
-  const loadSourceChunks = useCallback(
-    async (sourceId: string, page: number, q: string) => {
-      setChunksLoading(true);
-      setChunksError(null);
-      try {
-        const res = await listSourceChunks(config, kb.id, sourceId, {
-          page,
-          pageSize: 15,
-          q: q || undefined,
-        });
-        setChunks(res.chunks);
-        setChunksPagination(res.pagination);
-        setChunkDrawerSource(res.source);
-      } catch (err) {
-        setChunksError(
-          err instanceof Error ? err.message : "加载原始资料切片失败",
-        );
-        setChunks([]);
-        setChunksPagination(null);
-      } finally {
-        setChunksLoading(false);
-      }
-    },
-    [config, kb.id],
-  );
+    const onVisibility = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [activeJobIdsKey, config, kb.id, onKbUpdated, onBadgesChanged]);
 
   const openChunkDrawer = (src: DataSource) => {
     setChunkDrawerSource(src);
-    setChunkQueryInput("");
-    setAppliedChunkQuery("");
-    setChunkPage(1);
-    void loadSourceChunks(src.id, 1, "");
   };
 
   const filteredSources = useMemo(() => {
     const q = sourceQuery.trim().toLowerCase();
     return sources.filter((src) => {
-      const channelOk =
-        channelFilter === "all" ||
-        src.type === channelFilter ||
-        (channelFilter === "github" && src.type === "git");
-      if (!channelOk) return false;
+      if (!matchesChannelFilter(src, channelFilter)) return false;
       if (!q) return true;
       const filename = getSourceFilename(src) ?? "";
-      return `${src.name} ${filename} ${src.type} ${src.uri ?? ""}`
+      return `${src.name} ${filename} ${src.type} ${getSourceConnectorProvider(src)} ${src.uri ?? ""}`
         .toLowerCase()
         .includes(q);
     });
@@ -749,7 +719,7 @@ export function SourcesJobsView({
       );
       if (chunkDrawerSource?.id === source.id) {
         setChunkDrawerSource(res.source);
-        void loadSourceChunks(source.id, chunkPage, appliedChunkQuery);
+        setChunkReloadTick((n) => n + 1);
       }
       const driftCount = res.driftIssues?.length ?? 0;
       onBadgesChanged?.();
@@ -830,14 +800,31 @@ export function SourcesJobsView({
     }
   };
 
-  const handleCompile = async (mode: "incremental" | "full") => {
+  const handleCompile = async (
+    mode: "incremental" | "full",
+    overrides?: {
+      compilerMode?: "auto" | "claude-agent-sdk" | "fallback";
+      instructions?: string;
+      maxPages?: number;
+      force?: boolean;
+    },
+  ) => {
     setCompilingMode(mode);
     try {
       const job = await triggerCompile(config, kb.id, {
         mode,
         language: kb.language,
+        ...(overrides?.compilerMode
+          ? { compilerMode: overrides.compilerMode }
+          : {}),
+        ...(overrides?.instructions?.trim()
+          ? { instructions: overrides.instructions.trim() }
+          : {}),
+        ...(overrides?.maxPages ? { maxPages: overrides.maxPages } : {}),
+        ...(overrides?.force ? { force: true } : {}),
       });
       setJobs((prev) => [job, ...prev]);
+      setCompileOptionsOpen(false);
       onBadgesChanged?.();
       onNotify(
         mode === "full" ? "已启动全量知识重编译任务" : "已启动增量知识编译任务",
@@ -848,6 +835,26 @@ export function SourcesJobsView({
     } finally {
       setCompilingMode(null);
     }
+  };
+
+  const handleSubmitCompileOptions = (event: React.FormEvent) => {
+    event.preventDefault();
+    const parsedMax = compileMaxPages.trim()
+      ? Number.parseInt(compileMaxPages.trim(), 10)
+      : undefined;
+    const validMax =
+      parsedMax !== undefined &&
+      Number.isInteger(parsedMax) &&
+      parsedMax >= 1 &&
+      parsedMax <= 100
+        ? parsedMax
+        : undefined;
+    void handleCompile(compileModeDraft, {
+      compilerMode,
+      instructions: compileInstructions,
+      maxPages: validMax,
+      force: compileForce,
+    });
   };
 
   const uploadDropZone = (
@@ -938,20 +945,33 @@ export function SourcesJobsView({
           }
         />
 
-        <ExternalSyncPanel
-          config={config}
-          kb={kb}
-          refreshSignal={syncRefreshSignal}
-          onConnectionsCountChange={handleExternalCountChange}
-          onSyncCompleted={(spawnedCompileJob) => {
-            void loadAll();
-            onBadgesChanged?.();
-            if (spawnedCompileJob) {
-              onKbUpdated();
-            }
-          }}
-          onNotify={onNotify}
-        />
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
+              <Loader2
+                size={15}
+                className="animate-spin text-[#3782FF]"
+                aria-hidden="true"
+              />
+              <span>正在加载外部同步面板...</span>
+            </div>
+          }
+        >
+          <ExternalSyncPanel
+            config={config}
+            kb={kb}
+            refreshSignal={syncRefreshSignal}
+            onConnectionsCountChange={handleExternalCountChange}
+            onSyncCompleted={(spawnedCompileJob) => {
+              void loadAll();
+              onBadgesChanged?.();
+              if (spawnedCompileJob) {
+                onKbUpdated();
+              }
+            }}
+            onNotify={onNotify}
+          />
+        </Suspense>
       </PageShell>
     );
   }
@@ -995,6 +1015,16 @@ export function SourcesJobsView({
                   aria-hidden="true"
                 />
                 刷新
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setCompileModeDraft("incremental");
+                  setCompileOptionsOpen(true);
+                }}
+              >
+                高级选项
               </Button>
               <Button
                 variant="outline"
@@ -1130,13 +1160,11 @@ export function SourcesJobsView({
 
                   <div className="grid grid-cols-4 items-center gap-2 max-[640px]:grid-cols-2 max-[640px]:gap-3">
                     {PIPELINE_STAGES.map((stage, idx) => {
-                      const st = stageState(latestJob.status, stage.key);
+                      const st = stageState(latestJob, stage.key);
                       const prevDone =
                         idx > 0 &&
-                        stageState(
-                          latestJob.status,
-                          PIPELINE_STAGES[idx - 1].key,
-                        ) === "done";
+                        stageState(latestJob, PIPELINE_STAGES[idx - 1].key) ===
+                          "done";
                       return (
                         <div
                           key={stage.key}
@@ -1216,7 +1244,10 @@ export function SourcesJobsView({
                     <span className="text-right">完成时间</span>
                   </div>
                   <div className="divide-y divide-[#ECEEF2]">
-                    {historyJobs.slice(0, 8).map((job) => (
+                    {(showAllHistory
+                      ? historyJobs
+                      : historyJobs.slice(0, 8)
+                    ).map((job) => (
                       <div
                         key={job.id}
                         className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC]"
@@ -1252,6 +1283,19 @@ export function SourcesJobsView({
                       </div>
                     ))}
                   </div>
+                  {historyJobs.length > 8 && (
+                    <div className="border-t border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-center">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setShowAllHistory((prev) => !prev)}
+                      >
+                        {showAllHistory
+                          ? "收起历史记录"
+                          : `展开全部 ${historyJobs.length} 条记录`}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -1452,6 +1496,129 @@ export function SourcesJobsView({
             </section>
           </div>
         </div>
+
+        <Dialog open={compileOptionsOpen} onOpenChange={setCompileOptionsOpen}>
+          <DialogBackdrop />
+          <DialogContent className="max-w-lg">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-col gap-1">
+                <DialogTitle>高级编译参数配置</DialogTitle>
+                <DialogDescription>
+                  自定义编译器模式、额外指令、最大页数与强制覆盖策略。
+                </DialogDescription>
+              </div>
+              <DialogClose
+                aria-label="关闭高级编译弹窗"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <X size={15} aria-hidden="true" />
+              </DialogClose>
+            </div>
+            <form
+              className="flex flex-col gap-3.5"
+              onSubmit={handleSubmitCompileOptions}
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <Field name="compileModeDraft">
+                  <FieldLabel>编译范围</FieldLabel>
+                  <Select
+                    items={[
+                      { value: "incremental", label: "增量编译" },
+                      { value: "full", label: "全量重编" },
+                    ]}
+                    value={compileModeDraft}
+                    onValueChange={(val) => {
+                      if (val === "incremental" || val === "full") {
+                        setCompileModeDraft(val);
+                      }
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="incremental">增量编译</SelectItem>
+                      <SelectItem value="full">全量重编</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field name="compilerMode">
+                  <FieldLabel>编译引擎</FieldLabel>
+                  <Select
+                    items={COMPILER_MODE_ITEMS}
+                    value={compilerMode}
+                    onValueChange={(val) => {
+                      if (
+                        val === "auto" ||
+                        val === "claude-agent-sdk" ||
+                        val === "fallback"
+                      ) {
+                        setCompilerMode(val);
+                      }
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {COMPILER_MODE_ITEMS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
+
+              <Field name="compileMaxPages">
+                <FieldLabel>最大生成文档数（可选，1–100）</FieldLabel>
+                <Input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={compileMaxPages}
+                  onValueChange={setCompileMaxPages}
+                  placeholder="留空则由编译器自动决定"
+                />
+              </Field>
+
+              <Field name="compileInstructions">
+                <FieldLabel>自定义编译指令（可选）</FieldLabel>
+                <Textarea
+                  rows={3}
+                  value={compileInstructions}
+                  onValueChange={setCompileInstructions}
+                  placeholder="例如：优先整理鉴权架构与 API 错误码规范，保留现有目录结构..."
+                />
+              </Field>
+
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#0F0F10]">
+                <Checkbox
+                  checked={compileForce}
+                  onCheckedChange={(checked) =>
+                    setCompileForce(Boolean(checked))
+                  }
+                />
+                <span>强制重编（覆盖已人工校验或未变更的页面）</span>
+              </label>
+
+              <div className="mt-1 flex justify-end gap-2">
+                <DialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-[10px] px-3 text-[13px] font-medium text-foreground/80 hover:bg-secondary">
+                  取消
+                </DialogClose>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={compilingMode !== null}
+                >
+                  <Play size={12} aria-hidden="true" />
+                  {compilingMode !== null ? "排队中..." : "启动编译"}
+                </Button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
       </PageShell>
     );
   }
@@ -1597,10 +1764,12 @@ export function SourcesJobsView({
                   if (
                     val === "all" ||
                     val === "upload" ||
+                    val === "git" ||
                     val === "url" ||
+                    val === "feishu" ||
+                    val === "notion" ||
                     val === "github" ||
                     val === "gitlab" ||
-                    val === "feishu" ||
                     val === "lark"
                   ) {
                     setChannelFilter(val);
@@ -1776,7 +1945,9 @@ export function SourcesJobsView({
 
                       <div>
                         <Badge variant="secondary">
-                          {localizeSourceType(src.type)}
+                          {localizeSourceType(
+                            getSourceConnectorProvider(src) || src.type,
+                          )}
                         </Badge>
                       </div>
 
@@ -1890,246 +2061,18 @@ export function SourcesJobsView({
         )}
       </div>
 
-      <Drawer
-        side="right"
-        open={chunkDrawerSource !== null}
-        onOpenChange={(open) => {
-          if (!open) setChunkDrawerSource(null);
-        }}
-      >
-        <DrawerBackdrop />
-        <DrawerContent initialFocus="content" className="w-[min(780px,92vw)]">
-          {chunkDrawerSource && (
-            <>
-              <div className="flex items-start justify-between gap-3 border-b border-[#EAECEF] px-5 py-4">
-                <div className="flex min-w-0 items-start gap-3">
-                  <span
-                    className={cn(
-                      "mt-0.5 flex h-8 w-10 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-bold",
-                      getSourceFormatMeta(chunkDrawerSource).bg,
-                      getSourceFormatMeta(chunkDrawerSource).text,
-                    )}
-                  >
-                    {getSourceFormatMeta(chunkDrawerSource).label}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <DrawerTitle className="truncate text-[15px]">
-                        {chunkDrawerSource.name}
-                      </DrawerTitle>
-                      <Badge
-                        variant={
-                          chunkDrawerSource.status === "ready"
-                            ? "success"
-                            : chunkDrawerSource.status === "error"
-                              ? "destructive"
-                              : "warning"
-                        }
-                      >
-                        {localizeSourceStatus(chunkDrawerSource.status)}
-                      </Badge>
-                    </div>
-                    <DrawerDescription className="mt-1 font-sans text-[12px] text-[#6B7280]">
-                      {localizeParserName(chunkDrawerSource.metadata?.parser)} ·{" "}
-                      {getNumericMeta(chunkDrawerSource, "chunkCount") ||
-                        chunksPagination?.total ||
-                        0}{" "}
-                      个分块
-                      {getNumericMeta(chunkDrawerSource, "char_count") > 0
-                        ? ` · ${formatCompactCharCount(getNumericMeta(chunkDrawerSource, "char_count"))}`
-                        : ""}
-                      {formatSourceSubtitle(chunkDrawerSource)
-                        ? ` · ${formatSourceSubtitle(chunkDrawerSource)}`
-                        : ""}
-                    </DrawerDescription>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={syncingId === chunkDrawerSource.id}
-                    onClick={() => void handleSyncSource(chunkDrawerSource)}
-                  >
-                    <RefreshCw
-                      size={12}
-                      className={
-                        syncingId === chunkDrawerSource.id ? "animate-spin" : ""
-                      }
-                      aria-hidden="true"
-                    />
-                    重新同步
-                  </Button>
-                  <DrawerClose
-                    aria-label="关闭资料切片预览抽屉"
-                    className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </DrawerClose>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-5 py-2.5">
-                <form
-                  className="flex min-w-0 flex-1 items-center gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setAppliedChunkQuery(chunkQueryInput.trim());
-                    setChunkPage(1);
-                    void loadSourceChunks(
-                      chunkDrawerSource.id,
-                      1,
-                      chunkQueryInput.trim(),
-                    );
-                  }}
-                >
-                  <InputGroup className="h-7 max-w-sm flex-1 bg-white">
-                    <Search
-                      size={12}
-                      className="shrink-0 text-[#6B7280]"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      aria-label="搜索切片正文内容"
-                      className="h-7 text-[12.5px]"
-                      value={chunkQueryInput}
-                      onValueChange={(next) => {
-                        setChunkQueryInput(next);
-                        if (!next.trim() && appliedChunkQuery) {
-                          setAppliedChunkQuery("");
-                          setChunkPage(1);
-                          void loadSourceChunks(chunkDrawerSource.id, 1, "");
-                        }
-                      }}
-                      placeholder="在分块内容中搜索关键词..."
-                    />
-                    <InputClear aria-label="清空切片搜索">
-                      <X size={11} aria-hidden="true" />
-                    </InputClear>
-                  </InputGroup>
-                  <Button
-                    type="submit"
-                    variant="outline"
-                    size="xs"
-                    className="h-7 bg-white"
-                  >
-                    检索分块
-                  </Button>
-                </form>
-
-                <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                  {chunksPagination
-                    ? appliedChunkQuery
-                      ? `命中 ${chunksPagination.total} 个分块`
-                      : `共 ${chunksPagination.total} 个分块`
-                    : ""}
-                </span>
-              </div>
-
-              <div className="min-h-0 flex-1 overflow-y-auto bg-white px-5 py-4">
-                {chunksLoading ? (
-                  <div className="flex items-center justify-center gap-2 py-14 text-[13px] text-[#6B7280]">
-                    <Loader2
-                      size={15}
-                      className="animate-spin text-[#3782FF]"
-                      aria-hidden="true"
-                    />
-                    正在加载解析切片...
-                  </div>
-                ) : chunksError ? (
-                  <div className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
-                    {chunksError}
-                  </div>
-                ) : chunks.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 py-14 text-center text-[#6B7280]">
-                    <Layers
-                      size={22}
-                      className="text-[#9CA3AF]"
-                      aria-hidden="true"
-                    />
-                    <div className="text-[13.5px] font-medium text-[#0F0F10]">
-                      {appliedChunkQuery
-                        ? `未找到包含「${appliedChunkQuery}」的切片`
-                        : "该资料暂无已解析切片"}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    {chunks.map((chunk) => {
-                      const locLabel = formatChunkLocation(chunk);
-                      const charCount =
-                        typeof chunk.metadata?.charCount === "number"
-                          ? chunk.metadata.charCount
-                          : chunk.content.length;
-                      return (
-                        <div
-                          key={chunk.id}
-                          className="rounded-xl border border-[#EAECEF] bg-[#FAFAFB] p-3.5 transition-colors duration-100 hover:border-[#D1D5DB]"
-                        >
-                          <div className="mb-2 flex items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded-md bg-[#E6F0FF] px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[#1B5FD6]">
-                                #{chunk.chunkIndex + 1}
-                              </span>
-                              {locLabel && (
-                                <span className="rounded-md border border-[#EAECEF] bg-white px-2 py-0.5 text-[11px] font-medium text-[#4B5563]">
-                                  {locLabel}
-                                </span>
-                              )}
-                            </div>
-                            <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
-                              {charCount} 字
-                            </span>
-                          </div>
-                          <div className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#1F2937]">
-                            {chunk.content}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {chunksPagination && chunksPagination.totalPages > 1 && (
-                <div className="flex shrink-0 items-center justify-between border-t border-[#EAECEF] bg-[#FAFAFB] px-5 py-2.5">
-                  <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                    第 {chunksPagination.page} / {chunksPagination.totalPages}{" "}
-                    页 · 共 {chunksPagination.total} 个分块
-                  </span>
-                  <Pagination
-                    aria-label="切片分页导航"
-                    page={chunksPagination.page}
-                    pageCount={chunksPagination.totalPages}
-                    onPageChange={(next) => {
-                      setChunkPage(next);
-                      void loadSourceChunks(
-                        chunkDrawerSource.id,
-                        next,
-                        appliedChunkQuery,
-                      );
-                    }}
-                  >
-                    <PaginationList>
-                      <PaginationItem>
-                        <PaginationPrevious>上一页</PaginationPrevious>
-                      </PaginationItem>
-                      <PaginationItem>
-                        <PaginationLink page={chunksPagination.page}>
-                          {chunksPagination.page}
-                        </PaginationLink>
-                      </PaginationItem>
-                      <PaginationItem>
-                        <PaginationNext>下一页</PaginationNext>
-                      </PaginationItem>
-                    </PaginationList>
-                  </Pagination>
-                </div>
-              )}
-            </>
-          )}
-        </DrawerContent>
-      </Drawer>
+      <SourceChunkDrawer
+        config={config}
+        kbId={kb.id}
+        sourceId={chunkDrawerSource?.id ?? null}
+        initialSource={chunkDrawerSource}
+        reloadTick={chunkReloadTick}
+        syncing={
+          chunkDrawerSource !== null && syncingId === chunkDrawerSource.id
+        }
+        onSyncSource={(src) => void handleSyncSource(src)}
+        onClose={() => setChunkDrawerSource(null)}
+      />
 
       <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
         <DialogBackdrop />

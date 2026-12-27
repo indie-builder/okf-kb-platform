@@ -20,10 +20,19 @@ export function hashSectionContent(entry: {
   heading: string;
   description: string;
   prose: string;
+  identifiers?: string;
+  sourcePaths?: readonly string[];
 }): string {
   return new Bun.CryptoHasher("sha256")
     .update(
-      [entry.title, entry.heading, entry.description, entry.prose].join("\0"),
+      [
+        entry.title,
+        entry.heading,
+        entry.description,
+        entry.identifiers ?? "",
+        (entry.sourcePaths ?? []).join("\0"),
+        entry.prose,
+      ].join("\0"),
     )
     .digest("hex");
 }
@@ -85,6 +94,7 @@ export class SectionIndexer {
         maxExcerptCharacters: RETRIEVAL_LIMITS.excerptCharacters,
       });
       for (const unit of units) {
+        const identifiers = normalizeSearchText(unit.identifiers);
         entries.push({
           kbId: kb.id,
           workspaceId: kb.workspaceId,
@@ -94,11 +104,18 @@ export class SectionIndexer {
           title: unit.title,
           heading: unit.heading,
           description: unit.description,
-          identifiers: normalizeSearchText(unit.identifiers),
+          identifiers,
           prose: unit.prose,
           sourcePaths: unit.sourcePaths,
           excerpt: unit.excerpt,
-          contentHash: hashSectionContent(unit),
+          contentHash: hashSectionContent({
+            title: unit.title,
+            heading: unit.heading,
+            description: unit.description,
+            prose: unit.prose,
+            identifiers,
+            sourcePaths: unit.sourcePaths,
+          }),
         });
       }
     }
@@ -161,6 +178,92 @@ export class SectionIndexer {
       };
     });
 
+    if (results.length < limit) {
+      const coveredSourceRefs = new Set<string>();
+      for (const item of results) {
+        for (const src of item.sources ?? []) {
+          coveredSourceRefs.add(src.toLowerCase());
+        }
+      }
+      const remaining = limit - results.length;
+      const chunkHits = await this.db.searchSourceChunks({
+        workspaceId: input.workspaceId,
+        kbIds: input.kbIds,
+        query: input.query,
+        terms,
+        limit: remaining * 2,
+        mode,
+      });
+
+      const uncoveredChunks = chunkHits
+        .filter((chunk) => {
+          const idLower = chunk.sourceId.toLowerCase();
+          const uriLower = chunk.sourceUri?.toLowerCase();
+          for (const covered of coveredSourceRefs) {
+            if (covered.includes(idLower)) return false;
+            if (
+              uriLower &&
+              covered.includes(
+                uriLower.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, ""),
+              )
+            ) {
+              return false;
+            }
+          }
+          return true;
+        })
+        .slice(0, remaining);
+
+      if (uncoveredChunks.length > 0) {
+        const minSectionScore =
+          results.length > 0
+            ? Math.min(...results.map((r) => r.score))
+            : undefined;
+        const maxChunkScore = Math.max(
+          ...uncoveredChunks.map((c) => c.score),
+          1,
+        );
+
+        for (const chunk of uncoveredChunks) {
+          const kbName = input.kbNameById.get(chunk.kbId);
+          const excerpt =
+            extractRelevantExcerpt(
+              chunk.content,
+              terms,
+              RETRIEVAL_LIMITS.excerptCharacters,
+            ) || chunk.content.slice(0, RETRIEVAL_LIMITS.excerptCharacters);
+          const normalized = chunk.score / maxChunkScore;
+          const rawWeighted = Math.max(0.0001, chunk.score * 0.35);
+          const weightedScore =
+            minSectionScore !== undefined
+              ? Math.min(
+                  rawWeighted,
+                  minSectionScore * 0.5 * (0.5 + 0.5 * normalized),
+                )
+              : rawWeighted;
+          const sourceRef = chunk.sourceUri ?? `doc://${chunk.sourceId}`;
+          const chunkSection = `chunk-${chunk.chunkIndex}`;
+          const chunkPage = `sources/${chunk.sourceId}`;
+          results.push({
+            kind: "source_chunk",
+            kbId: chunk.kbId,
+            ...(kbName ? { kbName } : {}),
+            page: chunkPage,
+            section: chunkSection,
+            ref: [sourceRef, chunkSection],
+            title: chunk.sourceName,
+            heading: `Source Chunk #${chunk.chunkIndex + 1}`,
+            description: "Uncompiled source chunk",
+            content: excerpt,
+            score: Number(weightedScore.toFixed(6)),
+            sources: [sourceRef],
+            sourceId: chunk.sourceId,
+            chunkIndex: chunk.chunkIndex,
+          });
+        }
+      }
+    }
+
     return {
       results,
       total: results.length,
@@ -175,20 +278,30 @@ export class SectionIndexer {
     const units = splitH2Sections(markdown, pagePath, {
       maxExcerptCharacters: RETRIEVAL_LIMITS.excerptCharacters,
     });
-    return units.map((unit) => ({
-      kbId: kb.id,
-      workspaceId: kb.workspaceId,
-      page: unit.page,
-      section: unit.section,
-      ref: unit.ref,
-      title: unit.title,
-      heading: unit.heading,
-      description: unit.description,
-      identifiers: normalizeSearchText(unit.identifiers),
-      prose: unit.prose,
-      sourcePaths: unit.sourcePaths,
-      excerpt: unit.excerpt,
-      contentHash: hashSectionContent(unit),
-    }));
+    return units.map((unit) => {
+      const identifiers = normalizeSearchText(unit.identifiers);
+      return {
+        kbId: kb.id,
+        workspaceId: kb.workspaceId,
+        page: unit.page,
+        section: unit.section,
+        ref: unit.ref,
+        title: unit.title,
+        heading: unit.heading,
+        description: unit.description,
+        identifiers,
+        prose: unit.prose,
+        sourcePaths: unit.sourcePaths,
+        excerpt: unit.excerpt,
+        contentHash: hashSectionContent({
+          title: unit.title,
+          heading: unit.heading,
+          description: unit.description,
+          prose: unit.prose,
+          identifiers,
+          sourcePaths: unit.sourcePaths,
+        }),
+      };
+    });
   }
 }

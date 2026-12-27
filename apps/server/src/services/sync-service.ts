@@ -730,6 +730,12 @@ export class SyncService {
               itemsSkipped,
               driftIssueCount,
               compileJobId: compileJob?.id ?? null,
+              ...(fetched.truncated !== undefined
+                ? { truncated: fetched.truncated }
+                : {}),
+              ...(fetched.totalDiscovered !== undefined
+                ? { totalDiscovered: fetched.totalDiscovered }
+                : {}),
             },
             errorMessage: null,
             updatedAt: finishedAt,

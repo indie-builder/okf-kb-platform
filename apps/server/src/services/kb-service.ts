@@ -17,13 +17,18 @@ import {
   buildGraphFromStorage,
   createStorageVerificationPageStore,
   deserializeGeneratedProvenance,
+  EvidenceResourceError,
   finalizeGeneratedProvenance,
   FsOkfStorage,
   hashConceptBody,
   isExternalEvidenceUri,
+  lintOkfBundle,
+  lintOkfPage,
   listWikiConceptPaths,
   normalizeVirtualPath,
   OKF_VERSION,
+  type OkfLintWarning,
+  type OkfStorageBackend,
   type ParsedHeadingSection,
   parseFrontmatterFields,
   parseMarkdownSections,
@@ -31,6 +36,7 @@ import {
   resolveConceptTypeLabel,
   resolveIndexLabels,
   serializeGeneratedProvenance,
+  setOkfVerified,
   snapshotGeneratedProvenance,
   synchronizeClaimsVerification,
   synchronizeClaimSources,
@@ -64,6 +70,7 @@ import type {
   OkfPage,
   OkfPageSummary,
   OkfSource,
+  PageClaims,
   PageDiff,
   PageRevision,
   RbacRole,
@@ -124,6 +131,23 @@ export interface TriggerCompileParams {
   type?: CompileJob["type"];
   instructions?: string;
   maxPages?: number;
+  sourceIds?: string[];
+}
+
+export class PageVersionConflictError extends Error {
+  readonly status: 412 | 409;
+  readonly currentVersionHash: string | null;
+
+  constructor(
+    status: 412 | 409,
+    message: string,
+    currentVersionHash: string | null,
+  ) {
+    super(message);
+    this.name = "PageVersionConflictError";
+    this.status = status;
+    this.currentVersionHash = currentVersionHash;
+  }
 }
 
 export interface SearchParams {
@@ -182,6 +206,7 @@ export class KbService {
   readonly cache: TieredCache;
   private readonly logger: Logger;
   private readonly metrics?: MetricsRegistry;
+  private readonly pageClaimsCacheKeys = new Map<string, Set<string>>();
   private onLocalJobQueued?: () => void;
 
   constructor(deps: {
@@ -375,6 +400,58 @@ export class KbService {
     return { workspace, members };
   }
 
+  private trackPageClaimsCacheKey(kbId: string, key: string): void {
+    let keys = this.pageClaimsCacheKeys.get(kbId);
+    if (!keys) {
+      keys = new Set<string>();
+      this.pageClaimsCacheKeys.set(kbId, keys);
+    }
+    if (keys.size > 512) {
+      const oldest = keys.values().next().value;
+      if (oldest) keys.delete(oldest);
+    }
+    keys.add(key);
+  }
+
+  private async invalidatePageClaimsCache(
+    kbId: string,
+    page?: string,
+  ): Promise<void> {
+    const keys = this.pageClaimsCacheKeys.get(kbId);
+    if (!keys || keys.size === 0) return;
+    const prefix = page
+      ? `page-claims:${kbId}:${page}:`
+      : `page-claims:${kbId}:`;
+    const toDelete = [...keys].filter((k) => k.startsWith(prefix));
+    for (const key of toDelete) {
+      keys.delete(key);
+      await this.cache.delete(key);
+    }
+    if (keys.size === 0) {
+      this.pageClaimsCacheKeys.delete(kbId);
+    }
+  }
+
+  private async getCachedPageClaims(
+    kbId: string,
+    relative: string,
+    versionHash: string,
+  ): Promise<{ claims: InspectedClaim[]; issues: GroundingIssue[] }> {
+    const claimsUpdatedAt = await this.db.getPageClaimsUpdatedAt(
+      kbId,
+      relative,
+    );
+    if (!claimsUpdatedAt) {
+      return { claims: [], issues: [] };
+    }
+    const sourcesDigest = await this.db.getKbSourcesDigest(kbId);
+    const cacheKey = `page-claims:${kbId}:${relative}:${versionHash}:${sourcesDigest}:${claimsUpdatedAt}`;
+    this.trackPageClaimsCacheKey(kbId, cacheKey);
+    return this.cache.getOrSet(cacheKey, () =>
+      this.claimsService.inspectPageClaims(kbId, relative),
+    );
+  }
+
   async getWorkspaceOverview(
     auth: AuthContext,
     wsId: string,
@@ -383,69 +460,40 @@ export class KbService {
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
 
-    const [kbs, members, apiKeys] = await Promise.all([
+    const [kbs, members, apiKeys, aggregates] = await Promise.all([
       this.db.listKnowledgeBases(wsId),
       this.db.listWorkspaceMembers(wsId),
       this.db.listApiKeys(wsId),
+      this.db.getWorkspaceKbAggregates(wsId),
     ]);
 
     const kbItems: WorkspaceKbOverviewItem[] = await Promise.all(
       kbs.map(async (kb) => {
-        const [pages, sources, jobs, persistedClaims] = await Promise.all([
-          this.getCachedPagesForKb(kb),
-          this.db.listDataSources(kb.id),
-          this.db.listCompileJobs(kb.id),
-          this.db.listKbPageClaims(kb.id),
-        ]);
-
+        const agg = aggregates.get(kb.id);
         let claimIssueCount = 0;
-        if (persistedClaims.size > 0) {
+        if (agg && agg.claimsPageCount > 0) {
           const versionTag = await this.getKbVersionTag(kb);
-          const sourcesDigest = new Bun.CryptoHasher("sha256")
-            .update(
-              sources
-                .map((s) => `${s.id}:${s.contentHash ?? ""}:${s.updatedAt}`)
-                .join("|"),
-            )
-            .digest("hex")
-            .slice(0, 16);
-          const claimsDigest = new Bun.CryptoHasher("sha256")
-            .update(
-              Array.from(persistedClaims.entries())
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([p, c]) => `${p}:${c.pageVersion}:${c.claims.length}`)
-                .join("|"),
-            )
-            .digest("hex")
-            .slice(0, 16);
           claimIssueCount = await this.cache.getOrSet(
-            `claims-issues-count:${kb.id}:${versionTag}:${sourcesDigest}:${claimsDigest}`,
+            `claims-issues-count:${kb.id}:${versionTag}:${agg.sourcesDigest}:${agg.claimsDigest}`,
             async () => {
-              const inspected = await this.claimsService.inspectKbClaims(
-                kb.id,
-                pages.map((p) => p.path),
-              );
+              const inspected = await this.claimsService.inspectKbClaims(kb.id);
               return inspected.issues.length;
             },
           );
         }
 
-        const latestJob = jobs[0] ?? null;
-        const latestCompleteJob =
-          jobs.find((job) => job.status === "complete") ?? null;
-        const pageCount = pages.length;
+        const pageCount = kb.pageCount ?? 0;
+        const sourceCount = agg?.sourceCount ?? 0;
 
         return {
           ...kb,
           pageCount,
           stats: {
             pageCount,
-            sourceCount: sources.length,
+            sourceCount,
             claimIssueCount,
-            lastJobStatus: latestJob ? latestJob.status : null,
-            lastCompiledAt: latestCompleteJob
-              ? (latestCompleteJob.finishedAt ?? latestCompleteJob.updatedAt)
-              : null,
+            lastJobStatus: agg?.lastJobStatus ?? null,
+            lastCompiledAt: agg?.lastCompiledAt ?? null,
           },
         };
       }),
@@ -775,15 +823,24 @@ export class KbService {
     page: OkfPage;
     claims: InspectedClaim[];
     validation: FrontmatterValidation;
+    lintWarnings: OkfLintWarning[];
   }> {
     const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
     const relative = normalizePagePath(rawPath);
-    const { page, validation } = await this.getCachedPageRecord(kb, relative);
-    const { claims } = await this.claimsService.inspectPageClaims(
+    const [{ page, validation }, allPages] = await Promise.all([
+      this.getCachedPageRecord(kb, relative),
+      this.getCachedPagesForKb(kb),
+    ]);
+    const { claims } = await this.getCachedPageClaims(
       kbId,
       relative,
+      page.versionHash,
     );
-    return { page, claims, validation };
+    const existingPages = new Set(allPages.map((p) => p.path));
+    const lintWarnings = lintOkfPage(relative, page.markdown, {
+      existingPages,
+    });
+    return { page, claims, validation, lintWarnings };
   }
 
   async upsertPageContent(
@@ -795,6 +852,8 @@ export class KbService {
       commitMessage?: string;
       authorName?: string;
       authorEmail?: string;
+      expectedVersionHash?: string;
+      ifMatch?: string;
     },
   ): Promise<{
     page: OkfPage;
@@ -803,6 +862,52 @@ export class KbService {
   }> {
     const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
     const relative = normalizePagePath(input.path);
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+
+    if (
+      input.ifMatch !== undefined ||
+      input.expectedVersionHash !== undefined
+    ) {
+      const exists = await storage.exists(relative);
+      const currentVersionHash = exists
+        ? new Bun.CryptoHasher("sha256")
+            .update(await storage.read(relative))
+            .digest("hex")
+        : null;
+
+      if (input.ifMatch !== undefined) {
+        const versionTag = await this.getKbVersionTag(kb);
+        const currentEtag = exists
+          ? makeStrongEtag(kb.id, versionTag, "page", relative)
+          : null;
+        if (
+          !matchesIfMatchHeader(
+            input.ifMatch,
+            currentEtag,
+            currentVersionHash,
+            exists,
+          )
+        ) {
+          throw new PageVersionConflictError(
+            412,
+            `Precondition failed: page "${relative}" has been modified.`,
+            currentVersionHash,
+          );
+        }
+      }
+
+      if (
+        input.expectedVersionHash !== undefined &&
+        currentVersionHash !== input.expectedVersionHash
+      ) {
+        throw new PageVersionConflictError(
+          409,
+          `Version conflict: page "${relative}" has been modified.`,
+          currentVersionHash,
+        );
+      }
+    }
+
     const conceptType = resolveConceptTypeLabel(kb.language);
     const repairResult = repairOkfFrontmatter(
       input.markdown,
@@ -812,7 +917,6 @@ export class KbService {
     const finalMarkdown = repairResult.content;
     const validation = validateOkfFrontmatter(finalMarkdown);
 
-    const storage = await this.storageManager.initializeKbStorage(kbId);
     const { revision } = await storage.runBatch(
       input.commitMessage ?? `Update ${relative}`,
       async (fsBackend) => {
@@ -835,6 +939,7 @@ export class KbService {
     const storedMarkdown = await storage.read(relative);
     await this.indexer.indexPage(kb, relative, storedMarkdown);
     await this.refreshKbPageCount(kbId);
+    await this.invalidatePageClaimsCache(kbId, relative);
     await this.recordAudit(
       auth,
       kb.workspaceId,
@@ -848,6 +953,211 @@ export class KbService {
       page: buildOkfPage(relative, storedMarkdown),
       validation,
       repaired: repairResult.changed,
+    };
+  }
+
+  async verifyPage(
+    auth: AuthContext,
+    kbId: string,
+    input: { path: string; note?: string },
+  ): Promise<{
+    page: OkfPage;
+    validation: FrontmatterValidation;
+    verified: OkfActorEvent;
+  }> {
+    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const relative = normalizePagePath(input.path);
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+    if (!(await storage.exists(relative))) {
+      throw notFound(`Page "${relative}" not found.`);
+    }
+
+    const now = new Date().toISOString();
+    const actor = resolveHumanVerifierActor(auth.actorName);
+    const trimmedNote = input.note?.trim();
+    const verifiedEvent: OkfActorEvent = {
+      by: actor,
+      at: now,
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+    };
+
+    const rawMarkdown = await storage.read(relative);
+    const existingFields = parseFrontmatterFields(rawMarkdown) ?? {};
+    const existingVerified = extractActorEvents(existingFields.verified).filter(
+      (entry) => entry.by !== actor,
+    );
+    const nextVerified: Record<string, unknown>[] = [
+      ...existingVerified.map((entry) => ({
+        by: entry.by,
+        ...(entry.at ? { at: entry.at } : {}),
+        ...(entry.note ? { note: entry.note } : {}),
+      })),
+      {
+        by: verifiedEvent.by,
+        at: verifiedEvent.at,
+        ...(verifiedEvent.note ? { note: verifiedEvent.note } : {}),
+      },
+    ];
+    const conceptType = resolveConceptTypeLabel(kb.language);
+    const updatedMarkdown = repairOkfFrontmatter(
+      setOkfVerified(rawMarkdown, nextVerified),
+      relative,
+      conceptType,
+    ).content;
+    const validation = validateOkfFrontmatter(updatedMarkdown);
+
+    const { revision } = await storage.runBatch(
+      trimmedNote ? `Verify ${relative}: ${trimmedNote}` : `Verify ${relative}`,
+      async (fsBackend) => {
+        await fsBackend.write(relative, updatedMarkdown);
+        await synchronizeWikiIndexes(fsBackend, {
+          rootPath: "/",
+          labels: resolveIndexLabels(kb.language),
+          conceptType,
+        });
+        await appendKbLogEntry(fsBackend, {
+          at: now,
+          action: "verify",
+          summary: `Verified \`${relative}\` by \`${actor}\`${trimmedNote ? ` — ${trimmedNote}` : ""}`,
+        });
+      },
+      { authorName: auth.actorName },
+    );
+    if (revision?.sha) {
+      this.storageManager.setHeadSha(kbId, revision.sha);
+    }
+
+    const storedMarkdown = await storage.read(relative);
+    await this.indexer.indexPage(kb, relative, storedMarkdown);
+    await this.db.updateKnowledgeBase(kbId, { updatedAt: now });
+    await this.invalidatePageClaimsCache(kbId, relative);
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "page.verify",
+      "okf_page",
+      `${kbId}:${relative}`,
+      {
+        kbId,
+        path: relative,
+        by: actor,
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+      },
+    );
+
+    return {
+      page: buildOkfPage(relative, storedMarkdown),
+      validation,
+      verified: verifiedEvent,
+    };
+  }
+
+  async applyPageClaims(
+    auth: AuthContext,
+    kbId: string,
+    input: { path: string; operations: ClaimOperation[] },
+  ): Promise<{
+    page: OkfPage;
+    claims: InspectedClaim[];
+    issues: GroundingIssue[];
+    record: PageClaims;
+  }> {
+    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const relative = normalizePagePath(input.path);
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+    if (!(await storage.exists(relative))) {
+      throw notFound(`Page "${relative}" not found.`);
+    }
+
+    const rawMarkdown = await storage.read(relative);
+    const pageVersion = hashConceptBody(rawMarkdown);
+    const actor = `okf-kb/human/${auth.actorName}`;
+
+    let record: PageClaims;
+    try {
+      record = await this.claimsService.reconcilePageClaims(
+        kbId,
+        relative,
+        input.operations,
+        pageVersion,
+        actor,
+      );
+    } catch (error) {
+      if (error instanceof EvidenceResourceError) {
+        throw badRequest(error.message);
+      }
+      throw badRequest(errorMessage(error));
+    }
+
+    const now = new Date().toISOString();
+    const resourcesByPage =
+      await this.claimsService.collectSourceResourcesByPage(kbId);
+    const inspected = await this.claimsService.inspectPageClaims(
+      kbId,
+      relative,
+    );
+    const fullPath = `/${relative}`;
+    const verificationByPage = new Map<string, ClaimsVerificationEvent | null>([
+      [
+        fullPath,
+        record.claims.length > 0 && inspected.issues.length === 0
+          ? {
+              by: record.verification?.by ?? actor,
+              at: record.verification?.at ?? now,
+            }
+          : null,
+      ],
+    ]);
+
+    const { revision } = await storage.runBatch(
+      `Update claims for ${relative} (${input.operations.length} op(s))`,
+      async (fsBackend) => {
+        await synchronizeClaimSources(fsBackend, resourcesByPage, "/");
+        await synchronizeClaimsVerification(
+          createStorageVerificationPageStore(fsBackend, "/"),
+          verificationByPage,
+        );
+        await synchronizeWikiIndexes(fsBackend, {
+          rootPath: "/",
+          labels: resolveIndexLabels(kb.language),
+          conceptType: resolveConceptTypeLabel(kb.language),
+        });
+        await appendKbLogEntry(fsBackend, {
+          at: now,
+          action: "claims",
+          summary: `Updated claims for \`${relative}\` (${input.operations.length} operation(s), ${record.claims.length} total claim(s), ${inspected.issues.length} issue(s))`,
+        });
+      },
+      { authorName: auth.actorName },
+    );
+    if (revision?.sha) {
+      this.storageManager.setHeadSha(kbId, revision.sha);
+    }
+
+    const storedMarkdown = await storage.read(relative);
+    await this.indexer.indexPage(kb, relative, storedMarkdown);
+    await this.db.updateKnowledgeBase(kbId, { updatedAt: now });
+    await this.invalidatePageClaimsCache(kbId, relative);
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "page.claims_update",
+      "okf_page",
+      `${kbId}:${relative}`,
+      {
+        kbId,
+        path: relative,
+        operationsCount: input.operations.length,
+        claimsCount: record.claims.length,
+        issueCount: inspected.issues.length,
+      },
+    );
+
+    return {
+      page: buildOkfPage(relative, storedMarkdown),
+      claims: inspected.claims,
+      issues: inspected.issues,
+      record,
     };
   }
 
@@ -882,6 +1192,7 @@ export class KbService {
     await this.indexer.deletePage(kbId, relative);
     await this.db.deletePageClaims(kbId, relative);
     await this.refreshKbPageCount(kbId);
+    await this.invalidatePageClaimsCache(kbId, relative);
     await this.recordAudit(
       auth,
       kb.workspaceId,
@@ -954,6 +1265,7 @@ export class KbService {
     });
     const markdown = await storage.read(relative);
     await this.indexer.indexPage(kb, relative, markdown);
+    await this.invalidatePageClaimsCache(kbId, relative);
     await this.recordAudit(
       auth,
       kb.workspaceId,
@@ -1039,6 +1351,25 @@ export class KbService {
     return this.db.listDataSources(kbId);
   }
 
+  async listSourcesPaginated(
+    auth: AuthContext,
+    kbId: string,
+    query: ParsedPaginationQuery,
+  ): Promise<{ sources: DataSource[]; pagination: PaginationMeta }> {
+    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const { items, total } = await this.db.listDataSourcesPaginated(kbId, {
+      limit: query.pageSize,
+      offset: query.offset,
+      sortBy: query.sortBy ?? "createdAt",
+      sortOrder: query.sortOrder,
+      q: query.q,
+    });
+    return {
+      sources: items,
+      pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+    };
+  }
+
   async listSourceChunks(
     auth: AuthContext,
     kbId: string,
@@ -1074,6 +1405,59 @@ export class KbService {
       };
     });
     return { source, chunks };
+  }
+
+  async listSourceChunksPaginated(
+    auth: AuthContext,
+    kbId: string,
+    sourceId: string,
+    query: ParsedPaginationQuery,
+  ): Promise<{
+    source: DataSource;
+    chunks: Array<{
+      id: string;
+      sourceId: string;
+      kbId: string;
+      chunkIndex: number;
+      content: string;
+      heading?: string;
+      metadata: Record<string, unknown>;
+    }>;
+    pagination: PaginationMeta;
+  }> {
+    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const source = await this.db.getDataSource(kbId, sourceId);
+    if (!source) throw notFound(`Data source "${sourceId}" not found.`);
+    const { items, total } = await this.db.listSourceChunksPaginated(
+      kbId,
+      sourceId,
+      {
+        limit: query.pageSize,
+        offset: query.offset,
+        sortBy: query.sortBy ?? "chunkIndex",
+        sortOrder: query.sortOrder,
+        q: query.q,
+      },
+    );
+    const chunks = items.map((chunk) => {
+      const metadata = chunk.metadata;
+      const heading =
+        typeof metadata.heading === "string" ? metadata.heading : undefined;
+      return {
+        id: chunk.id,
+        sourceId: chunk.sourceId,
+        kbId: chunk.kbId,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        ...(heading ? { heading } : {}),
+        metadata,
+      };
+    });
+    return {
+      source,
+      chunks,
+      pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+    };
   }
 
   async ingestSource(
@@ -1234,6 +1618,7 @@ export class KbService {
       })),
     );
 
+    await this.invalidatePageClaimsCache(kbId);
     await this.recordAudit(
       auth,
       kb.workspaceId,
@@ -1337,6 +1722,22 @@ export class KbService {
     }
 
     const { issues } = await this.claimsService.inspectKbClaims(kbId);
+    await this.invalidatePageClaimsCache(kbId);
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+    const { revision: syncRev } = await storage.runBatch(
+      `Log source sync for ${existing.name}`,
+      async (fsBackend) => {
+        await appendKbLogEntry(fsBackend, {
+          at: now,
+          action: "sync",
+          summary: `Synced source \`${existing.name}\` (\`${sourceId}\`, drift issues: ${issues.length})`,
+        });
+      },
+      { authorName: auth.actorName },
+    );
+    if (syncRev?.sha) {
+      this.storageManager.setHeadSha(kbId, syncRev.sha);
+    }
     await this.recordAudit(
       auth,
       kb.workspaceId,
@@ -1357,6 +1758,7 @@ export class KbService {
     const deleted = await this.db.deleteDataSource(kbId, sourceId);
     if (!deleted) throw notFound(`Data source "${sourceId}" not found.`);
     await this.storageManager.deleteSourceDocument(kbId, sourceId);
+    await this.invalidatePageClaimsCache(kbId);
     await this.recordAudit(
       auth,
       kb.workspaceId,
@@ -1461,6 +1863,25 @@ export class KbService {
     return this.db.listCompileJobs(kbId);
   }
 
+  async listCompileJobsPaginated(
+    auth: AuthContext,
+    kbId: string,
+    query: ParsedPaginationQuery,
+  ): Promise<{ jobs: CompileJob[]; pagination: PaginationMeta }> {
+    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const { items, total } = await this.db.listCompileJobsPaginated(kbId, {
+      limit: query.pageSize,
+      offset: query.offset,
+      sortBy: query.sortBy ?? "createdAt",
+      sortOrder: query.sortOrder,
+      q: query.q,
+    });
+    return {
+      jobs: items,
+      pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+    };
+  }
+
   async getCompileJob(auth: AuthContext, jobId: string): Promise<CompileJob> {
     const job = await this.db.getCompileJob(jobId);
     if (!job) throw notFound(`Compile job "${jobId}" not found.`);
@@ -1522,11 +1943,94 @@ export class KbService {
       const storage = await this.storageManager.initializeKbStorage(kb.id);
       const fsBackend = new FsOkfStorage(storage.rootDir);
       const language = params.language ?? kb.language ?? "en";
+      const compileMode: "full" | "incremental" =
+        params.mode === "incremental" || params.mode === "update"
+          ? "incremental"
+          : "full";
       const initialProvenance = await snapshotGeneratedProvenance(
         fsBackend,
         "/",
       );
-      const sources = await this.db.listDataSources(kb.id);
+      const [sources, existingJobs] = await Promise.all([
+        this.db.listDataSources(kb.id),
+        this.db.listCompileJobs(kb.id),
+      ]);
+      const existingConceptPaths = await listWikiConceptPaths(fsBackend, "/");
+      const existingPages = existingConceptPaths.map((p) =>
+        p.replace(/^\/+/u, ""),
+      );
+
+      const kbInstructions = (await fsBackend.exists("/INSTRUCTIONS.md"))
+        ? (await fsBackend.read("/INSTRUCTIONS.md")).trim()
+        : "";
+      const mergedInstructions = [kbInstructions, params.instructions?.trim()]
+        .filter((part): part is string => Boolean(part && part.length > 0))
+        .join("\n\n");
+
+      const protectedVerifiedPages: string[] = [];
+      const existingPageTitles: Record<string, string> = {};
+      const referencedSourceIds = new Set<string>();
+      for (const relPage of existingPages) {
+        const md = await fsBackend.read(relPage);
+        const fields = parseFrontmatterFields(md) ?? {};
+        if (typeof fields.title === "string" && fields.title.trim()) {
+          existingPageTitles[relPage] = fields.title.trim();
+        }
+        if (hasHumanVerification(extractActorEvents(fields.verified))) {
+          protectedVerifiedPages.push(relPage);
+        }
+        for (const src of extractOkfSources(fields.sources)) {
+          const docMatch = /^doc:\/\/([^/#]+)/u.exec(src.resource);
+          if (docMatch?.[1]) {
+            referencedSourceIds.add(decodeURIComponent(docMatch[1]));
+          }
+        }
+      }
+      const protectedVerifiedSet = params.force
+        ? new Set<string>()
+        : new Set(protectedVerifiedPages);
+
+      const { issues: driftIssues } =
+        existingPages.length > 0
+          ? await this.claimsService.inspectKbClaims(kb.id, existingPages)
+          : { issues: [] };
+      const driftPages = Array.from(
+        new Set(driftIssues.map((issue) => issue.page)),
+      );
+      const driftSummary = driftIssues.map(
+        (issue) =>
+          `${issue.page}: ${issue.kind} claim ${issue.claimId} (${issue.resources.join(", ")})`,
+      );
+
+      const persistedClaims = await this.db.listKbPageClaims(kb.id);
+      for (const record of persistedClaims.values()) {
+        for (const claim of record.claims) {
+          for (const ev of claim.evidence) {
+            const docMatch = /^doc:\/\/([^/#]+)/u.exec(ev.resource);
+            if (docMatch?.[1]) {
+              referencedSourceIds.add(decodeURIComponent(docMatch[1]));
+            }
+          }
+        }
+      }
+
+      const lastCompleteJob = existingJobs.find(
+        (candidate) => candidate.status === "complete",
+      );
+      const lastCompiledAt =
+        lastCompleteJob?.finishedAt ?? lastCompleteJob?.updatedAt ?? null;
+      const changedSourceIds = sources
+        .filter((source) => {
+          if (source.status !== "ready") return false;
+          if (!lastCompiledAt) return true;
+          if (source.updatedAt > lastCompiledAt) return true;
+          if (source.lastSyncedAt && source.lastSyncedAt > lastCompiledAt) {
+            return true;
+          }
+          return !referencedSourceIds.has(source.id);
+        })
+        .map((source) => source.id);
+
       const externalUriBySourceId = new Map<string, string>();
       for (const source of sources) {
         const candidate =
@@ -1574,6 +2078,9 @@ export class KbService {
         },
         writePage: async (pagePath, markdown) => {
           const clean = normalizePagePath(pagePath);
+          if (protectedVerifiedSet.has(clean)) {
+            return;
+          }
           const repaired = repairOkfFrontmatter(
             markdown,
             clean,
@@ -1684,8 +2191,16 @@ export class KbService {
         language,
         ports,
         mode: params.compilerMode ?? "auto",
+        compileMode,
+        force: params.force,
+        targetSourceIds: params.sourceIds,
+        changedSourceIds,
+        driftPages,
+        driftSummary,
+        protectedVerifiedPages,
+        existingPageTitles,
         maxPages: params.maxPages,
-        instructions: params.instructions,
+        ...(mergedInstructions ? { instructions: mergedInstructions } : {}),
         anthropicApiKey: this.config.anthropicApiKey,
         onProgress: async (progress) => {
           const pct =
@@ -1732,16 +2247,22 @@ export class KbService {
         initialProvenance,
         language,
         producerActor: `okf-kb/${result.mode}`,
-        commitMessage: `Compile OKF wiki (${result.completedCount} pages, ${result.mode})`,
+        commitMessage: `Compile OKF wiki (${compileMode}, ${result.completedCount} pages, ${result.mode})`,
+        logAction: "compile",
+        logSummary: `Compiled (${compileMode}, ${result.mode}): ${result.completedCount} page(s) updated`,
       });
 
+      const lintSuffix =
+        finalized.lintWarnings.length > 0
+          ? ` (${finalized.lintWarnings.length} lint warning(s))`
+          : "";
       await persistJob({
         status: "complete",
         progress: 100,
         totalPages: result.plan.pages.length,
         completedPages: result.completedCount,
         currentStep: "complete",
-        message: `Compiled ${result.completedCount} page(s) and indexed ${finalized.sectionCount} H2 section(s)`,
+        message: `Compiled ${result.completedCount} page(s) and indexed ${finalized.sectionCount} H2 section(s)${lintSuffix}`,
         finishedAt: new Date().toISOString(),
       });
       this.metrics?.recordJobOutcome(
@@ -1790,8 +2311,13 @@ export class KbService {
             pageVersion,
             actor,
           );
-        } catch {
-          // Skip unresolvable evidence
+        } catch (opError) {
+          this.logger.warn("claims_operation_skipped", {
+            kbId,
+            page,
+            op: op.op,
+            error: errorMessage(opError),
+          });
         }
       }
     }
@@ -1806,11 +2332,14 @@ export class KbService {
       language: string;
       producerActor: string;
       commitMessage: string;
+      logAction?: string;
+      logSummary?: string;
     },
   ): Promise<{
     revisionSha: string | null;
     pageCount: number;
     sectionCount: number;
+    lintWarnings: OkfLintWarning[];
   }> {
     const storage = await this.storageManager.initializeKbStorage(kb.id);
     const now = new Date().toISOString();
@@ -1836,6 +2365,8 @@ export class KbService {
       }
     }
 
+    let lintWarnings: OkfLintWarning[] = [];
+
     const { revision } = await storage.runBatch(
       options.commitMessage,
       async (fsBackend) => {
@@ -1856,6 +2387,13 @@ export class KbService {
           labels: resolveIndexLabels(options.language),
           conceptType: resolveConceptTypeLabel(options.language),
         });
+        const lintReport = await lintOkfBundle(fsBackend, { rootPath: "/" });
+        lintWarnings = lintReport.warnings;
+        await appendKbLogEntry(fsBackend, {
+          at: now,
+          action: options.logAction ?? "finalize",
+          summary: `${options.logSummary ?? options.commitMessage} — ${lintReport.pageCount} total page(s), ${lintWarnings.length} lint warning(s)`,
+        });
       },
       { authorName: "OKF KB Compiler" },
     );
@@ -1873,11 +2411,13 @@ export class KbService {
       pageCount,
       updatedAt: new Date().toISOString(),
     });
+    await this.invalidatePageClaimsCache(kb.id);
 
     return {
       revisionSha,
       pageCount,
       sectionCount,
+      lintWarnings,
     };
   }
 
@@ -2001,7 +2541,13 @@ export class KbService {
     const versionParts = await Promise.all(
       scopedKbs
         .sort((a, b) => a.id.localeCompare(b.id))
-        .map(async (kb) => `${kb.id}:${await this.getKbVersionTag(kb)}`),
+        .map(async (kb) => {
+          const [versionTag, sourcesDigest] = await Promise.all([
+            this.getKbVersionTag(kb),
+            this.db.getKbSourcesDigest(kb.id),
+          ]);
+          return `${kb.id}:${versionTag}:${sourcesDigest}`;
+        }),
     );
     const headShasHash = new Bun.CryptoHasher("sha256")
       .update(versionParts.join("|"))
@@ -2084,6 +2630,56 @@ export class KbService {
     },
   ): Promise<KbReadResponse> {
     const kb = await this.requireKnowledgeBase(auth, input.kbId, "viewer");
+    const sourceChunkId = extractSourceChunkPageId(input.page);
+    if (sourceChunkId) {
+      const source = await this.db.getDataSource(input.kbId, sourceChunkId);
+      if (!source) {
+        throw notFound(
+          `Data source "${sourceChunkId}" not found in knowledge base "${input.kbId}".`,
+        );
+      }
+      const chunks = await this.db.listSourceChunks(input.kbId, sourceChunkId);
+      const byAnchor = new Map(
+        chunks.map((chunk) => [
+          `chunk-${chunk.chunkIndex}`,
+          {
+            section: `chunk-${chunk.chunkIndex}`,
+            heading: `Source Chunk #${chunk.chunkIndex + 1}`,
+            content: chunk.content,
+          },
+        ]),
+      );
+      const matchedSections = input.sections.map((requestedAnchor) => {
+        const clean = requestedAnchor.replace(/^#/u, "").trim().toLowerCase();
+        const found = byAnchor.get(clean);
+        if (!found) {
+          throw notFound(
+            `Chunk "${requestedAnchor}" not found in source "${sourceChunkId}".`,
+          );
+        }
+        return found;
+      });
+      return {
+        kbId: input.kbId,
+        page: `sources/${sourceChunkId}`,
+        title: source.name,
+        sections: matchedSections,
+        ...(input.includeProvenance
+          ? {
+              provenance: {
+                sources: [
+                  {
+                    resource: source.uri ?? `doc://${source.id}`,
+                    label: source.name,
+                  },
+                ],
+                claims: [],
+              },
+            }
+          : {}),
+      };
+    }
+
     const relative = normalizePagePath(input.page);
     const { page, parsedSections } = await this.getCachedPageRecord(
       kb,
@@ -2174,22 +2770,63 @@ export class KbService {
         }));
       },
       read: async (input) => {
-        await this.requireKnowledgeBase(auth, input.kbId, "viewer");
-        const relative = normalizePagePath(input.pagePath);
-        const storage = this.storageManager.getKbStorage(input.kbId);
-        if (!(await storage.exists(relative))) {
-          throw notFound(`Page "${relative}" not found in KB "${input.kbId}".`);
+        const kb = await this.requireKnowledgeBase(auth, input.kbId, "viewer");
+        const sourceChunkId = extractSourceChunkPageId(input.pagePath);
+        if (sourceChunkId) {
+          const source = await this.db.getDataSource(input.kbId, sourceChunkId);
+          if (!source) {
+            throw notFound(
+              `Data source "${sourceChunkId}" not found in KB "${input.kbId}".`,
+            );
+          }
+          const chunks = await this.db.listSourceChunks(
+            input.kbId,
+            sourceChunkId,
+          );
+          const allSections = chunks.map((chunk) => ({
+            anchor: `chunk-${chunk.chunkIndex}`,
+            heading: `Source Chunk #${chunk.chunkIndex + 1}`,
+            content: chunk.content,
+          }));
+          const availableAnchors = allSections.map((s) => s.anchor);
+          const wanted =
+            input.sections && input.sections.length > 0
+              ? new Set(
+                  input.sections.map((s) => s.replace(/^#/u, "").toLowerCase()),
+                )
+              : null;
+          const selected = wanted
+            ? allSections.filter((s) => wanted.has(s.anchor.toLowerCase()))
+            : allSections;
+          const active = selected.length > 0 ? selected : allSections;
+          return {
+            kbId: input.kbId,
+            pagePath: `sources/${sourceChunkId}`,
+            title: source.name,
+            type: "source_chunk",
+            description: "Uncompiled source chunk",
+            tags: [source.type],
+            content: active.map((s) => s.content).join("\n\n"),
+            sections: active,
+            sources: [source.uri ?? `doc://${source.id}`],
+            verified: [],
+            availableAnchors,
+          };
         }
-        const markdown = await storage.read(relative);
-        const page = buildOkfPage(relative, markdown);
-        const parsed = parseMarkdownSections(markdown);
-        const availableAnchors = parsed.map((s) => s.anchor);
+
+        const relative = normalizePagePath(input.pagePath);
+        const { page, parsedSections } = await this.getCachedPageRecord(
+          kb,
+          relative,
+        );
+        const markdown = page.markdown;
+        const availableAnchors = parsedSections.map((s) => s.anchor);
 
         if (input.sections && input.sections.length > 0) {
           const wanted = new Set(
             input.sections.map((s) => s.replace(/^#/u, "").toLowerCase()),
           );
-          const selected = parsed.filter((s) =>
+          const selected = parsedSections.filter((s) =>
             wanted.has(s.anchor.toLowerCase()),
           );
           return {
@@ -2222,7 +2859,7 @@ export class KbService {
           description: page.description,
           tags: page.tags,
           content: markdown,
-          sections: parsed.map((s) => ({
+          sections: parsedSections.map((s) => ({
             anchor: s.anchor,
             heading: s.heading,
             content: s.raw,
@@ -2645,6 +3282,12 @@ export class KbService {
   }
 }
 
+function extractSourceChunkPageId(rawPath: string): string | null {
+  const clean = rawPath.trim().replace(/^\/+/u, "");
+  const match = /^sources\/([^/]+)$/u.exec(clean);
+  return match?.[1] ?? null;
+}
+
 export function normalizePagePath(rawPath: string): string {
   const normalized = normalizeVirtualPath(rawPath).replace(/^\/+/u, "");
   if (!normalized || !normalized.toLowerCase().endsWith(".md")) {
@@ -2757,7 +3400,61 @@ function extractSingleActorEvent(value: unknown): OkfActorEvent | undefined {
     ...(typeof record.at === "string" && record.at.trim()
       ? { at: record.at }
       : {}),
+    ...(typeof record.note === "string" && record.note.trim()
+      ? { note: record.note }
+      : {}),
   };
+}
+
+const MANAGED_VERIFIER_PATTERN = /^(?:okf-kb|openwiki)\//u;
+
+function hasHumanVerification(events: readonly OkfActorEvent[]): boolean {
+  return events.some((event) => !MANAGED_VERIFIER_PATTERN.test(event.by));
+}
+
+function resolveHumanVerifierActor(actorName: string): string {
+  const trimmed = actorName.trim();
+  if (trimmed && !MANAGED_VERIFIER_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  return "human/reviewer";
+}
+
+function matchesIfMatchHeader(
+  header: string,
+  currentEtag: string | null,
+  currentVersionHash: string | null,
+  exists: boolean,
+): boolean {
+  const trimmed = header.trim();
+  if (!trimmed) return false;
+  if (trimmed === "*") return exists;
+  if (!exists) return false;
+  const normalizedEtag = currentEtag
+    ? currentEtag.replace(/^W\//u, "").replace(/^"|"$/gu, "")
+    : null;
+  return trimmed.split(",").some((part) => {
+    const token = part.trim().replace(/^W\//u, "");
+    const unquoted = token.replace(/^"|"$/gu, "");
+    return (
+      (currentEtag !== null &&
+        (token === currentEtag || unquoted === normalizedEtag)) ||
+      (currentVersionHash !== null && unquoted === currentVersionHash)
+    );
+  });
+}
+
+async function appendKbLogEntry(
+  fsBackend: OkfStorageBackend,
+  entry: { at: string; action: string; summary: string },
+): Promise<void> {
+  const logPath = "/log.md";
+  const existing = (await fsBackend.exists(logPath))
+    ? await fsBackend.read(logPath)
+    : "# Activity Log\n";
+  const prefix = existing.endsWith("\n") ? existing : `${existing}\n`;
+  const line = `- **${entry.at}** \`[${entry.action}]\` ${entry.summary}\n`;
+  await fsBackend.write(logPath, `${prefix}${line}`);
 }
 
 function sliceSourceText(content: string, range?: SourceReadRange): string {

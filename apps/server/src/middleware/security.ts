@@ -3,6 +3,8 @@ import type { MiddlewareHandler } from "hono";
 import type { AppVariables } from "../services/auth.js";
 
 const WINDOW_MS = 60_000;
+const RATE_LIMIT_LUA =
+  "local c = redis.call('INCR', KEYS[1]) if c == 1 or redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end return c";
 
 export function createSecurityHeadersMiddleware(): MiddlewareHandler<{
   Variables: AppVariables;
@@ -71,10 +73,14 @@ export function createRateLimitMiddleware(
     const windowSlot = Math.floor(now / WINDOW_MS);
     const redisKey = `okf:rl:${windowSlot}:${key}`;
     try {
-      const count = await redis.incr(redisKey);
-      if (count === 1) {
-        await redis.pexpire(redisKey, WINDOW_MS + 1000);
-      }
+      const rawCount = await redis.eval(
+        RATE_LIMIT_LUA,
+        1,
+        redisKey,
+        WINDOW_MS + 1000,
+      );
+      const count = Number(rawCount);
+      if (!Number.isFinite(count)) return null;
       const resetMs = (windowSlot + 1) * WINDOW_MS;
       return {
         count,

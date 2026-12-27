@@ -9,3 +9,4 @@ export * from "./claim-sources.js";
 export * from "./claims-verification.js";
 export * from "./sections.js";
 export * from "./graph.js";
+export * from "./linter.js";

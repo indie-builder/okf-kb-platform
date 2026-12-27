@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, readdir, stat } from "node:fs/promises";
+import { access, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DataSourceType, DocreaderPage } from "@okf-kb/shared";
 import { AppError, badRequest, errorMessage } from "../services/errors.js";
 import { parseDocumentWithDocreader } from "./docreader.js";
+import { assertSafeOutboundUrl, safeFetch } from "./external/plugin.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -135,21 +136,29 @@ async function fetchUrlSource(
 
   let parsedUrl: URL;
   try {
-    parsedUrl = new URL(rawUrl);
-  } catch {
-    throw badRequest(`Invalid URL: ${rawUrl}`);
-  }
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    throw badRequest("URL source only supports http and https protocols.");
+    parsedUrl = await assertSafeOutboundUrl(rawUrl);
+  } catch (error) {
+    throw badRequest(errorMessage(error));
   }
 
-  const response = await fetch(parsedUrl.toString(), {
-    headers: {
-      "User-Agent": "OKF-KB-Platform/0.1.0",
-      Accept: "text/markdown, text/html, text/plain, application/json;q=0.9",
-    },
-    signal: AbortSignal.timeout(20_000),
-  });
+  let response: Response;
+  try {
+    response = await safeFetch(
+      parsedUrl.toString(),
+      {
+        headers: {
+          "User-Agent": "OKF-KB-Platform/0.1.0",
+          Accept:
+            "text/markdown, text/html, text/plain, application/json;q=0.9",
+        },
+      },
+      20_000,
+    );
+  } catch (error) {
+    throw badRequest(
+      `Failed to fetch ${parsedUrl.toString()}: ${errorMessage(error)}`,
+    );
+  }
   if (!response.ok) {
     throw badRequest(
       `Failed to fetch ${parsedUrl.toString()} (HTTP ${response.status}).`,
@@ -210,17 +219,86 @@ async function fetchGitSource(
   let repoRoot: string;
   let isLocal = false;
 
-  if (repoTarget.startsWith("file://")) {
-    repoRoot = path.resolve(new URL(repoTarget).pathname);
-    isLocal = true;
-  } else if (
+  if (repoTarget.startsWith("-")) {
+    throw badRequest(`Invalid Git repository target: ${repoTarget}`);
+  }
+
+  const isRemoteGitTarget =
+    /^https?:\/\//iu.test(repoTarget) ||
+    /^ssh:\/\//iu.test(repoTarget) ||
+    /^git:\/\//iu.test(repoTarget) ||
+    /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+/u.test(repoTarget);
+
+  if (
+    repoTarget.startsWith("file://") ||
+    repoTarget.startsWith("file:") ||
     repoTarget.startsWith("/") ||
     repoTarget.startsWith("./") ||
-    repoTarget.startsWith("../")
+    repoTarget.startsWith("../") ||
+    repoTarget.startsWith("~") ||
+    !isRemoteGitTarget
   ) {
-    repoRoot = path.resolve(repoTarget);
+    const allowLocal =
+      process.env.ALLOW_LOCAL_GIT_PATHS?.trim().toLowerCase() === "true" ||
+      process.env.ALLOW_LOCAL_GIT_PATHS?.trim() === "1";
+    if (!allowLocal) {
+      throw badRequest(
+        "Local Git repository paths are disabled. Set ALLOW_LOCAL_GIT_PATHS=true to enable local path ingestion.",
+      );
+    }
+
+    let rawLocalPath: string;
+    if (repoTarget.startsWith("file://")) {
+      try {
+        rawLocalPath = decodeURIComponent(new URL(repoTarget).pathname);
+      } catch {
+        throw badRequest(`Invalid file:// Git repository URL: ${repoTarget}`);
+      }
+    } else if (repoTarget.startsWith("file:")) {
+      rawLocalPath = repoTarget.slice("file:".length);
+    } else {
+      rawLocalPath = repoTarget;
+    }
+
+    const resolvedLocal = path.resolve(rawLocalPath);
+    try {
+      repoRoot = await realpath(resolvedLocal);
+    } catch (error) {
+      throw badRequest(
+        `Git repository path is not accessible: ${repoTarget} (${errorMessage(error)})`,
+      );
+    }
+
+    const rawAllowedRoots = process.env.ALLOWED_LOCAL_GIT_ROOTS?.trim();
+    if (rawAllowedRoots) {
+      const configuredRoots = rawAllowedRoots
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      const canonicalRoots: string[] = [];
+      for (const root of configuredRoots) {
+        const resolved = await realpath(path.resolve(root)).catch(() => null);
+        if (resolved) canonicalRoots.push(resolved);
+      }
+      const allowed = canonicalRoots.some(
+        (root) =>
+          repoRoot === root || repoRoot.startsWith(`${root}${path.sep}`),
+      );
+      if (!allowed) {
+        throw badRequest(
+          "Local Git repository path is outside ALLOWED_LOCAL_GIT_ROOTS.",
+        );
+      }
+    }
     isLocal = true;
   } else {
+    if (/^https?:\/\//iu.test(repoTarget)) {
+      try {
+        await assertSafeOutboundUrl(repoTarget);
+      } catch (error) {
+        throw badRequest(errorMessage(error));
+      }
+    }
     repoRoot = path.join(input.dataDir, "repos", input.kbId, input.sourceId);
     await cloneOrUpdateGitRepo(repoTarget, repoRoot, branch);
   }
@@ -310,11 +388,11 @@ async function cloneOrUpdateGitRepo(
       return;
     }
 
-    const args = ["clone", "--depth", "1"];
+    const args = ["-c", "protocol.file.allow=never", "clone", "--depth", "1"];
     if (branch) {
       args.push("--branch", branch);
     }
-    args.push(repoUrl, targetDir);
+    args.push("--", repoUrl, targetDir);
     await execFileAsync("git", args, {
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
       timeout: 60_000,

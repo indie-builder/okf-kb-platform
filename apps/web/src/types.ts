@@ -5,6 +5,7 @@ export type {
   BrowseSyncResourcesResponse,
   Claim,
   ClaimEvidence,
+  ClaimOperation,
   CompileJob,
   CompileJobStatus,
   ConnectorConfigField,
@@ -110,6 +111,29 @@ export interface UpsertPageResponse {
   page: import("@okf-kb/shared").OkfPage;
   validation?: OkfValidationResult;
   repaired?: boolean;
+}
+
+export interface VerifyPageResponse {
+  page: import("@okf-kb/shared").OkfPage;
+  verified?: import("@okf-kb/shared").OkfActorEvent;
+}
+
+export interface ReconcilePageClaimsResponse {
+  page?: import("@okf-kb/shared").OkfPage;
+  claims?:
+    | import("@okf-kb/shared").PageClaims
+    | import("@okf-kb/shared").InspectedClaim[];
+  issues?: import("@okf-kb/shared").GroundingIssue[];
+}
+
+export interface TriggerCompileOptions {
+  mode: "full" | "incremental";
+  language?: string;
+  compilerMode?: "auto" | "claude-agent-sdk" | "fallback";
+  instructions?: string;
+  maxPages?: number;
+  force?: boolean;
+  sourceIds?: string[];
 }
 
 export interface KbClaimsPageEntry {
@@ -235,6 +259,7 @@ export interface PaginationMeta {
   total: number;
   totalPages: number;
   hasNext: boolean;
+  hasMore?: boolean;
   hasPrev: boolean;
   nextCursor: string | null;
 }

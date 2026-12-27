@@ -7,6 +7,7 @@ export type OkfStatus = z.infer<typeof OkfStatusSchema>;
 export const OkfActorEventSchema = z.object({
   by: z.string().min(1),
   at: z.string().min(1).optional(),
+  note: z.string().min(1).max(1000).optional(),
 });
 export type OkfActorEvent = z.infer<typeof OkfActorEventSchema>;
 
@@ -41,6 +42,7 @@ export const UpsertOkfPageInputSchema = z.object({
   commitMessage: z.string().min(1).max(500).optional(),
   authorName: z.string().min(1).max(120).optional(),
   authorEmail: z.string().email().optional(),
+  expectedVersionHash: z.string().min(1).optional(),
 });
 export type UpsertOkfPageInput = z.infer<typeof UpsertOkfPageInputSchema>;
 

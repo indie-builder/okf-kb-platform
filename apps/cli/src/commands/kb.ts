@@ -3,30 +3,41 @@ import {
   CliError,
   formatPaginationFooter,
   formatTable,
+  maskSecret,
   parseCliArgs,
   parsePositiveInt,
   parseSortOrder,
   printJson,
 } from "../args.js";
 import { OkfKbClient, type ListPaginationParams } from "../client.js";
-import { loadConfig, resolveKbId, updateConfig } from "../config.js";
+import {
+  loadConfig,
+  readStoredConfig,
+  resolveKbId,
+  updateConfig,
+} from "../config.js";
 
 const KB_USAGE = `Usage: okfkb kb <subcommand> [options]
 
 Subcommands:
-  list [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc]
+  list [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all]
                                                   List knowledge bases
   create <name> [--mode docs|code|hybrid] [--description <desc>] [--language <lang>] [--slug <slug>] [--workspace <wsId>] [--use]
                                                   Create a knowledge base
+  update [kbId] [--kb <kbId>] [--name <name>] [--description <desc>] [--mode docs|code|hybrid] [--language <lang>]
+                                                  Update a knowledge base
+  delete [kbId] [--kb <kbId>]                     Delete a knowledge base
   use <kbId> [--workspace <wsId>]                 Set default knowledge base
-  pages [--kb <kbId>]                             List OKF pages in a KB
+  pages [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all]
+                                                  List OKF pages in a KB
   claims [--kb <kbId>]                            Inspect grounded claims & drift issues
   graph [--kb <kbId>]                             Show knowledge graph summary
 
 Options:
   --page <n>                                      Page number (1-based)
-  --page-size <n>                                 Items per page
+  --page-size <n>                                 Items per page (default: 100)
   --sort-order asc|desc                           Sort direction
+  --all                                           Fetch all pages automatically
   --json                                          Output raw JSON`;
 
 export async function kbCommand(argv: readonly string[]): Promise<void> {
@@ -42,6 +53,7 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       page: { type: "string" },
       "page-size": { type: "string" },
       "sort-order": { type: "string" },
+      all: { type: "boolean" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     });
@@ -54,14 +66,9 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       ...(parsed.strings.page
         ? { page: parsePositiveInt(parsed.strings.page, "page") }
         : {}),
-      ...(parsed.strings["page-size"]
-        ? {
-            pageSize: parsePositiveInt(
-              parsed.strings["page-size"],
-              "page-size",
-            ),
-          }
-        : {}),
+      pageSize: parsed.strings["page-size"]
+        ? parsePositiveInt(parsed.strings["page-size"], "page-size")
+        : 100,
       ...(parsed.strings["sort-order"]
         ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
         : {}),
@@ -70,10 +77,9 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     const config = await loadConfig();
     const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
     const client = new OkfKbClient(config);
-    const { kbs, pagination } = await client.listKbsPage(
-      workspaceId,
-      paginationParams,
-    );
+    const { kbs, pagination } = parsed.booleans.all
+      ? { kbs: await client.listKbs(workspaceId), pagination: undefined }
+      : await client.listKbsPage(workspaceId, paginationParams);
 
     if (parsed.booleans.json) {
       printJson({
@@ -170,6 +176,102 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     return;
   }
 
+  if (sub === "update") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      name: { type: "string", short: "n" },
+      description: { type: "string", short: "d" },
+      mode: { type: "string", short: "m" },
+      language: { type: "string", short: "l" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${KB_USAGE}\n`);
+      return;
+    }
+
+    const modeRaw = parsed.strings.mode;
+    const modeParsed = modeRaw
+      ? KnowledgeBaseModeSchema.safeParse(modeRaw)
+      : undefined;
+    if (modeParsed && !modeParsed.success) {
+      throw new CliError(
+        `Invalid --mode "${modeRaw}". Expected one of: docs, code, hybrid.`,
+      );
+    }
+
+    const patch = {
+      ...(parsed.strings.name?.trim()
+        ? { name: parsed.strings.name.trim() }
+        : {}),
+      ...(parsed.strings.description !== undefined
+        ? { description: parsed.strings.description }
+        : {}),
+      ...(modeParsed?.success ? { mode: modeParsed.data } : {}),
+      ...(parsed.strings.language?.trim()
+        ? { language: parsed.strings.language.trim() }
+        : {}),
+    };
+
+    if (Object.keys(patch).length === 0) {
+      throw new CliError(
+        "Provide at least one option to update (--name, --description, --mode, or --language).",
+      );
+    }
+
+    const config = await loadConfig();
+    const kbId = resolveKbId(
+      parsed.positionals[0] ?? parsed.strings.kb,
+      config,
+    );
+    const client = new OkfKbClient(config);
+    const kb = await client.updateKb(kbId, patch);
+
+    if (parsed.booleans.json) {
+      printJson({ kb });
+      return;
+    }
+
+    process.stdout.write(
+      `Updated KB ${kb.name} (${kb.id}, mode: ${kb.mode}, lang: ${kb.language})\n`,
+    );
+    return;
+  }
+
+  if (sub === "delete") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${KB_USAGE}\n`);
+      return;
+    }
+
+    const config = await loadConfig();
+    const kbId = resolveKbId(
+      parsed.positionals[0] ?? parsed.strings.kb,
+      config,
+    );
+    const client = new OkfKbClient(config);
+    const result = await client.deleteKb(kbId);
+
+    const stored = await readStoredConfig();
+    if (stored && stored.defaultKbId === kbId) {
+      await updateConfig({ defaultKbId: null });
+    }
+
+    if (parsed.booleans.json) {
+      printJson({ kbId, ...result });
+      return;
+    }
+
+    process.stdout.write(`Deleted KB ${kbId}.\n`);
+    return;
+  }
+
   if (sub === "use") {
     const parsed = parseCliArgs(argv.slice(1), {
       workspace: { type: "string", short: "w" },
@@ -204,7 +306,13 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     });
 
     if (parsed.booleans.json) {
-      printJson({ kb: match, config: updated.config });
+      printJson({
+        kb: match,
+        config: {
+          ...updated.config,
+          apiKey: maskSecret(updated.config.apiKey),
+        },
+      });
       return;
     }
 
@@ -217,6 +325,10 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
   if (sub === "pages") {
     const parsed = parseCliArgs(argv.slice(1), {
       kb: { type: "string" },
+      page: { type: "string" },
+      "page-size": { type: "string" },
+      "sort-order": { type: "string" },
+      all: { type: "boolean" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     });
@@ -224,17 +336,38 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       process.stdout.write(`${KB_USAGE}\n`);
       return;
     }
+    const paginationParams: ListPaginationParams = {
+      ...(parsed.strings.page
+        ? { page: parsePositiveInt(parsed.strings.page, "page") }
+        : {}),
+      pageSize: parsed.strings["page-size"]
+        ? parsePositiveInt(parsed.strings["page-size"], "page-size")
+        : 100,
+      ...(parsed.strings["sort-order"]
+        ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
+        : {}),
+    };
+
     const config = await loadConfig();
     const kbId = resolveKbId(parsed.strings.kb, config);
     const client = new OkfKbClient(config);
-    const pages = await client.listPages(kbId);
+    const { pages, pagination } = parsed.booleans.all
+      ? { pages: await client.listPages(kbId), pagination: undefined }
+      : await client.listPagesPage(kbId, paginationParams);
 
     if (parsed.booleans.json) {
-      printJson({ kbId, pages });
+      printJson({
+        kbId,
+        pages,
+        ...(pagination ? { pagination } : {}),
+      });
       return;
     }
     if (pages.length === 0) {
       process.stdout.write(`No OKF pages in KB ${kbId}.\n`);
+      if (pagination) {
+        process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+      }
       return;
     }
     const rows = pages.map((page) => [
@@ -247,6 +380,9 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     process.stdout.write(
       `${formatTable(["PATH", "TYPE", "STATUS", "SOURCES", "TITLE"], rows)}\n`,
     );
+    if (pagination) {
+      process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+    }
     return;
   }
 

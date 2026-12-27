@@ -6,13 +6,19 @@ import {
   loadConfig,
   normalizeServerUrl,
   readStoredConfig,
+  removeStoredConfig,
   saveConfig,
   type CliConfig,
 } from "../config.js";
 
 const LOGIN_USAGE = `Usage: okfkb login --server <url> --api-key <key> [--workspace <wsId>] [--json]
 
-Verifies /health on the server and saves credentials to ~/.okfkb/config.json
+Verifies credentials against /api/v1/workspaces and saves config to ~/.okfkb/config.json
+(overrideable via OKFKB_CONFIG_DIR).`;
+
+const LOGOUT_USAGE = `Usage: okfkb logout [--json]
+
+Removes stored credentials from ~/.okfkb/config.json
 (overrideable via OKFKB_CONFIG_DIR).`;
 
 const STATUS_USAGE = `Usage: okfkb status [--json]
@@ -51,7 +57,10 @@ export async function loginCommand(argv: readonly string[]): Promise<void> {
     DEFAULT_CLI_CONFIG.workspaceId;
 
   const client = new OkfKbClient({ serverUrl, apiKey });
-  const health = await client.health();
+  const [health, workspaces] = await Promise.all([
+    client.health(),
+    client.listWorkspaces(),
+  ]);
 
   const keepKb =
     existing &&
@@ -67,20 +76,55 @@ export async function loginCommand(argv: readonly string[]): Promise<void> {
     ...(keepKb ? { defaultKbId: keepKb } : {}),
   };
   const configPath = await saveConfig(nextConfig);
+  const maskedConfig = {
+    serverUrl: nextConfig.serverUrl,
+    apiKey: maskSecret(nextConfig.apiKey),
+    workspaceId: nextConfig.workspaceId,
+    ...(nextConfig.defaultKbId ? { defaultKbId: nextConfig.defaultKbId } : {}),
+  };
 
   if (parsed.booleans.json) {
-    printJson({ configPath, config: nextConfig, health });
+    printJson({
+      configPath,
+      config: maskedConfig,
+      health,
+      workspacesCount: workspaces.length,
+    });
     return;
   }
 
   process.stdout.write(
     [
       `Logged in to ${serverUrl}`,
-      `  Config:    ${configPath}`,
-      `  API Key:   ${maskSecret(apiKey)}`,
-      `  Workspace: ${workspaceId}`,
-      `  Health:    ${health.status}${health.version ? ` (v${health.version})` : ""}${health.storageMode ? ` [${health.storageMode}]` : ""}`,
+      `  Config:     ${configPath}`,
+      `  API Key:    ${maskSecret(apiKey)}`,
+      `  Workspace:  ${workspaceId} (${workspaces.length} accessible)`,
+      `  Health:     ${health.status}${health.version ? ` (v${health.version})` : ""}${health.storageMode ? ` [${health.storageMode}]` : ""}`,
     ].join("\n") + "\n",
+  );
+}
+
+export async function logoutCommand(argv: readonly string[]): Promise<void> {
+  const parsed = parseCliArgs(argv, {
+    json: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  });
+
+  if (parsed.booleans.help) {
+    process.stdout.write(`${LOGOUT_USAGE}\n`);
+    return;
+  }
+
+  const result = await removeStoredConfig();
+  if (parsed.booleans.json) {
+    printJson({ configPath: result.path, removed: result.removed });
+    return;
+  }
+
+  process.stdout.write(
+    result.removed
+      ? `Logged out and removed ${result.path}\n`
+      : `No stored credentials found at ${result.path}\n`,
   );
 }
 

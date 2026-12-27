@@ -6,6 +6,7 @@ import type {
   AuditLogListResponse,
   BrowseSyncResourcesInput,
   BrowseSyncResourcesResponse,
+  ClaimOperation,
   CompileJob,
   ConnectorPluginManifest,
   CreateApiKeyInput,
@@ -29,17 +30,21 @@ import type {
   PageContentResponse,
   PageDiff,
   PageRevision,
+  PaginationMeta,
   RbacRole,
+  ReconcilePageClaimsResponse,
   SourceChunkListResponse,
   SyncConnectionListResponse,
   SyncMode,
   SyncRunLogListResponse,
   TestSyncConnectionInput,
   TestSyncConnectionResponse,
+  TriggerCompileOptions,
   TriggerSyncRunResponse,
   UpdateKnowledgeBaseInput,
   UpdateSyncConnectionInput,
   UpsertPageResponse,
+  VerifyPageResponse,
   WikiGraph,
   Workspace,
   WorkspaceDetailResponse,
@@ -191,58 +196,186 @@ function extractErrorInfo(
   };
 }
 
+const MAX_ETAG_ENTRIES = 200;
+const SHORT_DEDUP_TTL_MS = 1200;
+const MAX_AUTO_PAGES = 50;
+const DEFAULT_FETCH_PAGE_SIZE = 100;
+
+const etagCache = new Map<string, { etag: string; data: unknown }>();
+const inflightGets = new Map<string, Promise<unknown>>();
+const recentGets = new Map<string, { expiresAt: number; data: unknown }>();
+
+function generateIdempotencyKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `okf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function setEtagCache(key: string, etag: string, data: unknown): void {
+  if (etagCache.has(key)) etagCache.delete(key);
+  etagCache.set(key, { etag, data });
+  if (etagCache.size > MAX_ETAG_ENTRIES) {
+    const oldest = etagCache.keys().next().value;
+    if (oldest !== undefined) etagCache.delete(oldest);
+  }
+}
+
+function shouldUseShortCache(path: string): boolean {
+  return !path.startsWith("/api/v1/jobs/") && !path.startsWith("/health");
+}
+
 async function requestJson<T>(
   config: ApiConfig,
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
   const url = `${resolveBaseUrl(config)}${path}`;
-  const isFormData = init.body instanceof FormData;
-  const baseHeaders = buildHeaders(
-    config,
-    isFormData || !init.body
-      ? undefined
-      : { "Content-Type": "application/json" },
-  );
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      ...baseHeaders,
-      ...(init.headers as Record<string, string> | undefined),
-    },
-  });
+  const method = (init.method ?? "GET").toUpperCase();
+  const isGet = method === "GET";
+  const cacheKey = `${url}\0${config.apiKey.trim()}`;
 
-  const text = await response.text();
-  let parsed: unknown = undefined;
-  if (text) {
-    const contentType = response.headers.get("content-type") ?? "";
-    if (
-      contentType.includes("application/json") ||
-      text.startsWith("{") ||
-      text.startsWith("[")
-    ) {
-      parsed = JSON.parse(text) as unknown;
-    } else {
-      parsed = text;
+  if (!isGet) {
+    recentGets.clear();
+  }
+
+  if (isGet && !init.signal) {
+    const inflight = inflightGets.get(cacheKey);
+    if (inflight) {
+      return inflight as Promise<T>;
+    }
+    if (shouldUseShortCache(path)) {
+      const recent = recentGets.get(cacheKey);
+      if (recent && recent.expiresAt > Date.now()) {
+        return recent.data as T;
+      }
+      if (recent) recentGets.delete(cacheKey);
     }
   }
 
-  if (!response.ok) {
-    const info = extractErrorInfo(
-      parsed,
-      `Request failed (${response.status})`,
-      response.headers.get("x-request-id"),
-      response.headers.get("traceparent"),
+  const execute = async (): Promise<T> => {
+    const isFormData = init.body instanceof FormData;
+    const baseHeaders = buildHeaders(
+      config,
+      isFormData || !init.body
+        ? undefined
+        : { "Content-Type": "application/json" },
     );
-    throw new ApiClientError(response.status, info.message, {
-      code: info.code,
-      requestId: info.requestId,
-      traceId: info.traceId,
-      details: info.details,
+    const mergedHeaders: Record<string, string> = {
+      ...baseHeaders,
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    const cachedEtag = isGet ? etagCache.get(cacheKey) : undefined;
+    if (cachedEtag && !mergedHeaders["If-None-Match"]) {
+      mergedHeaders["If-None-Match"] = cachedEtag.etag;
+    }
+
+    const response = await fetch(url, {
+      ...init,
+      headers: mergedHeaders,
     });
+
+    if (response.status === 304 && cachedEtag) {
+      if (isGet && shouldUseShortCache(path)) {
+        recentGets.set(cacheKey, {
+          expiresAt: Date.now() + SHORT_DEDUP_TTL_MS,
+          data: cachedEtag.data,
+        });
+      }
+      return cachedEtag.data as T;
+    }
+
+    const text = await response.text();
+    let parsed: unknown = undefined;
+    if (text) {
+      const contentType = response.headers.get("content-type") ?? "";
+      if (
+        contentType.includes("application/json") ||
+        text.startsWith("{") ||
+        text.startsWith("[")
+      ) {
+        parsed = JSON.parse(text) as unknown;
+      } else {
+        parsed = text;
+      }
+    }
+
+    if (!response.ok) {
+      const info = extractErrorInfo(
+        parsed,
+        `Request failed (${response.status})`,
+        response.headers.get("x-request-id"),
+        response.headers.get("traceparent"),
+      );
+      throw new ApiClientError(response.status, info.message, {
+        code: info.code,
+        requestId: info.requestId,
+        traceId: info.traceId,
+        details: info.details,
+      });
+    }
+
+    if (isGet) {
+      const responseEtag = response.headers.get("etag");
+      if (responseEtag) {
+        setEtagCache(cacheKey, responseEtag, parsed);
+      }
+      if (shouldUseShortCache(path)) {
+        recentGets.set(cacheKey, {
+          expiresAt: Date.now() + SHORT_DEDUP_TTL_MS,
+          data: parsed,
+        });
+      }
+    }
+
+    return parsed as T;
+  };
+
+  if (isGet && !init.signal) {
+    const promise = execute().finally(() => {
+      inflightGets.delete(cacheKey);
+    });
+    inflightGets.set(cacheKey, promise);
+    return promise;
   }
 
-  return parsed as T;
+  return execute();
+}
+
+function appendPaginationParams(
+  basePath: string,
+  page: number,
+  pageSize: number,
+): string {
+  const sep = basePath.includes("?") ? "&" : "?";
+  return `${basePath}${sep}page=${page}&pageSize=${pageSize}`;
+}
+
+async function fetchAllPages<T, R extends { pagination?: PaginationMeta }>(
+  config: ApiConfig,
+  basePath: string,
+  extract: (payload: R | T[]) => {
+    items: T[];
+    pagination?: PaginationMeta;
+  },
+): Promise<T[]> {
+  const collected: T[] = [];
+  for (let page = 1; page <= MAX_AUTO_PAGES; page += 1) {
+    const data = await requestJson<R | T[]>(
+      config,
+      appendPaginationParams(basePath, page, DEFAULT_FETCH_PAGE_SIZE),
+    );
+    const { items, pagination } = extract(data);
+    collected.push(...items);
+    const hasMore = Boolean(pagination?.hasNext || pagination?.hasMore);
+    if (!hasMore || items.length === 0) {
+      break;
+    }
+  }
+  return collected;
 }
 
 export async function checkHealth(config: ApiConfig): Promise<HealthResponse> {
@@ -326,11 +459,14 @@ export async function listAuditLogs(
 }
 
 export async function listWorkspaces(config: ApiConfig): Promise<Workspace[]> {
-  const data = await requestJson<{ workspaces?: Workspace[] } | Workspace[]>(
-    config,
-    "/api/v1/workspaces",
+  return fetchAllPages<
+    Workspace,
+    { workspaces?: Workspace[]; pagination?: PaginationMeta }
+  >(config, "/api/v1/workspaces", (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.workspaces ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.workspaces ?? []);
 }
 
 export async function createWorkspace(
@@ -448,11 +584,17 @@ export async function listApiKeys(
   config: ApiConfig,
   workspaceId: string,
 ): Promise<ApiKey[]> {
-  const data = await requestJson<{ apiKeys?: ApiKey[] } | ApiKey[]>(
+  return fetchAllPages<
+    ApiKey,
+    { apiKeys?: ApiKey[]; pagination?: PaginationMeta }
+  >(
     config,
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys`,
+    (data) =>
+      Array.isArray(data)
+        ? { items: data }
+        : { items: data.apiKeys ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.apiKeys ?? []);
 }
 
 export async function createApiKey(
@@ -490,22 +632,32 @@ export async function listKbs(
   config: ApiConfig,
   workspaceId: string,
 ): Promise<KnowledgeBase[]> {
-  const data = await requestJson<{ kbs?: KnowledgeBase[] } | KnowledgeBase[]>(
+  return fetchAllPages<
+    KnowledgeBase,
+    { kbs?: KnowledgeBase[]; pagination?: PaginationMeta }
+  >(
     config,
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/kbs`,
+    (data) =>
+      Array.isArray(data)
+        ? { items: data }
+        : { items: data.kbs ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.kbs ?? []);
 }
 
 export async function createKb(
   config: ApiConfig,
   workspaceId: string,
   input: CreateKnowledgeBaseInput,
+  idempotencyKey?: string,
 ): Promise<KnowledgeBase> {
   const data = await requestJson<
     { kb?: KnowledgeBase } & Partial<KnowledgeBase>
   >(config, `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/kbs`, {
     method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKey ?? generateIdempotencyKey(),
+    },
     body: JSON.stringify(input),
   });
   return data.kb ?? (data as KnowledgeBase);
@@ -537,10 +689,14 @@ export async function listPages(
   config: ApiConfig,
   kbId: string,
 ): Promise<OkfPageSummary[]> {
-  const data = await requestJson<
-    { pages?: OkfPageSummary[] } | OkfPageSummary[]
-  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/pages`);
-  return Array.isArray(data) ? data : (data.pages ?? []);
+  return fetchAllPages<
+    OkfPageSummary,
+    { pages?: OkfPageSummary[]; pagination?: PaginationMeta }
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/pages`, (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.pages ?? [], pagination: data.pagination },
+  );
 }
 
 export async function getPageContent(
@@ -558,13 +714,53 @@ export async function getPageContent(
 export async function savePageContent(
   config: ApiConfig,
   kbId: string,
-  input: { path: string; markdown: string; commitMessage?: string },
+  input: {
+    path: string;
+    markdown: string;
+    commitMessage?: string;
+    expectedVersionHash?: string;
+  },
 ): Promise<UpsertPageResponse> {
+  const headers: Record<string, string> = {};
+  if (input.expectedVersionHash) {
+    headers["If-Match"] = `"${input.expectedVersionHash}"`;
+  }
   return requestJson<UpsertPageResponse>(
     config,
     `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/content`,
     {
       method: "PUT",
+      headers,
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function verifyPage(
+  config: ApiConfig,
+  kbId: string,
+  input: { path: string; note?: string },
+): Promise<VerifyPageResponse> {
+  return requestJson<VerifyPageResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function reconcilePageClaims(
+  config: ApiConfig,
+  kbId: string,
+  input: { path: string; operations: ClaimOperation[] },
+): Promise<ReconcilePageClaimsResponse> {
+  return requestJson<ReconcilePageClaimsResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/claims`,
+    {
+      method: "POST",
       body: JSON.stringify(input),
     },
   );
@@ -671,11 +867,14 @@ export async function listSources(
   config: ApiConfig,
   kbId: string,
 ): Promise<DataSource[]> {
-  const data = await requestJson<{ sources?: DataSource[] } | DataSource[]>(
-    config,
-    `/api/v1/kbs/${encodeURIComponent(kbId)}/sources`,
+  return fetchAllPages<
+    DataSource,
+    { sources?: DataSource[]; pagination?: PaginationMeta }
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/sources`, (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.sources ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.sources ?? []);
 }
 
 export async function listSourceChunks(
@@ -772,13 +971,17 @@ export async function deleteSource(
 export async function triggerCompile(
   config: ApiConfig,
   kbId: string,
-  input: { mode: "full" | "incremental"; language?: string },
+  input: TriggerCompileOptions,
+  idempotencyKey?: string,
 ): Promise<CompileJob> {
   const data = await requestJson<{ job?: CompileJob } & Partial<CompileJob>>(
     config,
     `/api/v1/kbs/${encodeURIComponent(kbId)}/compile`,
     {
       method: "POST",
+      headers: {
+        "Idempotency-Key": idempotencyKey ?? generateIdempotencyKey(),
+      },
       body: JSON.stringify(input),
     },
   );
@@ -789,11 +992,14 @@ export async function listJobs(
   config: ApiConfig,
   kbId: string,
 ): Promise<CompileJob[]> {
-  const data = await requestJson<{ jobs?: CompileJob[] } | CompileJob[]>(
-    config,
-    `/api/v1/kbs/${encodeURIComponent(kbId)}/jobs`,
+  return fetchAllPages<
+    CompileJob,
+    { jobs?: CompileJob[]; pagination?: PaginationMeta }
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/jobs`, (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.jobs ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.jobs ?? []);
 }
 
 export async function getJob(
@@ -815,6 +1021,7 @@ export async function searchKb(
     kbId?: string;
     limit?: number;
     mode: KbSearchMode;
+    signal?: AbortSignal;
   },
 ): Promise<KbSearchResponse> {
   const body: Record<string, unknown> = {
@@ -830,6 +1037,7 @@ export async function searchKb(
   return requestJson<KbSearchResponse>(config, "/api/v1/search", {
     method: "POST",
     body: JSON.stringify(body),
+    signal: input.signal,
   });
 }
 
@@ -840,14 +1048,17 @@ export async function readKbSections(
     page: string;
     sections: string[];
     includeProvenance?: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<KbReadResponse> {
+  const { signal, ...payload } = input;
   return requestJson<KbReadResponse>(config, "/api/v1/read", {
     method: "POST",
     body: JSON.stringify({
-      ...input,
-      includeProvenance: input.includeProvenance ?? true,
+      ...payload,
+      includeProvenance: payload.includeProvenance ?? true,
     }),
+    signal,
   });
 }
 
@@ -900,11 +1111,15 @@ export async function createSyncConnection(
   config: ApiConfig,
   kbId: string,
   input: CreateSyncConnectionInput,
+  idempotencyKey?: string,
 ): Promise<ExternalSyncConnection> {
   const data = await requestJson<
     { connection?: ExternalSyncConnection } & Partial<ExternalSyncConnection>
   >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections`, {
     method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKey ?? generateIdempotencyKey(),
+    },
     body: JSON.stringify(input),
   });
   return data.connection ?? (data as ExternalSyncConnection);

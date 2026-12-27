@@ -1,7 +1,9 @@
+import { RbacRoleSchema } from "@okf-kb/shared";
 import {
   CliError,
   formatPaginationFooter,
   formatTable,
+  maskSecret,
   parseCliArgs,
   parsePositiveInt,
   parseSortOrder,
@@ -13,17 +15,205 @@ import { loadConfig, updateConfig } from "../config.js";
 const WORKSPACE_USAGE = `Usage: okfkb workspace <subcommand> [options]
 
 Subcommands:
-  list [--page <n>] [--page-size <n>] [--sort-order asc|desc]
+  list [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all]
                                                   List accessible workspaces
   create <name> [--slug <slug>] [--description <desc>] [--use]
                                                   Create a workspace
   use <wsId>                                      Set active workspace in config
+  api-key <list|create|revoke> [options]          Manage workspace API keys
 
 Options:
   --page <n>                                      Page number (1-based)
-  --page-size <n>                                 Items per page
+  --page-size <n>                                 Items per page (default: 100)
   --sort-order asc|desc                           Sort direction
+  --all                                           Fetch all pages automatically
   --json                                          Output raw JSON`;
+
+const API_KEY_USAGE = `Usage: okfkb api-key <subcommand> [options]
+   or: okfkb workspace api-key <subcommand> [options]
+
+Subcommands:
+  list [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
+      List API keys in the workspace
+  create <name> [--workspace <wsId>] [--role owner|admin|editor|viewer] [--scope <scope>...] [--expires-at <iso>] [--json]
+      Create a new workspace API key (prints secret once)
+  revoke <keyId> [--workspace <wsId>] [--json]
+      Revoke an existing workspace API key`;
+
+export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
+  const sub = argv[0];
+  if (!sub || sub === "--help" || sub === "-h" || sub === "help") {
+    process.stdout.write(`${API_KEY_USAGE}\n`);
+    return;
+  }
+
+  if (sub === "list") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      workspace: { type: "string", short: "w" },
+      page: { type: "string" },
+      "page-size": { type: "string" },
+      "sort-order": { type: "string" },
+      all: { type: "boolean" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${API_KEY_USAGE}\n`);
+      return;
+    }
+
+    const paginationParams: ListPaginationParams = {
+      ...(parsed.strings.page
+        ? { page: parsePositiveInt(parsed.strings.page, "page") }
+        : {}),
+      pageSize: parsed.strings["page-size"]
+        ? parsePositiveInt(parsed.strings["page-size"], "page-size")
+        : 100,
+      ...(parsed.strings["sort-order"]
+        ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
+        : {}),
+    };
+
+    const config = await loadConfig();
+    const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
+    const client = new OkfKbClient(config);
+    const { apiKeys, pagination } = parsed.booleans.all
+      ? {
+          apiKeys: await client.listApiKeys(workspaceId),
+          pagination: undefined,
+        }
+      : await client.listApiKeysPage(workspaceId, paginationParams);
+
+    if (parsed.booleans.json) {
+      printJson({
+        workspaceId,
+        apiKeys,
+        ...(pagination ? { pagination } : {}),
+      });
+      return;
+    }
+
+    if (apiKeys.length === 0) {
+      process.stdout.write(`No API keys in workspace ${workspaceId}.\n`);
+      if (pagination) {
+        process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+      }
+      return;
+    }
+
+    const rows = apiKeys.map((key) => [
+      key.id,
+      key.name,
+      key.prefix,
+      key.role,
+      key.revokedAt ? "revoked" : "active",
+      key.lastUsedAt ?? "-",
+      key.expiresAt ?? "-",
+    ]);
+    process.stdout.write(
+      `${formatTable(["ID", "NAME", "PREFIX", "ROLE", "STATUS", "LAST USED", "EXPIRES"], rows)}\n`,
+    );
+    if (pagination) {
+      process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
+    }
+    return;
+  }
+
+  if (sub === "create") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      workspace: { type: "string", short: "w" },
+      role: { type: "string", short: "r" },
+      scope: { type: "string", multiple: true },
+      "expires-at": { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${API_KEY_USAGE}\n`);
+      return;
+    }
+
+    const name = parsed.positionals.join(" ").trim();
+    if (!name) {
+      throw new CliError(`API key name is required.\n\n${API_KEY_USAGE}`);
+    }
+
+    const rawRole = parsed.strings.role;
+    const roleParsed = rawRole ? RbacRoleSchema.safeParse(rawRole) : undefined;
+    if (roleParsed && !roleParsed.success) {
+      throw new CliError(
+        `Invalid --role "${rawRole}". Expected owner, admin, editor, or viewer.`,
+      );
+    }
+
+    const scopes = parsed.multiStrings.scope?.filter(
+      (s) => s.trim().length > 0,
+    );
+
+    const config = await loadConfig();
+    const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
+    const client = new OkfKbClient(config);
+    const created = await client.createApiKey(workspaceId, {
+      name,
+      ...(roleParsed?.success ? { role: roleParsed.data } : {}),
+      ...(scopes && scopes.length > 0 ? { scopes } : {}),
+      ...(parsed.strings["expires-at"]?.trim()
+        ? { expiresAt: parsed.strings["expires-at"].trim() }
+        : {}),
+    });
+
+    if (parsed.booleans.json) {
+      printJson(created);
+      return;
+    }
+
+    process.stdout.write(
+      [
+        `Created API key ${created.apiKey.name} (${created.apiKey.id})`,
+        `  Workspace: ${created.apiKey.workspaceId}`,
+        `  Role:      ${created.apiKey.role}`,
+        `  Prefix:    ${created.apiKey.prefix}`,
+        `  Secret:    ${created.secretKey}`,
+        `  Note:      Save this secret now; it will not be shown again.`,
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "revoke") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      workspace: { type: "string", short: "w" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${API_KEY_USAGE}\n`);
+      return;
+    }
+
+    const keyId = parsed.positionals[0]?.trim();
+    if (!keyId) {
+      throw new CliError(`API key ID is required.\n\n${API_KEY_USAGE}`);
+    }
+
+    const config = await loadConfig();
+    const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
+    const client = new OkfKbClient(config);
+    const result = await client.revokeApiKey(workspaceId, keyId);
+
+    if (parsed.booleans.json) {
+      printJson({ workspaceId, keyId, ...result });
+      return;
+    }
+
+    process.stdout.write(
+      `Revoked API key ${keyId} in workspace ${workspaceId}.\n`,
+    );
+    return;
+  }
+
+  throw new CliError(`Unknown api-key subcommand: ${sub}\n\n${API_KEY_USAGE}`);
+}
 
 export async function workspaceCommand(argv: readonly string[]): Promise<void> {
   const sub = argv[0];
@@ -32,11 +222,17 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
     return;
   }
 
+  if (sub === "api-key") {
+    await apiKeyCommand(argv.slice(1));
+    return;
+  }
+
   if (sub === "list") {
     const parsed = parseCliArgs(argv.slice(1), {
       page: { type: "string" },
       "page-size": { type: "string" },
       "sort-order": { type: "string" },
+      all: { type: "boolean" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     });
@@ -49,14 +245,9 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
       ...(parsed.strings.page
         ? { page: parsePositiveInt(parsed.strings.page, "page") }
         : {}),
-      ...(parsed.strings["page-size"]
-        ? {
-            pageSize: parsePositiveInt(
-              parsed.strings["page-size"],
-              "page-size",
-            ),
-          }
-        : {}),
+      pageSize: parsed.strings["page-size"]
+        ? parsePositiveInt(parsed.strings["page-size"], "page-size")
+        : 100,
       ...(parsed.strings["sort-order"]
         ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
         : {}),
@@ -64,8 +255,9 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
 
     const config = await loadConfig();
     const client = new OkfKbClient(config);
-    const { workspaces, pagination } =
-      await client.listWorkspacesPage(paginationParams);
+    const { workspaces, pagination } = parsed.booleans.all
+      ? { workspaces: await client.listWorkspaces(), pagination: undefined }
+      : await client.listWorkspacesPage(paginationParams);
 
     if (parsed.booleans.json) {
       printJson({
@@ -178,7 +370,13 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
     });
 
     if (parsed.booleans.json) {
-      printJson({ workspace: match, config: updated.config });
+      printJson({
+        workspace: match,
+        config: {
+          ...updated.config,
+          apiKey: maskSecret(updated.config.apiKey),
+        },
+      });
       return;
     }
 

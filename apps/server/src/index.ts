@@ -26,7 +26,21 @@ if (config.serverRole !== "worker") {
   httpServer = Bun.serve({
     ...(config.host ? { hostname: config.host } : {}),
     port: config.workerHealthPort,
-    fetch: runtime.app.fetch,
+    fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/health" || pathname.startsWith("/health/")) {
+        return runtime.app.fetch(request);
+      }
+      return Response.json(
+        {
+          error: {
+            code: "not_found",
+            message: `Route not found: ${request.method} ${pathname}`,
+          },
+        },
+        { status: 404 },
+      );
+    },
     idleTimeout: 30,
   });
   runtime.logger.info("worker_started", {

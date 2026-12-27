@@ -17,6 +17,7 @@ export interface McpInstallOptions {
   dryRun?: boolean;
   project?: string;
   serverName?: string;
+  kbId?: string;
 }
 
 export interface McpInstallPlan {
@@ -26,6 +27,7 @@ export interface McpInstallPlan {
   configPath: string;
   endpointUrl: string;
   serverName: string;
+  kbId?: string;
   existed: boolean;
   changed: boolean;
   content: string;
@@ -91,12 +93,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function buildMcpHeaders(
+  apiKey: string,
+  kbId?: string,
+): Record<string, string> {
+  return {
+    Authorization: `Bearer ${apiKey}`,
+    ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
+  };
+}
+
+function buildJsonServerEntry(
+  target: McpInstallTarget,
+  endpointUrl: string,
+  headers: Record<string, string>,
+): Record<string, unknown> {
+  if (target === "antigravity") {
+    return { serverUrl: endpointUrl, headers };
+  }
+  if (target === "cursor") {
+    return { url: endpointUrl, headers };
+  }
+  return {
+    type: "http",
+    url: endpointUrl,
+    headers,
+  };
+}
+
 function mergeJsonMcpConfig(
+  target: McpInstallTarget,
   existingRaw: string | null,
   configPath: string,
   serverName: string,
   endpointUrl: string,
-  apiKey: string,
+  headers: Record<string, string>,
 ): string {
   let root: Record<string, unknown> = {};
   if (existingRaw && existingRaw.trim().length > 0) {
@@ -123,13 +154,7 @@ function mergeJsonMcpConfig(
     );
   }
 
-  const entry = {
-    type: "http",
-    url: endpointUrl,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
-  };
+  const entry = buildJsonServerEntry(target, endpointUrl, headers);
 
   const merged: Record<string, unknown> = {
     ...root,
@@ -158,13 +183,16 @@ function mergeCodexTomlConfig(
   existingRaw: string | null,
   serverName: string,
   endpointUrl: string,
-  apiKey: string,
+  headers: Record<string, string>,
 ): string {
   const key = tomlKeySegment(serverName);
+  const headerPairs = Object.entries(headers)
+    .map(([k, v]) => `${tomlKeySegment(k)} = ${tomlString(v)}`)
+    .join(", ");
   const block = [
     `[mcp_servers.${key}]`,
     `url = ${tomlString(endpointUrl)}`,
-    `http_headers = { Authorization = ${tomlString(`Bearer ${apiKey}`)} }`,
+    `http_headers = { ${headerPairs} }`,
   ].join("\n");
 
   if (!existingRaw || existingRaw.trim().length === 0) {
@@ -216,19 +244,25 @@ export async function planMcpInstall(
     options.project ? spec.projectRelativePath : spec.userRelativePath,
   );
   const serverName = options.serverName?.trim() || "okf-kb";
-  const endpointUrl = `${config.serverUrl.replace(/\/+$/u, "")}/mcp`;
+  const kbId = options.kbId?.trim() || undefined;
+  const baseEndpoint = `${config.serverUrl.replace(/\/+$/u, "")}/mcp`;
+  const endpointUrl = kbId
+    ? `${baseEndpoint}?kbId=${encodeURIComponent(kbId)}`
+    : baseEndpoint;
+  const headers = buildMcpHeaders(config.apiKey, kbId);
   const existing = await readExistingText(configPath);
 
   const content =
     spec.format === "json"
       ? mergeJsonMcpConfig(
+          target,
           existing,
           configPath,
           serverName,
           endpointUrl,
-          config.apiKey,
+          headers,
         )
-      : mergeCodexTomlConfig(existing, serverName, endpointUrl, config.apiKey);
+      : mergeCodexTomlConfig(existing, serverName, endpointUrl, headers);
 
   return {
     target,
@@ -237,6 +271,7 @@ export async function planMcpInstall(
     configPath,
     endpointUrl,
     serverName,
+    ...(kbId ? { kbId } : {}),
     existed: existing !== null,
     changed: existing !== content,
     content,

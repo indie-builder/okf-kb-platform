@@ -19,8 +19,19 @@ import type {
   WikiPlan,
 } from "./types.js";
 
+export type WikiCompilerRunOptions = CompileKnowledgeBaseOptions & {
+  compileMode?: "full" | "incremental";
+  force?: boolean;
+  targetSourceIds?: string[];
+  changedSourceIds?: string[];
+  driftPages?: string[];
+  driftSummary?: string[];
+  protectedVerifiedPages?: string[];
+  existingPageTitles?: Record<string, string>;
+};
+
 function resolveCompilerMode(
-  options: CompileKnowledgeBaseOptions,
+  options: WikiCompilerRunOptions,
 ): WikiCompilerMode {
   if (options.mode === "fallback") {
     return "template-fallback";
@@ -62,18 +73,39 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
+function matchesSourceIdSet(
+  sourceId: string,
+  targetSet: ReadonlySet<string>,
+): boolean {
+  if (targetSet.has(sourceId)) return true;
+  const separatorIndex = sourceId.indexOf("::");
+  if (separatorIndex > 0) {
+    return targetSet.has(sourceId.slice(0, separatorIndex));
+  }
+  return false;
+}
+
 function buildPlannerSystemPrompt(
-  options: CompileKnowledgeBaseOptions,
+  options: WikiCompilerRunOptions,
+  protectedPages: ReadonlySet<string>,
 ): string {
   const maxPages = options.maxPages ?? 12;
+  const isIncremental = options.compileMode === "incremental";
   return [
     "You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.",
     "Inspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.",
-    "Design a clean, non-overlapping concept graph of Markdown pages (at most " +
-      `${maxPages} pages) that always includes quickstart.md as the top-level orientation-guide.`,
+    isIncremental
+      ? `This is an INCREMENTAL compilation run (at most ${maxPages} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.`
+      : "Design a clean, non-overlapping concept graph of Markdown pages (at most " +
+        `${maxPages} pages) that always includes quickstart.md as the top-level orientation-guide.`,
     "Organize topic pages under concise category folders such as architecture/, concepts/, workflows/, guides/, or topics/.",
     "Assign every planned page concrete seedSourceIds and relatedPages for cross-linking.",
     "You are strictly read-only over pages. Call submit_plan exactly once when your plan is ready.",
+    ...(protectedPages.size > 0
+      ? [
+          `Do NOT plan or overwrite these human-verified pages: ${[...protectedPages].join(", ")}.`,
+        ]
+      : []),
     ...(options.language
       ? [`Author all titles and summaries in language: ${options.language}.`]
       : []),
@@ -175,7 +207,7 @@ async function consumeSdkQuery(
 }
 
 async function compileWithClaudeSdk(
-  options: CompileKnowledgeBaseOptions,
+  options: WikiCompilerRunOptions,
 ): Promise<CompileKnowledgeBaseResult> {
   const mode: WikiCompilerMode = "claude-agent-sdk";
   const env = options.anthropicApiKey
@@ -189,6 +221,18 @@ async function compileWithClaudeSdk(
   });
 
   const sources = await options.ports.listSources();
+  const existingPages = (await options.ports.listExistingPages()).map(
+    normalizeWikiPagePath,
+  );
+  const existingSet = new Set(existingPages);
+  const isIncremental =
+    options.compileMode === "incremental" && existingPages.length > 0;
+  const protectedPages = options.force
+    ? new Set<string>()
+    : new Set(
+        (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
+      );
+
   let submittedPlan: WikiPlan | null = null;
 
   const plannerServer = createWikiPlannerMcpServer(options.ports, {
@@ -201,7 +245,31 @@ async function compileWithClaudeSdk(
     `Knowledge base name: ${options.kbName}`,
     ...(options.kbDescription ? [`Description: ${options.kbDescription}`] : []),
     ...(options.kbMode ? [`Knowledge base mode: ${options.kbMode}`] : []),
+    `Compile mode: ${isIncremental ? "incremental" : "full"}`,
     `Ingested source count: ${sources.length}`,
+    `Existing page count: ${existingPages.length}`,
+    ...(options.targetSourceIds && options.targetSourceIds.length > 0
+      ? [`Target source IDs: ${options.targetSourceIds.join(", ")}`]
+      : []),
+    ...(options.changedSourceIds && options.changedSourceIds.length > 0
+      ? [`Changed/new source IDs: ${options.changedSourceIds.join(", ")}`]
+      : []),
+    ...(options.driftPages && options.driftPages.length > 0
+      ? [`Pages with claim drift: ${options.driftPages.join(", ")}`]
+      : []),
+    ...(options.driftSummary && options.driftSummary.length > 0
+      ? [
+          `Drift issues:\n${options.driftSummary
+            .slice(0, 20)
+            .map((line) => `- ${line}`)
+            .join("\n")}`,
+        ]
+      : []),
+    ...(protectedPages.size > 0
+      ? [
+          `Protected human-verified pages (do not overwrite): ${[...protectedPages].join(", ")}`,
+        ]
+      : []),
     "Inspect the sources and existing pages, then call submit_plan with the finalized wiki plan.",
   ].join("\n");
 
@@ -217,7 +285,7 @@ async function compileWithClaudeSdk(
     persistSession: false,
     settingSources: [],
     maxTurns: options.plannerMaxTurns ?? 12,
-    systemPrompt: buildPlannerSystemPrompt(options),
+    systemPrompt: buildPlannerSystemPrompt(options, protectedPages),
     ...(options.model ? { model: options.model } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.abortController
@@ -230,10 +298,43 @@ async function compileWithClaudeSdk(
     throw new Error("Wiki planner agent finished without calling submit_plan");
   }
 
-  const ensured = ensureQuickstartInPlan(submittedPlan, options, sources);
+  const rawPlan = submittedPlan as WikiPlan;
+  const filteredPages = rawPlan.pages.filter(
+    (page) => !protectedPages.has(normalizeWikiPagePath(page.path)),
+  );
+  const basePlan: WikiPlan = {
+    summary: rawPlan.summary,
+    pages: filteredPages,
+  };
+  const shouldEnsureQuickstart =
+    (!isIncremental || !existingSet.has("quickstart.md")) &&
+    !protectedPages.has("quickstart.md");
+  const ensured = shouldEnsureQuickstart
+    ? ensureQuickstartInPlan(basePlan, options, sources)
+    : {
+        plan: basePlan,
+        changed: filteredPages.length !== rawPlan.pages.length,
+      };
   const plan = ensured.plan;
-  if (ensured.changed) {
+  if (ensured.changed || filteredPages.length !== rawPlan.pages.length) {
     await options.ports.submitPlan(plan);
+  }
+
+  if (plan.pages.length === 0) {
+    await emitProgress(options, {
+      phase: "complete",
+      mode,
+      totalPages: 0,
+      completedPages: 0,
+      message: "Incremental compile skipped: no affected unprotected pages",
+    });
+    return {
+      mode,
+      plan,
+      pages: [],
+      completedCount: 0,
+      failedCount: 0,
+    };
   }
 
   const totalPages = plan.pages.length;
@@ -603,7 +704,7 @@ function deriveClaimsFromSections(
 }
 
 async function compileWithTemplateFallback(
-  options: CompileKnowledgeBaseOptions,
+  options: WikiCompilerRunOptions,
 ): Promise<CompileKnowledgeBaseResult> {
   const mode: WikiCompilerMode = "template-fallback";
 
@@ -614,13 +715,28 @@ async function compileWithTemplateFallback(
   });
 
   const sources = await options.ports.listSources();
-  await options.ports.listExistingPages();
+  const existingPages = (await options.ports.listExistingPages()).map(
+    normalizeWikiPagePath,
+  );
+  const existingSet = new Set(existingPages);
+  const isIncremental =
+    options.compileMode === "incremental" && existingPages.length > 0;
+  const protectedPages = options.force
+    ? new Set<string>()
+    : new Set(
+        (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
+      );
+  const targetSourceSet = new Set(options.targetSourceIds ?? []);
+  const changedSourceSet = new Set(options.changedSourceIds ?? []);
+  const driftPageSet = new Set(
+    (options.driftPages ?? []).map(normalizeWikiPagePath),
+  );
 
   const maxTopicPages = Math.max(0, (options.maxPages ?? 25) - 1);
-  const selectedSources = sources.slice(0, maxTopicPages);
+  const candidateSources = sources.slice(0, maxTopicPages);
   const usedPaths = new Set<string>(["quickstart.md"]);
 
-  const topicEntries = selectedSources.map((source, index) => {
+  const allTopicEntries = candidateSources.map((source, index) => {
     const folder = source.kind === "git" ? "code" : "topics";
     const baseSlug = slugifySegment(
       source.title || source.path || source.id,
@@ -645,29 +761,84 @@ async function compileWithTemplateFallback(
     return { source, planned };
   });
 
-  const topicPaths = topicEntries.map((entry) => entry.planned.path);
-  topicEntries.forEach((entry, index) => {
-    const peerPaths = topicPaths
+  const allTopicPaths = allTopicEntries.map((entry) => entry.planned.path);
+  allTopicEntries.forEach((entry, index) => {
+    const peerPaths = allTopicPaths
       .filter((candidate, candidateIndex) => candidateIndex !== index)
       .slice(0, 4);
     entry.planned.relatedPages = ["quickstart.md", ...peerPaths];
   });
+
+  const topicEntries = allTopicEntries.filter(({ source, planned }) => {
+    if (protectedPages.has(planned.path)) return false;
+    if (targetSourceSet.size > 0) {
+      return (
+        matchesSourceIdSet(source.id, targetSourceSet) ||
+        driftPageSet.has(planned.path)
+      );
+    }
+    if (isIncremental) {
+      return (
+        matchesSourceIdSet(source.id, changedSourceSet) ||
+        driftPageSet.has(planned.path) ||
+        !existingSet.has(planned.path)
+      );
+    }
+    return true;
+  });
+
+  const selectedSources = topicEntries.map((entry) => entry.source);
+  const includeQuickstart =
+    !protectedPages.has("quickstart.md") &&
+    (!isIncremental ||
+      topicEntries.length > 0 ||
+      driftPageSet.has("quickstart.md") ||
+      !existingSet.has("quickstart.md"));
 
   const quickstartPlan: PlannedPage = {
     path: "quickstart.md",
     title: `${options.kbName} Quickstart`,
     type: "orientation-guide",
     purpose: `Orientation guide and knowledge map for ${options.kbName}.`,
-    seedSourceIds: selectedSources.map((source) => source.id),
-    relatedPages: topicPaths,
+    seedSourceIds: candidateSources.map((source) => source.id),
+    relatedPages: Array.from(
+      new Set([
+        ...allTopicPaths,
+        ...existingPages.filter((p) => p !== "quickstart.md"),
+      ]),
+    ),
   };
 
+  const plannedPages = [
+    ...(includeQuickstart ? [quickstartPlan] : []),
+    ...topicEntries.map((entry) => entry.planned),
+  ];
+
   const plan: WikiPlan = {
-    summary: `Deterministic OKF v0.3 wiki plan covering ${selectedSources.length} source(s) across ${topicEntries.length + 1} page(s).`,
-    pages: [quickstartPlan, ...topicEntries.map((entry) => entry.planned)],
+    summary: isIncremental
+      ? `Deterministic incremental OKF v0.3 wiki plan updating ${plannedPages.length} affected page(s).`
+      : `Deterministic OKF v0.3 wiki plan covering ${selectedSources.length} source(s) across ${plannedPages.length} page(s).`,
+    pages: plannedPages,
   };
 
   await options.ports.submitPlan(plan);
+
+  if (plannedPages.length === 0) {
+    await emitProgress(options, {
+      phase: "complete",
+      mode,
+      totalPages: 0,
+      completedPages: 0,
+      message: "Incremental compile skipped: no affected unprotected pages",
+    });
+    return {
+      mode,
+      plan,
+      pages: [],
+      completedCount: 0,
+      failedCount: 0,
+    };
+  }
 
   const totalPages = plan.pages.length;
   let completedPages = 0;
@@ -810,109 +981,139 @@ async function compileWithTemplateFallback(
     },
   );
 
-  let quickstartOutcome: CompiledPageOutcome;
-  try {
-    await options.ports.inspectClaims("quickstart.md");
-    const description =
-      options.kbDescription?.trim() ||
-      `Orientation guide and grounded concept map for ${options.kbName}.`;
+  let quickstartOutcome: CompiledPageOutcome | null = null;
+  if (includeQuickstart) {
+    try {
+      await options.ports.inspectClaims("quickstart.md");
+      const description =
+        options.kbDescription?.trim() ||
+        `Orientation guide and grounded concept map for ${options.kbName}.`;
 
-    const frontmatter = buildOkfFrontmatter({
-      type: "orientation-guide",
-      title: quickstartPlan.title,
-      description: summarizeParagraph(description, 160),
-      tags: ["quickstart", "orientation", options.kbMode ?? "docs"],
-    });
-
-    const mapLines =
-      topicEntries.length > 0
-        ? topicEntries.map(({ planned }) => {
-            const meta = topicSummaries.get(planned.path);
-            const suffix = meta?.description ? ` — ${meta.description}` : "";
-            return `- [${planned.title}](${relativeMarkdownLink("quickstart.md", planned.path)})${suffix}`;
-          })
-        : [
-            "- No source documents have been ingested yet. Upload documents or connect a repository and recompile.",
-          ];
-
-    const sourceLines =
-      selectedSources.length > 0
-        ? selectedSources.map((source) => {
-            const ref = formatEvidenceUri(source, 1, 20);
-            return `- **${source.title}** (\`${source.kind}\`): \`${ref}\``;
-          })
-        : ["- None"];
-
-    const quickstartMarkdown = [
-      frontmatter,
-      "",
-      `# ${quickstartPlan.title}`,
-      "",
-      "## Overview",
-      "",
-      description,
-      "",
-      "## Knowledge Map",
-      "",
-      ...mapLines,
-      "",
-      "## Indexed Sources",
-      "",
-      ...sourceLines,
-      "",
-    ].join("\n");
-
-    const quickstartClaims: ProposedClaim[] = topicEntries
-      .slice(0, 8)
-      .map(({ source, planned }) => {
-        const meta = topicSummaries.get(planned.path);
-        return {
-          statement: `${options.kbName} documents "${planned.title}" in ${planned.path} grounded in source ${source.title}.`,
-          evidence: [
-            {
-              resource: meta?.evidenceUri ?? formatEvidenceUri(source, 1, 20),
-              excerpt: meta?.description,
-            },
-          ],
-        };
+      const frontmatter = buildOkfFrontmatter({
+        type: "orientation-guide",
+        title: quickstartPlan.title,
+        description: summarizeParagraph(description, 160),
+        tags: ["quickstart", "orientation", options.kbMode ?? "docs"],
       });
 
-    await options.ports.writePage("quickstart.md", quickstartMarkdown);
-    await options.ports.submitPage({
-      path: "quickstart.md",
-      summary: `Compiled orientation guide for ${options.kbName}`,
-      claims: quickstartClaims,
-    });
+      const knownPageEntries = new Map<
+        string,
+        { title: string; suffix: string }
+      >();
+      for (const existingPath of existingPages) {
+        if (existingPath === "quickstart.md") continue;
+        const fallbackTitle =
+          options.existingPageTitles?.[existingPath] ??
+          path.posix.basename(existingPath, ".md");
+        knownPageEntries.set(existingPath, {
+          title: fallbackTitle,
+          suffix: "",
+        });
+      }
+      for (const { planned } of allTopicEntries) {
+        const meta = topicSummaries.get(planned.path);
+        const suffix = meta?.description ? ` — ${meta.description}` : "";
+        if (
+          existingSet.has(planned.path) ||
+          topicSummaries.has(planned.path) ||
+          !isIncremental
+        ) {
+          knownPageEntries.set(planned.path, { title: planned.title, suffix });
+        }
+      }
 
-    completedPages += 1;
-    await emitProgress(options, {
-      phase: "generating",
-      mode,
-      totalPages,
-      completedPages,
-      currentPage: "quickstart.md",
-      message: `Compiled quickstart.md (${completedPages}/${totalPages})`,
-    });
+      const mapLines =
+        knownPageEntries.size > 0
+          ? [...knownPageEntries.entries()].map(
+              ([pagePath, info]) =>
+                `- [${info.title}](${relativeMarkdownLink("quickstart.md", pagePath)})${info.suffix}`,
+            )
+          : [
+              "- No source documents have been ingested yet. Upload documents or connect a repository and recompile.",
+            ];
 
-    quickstartOutcome = {
-      path: "quickstart.md",
-      title: quickstartPlan.title,
-      status: "completed",
-      claimsSubmitted: quickstartClaims.length,
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    completedPages += 1;
-    quickstartOutcome = {
-      path: "quickstart.md",
-      title: quickstartPlan.title,
-      status: "failed",
-      claimsSubmitted: 0,
-      error: message,
-    };
+      const sourceLines =
+        candidateSources.length > 0
+          ? candidateSources.map((source) => {
+              const ref = formatEvidenceUri(source, 1, 20);
+              return `- **${source.title}** (\`${source.kind}\`): \`${ref}\``;
+            })
+          : ["- None"];
+
+      const quickstartMarkdown = [
+        frontmatter,
+        "",
+        `# ${quickstartPlan.title}`,
+        "",
+        "## Overview",
+        "",
+        description,
+        "",
+        "## Knowledge Map",
+        "",
+        ...mapLines,
+        "",
+        "## Indexed Sources",
+        "",
+        ...sourceLines,
+        "",
+      ].join("\n");
+
+      const quickstartClaims: ProposedClaim[] = topicEntries
+        .slice(0, 8)
+        .map(({ source, planned }) => {
+          const meta = topicSummaries.get(planned.path);
+          return {
+            statement: `${options.kbName} documents "${planned.title}" in ${planned.path} grounded in source ${source.title}.`,
+            evidence: [
+              {
+                resource: meta?.evidenceUri ?? formatEvidenceUri(source, 1, 20),
+                excerpt: meta?.description,
+              },
+            ],
+          };
+        });
+
+      await options.ports.writePage("quickstart.md", quickstartMarkdown);
+      await options.ports.submitPage({
+        path: "quickstart.md",
+        summary: `Compiled orientation guide for ${options.kbName}`,
+        claims: quickstartClaims,
+      });
+
+      completedPages += 1;
+      await emitProgress(options, {
+        phase: "generating",
+        mode,
+        totalPages,
+        completedPages,
+        currentPage: "quickstart.md",
+        message: `Compiled quickstart.md (${completedPages}/${totalPages})`,
+      });
+
+      quickstartOutcome = {
+        path: "quickstart.md",
+        title: quickstartPlan.title,
+        status: "completed",
+        claimsSubmitted: quickstartClaims.length,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      completedPages += 1;
+      quickstartOutcome = {
+        path: "quickstart.md",
+        title: quickstartPlan.title,
+        status: "failed",
+        claimsSubmitted: 0,
+        error: message,
+      };
+    }
   }
 
-  const orderedOutcomes = [quickstartOutcome, ...topicOutcomes];
+  const orderedOutcomes = [
+    ...(quickstartOutcome ? [quickstartOutcome] : []),
+    ...topicOutcomes,
+  ];
   const completedCount = orderedOutcomes.filter(
     (item) => item.status === "completed",
   ).length;
@@ -944,7 +1145,7 @@ async function compileWithTemplateFallback(
 }
 
 export async function compileKnowledgeBaseWithAgent(
-  options: CompileKnowledgeBaseOptions,
+  options: WikiCompilerRunOptions,
 ): Promise<CompileKnowledgeBaseResult> {
   const mode = resolveCompilerMode(options);
   try {

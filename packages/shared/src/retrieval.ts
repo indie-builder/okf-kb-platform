@@ -33,7 +33,7 @@ export const KbSearchRequestSchema = z.object({
 export type KbSearchRequest = z.infer<typeof KbSearchRequestSchema>;
 
 export const KbSearchResultSchema = z.object({
-  kind: z.literal("section"),
+  kind: z.enum(["section", "source_chunk"]),
   kbId: z.string().min(1),
   kbName: z.string().min(1).optional(),
   page: z.string().min(1),
@@ -45,6 +45,8 @@ export const KbSearchResultSchema = z.object({
   content: z.string(),
   score: z.number(),
   sources: z.array(z.string().min(1)).optional(),
+  sourceId: z.string().min(1).optional(),
+  chunkIndex: z.number().int().nonnegative().optional(),
 });
 export type KbSearchResult = z.infer<typeof KbSearchResultSchema>;
 

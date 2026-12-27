@@ -15,7 +15,7 @@ import {
 const DOCTOR_USAGE = `Usage: okfkb doctor [--json]
 
 Runs end-to-end diagnostics for local CLI config, live /health/ready
-(database, redis, docreader), API key authentication, and Remote MCP reachability.
+(database, redis, docreader, objectStore), API key authentication, and Remote MCP reachability.
 
 Exits non-zero if any critical check fails.`;
 
@@ -37,18 +37,25 @@ function formatSubsystem(
   critical: boolean,
 ): DoctorCheck {
   if (check.configured === false) {
+    const infoParts = [
+      ...(check.backend ? [check.backend] : []),
+      check.detail ?? "not configured",
+    ];
     return {
       name,
       status: "skip",
       critical: false,
-      detail: check.detail ?? "not configured",
+      detail: infoParts.join(" — "),
       ...(check.latencyMs !== undefined ? { latencyMs: check.latencyMs } : {}),
     };
   }
 
   const parts = [
     check.ok ? "ok" : "unavailable",
+    ...(check.backend ? [check.backend] : []),
+    ...(check.bucket ? [`bucket=${check.bucket}`] : []),
     ...(check.url ? [check.url] : []),
+    ...(check.endpoint ? [check.endpoint] : []),
     ...(check.detail ? [check.detail] : []),
   ];
 
@@ -143,6 +150,11 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
     checks.push(
       formatSubsystem("docreader", probe.ready.checks.docreader, false),
     );
+    if (probe.ready.checks.objectStore) {
+      checks.push(
+        formatSubsystem("objectStore", probe.ready.checks.objectStore, false),
+      );
+    }
   } catch (error) {
     const info = errorMetadata(error);
     checks.push({

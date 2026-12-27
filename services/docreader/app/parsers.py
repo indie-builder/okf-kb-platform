@@ -9,6 +9,7 @@ import json
 import mimetypes
 import posixpath
 import re
+import shutil
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
@@ -38,6 +39,8 @@ SUPPORTED_FORMATS: list[str] = [
 
 MAX_ZIP_ENTRIES = 4096
 MAX_ZIP_EXPANDED_BYTES = 128 * 1024 * 1024
+MAX_PDF_OCR_PAGES = 20
+PDF_OCR_DPI = 200
 
 CODE_EXTENSIONS: dict[str, str] = {
     ".py": "python",
@@ -854,22 +857,241 @@ def _parse_pptx(filename: str, mime_type: str, content: bytes) -> dict[str, Any]
     return _build_response(filename, mime_type, pages, "pptx:stdlib-xml")
 
 
+def _is_tesseract_available(pytesseract_mod: Any | None) -> bool:
+    if pytesseract_mod is None:
+        return False
+    inner = getattr(pytesseract_mod, "pytesseract", None)
+    cmd = getattr(inner, "tesseract_cmd", "tesseract") or "tesseract"
+    return shutil.which(cmd) is not None or Path(cmd).is_file()
+
+
+def _ocr_pil_image(img: Any, pytesseract_mod: Any) -> str:
+    try:
+        return _clean_markdown(pytesseract_mod.image_to_string(img, lang="chi_sim+eng"))
+    except Exception as exc:
+        if exc.__class__.__name__ == "TesseractNotFoundError":
+            raise
+        try:
+            return _clean_markdown(pytesseract_mod.image_to_string(img, lang="eng"))
+        except Exception:
+            return _clean_markdown(pytesseract_mod.image_to_string(img))
+
+
+def _normalize_pdf_table_rows(raw_rows: list[list[Any]]) -> list[list[str]]:
+    rows = [
+        ["" if cell is None else str(cell).strip() for cell in row]
+        for row in raw_rows
+        if row
+    ]
+    rows = [row for row in rows if any(row)]
+    if not rows:
+        return []
+    width = max(len(row) for row in rows)
+    padded = [row + [""] * (width - len(row)) for row in rows]
+    keep_cols = [col for col in range(width) if any(row[col] for row in padded)]
+    if not keep_cols:
+        return []
+    return [[row[col] for col in keep_cols] for row in padded]
+
+
+def _bbox_center_in_any(
+    bbox: tuple[float, float, float, float],
+    regions: list[tuple[float, float, float, float]],
+    margin: float = 2.0,
+) -> bool:
+    cx = (bbox[0] + bbox[2]) / 2.0
+    cy = (bbox[1] + bbox[3]) / 2.0
+    return any(
+        (rx0 - margin) <= cx <= (rx1 + margin) and (ry0 - margin) <= cy <= (ry1 + margin)
+        for rx0, ry0, rx1, ry1 in regions
+    )
+
+
+def _compute_pdf_body_font_size(
+    non_table_counts: dict[float, int],
+    all_counts: dict[float, int],
+) -> float | None:
+    counts = non_table_counts if len(non_table_counts) > 1 else all_counts
+    if not counts:
+        return None
+    return max(counts.items(), key=lambda item: (item[1], -item[0]))[0]
+
+
+def _format_pdf_text_run(
+    lines: list[tuple[str, float, bool]],
+    body_size: float | None,
+) -> str:
+    text = "\n".join(line_text for line_text, _, _ in lines).strip()
+    if not text or not body_size or body_size <= 0:
+        return text
+    if (
+        len(lines) > 2
+        or len(text) > 160
+        or text.startswith(("#", "- ", "* ", "• ", "|"))
+        or text.endswith((".", "。", ";", "；", ",", "，"))
+    ):
+        return text
+    max_size = max(size for _, size, _ in lines)
+    all_bold = all(is_bold for _, _, is_bold in lines)
+    ratio = max_size / body_size
+    single_line = re.sub(r"\s+", " ", text)
+    if ratio >= 1.6:
+        return f"# {single_line}"
+    if ratio >= 1.25:
+        return f"## {single_line}"
+    if ratio >= 1.12 or (all_bold and ratio >= 1.05):
+        return f"### {single_line}"
+    return text
+
+
+def _parse_pdf_with_pymupdf(doc: Any, fitz_mod: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    pytesseract_mod = _optional_import("pytesseract")
+    pil_image_mod = _optional_import("PIL.Image")
+    ocr_enabled = pil_image_mod is not None and _is_tesseract_available(pytesseract_mod)
+    rgb_colorspace = getattr(fitz_mod, "csRGB", None)
+
+    extracted_pages: list[
+        tuple[
+            list[tuple[float, float, str]],
+            list[tuple[float, float, list[tuple[str, float, bool]]]],
+            Any,
+        ]
+    ] = []
+    non_table_font_counts: dict[float, int] = {}
+    all_font_counts: dict[float, int] = {}
+    table_count = 0
+
+    for page in doc:
+        table_items: list[tuple[float, float, str]] = []
+        table_bboxes: list[tuple[float, float, float, float]] = []
+        if hasattr(page, "find_tables"):
+            try:
+                finder = page.find_tables()
+                for tbl in getattr(finder, "tables", None) or []:
+                    rows = _normalize_pdf_table_rows(tbl.extract() or [])
+                    if len(rows) < 2 or len(rows[0]) < 2:
+                        continue
+                    table_md = _format_markdown_table(rows)
+                    if not table_md:
+                        continue
+                    bbox = tuple(float(v) for v in tbl.bbox)
+                    table_bboxes.append(bbox)
+                    table_items.append((bbox[1], bbox[0], table_md))
+                    table_count += 1
+            except Exception:
+                pass
+
+        text_runs: list[tuple[float, float, list[tuple[str, float, bool]]]] = []
+        page_dict = page.get_text("dict", sort=True)
+        for block in page_dict.get("blocks", []):
+            if block.get("type") != 0:
+                continue
+            current_run: list[tuple[str, float, bool]] = []
+            run_origin: tuple[float, float] | None = None
+            for line in block.get("lines", []):
+                spans = line.get("spans", [])
+                line_text = "".join(span.get("text", "") for span in spans).strip()
+                if not line_text:
+                    continue
+                weighted_chars = 0
+                bold_chars = 0
+                max_span_size = 0.0
+                for span in spans:
+                    span_text = span.get("text", "").strip()
+                    if not span_text:
+                        continue
+                    char_len = len(span_text)
+                    size = round(float(span.get("size", 0.0)), 1)
+                    if size > 0:
+                        all_font_counts[size] = all_font_counts.get(size, 0) + char_len
+                        if size > max_span_size:
+                            max_span_size = size
+                    weighted_chars += char_len
+                    if int(span.get("flags", 0)) & 16:
+                        bold_chars += char_len
+
+                line_bbox = tuple(float(v) for v in line.get("bbox", block.get("bbox", (0.0, 0.0, 0.0, 0.0))))
+                if table_bboxes and _bbox_center_in_any(line_bbox, table_bboxes):
+                    if current_run and run_origin is not None:
+                        text_runs.append((run_origin[0], run_origin[1], current_run))
+                        current_run = []
+                        run_origin = None
+                    continue
+
+                for span in spans:
+                    span_text = span.get("text", "").strip()
+                    size = round(float(span.get("size", 0.0)), 1)
+                    if span_text and size > 0:
+                        non_table_font_counts[size] = non_table_font_counts.get(size, 0) + len(span_text)
+
+                if run_origin is None:
+                    run_origin = (line_bbox[1], line_bbox[0])
+                line_is_bold = weighted_chars > 0 and bold_chars == weighted_chars
+                current_run.append((line_text, max_span_size, line_is_bold))
+
+            if current_run and run_origin is not None:
+                text_runs.append((run_origin[0], run_origin[1], current_run))
+
+        extracted_pages.append((table_items, text_runs, page))
+
+    body_size = _compute_pdf_body_font_size(non_table_font_counts, all_font_counts)
+    pages: list[dict[str, Any]] = []
+    ocr_attempted = 0
+    ocr_applied = 0
+    ocr_skipped_limit = 0
+
+    for idx, (table_items, text_runs, page) in enumerate(extracted_pages, start=1):
+        ordered_items: list[tuple[float, float, str]] = list(table_items)
+        for y0, x0, lines in text_runs:
+            formatted = _format_pdf_text_run(lines, body_size)
+            if formatted:
+                ordered_items.append((y0, x0, formatted))
+        ordered_items.sort(key=lambda item: (round(item[0], 1), round(item[1], 1)))
+        page_text = _clean_markdown("\n\n".join(item[2] for item in ordered_items))
+
+        if not page_text.strip() and ocr_enabled:
+            if ocr_attempted < MAX_PDF_OCR_PAGES:
+                ocr_attempted += 1
+                try:
+                    pixmap_kwargs: dict[str, Any] = {"dpi": PDF_OCR_DPI, "alpha": False}
+                    if rgb_colorspace is not None:
+                        pixmap_kwargs["colorspace"] = rgb_colorspace
+                    pix = page.get_pixmap(**pixmap_kwargs)
+                    pil_img = pil_image_mod.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                    ocr_text = _ocr_pil_image(pil_img, pytesseract_mod)
+                    if ocr_text:
+                        page_text = ocr_text
+                        ocr_applied += 1
+                except Exception:
+                    pass
+            else:
+                ocr_skipped_limit += 1
+
+        pages.append({"page_number": idx, "text": page_text})
+
+    extra: dict[str, Any] = {}
+    if table_count > 0:
+        extra["table_count"] = table_count
+    if ocr_applied > 0:
+        extra["ocr_pages"] = ocr_applied
+    if ocr_skipped_limit > 0:
+        extra["ocr_truncated_pages"] = ocr_skipped_limit
+    return pages, extra
+
+
 def _parse_pdf(filename: str, mime_type: str, content: bytes) -> dict[str, Any]:
     if b"%PDF-" not in content[:1024]:
         raise ValueError("Invalid PDF document header")
-    fitz_mod = _optional_import("fitz")
+    fitz_mod = _optional_import("pymupdf") or _optional_import("fitz")
     pypdf_mod = _optional_import("pypdf")
     if fitz_mod is not None:
         try:
             doc = fitz_mod.open(stream=content, filetype="pdf")
             try:
-                pages = [
-                    {"page_number": idx, "text": _clean_markdown(page.get_text("text") or "")}
-                    for idx, page in enumerate(doc, start=1)
-                ]
+                pages, extra = _parse_pdf_with_pymupdf(doc, fitz_mod)
             finally:
                 doc.close()
-            return _build_response(filename, mime_type, pages, "pdf:pymupdf")
+            return _build_response(filename, mime_type, pages, "pdf:pymupdf", extra_metadata=extra)
         except Exception:
             if pypdf_mod is None:
                 raise
@@ -913,7 +1135,7 @@ def _parse_image(filename: str, mime_type: str, content: bytes) -> dict[str, Any
 
     if img is not None and pytesseract_mod is not None:
         try:
-            extracted = _clean_markdown(pytesseract_mod.image_to_string(img))
+            extracted = _ocr_pil_image(img, pytesseract_mod)
             extra["ocr_available"] = True
             return _build_response(
                 filename,

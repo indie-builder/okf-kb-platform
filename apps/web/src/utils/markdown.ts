@@ -190,36 +190,44 @@ function decodeHtmlEntities(value: string): string {
     .replace(/&#39;/g, "'");
 }
 
+let activeTocSlugs = new Map<string, number>();
+let activeTocItems: MarkdownTocItem[] = [];
+
+const tocRenderer = new Renderer();
+tocRenderer.heading = function ({ tokens, depth }) {
+  const html = this.parser.parseInline(tokens);
+  const plain = html.replace(/<[^>]+>/g, "");
+  const base = slugifyHeading(plain) || `section-${depth}`;
+  const count = activeTocSlugs.get(base) ?? 0;
+  activeTocSlugs.set(base, count + 1);
+  const slug = count === 0 ? base : `${base}-${count}`;
+  if (depth === 2 || depth === 3) {
+    activeTocItems.push({
+      depth,
+      text: decodeHtmlEntities(plain).trim(),
+      slug,
+    });
+  }
+  return "";
+};
+
+const sharedTocMarked = new Marked({
+  gfm: true,
+  breaks: false,
+  renderer: tocRenderer,
+});
+
 export function extractMarkdownToc(markdown: string): MarkdownTocItem[] {
   const body = stripFrontmatter(markdown);
-  const seenSlugs = new Map<string, number>();
-  const items: MarkdownTocItem[] = [];
-  const renderer = new Renderer();
-
-  renderer.heading = function ({ tokens, depth }) {
-    const html = this.parser.parseInline(tokens);
-    const plain = html.replace(/<[^>]+>/g, "");
-    const base = slugifyHeading(plain) || `section-${depth}`;
-    const count = seenSlugs.get(base) ?? 0;
-    seenSlugs.set(base, count + 1);
-    const slug = count === 0 ? base : `${base}-${count}`;
-    if (depth === 2 || depth === 3) {
-      items.push({
-        depth,
-        text: decodeHtmlEntities(plain).trim(),
-        slug,
-      });
-    }
-    return "";
-  };
-
-  const instance = new Marked({
-    gfm: true,
-    breaks: false,
-    renderer,
-  });
-  instance.parse(body, { async: false });
-  return items;
+  activeTocSlugs = new Map();
+  activeTocItems = [];
+  try {
+    sharedTocMarked.parse(body, { async: false });
+    return activeTocItems;
+  } finally {
+    activeTocSlugs = new Map();
+    activeTocItems = [];
+  }
 }
 
 export interface RenderMarkdownOptions {
@@ -265,48 +273,74 @@ function stripDuplicateLeadingBlocks(
   return working;
 }
 
+let activeHtmlSlugs = new Map<string, number>();
+
+const htmlRenderer = new Renderer();
+
+htmlRenderer.html = ({ text }) => escapeHtml(text);
+
+htmlRenderer.heading = function ({ tokens, depth }) {
+  const html = this.parser.parseInline(tokens);
+  const plain = html.replace(/<[^>]+>/g, "");
+  const base = slugifyHeading(plain) || `section-${depth}`;
+  const count = activeHtmlSlugs.get(base) ?? 0;
+  activeHtmlSlugs.set(base, count + 1);
+  const id = count === 0 ? base : `${base}-${count}`;
+  return `<h${depth} id="${escapeHtml(id)}">${html}</h${depth}>\n`;
+};
+
+htmlRenderer.link = function ({ href, title, tokens }) {
+  const label = this.parser.parseInline(tokens);
+  const safeHref = href ?? "";
+  if (!isSafeUrl(safeHref)) return label;
+  const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+  if (/^https?:\/\//i.test(safeHref)) {
+    return `<a href="${escapeHtml(safeHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+  }
+  if (safeHref.startsWith("#")) {
+    return `<a href="${escapeHtml(safeHref)}"${titleAttr} data-section-href="${escapeHtml(safeHref.slice(1))}">${label}</a>`;
+  }
+  return `<a href="${escapeHtml(safeHref)}"${titleAttr} class="wiki-link" data-wiki-href="${escapeHtml(safeHref)}">${label}</a>`;
+};
+
+htmlRenderer.image = ({ href, title, text }) => {
+  const safeHref = href ?? "";
+  if (!isSafeUrl(safeHref)) return escapeHtml(text || "");
+  const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+  return `<img src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || "")}"${titleAttr} loading="lazy" />`;
+};
+
+htmlRenderer.code = ({ text, lang }) => {
+  const normalizedLang =
+    (lang ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  if (normalizedLang === "mermaid") {
+    return `<div class="md-mermaid-block" data-mermaid-block data-show-source="false"><div class="md-mermaid-header"><span>mermaid</span><span class="md-code-actions"><button type="button" class="md-code-copy" data-toggle-mermaid>查看源码</button><button type="button" class="md-code-copy" data-copy-code>复制</button></span></div><div class="md-mermaid-diagram"></div><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+  }
+  const langLabel = normalizedLang || "text";
+  const langClass = normalizedLang
+    ? ` class="language-${escapeHtml(normalizedLang)}"`
+    : "";
+  return `<div class="md-code-block"><div class="md-code-header"><span>${escapeHtml(langLabel)}</span><button type="button" class="md-code-copy" data-copy-code>复制</button></div><pre><code${langClass}>${escapeHtml(text)}</code></pre></div>\n`;
+};
+
+const sharedHtmlMarked = new Marked({
+  gfm: true,
+  breaks: false,
+  renderer: htmlRenderer,
+});
+
 export function renderMarkdownHtml(
   markdown: string,
   options?: RenderMarkdownOptions,
 ): string {
   const body = stripDuplicateLeadingBlocks(stripFrontmatter(markdown), options);
-  const seenSlugs = new Map<string, number>();
-  const renderer = new Renderer();
-
-  renderer.html = ({ text }) => escapeHtml(text);
-
-  renderer.heading = function ({ tokens, depth }) {
-    const html = this.parser.parseInline(tokens);
-    const plain = html.replace(/<[^>]+>/g, "");
-    const base = slugifyHeading(plain) || `section-${depth}`;
-    const count = seenSlugs.get(base) ?? 0;
-    seenSlugs.set(base, count + 1);
-    const id = count === 0 ? base : `${base}-${count}`;
-    return `<h${depth} id="${escapeHtml(id)}">${html}</h${depth}>\n`;
-  };
-
-  renderer.link = function ({ href, title, tokens }) {
-    const label = this.parser.parseInline(tokens);
-    const safeHref = href ?? "";
-    if (!isSafeUrl(safeHref)) return label;
-    const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-    if (/^https?:\/\//i.test(safeHref)) {
-      return `<a href="${escapeHtml(safeHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
-    }
-    if (safeHref.startsWith("#")) {
-      return `<a href="${escapeHtml(safeHref)}"${titleAttr} data-section-href="${escapeHtml(safeHref.slice(1))}">${label}</a>`;
-    }
-    return `<a href="${escapeHtml(safeHref)}"${titleAttr} class="wiki-link" data-wiki-href="${escapeHtml(safeHref)}">${label}</a>`;
-  };
-
-  const instance = new Marked({
-    gfm: true,
-    breaks: false,
-    renderer,
-  });
-
-  const output = instance.parse(body);
-  return typeof output === "string" ? output : "";
+  activeHtmlSlugs = new Map();
+  try {
+    const output = sharedHtmlMarked.parse(body, { async: false });
+    return typeof output === "string" ? output : "";
+  } finally {
+    activeHtmlSlugs = new Map();
+  }
 }
 
 export function normalizeWikiPath(path: string): string {

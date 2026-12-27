@@ -13,7 +13,14 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { listPages, listSources, readKbSections, searchKb } from "@/api";
 import {
   PageHeader,
@@ -157,6 +164,45 @@ function deriveStarterQueries(pages: OkfPageSummary[]): string[] {
   return out.slice(0, 6);
 }
 
+function extractHighlightTerms(query: string): string[] {
+  const cleaned = query.trim();
+  if (!cleaned) return [];
+  const rawTokens = cleaned.split(/\s+/).filter(Boolean);
+  const terms = new Set<string>();
+  for (const token of rawTokens) {
+    if (token.length >= 1) terms.add(token);
+  }
+  return Array.from(terms).sort((a, b) => b.length - a.length);
+}
+
+function renderHighlightedSnippet(text: string, query: string): ReactNode {
+  const terms = extractHighlightTerms(query);
+  if (terms.length === 0) return text;
+  const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const regex = new RegExp(`(${escaped.join("|")})`, "gi");
+  const parts = text.split(regex);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={`${idx}-${part}`}
+        className="rounded bg-[#FEF08A] px-0.5 font-medium text-[#0F0F10]"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 export function KbSearchLabView({
   config,
   workspace,
@@ -164,11 +210,13 @@ export function KbSearchLabView({
   onOpenInWiki,
 }: KbSearchLabViewProps) {
   const [query, setQuery] = useState("");
+  const [executedQuery, setExecutedQuery] = useState("");
   const [searchMode, setSearchMode] = useState<KbSearchMode>("bm25");
   const [resultLimit, setResultLimit] = useState<number>(10);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<KbSearchResult[]>([]);
   const [totalHits, setTotalHits] = useState<number | null>(null);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const [pages, setPages] = useState<OkfPageSummary[]>([]);
@@ -182,10 +230,20 @@ export function KbSearchLabView({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<KbReadResponse | null>(null);
 
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const searchSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
+  const resultsListRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     let active = true;
+    searchAbortRef.current?.abort();
+    previewAbortRef.current?.abort();
     setResults([]);
     setTotalHits(null);
+    setLatencyMs(null);
+    setExecutedQuery("");
     setSelectedHitKey(null);
     setPreviewData(null);
     setSearchError(null);
@@ -202,6 +260,8 @@ export function KbSearchLabView({
       .catch(() => undefined);
     return () => {
       active = false;
+      searchAbortRef.current?.abort();
+      previewAbortRef.current?.abort();
     };
   }, [config, kb.id]);
 
@@ -216,6 +276,11 @@ export function KbSearchLabView({
 
   const loadSectionPreview = useCallback(
     async (hit: KbSearchResult) => {
+      previewAbortRef.current?.abort();
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+      const seq = ++previewSeqRef.current;
+
       setSelectedHitKey(`${hit.page}#${hit.section}`);
       setPreviewLoading(true);
       setPreviewError(null);
@@ -225,15 +290,20 @@ export function KbSearchLabView({
           page: hit.page,
           sections: [hit.section],
           includeProvenance: true,
+          signal: controller.signal,
         });
+        if (seq !== previewSeqRef.current) return;
         setPreviewData(data);
       } catch (err) {
+        if (isAbortError(err) || seq !== previewSeqRef.current) return;
         setPreviewError(
           err instanceof Error ? err.message : "加载章节原文与溯源失败",
         );
         setPreviewData(null);
       } finally {
-        setPreviewLoading(false);
+        if (seq === previewSeqRef.current) {
+          setPreviewLoading(false);
+        }
       }
     },
     [config, kb.id],
@@ -249,6 +319,12 @@ export function KbSearchLabView({
       const modeToUse = options?.mode ?? searchMode;
       const limitToUse = options?.limit ?? resultLimit;
 
+      searchAbortRef.current?.abort();
+      previewAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      const seq = ++searchSeqRef.current;
+
       setRecentQueries((prev) => {
         const next = [
           trimmed,
@@ -262,6 +338,8 @@ export function KbSearchLabView({
 
       setSearching(true);
       setSearchError(null);
+      setExecutedQuery(trimmed);
+      const startedAt = performance.now();
       try {
         const response = await searchKb(config, {
           query: trimmed,
@@ -269,7 +347,10 @@ export function KbSearchLabView({
           workspaceId: workspace?.id,
           kbId: kb.id,
           limit: limitToUse,
+          signal: controller.signal,
         });
+        if (seq !== searchSeqRef.current) return;
+        setLatencyMs(Math.max(1, Math.round(performance.now() - startedAt)));
         setResults(response.results);
         setTotalHits(response.total);
         if (response.results.length > 0) {
@@ -279,13 +360,17 @@ export function KbSearchLabView({
           setPreviewData(null);
         }
       } catch (err) {
+        if (isAbortError(err) || seq !== searchSeqRef.current) return;
         setSearchError(err instanceof Error ? err.message : "检索请求失败");
         setResults([]);
         setTotalHits(null);
+        setLatencyMs(null);
         setSelectedHitKey(null);
         setPreviewData(null);
       } finally {
-        setSearching(false);
+        if (seq === searchSeqRef.current) {
+          setSearching(false);
+        }
       }
     },
     [config, kb.id, workspace?.id, searchMode, resultLimit, loadSectionPreview],
@@ -296,8 +381,54 @@ export function KbSearchLabView({
     void executeSearch(query);
   };
 
-  const selectedHit =
-    results.find((r) => `${r.page}#${r.section}` === selectedHitKey) ?? null;
+  const selectedIndex = useMemo(
+    () => results.findIndex((r) => `${r.page}#${r.section}` === selectedHitKey),
+    [results, selectedHitKey],
+  );
+
+  const selectedHit = selectedIndex >= 0 ? results[selectedIndex] : null;
+
+  useEffect(() => {
+    if (results.length === 0) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const inInput =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable;
+
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        if (target?.tagName === "SELECT" || target?.tagName === "TEXTAREA") {
+          return;
+        }
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const nextIdx =
+          selectedIndex < 0
+            ? 0
+            : (selectedIndex + delta + results.length) % results.length;
+        const nextHit = results[nextIdx];
+        if (nextHit) {
+          void loadSectionPreview(nextHit);
+          const el = resultsListRef.current?.querySelector<HTMLElement>(
+            `[data-search-hit-index="${nextIdx}"]`,
+          );
+          el?.scrollIntoView({ block: "nearest" });
+        }
+        return;
+      }
+
+      if (event.key === "Enter" && selectedHit) {
+        if (!inInput || event.metaKey || event.ctrlKey) {
+          event.preventDefault();
+          onOpenInWiki(selectedHit.page, selectedHit.section);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [results, selectedIndex, selectedHit, loadSectionPreview, onOpenInWiki]);
 
   const activePipelineSteps =
     searchMode === "bm25"
@@ -430,12 +561,12 @@ export function KbSearchLabView({
             <span>排序召回结果</span>
             <span className="font-mono tabular-nums">
               {totalHits !== null
-                ? `${results.length} / ${totalHits} 章节 · ${SEARCH_MODE_LABELS[searchMode]}`
+                ? `${results.length} / ${totalHits} 章节 · ${SEARCH_MODE_LABELS[searchMode]}${latencyMs !== null ? ` · ${latencyMs} ms` : ""}`
                 : `${SEARCH_MODE_LABELS[searchMode]} · Top ${resultLimit}`}
             </span>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={resultsListRef} className="min-h-0 flex-1 overflow-y-auto">
             {searching ? (
               <div className="flex items-center justify-center gap-2 py-14 text-[13px] text-[#6B7280]">
                 <Loader2
@@ -542,6 +673,7 @@ export function KbSearchLabView({
                   return (
                     <Button
                       key={key}
+                      data-search-hit-index={idx}
                       variant="ghost"
                       className={cn(
                         "flex h-auto w-full flex-col items-stretch gap-2 rounded-none px-5 py-3.5 text-left whitespace-normal transition-colors duration-100 hover:bg-[#F8FAFC]",
@@ -592,7 +724,7 @@ export function KbSearchLabView({
                       </div>
 
                       <p className="m-0 line-clamp-2 text-[12.5px] font-normal leading-relaxed text-[#4B5563]">
-                        {hit.content}
+                        {renderHighlightedSnippet(hit.content, executedQuery)}
                       </p>
                     </Button>
                   );

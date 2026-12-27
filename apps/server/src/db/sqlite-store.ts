@@ -22,7 +22,6 @@ import {
   asc,
   desc,
   eq,
-  inArray,
   isNotNull,
   isNull,
   type SQL as DrizzleSql,
@@ -53,13 +52,17 @@ import type {
   DatabaseStore,
   DbPingResult,
   IndexedSectionHit,
+  IndexedSourceChunkHit,
   KbRunPlan,
   KbRunRecord,
   SectionIndexEntry,
   SectionSearchQuery,
   SourceChunkRecord,
+  SourceChunkSearchQuery,
+  SqlPaginationOptions,
   StoredApiKeyRecord,
   StoredSyncConnection,
+  WorkspaceKbAggregate,
 } from "./types.js";
 
 type SqliteOrm = BunSQLiteDatabase<typeof sqliteSchema>;
@@ -78,6 +81,18 @@ interface FtsSearchRow {
   source_paths: string;
   excerpt: string;
   rank: number;
+}
+
+interface SqliteChunkSearchRow {
+  chunk_id: string;
+  kb_id: string;
+  workspace_id: string;
+  source_id: string;
+  source_name: string;
+  source_uri: string | null;
+  chunk_index: number;
+  content: string;
+  score: number;
 }
 
 export class SqliteDatabaseStore implements DatabaseStore {
@@ -115,6 +130,31 @@ export class SqliteDatabaseStore implements DatabaseStore {
     raw.exec("PRAGMA busy_timeout = 5000;");
 
     const migrationResult = await applySqliteMigrations(raw);
+    raw.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS sections_cjk_bigram_fts USING fts5(
+        kb_id UNINDEXED,
+        workspace_id UNINDEXED,
+        page UNINDEXED,
+        section UNINDEXED,
+        title_bg,
+        heading_bg,
+        description_bg,
+        identifiers_bg,
+        prose_bg,
+        tokenize='unicode61'
+      );
+      CREATE INDEX IF NOT EXISTS idx_source_chunks_kb_source
+        ON source_chunks(kb_id, source_id, chunk_index);
+      CREATE VIRTUAL TABLE IF NOT EXISTS source_chunks_fts USING fts5(
+        chunk_id UNINDEXED,
+        kb_id UNINDEXED,
+        source_id UNINDEXED,
+        source_name,
+        content,
+        cjk_bigrams,
+        tokenize='porter unicode61'
+      );
+    `);
     this.raw = raw;
     this.orm = drizzle(raw, { schema: sqliteSchema });
     return migrationResult;
@@ -453,6 +493,8 @@ export class SqliteDatabaseStore implements DatabaseStore {
     const raw = this.rawDb();
     raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
     raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
+    raw.query("DELETE FROM sections_cjk_bigram_fts WHERE kb_id = ?").run(kbId);
+    raw.query("DELETE FROM source_chunks_fts WHERE kb_id = ?").run(kbId);
     const deleted = this.db()
       .delete(knowledgeBases)
       .where(eq(knowledgeBases.id, kbId))
@@ -469,6 +511,69 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .orderBy(desc(dataSources.createdAt))
       .all();
     return rows.map(mapDataSource);
+  }
+
+  async listDataSourcesPaginated(
+    kbId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: DataSource[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [eq(dataSources.kbId, kbId)];
+    const needle = options.q?.trim().toLowerCase();
+    if (needle) {
+      conditions.push(
+        sql`instr(lower(${dataSources.name} || ' ' || ${dataSources.type} || ' ' || coalesce(${dataSources.uri}, '') || ' ' || ${dataSources.status}), ${needle}) > 0`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const sortColumn =
+      options.sortBy === "updatedAt"
+        ? dataSources.updatedAt
+        : options.sortBy === "name"
+          ? dataSources.name
+          : options.sortBy === "type"
+            ? dataSources.type
+            : dataSources.createdAt;
+    const orderExpr =
+      options.sortOrder === "asc" ? asc(sortColumn) : desc(sortColumn);
+    const countRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(dataSources)
+      .where(whereClause)
+      .get();
+    const rows = this.db()
+      .select()
+      .from(dataSources)
+      .where(whereClause)
+      .orderBy(orderExpr, desc(dataSources.id))
+      .limit(limit)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map(mapDataSource),
+      total: Number(countRow?.count ?? 0),
+    };
+  }
+
+  async getKbSourcesDigest(kbId: string): Promise<string> {
+    const rows = this.rawDb()
+      .query<
+        { id: string; content_hash: string | null; updated_at: string },
+        [string]
+      >(
+        "SELECT id, content_hash, updated_at FROM data_sources WHERE kb_id = ? ORDER BY id ASC",
+      )
+      .all(kbId);
+    if (rows.length === 0) return "empty";
+    return new Bun.CryptoHasher("sha256")
+      .update(
+        rows
+          .map((r) => `${r.id}:${r.content_hash ?? ""}:${r.updated_at}`)
+          .join("|"),
+      )
+      .digest("hex")
+      .slice(0, 16);
   }
 
   async getDataSource(
@@ -589,6 +694,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
   }
 
   async deleteDataSource(kbId: string, sourceId: string): Promise<boolean> {
+    this.rawDb()
+      .query("DELETE FROM source_chunks_fts WHERE kb_id = ? AND source_id = ?")
+      .run(kbId, sourceId);
     const deleted = this.db()
       .delete(dataSources)
       .where(and(eq(dataSources.kbId, kbId), eq(dataSources.id, sourceId)))
@@ -602,7 +710,13 @@ export class SqliteDatabaseStore implements DatabaseStore {
     sourceId: string,
     chunks: readonly SourceChunkRecord[],
   ): Promise<void> {
+    const raw = this.rawDb();
     this.db().transaction((tx) => {
+      raw
+        .query(
+          "DELETE FROM source_chunks_fts WHERE kb_id = ? AND source_id = ?",
+        )
+        .run(kbId, sourceId);
       tx.delete(sourceChunks)
         .where(
           and(eq(sourceChunks.kbId, kbId), eq(sourceChunks.sourceId, sourceId)),
@@ -621,6 +735,24 @@ export class SqliteDatabaseStore implements DatabaseStore {
             })),
           )
           .run();
+        const insertChunkFts = raw.query(
+          `INSERT INTO source_chunks_fts (chunk_id, kb_id, source_id, source_name, content, cjk_bigrams)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        for (const chunk of chunks) {
+          const sourceName =
+            typeof chunk.metadata.sourceName === "string"
+              ? chunk.metadata.sourceName
+              : "";
+          insertChunkFts.run(
+            chunk.id,
+            chunk.kbId,
+            chunk.sourceId,
+            sourceName,
+            chunk.content,
+            extractCjkBigrams(`${sourceName} ${chunk.content}`),
+          );
+        }
       }
     });
   }
@@ -647,6 +779,54 @@ export class SqliteDatabaseStore implements DatabaseStore {
     }));
   }
 
+  async listSourceChunksPaginated(
+    kbId: string,
+    sourceId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: SourceChunkRecord[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [
+      eq(sourceChunks.kbId, kbId),
+      eq(sourceChunks.sourceId, sourceId),
+    ];
+    const needle = options.q?.trim().toLowerCase();
+    if (needle) {
+      conditions.push(
+        sql`(instr(lower(${sourceChunks.content}), ${needle}) > 0 OR instr(lower(coalesce(json_extract(${sourceChunks.metadataJson}, '$.heading'), '')), ${needle}) > 0)`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const orderExpr =
+      options.sortOrder === "desc"
+        ? desc(sourceChunks.chunkIndex)
+        : asc(sourceChunks.chunkIndex);
+    const countRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(sourceChunks)
+      .where(whereClause)
+      .get();
+    const rows = this.db()
+      .select()
+      .from(sourceChunks)
+      .where(whereClause)
+      .orderBy(orderExpr)
+      .limit(limit)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        sourceId: row.sourceId,
+        kbId: row.kbId,
+        chunkIndex: row.chunkIndex,
+        content: row.content,
+        metadata: safeJsonParse<Record<string, unknown>>(row.metadataJson, {}),
+      })),
+      total: Number(countRow?.count ?? 0),
+    };
+  }
+
   async listCompileJobs(kbId: string): Promise<CompileJob[]> {
     const rows = this.db()
       .select()
@@ -655,6 +835,158 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .orderBy(desc(compileJobs.createdAt))
       .all();
     return rows.map(mapCompileJob);
+  }
+
+  async listCompileJobsPaginated(
+    kbId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: CompileJob[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [eq(compileJobs.kbId, kbId)];
+    const needle = options.q?.trim().toLowerCase();
+    if (needle) {
+      conditions.push(
+        sql`instr(lower(${compileJobs.id} || ' ' || ${compileJobs.status} || ' ' || ${compileJobs.type} || ' ' || coalesce(${compileJobs.message}, '')), ${needle}) > 0`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const sortColumn =
+      options.sortBy === "updatedAt"
+        ? compileJobs.updatedAt
+        : options.sortBy === "status"
+          ? compileJobs.status
+          : compileJobs.createdAt;
+    const orderExpr =
+      options.sortOrder === "asc" ? asc(sortColumn) : desc(sortColumn);
+    const countRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(compileJobs)
+      .where(whereClause)
+      .get();
+    const rows = this.db()
+      .select()
+      .from(compileJobs)
+      .where(whereClause)
+      .orderBy(orderExpr, desc(compileJobs.id))
+      .limit(limit)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map(mapCompileJob),
+      total: Number(countRow?.count ?? 0),
+    };
+  }
+
+  async getWorkspaceKbAggregates(
+    workspaceId: string,
+  ): Promise<Map<string, WorkspaceKbAggregate>> {
+    const raw = this.rawDb();
+    const result = new Map<string, WorkspaceKbAggregate>();
+    const ensure = (kbId: string): WorkspaceKbAggregate => {
+      let existing = result.get(kbId);
+      if (!existing) {
+        existing = {
+          kbId,
+          sourceCount: 0,
+          sourcesDigest: "empty",
+          claimsPageCount: 0,
+          claimsDigest: "empty",
+          lastJobStatus: null,
+          lastCompiledAt: null,
+        };
+        result.set(kbId, existing);
+      }
+      return existing;
+    };
+
+    const sourceRows = raw
+      .query<
+        {
+          kb_id: string;
+          id: string;
+          content_hash: string | null;
+          updated_at: string;
+        },
+        [string]
+      >(
+        `SELECT ds.kb_id, ds.id, ds.content_hash, ds.updated_at
+         FROM data_sources ds
+         JOIN knowledge_bases kb ON kb.id = ds.kb_id
+         WHERE kb.workspace_id = ?
+         ORDER BY ds.kb_id ASC, ds.id ASC`,
+      )
+      .all(workspaceId);
+
+    const sourcePartsByKb = new Map<string, string[]>();
+    for (const row of sourceRows) {
+      const agg = ensure(row.kb_id);
+      agg.sourceCount += 1;
+      const parts = sourcePartsByKb.get(row.kb_id) ?? [];
+      parts.push(`${row.id}:${row.content_hash ?? ""}:${row.updated_at}`);
+      sourcePartsByKb.set(row.kb_id, parts);
+    }
+    for (const [kbId, parts] of sourcePartsByKb) {
+      ensure(kbId).sourcesDigest = new Bun.CryptoHasher("sha256")
+        .update(parts.join("|"))
+        .digest("hex")
+        .slice(0, 16);
+    }
+
+    const claimRows = raw
+      .query<{ kb_id: string; page: string; updated_at: string }, [string]>(
+        `SELECT pc.kb_id, pc.page, pc.updated_at
+         FROM page_claims pc
+         JOIN knowledge_bases kb ON kb.id = pc.kb_id
+         WHERE kb.workspace_id = ?
+         ORDER BY pc.kb_id ASC, pc.page ASC`,
+      )
+      .all(workspaceId);
+
+    const claimPartsByKb = new Map<string, string[]>();
+    for (const row of claimRows) {
+      const agg = ensure(row.kb_id);
+      agg.claimsPageCount += 1;
+      const parts = claimPartsByKb.get(row.kb_id) ?? [];
+      parts.push(`${row.page}:${row.updated_at}`);
+      claimPartsByKb.set(row.kb_id, parts);
+    }
+    for (const [kbId, parts] of claimPartsByKb) {
+      ensure(kbId).claimsDigest = new Bun.CryptoHasher("sha256")
+        .update(parts.join("|"))
+        .digest("hex")
+        .slice(0, 16);
+    }
+
+    const latestJobRows = raw
+      .query<{ kb_id: string; status: string }, [string]>(
+        `SELECT kb_id, status FROM (
+           SELECT kb_id, status,
+                  ROW_NUMBER() OVER (PARTITION BY kb_id ORDER BY created_at DESC, rowid DESC) AS rn
+           FROM compile_jobs
+           WHERE workspace_id = ?
+         ) WHERE rn = 1`,
+      )
+      .all(workspaceId);
+
+    for (const row of latestJobRows) {
+      ensure(row.kb_id).lastJobStatus = row.status;
+    }
+
+    const lastCompleteRows = raw
+      .query<{ kb_id: string; compiled_at: string | null }, [string]>(
+        `SELECT kb_id, MAX(coalesce(finished_at, updated_at)) AS compiled_at
+         FROM compile_jobs
+         WHERE workspace_id = ? AND status = 'complete'
+         GROUP BY kb_id`,
+      )
+      .all(workspaceId);
+
+    for (const row of lastCompleteRows) {
+      ensure(row.kb_id).lastCompiledAt = row.compiled_at;
+    }
+
+    return result;
   }
 
   async getCompileJob(jobId: string): Promise<CompileJob | null> {
@@ -884,6 +1216,18 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return row ? safeJsonParse<PageClaims | null>(row.claimsJson, null) : null;
   }
 
+  async getPageClaimsUpdatedAt(
+    kbId: string,
+    page: string,
+  ): Promise<string | null> {
+    const row = this.db()
+      .select({ updatedAt: pageClaims.updatedAt })
+      .from(pageClaims)
+      .where(and(eq(pageClaims.kbId, kbId), eq(pageClaims.page, page)))
+      .get();
+    return row ? row.updatedAt : null;
+  }
+
   async listKbPageClaims(kbId: string): Promise<Map<string, PageClaims>> {
     const rows = this.db()
       .select()
@@ -931,16 +1275,82 @@ export class SqliteDatabaseStore implements DatabaseStore {
     const raw = this.rawDb();
     const now = new Date().toISOString();
     this.db().transaction((tx) => {
-      raw
-        .query("DELETE FROM sections_fts WHERE kb_id = ? AND page = ?")
-        .run(kbId, page);
-      raw
-        .query("DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ?")
-        .run(kbId, page);
-      tx.delete(wikiSections)
-        .where(and(eq(wikiSections.kbId, kbId), eq(wikiSections.page, page)))
-        .run();
-      this.insertSectionEntries(tx, raw, entries, now);
+      const existingRows = raw
+        .query<
+          { section: string; content_hash: string | null },
+          [string, string]
+        >(
+          "SELECT section, content_hash FROM wiki_sections WHERE kb_id = ? AND page = ?",
+        )
+        .all(kbId, page);
+      const existingMap = new Map(
+        existingRows.map((row) => [row.section, row.content_hash]),
+      );
+      const hasBigramRows =
+        existingRows.length === 0 ||
+        Boolean(
+          raw
+            .query<{ one: number }, [string, string]>(
+              "SELECT 1 AS one FROM sections_cjk_bigram_fts WHERE kb_id = ? AND page = ? LIMIT 1",
+            )
+            .get(kbId, page),
+        );
+
+      const nextMap = new Map(entries.map((entry) => [entry.section, entry]));
+      const toDelete: string[] = [];
+      const toInsert: SectionIndexEntry[] = [];
+
+      for (const [section, existingHash] of existingMap) {
+        const next = nextMap.get(section);
+        const needsBackfill = next && !hasBigramRows && entryHasCjk(next);
+        if (
+          !next ||
+          existingHash === null ||
+          next.contentHash === undefined ||
+          existingHash !== next.contentHash ||
+          needsBackfill
+        ) {
+          toDelete.push(section);
+        }
+      }
+
+      for (const entry of entries) {
+        const existingHash = existingMap.get(entry.section);
+        const needsBackfill = !hasBigramRows && entryHasCjk(entry);
+        if (
+          existingHash === undefined ||
+          existingHash === null ||
+          entry.contentHash === undefined ||
+          existingHash !== entry.contentHash ||
+          needsBackfill
+        ) {
+          toInsert.push(entry);
+        }
+      }
+
+      if (toDelete.length === 0 && toInsert.length === 0) return;
+
+      const deleteFts = raw.query(
+        "DELETE FROM sections_fts WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+      const deleteTrigram = raw.query(
+        "DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+      const deleteBigram = raw.query(
+        "DELETE FROM sections_cjk_bigram_fts WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+      const deleteSection = raw.query(
+        "DELETE FROM wiki_sections WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+
+      for (const section of toDelete) {
+        deleteFts.run(kbId, page, section);
+        deleteTrigram.run(kbId, page, section);
+        deleteBigram.run(kbId, page, section);
+        deleteSection.run(kbId, page, section);
+      }
+
+      this.insertSectionEntries(tx, raw, toInsert, now);
     });
   }
 
@@ -958,10 +1368,89 @@ export class SqliteDatabaseStore implements DatabaseStore {
     const raw = this.rawDb();
     const now = new Date().toISOString();
     this.db().transaction((tx) => {
-      raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
-      raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
-      tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId)).run();
-      this.insertSectionEntries(tx, raw, entries, now);
+      const existingRows = raw
+        .query<
+          { page: string; section: string; content_hash: string | null },
+          [string]
+        >(
+          "SELECT page, section, content_hash FROM wiki_sections WHERE kb_id = ?",
+        )
+        .all(kbId);
+      const existingMap = new Map(
+        existingRows.map((row) => [
+          `${row.page}\0${row.section}`,
+          row.content_hash,
+        ]),
+      );
+      const hasBigramRows =
+        existingRows.length === 0 ||
+        Boolean(
+          raw
+            .query<{ one: number }, [string]>(
+              "SELECT 1 AS one FROM sections_cjk_bigram_fts WHERE kb_id = ? LIMIT 1",
+            )
+            .get(kbId),
+        );
+
+      const nextMap = new Map(
+        entries.map((entry) => [`${entry.page}\0${entry.section}`, entry]),
+      );
+      const toDelete: Array<{ page: string; section: string }> = [];
+      const toInsert: SectionIndexEntry[] = [];
+
+      for (const row of existingRows) {
+        const key = `${row.page}\0${row.section}`;
+        const next = nextMap.get(key);
+        const needsBackfill = next && !hasBigramRows && entryHasCjk(next);
+        if (
+          !next ||
+          row.content_hash === null ||
+          next.contentHash === undefined ||
+          row.content_hash !== next.contentHash ||
+          needsBackfill
+        ) {
+          toDelete.push({ page: row.page, section: row.section });
+        }
+      }
+
+      for (const entry of entries) {
+        const key = `${entry.page}\0${entry.section}`;
+        const existingHash = existingMap.get(key);
+        const needsBackfill = !hasBigramRows && entryHasCjk(entry);
+        if (
+          existingHash === undefined ||
+          existingHash === null ||
+          entry.contentHash === undefined ||
+          existingHash !== entry.contentHash ||
+          needsBackfill
+        ) {
+          toInsert.push(entry);
+        }
+      }
+
+      if (toDelete.length === 0 && toInsert.length === 0) return;
+
+      const deleteFts = raw.query(
+        "DELETE FROM sections_fts WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+      const deleteTrigram = raw.query(
+        "DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+      const deleteBigram = raw.query(
+        "DELETE FROM sections_cjk_bigram_fts WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+      const deleteSection = raw.query(
+        "DELETE FROM wiki_sections WHERE kb_id = ? AND page = ? AND section = ?",
+      );
+
+      for (const target of toDelete) {
+        deleteFts.run(kbId, target.page, target.section);
+        deleteTrigram.run(kbId, target.page, target.section);
+        deleteBigram.run(kbId, target.page, target.section);
+        deleteSection.run(kbId, target.page, target.section);
+      }
+
+      this.insertSectionEntries(tx, raw, toInsert, now);
     });
   }
 
@@ -973,6 +1462,11 @@ export class SqliteDatabaseStore implements DatabaseStore {
         .run(kbId, page);
       raw
         .query("DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ?")
+        .run(kbId, page);
+      raw
+        .query(
+          "DELETE FROM sections_cjk_bigram_fts WHERE kb_id = ? AND page = ?",
+        )
         .run(kbId, page);
       tx.delete(wikiSections)
         .where(and(eq(wikiSections.kbId, kbId), eq(wikiSections.page, page)))
@@ -1187,6 +1681,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
     this.db().transaction((tx) => {
       raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
       raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
+      raw
+        .query("DELETE FROM sections_cjk_bigram_fts WHERE kb_id = ?")
+        .run(kbId);
       tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId)).run();
     });
   }
@@ -1206,6 +1703,10 @@ export class SqliteDatabaseStore implements DatabaseStore {
     const insertTrigram = raw.query(
       `INSERT INTO sections_trigram_fts (kb_id, workspace_id, page, section, ref, title, heading, description, identifiers, prose, source_paths, excerpt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insertBigram = raw.query(
+      `INSERT INTO sections_cjk_bigram_fts (kb_id, workspace_id, page, section, title_bg, heading_bg, description_bg, identifiers_bg, prose_bg)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const entry of entries) {
       const sourcePathsJson = JSON.stringify(entry.sourcePaths);
@@ -1237,6 +1738,24 @@ export class SqliteDatabaseStore implements DatabaseStore {
         sourcePathsJson,
         entry.excerpt,
       );
+      const titleBg = extractCjkBigrams(entry.title);
+      const headingBg = extractCjkBigrams(entry.heading);
+      const descBg = extractCjkBigrams(entry.description);
+      const idBg = extractCjkBigrams(entry.identifiers);
+      const proseBg = extractCjkBigrams(entry.prose);
+      if (titleBg || headingBg || descBg || idBg || proseBg) {
+        insertBigram.run(
+          entry.kbId,
+          entry.workspaceId,
+          entry.page,
+          entry.section,
+          titleBg,
+          headingBg,
+          descBg,
+          idBg,
+          proseBg,
+        );
+      }
     }
 
     const BATCH_SIZE = 200;
@@ -1272,7 +1791,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
     const candidateLimit = Math.max(search.limit * 5, 30);
     const hits =
       search.mode === "exact"
-        ? this.runSubstringFallbackSearch(search, candidateLimit)
+        ? this.runSubstringFallbackSearch(raw, search, candidateLimit)
         : this.runLexicalSearch(raw, search, candidateLimit);
 
     return hits
@@ -1283,6 +1802,117 @@ export class SqliteDatabaseStore implements DatabaseStore {
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, search.limit);
+  }
+
+  async searchSourceChunks(
+    search: SourceChunkSearchQuery,
+  ): Promise<IndexedSourceChunkHit[]> {
+    const raw = this.rawDb();
+    const limit = Math.max(1, Math.min(50, search.limit));
+    const scopeFilters: string[] = [];
+    const scopeParams: SQLQueryBindings[] = [];
+
+    if (search.workspaceId) {
+      scopeFilters.push("kb.workspace_id = ?");
+      scopeParams.push(search.workspaceId);
+    }
+    if (search.kbIds && search.kbIds.length > 0) {
+      const placeholders = search.kbIds.map(() => "?").join(", ");
+      scopeFilters.push(`sc.kb_id IN (${placeholders})`);
+      scopeParams.push(...search.kbIds);
+    }
+
+    if (search.mode !== "exact") {
+      const ftsTokens = Array.from(
+        new Set([
+          ...search.terms.map((t) => t.replaceAll('"', "").trim()),
+          ...extractCjkBigramTokens(search.query),
+        ]),
+      ).filter((t) => t.length > 0);
+      if (ftsTokens.length > 0) {
+        const matchExpr = ftsTokens.map((t) => `"${t}"`).join(" OR ");
+        const whereClause =
+          scopeFilters.length > 0
+            ? `source_chunks_fts MATCH ? AND ${scopeFilters.join(" AND ")}`
+            : "source_chunks_fts MATCH ?";
+        try {
+          const rows = raw
+            .query<SqliteChunkSearchRow, SQLQueryBindings[]>(
+              `SELECT sc.id AS chunk_id, sc.kb_id, kb.workspace_id, sc.source_id,
+                      ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content,
+                      (-bm25(source_chunks_fts, 0.0, 0.0, 0.0, 4.0, 1.0, 2.0)) AS score
+               FROM source_chunks_fts
+               JOIN source_chunks sc ON sc.id = source_chunks_fts.chunk_id
+               JOIN data_sources ds ON ds.id = sc.source_id
+               JOIN knowledge_bases kb ON kb.id = sc.kb_id
+               WHERE ${whereClause}
+               ORDER BY score DESC
+               LIMIT ?`,
+            )
+            .all(matchExpr, ...scopeParams, limit);
+          if (rows.length > 0) {
+            return rows.map((row) => ({
+              chunkId: row.chunk_id,
+              kbId: row.kb_id,
+              workspaceId: row.workspace_id,
+              sourceId: row.source_id,
+              sourceName: row.source_name,
+              ...(row.source_uri ? { sourceUri: row.source_uri } : {}),
+              chunkIndex: row.chunk_index,
+              content: row.content,
+              score: Math.max(0.001, Number(row.score)),
+            }));
+          }
+        } catch {
+          void 0;
+        }
+      }
+    }
+
+    const needles = buildSearchNeedles(search.query, search.terms);
+    if (needles.length === 0) return [];
+
+    const scoreParts: string[] = [];
+    const matchParts: string[] = [];
+    const scoreParams: SQLQueryBindings[] = [];
+    const matchParams: SQLQueryBindings[] = [];
+    for (const needle of needles) {
+      scoreParts.push(
+        "(CASE WHEN instr(lower(ds.name), ?) > 0 THEN 4 ELSE 0 END + CASE WHEN instr(lower(sc.content), ?) > 0 THEN 1 ELSE 0 END)",
+      );
+      scoreParams.push(needle, needle);
+      matchParts.push(
+        "(instr(lower(ds.name), ?) > 0 OR instr(lower(sc.content), ?) > 0)",
+      );
+      matchParams.push(needle, needle);
+    }
+
+    const whereParts = [`(${matchParts.join(" OR ")})`, ...scopeFilters];
+    const rows = raw
+      .query<SqliteChunkSearchRow, SQLQueryBindings[]>(
+        `SELECT sc.id AS chunk_id, sc.kb_id, kb.workspace_id, sc.source_id,
+                ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content,
+                (${scoreParts.join(" + ")}) AS score
+         FROM source_chunks sc
+         JOIN data_sources ds ON ds.id = sc.source_id
+         JOIN knowledge_bases kb ON kb.id = sc.kb_id
+         WHERE ${whereParts.join(" AND ")}
+         ORDER BY score DESC, sc.chunk_index ASC
+         LIMIT ?`,
+      )
+      .all(...scoreParams, ...matchParams, ...scopeParams, limit);
+
+    return rows.map((row) => ({
+      chunkId: row.chunk_id,
+      kbId: row.kb_id,
+      workspaceId: row.workspace_id,
+      sourceId: row.source_id,
+      sourceName: row.source_name,
+      ...(row.source_uri ? { sourceUri: row.source_uri } : {}),
+      chunkIndex: row.chunk_index,
+      content: row.content,
+      score: Math.max(0.001, Number(row.score)),
+    }));
   }
 
   private runLexicalSearch(
@@ -1326,7 +1956,49 @@ export class SqliteDatabaseStore implements DatabaseStore {
           return rows.map(mapFtsSearchRow);
         }
       } catch {
-        // Fall through to standard FTS5 / short-token fallback
+        void 0;
+      }
+    }
+
+    const bigramQuery = buildCjkBigramQuery(search.query, search.terms);
+    if (bigramQuery) {
+      const joinedFilters: string[] = [];
+      if (search.workspaceId) {
+        joinedFilters.push("sections_cjk_bigram_fts.workspace_id = ?");
+      }
+      if (search.kbIds && search.kbIds.length > 0) {
+        const placeholders = search.kbIds.map(() => "?").join(", ");
+        joinedFilters.push(
+          `sections_cjk_bigram_fts.kb_id IN (${placeholders})`,
+        );
+      }
+      const whereClause =
+        joinedFilters.length > 0
+          ? `sections_cjk_bigram_fts MATCH ? AND ${joinedFilters.join(" AND ")}`
+          : "sections_cjk_bigram_fts MATCH ?";
+
+      try {
+        const rows = raw
+          .query<FtsSearchRow, SQLQueryBindings[]>(
+            `SELECT w.kb_id, w.workspace_id, w.page, w.section, w.ref, w.title, w.heading, w.description, w.prose,
+                    w.source_paths_json AS source_paths, w.excerpt,
+                    bm25(sections_cjk_bigram_fts, 0.0, 0.0, 0.0, 0.0, 8.0, 6.0, 4.0, 3.0, 1.0) AS rank
+             FROM sections_cjk_bigram_fts
+             JOIN wiki_sections w
+               ON w.kb_id = sections_cjk_bigram_fts.kb_id
+              AND w.page = sections_cjk_bigram_fts.page
+              AND w.section = sections_cjk_bigram_fts.section
+             WHERE ${whereClause}
+             ORDER BY rank ASC
+             LIMIT ?`,
+          )
+          .all(bigramQuery, ...params, candidateLimit);
+
+        if (rows.length > 0) {
+          return rows.map(mapFtsSearchRow);
+        }
+      } catch {
+        void 0;
       }
     }
 
@@ -1353,79 +2025,168 @@ export class SqliteDatabaseStore implements DatabaseStore {
           return rows.map(mapFtsSearchRow);
         }
       } catch {
-        // Fall through to substring scan if FTS syntax cannot parse a query
+        void 0;
       }
     }
 
-    return this.runSubstringFallbackSearch(search, candidateLimit);
+    return this.runSubstringFallbackSearch(raw, search, candidateLimit);
   }
 
   private runSubstringFallbackSearch(
+    raw: Database,
     search: SectionSearchQuery,
     candidateLimit: number,
   ): IndexedSectionHit[] {
-    const conditions: DrizzleSql[] = [];
+    const needles = buildSearchNeedles(search.query, search.terms);
+    if (needles.length === 0) return [];
+
+    const scopeFilters: string[] = [];
+    const scopeParams: SQLQueryBindings[] = [];
     if (search.workspaceId) {
-      conditions.push(eq(wikiSections.workspaceId, search.workspaceId));
+      scopeFilters.push("workspace_id = ?");
+      scopeParams.push(search.workspaceId);
     }
     if (search.kbIds && search.kbIds.length > 0) {
-      conditions.push(inArray(wikiSections.kbId, search.kbIds));
+      const placeholders = search.kbIds.map(() => "?").join(", ");
+      scopeFilters.push(`kb_id IN (${placeholders})`);
+      scopeParams.push(...search.kbIds);
     }
 
-    const rows =
-      conditions.length > 0
-        ? this.db()
-            .select()
-            .from(wikiSections)
-            .where(and(...conditions))
-            .all()
-        : this.db().select().from(wikiSections).all();
+    const scoreParts: string[] = [];
+    const matchParts: string[] = [];
+    const scoreParams: SQLQueryBindings[] = [];
+    const matchParams: SQLQueryBindings[] = [];
+    for (const needle of needles) {
+      scoreParts.push(
+        `(CASE WHEN instr(lower(title), ?) > 0 THEN 8 ELSE 0 END +
+          CASE WHEN instr(lower(heading), ?) > 0 THEN 6 ELSE 0 END +
+          CASE WHEN instr(lower(description), ?) > 0 THEN 4 ELSE 0 END +
+          CASE WHEN instr(lower(identifiers), ?) > 0 THEN 3 ELSE 0 END +
+          CASE WHEN instr(lower(prose), ?) > 0 THEN 1 ELSE 0 END)`,
+      );
+      scoreParams.push(needle, needle, needle, needle, needle);
+      matchParts.push(
+        "(instr(lower(title), ?) > 0 OR instr(lower(heading), ?) > 0 OR instr(lower(description), ?) > 0 OR instr(lower(identifiers), ?) > 0 OR instr(lower(prose), ?) > 0)",
+      );
+      matchParams.push(needle, needle, needle, needle, needle);
+    }
 
-    const needles = Array.from(
-      new Set([
-        search.query.toLowerCase(),
-        ...search.terms.map((t) => t.toLowerCase()),
-      ]),
-    ).filter(Boolean);
+    const whereClause = [`(${matchParts.join(" OR ")})`, ...scopeFilters].join(
+      " AND ",
+    );
 
-    return rows
-      .map((row) => {
-        const titleL = row.title.toLowerCase();
-        const headingL = row.heading.toLowerCase();
-        const descL = row.description.toLowerCase();
-        const idL = row.identifiers.toLowerCase();
-        const proseL = row.prose.toLowerCase();
-        let score = 0;
-        for (const needle of needles) {
-          if (titleL.includes(needle)) score += 8;
-          if (headingL.includes(needle)) score += 6;
-          if (descL.includes(needle)) score += 4;
-          if (idL.includes(needle)) score += 3;
-          if (proseL.includes(needle)) score += 1;
-        }
-        return {
-          kbId: row.kbId,
-          workspaceId: row.workspaceId,
-          page: row.page,
-          section: row.section,
-          ref: row.ref,
-          title: row.title,
-          heading: row.heading,
-          description: row.description,
-          excerpt: row.excerpt,
-          prose: row.prose,
-          sourcePaths: safeJsonParse<string[]>(row.sourcePathsJson, []),
-          score,
-        };
-      })
-      .filter((hit) => hit.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, candidateLimit);
+    const rows = raw
+      .query<
+        {
+          kb_id: string;
+          workspace_id: string;
+          page: string;
+          section: string;
+          ref: string;
+          title: string;
+          heading: string;
+          description: string;
+          prose: string;
+          source_paths_json: string;
+          excerpt: string;
+          score: number;
+        },
+        SQLQueryBindings[]
+      >(
+        `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths_json, excerpt,
+                (${scoreParts.join(" + ")}) AS score
+         FROM wiki_sections
+         WHERE ${whereClause}
+         ORDER BY score DESC
+         LIMIT ?`,
+      )
+      .all(...scoreParams, ...matchParams, ...scopeParams, candidateLimit);
+
+    return rows.map((row) => ({
+      kbId: row.kb_id,
+      workspaceId: row.workspace_id,
+      page: row.page,
+      section: row.section,
+      ref: row.ref,
+      title: row.title,
+      heading: row.heading,
+      description: row.description,
+      excerpt: row.excerpt,
+      prose: row.prose,
+      sourcePaths: safeJsonParse<string[]>(row.source_paths_json, []),
+      score: Number(row.score),
+    }));
   }
 }
 
 const CJK_RUN_PATTERN =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{3,}/gu;
+const CJK_ANY_RUN_PATTERN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const CJK_CHAR_PATTERN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function extractCjkBigramTokens(text: string): string[] {
+  const tokens: string[] = [];
+  for (const match of text.matchAll(CJK_ANY_RUN_PATTERN)) {
+    const run = match[0];
+    if (run.length === 1) {
+      tokens.push(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i += 1) {
+        tokens.push(run.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function extractCjkBigrams(text: string): string {
+  return extractCjkBigramTokens(text).join(" ");
+}
+
+function entryHasCjk(entry: SectionIndexEntry): boolean {
+  return (
+    CJK_CHAR_PATTERN.test(entry.title) ||
+    CJK_CHAR_PATTERN.test(entry.heading) ||
+    CJK_CHAR_PATTERN.test(entry.description) ||
+    CJK_CHAR_PATTERN.test(entry.identifiers) ||
+    CJK_CHAR_PATTERN.test(entry.prose)
+  );
+}
+
+function buildCjkBigramQuery(
+  rawQuery: string,
+  terms: readonly string[],
+): string {
+  const tokens = new Set<string>();
+  for (const token of extractCjkBigramTokens(rawQuery)) {
+    const clean = token.replaceAll('"', "").trim();
+    if (clean.length > 0) tokens.add(clean);
+  }
+  for (const term of terms) {
+    for (const token of extractCjkBigramTokens(term)) {
+      const clean = token.replaceAll('"', "").trim();
+      if (clean.length > 0) tokens.add(clean);
+    }
+  }
+  if (tokens.size === 0) return "";
+  return [...tokens].map((token) => `"${token}"`).join(" OR ");
+}
+
+function buildSearchNeedles(
+  rawQuery: string,
+  terms: readonly string[],
+): string[] {
+  return Array.from(
+    new Set([
+      rawQuery.trim().toLowerCase(),
+      ...terms.map((t) => t.trim().toLowerCase()),
+    ]),
+  )
+    .filter((value) => value.length > 0)
+    .slice(0, 12);
+}
 
 function buildCjkTrigramQuery(
   rawQuery: string,

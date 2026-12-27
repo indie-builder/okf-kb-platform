@@ -5,16 +5,15 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronRight,
-  Clock,
   Copy,
   Download,
   Edit3,
   FilePlus2,
   FileText,
   Folder,
-  GitCommitHorizontal,
   History,
   Link2,
   ListTree,
@@ -26,7 +25,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
-  RotateCcw,
+  RefreshCw,
   Save,
   Search,
   ShieldCheck,
@@ -35,6 +34,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ApiClientError,
   deletePage,
   exportOkf,
   getClaims,
@@ -44,11 +44,19 @@ import {
   getPageHistory,
   listPages,
   listSources,
+  reconcilePageClaims,
   rollbackPage,
   savePageContent,
+  verifyPage,
 } from "@/api";
 import { PageHeader, PageShell } from "@/components/layout/PageShell";
 import { MarkdownView } from "@/components/MarkdownView";
+import {
+  parseEvidenceLineRange,
+  SourceChunkDrawer,
+  type SourceChunkHighlight,
+} from "@/components/SourceChunkDrawer";
+import { WikiHistoryDrawer } from "@/components/WikiHistoryDrawer";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -59,14 +67,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Drawer,
-  DrawerBackdrop,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerTitle,
-} from "@/components/ui/drawer";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -80,7 +80,6 @@ import {
   Select,
   SelectContent,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -340,8 +339,26 @@ export function WikiView({
 
   const [mode, setMode] = useState<"read" | "edit">("read");
   const [draftMarkdown, setDraftMarkdown] = useState("");
+  const [debouncedDraft, setDebouncedDraft] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saveConflict, setSaveConflict] = useState<{
+    message: string;
+    currentVersionHash?: string;
+  } | null>(null);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<
+    (() => void) | null
+  >(null);
+
+  const [verifyingPage, setVerifyingPage] = useState(false);
+  const [claimBusyId, setClaimBusyId] = useState<string | null>(null);
+  const [addingClaimOpen, setAddingClaimOpen] = useState(false);
+  const [newClaimStatement, setNewClaimStatement] = useState("");
+  const [newClaimResource, setNewClaimResource] = useState("");
+  const [chunkTarget, setChunkTarget] = useState<{
+    sourceId: string;
+    highlightLines: SourceChunkHighlight | null;
+  } | null>(null);
 
   const [creatingPage, setCreatingPage] = useState(false);
   const [newPageTitle, setNewPageTitle] = useState("");
@@ -363,6 +380,45 @@ export function WikiView({
     useState<PageRevision | null>(null);
 
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
+  const requestedPathRef = useRef(requestedPath);
+  requestedPathRef.current = requestedPath;
+
+  const isDirty =
+    mode === "edit" &&
+    currentPage !== null &&
+    draftMarkdown !== currentPage.markdown;
+
+  const runWithDirtyGuard = useCallback(
+    (action: () => void) => {
+      if (isDirty) {
+        setPendingDiscardAction(() => action);
+        return;
+      }
+      action();
+    },
+    [isDirty],
+  );
+
+  useEffect(() => {
+    if (mode !== "edit") {
+      setDebouncedDraft(draftMarkdown);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedDraft(draftMarkdown);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [draftMarkdown, mode]);
+
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isDirty]);
 
   const loadPagesList = useCallback(async () => {
     setLoadingPages(true);
@@ -380,18 +436,20 @@ export function WikiView({
         new Map((graphData?.nodes ?? []).map((node) => [node.id, node])),
       );
       setExpandedDirs(collectFolderIds(buildPageTree(pageList)));
+      const initialRequested = requestedPathRef.current;
       setSelectedPath((prev) => {
         if (
-          requestedPath &&
+          initialRequested &&
           pageList.some(
             (p) =>
-              normalizeWikiPath(p.path) === normalizeWikiPath(requestedPath),
+              normalizeWikiPath(p.path) === normalizeWikiPath(initialRequested),
           )
         ) {
           return (
             pageList.find(
               (p) =>
-                normalizeWikiPath(p.path) === normalizeWikiPath(requestedPath),
+                normalizeWikiPath(p.path) ===
+                normalizeWikiPath(initialRequested),
             )?.path ?? prev
           );
         }
@@ -409,7 +467,7 @@ export function WikiView({
     } finally {
       setLoadingPages(false);
     }
-  }, [config, kb.id, onNotify, requestedPath]);
+  }, [config, kb.id, onNotify]);
 
   useEffect(() => {
     void loadPagesList();
@@ -419,9 +477,10 @@ export function WikiView({
     if (!requestedPath) return;
     const target = normalizeWikiPath(requestedPath);
     const matched = pages.find((p) => normalizeWikiPath(p.path) === target);
-    setSelectedPath(matched ? matched.path : requestedPath);
+    const nextPath = matched ? matched.path : requestedPath;
+    setSelectedPath((prev) => (prev === nextPath ? prev : nextPath));
     setActiveSection(requestedSection);
-    setMode("read");
+    setMode((prev) => (prev === "edit" ? prev : "read"));
   }, [requestedPath, requestedSection, pages]);
 
   const loadPageDetail = useCallback(
@@ -433,10 +492,12 @@ export function WikiView({
       }
       setLoadingPage(true);
       setPageError(null);
+      setSaveConflict(null);
       try {
         const res = await getPageContent(config, kb.id, pagePath);
         setCurrentPage(res.page);
         setDraftMarkdown(res.page.markdown);
+        setDebouncedDraft(res.page.markdown);
         setPageClaims(res.claims);
         setValidation(res.validation);
         onPathChange?.(res.page.path);
@@ -525,15 +586,6 @@ export function WikiView({
     };
   }, [currentPage, graphNodes]);
 
-  const revisionOptions = useMemo(
-    () =>
-      revisions.map((r) => ({
-        value: r.sha,
-        label: `${r.sha.slice(0, 8)} - ${r.message.slice(0, 32)}`,
-      })),
-    [revisions],
-  );
-
   const scrollToHeading = (slug: string) => {
     setActiveSection(slug);
     const root = readerScrollRef.current;
@@ -549,39 +601,196 @@ export function WikiView({
   };
 
   const navigateToRelatedPage = (targetPath: string) => {
-    const clean = normalizeWikiPath(targetPath);
-    const found = pages.find((p) => normalizeWikiPath(p.path) === clean);
-    setSelectedPath(found ? found.path : clean);
-    setActiveSection(undefined);
-    setMode("read");
-    readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    runWithDirtyGuard(() => {
+      const clean = normalizeWikiPath(targetPath);
+      const found = pages.find((p) => normalizeWikiPath(p.path) === clean);
+      setSelectedPath(found ? found.path : clean);
+      setActiveSection(undefined);
+      setMode("read");
+      setSaveConflict(null);
+      readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    });
   };
 
-  const handleSave = async () => {
-    if (!currentPage) return;
-    setSaving(true);
-    try {
-      const res = await savePageContent(config, kb.id, {
-        path: currentPage.path,
-        markdown: draftMarkdown,
-        commitMessage: commitMessage.trim() || `Update ${currentPage.path}`,
-      });
-      setCurrentPage(res.page);
-      setDraftMarkdown(res.page.markdown);
-      setValidation(res.validation);
-      setCommitMessage("");
-      setMode("read");
-      onNotify(
-        res.repaired
-          ? "已保存并自动修复 OKF Frontmatter，且已提交至 Git"
-          : "文档已保存并提交至 Git",
-        "success",
+  const openEvidenceSource = useCallback(
+    (resource: string) => {
+      const resolved = resolveSourceReference(resource, sourceMap);
+      const directMatch = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(
+        resource.split("#")[0] ?? "",
       );
-      await loadPagesList();
+      const sourceId = resolved.sourceId ?? directMatch?.[1];
+      if (!sourceId) return;
+      setChunkTarget({
+        sourceId,
+        highlightLines: parseEvidenceLineRange(resource),
+      });
+    },
+    [sourceMap],
+  );
+
+  const handleSave = useCallback(
+    async (forceOverwrite = false) => {
+      if (!currentPage || saving) return;
+      setSaving(true);
+      setSaveConflict(null);
+      try {
+        const res = await savePageContent(config, kb.id, {
+          path: currentPage.path,
+          markdown: draftMarkdown,
+          commitMessage: commitMessage.trim() || `Update ${currentPage.path}`,
+          ...(forceOverwrite
+            ? {}
+            : { expectedVersionHash: currentPage.versionHash }),
+        });
+        setCurrentPage(res.page);
+        setDraftMarkdown(res.page.markdown);
+        setDebouncedDraft(res.page.markdown);
+        setValidation(res.validation);
+        setCommitMessage("");
+        setMode("read");
+        onNotify(
+          res.repaired
+            ? "已保存并自动修复 OKF Frontmatter，且已提交至 Git"
+            : "文档已保存并提交至 Git",
+          "success",
+        );
+        await loadPagesList();
+      } catch (err) {
+        if (
+          err instanceof ApiClientError &&
+          (err.status === 409 ||
+            err.status === 412 ||
+            err.code === "version_conflict")
+        ) {
+          const detailsObj =
+            err.details && typeof err.details === "object"
+              ? (err.details as Record<string, unknown>)
+              : null;
+          const nestedErr =
+            detailsObj?.error && typeof detailsObj.error === "object"
+              ? (detailsObj.error as Record<string, unknown>)
+              : detailsObj;
+          const currentVersionHash =
+            typeof nestedErr?.currentVersionHash === "string"
+              ? nestedErr.currentVersionHash
+              : undefined;
+          setSaveConflict({
+            message:
+              err.message ||
+              "该文档在你编辑期间已被其他协作方或自动编译更新，请重新加载最新版本或强制覆盖保存。",
+            currentVersionHash,
+          });
+        } else {
+          onNotify(
+            err instanceof Error ? err.message : "保存文档失败",
+            "error",
+          );
+        }
+      } finally {
+        setSaving(false);
+      }
+    },
+    [
+      commitMessage,
+      config,
+      currentPage,
+      draftMarkdown,
+      kb.id,
+      loadPagesList,
+      onNotify,
+      saving,
+    ],
+  );
+
+  useEffect(() => {
+    if (mode !== "edit") return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void handleSave(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mode, handleSave]);
+
+  const handleVerifyCurrentPage = async () => {
+    if (!currentPage) return;
+    setVerifyingPage(true);
+    try {
+      await verifyPage(config, kb.id, { path: currentPage.path });
+      onNotify(`已将「${currentPage.title}」标记为人工已校验`, "success");
+      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "保存文档失败", "error");
+      onNotify(
+        err instanceof Error ? err.message : "标记文档人工校验失败",
+        "error",
+      );
     } finally {
-      setSaving(false);
+      setVerifyingPage(false);
+    }
+  };
+
+  const handleConfirmClaim = async (claimId: string) => {
+    if (!currentPage) return;
+    setClaimBusyId(claimId);
+    try {
+      await reconcilePageClaims(config, kb.id, {
+        path: currentPage.path,
+        operations: [{ op: "confirm", id: claimId }],
+      });
+      onNotify("已确认该条溯源声明", "success");
+      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "确认声明失败", "error");
+    } finally {
+      setClaimBusyId(null);
+    }
+  };
+
+  const handleRetractClaim = async (claimId: string) => {
+    if (!currentPage) return;
+    setClaimBusyId(claimId);
+    try {
+      await reconcilePageClaims(config, kb.id, {
+        path: currentPage.path,
+        operations: [{ op: "retract", id: claimId }],
+      });
+      onNotify("已撤回该条溯源声明", "info");
+      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "撤回声明失败", "error");
+    } finally {
+      setClaimBusyId(null);
+    }
+  };
+
+  const handleAddClaim = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!currentPage || !newClaimStatement.trim() || !newClaimResource.trim()) {
+      return;
+    }
+    setClaimBusyId("__add__");
+    try {
+      await reconcilePageClaims(config, kb.id, {
+        path: currentPage.path,
+        operations: [
+          {
+            op: "add",
+            statement: newClaimStatement.trim(),
+            evidence: [{ resource: newClaimResource.trim() }],
+          },
+        ],
+      });
+      setNewClaimStatement("");
+      setNewClaimResource("");
+      setAddingClaimOpen(false);
+      onNotify("已新增溯源声明", "success");
+      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "新增声明失败", "error");
+    } finally {
+      setClaimBusyId(null);
     }
   };
 
@@ -859,8 +1068,10 @@ export function WikiView({
                 <Badge variant="destructive">已废弃</Badge>
               ) : currentPage.status === "draft" ? (
                 <Badge variant="warning">草稿</Badge>
+              ) : currentPage.verified.length > 0 ? (
+                <Badge variant="success">人工已校验</Badge>
               ) : (
-                <Badge variant="success">已校验</Badge>
+                <Badge variant="secondary">无漂移 · 未校验</Badge>
               )}
             </>
           ) : (
@@ -870,19 +1081,28 @@ export function WikiView({
         actions={
           mode === "edit" && currentPage ? (
             <>
+              {isDirty && <Badge variant="warning">有未保存修改</Badge>}
               <Button
                 variant="outline"
                 size="xs"
-                onClick={() => {
-                  setDraftMarkdown(currentPage.markdown);
-                  setMode("read");
-                }}
+                onClick={() =>
+                  runWithDirtyGuard(() => {
+                    setDraftMarkdown(currentPage.markdown);
+                    setDebouncedDraft(currentPage.markdown);
+                    setSaveConflict(null);
+                    setMode("read");
+                  })
+                }
               >
                 取消编辑
               </Button>
-              <Button size="xs" onClick={handleSave} disabled={saving}>
+              <Button
+                size="xs"
+                onClick={() => void handleSave(false)}
+                disabled={saving}
+              >
                 <Save size={12} aria-hidden="true" />
-                {saving ? "校验并提交中..." : "保存并提交"}
+                {saving ? "校验并提交中..." : "保存并提交 (⌘S)"}
               </Button>
             </>
           ) : (
@@ -891,8 +1111,25 @@ export function WikiView({
                 <Button
                   variant="outline"
                   size="xs"
+                  disabled={verifyingPage}
+                  onClick={() => void handleVerifyCurrentPage()}
+                >
+                  <ShieldCheck size={12} aria-hidden="true" />
+                  {verifyingPage
+                    ? "校验中..."
+                    : currentPage.verified.length > 0
+                      ? "重新校验"
+                      : "标记已校验"}
+                </Button>
+              )}
+              {currentPage && (
+                <Button
+                  variant="outline"
+                  size="xs"
                   onClick={() => {
                     setDraftMarkdown(currentPage.markdown);
+                    setDebouncedDraft(currentPage.markdown);
+                    setSaveConflict(null);
                     setMode("edit");
                   }}
                 >
@@ -1221,11 +1458,15 @@ export function WikiView({
                     if (
                       typeof val === "string" &&
                       val &&
-                      !val.startsWith("dir:")
+                      !val.startsWith("dir:") &&
+                      val !== selectedPath
                     ) {
-                      setSelectedPath(val);
-                      setActiveSection(undefined);
-                      setMode("read");
+                      runWithDirtyGuard(() => {
+                        setSelectedPath(val);
+                        setActiveSection(undefined);
+                        setSaveConflict(null);
+                        setMode("read");
+                      });
                     }
                   }}
                 >
@@ -1372,12 +1613,14 @@ export function WikiView({
                     omitLeadingTitle={currentPage.title}
                     omitLeadingDescription={currentPage.description}
                     onNavigateWiki={(targetPath, targetSection) => {
-                      const clean = normalizeWikiPath(targetPath);
-                      const found = pages.find(
-                        (p) => normalizeWikiPath(p.path) === clean,
-                      );
-                      setSelectedPath(found ? found.path : clean);
-                      setActiveSection(targetSection);
+                      runWithDirtyGuard(() => {
+                        const clean = normalizeWikiPath(targetPath);
+                        const found = pages.find(
+                          (p) => normalizeWikiPath(p.path) === clean,
+                        );
+                        setSelectedPath(found ? found.path : clean);
+                        setActiveSection(targetSection);
+                      });
                     }}
                   />
 
@@ -1414,6 +1657,31 @@ export function WikiView({
                             sourceMap,
                             src.label,
                           );
+                          const clickable =
+                            Boolean(resolved.sourceId) ||
+                            /^doc:\/\/src_/i.test(src.resource);
+                          if (clickable) {
+                            return (
+                              <button
+                                key={`${src.id ?? ""}-${src.resource}`}
+                                type="button"
+                                onClick={() => openEvidenceSource(src.resource)}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#b8d4ff] bg-[#E6F0FF]/45 px-2.5 py-1.5 text-[12.5px] font-medium text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
+                              >
+                                <FileText
+                                  size={13}
+                                  className="shrink-0 text-[#3782FF]"
+                                  aria-hidden="true"
+                                />
+                                <span>{resolved.name}</span>
+                                {resolved.detail && (
+                                  <span className="text-[11.5px] font-normal text-[#4B5563]">
+                                    · {resolved.detail}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          }
                           return (
                             <span
                               key={`${src.id ?? ""}-${src.resource}`}
@@ -1437,27 +1705,31 @@ export function WikiView({
                     </section>
                   )}
 
-                  {displayClaims.length > 0 && (
-                    <section
-                      id="okf-grounded-claims"
-                      className="mt-8 scroll-mt-6 border-t border-[#EAECEF] pt-6"
-                    >
-                      <div className="mb-3.5 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <ShieldCheck
-                            size={16}
-                            className="text-[#00C352]"
-                            aria-hidden="true"
-                          />
-                          <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
-                            可信溯源声明 ({displayClaims.length})
-                          </h2>
-                        </div>
+                  <section
+                    id="okf-grounded-claims"
+                    className="mt-8 scroll-mt-6 border-t border-[#EAECEF] pt-6"
+                  >
+                    <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck
+                          size={16}
+                          className="text-[#00C352]"
+                          aria-hidden="true"
+                        />
+                        <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
+                          可信溯源声明 ({displayClaims.length})
+                        </h2>
                         {pageDriftCount === 0 ? (
-                          <Badge variant="success">
-                            <CheckCircle2 size={12} aria-hidden="true" />
-                            全部证据一致
-                          </Badge>
+                          currentPage.verified.length > 0 ? (
+                            <Badge variant="success">
+                              <CheckCircle2 size={12} aria-hidden="true" />
+                              人工已校验
+                            </Badge>
+                          ) : (
+                            <Badge variant="secondary">
+                              无漂移 · 未人工校验
+                            </Badge>
+                          )
                         ) : (
                           <Badge variant="warning">
                             <AlertTriangle size={12} aria-hidden="true" />
@@ -1465,6 +1737,76 @@ export function WikiView({
                           </Badge>
                         )}
                       </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => setAddingClaimOpen((prev) => !prev)}
+                        >
+                          <Plus size={12} aria-hidden="true" />
+                          新增声明
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          disabled={verifyingPage}
+                          onClick={() => void handleVerifyCurrentPage()}
+                        >
+                          <ShieldCheck size={12} aria-hidden="true" />
+                          {verifyingPage ? "校验中..." : "标记页面已校验"}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {addingClaimOpen && (
+                      <form
+                        className="mb-4 flex flex-col gap-2.5 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] p-3.5"
+                        onSubmit={handleAddClaim}
+                      >
+                        <Input
+                          aria-label="声明内容"
+                          className="bg-white text-[13px]"
+                          value={newClaimStatement}
+                          onValueChange={setNewClaimStatement}
+                          placeholder="输入可验证的事实声明..."
+                          required
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Input
+                            aria-label="证据资源定位"
+                            className="min-w-[220px] flex-1 bg-white font-mono text-[12px]"
+                            value={newClaimResource}
+                            onValueChange={setNewClaimResource}
+                            placeholder="证据 URI，例如 doc://src_xxx#L1-L20"
+                            required
+                          />
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => setAddingClaimOpen(false)}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="xs"
+                            disabled={claimBusyId === "__add__"}
+                          >
+                            {claimBusyId === "__add__"
+                              ? "提交中..."
+                              : "保存声明"}
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+
+                    {displayClaims.length === 0 ? (
+                      <p className="m-0 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-4 py-4 text-[12.5px] text-[#6B7280]">
+                        当前页面尚无 Grounded Claims
+                        声明，可点击右上角「新增声明」或通过编译自动生成。
+                      </p>
+                    ) : (
                       <div className="divide-y divide-[#ECEEF2] rounded-xl border border-[#EAECEF] bg-white">
                         {displayClaims.map((claim, idx) => (
                           <div
@@ -1480,24 +1822,46 @@ export function WikiView({
                                   {claim.statement}
                                 </p>
                               </div>
-                              {claim.issue ? (
-                                <Badge
-                                  variant={
-                                    claim.issue.kind === "unresolved"
-                                      ? "destructive"
-                                      : "warning"
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {claim.issue ? (
+                                  <Badge
+                                    variant={
+                                      claim.issue.kind === "unresolved"
+                                        ? "destructive"
+                                        : "warning"
+                                    }
+                                  >
+                                    {claim.issue.kind === "unresolved"
+                                      ? "引用失效"
+                                      : "来源已更新"}
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="success">证据一致</Badge>
+                                )}
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  className="h-6 px-1.5 text-[11.5px] text-[#007A33] hover:bg-[#E6F9EE]"
+                                  disabled={claimBusyId === claim.id}
+                                  onClick={() =>
+                                    void handleConfirmClaim(claim.id)
                                   }
-                                  className="shrink-0"
                                 >
-                                  {claim.issue.kind === "unresolved"
-                                    ? "引用失效"
-                                    : "来源已更新"}
-                                </Badge>
-                              ) : (
-                                <Badge variant="success" className="shrink-0">
-                                  已验证
-                                </Badge>
-                              )}
+                                  <Check size={11} aria-hidden="true" />
+                                  确认
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  className="h-6 px-1.5 text-[11.5px] text-[#B42318] hover:bg-[#FEF3F2]"
+                                  disabled={claimBusyId === claim.id}
+                                  onClick={() =>
+                                    void handleRetractClaim(claim.id)
+                                  }
+                                >
+                                  撤回
+                                </Button>
+                              </div>
                             </div>
                             <div className="flex flex-wrap gap-1.5 pl-6">
                               {claim.evidence.map((ref) => {
@@ -1505,6 +1869,34 @@ export function WikiView({
                                   ref,
                                   sourceMap,
                                 );
+                                const clickable =
+                                  Boolean(resolved.sourceId) ||
+                                  /^doc:\/\/src_/i.test(ref);
+                                if (clickable) {
+                                  return (
+                                    <button
+                                      key={ref}
+                                      type="button"
+                                      onClick={() => openEvidenceSource(ref)}
+                                      title={`点击预览原始切片：${ref}`}
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#b8d4ff] bg-[#E6F0FF]/45 px-2 py-0.5 text-[11.5px] text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
+                                    >
+                                      <FileText
+                                        size={11}
+                                        className="shrink-0 text-[#3782FF]"
+                                        aria-hidden="true"
+                                      />
+                                      <span className="font-medium">
+                                        {resolved.name}
+                                      </span>
+                                      {resolved.detail && (
+                                        <span className="text-[#4B5563]">
+                                          · {resolved.detail}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                }
                                 return (
                                   <span
                                     key={ref}
@@ -1530,8 +1922,8 @@ export function WikiView({
                           </div>
                         ))}
                       </div>
-                    </section>
-                  )}
+                    )}
+                  </section>
 
                   {(prevPage || nextPage) && (
                     <nav
@@ -1770,6 +2162,46 @@ export function WikiView({
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
+              {saveConflict && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#FECDCA] bg-[#FEF3F2] px-4 py-2.5 text-[12.5px] text-[#B42318]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AlertTriangle
+                      size={14}
+                      className="shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      版本冲突：{saveConflict.message}
+                      {saveConflict.currentVersionHash
+                        ? `（最新哈希 ${saveConflict.currentVersionHash.slice(0, 7)}）`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="bg-white"
+                      onClick={() => {
+                        setSaveConflict(null);
+                        setMode("read");
+                        void loadPageDetail(currentPage.path);
+                      }}
+                    >
+                      <RefreshCw size={11} aria-hidden="true" />
+                      重新加载最新版本
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="xs"
+                      disabled={saving}
+                      onClick={() => void handleSave(true)}
+                    >
+                      强制覆盖保存
+                    </Button>
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2">
                 <div className="flex items-center gap-1.5">
                   {COMMIT_PRESETS.map((preset) => (
@@ -1813,7 +2245,7 @@ export function WikiView({
                   </div>
                   <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
                     <MarkdownView
-                      markdown={draftMarkdown}
+                      markdown={debouncedDraft}
                       currentPath={currentPage.path}
                       compact
                     />
@@ -1824,217 +2256,64 @@ export function WikiView({
           )}
         </section>
 
-        <Drawer side="right" open={historyOpen} onOpenChange={setHistoryOpen}>
-          <DrawerBackdrop />
-          <DrawerContent initialFocus="content">
-            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-              <div className="min-w-0 flex-1">
-                <DrawerTitle>Git 版本历史与 Diff</DrawerTitle>
-                <DrawerDescription className="truncate">
-                  {currentPage?.path ?? ""}
-                </DrawerDescription>
-              </div>
-              <DrawerClose
-                aria-label="关闭 Git 历史抽屉"
-                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground"
+        <WikiHistoryDrawer
+          open={historyOpen}
+          pagePath={currentPage?.path ?? ""}
+          revisions={revisions}
+          loadingHistory={loadingHistory}
+          fromSha={fromSha}
+          toSha={toSha}
+          diff={diff}
+          loadingDiff={loadingDiff}
+          rollingBack={rollingBack}
+          onOpenChange={setHistoryOpen}
+          onSelectFromSha={setFromSha}
+          onSelectToSha={setToSha}
+          onRequestRollback={setPendingRollbackRev}
+        />
+
+        <SourceChunkDrawer
+          config={config}
+          kbId={kb.id}
+          sourceId={chunkTarget?.sourceId ?? null}
+          initialSource={
+            chunkTarget
+              ? (sources.find((s) => s.id === chunkTarget.sourceId) ?? null)
+              : null
+          }
+          highlightLines={chunkTarget?.highlightLines}
+          onClose={() => setChunkTarget(null)}
+        />
+
+        <AlertDialog
+          open={pendingDiscardAction !== null}
+          onOpenChange={(open) => {
+            if (!open) setPendingDiscardAction(null);
+          }}
+        >
+          <AlertDialogBackdrop />
+          <AlertDialogContent>
+            <AlertDialogTitle>放弃未保存的文档修改？</AlertDialogTitle>
+            <AlertDialogDescription>
+              当前正在编辑「{currentPage?.title ?? ""}
+              」，继续操作将丢失尚未提交的 Markdown 变更。
+            </AlertDialogDescription>
+            <div className="flex justify-end gap-2">
+              <AlertDialogClose>继续编辑</AlertDialogClose>
+              <AlertDialogClose
+                value="confirm"
+                destructive
+                onClick={() => {
+                  const action = pendingDiscardAction;
+                  setPendingDiscardAction(null);
+                  action?.();
+                }}
               >
-                <X size={16} aria-hidden="true" />
-              </DrawerClose>
+                放弃修改
+              </AlertDialogClose>
             </div>
-
-            <div className="grid min-h-0 flex-1 grid-cols-[280px_1fr] max-[860px]:grid-cols-1">
-              <div className="flex min-h-0 flex-col border-r border-border bg-background max-[860px]:border-r-0 max-[860px]:border-b">
-                <div className="border-b border-border px-3.5 py-2.5 text-xs font-semibold text-muted-foreground">
-                  提交记录 ({revisions.length})
-                </div>
-                {loadingHistory ? (
-                  <div className="py-7 text-center text-[13px] text-muted-foreground">
-                    正在加载 Git 日志...
-                  </div>
-                ) : revisions.length === 0 ? (
-                  <div className="py-7 text-center text-[13px] text-muted-foreground">
-                    该页面尚无 Git 提交记录。
-                  </div>
-                ) : (
-                  <ul className="m-0 flex list-none flex-col gap-1.5 overflow-y-auto p-2">
-                    {revisions.map((rev, index) => {
-                      const isTarget = rev.sha === toSha;
-                      const parent =
-                        rev.parentSha ?? revisions[index + 1]?.sha ?? rev.sha;
-                      return (
-                        <li
-                          key={rev.sha}
-                          className={cn(
-                            "flex flex-col gap-1.5 rounded-xl border bg-card p-2.5",
-                            isTarget
-                              ? "border-[#3782FF] bg-[#E6F0FF]"
-                              : "border-border",
-                          )}
-                        >
-                          <Button
-                            variant="ghost"
-                            className="h-auto w-full flex-col items-stretch gap-1 p-0 text-left hover:bg-transparent"
-                            onClick={() => {
-                              setToSha(rev.sha);
-                              setFromSha(parent);
-                            }}
-                          >
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#1B5FD6]">
-                                <GitCommitHorizontal
-                                  size={13}
-                                  aria-hidden="true"
-                                />
-                                {rev.sha.slice(0, 8)}
-                              </span>
-                              <span className="inline-flex items-center gap-1 text-muted-foreground">
-                                <Clock size={11} aria-hidden="true" />
-                                {formatRelativeTime(rev.committedAt)}
-                              </span>
-                            </div>
-                            <div className="text-[13px] font-medium text-foreground">
-                              {rev.message}
-                            </div>
-                            <div className="text-xs font-normal text-muted-foreground">
-                              {rev.authorName}
-                            </div>
-                          </Button>
-
-                          {index > 0 && currentPage && (
-                            <div className="flex justify-end">
-                              <DropdownMenu>
-                                <DropdownMenuTrigger
-                                  disabled={rollingBack}
-                                  aria-label={`更多版本操作 ${rev.sha.slice(0, 8)}`}
-                                >
-                                  <MoreHorizontal
-                                    size={14}
-                                    aria-hidden="true"
-                                  />
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent>
-                                  <DropdownMenuItem
-                                    destructive
-                                    disabled={rollingBack}
-                                    onSelect={() => setPendingRollbackRev(rev)}
-                                  >
-                                    <RotateCcw size={13} aria-hidden="true" />
-                                    回滚到此版本 ({rev.sha.slice(0, 7)})
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            </div>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-
-              <div className="flex min-h-0 flex-col">
-                <div className="flex flex-wrap items-center gap-2.5 border-b border-border px-3.5 py-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <Select
-                      items={revisionOptions}
-                      value={fromSha || null}
-                      onValueChange={(val) => {
-                        if (typeof val === "string" && val) setFromSha(val);
-                      }}
-                    >
-                      <SelectLabel>基线</SelectLabel>
-                      <SelectTrigger className="w-[180px]">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {revisionOptions.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <Select
-                      items={revisionOptions}
-                      value={toSha || null}
-                      onValueChange={(val) => {
-                        if (typeof val === "string" && val) setToSha(val);
-                      }}
-                    >
-                      <SelectLabel>目标</SelectLabel>
-                      <SelectTrigger className="w-[180px]">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {revisionOptions.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {diff && (
-                    <span className="ml-auto inline-flex gap-2 font-mono text-xs font-semibold tabular-nums">
-                      <span className="text-[#007A33]">+{diff.additions}</span>
-                      <span className="text-[#B42318]">-{diff.deletions}</span>
-                    </span>
-                  )}
-                </div>
-
-                <Separator />
-
-                <div className="min-h-0 flex-1 overflow-auto bg-background">
-                  {loadingDiff ? (
-                    <div className="py-7 text-center text-[13px] text-muted-foreground">
-                      正在计算差异...
-                    </div>
-                  ) : !diff ? (
-                    <div className="py-7 text-center text-[13px] text-muted-foreground">
-                      请选择两个版本以查看变更差异。
-                    </div>
-                  ) : !diff.unifiedDiff.trim() ? (
-                    <div className="py-7 text-center text-[13px] text-muted-foreground">
-                      版本 {diff.fromSha.slice(0, 8)} 与{" "}
-                      {diff.toSha.slice(0, 8)} 无内容差异。
-                    </div>
-                  ) : (
-                    <pre className="m-0 py-3 font-mono text-xs leading-relaxed">
-                      {diff.unifiedDiff.split("\n").map((line, i) => {
-                        let cls = "whitespace-pre px-3.5";
-                        if (line.startsWith("+++") || line.startsWith("---")) {
-                          cls =
-                            "whitespace-pre px-3.5 font-semibold text-muted-foreground";
-                        } else if (line.startsWith("@@")) {
-                          cls =
-                            "whitespace-pre bg-[#E6F0FF] px-3.5 font-semibold text-[#1B5FD6]";
-                        } else if (line.startsWith("+")) {
-                          cls =
-                            "whitespace-pre bg-[#E6F9EE] px-3.5 text-[#007A33]";
-                        } else if (line.startsWith("-")) {
-                          cls =
-                            "whitespace-pre bg-[#FEF3F2] px-3.5 text-[#B42318]";
-                        }
-                        return (
-                          <div
-                            key={`${diff.fromSha}-${diff.toSha}-${i}`}
-                            className={cls}
-                          >
-                            {line || " "}
-                          </div>
-                        );
-                      })}
-                    </pre>
-                  )}
-                </div>
-              </div>
-            </div>
-          </DrawerContent>
-        </Drawer>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <AlertDialog
           open={confirmDeletePageOpen}

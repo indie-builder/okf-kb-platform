@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -139,6 +139,22 @@ export async function updateConfig(
   };
   const configPath = await saveConfig(next);
   return { config: next, path: configPath };
+}
+
+export async function removeStoredConfig(): Promise<{
+  path: string;
+  removed: boolean;
+}> {
+  const configPath = getConfigPath();
+  try {
+    await unlink(configPath);
+    return { path: configPath, removed: true };
+  } catch (error) {
+    if (isEnoent(error)) {
+      return { path: configPath, removed: false };
+    }
+    throw error;
+  }
 }
 
 export function resolveKbId(
