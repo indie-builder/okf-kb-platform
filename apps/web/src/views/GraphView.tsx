@@ -17,7 +17,14 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { getGraph } from "@/api";
 import { PageHeader, PageShell } from "@/components/layout/PageShell";
 import { MarkdownView } from "@/components/MarkdownView";
@@ -55,6 +62,7 @@ import {
 interface GraphViewProps {
   config: ApiConfig;
   kb: KnowledgeBase;
+  modeSwitcher?: ReactNode;
   onOpenInWiki: (pagePath: string, section?: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -114,6 +122,7 @@ function computeNodeRadius(size: number, anchor: boolean): number {
 export function GraphView({
   config,
   kb,
+  modeSwitcher,
   onOpenInWiki,
   onNotify,
 }: GraphViewProps) {
@@ -1555,27 +1564,40 @@ export function GraphView({
   return (
     <PageShell>
       <PageHeader
-        icon={<Network size={16} />}
-        title="知识图谱"
+        icon={modeSwitcher ? <BookOpen size={16} /> : <Network size={16} />}
+        title={modeSwitcher ? "知识文档" : "知识图谱"}
         count={
-          graph
+          !modeSwitcher && graph
             ? `${graph.nodes.length} 节点 · ${graph.edges.length} 关系`
             : undefined
         }
         meta={
-          isFiltering && graph ? (
-            <Badge
-              variant={matchedNodes.length === 0 ? "warning" : "accent"}
-              className="font-mono tabular-nums"
-            >
-              {matchedNodes.length} / {graph.nodes.length} 节点
-            </Badge>
-          ) : (
-            <span className="text-[12px] text-[#6B7280]">{kb.name}</span>
-          )
+          <>
+            {modeSwitcher}
+            {modeSwitcher && graph && (
+              <span className="shrink-0 rounded-full bg-[#F3F4F6] px-2 py-0.5 font-mono text-[12px] font-medium tabular-nums text-[#6B7280]">
+                {graph.nodes.length} 节点 · {graph.edges.length} 关系
+              </span>
+            )}
+            {isFiltering && graph ? (
+              <Badge
+                variant={matchedNodes.length === 0 ? "warning" : "accent"}
+                className="font-mono tabular-nums"
+              >
+                {matchedNodes.length} / {graph.nodes.length} 节点
+              </Badge>
+            ) : !modeSwitcher ? (
+              <span className="text-[12px] text-[#6B7280]">{kb.name}</span>
+            ) : null}
+          </>
         }
         actions={
           <>
+            {modeSwitcher && (
+              <span className="hidden max-[640px]:inline-flex">
+                {modeSwitcher}
+              </span>
+            )}
             <InputGroup className="h-7 w-[220px] bg-white max-[640px]:w-[150px]">
               <Search
                 size={13}

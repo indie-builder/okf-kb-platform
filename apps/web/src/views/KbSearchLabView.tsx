@@ -77,6 +77,9 @@ interface KbSearchLabViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
   kb: KnowledgeBase;
+  initialQuery?: string;
+  modeSwitcher?: ReactNode;
+  onQueryExecuted?: (query: string) => void;
   onOpenInWiki: (pagePath: string, section?: string) => void;
 }
 
@@ -235,6 +238,9 @@ export function KbSearchLabView({
   config,
   workspace,
   kb,
+  initialQuery,
+  modeSwitcher,
+  onQueryExecuted,
   onOpenInWiki,
 }: KbSearchLabViewProps) {
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -242,7 +248,7 @@ export function KbSearchLabView({
       ? window.matchMedia("(min-width: 960px)").matches
       : true,
   );
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => initialQuery?.trim() ?? "");
   const [executedQuery, setExecutedQuery] = useState("");
   const [searchMode, setSearchMode] = useState<KbSearchMode>("bm25");
   const [resultLimit, setResultLimit] = useState<number>(10);
@@ -273,6 +279,7 @@ export function KbSearchLabView({
   const searchSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const resultsListRef = useRef<HTMLDivElement | null>(null);
+  const appliedInitialQueryRef = useRef<string>("");
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 960px)");
@@ -306,6 +313,7 @@ export function KbSearchLabView({
   useEffect(() => {
     let active = true;
     resetSearchState();
+    appliedInitialQueryRef.current = "";
     setQuery("");
     setRecentQueries(loadRecentQueries(kb.id));
     Promise.all([
@@ -396,8 +404,10 @@ export function KbSearchLabView({
       const trimmed = rawQuery.trim();
       if (!trimmed) {
         resetSearchState();
+        onQueryExecuted?.("");
         return;
       }
+      onQueryExecuted?.(trimmed);
       const modeToUse = options?.mode ?? searchMode;
       const limitToUse = options?.limit ?? resultLimit;
 
@@ -462,9 +472,21 @@ export function KbSearchLabView({
       searchMode,
       resultLimit,
       loadSectionPreview,
+      onQueryExecuted,
       resetSearchState,
     ],
   );
+
+  const executeSearchRef = useRef(executeSearch);
+  executeSearchRef.current = executeSearch;
+
+  useEffect(() => {
+    const trimmed = initialQuery?.trim() ?? "";
+    if (!trimmed || trimmed === appliedInitialQueryRef.current) return;
+    appliedInitialQueryRef.current = trimmed;
+    setQuery(trimmed);
+    void executeSearchRef.current(trimmed);
+  }, [kb.id, initialQuery]);
 
   const handleSearch = (event: React.FormEvent) => {
     event.preventDefault();
@@ -1059,13 +1081,33 @@ export function KbSearchLabView({
   return (
     <PageShell>
       <PageHeader
-        icon={<Search size={16} />}
-        title="知识检索"
-        count={totalHits !== null ? `${totalHits} 命中` : undefined}
+        icon={modeSwitcher ? <BookOpen size={16} /> : <Search size={16} />}
+        title={modeSwitcher ? "知识文档" : "知识检索"}
+        count={
+          !modeSwitcher && totalHits !== null ? `${totalHits} 命中` : undefined
+        }
         meta={
-          <span className="text-[12px] text-[#6B7280]">
-            测试本库 OKF 章节检索排序、匹配相关度与原文溯源
-          </span>
+          <>
+            {modeSwitcher}
+            {totalHits !== null ? (
+              <span className="shrink-0 rounded-full bg-[#F3F4F6] px-2 py-0.5 font-mono text-[12px] font-medium tabular-nums text-[#6B7280]">
+                {totalHits} 命中
+              </span>
+            ) : (
+              <span className="text-[12px] text-[#6B7280]">
+                {modeSwitcher
+                  ? kb.name
+                  : "测试本库 OKF 章节检索排序、匹配相关度与原文溯源"}
+              </span>
+            )}
+          </>
+        }
+        actions={
+          modeSwitcher ? (
+            <span className="hidden max-[640px]:inline-flex">
+              {modeSwitcher}
+            </span>
+          ) : undefined
         }
       />
 

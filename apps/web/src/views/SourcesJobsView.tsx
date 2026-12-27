@@ -51,12 +51,17 @@ import {
   PageShell,
   PageToolbar,
 } from "@/components/layout/PageShell";
+import { KbFeedbackQueue } from "@/components/quality/KbFeedbackQueue";
 import {
   formatSourceSubtitle,
   getSourceFilename,
   getSourceFormatMeta,
   SourceChunkDrawer,
 } from "@/components/SourceChunkDrawer";
+import {
+  getLocalizedPluginMeta,
+  PlatformBrandEmblem,
+} from "@/components/sync/sync-helpers";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -124,6 +129,8 @@ import type {
   ApiConfig,
   CompileJob,
   CompileJobStatus,
+  ConnectorPluginCategory,
+  ConnectorPluginManifest,
   DataSource,
   GroundingIssue,
   KbClaimsResponse,
@@ -152,9 +159,15 @@ const ExternalSyncPanel = lazy(() =>
 interface SourcesJobsViewProps {
   config: ApiConfig;
   kb: KnowledgeBase;
-  section: "sources" | "sync" | "jobs";
-  onNavigateSection: (next: "sources" | "sync" | "jobs") => void;
-  onOpenInWiki: (pagePath: string) => void;
+  section: "sources" | "quality" | "sync" | "jobs";
+  focusSync?: boolean;
+  highlightFeedbackId?: string | null;
+  onNavigateSection?: (next: "sources" | "quality") => void;
+  onNavigateQuality?: () => void;
+  onNavigateJobs?: () => void;
+  onOpenInWiki?: (pagePath: string, openProvenance?: boolean) => void;
+  onNavigateWiki?: (path: string, openProvenance?: boolean) => void;
+  onOpenFeedbackCountChange?: (count: number) => void;
   onKbUpdated: () => void;
   onBadgesChanged?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
@@ -171,11 +184,12 @@ type ChannelFilter =
   | "github"
   | "gitlab"
   | "lark";
+type PageHealthFilter = "all" | "drift" | "unverified" | "verified";
 
 const CHANNEL_FILTER_ITEMS: Array<{ value: ChannelFilter; label: string }> = [
   { value: "all", label: "全部渠道" },
-  { value: "upload", label: "本地上传" },
-  { value: "url", label: "网页抓取" },
+  { value: "upload", label: "本地文件" },
+  { value: "url", label: "网页" },
   { value: "git", label: "代码仓库" },
   { value: "github", label: "GitHub" },
   { value: "gitlab", label: "GitLab" },
@@ -188,6 +202,38 @@ const COMPILER_MODE_ITEMS = [
   { value: "auto", label: "自动选择" },
   { value: "claude-agent-sdk", label: "Agent 智能编译" },
   { value: "fallback", label: "快速模板编译" },
+];
+
+const DEFAULT_ONBOARDING_PLATFORMS: Array<{
+  id: string;
+  title: string;
+  subtitle: string;
+  category: ConnectorPluginCategory;
+}> = [
+  {
+    id: "github",
+    title: "GitHub 代码仓",
+    subtitle: "同步 README、文档目录与源码注释",
+    category: "git",
+  },
+  {
+    id: "gitlab",
+    title: "GitLab 仓库",
+    subtitle: "支持官方与企业私有部署项目",
+    category: "git",
+  },
+  {
+    id: "feishu",
+    title: "飞书知识库",
+    subtitle: "直连飞书云文档与 Wiki 知识空间",
+    category: "docs",
+  },
+  {
+    id: "lark",
+    title: "Lark 知识库",
+    subtitle: "同步国际版团队知识空间文档",
+    category: "docs",
+  },
 ];
 
 const ACCEPTED_FILE_EXTENSIONS =
@@ -299,34 +345,55 @@ function getNumericMeta(src: DataSource, key: string): number {
   return typeof val === "number" && Number.isFinite(val) ? val : 0;
 }
 
-interface TrackedClaimPageRow {
+interface PageHealthRow {
   path: string;
   title: string;
   claimCount: number;
   sourceCount: number;
   issueCount: number;
+  verified: boolean;
+  verifiedBy?: string;
   verifiedAt?: string;
 }
 
-function extractTrackedClaimPages(
+function buildPageHealthRows(
+  pages: OkfPageSummary[],
   claims: KbClaimsResponse | null,
   issues: GroundingIssue[],
   pageTitleMap: Map<string, string>,
-): TrackedClaimPageRow[] {
-  if (!claims) return [];
+): PageHealthRow[] {
   const issueCountByPage = new Map<string, number>();
   for (const issue of issues) {
     const clean = normalizeWikiPath(issue.page);
     issueCountByPage.set(clean, (issueCountByPage.get(clean) ?? 0) + 1);
   }
 
-  const rows: TrackedClaimPageRow[] = [];
-  const processEntry = (
+  const byPath = new Map<string, PageHealthRow>();
+
+  for (const page of pages) {
+    const clean = normalizeWikiPath(page.path);
+    const lastVerification =
+      page.verified.length > 0
+        ? page.verified[page.verified.length - 1]
+        : undefined;
+    byPath.set(clean, {
+      path: page.path,
+      title: page.title,
+      claimCount: 0,
+      sourceCount: page.sources.length,
+      issueCount: issueCountByPage.get(clean) ?? 0,
+      verified: page.verified.length > 0,
+      verifiedBy: lastVerification?.by,
+      verifiedAt: lastVerification?.at,
+    });
+  }
+
+  const mergeClaimEntry = (
     pagePath: string,
     claimList: ReadonlyArray<{
       evidence: ReadonlyArray<string | { resource: string }>;
     }>,
-    verifiedAt?: string,
+    verification?: { by?: string; at?: string },
   ) => {
     const clean = normalizeWikiPath(pagePath);
     const sourceBases = new Set<string>();
@@ -337,28 +404,46 @@ function extractTrackedClaimPages(
         sourceBases.add(hashIdx >= 0 ? res.slice(0, hashIdx) : res);
       }
     }
-    rows.push({
-      path: pagePath,
-      title: pageTitleMap.get(clean) ?? pagePath,
-      claimCount: claimList.length,
-      sourceCount: sourceBases.size,
-      issueCount: issueCountByPage.get(clean) ?? 0,
-      verifiedAt,
-    });
+    const existing = byPath.get(clean);
+    const hasClaimVerification = Boolean(verification?.at || verification?.by);
+    if (existing) {
+      existing.claimCount = claimList.length;
+      existing.sourceCount = Math.max(existing.sourceCount, sourceBases.size);
+      if (hasClaimVerification && !existing.verified) {
+        existing.verified = true;
+        existing.verifiedBy = verification?.by;
+        existing.verifiedAt = verification?.at;
+      }
+    } else {
+      byPath.set(clean, {
+        path: pagePath,
+        title: pageTitleMap.get(clean) ?? pagePath,
+        claimCount: claimList.length,
+        sourceCount: sourceBases.size,
+        issueCount: issueCountByPage.get(clean) ?? 0,
+        verified: hasClaimVerification,
+        verifiedBy: verification?.by,
+        verifiedAt: verification?.at,
+      });
+    }
   };
 
-  if (Array.isArray(claims.pages)) {
-    for (const entry of claims.pages) {
-      processEntry(entry.page, entry.claims ?? [], entry.verification?.at);
-    }
-  } else {
-    for (const [pagePath, entry] of Object.entries(claims.pages ?? {})) {
-      processEntry(pagePath, entry.claims ?? [], entry.verification?.at);
+  if (claims) {
+    if (Array.isArray(claims.pages)) {
+      for (const entry of claims.pages) {
+        mergeClaimEntry(entry.page, entry.claims ?? [], entry.verification);
+      }
+    } else {
+      for (const [pagePath, entry] of Object.entries(claims.pages ?? {})) {
+        mergeClaimEntry(pagePath, entry.claims ?? [], entry.verification);
+      }
     }
   }
 
+  const rows = Array.from(byPath.values());
   rows.sort((a, b) => {
     if (a.issueCount !== b.issueCount) return b.issueCount - a.issueCount;
+    if (a.verified !== b.verified) return a.verified ? 1 : -1;
     return a.path.localeCompare(b.path);
   });
   return rows;
@@ -374,8 +459,14 @@ export function SourcesJobsView({
   config,
   kb,
   section,
+  focusSync = false,
+  highlightFeedbackId,
   onNavigateSection,
+  onNavigateQuality,
+  onNavigateJobs,
   onOpenInWiki,
+  onNavigateWiki,
+  onOpenFeedbackCountChange,
   onKbUpdated,
   onBadgesChanged,
   onNotify,
@@ -384,15 +475,49 @@ export function SourcesJobsView({
   const canWriteSource = hasPermission("source:write");
   const canRunCompile = hasPermission("compile:run");
   const canManageSync = hasPermission("sync:manage");
+  const canGovernFeedback = hasPermission("page:write");
+
+  const effectiveSection =
+    section === "quality" || section === "jobs" ? "quality" : "sources";
+  const effectiveFocusSync = Boolean(focusSync || section === "sync");
+
+  const navigateToQuality = useCallback(() => {
+    if (onNavigateQuality) {
+      onNavigateQuality();
+    } else if (onNavigateJobs) {
+      onNavigateJobs();
+    } else {
+      onNavigateSection?.("quality");
+    }
+  }, [onNavigateQuality, onNavigateJobs, onNavigateSection]);
+
+  const navigateToWiki = useCallback(
+    (pagePath: string, openProvenance = false) => {
+      if (onNavigateWiki) {
+        onNavigateWiki(pagePath, openProvenance);
+      } else {
+        onOpenInWiki?.(pagePath, openProvenance);
+      }
+    },
+    [onNavigateWiki, onOpenInWiki],
+  );
 
   const [sources, setSources] = useState<DataSource[]>([]);
   const [pages, setPages] = useState<OkfPageSummary[]>([]);
   const [jobs, setJobs] = useState<CompileJob[]>([]);
   const [claimsData, setClaimsData] = useState<KbClaimsResponse | null>(null);
   const [externalConnCount, setExternalConnCount] = useState<number>(0);
+  const [loadedPlugins, setLoadedPlugins] = useState<ConnectorPluginManifest[]>(
+    [],
+  );
   const lastExternalCountRef = useRef<number | null>(null);
   const [syncRefreshSignal, setSyncRefreshSignal] = useState(0);
-  const [syncAddSignal, setSyncAddSignal] = useState(0);
+  const [syncWizardSignal, setSyncWizardSignal] = useState(0);
+  const [syncWizardPluginId, setSyncWizardPluginId] = useState<string | null>(
+    null,
+  );
+  const [feedbackRefreshSignal, setFeedbackRefreshSignal] = useState(0);
+  const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
@@ -416,6 +541,7 @@ export function SourcesJobsView({
 
   const [sourceQuery, setSourceQuery] = useState("");
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>("all");
+  const [healthFilter, setHealthFilter] = useState<PageHealthFilter>("all");
 
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [addTab, setAddTab] = useState<AddSourceTab>("file");
@@ -435,6 +561,7 @@ export function SourcesJobsView({
     null,
   );
   const [chunkReloadTick, setChunkReloadTick] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [expandedJobIds, setExpandedJobIds] = useState<Set<string>>(
     () => new Set(),
@@ -462,6 +589,11 @@ export function SourcesJobsView({
       setShowCustomUrlName(false);
       setDragActive(false);
     }
+  };
+
+  const openSyncWizard = (pluginId: string | null = null) => {
+    setSyncWizardPluginId(pluginId);
+    setSyncWizardSignal((n) => n + 1);
   };
 
   const loadAll = useCallback(async () => {
@@ -603,6 +735,46 @@ export function SourcesJobsView({
     return { readyCount, totalChars };
   }, [sources]);
 
+  const pendingCompileInfo = useMemo(() => {
+    if (sourceStats.readyCount === 0) {
+      return { needed: false, uncompiledKb: false, newerCount: 0 };
+    }
+    const effectivePageCount =
+      pages.length > 0 ? pages.length : (kb.pageCount ?? 0);
+    if (effectivePageCount === 0) {
+      return {
+        needed: true,
+        uncompiledKb: true,
+        newerCount: sourceStats.readyCount,
+      };
+    }
+    let latestSucceededMs = 0;
+    for (const job of jobs) {
+      if (job.type === "compile" && job.status === "complete") {
+        const ts = Date.parse(job.updatedAt);
+        if (Number.isFinite(ts) && ts > latestSucceededMs) {
+          latestSucceededMs = ts;
+        }
+      }
+    }
+    if (latestSucceededMs === 0) {
+      return { needed: false, uncompiledKb: false, newerCount: 0 };
+    }
+    let newerCount = 0;
+    for (const src of sources) {
+      if (src.status !== "ready") continue;
+      const srcTs = Date.parse(src.lastSyncedAt ?? src.updatedAt);
+      if (Number.isFinite(srcTs) && srcTs > latestSucceededMs) {
+        newerCount += 1;
+      }
+    }
+    return {
+      needed: newerCount > 0,
+      uncompiledKb: false,
+      newerCount,
+    };
+  }, [sourceStats.readyCount, pages.length, kb.pageCount, jobs, sources]);
+
   const sourceMap = useMemo(() => buildSourceDisplayMap(sources), [sources]);
 
   const pageTitleMap = useMemo(
@@ -615,14 +787,47 @@ export function SourcesJobsView({
     [claimsData],
   );
 
-  const trackedClaimPages = useMemo(
-    () => extractTrackedClaimPages(claimsData, issues, pageTitleMap),
-    [claimsData, issues, pageTitleMap],
+  const pageHealthRows = useMemo(
+    () => buildPageHealthRows(pages, claimsData, issues, pageTitleMap),
+    [pages, claimsData, issues, pageTitleMap],
+  );
+
+  const healthCounts = useMemo(() => {
+    let drift = 0;
+    let unverified = 0;
+    let verified = 0;
+    for (const row of pageHealthRows) {
+      if (row.issueCount > 0) drift += 1;
+      if (row.verified) verified += 1;
+      else unverified += 1;
+    }
+    return { all: pageHealthRows.length, drift, unverified, verified };
+  }, [pageHealthRows]);
+
+  const filteredHealthRows = useMemo(
+    () =>
+      pageHealthRows.filter((row) => {
+        if (healthFilter === "drift") return row.issueCount > 0;
+        if (healthFilter === "unverified") return !row.verified;
+        if (healthFilter === "verified") return row.verified;
+        return true;
+      }),
+    [pageHealthRows, healthFilter],
+  );
+
+  const healthFilterItems = useMemo(
+    () => [
+      { value: "all", label: `全部 (${healthCounts.all})` },
+      { value: "drift", label: `有漂移 (${healthCounts.drift})` },
+      { value: "unverified", label: `待核验草稿 (${healthCounts.unverified})` },
+      { value: "verified", label: `已人工核验 (${healthCounts.verified})` },
+    ],
+    [healthCounts],
   );
 
   const totalClaimsCount = useMemo(
-    () => trackedClaimPages.reduce((sum, row) => sum + row.claimCount, 0),
-    [trackedClaimPages],
+    () => pageHealthRows.reduce((sum, row) => sum + row.claimCount, 0),
+    [pageHealthRows],
   );
 
   const consistencyRate = useMemo(() => {
@@ -630,6 +835,21 @@ export function SourcesJobsView({
     const healthy = Math.max(0, totalClaimsCount - issues.length);
     return Math.round((healthy / totalClaimsCount) * 100);
   }, [totalClaimsCount, issues.length]);
+
+  const onboardingPlatforms = useMemo(() => {
+    if (loadedPlugins.length > 0) {
+      return loadedPlugins.slice(0, 4).map((plugin) => {
+        const meta = getLocalizedPluginMeta(plugin);
+        return {
+          id: plugin.id,
+          title: meta.title,
+          subtitle: meta.description,
+          category: plugin.category,
+        };
+      });
+    }
+    return DEFAULT_ONBOARDING_PLATFORMS;
+  }, [loadedPlugins]);
 
   const allFilteredSelected =
     filteredSources.length > 0 &&
@@ -973,6 +1193,28 @@ export function SourcesJobsView({
     });
   };
 
+  const handleExternalCountChange = useCallback(
+    (count: number) => {
+      setExternalConnCount(count);
+      if (
+        lastExternalCountRef.current !== null &&
+        lastExternalCountRef.current !== count
+      ) {
+        onBadgesChanged?.();
+      }
+      lastExternalCountRef.current = count;
+    },
+    [onBadgesChanged],
+  );
+
+  const handleOpenFeedbackCountChange = useCallback(
+    (count: number) => {
+      setPendingFeedbackCount(count);
+      onOpenFeedbackCountChange?.(count);
+    },
+    [onOpenFeedbackCountChange],
+  );
+
   const uploadDropZone = (
     <div
       className={cn(
@@ -1030,94 +1272,10 @@ export function SourcesJobsView({
     </div>
   );
 
-  const handleExternalCountChange = useCallback(
-    (count: number) => {
-      setExternalConnCount(count);
-      if (
-        lastExternalCountRef.current !== null &&
-        lastExternalCountRef.current !== count
-      ) {
-        onBadgesChanged?.();
-      }
-      lastExternalCountRef.current = count;
-    },
-    [onBadgesChanged],
-  );
-
-  if (section === "sync") {
-    return (
-      <PageShell>
-        <PageHeader
-          icon={<Plug size={16} />}
-          title="外部同步"
-          count={externalConnCount}
-          meta={
-            <div className="flex items-center gap-2">
-              <span className="text-[12px] text-[#6B7280]">
-                {kb.name} · 连接代码仓与协作文档空间，定时增量更新
-              </span>
-              {!canManageSync && <Badge variant="secondary">只读视图</Badge>}
-            </div>
-          }
-          actions={
-            <>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="刷新外部同步列表"
-                onClick={() => setSyncRefreshSignal((n) => n + 1)}
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-              </Button>
-              {canManageSync && externalConnCount > 0 && (
-                <Button
-                  size="sm"
-                  onClick={() => setSyncAddSignal((n) => n + 1)}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  添加同步通道
-                </Button>
-              )}
-            </>
-          }
-        />
-
-        <Suspense
-          fallback={
-            <div className="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-4 px-6 py-6">
-              <Skeleton className="h-5 w-44" />
-              <div className="grid grid-cols-2 gap-4 max-[760px]:grid-cols-1">
-                {["sp1", "sp2"].map((id) => (
-                  <Skeleton key={id} className="h-[132px] w-full rounded-xl" />
-                ))}
-              </div>
-            </div>
-          }
-        >
-          <ExternalSyncPanel
-            config={config}
-            kb={kb}
-            canManageSync={canManageSync}
-            refreshSignal={syncRefreshSignal}
-            openAddSignal={syncAddSignal}
-            onConnectionsCountChange={handleExternalCountChange}
-            onNavigateJobs={() => onNavigateSection("jobs")}
-            onSyncCompleted={(spawnedCompileJob) => {
-              void loadAll();
-              onBadgesChanged?.();
-              if (spawnedCompileJob) {
-                onKbUpdated();
-              }
-            }}
-            onNotify={onNotify}
-          />
-        </Suspense>
-      </PageShell>
-    );
-  }
-
-  if (section === "jobs") {
+  if (effectiveSection === "quality") {
     const featuredJob = activeJobs[0] ?? jobs[0] ?? null;
+    const isPipelineExpanded =
+      activeJobs.length > 0 || featuredJob?.status === "failed";
     const historyJobs = featuredJob
       ? jobs.filter((job) => job.id !== featuredJob.id)
       : [];
@@ -1132,12 +1290,13 @@ export function SourcesJobsView({
           ),
         )
       : 0;
+    const totalPendingTasks = issues.length + pendingFeedbackCount;
 
     return (
       <PageShell>
         <PageHeader
           icon={<Activity size={16} />}
-          title="编译与校验"
+          title="更新与质量"
           meta={
             activeJobs.length > 0 ? (
               <Badge variant="accent">
@@ -1148,10 +1307,10 @@ export function SourcesJobsView({
                 />
                 {activeJobs.length} 项任务执行中
               </Badge>
-            ) : issues.length > 0 ? (
-              <Badge variant="warning">{issues.length} 项待复核</Badge>
+            ) : totalPendingTasks > 0 ? (
+              <Badge variant="warning">{totalPendingTasks} 项待处理</Badge>
             ) : (
-              <Badge variant="success">证据一致</Badge>
+              <Badge variant="success">状态健康</Badge>
             )
           }
           actions={
@@ -1159,8 +1318,11 @@ export function SourcesJobsView({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label="刷新编译与校验状态"
-                onClick={() => void loadAll()}
+                aria-label="刷新更新与质量状态"
+                onClick={() => {
+                  void loadAll();
+                  setFeedbackRefreshSignal((n) => n + 1);
+                }}
                 disabled={loading}
               >
                 <RefreshCw
@@ -1205,7 +1367,16 @@ export function SourcesJobsView({
                     disabled={compilingMode !== null || activeJobs.length > 0}
                     onClick={() => void handleCompile("incremental")}
                   >
-                    <Play size={12} aria-hidden="true" />
+                    {compilingMode === "incremental" ||
+                    activeJobs.length > 0 ? (
+                      <Loader2
+                        size={12}
+                        className="animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Play size={12} aria-hidden="true" />
+                    )}
                     {compilingMode === "incremental"
                       ? "排队中..."
                       : activeJobs.length > 0
@@ -1231,66 +1402,64 @@ export function SourcesJobsView({
             </span>
           </div>
           <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">已追踪文档</span>
-            <span className="font-mono text-[14px] font-semibold tabular-nums text-[#0F0F10]">
-              {trackedClaimPages.length} 篇
+            <span className="text-[12px] text-[#6B7280]">待处理问答反馈</span>
+            <span
+              className={cn(
+                "font-mono text-[14px] font-semibold tabular-nums",
+                pendingFeedbackCount > 0 ? "text-[#9A4A00]" : "text-[#0F0F10]",
+              )}
+            >
+              {canGovernFeedback ? `${pendingFeedbackCount} 条` : "—"}
             </span>
           </div>
           <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">已校验声明</span>
-            <span className="font-mono text-[14px] font-semibold tabular-nums text-[#0F0F10]">
-              {totalClaimsCount} 条
+            <span className="text-[12px] text-[#6B7280]">待复核漂移</span>
+            <span
+              className={cn(
+                "font-mono text-[14px] font-semibold tabular-nums",
+                issues.length > 0 ? "text-[#9A4A00]" : "text-[#007A33]",
+              )}
+            >
+              {issues.length} 项
             </span>
           </div>
-          <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">最近编译</span>
-            <span className="font-mono text-[13px] font-medium tabular-nums text-[#4B5563]">
+          <div className="flex items-center justify-between gap-2 px-6 max-[860px]:px-4 max-[860px]:py-2.5">
+            <span className="shrink-0 text-[12px] text-[#6B7280]">
+              最近编译
+            </span>
+            <span className="truncate font-mono text-[12.5px] font-medium tabular-nums text-[#4B5563]">
               {featuredJob
-                ? formatRelativeTime(featuredJob.updatedAt)
+                ? `${formatRelativeTime(featuredJob.updatedAt)} · ${localizeJobStatus(featuredJob.status)}`
                 : "尚无记录"}
             </span>
           </div>
         </div>
 
         <ScrollArea className="min-h-0 flex-1 bg-white">
-          <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-8 px-6 py-6 max-[860px]:px-4">
-            <section className="flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                  最新编译流水线
-                </h2>
-                <span className="text-[12px] text-[#6B7280]">
-                  {activeJobs.length > 0
-                    ? `${activeJobs.length} 项任务运行中`
-                    : `共 ${jobs.length} 次编译记录`}
-                </span>
-              </div>
-
+          <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-7 px-6 py-6 max-[860px]:px-4">
+            <section className="flex flex-col gap-2.5">
               {loading && jobs.length === 0 ? (
-                <div className="flex flex-col gap-4 rounded-xl border border-[#EAECEF] bg-white p-5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <Skeleton className="h-5 w-28" />
-                      <Skeleton className="h-5 w-16 rounded-md" />
-                    </div>
+                <div className="flex items-center justify-between rounded-xl border border-[#EAECEF] bg-white px-4 py-3.5">
+                  <div className="flex items-center gap-2.5">
                     <Skeleton className="h-4 w-24" />
+                    <Skeleton className="h-5 w-16 rounded-md" />
                   </div>
-                  <Skeleton className="h-1.5 w-full rounded-full" />
-                  <div className="grid grid-cols-4 gap-3 max-[640px]:grid-cols-2">
-                    {["st1", "st2", "st3", "st4"].map((id) => (
-                      <Skeleton key={id} className="h-5 w-24" />
-                    ))}
-                  </div>
+                  <Skeleton className="h-4 w-32" />
                 </div>
               ) : !featuredJob ? (
-                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-5 py-5">
-                  <div>
-                    <div className="text-[13.5px] font-semibold text-[#0F0F10]">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-4 py-3.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Activity
+                      size={15}
+                      className="text-[#6B7280]"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[13.5px] font-semibold text-[#0F0F10]">
                       尚未执行知识编译
-                    </div>
-                    <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                      点击右上角「增量编译」即可将原始资料自动整理为结构化知识文档与知识图谱。
-                    </p>
+                    </span>
+                    <span className="text-[12.5px] text-[#6B7280]">
+                      启动增量编译即可生成结构化 OKF 文档与溯源声明。
+                    </span>
                   </div>
                   {canRunCompile && (
                     <Button
@@ -1303,7 +1472,7 @@ export function SourcesJobsView({
                     </Button>
                   )}
                 </div>
-              ) : (
+              ) : isPipelineExpanded ? (
                 <div className="flex flex-col gap-4 rounded-xl border border-[#EAECEF] bg-white p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -1312,11 +1481,9 @@ export function SourcesJobsView({
                       </span>
                       <Badge
                         variant={
-                          featuredJob.status === "complete"
-                            ? "success"
-                            : featuredJob.status === "failed"
-                              ? "destructive"
-                              : "accent"
+                          featuredJob.status === "failed"
+                            ? "destructive"
+                            : "accent"
                         }
                       >
                         {localizeJobStatus(featuredJob.status)}
@@ -1356,11 +1523,9 @@ export function SourcesJobsView({
                     <ProgressTrack className="h-1.5 bg-[#ECEEF2]">
                       <ProgressIndicator
                         className={cn(
-                          featuredJob.status === "complete"
-                            ? "bg-[#00C352]"
-                            : featuredJob.status === "failed"
-                              ? "bg-[#D92D20]"
-                              : "bg-[#3782FF]",
+                          featuredJob.status === "failed"
+                            ? "bg-[#D92D20]"
+                            : "bg-[#3782FF]",
                         )}
                       />
                     </ProgressTrack>
@@ -1443,175 +1608,293 @@ export function SourcesJobsView({
                     </div>
                   )}
                 </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <CheckCircle2
+                      size={15}
+                      className="shrink-0 text-[#00C352]"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[13.5px] font-semibold text-[#0F0F10]">
+                      {formatJobTypeLabel(featuredJob.type)}
+                    </span>
+                    <Badge variant="success">
+                      {localizeJobStatus(featuredJob.status)}
+                    </Badge>
+                    {featuredJob.totalPages !== undefined && (
+                      <span className="font-mono text-[12px] tabular-nums text-[#4B5563]">
+                        {featuredJob.completedPages ?? 0} /{" "}
+                        {featuredJob.totalPages} 篇文档
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 font-mono text-[12px] tabular-nums text-[#6B7280]">
+                    <span>
+                      完成于 {formatRelativeTime(featuredJob.updatedAt)}
+                    </span>
+                  </div>
+                </div>
               )}
 
               {historyJobs.length > 0 && (
-                <div className="overflow-hidden rounded-xl border border-[#EAECEF]">
-                  <div className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-[11.5px] font-medium text-[#6B7280] max-[640px]:grid-cols-[1fr_84px_88px]">
-                    <span>历史编译记录</span>
-                    <span>状态</span>
-                    <span className="max-[640px]:hidden">产出规模</span>
-                    <span className="text-right">完成时间</span>
-                  </div>
-                  <div className="divide-y divide-[#ECEEF2]">
-                    {(showAllHistory
-                      ? historyJobs
-                      : historyJobs.slice(0, 8)
-                    ).map((job) => {
-                      const canInspect = Boolean(
-                        job.status === "failed" || job.error,
-                      );
-                      const isExpanded = expandedJobIds.has(job.id);
-                      const stepLabel = localizeJobStep(
-                        job.currentStep ?? job.message,
-                        job.status,
-                      );
-
-                      if (!canInspect) {
-                        return (
-                          <div
-                            key={job.id}
-                            className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]"
-                          >
-                            <div className="truncate font-medium text-[#0F0F10]">
-                              {formatJobTypeLabel(job.type)}
-                            </div>
-                            <div>
-                              <Badge
-                                variant={
-                                  job.status === "complete"
-                                    ? "success"
-                                    : "warning"
-                                }
-                              >
-                                {localizeJobStatus(job.status)}
-                              </Badge>
-                            </div>
-                            <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
-                              {job.totalPages !== undefined
-                                ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
-                                : `${Math.round(job.progress)}%`}
-                            </div>
-                            <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
-                              {formatRelativeTime(job.updatedAt)}
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <Collapsible
-                          key={job.id}
-                          open={isExpanded}
-                          onOpenChange={(next) =>
-                            toggleJobExpanded(job.id, next)
-                          }
-                          className="rounded-none border-0 bg-white"
-                        >
-                          <CollapsibleTrigger className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]">
-                            <div className="flex min-w-0 items-center gap-1.5 font-medium text-[#0F0F10]">
-                              <ChevronRight
-                                size={13}
-                                className={cn(
-                                  "shrink-0 text-[#6B7280] transition-transform duration-150",
-                                  isExpanded && "rotate-90",
-                                )}
-                                aria-hidden="true"
-                              />
-                              <span className="truncate">
-                                {formatJobTypeLabel(job.type)}
-                              </span>
-                            </div>
-                            <div>
-                              <Badge variant="destructive">
-                                {localizeJobStatus(job.status)}
-                              </Badge>
-                            </div>
-                            <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
-                              {job.totalPages !== undefined
-                                ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
-                                : `${Math.round(job.progress)}%`}
-                            </div>
-                            <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
-                              {formatRelativeTime(job.updatedAt)}
-                            </div>
-                          </CollapsibleTrigger>
-                          <CollapsiblePanel className="border-t border-[#ECEEF2] bg-[#FAFAFB] px-4 py-3">
-                            <div className="flex flex-col gap-2 text-[12px]">
-                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#4B5563]">
-                                <span>
-                                  任务 ID：
-                                  <code className="font-mono text-[11.5px] text-[#0F0F10]">
-                                    {job.id}
-                                  </code>
-                                </span>
-                                {stepLabel && (
-                                  <span>失败阶段：{stepLabel}</span>
-                                )}
-                              </div>
-                              <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[11.5px] break-words whitespace-pre-wrap text-[#B42318]">
-                                {job.error ||
-                                  job.message ||
-                                  "未记录详细错误信息"}
-                              </div>
-                            </div>
-                          </CollapsiblePanel>
-                        </Collapsible>
-                      );
-                    })}
-                  </div>
-                  {historyJobs.length > 8 && (
-                    <div className="border-t border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-center">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => setShowAllHistory((prev) => !prev)}
-                      >
-                        {showAllHistory
-                          ? "收起历史记录"
-                          : `展开全部 ${historyJobs.length} 条记录`}
-                      </Button>
+                <Collapsible
+                  open={historyOpen}
+                  onOpenChange={setHistoryOpen}
+                  className="rounded-xl border-[#EAECEF] bg-white"
+                >
+                  <CollapsibleTrigger className="justify-between bg-[#FAFAFB] px-4 py-2.5 text-[12.5px] font-medium text-[#4B5563]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ChevronRight
+                        size={14}
+                        className={cn(
+                          "text-[#6B7280] transition-transform duration-150",
+                          historyOpen && "rotate-90",
+                        )}
+                        aria-hidden="true"
+                      />
+                      历史编译记录
+                      <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                        ({historyJobs.length})
+                      </span>
+                    </span>
+                    <span className="font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
+                      {historyOpen ? "收起" : "展开查看"}
+                    </span>
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel className="p-0">
+                    <div className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-[11.5px] font-medium text-[#6B7280] max-[640px]:grid-cols-[1fr_84px_88px]">
+                      <span>任务类型</span>
+                      <span>状态</span>
+                      <span className="max-[640px]:hidden">产出规模</span>
+                      <span className="text-right">完成时间</span>
                     </div>
-                  )}
-                </div>
+                    <div className="divide-y divide-[#ECEEF2]">
+                      {(showAllHistory
+                        ? historyJobs
+                        : historyJobs.slice(0, 8)
+                      ).map((job) => {
+                        const canInspect = Boolean(
+                          job.status === "failed" || job.error,
+                        );
+                        const isExpanded = expandedJobIds.has(job.id);
+                        const stepLabel = localizeJobStep(
+                          job.currentStep ?? job.message,
+                          job.status,
+                        );
+
+                        if (!canInspect) {
+                          return (
+                            <div
+                              key={job.id}
+                              className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]"
+                            >
+                              <div className="truncate font-medium text-[#0F0F10]">
+                                {formatJobTypeLabel(job.type)}
+                              </div>
+                              <div>
+                                <Badge
+                                  variant={
+                                    job.status === "complete"
+                                      ? "success"
+                                      : "warning"
+                                  }
+                                >
+                                  {localizeJobStatus(job.status)}
+                                </Badge>
+                              </div>
+                              <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
+                                {job.totalPages !== undefined
+                                  ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
+                                  : `${Math.round(job.progress)}%`}
+                              </div>
+                              <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
+                                {formatRelativeTime(job.updatedAt)}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <Collapsible
+                            key={job.id}
+                            open={isExpanded}
+                            onOpenChange={(next) =>
+                              toggleJobExpanded(job.id, next)
+                            }
+                            className="rounded-none border-0 bg-white"
+                          >
+                            <CollapsibleTrigger className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]">
+                              <div className="flex min-w-0 items-center gap-1.5 font-medium text-[#0F0F10]">
+                                <ChevronRight
+                                  size={13}
+                                  className={cn(
+                                    "shrink-0 text-[#6B7280] transition-transform duration-150",
+                                    isExpanded && "rotate-90",
+                                  )}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">
+                                  {formatJobTypeLabel(job.type)}
+                                </span>
+                              </div>
+                              <div>
+                                <Badge variant="destructive">
+                                  {localizeJobStatus(job.status)}
+                                </Badge>
+                              </div>
+                              <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
+                                {job.totalPages !== undefined
+                                  ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
+                                  : `${Math.round(job.progress)}%`}
+                              </div>
+                              <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
+                                {formatRelativeTime(job.updatedAt)}
+                              </div>
+                            </CollapsibleTrigger>
+                            <CollapsiblePanel className="border-t border-[#ECEEF2] bg-[#FAFAFB] px-4 py-3">
+                              <div className="flex flex-col gap-2 text-[12px]">
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#4B5563]">
+                                  <span>
+                                    任务 ID：
+                                    <code className="font-mono text-[11.5px] text-[#0F0F10]">
+                                      {job.id}
+                                    </code>
+                                  </span>
+                                  {stepLabel && (
+                                    <span>失败阶段：{stepLabel}</span>
+                                  )}
+                                </div>
+                                <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[11.5px] break-words whitespace-pre-wrap text-[#B42318]">
+                                  {job.error ||
+                                    job.message ||
+                                    "未记录详细错误信息"}
+                                </div>
+                              </div>
+                            </CollapsiblePanel>
+                          </Collapsible>
+                        );
+                      })}
+                    </div>
+                    {historyJobs.length > 8 && (
+                      <div className="border-t border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-center">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setShowAllHistory((prev) => !prev)}
+                        >
+                          {showAllHistory
+                            ? "收起历史记录"
+                            : `展开全部 ${historyJobs.length} 条记录`}
+                        </Button>
+                      </div>
+                    )}
+                  </CollapsiblePanel>
+                </Collapsible>
               )}
             </section>
 
+            <KbFeedbackQueue
+              config={config}
+              kbId={kb.id}
+              canGovern={canGovernFeedback}
+              canCompile={canRunCompile}
+              compileBusy={compilingMode !== null || activeJobs.length > 0}
+              refreshSignal={feedbackRefreshSignal}
+              pageTitleMap={pageTitleMap}
+              highlightFeedbackId={highlightFeedbackId}
+              onTriggerCompile={() => void handleCompile("incremental")}
+              onNavigateWiki={(pagePath, openProvenance) =>
+                navigateToWiki(pagePath, openProvenance)
+              }
+              onOpenCountChange={handleOpenFeedbackCountChange}
+              onNotify={onNotify}
+            />
+
             <section className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
                     <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                      内容溯源与一致性校验
+                      溯源漂移与文档核验
                     </h2>
                     <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                      {trackedClaimPages.length} 篇 · {totalClaimsCount} 条声明
+                      {pageHealthRows.length} 篇文档 · {totalClaimsCount} 条声明
+                      · {healthCounts.unverified} 篇待核验
                     </span>
                   </div>
                   <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                    实时比对每篇知识文档的溯源声明与原始资料版本，确保内容持续准确可信。
+                    集中排查上游变更引起的溯源漂移与未人工核验草稿，点击任意行直达文档溯源面板。
                   </p>
                 </div>
-                {canRunCompile && issues.length > 0 && (
-                  <Button
-                    size="xs"
-                    disabled={compilingMode !== null || activeJobs.length > 0}
-                    onClick={() => void handleCompile("incremental")}
+
+                <div className="flex items-center gap-2">
+                  <Select
+                    items={healthFilterItems}
+                    value={healthFilter}
+                    onValueChange={(val) => {
+                      if (
+                        val === "all" ||
+                        val === "drift" ||
+                        val === "unverified" ||
+                        val === "verified"
+                      ) {
+                        setHealthFilter(val);
+                      }
+                    }}
                   >
-                    <Play size={12} aria-hidden="true" />
-                    增量重编修复
-                  </Button>
-                )}
+                    <SelectTrigger
+                      aria-label="按核验与漂移状态筛选文档"
+                      className="h-7 w-[156px] bg-white text-[12.5px]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {healthFilterItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  {canRunCompile && issues.length > 0 && (
+                    <Button
+                      size="xs"
+                      disabled={compilingMode !== null || activeJobs.length > 0}
+                      onClick={() => void handleCompile("incremental")}
+                    >
+                      <Play size={12} aria-hidden="true" />
+                      增量重编修复
+                    </Button>
+                  )}
+                </div>
               </div>
 
               {issues.length > 0 && (
                 <div className="overflow-hidden rounded-xl border border-[#FCD99B] bg-[#FFFDF7]">
-                  <div className="flex items-center justify-between border-b border-[#FCD99B]/60 bg-[#FFF7E6] px-4 py-2 text-[12px] font-semibold text-[#9A4A00]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#FCD99B]/60 bg-[#FFF7E6] px-4 py-2 text-[12px] font-semibold text-[#9A4A00]">
                     <span className="inline-flex items-center gap-1.5">
                       <AlertTriangle size={13} aria-hidden="true" />
-                      待修复告警队列 ({issues.length})
+                      待复核漂移告警 ({issues.length})
                     </span>
-                    <span>建议检查对应文档或重新编译</span>
+                    <div className="flex items-center gap-2 font-normal">
+                      <span>建议增量重编或进入文档溯源栏人工确认</span>
+                      {canRunCompile && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          className="h-6 border-[#FCD99B] bg-white text-[#9A4A00] hover:bg-[#FFF7E6]"
+                          disabled={
+                            compilingMode !== null || activeJobs.length > 0
+                          }
+                          onClick={() => void handleCompile("incremental")}
+                        >
+                          <Play size={11} aria-hidden="true" />
+                          增量重编修复
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="divide-y divide-[#FCD99B]/40">
                     {issues.map((issue) => {
@@ -1671,7 +1954,7 @@ export function SourcesJobsView({
                             variant="outline"
                             size="xs"
                             className="bg-white"
-                            onClick={() => onOpenInWiki(issue.page)}
+                            onClick={() => navigateToWiki(issue.page, true)}
                           >
                             <ExternalLink size={12} aria-hidden="true" />
                             打开文档排查
@@ -1684,7 +1967,7 @@ export function SourcesJobsView({
               )}
 
               <div className="overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
-                {loading && claimsData === null ? (
+                {loading && claimsData === null && pages.length === 0 ? (
                   <div className="divide-y divide-[#ECEEF2] px-4">
                     {["c1", "c2", "c3"].map((id) => (
                       <div
@@ -1699,28 +1982,48 @@ export function SourcesJobsView({
                       </div>
                     ))}
                   </div>
-                ) : trackedClaimPages.length === 0 ? (
+                ) : pageHealthRows.length === 0 ? (
                   <div className="px-6 py-10 text-center text-[13px] text-[#6B7280]">
-                    当前尚未生成溯源声明记录。导入资料并运行编译后，此处将自动追踪每篇文档的证据一致性。
+                    当前尚未生成知识文档与溯源记录。接入资料并运行编译后，此处将自动追踪每篇文档的漂移与核验状态。
+                  </div>
+                ) : filteredHealthRows.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 px-6 py-9 text-center text-[13px] text-[#6B7280]">
+                    <span>当前筛选状态下暂无文档。</span>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setHealthFilter("all")}
+                    >
+                      查看全部 {pageHealthRows.length} 篇文档
+                    </Button>
                   </div>
                 ) : (
                   <Table>
                     <TableHeader className="bg-[#FAFAFB]">
                       <TableRow className="hover:bg-[#FAFAFB]">
                         <TableHead className="px-4">知识文档</TableHead>
-                        <TableHead className="w-[110px]">溯源声明</TableHead>
-                        <TableHead className="w-[110px]">关联资料</TableHead>
-                        <TableHead className="w-[124px]">一致性状态</TableHead>
-                        <TableHead className="w-[100px] px-4 text-right">
+                        <TableHead className="w-[100px]">溯源声明</TableHead>
+                        <TableHead className="w-[100px]">关联资料</TableHead>
+                        <TableHead className="w-[152px]">核验状态</TableHead>
+                        <TableHead className="w-[104px] px-4 text-right">
                           操作
                         </TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {trackedClaimPages.map((row) => (
+                      {filteredHealthRows.map((row) => (
                         <TableRow
                           key={row.path}
-                          className="border-[#ECEEF2] hover:bg-[#F8FAFC]"
+                          tabIndex={0}
+                          onClick={() => navigateToWiki(row.path, true)}
+                          onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              navigateToWiki(row.path, true);
+                            }
+                          }}
+                          className="cursor-pointer border-[#ECEEF2] outline-none hover:bg-[#F8FAFC] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
                         >
                           <TableCell className="px-4">
                             <div className="flex min-w-0 items-center gap-2.5">
@@ -1740,35 +2043,41 @@ export function SourcesJobsView({
                             </div>
                           </TableCell>
                           <TableCell className="font-mono text-[12.5px] tabular-nums text-[#0F0F10]">
-                            {row.claimCount} 条
+                            {row.claimCount > 0 ? `${row.claimCount} 条` : "—"}
                           </TableCell>
                           <TableCell className="font-mono text-[12.5px] tabular-nums text-[#4B5563]">
-                            {row.sourceCount} 份
+                            {row.sourceCount > 0
+                              ? `${row.sourceCount} 份`
+                              : "—"}
                           </TableCell>
                           <TableCell>
-                            {row.issueCount > 0 ? (
-                              <Badge variant="warning">
-                                {row.issueCount} 项待复核
-                              </Badge>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#007A33]">
-                                <CheckCircle2
-                                  size={13}
-                                  className="text-[#00C352]"
-                                  aria-hidden="true"
-                                />
-                                证据一致
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {row.issueCount > 0 ? (
+                                <Badge variant="warning">
+                                  {row.issueCount} 项漂移
+                                </Badge>
+                              ) : row.verified ? (
+                                <Badge variant="success">已人工核验</Badge>
+                              ) : (
+                                <Badge variant="secondary">待核验草稿</Badge>
+                              )}
+                            </div>
                           </TableCell>
-                          <TableCell className="px-4 text-right">
+                          <TableCell
+                            className="px-4 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             <Button
                               variant="ghost"
                               size="xs"
                               className="h-7 px-2 text-[#1B5FD6] hover:bg-[#E6F0FF]"
-                              onClick={() => onOpenInWiki(row.path)}
+                              onClick={() => navigateToWiki(row.path, true)}
                             >
-                              查看文档
+                              {row.issueCount > 0
+                                ? "去排查"
+                                : row.verified
+                                  ? "查看溯源"
+                                  : "去核验"}
                               <ArrowRight size={12} aria-hidden="true" />
                             </Button>
                           </TableCell>
@@ -1916,6 +2225,8 @@ export function SourcesJobsView({
     );
   }
 
+  const isEmptyKb = !loading && sources.length === 0 && externalConnCount === 0;
+
   return (
     <PageShell className="relative">
       <div
@@ -1952,20 +2263,28 @@ export function SourcesJobsView({
       >
         <PageHeader
           icon={<Database size={16} />}
-          title="原始资料"
+          title="资料接入"
           count={sources.length}
           meta={
-            <span className="text-[12px] text-[#6B7280]">
-              {kb.name} · 支持拖拽上传、原文预览与多渠道解析
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="truncate text-[12px] text-[#6B7280]">
+                {kb.name} · 本地上传、网页抓取与外部平台自动同步
+              </span>
+              {!canWriteSource && !canManageSync && (
+                <Badge variant="secondary">只读视图</Badge>
+              )}
+            </div>
           }
           actions={
             <>
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label="刷新原始资料列表"
-                onClick={() => void loadAll()}
+                aria-label="刷新资料与同步通道"
+                onClick={() => {
+                  void loadAll();
+                  setSyncRefreshSignal((n) => n + 1);
+                }}
                 disabled={loading}
               >
                 <RefreshCw
@@ -1974,31 +2293,16 @@ export function SourcesJobsView({
                   aria-hidden="true"
                 />
               </Button>
-              {canRunCompile &&
-                (activeJobs.length > 0 ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onNavigateSection("jobs")}
-                  >
-                    <Loader2
-                      size={12}
-                      className="animate-spin text-[#3782FF]"
-                      aria-hidden="true"
-                    />
-                    编译中 · 查看进度
-                  </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={compilingMode !== null || sources.length === 0}
-                    onClick={() => void handleCompile("incremental")}
-                  >
-                    <Play size={12} aria-hidden="true" />
-                    {compilingMode !== null ? "排队编译中..." : "触发编译"}
-                  </Button>
-                ))}
+              {canManageSync && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => openSyncWizard(null)}
+                >
+                  <Plug size={13} aria-hidden="true" />
+                  连接外部平台
+                </Button>
+              )}
               {canWriteSource && (
                 <Button size="sm" onClick={() => setAddDialogOpen(true)}>
                   <Plus size={14} aria-hidden="true" />
@@ -2009,152 +2313,102 @@ export function SourcesJobsView({
           }
         />
 
-        <PageToolbar
-          left={
-            <>
-              <InputGroup className="h-7 w-[240px] bg-white max-[640px]:w-full">
-                <Search
-                  size={13}
-                  className="shrink-0 text-[#6B7280]"
-                  aria-hidden="true"
-                />
-                <Input
-                  aria-label="筛选原始资料"
-                  className="h-7 text-[12.5px]"
-                  value={sourceQuery}
-                  onValueChange={setSourceQuery}
-                  placeholder="搜索资料名称或文件名..."
-                />
-                <InputClear aria-label="清空资料筛选">
-                  <X size={11} aria-hidden="true" />
-                </InputClear>
-              </InputGroup>
-
-              <Select
-                items={CHANNEL_FILTER_ITEMS}
-                value={channelFilter}
-                onValueChange={(val) => {
-                  if (
-                    val === "all" ||
-                    val === "upload" ||
-                    val === "git" ||
-                    val === "url" ||
-                    val === "feishu" ||
-                    val === "notion" ||
-                    val === "github" ||
-                    val === "gitlab" ||
-                    val === "lark"
-                  ) {
-                    setChannelFilter(val);
-                  }
-                }}
+        {activeJobs.length > 0 ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#D6E6FF] bg-[#F0F6FF] px-6 py-2 text-[12.5px] max-[860px]:px-4">
+            <div className="flex items-center gap-2 text-[#1B5FD6]">
+              <Loader2
+                size={13}
+                className="shrink-0 animate-spin"
+                aria-hidden="true"
+              />
+              <span className="font-medium">
+                编译进行中（{localizeJobStatus(activeJobs[0].status)} ·{" "}
+                {Math.round(activeJobs[0].progress)}%）
+              </span>
+            </div>
+            <Button
+              variant="ghost"
+              size="xs"
+              className="h-6 px-2 text-[#1B5FD6] hover:bg-[#DCEBFF]"
+              onClick={navigateToQuality}
+            >
+              查看进度
+              <ArrowRight size={12} aria-hidden="true" />
+            </Button>
+          </div>
+        ) : pendingCompileInfo.needed ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#F3E2B8] bg-[#FFFDF5] px-6 py-2 text-[12.5px] max-[860px]:px-4">
+            <div className="flex items-center gap-2 text-[#7A3E00]">
+              <span
+                className="size-1.5 shrink-0 rounded-full bg-[#F59E0B]"
+                aria-hidden="true"
+              />
+              <span>
+                {pendingCompileInfo.uncompiledKb
+                  ? `已有 ${sourceStats.readyCount} 份就绪资料尚未编译生成知识文档`
+                  : `有 ${pendingCompileInfo.newerCount} 份新接入或已更新资料尚未编译`}
+              </span>
+            </div>
+            {canRunCompile ? (
+              <Button
+                variant="outline"
+                size="xs"
+                className="h-6 border-[#F3D18A] bg-white text-[#7A3E00] hover:bg-[#FFF7E6]"
+                disabled={compilingMode !== null}
+                onClick={() => void handleCompile("incremental")}
               >
-                <SelectTrigger
-                  aria-label="按来源渠道筛选资料"
-                  className="h-7 w-[118px] bg-white text-[12.5px]"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {CHANNEL_FILTER_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </>
-          }
-          right={
-            canWriteSource && selectedSourceIds.size > 0 ? (
-              <div className="flex items-center gap-2">
-                <span className="rounded-md bg-[#E6F0FF] px-2 py-0.5 text-[12px] font-medium text-[#1B5FD6]">
-                  已选 {selectedSourceIds.size} 项
-                </span>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  className="h-7 bg-white"
-                  disabled={batchSyncing || batchDeleting}
-                  onClick={() => void handleBatchSync()}
-                >
-                  <RefreshCw
-                    size={12}
-                    className={batchSyncing ? "animate-spin" : ""}
+                {compilingMode === "incremental" ? (
+                  <Loader2
+                    size={11}
+                    className="animate-spin"
                     aria-hidden="true"
                   />
-                  {batchSyncing ? "同步中..." : "批量重新同步"}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  className="h-7 border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
-                  disabled={batchDeleting || batchSyncing}
-                  onClick={() => setBatchDeleteOpen(true)}
-                >
-                  {batchDeleting ? (
-                    <Loader2
-                      size={12}
-                      className="animate-spin"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Trash2 size={12} aria-hidden="true" />
-                  )}
-                  {batchDeleting ? "移除中..." : "批量移除"}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-7 px-2 text-[#6B7280]"
-                  disabled={batchDeleting}
-                  onClick={() => setSelectedSourceIds(new Set())}
-                >
-                  取消选择
-                </Button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                {sources.length > 0 && (
-                  <>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className={cn(
-                          "size-1.5 rounded-full",
-                          sourceStats.readyCount === sources.length
-                            ? "bg-[#00C352]"
-                            : "bg-[#F59E0B]",
-                        )}
-                        aria-hidden="true"
-                      />
-                      已就绪资料 {sourceStats.readyCount}/{sources.length}
-                    </span>
-                    {sourceStats.totalChars > 0 && (
-                      <span className="max-[1080px]:hidden">
-                        {formatCompactCharCount(sourceStats.totalChars)}
-                      </span>
-                    )}
-                    <span
-                      className="h-3 w-px bg-[#D8DCE3] max-[760px]:hidden"
-                      aria-hidden="true"
-                    />
-                  </>
+                ) : (
+                  <Play size={11} aria-hidden="true" />
                 )}
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 px-1.5 font-sans text-[12px] text-[#1B5FD6] hover:bg-[#E6F0FF]"
-                  onClick={() => onNavigateSection("sync")}
-                >
-                  <Plug size={11} aria-hidden="true" />
-                  {externalConnCount} 个外部同步
-                </Button>
-              </div>
-            )
-          }
-        />
+                立即增量编译
+                <ArrowRight size={11} aria-hidden="true" />
+              </Button>
+            ) : (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="h-6 px-2 text-[#7A3E00] hover:bg-[#FFF7E6]"
+                onClick={navigateToQuality}
+              >
+                查看更新与质量
+                <ArrowRight size={12} aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        ) : null}
 
         <ScrollArea className="min-h-0 flex-1 bg-white">
+          <Suspense fallback={null}>
+            <ExternalSyncPanel
+              config={config}
+              kb={kb}
+              embedded
+              focusSync={effectiveFocusSync}
+              emptySources={sources.length === 0}
+              canManageSync={canManageSync}
+              refreshSignal={syncRefreshSignal}
+              openWizardSignal={syncWizardSignal}
+              openWizardPluginId={syncWizardPluginId}
+              onConnectionsCountChange={handleExternalCountChange}
+              onPluginsLoaded={setLoadedPlugins}
+              onNavigateQuality={navigateToQuality}
+              onSyncCompleted={(spawnedCompileJob) => {
+                void loadAll();
+                onBadgesChanged?.();
+                if (spawnedCompileJob) {
+                  onKbUpdated();
+                }
+              }}
+              onNotify={onNotify}
+            />
+          </Suspense>
+
           {loading && sources.length === 0 ? (
             <div className="divide-y divide-[#ECEEF2] px-6">
               {["sk1", "sk2", "sk3", "sk4", "sk5"].map((id) => (
@@ -2178,258 +2432,519 @@ export function SourcesJobsView({
                 </div>
               ))}
             </div>
-          ) : sources.length === 0 ? (
-            canWriteSource ? (
-              <div className="mx-auto flex max-w-2xl flex-col gap-5 px-6 py-10">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
-                      为「{kb.name}」导入原始资料
-                    </h2>
-                    <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                      支持 PDF / Word / Excel / PPT / Markdown
-                      上传、文本粘贴、网页抓取，或前往「外部同步」连接代码仓与飞书空间。
-                    </p>
-                  </div>
-                  {canManageSync && (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => onNavigateSection("sync")}
-                    >
-                      <Plug size={12} aria-hidden="true" />
-                      配置外部同步
-                    </Button>
-                  )}
+          ) : isEmptyKb ? (
+            canWriteSource || canManageSync ? (
+              <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-6 py-9 max-[860px]:px-4">
+                <div>
+                  <h2 className="m-0 text-[15px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                    为「{kb.name}」接入首批资料
+                  </h2>
+                  <p className="m-0 mt-1 text-[12.5px] text-[#6B7280]">
+                    直接上传本地文件或抓取网页，或连接代码仓库与团队文档平台按计划自动增量同步。
+                  </p>
                 </div>
-                {uploadDropZone}
+
+                <div className="grid grid-cols-2 gap-5 max-[860px]:grid-cols-1">
+                  <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#EAECEF] bg-white p-5">
+                    <div className="flex flex-col gap-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[13.5px] font-semibold text-[#0F0F10]">
+                          上传本地文件与网页
+                        </span>
+                        {canWriteSource && (
+                          <div className="flex items-center gap-1">
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 px-2 text-[11.5px] text-[#4B5563]"
+                              onClick={() => {
+                                setAddTab("paste");
+                                setAddDialogOpen(true);
+                              }}
+                            >
+                              粘贴 Markdown
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 px-2 text-[11.5px] text-[#4B5563]"
+                              onClick={() => {
+                                setAddTab("url");
+                                setAddDialogOpen(true);
+                              }}
+                            >
+                              抓取网页
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                      {canWriteSource ? (
+                        uploadDropZone
+                      ) : (
+                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-5 py-10 text-center text-[12.5px] text-[#6B7280]">
+                          当前账号无上传本地资料权限。
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className={cn(
+                      "flex flex-col justify-between gap-4 rounded-xl border p-5",
+                      effectiveFocusSync
+                        ? "border-[#B8D4FF] bg-[#F8FBFF]"
+                        : "border-[#EAECEF] bg-white",
+                    )}
+                  >
+                    <div className="flex flex-col gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[13.5px] font-semibold text-[#0F0F10]">
+                            连接外部平台自动同步
+                          </div>
+                          <p className="m-0 mt-0.5 text-[12px] text-[#6B7280]">
+                            凭据加密托管，定时增量拉取并自动触发编译更新。
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2">
+                        {onboardingPlatforms.map((platform) => (
+                          <button
+                            key={platform.id}
+                            type="button"
+                            disabled={!canManageSync}
+                            onClick={() => openSyncWizard(platform.id)}
+                            className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2.5 text-left transition-colors hover:border-[#C7D2E2] hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <PlatformBrandEmblem
+                                pluginId={platform.id}
+                                category={platform.category}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-[13px] font-medium text-[#0F0F10]">
+                                  {platform.title}
+                                </div>
+                                <div className="truncate text-[11.5px] text-[#6B7280]">
+                                  {platform.subtitle}
+                                </div>
+                              </div>
+                            </div>
+                            <ArrowRight
+                              size={13}
+                              className="shrink-0 text-[#9CA3AF]"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {canManageSync && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full bg-white"
+                        onClick={() => openSyncWizard(null)}
+                      >
+                        <Plug size={13} aria-hidden="true" />
+                        连接外部平台
+                      </Button>
+                    )}
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="py-14 text-center text-[13px] text-[#6B7280]">
                 当前知识库暂无原始资料（只读权限）。
               </div>
             )
-          ) : filteredSources.length === 0 ? (
-            <div className="flex flex-col items-center gap-2.5 py-14 text-center text-[13px] text-[#6B7280]">
-              <span>未找到匹配的原始资料。</span>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => {
-                  setSourceQuery("");
-                  setChannelFilter("all");
-                }}
-              >
-                重置筛选
-              </Button>
-            </div>
           ) : (
-            <Table>
-              <TableHeader className="bg-[#FAFAFB]">
-                <TableRow className="border-[#EAECEF] hover:bg-[#FAFAFB]">
-                  <TableHead className="w-[44px] pl-6">
-                    {canWriteSource && (
-                      <Checkbox
-                        aria-label="全选当前筛选资料"
-                        checked={allFilteredSelected}
-                        onCheckedChange={(checked) =>
-                          toggleSelectAllFiltered(Boolean(checked))
-                        }
+            <>
+              <PageToolbar
+                left={
+                  <>
+                    <InputGroup className="h-7 w-[240px] bg-white max-[640px]:w-full">
+                      <Search
+                        size={13}
+                        className="shrink-0 text-[#6B7280]"
+                        aria-hidden="true"
                       />
-                    )}
-                  </TableHead>
-                  <TableHead>资料名称</TableHead>
-                  <TableHead className="w-[104px]">来源渠道</TableHead>
-                  <TableHead className="w-[152px]">原文规模</TableHead>
-                  <TableHead className="w-[96px]">解析状态</TableHead>
-                  <TableHead className="w-[112px]">最近更新</TableHead>
-                  <TableHead className="w-[56px] pr-6 text-right">
-                    操作
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredSources.map((src) => {
-                  const formatMeta = getSourceFormatMeta(src);
-                  const subtitle = formatSourceSubtitle(src);
-                  const chunkCount = getNumericMeta(src, "chunkCount");
-                  const charCount = getNumericMeta(src, "char_count");
-                  const isChecked = selectedSourceIds.has(src.id);
-                  return (
-                    <TableRow
-                      key={src.id}
-                      tabIndex={0}
-                      onClick={() => openChunkDrawer(src)}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          openChunkDrawer(src);
+                      <Input
+                        aria-label="筛选原始资料"
+                        className="h-7 text-[12.5px]"
+                        value={sourceQuery}
+                        onValueChange={setSourceQuery}
+                        placeholder="搜索资料名称或文件名..."
+                      />
+                      <InputClear aria-label="清空资料筛选">
+                        <X size={11} aria-hidden="true" />
+                      </InputClear>
+                    </InputGroup>
+
+                    <Select
+                      items={CHANNEL_FILTER_ITEMS}
+                      value={channelFilter}
+                      onValueChange={(val) => {
+                        if (
+                          val === "all" ||
+                          val === "upload" ||
+                          val === "git" ||
+                          val === "url" ||
+                          val === "feishu" ||
+                          val === "notion" ||
+                          val === "github" ||
+                          val === "gitlab" ||
+                          val === "lark"
+                        ) {
+                          setChannelFilter(val);
                         }
                       }}
-                      className={cn(
-                        "group h-[56px] cursor-pointer border-[#ECEEF2] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
-                        isChecked
-                          ? "bg-[#E6F0FF]/35 hover:bg-[#E6F0FF]/50"
-                          : "hover:bg-[#F8FAFC]",
-                      )}
                     >
-                      <TableCell
-                        className="pl-6"
-                        onClick={(e) => e.stopPropagation()}
+                      <SelectTrigger
+                        aria-label="按来源渠道筛选资料"
+                        className="h-7 w-[118px] bg-white text-[12.5px]"
                       >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {CHANNEL_FILTER_ITEMS.map((item) => (
+                          <SelectItem key={item.value} value={item.value}>
+                            {item.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                }
+                right={
+                  canWriteSource && selectedSourceIds.size > 0 ? (
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-md bg-[#E6F0FF] px-2 py-0.5 text-[12px] font-medium text-[#1B5FD6]">
+                        已选 {selectedSourceIds.size} 项
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="h-7 bg-white"
+                        disabled={batchSyncing || batchDeleting}
+                        onClick={() => void handleBatchSync()}
+                      >
+                        <RefreshCw
+                          size={12}
+                          className={batchSyncing ? "animate-spin" : ""}
+                          aria-hidden="true"
+                        />
+                        {batchSyncing ? "同步中..." : "批量重新同步"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        className="h-7 border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
+                        disabled={batchDeleting || batchSyncing}
+                        onClick={() => setBatchDeleteOpen(true)}
+                      >
+                        {batchDeleting ? (
+                          <Loader2
+                            size={12}
+                            className="animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Trash2 size={12} aria-hidden="true" />
+                        )}
+                        {batchDeleting ? "移除中..." : "批量移除"}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="h-7 px-2 text-[#6B7280]"
+                        disabled={batchDeleting}
+                        onClick={() => setSelectedSourceIds(new Set())}
+                      >
+                        取消选择
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                      {sources.length > 0 && (
+                        <>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "size-1.5 rounded-full",
+                                sourceStats.readyCount === sources.length
+                                  ? "bg-[#00C352]"
+                                  : "bg-[#F59E0B]",
+                              )}
+                              aria-hidden="true"
+                            />
+                            已就绪资料 {sourceStats.readyCount}/{sources.length}
+                          </span>
+                          {sourceStats.totalChars > 0 && (
+                            <span className="max-[1080px]:hidden">
+                              {formatCompactCharCount(sourceStats.totalChars)}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )
+                }
+              />
+
+              {sources.length === 0 ? (
+                <div className="mx-auto flex max-w-xl flex-col items-center gap-3 px-6 py-12 text-center">
+                  <div className="text-[13.5px] font-medium text-[#0F0F10]">
+                    尚未拉取或上传资料
+                  </div>
+                  <p className="m-0 text-[12.5px] text-[#6B7280]">
+                    点击上方同步通道的「立即同步」拉取外部资料，或直接拖拽、添加本地文档。
+                  </p>
+                  {canWriteSource && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setAddDialogOpen(true)}
+                    >
+                      <Plus size={12} aria-hidden="true" />
+                      添加本地资料
+                    </Button>
+                  )}
+                </div>
+              ) : filteredSources.length === 0 ? (
+                <div className="flex flex-col items-center gap-2.5 py-14 text-center text-[13px] text-[#6B7280]">
+                  <span>未找到匹配的原始资料。</span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setSourceQuery("");
+                      setChannelFilter("all");
+                    }}
+                  >
+                    重置筛选
+                  </Button>
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader className="bg-[#FAFAFB]">
+                    <TableRow className="border-[#EAECEF] hover:bg-[#FAFAFB]">
+                      <TableHead className="w-[44px] pl-6">
                         {canWriteSource && (
                           <Checkbox
-                            aria-label={`选择资料 ${src.name}`}
-                            checked={isChecked}
+                            aria-label="全选当前筛选资料"
+                            checked={allFilteredSelected}
                             onCheckedChange={(checked) =>
-                              toggleSelectSource(src.id, Boolean(checked))
+                              toggleSelectAllFiltered(Boolean(checked))
                             }
                           />
                         )}
-                      </TableCell>
-
-                      <TableCell className="max-w-[380px]">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span
-                            className={cn(
-                              "flex h-6 w-9 shrink-0 items-center justify-center rounded-md font-mono text-[10.5px] font-semibold",
-                              formatMeta.bg,
-                              formatMeta.text,
-                            )}
-                          >
-                            {formatMeta.label}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
-                              {src.name}
-                            </div>
-                            {subtitle && (
-                              <div
-                                className="truncate font-mono text-[11.5px] text-[#6B7280]"
-                                title={subtitle}
-                              >
-                                {subtitle}
-                              </div>
-                            )}
-                            {src.error && (
-                              <div className="truncate text-[11.5px] text-[#B42318]">
-                                {src.error}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </TableCell>
-
-                      <TableCell className="text-[12px] text-[#6B7280]">
-                        {localizeSourceType(
-                          getSourceConnectorProvider(src) || src.type,
-                        )}
-                      </TableCell>
-
-                      <TableCell className="font-mono text-[12px] tabular-nums text-[#4B5563]">
-                        {chunkCount > 0 ? (
-                          <span>
-                            <strong className="font-medium text-[#0F0F10]">
-                              {chunkCount}
-                            </strong>{" "}
-                            段原文
-                            {charCount > 0
-                              ? ` · ${formatCompactCharCount(charCount)}`
-                              : ""}
-                          </span>
-                        ) : charCount > 0 ? (
-                          <span>{formatCompactCharCount(charCount)}</span>
-                        ) : (
-                          <span className="text-[#9CA3AF]">—</span>
-                        )}
-                      </TableCell>
-
-                      <TableCell>
-                        <span
+                      </TableHead>
+                      <TableHead>资料名称</TableHead>
+                      <TableHead className="w-[104px]">来源渠道</TableHead>
+                      <TableHead className="w-[152px]">原文规模</TableHead>
+                      <TableHead className="w-[96px]">解析状态</TableHead>
+                      <TableHead className="w-[112px]">最近更新</TableHead>
+                      <TableHead className="w-[56px] pr-6 text-right">
+                        操作
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredSources.map((src) => {
+                      const formatMeta = getSourceFormatMeta(src);
+                      const subtitle = formatSourceSubtitle(src);
+                      const chunkCount = getNumericMeta(src, "chunkCount");
+                      const charCount = getNumericMeta(src, "char_count");
+                      const isChecked = selectedSourceIds.has(src.id);
+                      return (
+                        <TableRow
+                          key={src.id}
+                          tabIndex={0}
+                          onClick={() => openChunkDrawer(src)}
+                          onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openChunkDrawer(src);
+                            }
+                          }}
                           className={cn(
-                            "inline-flex items-center gap-1.5 text-[12px] font-medium",
-                            src.status === "ready"
-                              ? "text-[#007A33]"
-                              : src.status === "error"
-                                ? "text-[#B42318]"
-                                : "text-[#9A4A00]",
+                            "group h-[56px] cursor-pointer border-[#ECEEF2] outline-none focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
+                            isChecked
+                              ? "bg-[#E6F0FF]/35 hover:bg-[#E6F0FF]/50"
+                              : "hover:bg-[#F8FAFC]",
                           )}
                         >
-                          <span
-                            className={cn(
-                              "size-1.5 rounded-full",
-                              src.status === "ready"
-                                ? "bg-[#00C352]"
-                                : src.status === "error"
-                                  ? "bg-[#D92D20]"
-                                  : "bg-[#F59E0B]",
+                          <TableCell
+                            className="pl-6"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {canWriteSource && (
+                              <Checkbox
+                                aria-label={`选择资料 ${src.name}`}
+                                checked={isChecked}
+                                onCheckedChange={(checked) =>
+                                  toggleSelectSource(src.id, Boolean(checked))
+                                }
+                              />
                             )}
-                            aria-hidden="true"
-                          />
-                          {localizeSourceStatus(src.status)}
-                        </span>
-                      </TableCell>
+                          </TableCell>
 
-                      <TableCell className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                        {formatRelativeTime(src.lastSyncedAt ?? src.updatedAt)}
-                      </TableCell>
-
-                      <TableCell
-                        className="pr-6 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex justify-end">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              aria-label={`更多操作 ${src.name}`}
-                              className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100"
-                            >
-                              <MoreHorizontal size={15} aria-hidden="true" />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent>
-                              <DropdownMenuItem
-                                onSelect={() => openChunkDrawer(src)}
+                          <TableCell className="max-w-[380px]">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <span
+                                className={cn(
+                                  "flex h-6 w-9 shrink-0 items-center justify-center rounded-md font-mono text-[10.5px] font-semibold",
+                                  formatMeta.bg,
+                                  formatMeta.text,
+                                )}
                               >
-                                <FileSearch size={13} aria-hidden="true" />
-                                查看原文
-                              </DropdownMenuItem>
-                              {canWriteSource && (
-                                <>
-                                  <DropdownMenuItem
-                                    disabled={syncingId === src.id}
-                                    onSelect={() => void handleSyncSource(src)}
+                                {formatMeta.label}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                                  {src.name}
+                                </div>
+                                {subtitle && (
+                                  <div
+                                    className="truncate font-mono text-[11.5px] text-[#6B7280]"
+                                    title={subtitle}
                                   >
-                                    <RefreshCw
-                                      size={13}
-                                      className={
-                                        syncingId === src.id
-                                          ? "animate-spin"
-                                          : ""
-                                      }
-                                      aria-hidden="true"
-                                    />
-                                    重新同步
-                                  </DropdownMenuItem>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem
-                                    destructive
-                                    onSelect={() => setPendingDeleteSource(src)}
-                                  >
-                                    <Trash2 size={13} aria-hidden="true" />
-                                    移除资料
-                                  </DropdownMenuItem>
-                                </>
+                                    {subtitle}
+                                  </div>
+                                )}
+                                {src.error && (
+                                  <div className="truncate text-[11.5px] text-[#B42318]">
+                                    {src.error}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </TableCell>
+
+                          <TableCell className="text-[12px] text-[#6B7280]">
+                            {localizeSourceType(
+                              getSourceConnectorProvider(src) || src.type,
+                            )}
+                          </TableCell>
+
+                          <TableCell className="font-mono text-[12px] tabular-nums text-[#4B5563]">
+                            {chunkCount > 0 ? (
+                              <span>
+                                <strong className="font-medium text-[#0F0F10]">
+                                  {chunkCount}
+                                </strong>{" "}
+                                段原文
+                                {charCount > 0
+                                  ? ` · ${formatCompactCharCount(charCount)}`
+                                  : ""}
+                              </span>
+                            ) : charCount > 0 ? (
+                              <span>{formatCompactCharCount(charCount)}</span>
+                            ) : (
+                              <span className="text-[#9CA3AF]">—</span>
+                            )}
+                          </TableCell>
+
+                          <TableCell>
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1.5 text-[12px] font-medium",
+                                src.status === "ready"
+                                  ? "text-[#007A33]"
+                                  : src.status === "error"
+                                    ? "text-[#B42318]"
+                                    : "text-[#9A4A00]",
                               )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                            >
+                              <span
+                                className={cn(
+                                  "size-1.5 rounded-full",
+                                  src.status === "ready"
+                                    ? "bg-[#00C352]"
+                                    : src.status === "error"
+                                      ? "bg-[#D92D20]"
+                                      : "bg-[#F59E0B]",
+                                )}
+                                aria-hidden="true"
+                              />
+                              {localizeSourceStatus(src.status)}
+                            </span>
+                          </TableCell>
+
+                          <TableCell className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                            {formatRelativeTime(
+                              src.lastSyncedAt ?? src.updatedAt,
+                            )}
+                          </TableCell>
+
+                          <TableCell
+                            className="pr-6 text-right"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex justify-end">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger
+                                  aria-label={`更多操作 ${src.name}`}
+                                  className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100"
+                                >
+                                  <MoreHorizontal
+                                    size={15}
+                                    aria-hidden="true"
+                                  />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent>
+                                  <DropdownMenuItem
+                                    onSelect={() => openChunkDrawer(src)}
+                                  >
+                                    <FileSearch size={13} aria-hidden="true" />
+                                    查看原文
+                                  </DropdownMenuItem>
+                                  {canWriteSource && (
+                                    <>
+                                      <DropdownMenuItem
+                                        disabled={syncingId === src.id}
+                                        onSelect={() =>
+                                          void handleSyncSource(src)
+                                        }
+                                      >
+                                        <RefreshCw
+                                          size={13}
+                                          className={
+                                            syncingId === src.id
+                                              ? "animate-spin"
+                                              : ""
+                                          }
+                                          aria-hidden="true"
+                                        />
+                                        重新同步
+                                      </DropdownMenuItem>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem
+                                        destructive
+                                        onSelect={() =>
+                                          setPendingDeleteSource(src)
+                                        }
+                                      >
+                                        <Trash2 size={13} aria-hidden="true" />
+                                        移除资料
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </>
           )}
         </ScrollArea>
 
@@ -2468,10 +2983,10 @@ export function SourcesJobsView({
         <DialogContent className="max-w-xl">
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <DialogTitle>添加原始资料到「{kb.name}」</DialogTitle>
+              <DialogTitle>添加资料到「{kb.name}」</DialogTitle>
               <DialogDescription>
                 支持本地多格式文档解析、直接粘贴 Markdown
-                或抓取公开网页；代码仓与飞书知识空间可在「外部同步」中配置定时同步。
+                或抓取公开网页；代码仓与飞书知识空间可通过「连接外部平台」定时同步。
               </DialogDescription>
             </div>
             <DialogClose

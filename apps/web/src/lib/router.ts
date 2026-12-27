@@ -1,12 +1,7 @@
 export type KbSubView =
-  | "wiki"
-  | "graph"
-  | "sources"
-  | "sync"
-  | "jobs"
-  | "search"
-  | "integrations"
-  | "settings";
+  "wiki" | "ask" | "sources" | "quality" | "integrations" | "settings";
+
+export type WikiMode = "docs" | "search" | "graph";
 
 export type GovernanceSubView = "members" | "api-keys" | "audit" | "settings";
 
@@ -22,8 +17,14 @@ export type AppRoute =
       wsId: string;
       kbId: string;
       kbView: KbSubView;
+      wikiMode?: WikiMode;
+      searchQuery?: string;
       page?: string;
       pageSection?: string;
+      openProvenance?: boolean;
+      focusSync?: boolean;
+      feedbackId?: string;
+      sessionId?: string;
     }
   | {
       section: "chat";
@@ -37,11 +38,9 @@ export type AppRoute =
 
 const KB_VIEWS = new Set<KbSubView>([
   "wiki",
-  "graph",
+  "ask",
   "sources",
-  "sync",
-  "jobs",
-  "search",
+  "quality",
   "integrations",
   "settings",
 ]);
@@ -140,12 +139,101 @@ export function parseAppRoute(
     const sub = segments[2];
     if (sub === "kbs" && segments[3]) {
       const kbId = segments[3];
-      const kbView = normalizeKbView(segments[4] ?? params.get("tab"));
-      const page =
-        kbView === "wiki" ? params.get("page") || undefined : undefined;
-      const pageSection =
-        kbView === "wiki" ? params.get("section") || undefined : undefined;
-      return { section: "kb", wsId, kbId, kbView, page, pageSection };
+      const rawView = segments[4] ?? params.get("tab");
+      if (rawView === "graph") {
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView: "wiki",
+          wikiMode: "graph",
+        };
+      }
+      if (rawView === "search") {
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView: "wiki",
+          wikiMode: "search",
+          searchQuery: params.get("q") || undefined,
+        };
+      }
+      if (rawView === "sync") {
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView: "sources",
+          focusSync: true,
+        };
+      }
+      if (rawView === "jobs") {
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView: "quality",
+          feedbackId: params.get("feedbackId") || undefined,
+        };
+      }
+      const kbView = normalizeKbView(rawView);
+      if (kbView === "wiki") {
+        const rawMode = params.get("mode");
+        const wikiMode: WikiMode | undefined =
+          rawMode === "search" || rawMode === "graph" ? rawMode : undefined;
+        if (wikiMode === "search") {
+          return {
+            section: "kb",
+            wsId,
+            kbId,
+            kbView,
+            wikiMode,
+            searchQuery: params.get("q") || undefined,
+          };
+        }
+        if (wikiMode === "graph") {
+          return { section: "kb", wsId, kbId, kbView, wikiMode };
+        }
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView,
+          page: params.get("page") || undefined,
+          pageSection: params.get("section") || undefined,
+          openProvenance:
+            params.get("panel") === "provenance" ? true : undefined,
+        };
+      }
+      if (kbView === "sources") {
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView,
+          focusSync: params.get("focus") === "sync" ? true : undefined,
+        };
+      }
+      if (kbView === "quality") {
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView,
+          feedbackId: params.get("feedbackId") || undefined,
+        };
+      }
+      if (kbView === "ask") {
+        return {
+          section: "kb",
+          wsId,
+          kbId,
+          kbView,
+          sessionId: params.get("session") || undefined,
+        };
+      }
+      return { section: "kb", wsId, kbId, kbView };
     }
     if (sub === "chat") {
       if (segments[3] === "shared" && segments[4]) {
@@ -210,12 +298,25 @@ export function buildAppUrl(route: AppRoute): string {
   }
   const kb = encodeURIComponent(route.kbId);
   const basePath = `/projects/${ws}/kbs/${kb}/${route.kbView}`;
-  if (route.kbView !== "wiki") {
-    return basePath;
-  }
   const params = new URLSearchParams();
-  if (route.page) params.set("page", route.page);
-  if (route.pageSection) params.set("section", route.pageSection);
+  if (route.kbView === "wiki") {
+    if (route.wikiMode && route.wikiMode !== "docs") {
+      params.set("mode", route.wikiMode);
+      if (route.wikiMode === "search" && route.searchQuery) {
+        params.set("q", route.searchQuery);
+      }
+    } else {
+      if (route.page) params.set("page", route.page);
+      if (route.pageSection) params.set("section", route.pageSection);
+      if (route.openProvenance) params.set("panel", "provenance");
+    }
+  } else if (route.kbView === "sources") {
+    if (route.focusSync) params.set("focus", "sync");
+  } else if (route.kbView === "quality") {
+    if (route.feedbackId) params.set("feedbackId", route.feedbackId);
+  } else if (route.kbView === "ask") {
+    if (route.sessionId) params.set("session", route.sessionId);
+  }
   const qs = params.toString();
   return `${basePath}${qs ? `?${qs}` : ""}`;
 }

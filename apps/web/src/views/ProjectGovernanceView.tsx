@@ -1,5 +1,6 @@
 import { API_KEY_SCOPES } from "@okf-kb/shared";
 import {
+  ArrowRight,
   ArrowRightLeft,
   Check,
   ChevronDown,
@@ -142,6 +143,7 @@ interface ProjectGovernanceViewProps {
   workspace: Workspace | null;
   kbs: KnowledgeBase[];
   activeView: GovernanceSubView;
+  onOpenKbIntegrations?: () => void;
   onWorkspaceUpdated?: () => Promise<void>;
   onWorkspaceDeleted?: () => Promise<void>;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
@@ -356,6 +358,7 @@ export function ProjectGovernanceView({
   workspace,
   kbs,
   activeView,
+  onOpenKbIntegrations,
   onWorkspaceUpdated,
   onWorkspaceDeleted,
   onNotify,
@@ -1121,6 +1124,17 @@ export function ProjectGovernanceView({
               }
               actions={
                 <>
+                  {onOpenKbIntegrations && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-[#4B5563] hover:text-[#1B5FD6]"
+                      onClick={onOpenKbIntegrations}
+                    >
+                      <span>前往知识库配置 MCP / CLI 接入</span>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"

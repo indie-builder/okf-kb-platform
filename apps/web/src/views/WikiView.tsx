@@ -35,7 +35,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ApiClientError,
   deletePage,
@@ -159,9 +166,12 @@ interface WikiViewProps {
   kb: KnowledgeBase;
   requestedPath?: string;
   requestedSection?: string;
+  openProvenance?: boolean;
+  modeSwitcher?: ReactNode;
   immersive?: boolean;
   onToggleImmersive?: () => void;
   onPathChange?: (path: string) => void;
+  onSearchFullText?: (query: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -340,9 +350,12 @@ export function WikiView({
   kb,
   requestedPath,
   requestedSection,
+  openProvenance = false,
+  modeSwitcher,
   immersive = false,
   onToggleImmersive,
   onPathChange,
+  onSearchFullText,
   onNotify,
 }: WikiViewProps) {
   const { hasPermission } = usePermissions(kb.workspaceId);
@@ -545,6 +558,16 @@ export function WikiView({
     setSpySection(requestedSection);
     setMode((prev) => (prev === "edit" ? prev : "read"));
   }, [requestedPath, requestedSection, pages]);
+
+  useEffect(() => {
+    if (!openProvenance) return;
+    setInspectorTab("provenance");
+    if (isDesktop) {
+      setInspectorOpen(true);
+    } else {
+      setMobileInspectorOpen(true);
+    }
+  }, [openProvenance, requestedPath, isDesktop]);
 
   const loadPageDetail = useCallback(
     async (pagePath: string) => {
@@ -1299,6 +1322,26 @@ export function WikiView({
           )}
         </div>
       </ScrollArea>
+
+      {treeFilter.trim() && onSearchFullText && (
+        <div className="shrink-0 border-t border-[#EAECEF] bg-white p-2">
+          <Button
+            variant="ghost"
+            size="xs"
+            className="h-auto w-full justify-between gap-1.5 rounded-lg px-2.5 py-2 text-left text-[12px] font-medium text-[#1B5FD6] hover:bg-[#E6F0FF]"
+            onClick={() => {
+              const q = treeFilter.trim();
+              setMobileTreeOpen(false);
+              runWithDirtyGuard(() => onSearchFullText(q));
+            }}
+          >
+            <span className="truncate">
+              在全文章节中精准搜索「{treeFilter.trim()}」
+            </span>
+            <ArrowRight size={12} className="shrink-0" aria-hidden="true" />
+          </Button>
+        </div>
+      )}
     </div>
   );
 
@@ -1931,26 +1974,29 @@ export function WikiView({
         icon={<BookOpen size={16} />}
         title={immersive ? kb.name : "知识文档"}
         meta={
-          currentPage ? (
-            <>
-              <span className="text-[#D1D5DB]">/</span>
-              <span className="max-w-[260px] truncate text-[13px] font-medium text-[#4B5563]">
-                {currentPage.title}
-              </span>
-              {pageDriftCount > 0 ? (
-                <Badge variant="warning">
-                  <AlertTriangle size={11} aria-hidden="true" />
-                  {pageDriftCount} 项待校验
-                </Badge>
-              ) : currentPage.status === "deprecated" ? (
-                <Badge variant="destructive">已废弃</Badge>
-              ) : currentPage.status === "draft" ? (
-                <Badge variant="warning">草稿</Badge>
-              ) : null}
-            </>
-          ) : (
-            <span className="text-[12px] text-[#6B7280]">{kb.name}</span>
-          )
+          <>
+            {!immersive && mode !== "edit" && modeSwitcher}
+            {currentPage ? (
+              <>
+                <span className="text-[#D1D5DB]">/</span>
+                <span className="max-w-[260px] truncate text-[13px] font-medium text-[#4B5563]">
+                  {currentPage.title}
+                </span>
+                {pageDriftCount > 0 ? (
+                  <Badge variant="warning">
+                    <AlertTriangle size={11} aria-hidden="true" />
+                    {pageDriftCount} 项待校验
+                  </Badge>
+                ) : currentPage.status === "deprecated" ? (
+                  <Badge variant="destructive">已废弃</Badge>
+                ) : currentPage.status === "draft" ? (
+                  <Badge variant="warning">草稿</Badge>
+                ) : null}
+              </>
+            ) : (
+              <span className="text-[12px] text-[#6B7280]">{kb.name}</span>
+            )}
+          </>
         }
         actions={
           mode === "edit" && currentPage ? (
@@ -1981,6 +2027,11 @@ export function WikiView({
             </>
           ) : (
             <>
+              {!immersive && modeSwitcher && (
+                <span className="hidden max-[640px]:inline-flex">
+                  {modeSwitcher}
+                </span>
+              )}
               {canWritePage && currentPage && (
                 <Button
                   variant="outline"

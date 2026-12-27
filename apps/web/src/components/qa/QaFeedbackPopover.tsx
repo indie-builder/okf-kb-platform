@@ -48,7 +48,7 @@ interface QaFeedbackPopoverProps {
   initialFeedback?: ChatFeedback | null;
   canGovern: boolean;
   onFeedbackSaved?: (feedback: ChatFeedback) => void;
-  onOpenKbJobs?: (kbId: string) => void;
+  onOpenKbJobs?: (kbId: string, feedbackId?: string) => void;
   onOpenWikiPage?: (kbId: string, page: string, section?: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -291,11 +291,11 @@ export function QaFeedbackPopover({
                       className="bg-white"
                       onClick={() => {
                         setOpen(false);
-                        onOpenKbJobs(resolvedKbId);
+                        onOpenKbJobs(resolvedKbId, feedback?.id);
                       }}
                     >
                       <Wrench size={12} aria-hidden="true" />
-                      前往编译与校验
+                      前往更新与质量处置
                     </Button>
                   )}
                   {onOpenWikiPage && resolvedPage && (
@@ -308,8 +308,7 @@ export function QaFeedbackPopover({
                         onOpenWikiPage(resolvedKbId, resolvedPage);
                       }}
                     >
-                      <ArrowUpRight size={12} aria-hidden="true" />在 Wiki
-                      中修订
+                      <ArrowUpRight size={12} aria-hidden="true" />去 Wiki 修订
                     </Button>
                   )}
                 </div>

@@ -1,11 +1,14 @@
 import {
   ArrowRight,
+  BookOpen,
   Check,
   ChevronDown,
   Copy,
   Download,
+  Network,
   RotateCcw,
   Save,
+  Search,
   Settings,
   Trash2,
 } from "lucide-react";
@@ -44,6 +47,10 @@ import {
 } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -54,7 +61,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
-import type { KbSubView } from "@/lib/router";
+import type { KbSubView, WikiMode } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -65,6 +72,11 @@ import type {
   Workspace,
 } from "@/types";
 
+const CrossKbChatView = lazy(() =>
+  import("@/views/CrossKbChatView").then((m) => ({
+    default: m.CrossKbChatView,
+  })),
+);
 const GraphView = lazy(() =>
   import("@/views/GraphView").then((m) => ({ default: m.GraphView })),
 );
@@ -125,19 +137,44 @@ interface KnowledgeBaseDetailViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
   kb: KnowledgeBase;
+  kbs: KnowledgeBase[];
   kbStats?: {
     pageCount: number;
     sourceCount: number;
   };
   activeView: KbSubView;
+  wikiMode: WikiMode;
+  searchQuery?: string;
   requestedPage?: string;
   requestedSection?: string;
+  openProvenance?: boolean;
+  focusSync?: boolean;
+  highlightFeedbackId?: string | null;
+  requestedSessionId?: string;
   immersive: boolean;
   onToggleImmersive: () => void;
   onNavigateView: (view: KbSubView) => void;
+  onChangeWikiMode: (mode: WikiMode, query?: string) => void;
+  onSyncSearchQuery?: (query: string) => void;
+  onSyncAskSession?: (sessionId?: string, replace?: boolean) => void;
+  onExpandToCrossKbChat: (kbId: string) => void;
   onOpenGovernanceApiKeys: () => void;
-  onOpenWikiPage: (page: string, section?: string) => void;
+  onOpenWikiPage: (
+    page: string,
+    section?: string,
+    openProvenance?: boolean,
+  ) => void;
+  onOpenExternalWikiPage?: (
+    kbId: string,
+    page: string,
+    section?: string,
+  ) => void;
+  onNavigateQuality: (feedbackId?: string) => void;
+  onNavigateSources: (focusSync?: boolean) => void;
+  onOpenExternalKbQuality?: (kbId: string, feedbackId?: string) => void;
+  onOpenExternalKbSources?: (kbId: string) => void;
   onSyncWikiPath?: (pagePath: string) => void;
+  onOpenFeedbackCountChange?: (count: number) => void;
   onKbUpdated: () => Promise<void>;
   onKbDeleted: () => Promise<void>;
   onBadgesChanged: () => void;
@@ -229,16 +266,33 @@ export function KnowledgeBaseDetailView({
   config,
   workspace,
   kb,
+  kbs,
   kbStats,
   activeView,
+  wikiMode,
+  searchQuery,
   requestedPage,
   requestedSection,
+  openProvenance,
+  focusSync,
+  highlightFeedbackId,
+  requestedSessionId,
   immersive,
   onToggleImmersive,
   onNavigateView,
+  onChangeWikiMode,
+  onSyncSearchQuery,
+  onSyncAskSession,
+  onExpandToCrossKbChat,
   onOpenGovernanceApiKeys,
   onOpenWikiPage,
+  onOpenExternalWikiPage,
+  onNavigateQuality,
+  onNavigateSources,
+  onOpenExternalKbQuality,
+  onOpenExternalKbSources,
   onSyncWikiPath,
+  onOpenFeedbackCountChange,
   onKbUpdated,
   onKbDeleted,
   onBadgesChanged,
@@ -467,6 +521,71 @@ export function KnowledgeBaseDetailView({
   };
 
   if (activeView === "wiki") {
+    const wikiModeSwitcher = (
+      <SegmentedControl
+        aria-label="切换知识文档视图"
+        value={wikiMode}
+        onValueChange={(val) => {
+          if (val === "docs" || val === "search" || val === "graph") {
+            onChangeWikiMode(val);
+          }
+        }}
+      >
+        <SegmentedControlItem value="docs">
+          <BookOpen size={12.5} aria-hidden="true" />
+          文档
+        </SegmentedControlItem>
+        <SegmentedControlItem value="search">
+          <Search size={12.5} aria-hidden="true" />
+          检索
+        </SegmentedControlItem>
+        <SegmentedControlItem value="graph">
+          <Network size={12.5} aria-hidden="true" />
+          图谱
+        </SegmentedControlItem>
+      </SegmentedControl>
+    );
+
+    if (wikiMode === "graph") {
+      return (
+        <ErrorBoundary resetKey={`graph:${kb.id}`} label="知识图谱">
+          <Suspense fallback={<SubViewFallback />}>
+            <GraphView
+              key={kb.id}
+              config={config}
+              kb={kb}
+              modeSwitcher={wikiModeSwitcher}
+              onOpenInWiki={(pagePath, section) =>
+                onOpenWikiPage(pagePath, section)
+              }
+              onNotify={onNotify}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      );
+    }
+
+    if (wikiMode === "search") {
+      return (
+        <ErrorBoundary resetKey={`search:${kb.id}`} label="知识检索">
+          <Suspense fallback={<SubViewFallback />}>
+            <KbSearchLabView
+              key={kb.id}
+              config={config}
+              workspace={workspace}
+              kb={kb}
+              initialQuery={searchQuery}
+              modeSwitcher={wikiModeSwitcher}
+              onQueryExecuted={onSyncSearchQuery}
+              onOpenInWiki={(pagePath, section) =>
+                onOpenWikiPage(pagePath, section)
+              }
+            />
+          </Suspense>
+        </ErrorBoundary>
+      );
+    }
+
     return (
       <ErrorBoundary resetKey={`wiki:${kb.id}`} label="知识文档">
         <Suspense fallback={<SubViewFallback />}>
@@ -476,9 +595,12 @@ export function KnowledgeBaseDetailView({
             kb={kb}
             requestedPath={requestedPage}
             requestedSection={requestedSection}
+            openProvenance={openProvenance}
+            modeSwitcher={!immersive ? wikiModeSwitcher : undefined}
             immersive={immersive}
             onToggleImmersive={onToggleImmersive}
             onPathChange={onSyncWikiPath}
+            onSearchFullText={(query) => onChangeWikiMode("search", query)}
             onNotify={onNotify}
           />
         </Suspense>
@@ -486,17 +608,43 @@ export function KnowledgeBaseDetailView({
     );
   }
 
-  if (activeView === "graph") {
+  if (activeView === "ask") {
     return (
-      <ErrorBoundary resetKey={`graph:${kb.id}`} label="知识图谱">
+      <ErrorBoundary resetKey={`ask:${kb.id}`} label="智能问答">
         <Suspense fallback={<SubViewFallback />}>
-          <GraphView
+          <CrossKbChatView
             key={kb.id}
             config={config}
-            kb={kb}
-            onOpenInWiki={(pagePath, section) =>
-              onOpenWikiPage(pagePath, section)
+            workspace={workspace}
+            kbs={kbs}
+            lockedKbId={kb.id}
+            requestedKbId={kb.id}
+            requestedSessionId={requestedSessionId}
+            onSyncChatRoute={(next, replace) =>
+              onSyncAskSession?.(next.sessionId, replace)
             }
+            onExpandToCrossKb={onExpandToCrossKbChat}
+            onJumpToCitation={(targetKbId, page, section) => {
+              if (targetKbId === kb.id) {
+                onOpenWikiPage(page, section);
+              } else {
+                onOpenExternalWikiPage?.(targetKbId, page, section);
+              }
+            }}
+            onJumpToKbJobs={(targetKbId, feedbackId) => {
+              if (targetKbId === kb.id) {
+                onNavigateQuality(feedbackId);
+              } else {
+                onOpenExternalKbQuality?.(targetKbId, feedbackId);
+              }
+            }}
+            onJumpToKbSources={(targetKbId) => {
+              if (targetKbId === kb.id) {
+                onNavigateSources();
+              } else {
+                onOpenExternalKbSources?.(targetKbId);
+              }
+            }}
             onNotify={onNotify}
           />
         </Suspense>
@@ -504,42 +652,38 @@ export function KnowledgeBaseDetailView({
     );
   }
 
-  if (
-    activeView === "sources" ||
-    activeView === "sync" ||
-    activeView === "jobs"
-  ) {
+  if (activeView === "sources" || activeView === "quality") {
     return (
-      <ErrorBoundary resetKey={`${activeView}:${kb.id}`} label="资料与编译">
+      <ErrorBoundary
+        resetKey={`${activeView}:${kb.id}`}
+        label={activeView === "sources" ? "资料接入" : "更新与质量"}
+      >
         <Suspense fallback={<SubViewFallback />}>
           <SourcesJobsView
             key={kb.id}
             config={config}
             kb={kb}
             section={activeView}
-            onNavigateSection={(next) => onNavigateView(next)}
-            onOpenInWiki={(pagePath) => onOpenWikiPage(pagePath)}
+            focusSync={activeView === "sources" ? focusSync : undefined}
+            highlightFeedbackId={
+              activeView === "quality" ? (highlightFeedbackId ?? null) : null
+            }
+            onNavigateSection={(next) => {
+              if (next === "sources" || next === "quality") {
+                onNavigateView(next);
+              }
+            }}
+            onNavigateQuality={() => onNavigateQuality()}
+            onOpenInWiki={(pagePath: string, openProv?: boolean) =>
+              onOpenWikiPage(pagePath, undefined, openProv)
+            }
+            onNavigateWiki={(pagePath: string, openProv?: boolean) =>
+              onOpenWikiPage(pagePath, undefined, openProv)
+            }
             onKbUpdated={() => void onKbUpdated()}
             onBadgesChanged={onBadgesChanged}
+            onOpenFeedbackCountChange={onOpenFeedbackCountChange}
             onNotify={onNotify}
-          />
-        </Suspense>
-      </ErrorBoundary>
-    );
-  }
-
-  if (activeView === "search") {
-    return (
-      <ErrorBoundary resetKey={`search:${kb.id}`} label="知识检索">
-        <Suspense fallback={<SubViewFallback />}>
-          <KbSearchLabView
-            key={kb.id}
-            config={config}
-            workspace={workspace}
-            kb={kb}
-            onOpenInWiki={(pagePath, section) =>
-              onOpenWikiPage(pagePath, section)
-            }
           />
         </Suspense>
       </ErrorBoundary>

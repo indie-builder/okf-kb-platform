@@ -2,7 +2,6 @@ import {
   Activity,
   AlertCircle,
   ArrowLeft,
-  ArrowUpRight,
   BookOpen,
   Check,
   ChevronRight,
@@ -17,14 +16,11 @@ import {
   LogOut,
   Menu,
   MessageSquareText,
-  Network,
   PanelLeftClose,
   PanelLeftOpen,
-  Plug,
   Plus,
   RefreshCw,
   ScrollText,
-  Search,
   Settings,
   Shield,
   User as UserIcon,
@@ -46,10 +42,10 @@ import {
   getClaims,
   getHealthReady,
   listJobs,
+  listKbFeedback,
   listKbs,
   listPages,
   listSources,
-  listSyncConnections,
   listWorkspaces,
 } from "@/api";
 import { BrandEmblem } from "@/components/BrandEmblem";
@@ -122,11 +118,11 @@ import type {
   DataSource,
   HealthReadyResponse,
   KbClaimsResponse,
+  KbFeedbackListResponse,
   KnowledgeBase,
   KnowledgeBaseMode,
   OkfPageSummary,
   RbacRole,
-  SyncConnectionListResponse,
   Workspace,
 } from "@/types";
 import {
@@ -229,16 +225,16 @@ const ACTIVE_JOB_STATUSES = new Set<CompileJobStatus>([
 interface ActiveKbMeta {
   pageCount: number;
   sourceCount: number;
-  syncCount: number;
   driftCount: number;
+  openFeedbackCount: number;
   hasActiveJob: boolean;
 }
 
 const EMPTY_KB_META: ActiveKbMeta = {
   pageCount: 0,
   sourceCount: 0,
-  syncCount: 0,
   driftCount: 0,
+  openFeedbackCount: 0,
   hasActiveJob: false,
 };
 
@@ -363,7 +359,20 @@ function AppContent({
     "workspace:update",
     "workspace:delete",
   ]);
+  const canAccessSystem = Boolean(
+    canAccessGovernance ||
+    auth.principal?.kind === "dev_fallback" ||
+    auth.principal?.systemRole === "platform_admin",
+  );
   const canCreateKb = hasPermission("kb:create");
+  const canManageProduction = hasAnyPermission([
+    "source:write",
+    "compile:run",
+    "sync:manage",
+  ]);
+  const canManageQuality = hasAnyPermission(["page:write", "compile:run"]);
+  const canReadFeedback = hasPermission("page:write");
+  const canManageKbSettings = hasPermission("kb:update");
 
   const firstPermittedGovView = useMemo<GovernanceSubView>(() => {
     if (hasPermission("member:manage")) return "members";
@@ -417,7 +426,11 @@ function AppContent({
     (!auth.status?.authRequired || auth.authenticated);
 
   useEffect(() => {
-    if (route.section !== "kb" || route.kbView !== "wiki") {
+    if (
+      route.section !== "kb" ||
+      route.kbView !== "wiki" ||
+      (route.wikiMode && route.wikiMode !== "docs")
+    ) {
       setImmersiveReader(false);
     }
   }, [route]);
@@ -546,24 +559,41 @@ function AppContent({
     }
     let cancelled = false;
     const loadKbMeta = async () => {
-      const [pages, sources, syncRes, claims, jobs] = await Promise.all([
-        listPages(config, activeKbId).catch((): OkfPageSummary[] => []),
-        listSources(config, activeKbId).catch((): DataSource[] => []),
-        listSyncConnections(config, activeKbId, { page: 1, pageSize: 1 }).catch(
-          (): SyncConnectionListResponse => ({ connections: [] }),
-        ),
-        getClaims(config, activeKbId).catch((): KbClaimsResponse => ({
-          pages: {},
-          issues: [],
-        })),
-        listJobs(config, activeKbId).catch((): CompileJob[] => []),
-      ]);
+      const [pages, sources, claims, jobs, openFb, triagedFb] =
+        await Promise.all([
+          listPages(config, activeKbId).catch((): OkfPageSummary[] => []),
+          listSources(config, activeKbId).catch((): DataSource[] => []),
+          getClaims(config, activeKbId).catch((): KbClaimsResponse => ({
+            pages: {},
+            issues: [],
+          })),
+          listJobs(config, activeKbId).catch((): CompileJob[] => []),
+          canReadFeedback
+            ? listKbFeedback(config, activeKbId, {
+                status: "open",
+                rating: "down",
+                page: 1,
+                pageSize: 1,
+              }).catch((): KbFeedbackListResponse => ({ feedback: [] }))
+            : Promise.resolve<KbFeedbackListResponse>({ feedback: [] }),
+          canReadFeedback
+            ? listKbFeedback(config, activeKbId, {
+                status: "triaged",
+                rating: "down",
+                page: 1,
+                pageSize: 1,
+              }).catch((): KbFeedbackListResponse => ({ feedback: [] }))
+            : Promise.resolve<KbFeedbackListResponse>({ feedback: [] }),
+        ]);
       if (cancelled) return;
+      const openFeedbackCount =
+        (openFb.pagination?.total ?? openFb.feedback.length) +
+        (triagedFb.pagination?.total ?? triagedFb.feedback.length);
       setKbMeta({
         pageCount: pages.length,
         sourceCount: sources.length,
-        syncCount: syncRes.pagination?.total ?? syncRes.connections.length,
         driftCount: claims.issues?.length ?? 0,
+        openFeedbackCount,
         hasActiveJob: jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status)),
       });
     };
@@ -571,7 +601,7 @@ function AppContent({
     return () => {
       cancelled = true;
     };
-  }, [consoleReady, activeKbId, config, kbBadgeTick]);
+  }, [consoleReady, activeKbId, config, kbBadgeTick, canReadFeedback]);
 
   useEffect(() => {
     if (!consoleReady || !activeKbId || !kbMeta.hasActiveJob) return undefined;
@@ -1132,7 +1162,7 @@ function AppContent({
     </DropdownMenu>
   );
 
-  const primaryNavGroups: Array<{
+  const allPrimaryNavGroups: Array<{
     label: string;
     items: Array<{
       key: "kbs" | "chat" | "governance" | "system";
@@ -1183,24 +1213,33 @@ function AppContent({
               },
             ]
           : []),
-        {
-          key: "system",
-          label: "系统与监控",
-          icon: <Activity size={17} aria-hidden="true" />,
-          active: route.section === "system",
-          onClick: () => {
-            navigate({ section: "system", wsId: activeWsId });
-            setSidebarOpen(false);
-          },
-        },
+        ...(canAccessSystem
+          ? [
+              {
+                key: "system" as const,
+                label: "系统与监控",
+                icon: <Activity size={17} aria-hidden="true" />,
+                active: route.section === "system",
+                onClick: () => {
+                  navigate({ section: "system", wsId: activeWsId });
+                  setSidebarOpen(false);
+                },
+              },
+            ]
+          : []),
       ],
     },
   ];
+  const primaryNavGroups = allPrimaryNavGroups.filter(
+    (group) => group.items.length > 0,
+  );
 
-  const kbNavGroups: Array<{
+  const qualityIssueCount = kbMeta.driftCount + kbMeta.openFeedbackCount;
+
+  const allKbNavGroups: Array<{
     label: string;
     items: Array<{
-      key: KbSubView | "qa";
+      key: KbSubView;
       label: string;
       icon: React.ReactNode;
       badge?: React.ReactNode;
@@ -1208,7 +1247,7 @@ function AppContent({
     }>;
   }> = [
     {
-      label: "知识浏览",
+      label: "使用知识",
       items: [
         {
           key: "wiki",
@@ -1216,93 +1255,78 @@ function AppContent({
           icon: <BookOpen size={16} aria-hidden="true" />,
         },
         {
-          key: "graph",
-          label: "知识图谱",
-          icon: <Network size={16} aria-hidden="true" />,
-        },
-        {
-          key: "search",
-          label: "知识检索",
-          icon: <Search size={16} aria-hidden="true" />,
-        },
-        {
-          key: "qa",
+          key: "ask",
           label: "智能问答",
           icon: <MessageSquareText size={16} aria-hidden="true" />,
-          badge: (
-            <ArrowUpRight
-              size={13}
-              className="ml-auto shrink-0 text-white/35"
-              aria-hidden="true"
-            />
-          ),
         },
       ],
     },
     {
-      label: "资料与同步",
+      label: "生产与保鲜",
       items: [
-        {
-          key: "sources",
-          label: "原始资料",
-          icon: <Database size={16} aria-hidden="true" />,
-          badge:
-            kbMeta.sourceCount > 0 ? (
-              <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
-                {kbMeta.sourceCount}
-              </span>
-            ) : undefined,
-        },
-        {
-          key: "sync",
-          label: "外部同步",
-          icon: <Plug size={16} aria-hidden="true" />,
-          badge:
-            kbMeta.syncCount > 0 ? (
-              <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
-                {kbMeta.syncCount}
-              </span>
-            ) : undefined,
-        },
-        {
-          key: "jobs",
-          label: "编译与校验",
-          icon: <Activity size={16} aria-hidden="true" />,
-          dotTone: kbMeta.hasActiveJob
-            ? "blue"
-            : kbMeta.driftCount > 0
-              ? "amber"
-              : undefined,
-          badge: kbMeta.hasActiveJob ? (
-            <Loader2
-              size={12}
-              className="ml-auto animate-spin text-[#3782FF]"
-              aria-hidden="true"
-            />
-          ) : kbMeta.driftCount > 0 ? (
-            <span className="ml-auto rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#F59E0B]">
-              {kbMeta.driftCount}
-            </span>
-          ) : undefined,
-        },
+        ...(canManageProduction
+          ? [
+              {
+                key: "sources" as const,
+                label: "资料接入",
+                icon: <Database size={16} aria-hidden="true" />,
+                badge:
+                  kbMeta.sourceCount > 0 ? (
+                    <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
+                      {kbMeta.sourceCount}
+                    </span>
+                  ) : undefined,
+              },
+            ]
+          : []),
+        ...(canManageProduction || canManageQuality
+          ? [
+              {
+                key: "quality" as const,
+                label: "更新与质量",
+                icon: <Activity size={16} aria-hidden="true" />,
+                dotTone: kbMeta.hasActiveJob
+                  ? ("blue" as const)
+                  : qualityIssueCount > 0
+                    ? ("amber" as const)
+                    : undefined,
+                badge: kbMeta.hasActiveJob ? (
+                  <Loader2
+                    size={12}
+                    className="ml-auto animate-spin text-[#3782FF]"
+                    aria-hidden="true"
+                  />
+                ) : qualityIssueCount > 0 ? (
+                  <span className="ml-auto rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#F59E0B]">
+                    {qualityIssueCount}
+                  </span>
+                ) : undefined,
+              },
+            ]
+          : []),
       ],
     },
     {
-      label: "接入与设置",
+      label: "接入与配置",
       items: [
         {
           key: "integrations",
-          label: "MCP 与 CLI 接入",
+          label: "开放接入",
           icon: <Workflow size={16} aria-hidden="true" />,
         },
-        {
-          key: "settings",
-          label: "知识库设置",
-          icon: <Settings size={16} aria-hidden="true" />,
-        },
+        ...(canManageKbSettings
+          ? [
+              {
+                key: "settings" as const,
+                label: "知识库设置",
+                icon: <Settings size={16} aria-hidden="true" />,
+              },
+            ]
+          : []),
       ],
     },
   ];
+  const kbNavGroups = allKbNavGroups.filter((group) => group.items.length > 0);
 
   const govNavGroups = [
     {
@@ -1365,6 +1389,7 @@ function AppContent({
     immersiveReader &&
     route.section === "kb" &&
     route.kbView === "wiki" &&
+    (!route.wikiMode || route.wikiMode === "docs") &&
     activeDetailKb !== null;
 
   const renderExpandedSidebar = (inMobileSheet: boolean) => (
@@ -1528,7 +1553,9 @@ function AppContent({
               checkingHealth={checkingHealth}
               lastCheckedAt={healthCheckedAt}
               onRecheck={() => void runHealthCheck()}
-              onOpenSystemMonitor={openSystemMonitor}
+              onOpenSystemMonitor={
+                canAccessSystem ? openSystemMonitor : undefined
+              }
             />
           </div>
         </>
@@ -1604,20 +1631,7 @@ function AppContent({
                           active &&
                             "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
                         )}
-                        onClick={() => {
-                          if (item.key === "qa") {
-                            if (route.section === "kb") {
-                              navigate({
-                                section: "chat",
-                                wsId: route.wsId,
-                                kbId: route.kbId,
-                              });
-                              setSidebarOpen(false);
-                            }
-                            return;
-                          }
-                          navigateKbView(item.key);
-                        }}
+                        onClick={() => navigateKbView(item.key)}
                       >
                         {item.icon}
                         <span className="truncate">{item.label}</span>
@@ -1639,7 +1653,9 @@ function AppContent({
               checkingHealth={checkingHealth}
               lastCheckedAt={healthCheckedAt}
               onRecheck={() => void runHealthCheck()}
-              onOpenSystemMonitor={openSystemMonitor}
+              onOpenSystemMonitor={
+                canAccessSystem ? openSystemMonitor : undefined
+              }
             />
           </div>
         </>
@@ -1747,7 +1763,9 @@ function AppContent({
               checkingHealth={checkingHealth}
               lastCheckedAt={healthCheckedAt}
               onRecheck={() => void runHealthCheck()}
-              onOpenSystemMonitor={openSystemMonitor}
+              onOpenSystemMonitor={
+                canAccessSystem ? openSystemMonitor : undefined
+              }
             />
           </div>
         </>
@@ -1882,20 +1900,7 @@ function AppContent({
                                     active &&
                                       "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
                                   )}
-                                  onClick={() => {
-                                    if (item.key === "qa") {
-                                      if (route.section === "kb") {
-                                        navigate({
-                                          section: "chat",
-                                          wsId: route.wsId,
-                                          kbId: route.kbId,
-                                        });
-                                        setSidebarOpen(false);
-                                      }
-                                      return;
-                                    }
-                                    navigateKbView(item.key);
-                                  }}
+                                  onClick={() => navigateKbView(item.key)}
                                 >
                                   {item.icon}
                                   {item.dotTone && (
@@ -1968,7 +1973,9 @@ function AppContent({
                     checkingHealth={checkingHealth}
                     lastCheckedAt={healthCheckedAt}
                     onRecheck={() => void runHealthCheck()}
-                    onOpenSystemMonitor={openSystemMonitor}
+                    onOpenSystemMonitor={
+                      canAccessSystem ? openSystemMonitor : undefined
+                    }
                   />
                 </div>
               </div>
@@ -1995,22 +2002,26 @@ function AppContent({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
-        {!isImmersive && route.section === "chat" && !route.shareToken && (
-          <div className="hidden h-11 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={openMobileNav}
-              aria-label="打开项目导航栏"
-            >
-              <Menu size={18} aria-hidden="true" />
-            </Button>
-            <span className="truncate text-[13.5px] font-semibold text-[#0F0F10]">
-              {activeWorkspace?.name ?? "跨库智能问答"}
-            </span>
-            <span className="size-7" aria-hidden="true" />
-          </div>
-        )}
+        {!isImmersive &&
+          ((route.section === "chat" && !route.shareToken) ||
+            (route.section === "kb" && route.kbView === "ask")) && (
+            <div className="hidden h-11 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={openMobileNav}
+                aria-label="打开项目导航栏"
+              >
+                <Menu size={18} aria-hidden="true" />
+              </Button>
+              <span className="truncate text-[13.5px] font-semibold text-[#0F0F10]">
+                {route.section === "kb"
+                  ? (activeDetailKb?.name ?? "智能问答")
+                  : (activeWorkspace?.name ?? "跨库智能问答")}
+              </span>
+              <span className="size-7" aria-hidden="true" />
+            </div>
+          )}
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
           <MobileNavProvider onOpen={isImmersive ? null : openMobileNav}>
@@ -2061,18 +2072,73 @@ function AppContent({
                       config={config}
                       workspace={activeWorkspace}
                       kb={activeDetailKb}
+                      kbs={kbs}
                       kbStats={{
                         pageCount: kbMeta.pageCount,
                         sourceCount: kbMeta.sourceCount,
                       }}
                       activeView={route.kbView}
+                      wikiMode={route.wikiMode ?? "docs"}
+                      searchQuery={route.searchQuery}
                       requestedPage={route.page}
                       requestedSection={route.pageSection}
+                      openProvenance={route.openProvenance}
+                      focusSync={route.focusSync}
+                      highlightFeedbackId={route.feedbackId ?? null}
+                      requestedSessionId={route.sessionId}
                       immersive={isImmersive}
                       onToggleImmersive={() =>
                         setImmersiveReader((prev) => !prev)
                       }
                       onNavigateView={navigateKbView}
+                      onChangeWikiMode={(mode, query) =>
+                        navigate({
+                          section: "kb",
+                          wsId: activeWsId,
+                          kbId: activeDetailKb.id,
+                          kbView: "wiki",
+                          wikiMode: mode === "docs" ? undefined : mode,
+                          searchQuery:
+                            mode === "search" ? query || undefined : undefined,
+                          page: mode === "docs" ? route.page : undefined,
+                          pageSection:
+                            mode === "docs" ? route.pageSection : undefined,
+                        })
+                      }
+                      onSyncSearchQuery={(query) => {
+                        const normalized = query.trim() || undefined;
+                        if (route.searchQuery === normalized) return;
+                        navigate(
+                          {
+                            section: "kb",
+                            wsId: activeWsId,
+                            kbId: activeDetailKb.id,
+                            kbView: "wiki",
+                            wikiMode: "search",
+                            searchQuery: normalized,
+                          },
+                          true,
+                        );
+                      }}
+                      onSyncAskSession={(sessionId, replace) =>
+                        navigate(
+                          {
+                            section: "kb",
+                            wsId: activeWsId,
+                            kbId: activeDetailKb.id,
+                            kbView: "ask",
+                            sessionId,
+                          },
+                          replace,
+                        )
+                      }
+                      onExpandToCrossKbChat={(kbId) =>
+                        navigate({
+                          section: "chat",
+                          wsId: activeWsId,
+                          kbId,
+                        })
+                      }
                       onOpenGovernanceApiKeys={() =>
                         navigate({
                           section: "governance",
@@ -2080,7 +2146,7 @@ function AppContent({
                           govView: "api-keys",
                         })
                       }
-                      onOpenWikiPage={(page, section) =>
+                      onOpenWikiPage={(page, section, openProv) =>
                         navigate({
                           section: "kb",
                           wsId: activeWsId,
@@ -2088,10 +2154,49 @@ function AppContent({
                           kbView: "wiki",
                           page,
                           pageSection: section,
+                          openProvenance: openProv ? true : undefined,
+                        })
+                      }
+                      onOpenExternalWikiPage={openKbPageFromAnywhere}
+                      onNavigateQuality={(feedbackId) =>
+                        navigate({
+                          section: "kb",
+                          wsId: activeWsId,
+                          kbId: activeDetailKb.id,
+                          kbView: "quality",
+                          feedbackId,
+                        })
+                      }
+                      onNavigateSources={(focus) =>
+                        navigate({
+                          section: "kb",
+                          wsId: activeWsId,
+                          kbId: activeDetailKb.id,
+                          kbView: "sources",
+                          focusSync: focus ? true : undefined,
+                        })
+                      }
+                      onOpenExternalKbQuality={(kbId, feedbackId) =>
+                        navigate({
+                          section: "kb",
+                          wsId: activeWsId,
+                          kbId,
+                          kbView: "quality",
+                          feedbackId,
+                        })
+                      }
+                      onOpenExternalKbSources={(kbId) =>
+                        navigate({
+                          section: "kb",
+                          wsId: activeWsId,
+                          kbId,
+                          kbView: "sources",
                         })
                       }
                       onSyncWikiPath={(pagePath) => {
-                        if (route.page === pagePath) return;
+                        if (route.page === pagePath && !route.openProvenance) {
+                          return;
+                        }
                         navigate(
                           {
                             section: "kb",
@@ -2099,10 +2204,21 @@ function AppContent({
                             kbId: activeDetailKb.id,
                             kbView: "wiki",
                             page: pagePath,
+                            openProvenance:
+                              route.page === pagePath
+                                ? route.openProvenance
+                                : undefined,
                           },
-                          !route.page,
+                          !route.page || route.page === pagePath,
                         );
                       }}
+                      onOpenFeedbackCountChange={(count) =>
+                        setKbMeta((prev) =>
+                          prev.openFeedbackCount === count
+                            ? prev
+                            : { ...prev, openFeedbackCount: count },
+                        )
+                      }
                       onKbUpdated={async () => {
                         await reloadKbs();
                         refreshKbBadges();
@@ -2166,12 +2282,21 @@ function AppContent({
                       navigate({ section: "chat", wsId: activeWsId })
                     }
                     onJumpToCitation={openKbPageFromAnywhere}
-                    onJumpToKbJobs={(kbId) =>
+                    onJumpToKbJobs={(kbId, feedbackId) =>
                       navigate({
                         section: "kb",
                         wsId: activeWsId,
                         kbId,
-                        kbView: "jobs",
+                        kbView: "quality",
+                        feedbackId,
+                      })
+                    }
+                    onJumpToKbSources={(kbId) =>
+                      navigate({
+                        section: "kb",
+                        wsId: activeWsId,
+                        kbId,
+                        kbView: "sources",
                       })
                     }
                     onOpenCreateKb={() => {
@@ -2190,6 +2315,19 @@ function AppContent({
                       workspace={activeWorkspace}
                       kbs={kbs}
                       activeView={route.govView}
+                      onOpenKbIntegrations={() => {
+                        const firstKb = kbs[0];
+                        if (firstKb) {
+                          navigate({
+                            section: "kb",
+                            wsId: activeWsId,
+                            kbId: firstKb.id,
+                            kbView: "integrations",
+                          });
+                        } else {
+                          navigate({ section: "kbs", wsId: activeWsId });
+                        }
+                      }}
                       onWorkspaceUpdated={async () => {
                         await reloadWorkspaces();
                       }}
@@ -2227,7 +2365,7 @@ function AppContent({
                       </div>
                     </PageShell>
                   )
-                ) : (
+                ) : canAccessSystem ? (
                   <SystemMonitorView
                     config={config}
                     health={health}
@@ -2237,6 +2375,27 @@ function AppContent({
                     onSaveConfig={onSaveConfig}
                     onRecheckHealth={() => void runHealthCheck()}
                   />
+                ) : (
+                  <PageShell>
+                    <PageHeader
+                      icon={<Activity size={16} />}
+                      title="系统与监控"
+                    />
+                    <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
+                      <p className="m-0 text-sm text-[#6B7280]">
+                        当前角色没有系统与监控访问权限，请联系项目管理员。
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          navigate({ section: "kbs", wsId: activeWsId })
+                        }
+                      >
+                        返回知识库体系
+                      </Button>
+                    </div>
+                  </PageShell>
                 )}
               </Suspense>
             </ErrorBoundary>

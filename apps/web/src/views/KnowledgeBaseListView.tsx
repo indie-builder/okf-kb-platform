@@ -1,4 +1,5 @@
 import {
+  Activity,
   BookOpen,
   Code2,
   Database,
@@ -8,9 +9,9 @@ import {
   Layers,
   LayoutGrid,
   List,
+  MessageSquareText,
   MoreHorizontal,
   Play,
-  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -186,8 +187,10 @@ export function KnowledgeBaseListView({
 }: KnowledgeBaseListViewProps) {
   const { hasPermission } = usePermissions(workspace?.id);
   const canCreateKb = hasPermission("kb:create");
+  const canWriteSources =
+    hasPermission("source:write") || hasPermission("sync:manage");
   const canCompileKb = hasPermission("compile:run");
-  const canManageSync = hasPermission("sync:manage");
+  const canManageQuality = canCompileKb || hasPermission("page:write");
   const canDeleteKb = hasPermission("kb:delete");
 
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
@@ -321,19 +324,25 @@ export function KnowledgeBaseListView({
           <BookOpen size={13} aria-hidden="true" />
           阅读文档
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "sources")}>
-          <Database size={13} aria-hidden="true" />
-          管理资料
+        <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "ask")}>
+          <MessageSquareText size={13} aria-hidden="true" />
+          向此库提问
         </DropdownMenuItem>
-        {canManageSync && (
-          <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "sync")}>
-            <Plug size={13} aria-hidden="true" />
-            配置外部同步
+        {canWriteSources && (
+          <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "sources")}>
+            <Database size={13} aria-hidden="true" />
+            资料接入
+          </DropdownMenuItem>
+        )}
+        {canManageQuality && (
+          <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "quality")}>
+            <Activity size={13} aria-hidden="true" />
+            更新与质量
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "integrations")}>
           <Workflow size={13} aria-hidden="true" />
-          MCP 与 CLI 接入
+          开放接入
         </DropdownMenuItem>
         {canCompileKb && (
           <DropdownMenuItem
@@ -648,7 +657,11 @@ export function KnowledgeBaseListView({
               {filteredKbs.map((kb) => {
                 const hasDrift = kb.stats.claimIssueCount > 0;
                 const smartDefaultView: KbSubView =
-                  kb.stats.pageCount > 0 ? "wiki" : "sources";
+                  kb.stats.pageCount > 0
+                    ? "wiki"
+                    : canWriteSources
+                      ? "sources"
+                      : "wiki";
                 const description = kb.description?.trim();
                 return (
                   <TableRow
@@ -736,11 +749,21 @@ export function KnowledgeBaseListView({
                         <Button
                           variant="ghost"
                           size="xs"
-                          className="text-[#4B5563] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
-                          onClick={() => onEnterKb(kb.id, "sources")}
+                          className="text-[#1B5FD6] opacity-0 transition-opacity duration-150 hover:bg-[#E6F0FF] group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
+                          onClick={() => onEnterKb(kb.id, "ask")}
                         >
-                          管理资料
+                          向此库提问
                         </Button>
+                        {canWriteSources && (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="text-[#4B5563] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
+                            onClick={() => onEnterKb(kb.id, "sources")}
+                          >
+                            资料接入
+                          </Button>
+                        )}
                         {renderKbMenu(
                           kb,
                           "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100",
@@ -757,7 +780,11 @@ export function KnowledgeBaseListView({
             {filteredKbs.map((kb) => {
               const hasDrift = kb.stats.claimIssueCount > 0;
               const smartDefaultView: KbSubView =
-                kb.stats.pageCount > 0 ? "wiki" : "sources";
+                kb.stats.pageCount > 0
+                  ? "wiki"
+                  : canWriteSources
+                    ? "sources"
+                    : "wiki";
               const description = kb.description?.trim();
               return (
                 <div
@@ -828,15 +855,28 @@ export function KnowledgeBaseListView({
                       {kb.stats.pageCount} 篇文档 · {kb.stats.sourceCount}{" "}
                       数据源
                     </span>
-                    <div data-stop-card-nav className="flex items-center gap-2">
+                    <div
+                      data-stop-card-nav
+                      className="flex items-center gap-1.5"
+                    >
                       <Button
                         variant="ghost"
                         size="xs"
-                        className="h-6 px-2 text-[11.5px] text-[#4B5563] opacity-0 transition-opacity duration-150 hover:text-[#0F0F10] group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
-                        onClick={() => onEnterKb(kb.id, "sources")}
+                        className="h-6 px-2 text-[11.5px] text-[#1B5FD6] opacity-0 transition-opacity duration-150 hover:bg-[#E6F0FF] group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
+                        onClick={() => onEnterKb(kb.id, "ask")}
                       >
-                        管理资料
+                        向此库提问
                       </Button>
+                      {canWriteSources && (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          className="h-6 px-2 text-[11.5px] text-[#4B5563] opacity-0 transition-opacity duration-150 hover:text-[#0F0F10] group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
+                          onClick={() => onEnterKb(kb.id, "sources")}
+                        >
+                          资料接入
+                        </Button>
+                      )}
                       <span className="font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
                         {formatRelativeTime(
                           kb.stats.lastCompiledAt ?? kb.updatedAt,

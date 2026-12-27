@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ChevronDown,
   Clock,
   KeyRound,
   Loader2,
@@ -75,10 +76,17 @@ interface ExternalSyncPanelProps {
   config: ApiConfig;
   kb: KnowledgeBase;
   canManageSync?: boolean;
+  embedded?: boolean;
+  focusSync?: boolean;
+  emptySources?: boolean;
   refreshSignal?: number;
   openAddSignal?: number;
+  openWizardSignal?: number;
+  openWizardPluginId?: string | null;
   onSyncCompleted: (spawnedCompileJob: boolean) => void;
   onConnectionsCountChange?: (count: number) => void;
+  onPluginsLoaded?: (plugins: ConnectorPluginManifest[]) => void;
+  onNavigateQuality?: () => void;
   onNavigateJobs?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -87,10 +95,17 @@ export function ExternalSyncPanel({
   config,
   kb,
   canManageSync = true,
+  embedded = false,
+  focusSync = false,
+  emptySources = false,
   refreshSignal = 0,
   openAddSignal,
+  openWizardSignal,
+  openWizardPluginId,
   onSyncCompleted,
   onConnectionsCountChange,
+  onPluginsLoaded,
+  onNavigateQuality,
   onNavigateJobs,
   onNotify,
 }: ExternalSyncPanelProps) {
@@ -101,6 +116,9 @@ export function ExternalSyncPanel({
   >(undefined);
   const [connPage, setConnPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [stripExpanded, setStripExpanded] = useState(focusSync);
+  const stripRef = useRef<HTMLElement | null>(null);
+  const didScrollFocusRef = useRef(false);
 
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardPlugin, setWizardPlugin] =
@@ -126,7 +144,10 @@ export function ExternalSyncPanel({
 
   const onConnectionsCountChangeRef = useRef(onConnectionsCountChange);
   onConnectionsCountChangeRef.current = onConnectionsCountChange;
-  const lastAddSignalRef = useRef(openAddSignal ?? 0);
+  const onPluginsLoadedRef = useRef(onPluginsLoaded);
+  onPluginsLoadedRef.current = onPluginsLoaded;
+  const wizardSignalTotal = (openWizardSignal ?? 0) + (openAddSignal ?? 0);
+  const lastAddSignalRef = useRef(wizardSignalTotal);
 
   const pluginById = useMemo(
     () => new Map(plugins.map((p) => [p.id, p])),
@@ -151,10 +172,11 @@ export function ExternalSyncPanel({
           ),
           listSyncConnections(config, kb.id, {
             page: targetPage,
-            pageSize: 12,
+            pageSize: embedded ? 50 : 12,
           }).catch((): SyncConnectionListResponse => ({ connections: [] })),
         ]);
         setPlugins(pluginList);
+        onPluginsLoadedRef.current?.(pluginList);
         setConnections(connRes.connections);
         setConnPagination(connRes.pagination);
         onConnectionsCountChangeRef.current?.(
@@ -169,7 +191,7 @@ export function ExternalSyncPanel({
         setLoading(false);
       }
     },
-    [config, kb.id, connPage, onNotify],
+    [config, kb.id, connPage, embedded, onNotify],
   );
 
   useEffect(() => {
@@ -177,16 +199,33 @@ export function ExternalSyncPanel({
   }, [loadData, connPage, refreshSignal]);
 
   useEffect(() => {
-    const nextSignal = openAddSignal ?? 0;
-    if (nextSignal !== lastAddSignalRef.current) {
-      lastAddSignalRef.current = nextSignal;
+    if (focusSync) {
+      setStripExpanded(true);
+    }
+  }, [focusSync]);
+
+  useEffect(() => {
+    if (!embedded || !focusSync || loading || didScrollFocusRef.current) return;
+    if (stripRef.current) {
+      didScrollFocusRef.current = true;
+      stripRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [embedded, focusSync, loading, connections.length]);
+
+  useEffect(() => {
+    if (wizardSignalTotal !== lastAddSignalRef.current) {
+      lastAddSignalRef.current = wizardSignalTotal;
       if (canManageSync) {
         setEditingConn(null);
-        setWizardPlugin(null);
+        setWizardPlugin(
+          openWizardPluginId
+            ? (pluginById.get(openWizardPluginId) ?? null)
+            : null,
+        );
         setWizardOpen(true);
       }
     }
-  }, [openAddSignal, canManageSync]);
+  }, [wizardSignalTotal, openWizardPluginId, pluginById, canManageSync]);
 
   const openCreateWizard = (plugin: ConnectorPluginManifest | null) => {
     if (!canManageSync) return;
@@ -340,6 +379,380 @@ export function ExternalSyncPanel({
     }
   };
 
+  const navigateToQuality = onNavigateQuality ?? onNavigateJobs;
+
+  const modals = (
+    <>
+      <SyncWizardSheet
+        open={wizardOpen}
+        onOpenChange={setWizardOpen}
+        config={config}
+        kb={kb}
+        plugins={plugins}
+        initialPlugin={wizardPlugin}
+        editingConn={editingConn}
+        connectedCountByType={connectedCountByType}
+        onSaved={(savedConn, runImmediately) => {
+          setConnPage(1);
+          void loadData(1).then(() => {
+            if (savedConn && runImmediately) {
+              void handleRunSync(savedConn);
+            }
+          });
+        }}
+        onNotify={onNotify}
+      />
+
+      <SyncLogsDrawer
+        open={logsDrawerOpen}
+        onOpenChange={setLogsDrawerOpen}
+        conn={logsConn}
+        logs={logs}
+        pagination={logsPagination}
+        loading={loadingLogs}
+        onRefresh={() => {
+          if (logsConn) void loadSyncLogs(logsConn, logsPage);
+        }}
+        onPageChange={(next) => {
+          setLogsPage(next);
+          if (logsConn) void loadSyncLogs(logsConn, next);
+        }}
+        onCopyTraceId={(traceId) => void handleCopyTraceId(traceId)}
+        onNavigateJobs={navigateToQuality}
+      />
+
+      <AlertDialog
+        open={pendingDeleteConn !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteConn(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>
+            确认删除同步连接「{pendingDeleteConn?.name ?? ""}」？
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            将停止「{pendingDeleteConn?.name ?? ""}
+            」的后续自动同步并删除已保存的加密连接凭据。已生成的 OKF
+            文档不会被删除。
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose>取消</AlertDialogClose>
+            <AlertDialogClose
+              value="confirm"
+              destructive
+              data-agent-confirm={`删除知识库 ${kb.name} 的外部同步连接 ${pendingDeleteConn?.name ?? ""}`}
+              onClick={() => {
+                const target = pendingDeleteConn;
+                setPendingDeleteConn(null);
+                if (target) void handleDeleteConn(target);
+              }}
+            >
+              确认删除
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+
+  if (embedded) {
+    const visibleConnections =
+      stripExpanded || connections.length <= 3
+        ? connections
+        : connections.slice(0, 3);
+    const hiddenCount = Math.max(0, connections.length - 3);
+
+    return (
+      <>
+        {connections.length > 0 ? (
+          <section
+            ref={stripRef}
+            className={cn(
+              "border-b border-[#EAECEF] px-6 py-3.5 max-[860px]:px-4",
+              focusSync ? "bg-[#F7FAFF]" : "bg-[#FAFAFB]/70",
+            )}
+          >
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Plug size={13} className="text-[#6B7280]" aria-hidden="true" />
+                <h2 className="m-0 text-[12.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                  自动同步通道
+                </h2>
+                <span className="rounded-full bg-[#ECEEF2] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#4B5563]">
+                  {connPagination?.total ?? connections.length}
+                </span>
+              </div>
+
+              {hiddenCount > 0 && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 px-2 text-[12px] text-[#4B5563]"
+                  onClick={() => setStripExpanded((prev) => !prev)}
+                >
+                  <ChevronDown
+                    size={13}
+                    className={cn(
+                      "transition-transform duration-150",
+                      stripExpanded && "rotate-180",
+                    )}
+                    aria-hidden="true"
+                  />
+                  {stripExpanded
+                    ? "收起通道"
+                    : `展开其余 ${hiddenCount} 个通道`}
+                </Button>
+              )}
+            </div>
+
+            <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
+              {visibleConnections.map((conn) => {
+                const plugin = pluginById.get(conn.type);
+                const localizedPlugin = plugin
+                  ? getLocalizedPluginMeta(plugin)
+                  : null;
+                const targets = summarizeConnectionTarget(conn);
+                const counts = extractLastSyncCounts(conn.lastSyncSummary);
+                const isRunning = runningConnId === conn.id;
+                const isTesting = testingConnId === conn.id;
+                const isToggling = togglingConnId === conn.id;
+
+                const statusDotColor = isRunning
+                  ? "bg-[#3782FF]"
+                  : conn.status === "error" || conn.lastSyncStatus === "failed"
+                    ? "bg-[#D92D20]"
+                    : conn.status === "paused"
+                      ? "bg-[#9CA3AF]"
+                      : "bg-[#00C352]";
+                const statusTextColor = isRunning
+                  ? "text-[#1B5FD6]"
+                  : conn.status === "error" || conn.lastSyncStatus === "failed"
+                    ? "text-[#B42318]"
+                    : conn.status === "paused"
+                      ? "text-[#6B7280]"
+                      : "text-[#007A33]";
+                const statusLabel = isRunning
+                  ? "同步中"
+                  : conn.status === "error" || conn.lastSyncStatus === "failed"
+                    ? "同步异常"
+                    : conn.status === "paused"
+                      ? "已暂停"
+                      : "运行中";
+
+                return (
+                  <div
+                    key={conn.id}
+                    className="group flex flex-col gap-1.5 px-3.5 py-2.5 transition-colors duration-100 hover:bg-[#F8FAFC]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <PlatformBrandEmblem
+                          pluginId={conn.type}
+                          category={plugin?.category ?? "custom"}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="truncate text-[13.5px] font-semibold text-[#0F0F10]">
+                              {conn.name}
+                            </span>
+                            <span className="text-[11.5px] text-[#6B7280]">
+                              {localizedPlugin?.title ?? conn.type}
+                            </span>
+                            {targets.slice(0, 2).map((seg) => (
+                              <span
+                                key={seg}
+                                className="rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11px] text-[#4B5563]"
+                              >
+                                {seg}
+                              </span>
+                            ))}
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1 text-[11.5px] font-medium",
+                                statusTextColor,
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "size-1.5 rounded-full",
+                                  statusDotColor,
+                                )}
+                                aria-hidden="true"
+                              />
+                              {statusLabel}
+                            </span>
+                          </div>
+
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-[#6B7280]">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock size={11} aria-hidden="true" />
+                              {formatScheduleLabel(conn.syncSchedule)}
+                            </span>
+                            <span>
+                              最近同步：
+                              <span className="font-mono tabular-nums text-[#4B5563]">
+                                {conn.lastSyncAt
+                                  ? formatRelativeTime(conn.lastSyncAt)
+                                  : "尚未同步"}
+                              </span>
+                            </span>
+                            {counts && (
+                              <span className="font-mono tabular-nums text-[#4B5563]">
+                                +{counts.added} · ~{counts.updated} · -
+                                {counts.deleted}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {canManageSync && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="bg-white"
+                            disabled={isRunning}
+                            onClick={() => void handleRunSync(conn)}
+                          >
+                            {isRunning ? (
+                              <Loader2
+                                size={12}
+                                className="animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Play size={11} aria-hidden="true" />
+                            )}
+                            {isRunning ? "同步中..." : "立即同步"}
+                          </Button>
+                        )}
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            aria-label={`更多同步操作 ${conn.name}`}
+                            className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100"
+                          >
+                            <MoreHorizontal size={15} aria-hidden="true" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent>
+                            <DropdownMenuItem
+                              onSelect={() => openLogsDrawer(conn)}
+                            >
+                              <ScrollText size={13} aria-hidden="true" />
+                              同步日志
+                            </DropdownMenuItem>
+                            {canManageSync && (
+                              <>
+                                <DropdownMenuItem
+                                  disabled={isTesting}
+                                  onSelect={() => void handleTestExisting(conn)}
+                                >
+                                  <Wrench size={13} aria-hidden="true" />
+                                  {isTesting ? "测试中..." : "测试连接"}
+                                </DropdownMenuItem>
+                                {plugin && (
+                                  <DropdownMenuItem
+                                    onSelect={() => openEditWizard(conn)}
+                                  >
+                                    <Pencil size={13} aria-hidden="true" />
+                                    编辑配置
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuItem
+                                  disabled={isToggling}
+                                  onSelect={() => void handleToggleStatus(conn)}
+                                >
+                                  {conn.status === "paused" ? (
+                                    <>
+                                      <Play size={13} aria-hidden="true" />
+                                      启用同步
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Pause size={13} aria-hidden="true" />
+                                      暂停同步
+                                    </>
+                                  )}
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  destructive
+                                  onSelect={() => setPendingDeleteConn(conn)}
+                                >
+                                  <Trash2 size={13} aria-hidden="true" />
+                                  删除连接
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+
+                    {conn.errorMessage && (
+                      <div className="ml-12 flex items-start gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-2.5 py-1.5 text-[11.5px] text-[#B42318]">
+                        <AlertTriangle
+                          size={12}
+                          className="mt-0.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="break-words">{conn.errorMessage}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {hiddenCount > 0 && !stripExpanded && (
+                <div className="bg-[#FAFAFB] px-3.5 py-2 text-center">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 text-[12px] text-[#1B5FD6] hover:bg-[#E6F0FF]"
+                    onClick={() => setStripExpanded(true)}
+                  >
+                    展开其余 {hiddenCount} 个通道
+                  </Button>
+                </div>
+              )}
+            </div>
+          </section>
+        ) : !loading && !emptySources && focusSync ? (
+          <section
+            ref={stripRef}
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D6E6FF] bg-[#F7FAFF] px-6 py-3 max-[860px]:px-4"
+          >
+            <div className="flex items-center gap-2.5 text-[12.5px]">
+              <Plug size={14} className="text-[#256FE8]" aria-hidden="true" />
+              <span className="font-medium text-[#0F0F10]">
+                尚未配置自动同步通道
+              </span>
+              <span className="text-[#6B7280]">
+                可连接 GitHub、GitLab、飞书或 Notion 实现定时增量更新
+              </span>
+            </div>
+            {canManageSync && (
+              <Button
+                variant="outline"
+                size="xs"
+                className="bg-white"
+                onClick={() => openCreateWizard(null)}
+              >
+                <Plug size={12} aria-hidden="true" />
+                连接外部平台
+              </Button>
+            )}
+          </section>
+        ) : null}
+
+        {modals}
+      </>
+    );
+  }
+
   return (
     <ScrollArea className="min-h-0 flex-1 bg-white">
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-6 px-6 py-6 max-[860px]:px-4 max-[860px]:py-5">
@@ -450,16 +863,18 @@ export function ExternalSyncPanel({
                   按定时策略或手动触发增量拉取，同步完成后自动更新知识文档与溯源状态。
                 </p>
               </div>
-              {canManageSync && openAddSignal === undefined && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => openCreateWizard(null)}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  添加同步通道
-                </Button>
-              )}
+              {canManageSync &&
+                openAddSignal === undefined &&
+                openWizardSignal === undefined && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => openCreateWizard(null)}
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                    添加同步通道
+                  </Button>
+                )}
             </div>
 
             <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
@@ -712,77 +1127,7 @@ export function ExternalSyncPanel({
         )}
       </div>
 
-      <SyncWizardSheet
-        open={wizardOpen}
-        onOpenChange={setWizardOpen}
-        config={config}
-        kb={kb}
-        plugins={plugins}
-        initialPlugin={wizardPlugin}
-        editingConn={editingConn}
-        connectedCountByType={connectedCountByType}
-        onSaved={(savedConn, runImmediately) => {
-          setConnPage(1);
-          void loadData(1).then(() => {
-            if (savedConn && runImmediately) {
-              void handleRunSync(savedConn);
-            }
-          });
-        }}
-        onNotify={onNotify}
-      />
-
-      <SyncLogsDrawer
-        open={logsDrawerOpen}
-        onOpenChange={setLogsDrawerOpen}
-        conn={logsConn}
-        logs={logs}
-        pagination={logsPagination}
-        loading={loadingLogs}
-        onRefresh={() => {
-          if (logsConn) void loadSyncLogs(logsConn, logsPage);
-        }}
-        onPageChange={(next) => {
-          setLogsPage(next);
-          if (logsConn) void loadSyncLogs(logsConn, next);
-        }}
-        onCopyTraceId={(traceId) => void handleCopyTraceId(traceId)}
-        onNavigateJobs={onNavigateJobs}
-      />
-
-      <AlertDialog
-        open={pendingDeleteConn !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingDeleteConn(null);
-        }}
-      >
-        <AlertDialogBackdrop />
-        <AlertDialogContent>
-          <AlertDialogTitle>
-            确认删除同步连接「{pendingDeleteConn?.name ?? ""}」？
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            将停止「{pendingDeleteConn?.name ?? ""}
-            」的后续自动同步并删除已保存的加密连接凭据。已生成的 OKF
-            文档不会被删除。
-          </AlertDialogDescription>
-          <div className="flex justify-end gap-2">
-            <AlertDialogClose>取消</AlertDialogClose>
-            <AlertDialogClose
-              value="confirm"
-              destructive
-              data-agent-confirm={`删除知识库 ${kb.name} 的外部同步连接 ${pendingDeleteConn?.name ?? ""}`}
-              onClick={() => {
-                const target = pendingDeleteConn;
-                setPendingDeleteConn(null);
-                if (target) void handleDeleteConn(target);
-              }}
-            >
-              确认删除
-            </AlertDialogClose>
-          </div>
-        </AlertDialogContent>
-      </AlertDialog>
+      {modals}
     </ScrollArea>
   );
 }

@@ -99,6 +99,7 @@ interface CrossKbChatViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
   kbs: KnowledgeBase[];
+  lockedKbId?: string;
   requestedKbId?: string;
   requestedSessionId?: string;
   shareToken?: string;
@@ -107,8 +108,10 @@ interface CrossKbChatViewProps {
     replace?: boolean,
   ) => void;
   onExitSharedView?: () => void;
+  onExpandToCrossKb?: (kbId: string) => void;
   onJumpToCitation: (kbId: string, page: string, section?: string) => void;
-  onJumpToKbJobs?: (kbId: string) => void;
+  onJumpToKbJobs?: (kbId: string, feedbackId?: string) => void;
+  onJumpToKbSources?: (kbId: string) => void;
   onOpenCreateKb?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -126,13 +129,16 @@ export function CrossKbChatView({
   config,
   workspace,
   kbs,
+  lockedKbId,
   requestedKbId,
   requestedSessionId,
   shareToken,
   onSyncChatRoute,
   onExitSharedView,
+  onExpandToCrossKb,
   onJumpToCitation,
   onJumpToKbJobs,
+  onJumpToKbSources,
   onOpenCreateKb,
   onNotify,
 }: CrossKbChatViewProps) {
@@ -158,13 +164,16 @@ export function CrossKbChatView({
       config={config}
       wsId={wsId}
       kbs={kbs}
-      requestedKbId={requestedKbId}
+      lockedKbId={lockedKbId}
+      requestedKbId={lockedKbId ?? requestedKbId}
       requestedSessionId={requestedSessionId}
       canShare={canShare}
       canCreateKb={canCreateKb}
       onSyncChatRoute={onSyncChatRoute}
+      onExpandToCrossKb={onExpandToCrossKb}
       onJumpToCitation={onJumpToCitation}
       onJumpToKbJobs={onJumpToKbJobs}
+      onJumpToKbSources={onJumpToKbSources}
       onOpenCreateKb={onOpenCreateKb}
       onNotify={onNotify}
     />
@@ -175,6 +184,7 @@ interface QaWorkbenchInnerProps {
   config: ApiConfig;
   wsId: string;
   kbs: KnowledgeBase[];
+  lockedKbId?: string;
   requestedKbId?: string;
   requestedSessionId?: string;
   canShare: boolean;
@@ -183,8 +193,10 @@ interface QaWorkbenchInnerProps {
     next: { kbId?: string; sessionId?: string },
     replace?: boolean,
   ) => void;
+  onExpandToCrossKb?: (kbId: string) => void;
   onJumpToCitation: (kbId: string, page: string, section?: string) => void;
-  onJumpToKbJobs?: (kbId: string) => void;
+  onJumpToKbJobs?: (kbId: string, feedbackId?: string) => void;
+  onJumpToKbSources?: (kbId: string) => void;
   onOpenCreateKb?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -195,13 +207,16 @@ function QaWorkbenchInner({
   config,
   wsId,
   kbs,
+  lockedKbId,
   requestedKbId,
   requestedSessionId,
   canShare,
   canCreateKb,
   onSyncChatRoute,
+  onExpandToCrossKb,
   onJumpToCitation,
   onJumpToKbJobs,
+  onJumpToKbSources,
   onOpenCreateKb,
   onNotify,
 }: QaWorkbenchInnerProps) {
@@ -222,9 +237,11 @@ function QaWorkbenchInner({
     Record<string, number>
   >({});
 
-  const [allKbsSelected, setAllKbsSelected] = useState(!requestedKbId);
+  const [allKbsSelected, setAllKbsSelected] = useState(
+    lockedKbId ? false : !requestedKbId,
+  );
   const [selectedKbIds, setSelectedKbIds] = useState<string[]>(
-    requestedKbId ? [requestedKbId] : [],
+    lockedKbId ? [lockedKbId] : requestedKbId ? [requestedKbId] : [],
   );
 
   const [singleKbProfile, setSingleKbProfile] =
@@ -280,12 +297,17 @@ function QaWorkbenchInner({
   }, [searchQuery]);
 
   useEffect(() => {
+    if (lockedKbId) {
+      setAllKbsSelected(false);
+      setSelectedKbIds([lockedKbId]);
+      return;
+    }
     if (requestedKbId && requestedKbId !== lastAppliedRouteKbRef.current) {
       lastAppliedRouteKbRef.current = requestedKbId;
       setAllKbsSelected(false);
       setSelectedKbIds([requestedKbId]);
     }
-  }, [requestedKbId]);
+  }, [lockedKbId, requestedKbId]);
 
   useEffect(() => {
     if (requestedSessionId && requestedSessionId !== activeSessionId) {
@@ -294,30 +316,38 @@ function QaWorkbenchInner({
     }
   }, [requestedSessionId, activeSessionId]);
 
+  const effectiveAllKbs = lockedKbId ? false : allKbsSelected;
+  const effectiveSelectedIds = useMemo(
+    () => (lockedKbId ? [lockedKbId] : selectedKbIds),
+    [lockedKbId, selectedKbIds],
+  );
+
   const effectiveKbIds = useMemo(() => {
-    if (allKbsSelected || selectedKbIds.length === 0) {
+    if (lockedKbId) return [lockedKbId];
+    if (effectiveAllKbs || effectiveSelectedIds.length === 0) {
       return kbs.map((kb) => kb.id);
     }
-    return selectedKbIds.filter((id) => kbs.some((kb) => kb.id === id));
-  }, [allKbsSelected, selectedKbIds, kbs]);
+    return effectiveSelectedIds.filter((id) => kbs.some((kb) => kb.id === id));
+  }, [lockedKbId, effectiveAllKbs, effectiveSelectedIds, kbs]);
 
   const selectedKbs = useMemo(
     () =>
-      allKbsSelected || selectedKbIds.length === 0
+      effectiveAllKbs || effectiveSelectedIds.length === 0
         ? kbs
-        : kbs.filter((kb) => selectedKbIds.includes(kb.id)),
-    [allKbsSelected, selectedKbIds, kbs],
+        : kbs.filter((kb) => effectiveSelectedIds.includes(kb.id)),
+    [effectiveAllKbs, effectiveSelectedIds, kbs],
   );
 
   const singleSelectedKbId = useMemo(() => {
-    if (!allKbsSelected && selectedKbIds.length === 1) {
-      return selectedKbIds[0] ?? null;
+    if (lockedKbId) return lockedKbId;
+    if (!effectiveAllKbs && effectiveSelectedIds.length === 1) {
+      return effectiveSelectedIds[0] ?? null;
     }
-    if (allKbsSelected && kbs.length === 1) {
+    if (effectiveAllKbs && kbs.length === 1) {
       return kbs[0]?.id ?? null;
     }
     return null;
-  }, [allKbsSelected, selectedKbIds, kbs]);
+  }, [lockedKbId, effectiveAllKbs, effectiveSelectedIds, kbs]);
 
   const singleSelectedKb = useMemo(
     () =>
@@ -375,6 +405,7 @@ function QaWorkbenchInner({
     try {
       const res = await listChatSessions(config, wsId, {
         q: debouncedQuery || undefined,
+        kbId: lockedKbId,
         pageSize: 50,
       });
       setSessions(res.sessions);
@@ -386,7 +417,7 @@ function QaWorkbenchInner({
     } finally {
       setSessionsLoading(false);
     }
-  }, [config, wsId, debouncedQuery, onNotify]);
+  }, [config, wsId, debouncedQuery, lockedKbId, onNotify]);
 
   useEffect(() => {
     void loadSessionsList();
@@ -537,19 +568,26 @@ function QaWorkbenchInner({
       return;
     }
     let cancelled = false;
-    void hydrateSessionDetail(activeSessionId, !requestedKbId).then(
-      (detail) => {
-        if (cancelled || !detail) return;
-        const nextSelection: Record<string, number> = {};
-        setBranchSelection(nextSelection);
-        const path = buildBranchPath(detail.messages, nextSelection);
-        setMessages(path.map((node) => node.uiMessage));
-      },
-    );
+    void hydrateSessionDetail(
+      activeSessionId,
+      !lockedKbId && !requestedKbId,
+    ).then((detail) => {
+      if (cancelled || !detail) return;
+      const nextSelection: Record<string, number> = {};
+      setBranchSelection(nextSelection);
+      const path = buildBranchPath(detail.messages, nextSelection);
+      setMessages(path.map((node) => node.uiMessage));
+    });
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, hydrateSessionDetail, requestedKbId, setMessages]);
+  }, [
+    activeSessionId,
+    hydrateSessionDetail,
+    lockedKbId,
+    requestedKbId,
+    setMessages,
+  ]);
 
   const branchNodes = useMemo(
     () => buildBranchPath(serverMessages, branchSelection),
@@ -969,8 +1007,29 @@ function QaWorkbenchInner({
     inspectedCitations.length,
   ]);
 
+  const handleOpenKbQuality = useCallback(
+    (kbId: string, feedbackId?: string) => {
+      onJumpToKbJobs?.(kbId, feedbackId);
+    },
+    [onJumpToKbJobs],
+  );
+
+  const handleOpenUncompiledKb = useCallback(
+    (kbId: string) => {
+      const hasZeroSources =
+        singleKbProfile?.kbId === kbId &&
+        singleKbProfile.sourceStats.totalSources === 0;
+      if (hasZeroSources && onJumpToKbSources) {
+        onJumpToKbSources(kbId);
+        return;
+      }
+      onJumpToKbJobs?.(kbId);
+    },
+    [singleKbProfile, onJumpToKbSources, onJumpToKbJobs],
+  );
+
   const scopeLabel =
-    allKbsSelected || selectedKbIds.length === 0
+    effectiveAllKbs || effectiveSelectedIds.length === 0
       ? "全部知识库"
       : selectedKbs.length === 1
         ? (selectedKbs[0]?.name ?? "单库")
@@ -1049,7 +1108,7 @@ function QaWorkbenchInner({
             canCreateKb={canCreateKb}
             onSelectPrompt={handleSubmitText}
             onOpenCreateKb={onOpenCreateKb}
-            onOpenKbJobs={onJumpToKbJobs}
+            onOpenKbJobs={handleOpenUncompiledKb}
           />
         ) : (
           <ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-12 max-[860px]:px-4">
@@ -1096,7 +1155,7 @@ function QaWorkbenchInner({
                     msg.role === "user" ? handleEditAndBranch : undefined
                   }
                   onFeedbackSaved={handleFeedbackSaved}
-                  onOpenKbJobs={(kbId) => onJumpToKbJobs?.(kbId)}
+                  onOpenKbJobs={handleOpenKbQuality}
                   onOpenWikiPage={onJumpToCitation}
                   onNotify={onNotify}
                 />
@@ -1134,14 +1193,16 @@ function QaWorkbenchInner({
           <div className="relative">
             <KbMentionCommand
               open={mentionOpen}
-              kbs={kbs}
+              kbs={lockedKbId ? selectedKbs : kbs}
               pages={singleKbPages}
               onClose={() => setMentionOpen(false)}
               onSelectKb={(kb) => {
-                setAllKbsSelected(false);
-                setSelectedKbIds((prev) =>
-                  prev.includes(kb.id) ? prev : [...prev, kb.id],
-                );
+                if (!lockedKbId) {
+                  setAllKbsSelected(false);
+                  setSelectedKbIds((prev) =>
+                    prev.includes(kb.id) ? prev : [...prev, kb.id],
+                  );
+                }
                 setInput((prev) => {
                   const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
                   return `${cleaned}@${kb.name} `;
@@ -1192,95 +1253,108 @@ function QaWorkbenchInner({
 
               <PromptInputFooter className="border-0 bg-transparent px-3 pt-1 pb-2.5">
                 <PromptInputTools className="flex-wrap items-center gap-1.5">
-                  <Popover>
-                    <PopoverTrigger
-                      render={
-                        <PromptInputButton
-                          aria-label="选择检索知识库范围"
-                          className="h-7 gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937] hover:bg-[#E9ECEF] hover:text-[#0F0F10]"
-                        >
-                          <ScopeIcon
-                            size={12}
-                            className={scopeIconTone}
-                            aria-hidden="true"
-                          />
-                          <span className="max-w-[150px] truncate">
-                            {scopeLabel}
-                          </span>
-                          <ChevronDown
-                            size={11}
-                            className="text-[#6B7280]"
-                            aria-hidden="true"
-                          />
-                        </PromptInputButton>
-                      }
-                    />
-                    <PopoverContent
-                      align="start"
-                      side="top"
-                      className="w-[300px] p-3"
-                    >
-                      <div className="flex flex-col gap-2">
-                        <div className="flex items-center justify-between">
-                          <PopoverTitle>检索知识库范围</PopoverTitle>
-                          <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
-                            {selectedKbs.length}/{kbs.length}
-                          </span>
-                        </div>
-                        <PopoverDescription>
-                          单选自动匹配专属问答策略，多选或全选进入跨库协同。
-                        </PopoverDescription>
-
-                        {kbs.length === 0 ? (
-                          <p className="m-0 py-2 text-xs text-[#6B7280]">
-                            当前项目暂无知识库。
-                          </p>
-                        ) : (
-                          <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto pt-1">
-                            <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-[#0F0F10] hover:bg-[#F5F7FA]">
-                              <Checkbox
-                                checked={
-                                  allKbsSelected || selectedKbIds.length === 0
-                                }
-                                onCheckedChange={(checked) => {
-                                  if (checked) {
-                                    handleSelectAllKbs();
-                                  } else if (kbs[0]) {
-                                    handleToggleKb(kbs[0].id, true);
-                                  }
-                                }}
-                              />
-                              <span>全部知识库 ({kbs.length})</span>
-                            </label>
-                            {kbs.map((kb) => {
-                              const checked =
-                                !allKbsSelected &&
-                                selectedKbIds.includes(kb.id);
-                              return (
-                                <label
-                                  key={kb.id}
-                                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[#374151] hover:bg-[#F5F7FA]"
-                                >
-                                  <Checkbox
-                                    checked={checked}
-                                    onCheckedChange={(next) =>
-                                      handleToggleKb(kb.id, Boolean(next))
-                                    }
-                                  />
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {kb.name}
-                                  </span>
-                                  <span className="shrink-0 font-mono text-[10.5px] text-[#9CA3AF]">
-                                    {kb.mode}
-                                  </span>
-                                </label>
-                              );
-                            })}
+                  {lockedKbId ? (
+                    <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937]">
+                      <ScopeIcon
+                        size={12}
+                        className={scopeIconTone}
+                        aria-hidden="true"
+                      />
+                      <span className="max-w-[160px] truncate">
+                        {scopeLabel}
+                      </span>
+                    </span>
+                  ) : (
+                    <Popover>
+                      <PopoverTrigger
+                        render={
+                          <PromptInputButton
+                            aria-label="选择检索知识库范围"
+                            className="h-7 gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937] hover:bg-[#E9ECEF] hover:text-[#0F0F10]"
+                          >
+                            <ScopeIcon
+                              size={12}
+                              className={scopeIconTone}
+                              aria-hidden="true"
+                            />
+                            <span className="max-w-[150px] truncate">
+                              {scopeLabel}
+                            </span>
+                            <ChevronDown
+                              size={11}
+                              className="text-[#6B7280]"
+                              aria-hidden="true"
+                            />
+                          </PromptInputButton>
+                        }
+                      />
+                      <PopoverContent
+                        align="start"
+                        side="top"
+                        className="w-[300px] p-3"
+                      >
+                        <div className="flex flex-col gap-2">
+                          <div className="flex items-center justify-between">
+                            <PopoverTitle>检索知识库范围</PopoverTitle>
+                            <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+                              {selectedKbs.length}/{kbs.length}
+                            </span>
                           </div>
-                        )}
-                      </div>
-                    </PopoverContent>
-                  </Popover>
+                          <PopoverDescription>
+                            单选自动匹配专属问答策略，多选或全选进入跨库协同。
+                          </PopoverDescription>
+
+                          {kbs.length === 0 ? (
+                            <p className="m-0 py-2 text-xs text-[#6B7280]">
+                              当前项目暂无知识库。
+                            </p>
+                          ) : (
+                            <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto pt-1">
+                              <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-[#0F0F10] hover:bg-[#F5F7FA]">
+                                <Checkbox
+                                  checked={
+                                    allKbsSelected || selectedKbIds.length === 0
+                                  }
+                                  onCheckedChange={(checked) => {
+                                    if (checked) {
+                                      handleSelectAllKbs();
+                                    } else if (kbs[0]) {
+                                      handleToggleKb(kbs[0].id, true);
+                                    }
+                                  }}
+                                />
+                                <span>全部知识库 ({kbs.length})</span>
+                              </label>
+                              {kbs.map((kb) => {
+                                const checked =
+                                  !allKbsSelected &&
+                                  selectedKbIds.includes(kb.id);
+                                return (
+                                  <label
+                                    key={kb.id}
+                                    className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[#374151] hover:bg-[#F5F7FA]"
+                                  >
+                                    <Checkbox
+                                      checked={checked}
+                                      onCheckedChange={(next) =>
+                                        handleToggleKb(kb.id, Boolean(next))
+                                      }
+                                    />
+                                    <span className="min-w-0 flex-1 truncate">
+                                      {kb.name}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10.5px] text-[#9CA3AF]">
+                                      {kb.mode}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                  )}
 
                   <PromptInputButton
                     tooltip={{ content: "提及知识库或文档页面", shortcut: "@" }}
@@ -1565,7 +1639,8 @@ function QaWorkbenchInner({
       <PageShell>
         <KbAdaptiveHeaderBar
           workspaceId={wsId}
-          allKbsSelected={allKbsSelected}
+          lockedKbId={lockedKbId}
+          allKbsSelected={effectiveAllKbs}
           selectedKbCount={selectedKbs.length}
           singleKbProfile={singleKbProfile}
           activeSession={activeSession}
@@ -1584,6 +1659,8 @@ function QaWorkbenchInner({
           onOpenSessionsSheet={() => setSessionsSheetOpen(true)}
           onToggleInspector={() => setInspectorOpen((prev) => !prev)}
           onOpenKbJobs={(kbId) => onJumpToKbJobs?.(kbId)}
+          onOpenKbSources={onJumpToKbSources}
+          onExpandToCrossKb={onExpandToCrossKb}
           onNotify={onNotify}
         />
 

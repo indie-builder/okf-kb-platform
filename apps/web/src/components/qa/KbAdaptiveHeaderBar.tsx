@@ -41,6 +41,7 @@ import type { ChatSession, KbQaProfileResponse } from "@/types";
 
 interface KbAdaptiveHeaderBarProps {
   workspaceId: string;
+  lockedKbId?: string;
   allKbsSelected: boolean;
   selectedKbCount: number;
   singleKbProfile: KbQaProfileResponse | null;
@@ -60,11 +61,14 @@ interface KbAdaptiveHeaderBarProps {
   onOpenSessionsSheet: () => void;
   onToggleInspector: () => void;
   onOpenKbJobs: (kbId: string) => void;
+  onOpenKbSources?: (kbId: string) => void;
+  onExpandToCrossKb?: (kbId: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
 export function KbAdaptiveHeaderBar({
   workspaceId,
+  lockedKbId,
   allKbsSelected,
   selectedKbCount,
   singleKbProfile,
@@ -84,6 +88,8 @@ export function KbAdaptiveHeaderBar({
   onOpenSessionsSheet,
   onToggleInspector,
   onOpenKbJobs,
+  onOpenKbSources,
+  onExpandToCrossKb,
   onNotify,
 }: KbAdaptiveHeaderBarProps) {
   const [shareOpen, setShareOpen] = useState(false);
@@ -128,6 +134,12 @@ export function KbAdaptiveHeaderBar({
     singleKbProfile &&
     !singleKbProfile.readiness.compiled;
 
+  const singleKbNoSources = Boolean(
+    singleKbUncompiled &&
+    singleKbProfile &&
+    singleKbProfile.sourceStats.totalSources === 0,
+  );
+
   const showNewSessionBtn = sidebarCollapsed || isMobile;
   const showMoreMenu = hasMessages;
   const showInspectorBtn = citationCount > 0 || inspectorOpen;
@@ -167,17 +179,38 @@ export function KbAdaptiveHeaderBar({
           {singleKbUncompiled && singleKbProfile && (
             <button
               type="button"
-              onClick={() => onOpenKbJobs(singleKbProfile.kbId)}
+              onClick={() => {
+                if (singleKbNoSources && onOpenKbSources) {
+                  onOpenKbSources(singleKbProfile.kbId);
+                  return;
+                }
+                onOpenKbJobs(singleKbProfile.kbId);
+              }}
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#FCD99B] bg-[#FFF7E6] px-2.5 py-0.5 text-[11.5px] font-medium text-[#9A4A00] transition-colors duration-150 hover:bg-[#FEF3C7]"
             >
               <AlertTriangle size={11} aria-hidden="true" />
-              <span>未编译 · 前往处理</span>
+              <span>
+                {singleKbNoSources
+                  ? "暂无资料 · 前往接入"
+                  : "未编译 · 前往编译"}
+              </span>
               <ArrowUpRight size={11} aria-hidden="true" />
             </button>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {lockedKbId && onExpandToCrossKb && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="h-7 gap-1 rounded-[8px] px-2 text-xs font-medium text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+              onClick={() => onExpandToCrossKb(lockedKbId)}
+            >
+              <span>跨库问答</span>
+              <ArrowUpRight size={12.5} aria-hidden="true" />
+            </Button>
+          )}
           {showNewSessionBtn && (
             <Button
               variant="ghost"
