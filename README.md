@@ -1,10 +1,10 @@
 # OKF Knowledge Base Platform
 
-Multi-tenant enterprise Knowledge Base & Wiki platform built natively on **Bun 1.5.0**, **OKF v0.3** (Open Knowledge Format), **Grounded Claims**, **Git-backed revision history**, hybrid retrieval, and **`@anthropic-ai/claude-agent-sdk`** autonomous agents.
+Multi-tenant enterprise Knowledge Base & Wiki platform built natively on **Bun 1.5.0**, **OKF v0.3** (Open Knowledge Format), **Grounded Claims**, **Git-backed revision history**, pure OKF H2 section BM25/trigram retrieval, and **`@anthropic-ai/claude-agent-sdk`** autonomous agents.
 
 ## Documentation
 
-- [System Architecture](docs/architecture.md) — package boundaries, Bun 1.5 native runtime (`Bun.serve`, **Drizzle ORM** via `drizzle-orm/bun-sqlite` & `drizzle-orm/bun-sql` over `Bun.SQL`, `Bun.RedisClient`, `Bun.S3Client`, `Bun.YAML`, multi-core `bun check`), Claude Agent SDK vs. LangChain RAG separation, OKF v0.3 + Claims drift loop, and API/Worker split topology.
+- [System Architecture](docs/architecture.md) — package boundaries, Bun 1.5 native runtime (`Bun.serve`, **Drizzle ORM** via `drizzle-orm/bun-sqlite` & `drizzle-orm/bun-sql` over `Bun.SQL`, `Bun.RedisClient`, `Bun.S3Client`, `Bun.YAML`, multi-core `bun check`), pure OKF v0.3 zero-vector indexing & Claude Agent SDK runtime, Grounded Claims drift loop, and API/Worker split topology.
 - [API, Remote MCP & CLI Reference](docs/api-and-mcp.md) — REST `/api/v1/*`, `/health/live`, `/health/ready`, `/openapi.json`, `/docs`, RBAC matrix, all 13 Remote MCP tools, and `okfkb` CLI usage.
 - [Deployment & Operations Guide](docs/deployment.md) — local Bun 1.5 mode, Docker Compose default & split production stack, migrations, backup/restore, and security checklist.
 

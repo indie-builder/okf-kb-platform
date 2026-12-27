@@ -54,7 +54,7 @@ const MCP_TOOL_GROUPS = [
   {
     category: "检索与问答",
     tools: ["kb_search", "kb_read", "kb_ask"],
-    summary: "混合检索章节、读取带溯源原文、调用知识问答流",
+    summary: "BM25 检索章节、读取带溯源原文、调用知识问答流",
   },
   {
     category: "资料与编译",
@@ -182,7 +182,7 @@ http_headers = { ${headerPairs} }`;
     const kbFlag = scope === "kb" ? ` --kb ${kb.id}` : "";
     return `okfkb login --server ${effectiveOrigin} --api-key ${effectiveKey} --workspace ${wsId}
 okfkb push ./docs${kbFlag} --compile
-okfkb search "核心架构说明"${kbFlag} --mode hybrid
+okfkb search "核心架构说明"${kbFlag} --mode bm25
 okfkb ask "总结当前知识库的关键设计"${kbFlag}
 okfkb pull ./okf-export${kbFlag} --format okf
 okfkb mcp install cursor`;
@@ -192,8 +192,8 @@ okfkb mcp install cursor`;
     if (curlPreset === "search") {
       const body =
         scope === "kb"
-          ? { query: "核心架构", mode: "hybrid", kbId: kb.id, limit: 10 }
-          : { query: "核心架构", mode: "hybrid", workspaceId: wsId, limit: 10 };
+          ? { query: "核心架构", mode: "bm25", kbId: kb.id, limit: 10 }
+          : { query: "核心架构", mode: "bm25", workspaceId: wsId, limit: 10 };
       return `curl -X POST "${effectiveOrigin}/api/v1/search" \\
   -H "Authorization: Bearer ${effectiveKey}" \\
   -H "Content-Type: application/json" \\
@@ -548,7 +548,7 @@ okfkb mcp install cursor`;
           title="okfkb CLI 命令行接入"
           description={
             scope === "kb"
-              ? `所有命令均已预填当前知识库 ID（--kb ${kb.id}），可直接推送本地目录、执行混合检索或拉取 OKF 知识包。`
+              ? `所有命令均已预填当前知识库 ID（--kb ${kb.id}），可直接推送本地目录、执行章节检索或拉取 OKF 知识包。`
               : "已预填当前项目空间与 API 密钥，可直接跨库检索或批量管理知识资产。"
           }
           actions={
@@ -614,7 +614,7 @@ okfkb mcp install cursor`;
               }}
             >
               <SegmentedControlItem value="search">
-                混合检索
+                章节检索
               </SegmentedControlItem>
               <SegmentedControlItem value="ask">智能问答</SegmentedControlItem>
               <SegmentedControlItem value="pages">

@@ -58,7 +58,6 @@ function spawnServer(options: {
   env.DEV_API_KEY = DEV_API_KEY;
   env.LOG_LEVEL = "warn";
   env.ANTHROPIC_API_KEY = "";
-  env.OPENAI_API_KEY = "";
   env.DOCREADER_URL = "";
   env.REDIS_URL = "";
   if (options.port !== undefined) {
@@ -271,6 +270,7 @@ describe("OKF-KB platform system E2E", () => {
       "0003_audit_trace_id",
       "0004_performance_indexes",
       "0005_external_sync",
+      "0006_pure_okf_sections",
     ]);
     expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
 
@@ -295,6 +295,7 @@ describe("OKF-KB platform system E2E", () => {
       "0003_audit_trace_id",
       "0004_performance_indexes",
       "0005_external_sync",
+      "0006_pure_okf_sections",
     ]);
 
     const port = reservePort();
@@ -455,9 +456,9 @@ describe("OKF-KB platform system E2E", () => {
 Requests authenticate with workspace-scoped HMAC-SHA256 API keys via Bearer or X-API-Key headers.
 RBAC enforces viewer, editor, admin, and owner permissions on all endpoints.
 
-## Distributed Cache and Hybrid Search
+## Distributed Cache and OKF Section Search
 
-系统采用分布式缓存架构与混合向量检索，结合 BM25 与向量相似度通过 RRF 融合排序。
+系统采用分布式缓存架构与纯 OKF 章节检索，结合 BM25 倒排权重与中文三元组精准定位章节。
 `,
     );
     await Bun.write(
@@ -541,13 +542,22 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
     topHitSection = String(enResults[0].section);
 
     const zhSearch = runCli(
-      ["search", "分布式缓存架构", "--json"],
+      ["search", "分布式缓存架构", "--mode", "bm25", "--json"],
       cliConfigDir,
       rootTmpDir,
     );
     expect(zhSearch.exitCode).toBe(0);
     const zhJson = JSON.parse(zhSearch.stdout) as Record<string, unknown>;
     expect(asArray(zhJson.results).length).toBeGreaterThan(0);
+
+    const exactSearch = runCli(
+      ["search", "HMAC-SHA256", "--mode", "exact", "--json"],
+      cliConfigDir,
+      rootTmpDir,
+    );
+    expect(exactSearch.exitCode).toBe(0);
+    const exactJson = JSON.parse(exactSearch.stdout) as Record<string, unknown>;
+    expect(asArray(exactJson.results).length).toBeGreaterThan(0);
 
     const readRes = runCli(
       ["read", `${topHitPage}#${topHitSection}`, "--provenance", "--json"],
@@ -758,11 +768,6 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
     const chunksList = asArray(chunksRes.json?.chunks).map(asRecord);
     expect(chunksList.length).toBe(1);
     expect(String(chunksList[0].content)).toContain("HMAC");
-    expect("embedding" in chunksList[0]).toBe(false);
-    const chunkMeta = chunksList[0].metadata
-      ? asRecord(chunksList[0].metadata)
-      : {};
-    expect("embedding" in chunkMeta).toBe(false);
     const chunksPage = asRecord(chunksRes.json?.pagination);
     expect(chunksPage.page).toBe(1);
     expect(chunksPage.pageSize).toBe(1);

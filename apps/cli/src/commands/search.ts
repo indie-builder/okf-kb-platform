@@ -8,24 +8,21 @@ import {
 import { OkfKbClient, type SearchPayload } from "../client.js";
 import { loadConfig } from "../config.js";
 
-const SEARCH_USAGE = `Usage: okfkb search <query> [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode hybrid|bm25|vector] [--json]
+const SEARCH_USAGE = `Usage: okfkb search <query> [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
 
-Searches OKF knowledge base sections with hybrid, BM25 (lexical), or vector (semantic) ranking.
+Searches OKF v0.3 knowledge base H2 sections with BM25 + CJK trigram ranking or exact substring matching.
 
 Options:
   --kb <kbId>          Filter to knowledge base ID (repeatable; defaults to defaultKbId)
   --workspace <wsId>   Scope search to workspace ID (ignores defaultKbId unless --kb is set)
   --path <hint>        Boost results citing source path hint (repeatable)
   --limit <n>          Maximum number of results (1-20)
-  --mode <mode>        Search mode: hybrid | bm25 | vector (also lexical | semantic)
+  --mode <mode>        Search mode: bm25 | exact (default: bm25)
   --json               Output raw JSON`;
 
 const SEARCH_MODE_MAP: Record<string, KbSearchMode> = {
-  hybrid: "hybrid",
-  bm25: "lexical",
-  lexical: "lexical",
-  vector: "semantic",
-  semantic: "semantic",
+  bm25: "bm25",
+  exact: "exact",
 };
 
 export async function searchCommand(argv: readonly string[]): Promise<void> {
@@ -54,7 +51,7 @@ export async function searchCommand(argv: readonly string[]): Promise<void> {
     mode = SEARCH_MODE_MAP[parsed.strings.mode.toLowerCase()];
     if (!mode) {
       throw new CliError(
-        `Invalid --mode "${parsed.strings.mode}". Expected hybrid, bm25, or vector.`,
+        `Invalid --mode "${parsed.strings.mode}". Expected bm25 or exact.`,
       );
     }
   }

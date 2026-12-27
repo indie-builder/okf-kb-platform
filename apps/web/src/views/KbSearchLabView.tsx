@@ -57,15 +57,13 @@ interface KbSearchLabViewProps {
 }
 
 const SEARCH_MODES: Array<{ value: KbSearchMode; label: string }> = [
-  { value: "hybrid", label: "混合检索" },
-  { value: "lexical", label: "关键词检索" },
-  { value: "semantic", label: "语义检索" },
+  { value: "bm25", label: "智能检索" },
+  { value: "exact", label: "精确匹配" },
 ];
 
 const SEARCH_MODE_LABELS: Record<KbSearchMode, string> = {
-  hybrid: "混合检索",
-  lexical: "关键词检索",
-  semantic: "语义检索",
+  bm25: "智能检索",
+  exact: "精确匹配",
 };
 
 const RESULT_LIMITS = [
@@ -166,7 +164,7 @@ export function KbSearchLabView({
   onOpenInWiki,
 }: KbSearchLabViewProps) {
   const [query, setQuery] = useState("");
-  const [searchMode, setSearchMode] = useState<KbSearchMode>("hybrid");
+  const [searchMode, setSearchMode] = useState<KbSearchMode>("bm25");
   const [resultLimit, setResultLimit] = useState<number>(10);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<KbSearchResult[]>([]);
@@ -302,11 +300,9 @@ export function KbSearchLabView({
     results.find((r) => `${r.page}#${r.section}` === selectedHitKey) ?? null;
 
   const activePipelineSteps =
-    searchMode === "hybrid"
-      ? ["BM25 精确关键词", "中文分词三元组", "语义向量 RRF 融合排序"]
-      : searchMode === "lexical"
-        ? ["BM25 词频倒排索引", "章节标题加权匹配", "关键词相关度排序"]
-        : ["语义向量编码", "余弦相似度召回", "H2 章节级上下文聚焦"];
+    searchMode === "bm25"
+      ? ["BM25 倒排权重", "中文三元组切词", "路径加权与 H2 章节定位"]
+      : ["精确短语匹配", "标题与锚点加权", "H2 章节级精准定位"];
 
   return (
     <PageShell>
@@ -316,7 +312,7 @@ export function KbSearchLabView({
         count={totalHits !== null ? `${totalHits} 命中` : undefined}
         meta={
           <span className="text-[12px] text-[#6B7280]">
-            测试本库混合召回排序、匹配相关度与原文溯源
+            测试本库 OKF 章节检索排序、匹配相关度与原文溯源
           </span>
         }
       />
@@ -368,11 +364,7 @@ export function KbSearchLabView({
               items={SEARCH_MODES}
               value={searchMode}
               onValueChange={(val) => {
-                if (
-                  val === "hybrid" ||
-                  val === "lexical" ||
-                  val === "semantic"
-                ) {
+                if (val === "bm25" || val === "exact") {
                   setSearchMode(val);
                   if (query.trim()) {
                     void executeSearch(query, { mode: val });
@@ -463,7 +455,7 @@ export function KbSearchLabView({
                   </div>
                   <p className="m-0 text-[12.5px] leading-relaxed text-[#6B7280]">
                     {totalHits === 0
-                      ? "建议尝试更简洁的关键词，或在右上角切换为「语义检索」以提升召回覆盖率。"
+                      ? "建议尝试更简洁的关键词，或在右上角切换为「智能检索」以提升召回覆盖率。"
                       : "检索结果按相关度得分降序展示，点击任意命中项即可在右侧查看完整原文与可信溯源。"}
                   </p>
                 </div>
@@ -627,7 +619,8 @@ export function KbSearchLabView({
                       </h2>
                     </div>
                     <p className="m-0 mt-1 text-[12.5px] text-[#6B7280]">
-                      本知识库已完成文档章节切分与双路索引，支持即时验证召回准确度与原文溯源。
+                      本知识库已完成 OKF
+                      章节切分与全文倒排索引，支持即时验证召回准确度与原文溯源。
                     </p>
                   </div>
                   <Badge variant="success">

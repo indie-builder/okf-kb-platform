@@ -43,7 +43,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       {
         name: "Retrieval & Q&A",
         description:
-          "Hybrid BM25+vector section search, exact section read & Claude Agent SDK Q&A",
+          "OKF H2 section BM25 + CJK trigram search, exact section read & Claude Agent SDK Q&A",
       },
       {
         name: "MCP",
@@ -930,7 +930,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/api/v1/search": {
         post: {
           tags: ["Retrieval & Q&A"],
-          summary: "Hybrid BM25 + semantic search over OKF H2 sections",
+          summary: "BM25 + CJK trigram & exact search over OKF H2 sections",
           responses: { "200": { description: "Ranked H2 section hits" } },
         },
       },

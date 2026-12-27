@@ -298,7 +298,7 @@ Generous fintech curvature scaled to container hierarchy:
 - **Do** use `#256FE8` / `#1B5FD6` for blue text/solid fills carrying small white copy, `#3782FF` for focus rings/underlines/graph accents, and `#00C352` / `#007A33` strictly for verified or healthy states.
 - **Do** use `JetBrains Mono` with `tabular-nums` for commit SHAs, latencies, scores, pagination counters, `requestId`, and `traceId`.
 - **Do** always default to Card view (`卡片`, `"grid"`) and place `卡片` first in the switcher (`卡片 | 列表`) whenever any view provides a Card vs Table/List toggle (e.g., `KnowledgeBaseListView`).
-- **Do** keep every `<SelectItem>` and toolbar filter dropdown option as a single crisp label (e.g., `全部类型` / `混合库` / `文档库` / `代码库`, `混合检索` / `关键词检索` / `语义检索`, `仅手动` / `每 15 分钟` / `每小时` / `每 6 小时` / `每天` / `自定义周期`, `所有者` / `管理员` / `编辑者` / `只读成员`), stripping auxiliary descriptions, secondary badges, and parenthetical English/code explanations inside dropdown menus.
+- **Do** keep every `<SelectItem>` and toolbar filter dropdown option as a single crisp label (e.g., `全部类型` / `混合库` / `文档库` / `代码库`, `智能检索` / `精确匹配`, `仅手动` / `每 15 分钟` / `每小时` / `每 6 小时` / `每天` / `自定义周期`, `所有者` / `管理员` / `编辑者` / `只读成员`), stripping auxiliary descriptions, secondary badges, and parenthetical English/code explanations inside dropdown menus.
 - **Do** consolidate search-bar filter enums into clean `<Select>` dropdowns inside `PageToolbar` instead of sprawling radio-pill trails.
 - **Do** wrap every destructive action in `AlertDialog` with `data-agent-confirm` on the confirming close button.
 

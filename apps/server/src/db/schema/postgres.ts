@@ -223,7 +223,6 @@ export const wikiSections = pgTable(
     sourcePaths: jsonb("source_paths").$type<string[]>().notNull().default([]),
     excerpt: text("excerpt").notNull(),
     contentHash: text("content_hash"),
-    embeddingJson: jsonb("embedding_json").$type<number[] | null>(),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [

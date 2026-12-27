@@ -29,11 +29,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { type BunSQLiteDatabase, drizzle } from "drizzle-orm/bun-sqlite";
-import {
-  computePathBoost,
-  computeRrfScore,
-  cosineSimilarity,
-} from "../rag/embeddings.js";
+import { computePathBoost } from "../rag/indexer.js";
 import { applySqliteMigrations, type MigrationResult } from "./migrator.js";
 import {
   apiKeys,
@@ -45,10 +41,10 @@ import {
   kbRuns,
   knowledgeBases,
   pageClaims,
-  sectionEmbeddings,
   sourceChunks,
   sqliteSchema,
   syncRunLogs,
+  wikiSections,
   workspaceMembers,
   workspaces,
 } from "./schema/sqlite.js";
@@ -941,13 +937,8 @@ export class SqliteDatabaseStore implements DatabaseStore {
       raw
         .query("DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ?")
         .run(kbId, page);
-      tx.delete(sectionEmbeddings)
-        .where(
-          and(
-            eq(sectionEmbeddings.kbId, kbId),
-            eq(sectionEmbeddings.page, page),
-          ),
-        )
+      tx.delete(wikiSections)
+        .where(and(eq(wikiSections.kbId, kbId), eq(wikiSections.page, page)))
         .run();
       this.insertSectionEntries(tx, raw, entries, now);
     });
@@ -969,45 +960,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
     this.db().transaction((tx) => {
       raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
       raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
-      tx.delete(sectionEmbeddings)
-        .where(eq(sectionEmbeddings.kbId, kbId))
-        .run();
+      tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId)).run();
       this.insertSectionEntries(tx, raw, entries, now);
     });
-  }
-
-  async getSectionEmbeddingsByHash(
-    kbId: string,
-    contentHashes: readonly string[],
-  ): Promise<Map<string, number[]>> {
-    const uniqueHashes = Array.from(new Set(contentHashes.filter(Boolean)));
-    const result = new Map<string, number[]>();
-    if (uniqueHashes.length === 0) return result;
-
-    const rows = this.db()
-      .select({
-        contentHash: sectionEmbeddings.contentHash,
-        embeddingJson: sectionEmbeddings.embeddingJson,
-      })
-      .from(sectionEmbeddings)
-      .where(
-        and(
-          eq(sectionEmbeddings.kbId, kbId),
-          inArray(sectionEmbeddings.contentHash, uniqueHashes),
-          isNotNull(sectionEmbeddings.embeddingJson),
-        ),
-      )
-      .all();
-
-    for (const row of rows) {
-      if (row.contentHash && row.embeddingJson) {
-        const vector = safeJsonParse<number[]>(row.embeddingJson, []);
-        if (vector.length > 0) {
-          result.set(row.contentHash, vector);
-        }
-      }
-    }
-    return result;
   }
 
   async deletePageSections(kbId: string, page: string): Promise<void> {
@@ -1019,13 +974,8 @@ export class SqliteDatabaseStore implements DatabaseStore {
       raw
         .query("DELETE FROM sections_trigram_fts WHERE kb_id = ? AND page = ?")
         .run(kbId, page);
-      tx.delete(sectionEmbeddings)
-        .where(
-          and(
-            eq(sectionEmbeddings.kbId, kbId),
-            eq(sectionEmbeddings.page, page),
-          ),
-        )
+      tx.delete(wikiSections)
+        .where(and(eq(wikiSections.kbId, kbId), eq(wikiSections.page, page)))
         .run();
     });
   }
@@ -1237,9 +1187,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
     this.db().transaction((tx) => {
       raw.query("DELETE FROM sections_fts WHERE kb_id = ?").run(kbId);
       raw.query("DELETE FROM sections_trigram_fts WHERE kb_id = ?").run(kbId);
-      tx.delete(sectionEmbeddings)
-        .where(eq(sectionEmbeddings.kbId, kbId))
-        .run();
+      tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId)).run();
     });
   }
 
@@ -1294,7 +1242,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
     const BATCH_SIZE = 200;
     for (let i = 0; i < entries.length; i += BATCH_SIZE) {
       const batch = entries.slice(i, i + BATCH_SIZE);
-      tx.insert(sectionEmbeddings)
+      tx.insert(wikiSections)
         .values(
           batch.map((entry) => ({
             kbId: entry.kbId,
@@ -1310,9 +1258,6 @@ export class SqliteDatabaseStore implements DatabaseStore {
             sourcePathsJson: JSON.stringify(entry.sourcePaths),
             excerpt: entry.excerpt,
             contentHash: entry.contentHash ?? null,
-            embeddingJson: entry.embedding
-              ? JSON.stringify(entry.embedding)
-              : null,
             updatedAt: now,
           })),
         )
@@ -1325,84 +1270,16 @@ export class SqliteDatabaseStore implements DatabaseStore {
   ): Promise<IndexedSectionHit[]> {
     const raw = this.rawDb();
     const candidateLimit = Math.max(search.limit * 5, 30);
-
-    const lexicalHits =
-      search.mode === "semantic"
-        ? []
+    const hits =
+      search.mode === "exact"
+        ? this.runSubstringFallbackSearch(search, candidateLimit)
         : this.runLexicalSearch(raw, search, candidateLimit);
 
-    const semanticHits =
-      search.mode !== "lexical" && search.queryEmbedding
-        ? this.runSemanticSearch(search, search.queryEmbedding, candidateLimit)
-        : [];
-
-    if (search.mode === "semantic" && semanticHits.length > 0) {
-      return semanticHits
-        .map((hit) => ({
-          ...hit,
-          score:
-            hit.score *
-            computePathBoost(hit.sourcePaths, hit.page, search.paths),
-        }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, search.limit);
-    }
-
-    if (search.mode === "semantic" && semanticHits.length === 0) {
-      const fallbackLexical = this.runLexicalSearch(
-        raw,
-        search,
-        candidateLimit,
-      );
-      return fallbackLexical
-        .map((hit) => ({
-          ...hit,
-          score:
-            hit.score *
-            computePathBoost(hit.sourcePaths, hit.page, search.paths),
-        }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, search.limit);
-    }
-
-    if (semanticHits.length === 0) {
-      return lexicalHits
-        .map((hit) => ({
-          ...hit,
-          score:
-            hit.score *
-            computePathBoost(hit.sourcePaths, hit.page, search.paths),
-        }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, search.limit);
-    }
-
-    const byKey = new Map<
-      string,
-      { hit: IndexedSectionHit; lexicalRank?: number; semanticRank?: number }
-    >();
-
-    lexicalHits.forEach((hit, index) => {
-      const key = `${hit.kbId}::${hit.ref}`;
-      byKey.set(key, { hit, lexicalRank: index + 1 });
-    });
-
-    semanticHits.forEach((hit, index) => {
-      const key = `${hit.kbId}::${hit.ref}`;
-      const existing = byKey.get(key);
-      if (existing) {
-        existing.semanticRank = index + 1;
-      } else {
-        byKey.set(key, { hit, semanticRank: index + 1 });
-      }
-    });
-
-    return [...byKey.values()]
-      .map(({ hit, lexicalRank, semanticRank }) => ({
+    return hits
+      .map((hit) => ({
         ...hit,
         score:
-          computeRrfScore(lexicalRank, semanticRank) *
-          computePathBoost(hit.sourcePaths, hit.page, search.paths),
+          hit.score * computePathBoost(hit.sourcePaths, hit.page, search.paths),
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, search.limit);
@@ -1489,20 +1366,20 @@ export class SqliteDatabaseStore implements DatabaseStore {
   ): IndexedSectionHit[] {
     const conditions: DrizzleSql[] = [];
     if (search.workspaceId) {
-      conditions.push(eq(sectionEmbeddings.workspaceId, search.workspaceId));
+      conditions.push(eq(wikiSections.workspaceId, search.workspaceId));
     }
     if (search.kbIds && search.kbIds.length > 0) {
-      conditions.push(inArray(sectionEmbeddings.kbId, search.kbIds));
+      conditions.push(inArray(wikiSections.kbId, search.kbIds));
     }
 
     const rows =
       conditions.length > 0
         ? this.db()
             .select()
-            .from(sectionEmbeddings)
+            .from(wikiSections)
             .where(and(...conditions))
             .all()
-        : this.db().select().from(sectionEmbeddings).all();
+        : this.db().select().from(wikiSections).all();
 
     const needles = Array.from(
       new Set([
@@ -1542,54 +1419,6 @@ export class SqliteDatabaseStore implements DatabaseStore {
         };
       })
       .filter((hit) => hit.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, candidateLimit);
-  }
-
-  private runSemanticSearch(
-    search: SectionSearchQuery,
-    queryEmbedding: readonly number[],
-    candidateLimit: number,
-  ): IndexedSectionHit[] {
-    const conditions: DrizzleSql[] = [
-      isNotNull(sectionEmbeddings.embeddingJson),
-    ];
-    if (search.workspaceId) {
-      conditions.push(eq(sectionEmbeddings.workspaceId, search.workspaceId));
-    }
-    if (search.kbIds && search.kbIds.length > 0) {
-      conditions.push(inArray(sectionEmbeddings.kbId, search.kbIds));
-    }
-
-    const rows = this.db()
-      .select()
-      .from(sectionEmbeddings)
-      .where(and(...conditions))
-      .all();
-
-    return rows
-      .flatMap((row): IndexedSectionHit[] => {
-        if (!row.embeddingJson) return [];
-        const vector = safeJsonParse<number[]>(row.embeddingJson, []);
-        const similarity = cosineSimilarity(queryEmbedding, vector);
-        if (similarity <= 0) return [];
-        return [
-          {
-            kbId: row.kbId,
-            workspaceId: row.workspaceId,
-            page: row.page,
-            section: row.section,
-            ref: row.ref,
-            title: row.title,
-            heading: row.heading,
-            description: row.description,
-            excerpt: row.excerpt,
-            prose: row.prose,
-            sourcePaths: safeJsonParse<string[]>(row.sourcePathsJson, []),
-            score: similarity,
-          },
-        ];
-      })
       .sort((a, b) => b.score - a.score)
       .slice(0, candidateLimit);
   }

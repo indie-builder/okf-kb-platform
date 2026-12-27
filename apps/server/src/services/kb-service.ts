@@ -133,7 +133,7 @@ export interface SearchParams {
   query: string;
   paths?: string[];
   limit?: number;
-  mode?: KbSearchMode | "bm25" | "vector";
+  mode?: KbSearchMode;
 }
 
 export interface AskParams {
@@ -1060,7 +1060,7 @@ export class KbService {
     if (!source) throw notFound(`Data source "${sourceId}" not found.`);
     const rawChunks = await this.db.listSourceChunks(kbId, sourceId);
     const chunks = rawChunks.map((chunk) => {
-      const { embedding: _omitted, ...metadata } = chunk.metadata;
+      const metadata = chunk.metadata;
       const heading =
         typeof metadata.heading === "string" ? metadata.heading : undefined;
       return {
@@ -2159,7 +2159,7 @@ export class KbService {
           query: input.query,
           paths: input.paths,
           limit: input.limit,
-          mode: "hybrid",
+          mode: "bm25",
         });
         return res.results.map((hit) => ({
           kbId: hit.kbId,
@@ -2654,9 +2654,7 @@ export function normalizePagePath(rawPath: string): string {
 }
 
 function normalizeSearchMode(mode: SearchParams["mode"]): KbSearchMode {
-  if (mode === "bm25" || mode === "lexical") return "lexical";
-  if (mode === "vector" || mode === "semantic") return "semantic";
-  return "hybrid";
+  return mode === "exact" ? "exact" : "bm25";
 }
 
 function slugify(value: string, fallback: string): string {

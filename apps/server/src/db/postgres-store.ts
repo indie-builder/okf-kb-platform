@@ -15,18 +15,9 @@ import type {
   WorkspaceMember,
 } from "@okf-kb/shared";
 import { SQL } from "bun";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { type BunSQLDatabase, drizzle } from "drizzle-orm/bun-sql";
-import { computePathBoost, computeRrfScore } from "../rag/embeddings.js";
+import { computePathBoost } from "../rag/indexer.js";
 import { applyPostgresMigrations, type MigrationResult } from "./migrator.js";
 import {
   apiKeys,
@@ -80,7 +71,6 @@ export class PostgresDatabaseStore implements DatabaseStore {
   private readonly sqlClient: SQL;
   private readonly db: PgOrm;
   private hasPgSearch = false;
-  private hasPgVector = false;
 
   constructor(databaseUrl: string, poolMax = 20) {
     this.sqlClient = new SQL({ url: databaseUrl, max: poolMax });
@@ -89,14 +79,6 @@ export class PostgresDatabaseStore implements DatabaseStore {
 
   async init(): Promise<MigrationResult> {
     const migrationResult = await applyPostgresMigrations(this.sqlClient);
-
-    const vectorCol = await this.sqlClient.unsafe<Array<{ exists: boolean }>>(
-      `SELECT EXISTS (
-         SELECT 1 FROM information_schema.columns
-         WHERE table_name = 'wiki_sections' AND column_name = 'embedding'
-       ) AS exists`,
-    );
-    this.hasPgVector = Boolean(vectorCol[0]?.exists);
 
     const bm25Idx = await this.sqlClient.unsafe<Array<{ exists: boolean }>>(
       `SELECT EXISTS (
@@ -858,43 +840,31 @@ export class PostgresDatabaseStore implements DatabaseStore {
     page: string,
     entries: readonly SectionIndexEntry[],
   ): Promise<void> {
-    if (!this.hasPgVector) {
-      await this.db.transaction(async (tx) => {
-        await tx
-          .delete(wikiSections)
-          .where(and(eq(wikiSections.kbId, kbId), eq(wikiSections.page, page)));
-        if (entries.length > 0) {
-          const now = new Date().toISOString();
-          await tx.insert(wikiSections).values(
-            entries.map((entry) => ({
-              kbId: entry.kbId,
-              workspaceId: entry.workspaceId,
-              page: entry.page,
-              section: entry.section,
-              ref: entry.ref,
-              title: entry.title,
-              heading: entry.heading,
-              description: entry.description,
-              identifiers: entry.identifiers,
-              prose: entry.prose,
-              sourcePaths: entry.sourcePaths,
-              excerpt: entry.excerpt,
-              contentHash: entry.contentHash ?? null,
-              embeddingJson: entry.embedding ?? null,
-              updatedAt: now,
-            })),
-          );
-        }
-      });
-      return;
-    }
-
-    await this.sqlClient.begin(async (tx) => {
-      await tx.unsafe(
-        "DELETE FROM wiki_sections WHERE kb_id = $1 AND page = $2",
-        [kbId, page],
-      );
-      await this.insertVectorSections(tx, entries);
+    await this.db.transaction(async (tx) => {
+      await tx
+        .delete(wikiSections)
+        .where(and(eq(wikiSections.kbId, kbId), eq(wikiSections.page, page)));
+      if (entries.length > 0) {
+        const now = new Date().toISOString();
+        await tx.insert(wikiSections).values(
+          entries.map((entry) => ({
+            kbId: entry.kbId,
+            workspaceId: entry.workspaceId,
+            page: entry.page,
+            section: entry.section,
+            ref: entry.ref,
+            title: entry.title,
+            heading: entry.heading,
+            description: entry.description,
+            identifiers: entry.identifiers,
+            prose: entry.prose,
+            sourcePaths: entry.sourcePaths,
+            excerpt: entry.excerpt,
+            contentHash: entry.contentHash ?? null,
+            updatedAt: now,
+          })),
+        );
+      }
     });
   }
 
@@ -909,91 +879,34 @@ export class PostgresDatabaseStore implements DatabaseStore {
     kbId: string,
     entries: readonly SectionIndexEntry[],
   ): Promise<void> {
-    if (!this.hasPgVector) {
-      await this.db.transaction(async (tx) => {
-        await tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId));
-        if (entries.length > 0) {
-          const now = new Date().toISOString();
-          const BATCH_SIZE = 200;
-          for (let i = 0; i < entries.length; i += BATCH_SIZE) {
-            const batch = entries.slice(i, i + BATCH_SIZE);
-            await tx.insert(wikiSections).values(
-              batch.map((entry) => ({
-                kbId: entry.kbId,
-                workspaceId: entry.workspaceId,
-                page: entry.page,
-                section: entry.section,
-                ref: entry.ref,
-                title: entry.title,
-                heading: entry.heading,
-                description: entry.description,
-                identifiers: entry.identifiers,
-                prose: entry.prose,
-                sourcePaths: entry.sourcePaths,
-                excerpt: entry.excerpt,
-                contentHash: entry.contentHash ?? null,
-                embeddingJson: entry.embedding ?? null,
-                updatedAt: now,
-              })),
-            );
-          }
+    await this.db.transaction(async (tx) => {
+      await tx.delete(wikiSections).where(eq(wikiSections.kbId, kbId));
+      if (entries.length > 0) {
+        const now = new Date().toISOString();
+        const BATCH_SIZE = 200;
+        for (let i = 0; i < entries.length; i += BATCH_SIZE) {
+          const batch = entries.slice(i, i + BATCH_SIZE);
+          await tx.insert(wikiSections).values(
+            batch.map((entry) => ({
+              kbId: entry.kbId,
+              workspaceId: entry.workspaceId,
+              page: entry.page,
+              section: entry.section,
+              ref: entry.ref,
+              title: entry.title,
+              heading: entry.heading,
+              description: entry.description,
+              identifiers: entry.identifiers,
+              prose: entry.prose,
+              sourcePaths: entry.sourcePaths,
+              excerpt: entry.excerpt,
+              contentHash: entry.contentHash ?? null,
+              updatedAt: now,
+            })),
+          );
         }
-      });
-      return;
-    }
-
-    await this.sqlClient.begin(async (tx) => {
-      await tx.unsafe("DELETE FROM wiki_sections WHERE kb_id = $1", [kbId]);
-      await this.insertVectorSections(tx, entries);
+      }
     });
-  }
-
-  async getSectionEmbeddingsByHash(
-    kbId: string,
-    contentHashes: readonly string[],
-  ): Promise<Map<string, number[]>> {
-    const uniqueHashes = Array.from(new Set(contentHashes.filter(Boolean)));
-    const result = new Map<string, number[]>();
-    if (uniqueHashes.length === 0) return result;
-
-    if (this.hasPgVector) {
-      const rows = await this.sqlClient.unsafe<
-        Array<{ content_hash: string; embedding_text: string | null }>
-      >(
-        `SELECT content_hash, embedding::text AS embedding_text
-         FROM wiki_sections
-         WHERE kb_id = $1 AND content_hash = ANY($2) AND embedding IS NOT NULL`,
-        [kbId, this.sqlClient.array(uniqueHashes, "TEXT")],
-      );
-      for (const row of rows) {
-        if (row.content_hash && row.embedding_text) {
-          const vector = parseJsonValue<number[]>(row.embedding_text);
-          if (Array.isArray(vector) && vector.length > 0) {
-            result.set(row.content_hash, vector);
-          }
-        }
-      }
-      return result;
-    }
-
-    const rows = await this.db
-      .select({
-        contentHash: wikiSections.contentHash,
-        embeddingJson: wikiSections.embeddingJson,
-      })
-      .from(wikiSections)
-      .where(
-        and(
-          eq(wikiSections.kbId, kbId),
-          inArray(wikiSections.contentHash, uniqueHashes),
-        ),
-      );
-    for (const row of rows) {
-      if (row.contentHash && Array.isArray(row.embeddingJson)) {
-        result.set(row.contentHash, row.embeddingJson);
-      }
-    }
-    return result;
   }
 
   async deletePageSections(kbId: string, page: string): Promise<void> {
@@ -1193,110 +1106,59 @@ export class PostgresDatabaseStore implements DatabaseStore {
     await this.db.delete(wikiSections).where(eq(wikiSections.kbId, kbId));
   }
 
-  private async insertVectorSections(
-    tx: Pick<SQL, "unsafe">,
-    entries: readonly SectionIndexEntry[],
-  ): Promise<void> {
-    const now = new Date().toISOString();
-    for (const entry of entries) {
-      const embeddingValue = entry.embedding
-        ? `[${entry.embedding.join(",")}]`
-        : null;
-      await tx.unsafe(
-        `INSERT INTO wiki_sections (kb_id, workspace_id, page, section, ref, title, heading, description, identifiers, prose, source_paths, excerpt, content_hash, embedding, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14::vector, $15)`,
-        [
-          entry.kbId,
-          entry.workspaceId,
-          entry.page,
-          entry.section,
-          entry.ref,
-          entry.title,
-          entry.heading,
-          entry.description,
-          entry.identifiers,
-          entry.prose,
-          JSON.stringify(entry.sourcePaths),
-          entry.excerpt,
-          entry.contentHash ?? null,
-          embeddingValue,
-          now,
-        ],
-      );
-    }
-  }
-
   async searchSections(
     search: SectionSearchQuery,
   ): Promise<IndexedSectionHit[]> {
     const candidateLimit = Math.max(search.limit * 5, 30);
-    const lexicalHits =
-      search.mode === "semantic"
-        ? []
+    const hits =
+      search.mode === "exact"
+        ? await this.runExactSearch(search, candidateLimit)
         : await this.runLexicalSearch(search, candidateLimit);
-    const semanticHits =
-      search.mode !== "lexical" && this.hasPgVector && search.queryEmbedding
-        ? await this.runSemanticSearch(
-            search,
-            search.queryEmbedding,
-            candidateLimit,
-          )
-        : [];
 
-    if (search.mode === "semantic" && semanticHits.length > 0) {
-      return semanticHits
-        .map((hit) => ({
-          ...hit,
-          score:
-            hit.score *
-            computePathBoost(hit.sourcePaths, hit.page, search.paths),
-        }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, search.limit);
-    }
-
-    if (semanticHits.length === 0) {
-      const base =
-        lexicalHits.length > 0
-          ? lexicalHits
-          : await this.runLexicalSearch(search, candidateLimit);
-      return base
-        .map((hit) => ({
-          ...hit,
-          score:
-            hit.score *
-            computePathBoost(hit.sourcePaths, hit.page, search.paths),
-        }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, search.limit);
-    }
-
-    const merged = new Map<
-      string,
-      { hit: IndexedSectionHit; lexicalRank?: number; semanticRank?: number }
-    >();
-    lexicalHits.forEach((hit, index) => {
-      merged.set(`${hit.kbId}::${hit.ref}`, { hit, lexicalRank: index + 1 });
-    });
-    semanticHits.forEach((hit, index) => {
-      const key = `${hit.kbId}::${hit.ref}`;
-      const existing = merged.get(key);
-      if (existing) {
-        existing.semanticRank = index + 1;
-      } else {
-        merged.set(key, { hit, semanticRank: index + 1 });
-      }
-    });
-
-    return [...merged.values()]
-      .map(({ hit, lexicalRank, semanticRank }) => ({
+    return hits
+      .map((hit) => ({
         ...hit,
         score:
-          computeRrfScore(lexicalRank, semanticRank) *
-          computePathBoost(hit.sourcePaths, hit.page, search.paths),
+          hit.score * computePathBoost(hit.sourcePaths, hit.page, search.paths),
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, search.limit);
+  }
+
+  private async runExactSearch(
+    search: SectionSearchQuery,
+    limit: number,
+  ): Promise<IndexedSectionHit[]> {
+    const pattern = `%${search.query.trim()}%`;
+    const params: unknown[] = [pattern];
+    const filters: string[] = [
+      "(title ILIKE $1 OR heading ILIKE $1 OR description ILIKE $1 OR identifiers ILIKE $1 OR prose ILIKE $1)",
+    ];
+    if (search.workspaceId) {
+      params.push(search.workspaceId);
+      filters.push(`workspace_id = $${params.length}`);
+    }
+    if (search.kbIds && search.kbIds.length > 0) {
+      params.push(this.sqlClient.array(search.kbIds, "TEXT"));
+      filters.push(`kb_id = ANY($${params.length})`);
+    }
+    params.push(limit);
+    const limitParam = `$${params.length}`;
+
+    const rows = await this.sqlClient.unsafe<PgSectionHitRow[]>(
+      `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
+              (CASE WHEN title ILIKE $1 THEN 8 ELSE 0 END +
+               CASE WHEN heading ILIKE $1 THEN 6 ELSE 0 END +
+               CASE WHEN description ILIKE $1 THEN 4 ELSE 0 END +
+               CASE WHEN identifiers ILIKE $1 THEN 3 ELSE 0 END +
+               CASE WHEN prose ILIKE $1 THEN 1 ELSE 0 END)::double precision AS score
+       FROM wiki_sections
+       WHERE ${filters.join(" AND ")}
+       ORDER BY score DESC
+       LIMIT ${limitParam}`,
+      params,
+    );
+    return rows.map(mapPgSectionHit);
   }
 
   private async runLexicalSearch(
@@ -1380,38 +1242,6 @@ export class PostgresDatabaseStore implements DatabaseStore {
        ORDER BY score DESC
        LIMIT ${limitParam}`,
       tsParams,
-    );
-    return rows.map(mapPgSectionHit);
-  }
-
-  private async runSemanticSearch(
-    search: SectionSearchQuery,
-    queryEmbedding: readonly number[],
-    limit: number,
-  ): Promise<IndexedSectionHit[]> {
-    const vectorLiteral = `[${queryEmbedding.join(",")}]`;
-    const params: unknown[] = [vectorLiteral];
-    const filters: string[] = ["embedding IS NOT NULL"];
-
-    if (search.workspaceId) {
-      params.push(search.workspaceId);
-      filters.push(`workspace_id = $${params.length}`);
-    }
-    if (search.kbIds && search.kbIds.length > 0) {
-      params.push(this.sqlClient.array(search.kbIds, "TEXT"));
-      filters.push(`kb_id = ANY($${params.length})`);
-    }
-    params.push(limit);
-    const limitParam = `$${params.length}`;
-
-    const rows = await this.sqlClient.unsafe<PgSectionHitRow[]>(
-      `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
-              (1 - (embedding <=> $1::vector)) AS score
-       FROM wiki_sections
-       WHERE ${filters.join(" AND ")}
-       ORDER BY embedding <=> $1::vector ASC
-       LIMIT ${limitParam}`,
-      params,
     );
     return rows.map(mapPgSectionHit);
   }

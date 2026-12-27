@@ -489,7 +489,7 @@ export function KnowledgeBaseDetailView({
           <div className="mt-4 rounded-xl border border-[#FECDCA] bg-[#FEF3F2]/40 px-5">
             <PageSettingRow
               label="删除当前知识库"
-              description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与向量索引。`}
+              description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与检索索引。`}
             >
               <div className="flex justify-end">
                 <AlertDialog>

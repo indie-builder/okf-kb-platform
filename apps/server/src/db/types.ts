@@ -66,7 +66,6 @@ export interface SectionIndexEntry {
   sourcePaths: string[];
   excerpt: string;
   contentHash?: string;
-  embedding?: number[];
 }
 
 export interface SectionSearchQuery {
@@ -74,7 +73,6 @@ export interface SectionSearchQuery {
   kbIds?: string[];
   query: string;
   terms: string[];
-  queryEmbedding?: number[];
   paths?: string[];
   limit: number;
   mode: KbSearchMode;
@@ -263,10 +261,6 @@ export interface DatabaseStore {
     kbId: string,
     entries: readonly SectionIndexEntry[],
   ): Promise<void>;
-  getSectionEmbeddingsByHash(
-    kbId: string,
-    contentHashes: readonly string[],
-  ): Promise<Map<string, number[]>>;
   deletePageSections(kbId: string, page: string): Promise<void>;
   deleteKbSections(kbId: string): Promise<void>;
   searchSections(query: SectionSearchQuery): Promise<IndexedSectionHit[]>;
