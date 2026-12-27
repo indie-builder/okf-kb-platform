@@ -1,5 +1,6 @@
 import path from "node:path";
-import { parseFrontmatterFields, splitFrontmatter } from "./frontmatter.js";
+import { parse as parseYaml } from "yaml";
+import { splitFrontmatter } from "./frontmatter.js";
 import { listWikiConceptPaths } from "./index-sync.js";
 import { normalizeVirtualPath, type OkfStorageBackend } from "./storage.js";
 
@@ -15,6 +16,21 @@ const MARKDOWN_HEADING = /^#{1,6}\s+(.+?)\s*$/gmu;
 const CJK_RUN =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
 const LATIN_TOKEN = /[a-z0-9]+/gu;
+const CAMEL_BOUNDARY_1 = /([a-z0-9])([A-Z])/gu;
+const CAMEL_BOUNDARY_2 = /([A-Z]+)([A-Z][a-z])/gu;
+const LINE_SPLIT = /\r?\n/u;
+const LEADING_SLASHES = /^\/+/u;
+const COMPACT_SEQUENCE_ITEM = /^-(?:\s|$)/u;
+const FRONTMATTER_KEY_LINE = /^([^:\s][^:]*?)\s*:(.*)$/u;
+const MERMAID_FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})(.*)$/u;
+const TABLE_FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})/u;
+const FENCE_CLOSE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u;
+const MERMAID_HEADER_NAME = /^([A-Za-z0-9_-]+)(?=$|[\s:{])/u;
+const MERMAID_SUBGRAPH = /^subgraph(?:\s|$)/iu;
+const MERMAID_FLOWCHART_END = /^end(?:\s*;)?$/iu;
+const MERMAID_SEQUENCE_END = /^end$/u;
+const MERMAID_EDGE_LABEL = /\|[^|]*\|/gu;
+const MERMAID_ASYMMETRIC_NODE = /(?<=[A-Za-z0-9_])>[^\]\n]+\]/gu;
 const STOPWORDS = new Set([
   "the",
   "and",
@@ -24,6 +40,55 @@ const STOPWORDS = new Set([
   "this",
   "from",
 ]);
+
+const bunYamlParse = (() => {
+  const bun = (globalThis as { Bun?: { YAML?: { parse?: unknown } } }).Bun;
+  return typeof bun?.YAML?.parse === "function"
+    ? (bun.YAML.parse as (input: string) => unknown)
+    : undefined;
+})();
+
+function canUseFastBunYaml(block: string): boolean {
+  if (block.includes("*")) return false;
+  const seen = new Set<string>();
+  for (const line of block.split(LINE_SPLIT)) {
+    if (!line.trim() || /^\s*#/u.test(line)) continue;
+    if (/^\s/u.test(line) || COMPACT_SEQUENCE_ITEM.test(line)) continue;
+    const keyMatch = FRONTMATTER_KEY_LINE.exec(line);
+    if (!keyMatch) return false;
+    const rawKey = keyMatch[1]!;
+    if (
+      rawKey.startsWith('"') ||
+      rawKey.startsWith("'") ||
+      rawKey.startsWith("?")
+    ) {
+      return false;
+    }
+    if (seen.has(rawKey)) return false;
+    seen.add(rawKey);
+  }
+  return true;
+}
+
+function parseFrontmatterBlock(
+  block: string | undefined,
+): Record<string, unknown> | undefined {
+  if (block === undefined) return undefined;
+  let fields: unknown;
+  try {
+    fields =
+      bunYamlParse && canUseFastBunYaml(block)
+        ? bunYamlParse(block)
+        : parseYaml(`\n${block}`, {
+            maxAliasCount: 100,
+            schema: "core",
+            uniqueKeys: true,
+          });
+  } catch {
+    return undefined;
+  }
+  return isRecord(fields) ? fields : undefined;
+}
 
 interface DlpRule {
   id: string;
@@ -184,6 +249,15 @@ export interface DuplicateCheckExistingPage {
   body: string;
 }
 
+export interface PreparedDuplicateEntry {
+  path: string;
+  title: string;
+  titleNorm: string;
+  titleTokens: ReadonlySet<string>;
+  bodyTokens: ReadonlySet<string>;
+  structureTokens: ReadonlySet<string>;
+}
+
 export interface DetectDuplicatePagesOptions {
   threshold?: number;
   limit?: number;
@@ -194,17 +268,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeRelativePage(rawPath: string): string {
-  return normalizeVirtualPath(rawPath).replace(/^\/+/u, "");
+  return normalizeVirtualPath(rawPath).replace(LEADING_SLASHES, "");
 }
 
 function stripFencedCodeBlocks(body: string): string {
+  if (!body.includes("```") && !body.includes("~~~")) return body;
   return body.replace(FENCED_CODE_BLOCK, "");
 }
 
-function extractRelativeMarkdownTargets(body: string): string[] {
-  const cleaned = stripFencedCodeBlocks(body);
+function extractRelativeMarkdownTargetsFromCleaned(cleaned: string): string[] {
+  if (!cleaned.includes("](")) return [];
   const targets: string[] = [];
-  for (const match of cleaned.matchAll(MARKDOWN_LINK)) {
+  MARKDOWN_LINK.lastIndex = 0;
+  for (
+    let match = MARKDOWN_LINK.exec(cleaned);
+    match !== null;
+    match = MARKDOWN_LINK.exec(cleaned)
+  ) {
     const rawTarget = (match[1] ?? "").trim();
     if (!rawTarget || rawTarget.startsWith("#")) continue;
     if (EXTERNAL_SCHEME.test(rawTarget)) continue;
@@ -217,18 +297,21 @@ function extractRelativeMarkdownTargets(body: string): string[] {
   return targets;
 }
 
-function resolveLinkTarget(fromPage: string, rawTarget: string): string {
+function resolveLinkTargetFromDir(fromDir: string, rawTarget: string): string {
   let decoded: string;
-  try {
-    decoded = decodeURIComponent(rawTarget);
-  } catch {
+  if (rawTarget.includes("%")) {
+    try {
+      decoded = decodeURIComponent(rawTarget);
+    } catch {
+      decoded = rawTarget;
+    }
+  } else {
     decoded = rawTarget;
   }
-  const fromDir = path.posix.dirname(`/${normalizeRelativePage(fromPage)}`);
   const resolved = decoded.startsWith("/")
     ? path.posix.normalize(decoded)
     : path.posix.resolve(fromDir, decoded);
-  return resolved.replace(/^\/+/u, "");
+  return resolved.replace(LEADING_SLASHES, "");
 }
 
 function parseStaleAfterTimestamp(value: unknown): number | null {
@@ -282,8 +365,8 @@ function stripDoubleQuotedSegments(line: string): string {
 
 function findBracketMismatch(line: string): string | null {
   const cleaned = stripDoubleQuotedSegments(line)
-    .replace(/\|[^|]*\|/gu, "")
-    .replace(/(?<=[A-Za-z0-9_])>[^\]\n]+\]/gu, "");
+    .replace(MERMAID_EDGE_LABEL, "")
+    .replace(MERMAID_ASYMMETRIC_NODE, "");
 
   const stack: string[] = [];
   const expectedClose: Record<string, string> = {
@@ -365,7 +448,7 @@ function validateMermaidBlock(
   }
 
   const headerLine = contentLines[0]!;
-  const headerMatch = /^([A-Za-z0-9_-]+)(?=$|[\s:{])/u.exec(headerLine.trimmed);
+  const headerMatch = MERMAID_HEADER_NAME.exec(headerLine.trimmed);
   const diagramType = headerMatch?.[1] ?? "";
   if (!MERMAID_DIAGRAM_HEADERS.has(diagramType)) {
     warnings.push({
@@ -402,9 +485,9 @@ function validateMermaidBlock(
     }
 
     if (isFlowchart) {
-      if (/^subgraph(?:\s|$)/iu.test(trimmed)) {
+      if (MERMAID_SUBGRAPH.test(trimmed)) {
         blockDepth += 1;
-      } else if (/^end(?:\s*;)?$/iu.test(trimmed)) {
+      } else if (MERMAID_FLOWCHART_END.test(trimmed)) {
         if (blockDepth === 0) {
           warnings.push({
             code: "invalid_mermaid",
@@ -432,7 +515,7 @@ function validateMermaidBlock(
     } else if (isSequence) {
       if (MERMAID_SEQUENCE_BLOCK_OPEN.test(trimmed)) {
         blockDepth += 1;
-      } else if (/^end$/u.test(trimmed)) {
+      } else if (MERMAID_SEQUENCE_END.test(trimmed)) {
         if (blockDepth === 0) {
           warnings.push({
             code: "invalid_mermaid",
@@ -487,13 +570,13 @@ function validateMermaidBlock(
   return warnings;
 }
 
-export function lintMermaidBlocks(
-  pagePath: string,
-  markdown: string,
+function lintMermaidBlocksBody(
+  page: string,
+  body: string,
+  preSplitLines?: readonly string[],
 ): OkfLintWarning[] {
-  const page = normalizeRelativePage(pagePath);
-  const { body } = splitFrontmatter(markdown);
-  const lines = body.split(/\r?\n/u);
+  if (!body.includes("```")) return [];
+  const lines = preSplitLines ?? body.split(LINE_SPLIT);
   const warnings: OkfLintWarning[] = [];
 
   let activeFence: {
@@ -507,7 +590,7 @@ export function lintMermaidBlocks(
 
   for (const line of lines) {
     if (!activeFence) {
-      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/u.exec(line);
+      const openMatch = MERMAID_FENCE_OPEN.exec(line);
       if (openMatch) {
         const fence = openMatch[1]!;
         const info = (openMatch[2] ?? "").trim();
@@ -528,7 +611,7 @@ export function lintMermaidBlocks(
       continue;
     }
 
-    const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u.exec(line);
+    const closeMatch = FENCE_CLOSE.exec(line);
     if (
       closeMatch &&
       closeMatch[1]![0] === activeFence.char &&
@@ -564,6 +647,15 @@ export function lintMermaidBlocks(
   return warnings;
 }
 
+export function lintMermaidBlocks(
+  pagePath: string,
+  markdown: string,
+): OkfLintWarning[] {
+  const page = normalizeRelativePage(pagePath);
+  const { body } = splitFrontmatter(markdown);
+  return lintMermaidBlocksBody(page, body);
+}
+
 export function scanDlpLeaks(
   pagePath: string,
   markdown: string,
@@ -581,10 +673,13 @@ export function scanDlpLeaks(
     });
   }
 
-  const normalized = markdown
-    .normalize("NFKC")
-    .replace(HTML_COMMENT, "")
-    .replace(INVISIBLE_UNICODE_CHARS, "");
+  let normalized = markdown.normalize("NFKC");
+  if (normalized.includes("<!--")) {
+    normalized = normalized.replace(HTML_COMMENT, "");
+  }
+  if (invisibleMatches !== null || normalized !== markdown) {
+    normalized = normalized.replace(INVISIBLE_UNICODE_CHARS, "");
+  }
 
   for (const rule of DLP_RULES) {
     const matches = normalized.match(rule.pattern);
@@ -648,26 +743,27 @@ function lintStaleVerification(
   return [];
 }
 
-function lintTableEscapedPipes(
+function lintTableEscapedPipesBody(
   page: string,
-  markdown: string,
+  body: string,
+  preSplitLines?: readonly string[],
 ): OkfLintWarning[] {
-  const { body } = splitFrontmatter(markdown);
-  const lines = body.split(/\r?\n/u);
+  if (!body.includes("\\|")) return [];
+  const lines = preSplitLines ?? body.split(LINE_SPLIT);
   const warnings: OkfLintWarning[] = [];
   let activeFence: { char: string; length: number } | null = null;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
     if (!activeFence) {
-      const openMatch = /^[ \t]*(`{3,}|~{3,})/u.exec(line);
+      const openMatch = TABLE_FENCE_OPEN.exec(line);
       if (openMatch) {
         const fence = openMatch[1]!;
         activeFence = { char: fence[0]!, length: fence.length };
         continue;
       }
     } else {
-      const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u.exec(line);
+      const closeMatch = FENCE_CLOSE.exec(line);
       if (
         closeMatch &&
         closeMatch[1]![0] === activeFence.char &&
@@ -679,7 +775,12 @@ function lintTableEscapedPipes(
     }
 
     if (!line.trimStart().startsWith("|")) continue;
-    for (const match of line.matchAll(TABLE_ESCAPED_PIPE_WIKILINK)) {
+    TABLE_ESCAPED_PIPE_WIKILINK.lastIndex = 0;
+    for (
+      let match = TABLE_ESCAPED_PIPE_WIKILINK.exec(line);
+      match !== null;
+      match = TABLE_ESCAPED_PIPE_WIKILINK.exec(line)
+    ) {
       const token = match[0];
       warnings.push({
         code: "table_escaped_pipe",
@@ -696,18 +797,28 @@ function lintTableEscapedPipes(
 function tokenizeIdentifierAware(text: string): Set<string> {
   const tokens = new Set<string>();
   const splitCamel = text
-    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+    .replace(CAMEL_BOUNDARY_1, "$1 $2")
+    .replace(CAMEL_BOUNDARY_2, "$1 $2")
     .toLowerCase();
 
-  for (const match of splitCamel.matchAll(LATIN_TOKEN)) {
+  LATIN_TOKEN.lastIndex = 0;
+  for (
+    let match = LATIN_TOKEN.exec(splitCamel);
+    match !== null;
+    match = LATIN_TOKEN.exec(splitCamel)
+  ) {
     const token = match[0];
     if (token.length >= 2 && !STOPWORDS.has(token)) {
       tokens.add(token);
     }
   }
 
-  for (const match of text.matchAll(CJK_RUN)) {
+  CJK_RUN.lastIndex = 0;
+  for (
+    let match = CJK_RUN.exec(text);
+    match !== null;
+    match = CJK_RUN.exec(text)
+  ) {
     const run = match[0];
     if (run.length === 1) {
       tokens.add(run);
@@ -721,11 +832,19 @@ function tokenizeIdentifierAware(text: string): Set<string> {
   return tokens;
 }
 
-function extractHeadings(body: string): string[] {
-  const cleaned = stripFencedCodeBlocks(body);
-  return [...cleaned.matchAll(MARKDOWN_HEADING)]
-    .map((match) => (match[1] ?? "").trim())
-    .filter((heading) => heading.length > 0);
+function extractHeadingsFromCleaned(cleaned: string): string[] {
+  if (!cleaned.includes("#")) return [];
+  const headings: string[] = [];
+  MARKDOWN_HEADING.lastIndex = 0;
+  for (
+    let match = MARKDOWN_HEADING.exec(cleaned);
+    match !== null;
+    match = MARKDOWN_HEADING.exec(cleaned)
+  ) {
+    const heading = (match[1] ?? "").trim();
+    if (heading.length > 0) headings.push(heading);
+  }
+  return headings;
 }
 
 function jaccardSimilarity(
@@ -733,9 +852,11 @@ function jaccardSimilarity(
   b: ReadonlySet<string>,
 ): number {
   if (a.size === 0 || b.size === 0) return 0;
+  const smaller = a.size <= b.size ? a : b;
+  const larger = a.size <= b.size ? b : a;
   let intersection = 0;
-  for (const token of a) {
-    if (b.has(token)) {
+  for (const token of smaller) {
+    if (larger.has(token)) {
       intersection += 1;
     }
   }
@@ -743,9 +864,29 @@ function jaccardSimilarity(
   return union === 0 ? 0 : intersection / union;
 }
 
-export function detectDuplicatePages(
+export function prepareDuplicateEntry(
+  page: DuplicateCheckExistingPage,
+): PreparedDuplicateEntry {
+  const cleanedBody = stripFencedCodeBlocks(page.body);
+  return {
+    path: normalizeRelativePage(page.path),
+    title: page.title,
+    titleNorm: page.title.trim().toLowerCase(),
+    titleTokens: tokenizeIdentifierAware(page.title),
+    bodyTokens: tokenizeIdentifierAware(
+      `${page.description ?? ""}\n${cleanedBody}`,
+    ),
+    structureTokens: tokenizeIdentifierAware(
+      [...extractHeadingsFromCleaned(cleanedBody), ...(page.tags ?? [])].join(
+        "\n",
+      ),
+    ),
+  };
+}
+
+export function detectDuplicatePagesPrepared(
   candidate: DuplicateCheckCandidateInput,
-  existingPages: ReadonlyArray<DuplicateCheckExistingPage>,
+  preparedEntries: ReadonlyArray<PreparedDuplicateEntry>,
   options: DetectDuplicatePagesOptions = {},
 ): DuplicateCandidate[] {
   const threshold = options.threshold ?? 0.42;
@@ -754,8 +895,8 @@ export function detectDuplicatePages(
     ? normalizeRelativePage(candidate.path)
     : undefined;
 
-  const fields = parseFrontmatterFields(candidate.markdown);
-  const { body: candidateBody } = splitFrontmatter(candidate.markdown);
+  const { block, body: candidateBody } = splitFrontmatter(candidate.markdown);
+  const fields = parseFrontmatterBlock(block);
   const candidateDescription =
     typeof fields?.description === "string" ? fields.description : "";
   const candidateTags = Array.isArray(fields?.tags)
@@ -764,49 +905,39 @@ export function detectDuplicatePages(
       ? [fields.tags]
       : [];
 
+  const cleanedCandidateBody = stripFencedCodeBlocks(candidateBody);
   const candidateTitleNorm = candidate.title.trim().toLowerCase();
   const candidateTitleTokens = tokenizeIdentifierAware(candidate.title);
   const candidateBodyTokens = tokenizeIdentifierAware(
-    `${candidateDescription}\n${stripFencedCodeBlocks(candidateBody)}`,
+    `${candidateDescription}\n${cleanedCandidateBody}`,
   );
   const candidateStructureTokens = tokenizeIdentifierAware(
-    [...extractHeadings(candidateBody), ...candidateTags].join("\n"),
+    [
+      ...extractHeadingsFromCleaned(cleanedCandidateBody),
+      ...candidateTags,
+    ].join("\n"),
   );
 
   const matches: DuplicateCandidate[] = [];
 
-  for (const existing of existingPages) {
-    const normalizedExistingPath = normalizeRelativePage(existing.path);
+  for (const existing of preparedEntries) {
     if (
       normalizedCandidatePath !== undefined &&
-      normalizedExistingPath === normalizedCandidatePath
+      existing.path === normalizedCandidatePath
     ) {
       continue;
     }
 
-    const existingTitleNorm = existing.title.trim().toLowerCase();
     const titleSim =
-      candidateTitleNorm.length > 0 && candidateTitleNorm === existingTitleNorm
+      candidateTitleNorm.length > 0 && candidateTitleNorm === existing.titleNorm
         ? 1
-        : jaccardSimilarity(
-            candidateTitleTokens,
-            tokenizeIdentifierAware(existing.title),
-          );
+        : jaccardSimilarity(candidateTitleTokens, existing.titleTokens);
 
-    const bodySim = jaccardSimilarity(
-      candidateBodyTokens,
-      tokenizeIdentifierAware(
-        `${existing.description ?? ""}\n${stripFencedCodeBlocks(existing.body)}`,
-      ),
-    );
+    const bodySim = jaccardSimilarity(candidateBodyTokens, existing.bodyTokens);
 
     const structureSim = jaccardSimilarity(
       candidateStructureTokens,
-      tokenizeIdentifierAware(
-        [...extractHeadings(existing.body), ...(existing.tags ?? [])].join(
-          "\n",
-        ),
-      ),
+      existing.structureTokens,
     );
 
     const score = Number(
@@ -829,7 +960,7 @@ export function detectDuplicatePages(
     }
 
     matches.push({
-      path: normalizedExistingPath,
+      path: existing.path,
       title: existing.title,
       score,
       reasons,
@@ -841,15 +972,29 @@ export function detectDuplicatePages(
     .slice(0, limit);
 }
 
-export function lintOkfPage(
-  pagePath: string,
+export function detectDuplicatePages(
+  candidate: DuplicateCheckCandidateInput,
+  existingPages: ReadonlyArray<DuplicateCheckExistingPage>,
+  options: DetectDuplicatePagesOptions = {},
+): DuplicateCandidate[] {
+  return detectDuplicatePagesPrepared(
+    candidate,
+    existingPages.map(prepareDuplicateEntry),
+    options,
+  );
+}
+
+function lintOkfPageInternal(
+  page: string,
   markdown: string,
-  options: LintOkfPageOptions = {},
+  nowMs: number,
+  existingPages: ReadonlySet<string> | undefined,
+  onExistingTarget?: (target: string) => void,
+  onMissingTarget?: (target: string) => void,
 ): OkfLintWarning[] {
-  const page = normalizeRelativePage(pagePath);
   const warnings: OkfLintWarning[] = [];
-  const fields = parseFrontmatterFields(markdown);
-  const nowMs = (options.now ?? new Date()).getTime();
+  const { block, body } = splitFrontmatter(markdown);
+  const fields = parseFrontmatterBlock(block);
 
   if (fields && typeof fields.stale_after === "string") {
     const staleAtMs = parseStaleAfterTimestamp(fields.stale_after);
@@ -865,26 +1010,42 @@ export function lintOkfPage(
 
   warnings.push(...lintStaleVerification(page, fields));
   warnings.push(...scanDlpLeaks(page, markdown));
-  warnings.push(...lintTableEscapedPipes(page, markdown));
-  warnings.push(...lintMermaidBlocks(page, markdown));
 
-  if (options.existingPages) {
-    const { body } = splitFrontmatter(markdown);
-    const seenBroken = new Set<string>();
-    for (const rawTarget of extractRelativeMarkdownTargets(body)) {
-      const resolved = resolveLinkTarget(page, rawTarget);
-      if (
-        !options.existingPages.has(resolved) &&
-        path.posix.basename(resolved).toLowerCase() !== "index.md" &&
-        !seenBroken.has(rawTarget)
-      ) {
-        seenBroken.add(rawTarget);
-        warnings.push({
-          code: "broken_link",
-          page,
-          target: rawTarget,
-          message: `Broken relative link "${rawTarget}" in "${page}" (resolved to "${resolved}").`,
-        });
+  const needsTableCheck = body.includes("\\|");
+  const needsMermaidCheck = body.includes("```");
+  const sharedLines =
+    needsTableCheck && needsMermaidCheck ? body.split(LINE_SPLIT) : undefined;
+  if (needsTableCheck) {
+    warnings.push(...lintTableEscapedPipesBody(page, body, sharedLines));
+  }
+  if (needsMermaidCheck) {
+    warnings.push(...lintMermaidBlocksBody(page, body, sharedLines));
+  }
+
+  if (existingPages) {
+    const cleanedBody = stripFencedCodeBlocks(body);
+    const rawTargets = extractRelativeMarkdownTargetsFromCleaned(cleanedBody);
+    if (rawTargets.length > 0) {
+      const fromDir = path.posix.dirname(`/${page}`);
+      const seenBroken = new Set<string>();
+      for (const rawTarget of rawTargets) {
+        const resolved = resolveLinkTargetFromDir(fromDir, rawTarget);
+        if (existingPages.has(resolved)) {
+          if (resolved !== page) {
+            onExistingTarget?.(resolved);
+          }
+        } else if (path.posix.basename(resolved).toLowerCase() !== "index.md") {
+          onMissingTarget?.(resolved);
+          if (!seenBroken.has(rawTarget)) {
+            seenBroken.add(rawTarget);
+            warnings.push({
+              code: "broken_link",
+              page,
+              target: rawTarget,
+              message: `Broken relative link "${rawTarget}" in "${page}" (resolved to "${resolved}").`,
+            });
+          }
+        }
       }
     }
   }
@@ -892,15 +1053,25 @@ export function lintOkfPage(
   return warnings;
 }
 
+export function lintOkfPage(
+  pagePath: string,
+  markdown: string,
+  options: LintOkfPageOptions = {},
+): OkfLintWarning[] {
+  const page = normalizeRelativePage(pagePath);
+  const nowMs = (options.now ?? new Date()).getTime();
+  return lintOkfPageInternal(page, markdown, nowMs, options.existingPages);
+}
+
 export async function lintOkfBundle(
   backend: OkfStorageBackend,
   options: LintOkfBundleOptions = {},
 ): Promise<OkfBundleLintReport> {
   const rootPath = normalizeVirtualPath(options.rootPath ?? "/");
-  const now = options.now ?? new Date();
+  const nowMs = (options.now ?? new Date()).getTime();
   const conceptPaths = await listWikiConceptPaths(backend, rootPath);
   const pages = conceptPaths.map((fullPath) =>
-    path.posix.relative(rootPath, fullPath).replace(/^\/+/u, ""),
+    path.posix.relative(rootPath, fullPath).replace(LEADING_SLASHES, ""),
   );
   const existingPages = new Set(pages);
   const contents = await Promise.all(
@@ -914,25 +1085,26 @@ export async function lintOkfBundle(
   for (let i = 0; i < pages.length; i += 1) {
     const page = pages[i]!;
     const markdown = contents[i]!;
-    warnings.push(...lintOkfPage(page, markdown, { existingPages, now }));
-
-    const { body } = splitFrontmatter(markdown);
     const linkedTargets = new Set<string>();
-    for (const rawTarget of extractRelativeMarkdownTargets(body)) {
-      const resolved = resolveLinkTarget(page, rawTarget);
-      if (resolved !== page && existingPages.has(resolved)) {
-        linkedTargets.add(resolved);
-      } else if (
-        !existingPages.has(resolved) &&
-        path.posix.basename(resolved).toLowerCase() !== "index.md"
-      ) {
-        let refs = wantedRefs.get(resolved);
+    const pageWarnings = lintOkfPageInternal(
+      page,
+      markdown,
+      nowMs,
+      existingPages,
+      (target) => {
+        linkedTargets.add(target);
+      },
+      (missingTarget) => {
+        let refs = wantedRefs.get(missingTarget);
         if (!refs) {
           refs = new Set();
-          wantedRefs.set(resolved, refs);
+          wantedRefs.set(missingTarget, refs);
         }
         refs.add(page);
-      }
+      },
+    );
+    for (const warning of pageWarnings) {
+      warnings.push(warning);
     }
     for (const target of linkedTargets) {
       inboundCounts.set(target, (inboundCounts.get(target) ?? 0) + 1);

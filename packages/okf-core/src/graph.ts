@@ -1,5 +1,6 @@
 import path from "node:path";
-import { parseFrontmatterFields, splitFrontmatter } from "./frontmatter.js";
+import { parse as parseYaml } from "yaml";
+import { splitFrontmatter } from "./frontmatter.js";
 import {
   FsOkfStorage,
   normalizeVirtualPath,
@@ -10,6 +11,64 @@ const EXCLUDED_FILES = new Set(["INSTRUCTIONS.md", "log.md"]);
 const MARKDOWN_LINK = /\]\(([^)\s]+\.md)(?:#[^)]*)?\)/gu;
 const WIKILINK = /\[\[([^\]\n]+)\]\]/gu;
 const EXTERNAL_SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
+const COMPACT_SEQUENCE_ITEM = /^-(?:\s|$)/u;
+const FRONTMATTER_KEY_LINE = /^([^:\s][^:]*?)\s*:(.*)$/u;
+const FIRST_HEADING = /^#\s+(.+)$/mu;
+const MD_EXTENSION = /\.md$/iu;
+const LEADING_SLASHES = /^\/+/u;
+const WIKILINK_REF = /^\[\[([^\]]+)\]\]$/u;
+const WIKILINK_PIPE = /\\?\|/u;
+
+const bunYamlParse = (() => {
+  const bun = (globalThis as { Bun?: { YAML?: { parse?: unknown } } }).Bun;
+  return typeof bun?.YAML?.parse === "function"
+    ? (bun.YAML.parse as (input: string) => unknown)
+    : undefined;
+})();
+
+function canUseFastBunYaml(block: string): boolean {
+  if (block.includes("*")) return false;
+  const seen = new Set<string>();
+  for (const line of block.split(/\r?\n/u)) {
+    if (!line.trim() || /^\s*#/u.test(line)) continue;
+    if (/^\s/u.test(line) || COMPACT_SEQUENCE_ITEM.test(line)) continue;
+    const keyMatch = FRONTMATTER_KEY_LINE.exec(line);
+    if (!keyMatch) return false;
+    const rawKey = keyMatch[1]!;
+    if (
+      rawKey.startsWith('"') ||
+      rawKey.startsWith("'") ||
+      rawKey.startsWith("?")
+    ) {
+      return false;
+    }
+    if (seen.has(rawKey)) return false;
+    seen.add(rawKey);
+  }
+  return true;
+}
+
+function parseFrontmatterBlock(
+  block: string | undefined,
+): Record<string, unknown> {
+  if (block === undefined) return {};
+  let fields: unknown;
+  try {
+    fields =
+      bunYamlParse && canUseFastBunYaml(block)
+        ? bunYamlParse(block)
+        : parseYaml(`\n${block}`, {
+            maxAliasCount: 100,
+            schema: "core",
+            uniqueKeys: true,
+          });
+  } catch {
+    return {};
+  }
+  return fields !== null && typeof fields === "object" && !Array.isArray(fields)
+    ? (fields as Record<string, unknown>)
+    : {};
+}
 
 export const EPISTEMIC_RELATIONS = [
   "supersedes",
@@ -103,22 +162,47 @@ export function isDemotedOkfStatus(status?: string): boolean {
   return DEMOTED_OKF_STATUSES.has(status.trim().toLowerCase());
 }
 
-export function toNodeId(rootPath: string, filePath: string): string {
-  const normalizedRoot = normalizeVirtualPath(rootPath);
-  const normalizedFile = normalizeVirtualPath(filePath);
+function toNodeIdNormalized(
+  normalizedRoot: string,
+  normalizedFile: string,
+): string {
   return path.posix
     .relative(normalizedRoot, normalizedFile)
-    .replace(/\.md$/iu, "");
+    .replace(MD_EXTENSION, "");
+}
+
+export function toNodeId(rootPath: string, filePath: string): string {
+  return toNodeIdNormalized(
+    normalizeVirtualPath(rootPath),
+    normalizeVirtualPath(filePath),
+  );
 }
 
 export function extractMarkdownLinks(body: string): string[] {
-  const markdownLinks = [...body.matchAll(MARKDOWN_LINK)].map(
-    (match) => match[1] ?? "",
-  );
-  const wikiLinks = [...body.matchAll(WIKILINK)]
-    .map((match) => parseWikilinkTarget(match[1] ?? ""))
-    .filter((target): target is string => target.length > 0);
-  return [...markdownLinks, ...wikiLinks].filter((link) => link.length > 0);
+  const links: string[] = [];
+  if (body.includes("](")) {
+    MARKDOWN_LINK.lastIndex = 0;
+    for (
+      let match = MARKDOWN_LINK.exec(body);
+      match !== null;
+      match = MARKDOWN_LINK.exec(body)
+    ) {
+      const target = match[1];
+      if (target) links.push(target);
+    }
+  }
+  if (body.includes("[[")) {
+    WIKILINK.lastIndex = 0;
+    for (
+      let match = WIKILINK.exec(body);
+      match !== null;
+      match = WIKILINK.exec(body)
+    ) {
+      const target = parseWikilinkTarget(match[1] ?? "");
+      if (target.length > 0) links.push(target);
+    }
+  }
+  return links;
 }
 
 export async function buildGraphFromStorage(
@@ -133,14 +217,20 @@ export async function buildGraphFromStorage(
     files.map((file) => readNode(backend, file, rootPath)),
   );
   const edges = linkNodes(parsedNodes, rootPath);
-  const nodes = parsedNodes.map((entry) => entry.node);
+  const nodes: WikiNode[] = new Array(parsedNodes.length);
+  const typeSet = new Set<string>();
+  for (let i = 0; i < parsedNodes.length; i += 1) {
+    const node = parsedNodes[i]!.node;
+    nodes[i] = node;
+    typeSet.add(node.type);
+  }
 
   return {
     root:
       options.rootName ??
       (rootPath === "/" ? "wiki" : path.posix.basename(rootPath)),
     generatedAt: new Date().toISOString(),
-    types: [...new Set(nodes.map((node) => node.type))].sort(),
+    types: [...typeSet].sort(),
     nodes,
     edges,
   };
@@ -161,12 +251,13 @@ async function collectMarkdownPaths(
 ): Promise<string[]> {
   const entries = await backend.list(dirPath);
   const out: string[] = [];
+  const subDirs: string[] = [];
 
   for (const entry of entries) {
     const name = path.posix.basename(entry.path);
     if (!name || name.startsWith(".")) continue;
     if (entry.isDir) {
-      out.push(...(await collectMarkdownPaths(backend, entry.path)));
+      subDirs.push(entry.path);
     } else if (
       name.toLowerCase().endsWith(".md") &&
       !EXCLUDED_FILES.has(name)
@@ -174,6 +265,18 @@ async function collectMarkdownPaths(
       out.push(entry.path);
     }
   }
+
+  if (subDirs.length > 0) {
+    const nested = await Promise.all(
+      subDirs.map((subDir) => collectMarkdownPaths(backend, subDir)),
+    );
+    for (const paths of nested) {
+      for (const filePath of paths) {
+        out.push(filePath);
+      }
+    }
+  }
+
   return out;
 }
 
@@ -183,10 +286,10 @@ async function readNode(
   rootPath: string,
 ): Promise<ParsedWikiNode> {
   const raw = await backend.read(filePath);
-  const fields = parseFrontmatterFields(raw) ?? {};
-  const { body } = splitFrontmatter(raw);
-  const meta = readMeta(fields);
+  const { block, body } = splitFrontmatter(raw);
+  const fields = parseFrontmatterBlock(block);
   const epistemicRefs = readEpistemicRefs(fields);
+  const meta = readMeta(fields, epistemicRefs.supersededBy[0]);
   const baseName = path.posix.basename(filePath);
   const isIndex = baseName === "index.md";
   const title =
@@ -196,7 +299,7 @@ async function readNode(
 
   return {
     node: {
-      id: toNodeId(rootPath, filePath),
+      id: toNodeIdNormalized(rootPath, normalizeVirtualPath(filePath)),
       title,
       type: meta.type ?? (isIndex ? "Section" : "Reference"),
       description: meta.description ?? "",
@@ -272,10 +375,13 @@ function linkNodes(
     }
   };
 
-  for (const { node, epistemicRefs } of parsedNodes) {
+  const fileDirs: string[] = new Array(parsedNodes.length);
+  for (let i = 0; i < parsedNodes.length; i += 1) {
+    const { node, epistemicRefs } = parsedNodes[i]!;
     const fileDir = path.posix.dirname(
       path.posix.join(rootPath, `${node.id}.md`),
     );
+    fileDirs[i] = fileDir;
 
     for (const relation of FRONTMATTER_EPISTEMIC_RELATIONS) {
       for (const rawRef of epistemicRefs.relations[relation]) {
@@ -313,10 +419,9 @@ function linkNodes(
     }
   }
 
-  for (const { node } of parsedNodes) {
-    const fileDir = path.posix.dirname(
-      path.posix.join(rootPath, `${node.id}.md`),
-    );
+  for (let i = 0; i < parsedNodes.length; i += 1) {
+    const { node } = parsedNodes[i]!;
+    const fileDir = fileDirs[i]!;
     for (const link of extractMarkdownLinks(node.body)) {
       const target = resolveGraphTarget(
         link,
@@ -348,19 +453,28 @@ function resolveGraphTarget(
   if (!withoutFragment) return undefined;
 
   let decodedLink: string;
-  try {
-    decodedLink = decodeURIComponent(withoutFragment);
-  } catch {
+  if (withoutFragment.includes("%")) {
+    try {
+      decodedLink = decodeURIComponent(withoutFragment);
+    } catch {
+      decodedLink = withoutFragment;
+    }
+  } else {
     decodedLink = withoutFragment;
   }
 
   const resolvedTarget = decodedLink.startsWith("/")
     ? path.posix.normalize(decodedLink)
     : path.posix.resolve(fileDir, decodedLink);
-  const relativeId = toNodeId(rootPath, resolvedTarget);
+  const relativeId = toNodeIdNormalized(
+    rootPath,
+    normalizeVirtualPath(resolvedTarget),
+  );
   if (byId.has(relativeId)) return relativeId;
 
-  const rootId = decodedLink.replace(/^\/+/u, "").replace(/\.md$/iu, "");
+  const rootId = decodedLink
+    .replace(LEADING_SLASHES, "")
+    .replace(MD_EXTENSION, "");
   if (byId.has(rootId)) return rootId;
 
   if (!rootId.includes("/")) {
@@ -372,14 +486,14 @@ function resolveGraphTarget(
 }
 
 function parseWikilinkTarget(rawInner: string): string {
-  const withoutAlias = rawInner.split(/\\?\|/u, 1)[0] ?? "";
+  const withoutAlias = rawInner.split(WIKILINK_PIPE, 1)[0] ?? "";
   const withoutFragment = withoutAlias.split("#", 1)[0] ?? "";
   return withoutFragment.trim();
 }
 
 function normalizeFrontmatterRef(raw: string): string {
   const trimmed = raw.trim();
-  const wikiMatch = /^\[\[([^\]]+)\]\]$/u.exec(trimmed);
+  const wikiMatch = WIKILINK_REF.exec(trimmed);
   return wikiMatch ? parseWikilinkTarget(wikiMatch[1] ?? "") : trimmed;
 }
 
@@ -430,7 +544,10 @@ function readEpistemicRefs(fields: Record<string, unknown>): NodeEpistemicRefs {
   return { relations, supersededBy };
 }
 
-function readMeta(fields: Record<string, unknown>): WikiMeta {
+function readMeta(
+  fields: Record<string, unknown>,
+  supersededBy?: string,
+): WikiMeta {
   const scalar = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim() ? value.trim() : undefined;
   const tags = Array.isArray(fields.tags)
@@ -438,11 +555,6 @@ function readMeta(fields: Record<string, unknown>): WikiMeta {
     : typeof fields.tags === "string" && fields.tags.trim()
       ? [fields.tags.trim()]
       : undefined;
-  const supersededByList = [
-    ...readStringList(fields.superseded_by),
-    ...readStringList(fields["x-kc-superseded_by"]),
-    ...readStringList(fields["x-kc-superseded-by"]),
-  ];
 
   return {
     type: scalar(fields.type),
@@ -450,12 +562,12 @@ function readMeta(fields: Record<string, unknown>): WikiMeta {
     description: scalar(fields.description),
     tags,
     status: scalar(fields.status),
-    supersededBy: supersededByList[0],
+    supersededBy,
   };
 }
 
 function firstHeading(body: string): string | undefined {
-  return /^#\s+(.+)$/mu.exec(body)?.[1].trim();
+  return FIRST_HEADING.exec(body)?.[1].trim();
 }
 
 function sectionTitle(filePath: string, rootPath: string): string {

@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { Database, type SQLQueryBindings, type Statement } from "bun:sqlite";
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type {
   ApiKey,
@@ -151,10 +151,75 @@ interface SqliteChunkSearchRow {
   score: number;
 }
 
+interface RawKnowledgeBaseRow {
+  id: string;
+  workspace_id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  mode: string;
+  language: string;
+  storage_path: string | null;
+  git_branch: string | null;
+  page_count: number;
+  qa_config_json: string | null;
+  protect_stable_pages: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawKbFaqRow {
+  id: string;
+  kb_id: string;
+  workspace_id: string;
+  question: string;
+  similar_questions_json: string;
+  answer: string;
+  source_page: string | null;
+  tags_json: string;
+  enabled: number;
+  hit_count: number;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawWikiSectionRow {
+  kb_id: string;
+  workspace_id: string;
+  page: string;
+  section: string;
+  ref: string;
+  title: string;
+  heading: string;
+  description: string;
+  excerpt: string;
+  prose: string;
+  source_paths_json: string;
+}
+
+interface RawSourceDigestRow {
+  id: string;
+  content_hash: string | null;
+  updated_at: string;
+}
+
 export class SqliteDatabaseStore implements DatabaseStore {
   private readonly dbPath: string;
   private raw: Database | null = null;
   private orm: SqliteOrm | null = null;
+  private stmtGetKb: Statement<RawKnowledgeBaseRow, [string]> | null = null;
+  private stmtListEnabledFaqsSingle: Statement<RawKbFaqRow, [string]> | null =
+    null;
+  private stmtGetSectionByRef: Statement<
+    RawWikiSectionRow,
+    [string, string, string]
+  > | null = null;
+  private stmtGetKbSourcesDigest: Statement<
+    RawSourceDigestRow,
+    [string]
+  > | null = null;
+  private readonly kbSourcesDigestCache = new Map<string, string>();
 
   constructor(dbPath: string) {
     this.dbPath = dbPath;
@@ -217,6 +282,15 @@ export class SqliteDatabaseStore implements DatabaseStore {
   }
 
   async close(): Promise<void> {
+    this.stmtGetKb?.finalize();
+    this.stmtGetKb = null;
+    this.stmtListEnabledFaqsSingle?.finalize();
+    this.stmtListEnabledFaqsSingle = null;
+    this.stmtGetSectionByRef?.finalize();
+    this.stmtGetSectionByRef = null;
+    this.stmtGetKbSourcesDigest?.finalize();
+    this.stmtGetKbSourcesDigest = null;
+    this.kbSourcesDigestCache.clear();
     this.raw?.close();
     this.raw = null;
     this.orm = null;
@@ -313,6 +387,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .where(eq(workspaces.id, id))
       .returning({ id: workspaces.id })
       .all();
+    if (deleted.length > 0) {
+      this.kbSourcesDigestCache.clear();
+    }
     return deleted.length > 0;
   }
 
@@ -1499,12 +1576,15 @@ export class SqliteDatabaseStore implements DatabaseStore {
   }
 
   async getKnowledgeBase(kbId: string): Promise<KnowledgeBase | null> {
-    const row = this.db()
-      .select()
-      .from(knowledgeBases)
-      .where(eq(knowledgeBases.id, kbId))
-      .get();
-    return row ? mapKnowledgeBase(row) : null;
+    this.stmtGetKb ??= this.rawDb().query<RawKnowledgeBaseRow, [string]>(
+      `SELECT id, workspace_id, slug, name, description, mode, language,
+              storage_path, git_branch, page_count, qa_config_json,
+              protect_stable_pages, created_at, updated_at
+       FROM knowledge_bases
+       WHERE id = ?`,
+    );
+    const row = this.stmtGetKb.get(kbId);
+    return row ? mapRawKnowledgeBase(row) : null;
   }
 
   async createKnowledgeBase(kb: KnowledgeBase): Promise<KnowledgeBase> {
@@ -1591,6 +1671,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .where(eq(knowledgeBases.id, kbId))
       .returning({ id: knowledgeBases.id })
       .all();
+    this.kbSourcesDigestCache.delete(kbId);
     return deleted.length > 0;
   }
 
@@ -1648,23 +1729,30 @@ export class SqliteDatabaseStore implements DatabaseStore {
   }
 
   async getKbSourcesDigest(kbId: string): Promise<string> {
-    const rows = this.rawDb()
-      .query<
-        { id: string; content_hash: string | null; updated_at: string },
-        [string]
-      >(
-        "SELECT id, content_hash, updated_at FROM data_sources WHERE kb_id = ? ORDER BY id ASC",
-      )
-      .all(kbId);
-    if (rows.length === 0) return "empty";
-    return new Bun.CryptoHasher("sha256")
-      .update(
-        rows
-          .map((r) => `${r.id}:${r.content_hash ?? ""}:${r.updated_at}`)
-          .join("|"),
-      )
-      .digest("hex")
-      .slice(0, 16);
+    const cached = this.kbSourcesDigestCache.get(kbId);
+    if (cached !== undefined) {
+      return cached;
+    }
+    this.stmtGetKbSourcesDigest ??= this.rawDb().query<
+      RawSourceDigestRow,
+      [string]
+    >(
+      "SELECT id, content_hash, updated_at FROM data_sources WHERE kb_id = ? ORDER BY id ASC",
+    );
+    const rows = this.stmtGetKbSourcesDigest.all(kbId);
+    const digest =
+      rows.length === 0
+        ? "empty"
+        : new Bun.CryptoHasher("sha256")
+            .update(
+              rows
+                .map((r) => `${r.id}:${r.content_hash ?? ""}:${r.updated_at}`)
+                .join("|"),
+            )
+            .digest("hex")
+            .slice(0, 16);
+    this.kbSourcesDigestCache.set(kbId, digest);
+    return digest;
   }
 
   async getDataSource(
@@ -1781,6 +1869,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
         },
       })
       .run();
+    this.kbSourcesDigestCache.delete(source.kbId);
     return source;
   }
 
@@ -1793,6 +1882,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .where(and(eq(dataSources.kbId, kbId), eq(dataSources.id, sourceId)))
       .returning({ id: dataSources.id })
       .all();
+    this.kbSourcesDigestCache.delete(kbId);
     return deleted.length > 0;
   }
 
@@ -3798,13 +3888,32 @@ export class SqliteDatabaseStore implements DatabaseStore {
 
   async listEnabledKbFaqsForSearch(kbIds: readonly string[]): Promise<KbFaq[]> {
     if (kbIds.length === 0) return [];
-    const rows = this.db()
-      .select()
-      .from(kbFaqs)
-      .where(and(inArray(kbFaqs.kbId, [...kbIds]), eq(kbFaqs.enabled, 1)))
-      .orderBy(desc(kbFaqs.hitCount), desc(kbFaqs.updatedAt))
-      .all();
-    return rows.map(mapKbFaq);
+    if (kbIds.length === 1) {
+      this.stmtListEnabledFaqsSingle ??= this.rawDb().query<
+        RawKbFaqRow,
+        [string]
+      >(
+        `SELECT id, kb_id, workspace_id, question, similar_questions_json,
+                answer, source_page, tags_json, enabled, hit_count,
+                created_by, created_at, updated_at
+         FROM kb_faqs
+         WHERE kb_id = ? AND enabled = 1
+         ORDER BY hit_count DESC, updated_at DESC`,
+      );
+      return this.stmtListEnabledFaqsSingle.all(kbIds[0]!).map(mapRawKbFaq);
+    }
+    const placeholders = kbIds.map(() => "?").join(", ");
+    const rows = this.rawDb()
+      .query<RawKbFaqRow, SQLQueryBindings[]>(
+        `SELECT id, kb_id, workspace_id, question, similar_questions_json,
+                answer, source_page, tags_json, enabled, hit_count,
+                created_by, created_at, updated_at
+         FROM kb_faqs
+         WHERE kb_id IN (${placeholders}) AND enabled = 1
+         ORDER BY hit_count DESC, updated_at DESC`,
+      )
+      .all(...kbIds);
+    return rows.map(mapRawKbFaq);
   }
 
   async recordUsageEvent(event: UsageEventRecord): Promise<void> {
@@ -4044,38 +4153,37 @@ export class SqliteDatabaseStore implements DatabaseStore {
     refs: ReadonlyArray<{ kbId: string; page: string; section: string }>,
   ): Promise<IndexedSectionHit[]> {
     if (refs.length === 0) return [];
+    this.stmtGetSectionByRef ??= this.rawDb().query<
+      RawWikiSectionRow,
+      [string, string, string]
+    >(
+      `SELECT kb_id, workspace_id, page, section, ref, title, heading,
+              description, excerpt, prose, source_paths_json
+       FROM wiki_sections
+       WHERE kb_id = ? AND page = ? AND section = ?`,
+    );
+    const seen = new Set<string>();
     const results: IndexedSectionHit[] = [];
-    const BATCH_SIZE = 50;
-    for (let i = 0; i < refs.length; i += BATCH_SIZE) {
-      const batch = refs.slice(i, i + BATCH_SIZE);
-      const clauses = batch.map((ref) =>
-        and(
-          eq(wikiSections.kbId, ref.kbId),
-          eq(wikiSections.page, ref.page),
-          eq(wikiSections.section, ref.section),
-        ),
-      );
-      const rows = this.db()
-        .select()
-        .from(wikiSections)
-        .where(or(...clauses))
-        .all();
-      for (const row of rows) {
-        results.push({
-          kbId: row.kbId,
-          workspaceId: row.workspaceId,
-          page: row.page,
-          section: row.section,
-          ref: row.ref,
-          title: row.title,
-          heading: row.heading,
-          description: row.description,
-          excerpt: row.excerpt,
-          prose: row.prose,
-          sourcePaths: safeJsonParse<string[]>(row.sourcePathsJson, []),
-          score: 0,
-        });
-      }
+    for (const ref of refs) {
+      const key = `${ref.kbId}\0${ref.page}\0${ref.section}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = this.stmtGetSectionByRef.get(ref.kbId, ref.page, ref.section);
+      if (!row) continue;
+      results.push({
+        kbId: row.kb_id,
+        workspaceId: row.workspace_id,
+        page: row.page,
+        section: row.section,
+        ref: row.ref,
+        title: row.title,
+        heading: row.heading,
+        description: row.description,
+        excerpt: row.excerpt,
+        prose: row.prose,
+        sourcePaths: safeJsonParse<string[]>(row.source_paths_json, []),
+        score: 0,
+      });
     }
     return results;
   }
@@ -4697,6 +4805,28 @@ function mapApiKey(row: typeof apiKeys.$inferSelect): StoredApiKeyRecord {
   };
 }
 
+function mapRawKnowledgeBase(row: RawKnowledgeBaseRow): KnowledgeBase {
+  const qaConfig = row.qa_config_json
+    ? safeJsonParse<KbQaConfig | undefined>(row.qa_config_json, undefined)
+    : undefined;
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    slug: row.slug,
+    name: row.name,
+    ...(row.description !== null ? { description: row.description } : {}),
+    mode: row.mode as KnowledgeBase["mode"],
+    language: row.language,
+    ...(row.storage_path ? { storagePath: row.storage_path } : {}),
+    ...(row.git_branch ? { gitBranch: row.git_branch } : {}),
+    pageCount: row.page_count,
+    ...(qaConfig ? { qaConfig } : {}),
+    protectStablePages: row.protect_stable_pages === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function mapKnowledgeBase(
   row: typeof knowledgeBases.$inferSelect,
 ): KnowledgeBase {
@@ -4982,6 +5112,30 @@ function mapKbEmbedding(
       blobBytes.byteLength,
     ),
     updatedAt: row.updatedAt,
+  };
+}
+
+function mapRawKbFaq(row: RawKbFaqRow): KbFaq {
+  const similar = safeJsonParse<unknown>(row.similar_questions_json, []);
+  const tags = safeJsonParse<unknown>(row.tags_json, []);
+  return {
+    id: row.id,
+    kbId: row.kb_id,
+    workspaceId: row.workspace_id,
+    question: row.question,
+    similarQuestions: Array.isArray(similar)
+      ? similar.filter((item): item is string => typeof item === "string")
+      : [],
+    answer: row.answer,
+    sourcePage: row.source_page ?? null,
+    tags: Array.isArray(tags)
+      ? tags.filter((item): item is string => typeof item === "string")
+      : [],
+    enabled: row.enabled === 1,
+    hitCount: row.hit_count,
+    createdBy: row.created_by ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 

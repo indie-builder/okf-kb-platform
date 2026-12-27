@@ -25,6 +25,7 @@ export class StorageManager {
   readonly objectStore: ObjectStore;
   private readonly storages = new Map<string, GitOkfStorage>();
   private readonly headShaCache = new Map<string, string>();
+  private readonly headShaInFlight = new Map<string, Promise<string>>();
   private redisSync: HeadShaRedisSyncHooks | null = null;
 
   constructor(dataDir: string, objectStore?: ObjectStore) {
@@ -86,25 +87,49 @@ export class StorageManager {
   }
 
   async getCachedHeadSha(kbId: string): Promise<string> {
-    if (this.redisSync) {
-      const remoteSha = await this.redisSync.get(kbId).catch(() => null);
-      if (remoteSha) {
-        this.headShaCache.set(kbId, remoteSha);
-        return remoteSha;
-      }
-      const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
-      this.headShaCache.set(kbId, sha);
-      void this.redisSync.set(kbId, sha).catch(() => undefined);
-      return sha;
+    if (!this.redisSync) {
+      const cached = this.headShaCache.get(kbId);
+      if (cached !== undefined) return cached;
     }
-    const cached = this.headShaCache.get(kbId);
-    if (cached !== undefined) return cached;
-    const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
-    this.headShaCache.set(kbId, sha);
-    return sha;
+
+    const pending = this.headShaInFlight.get(kbId);
+    if (pending) return pending;
+
+    const promise: Promise<string> = Promise.resolve().then(async () => {
+      try {
+        if (this.redisSync) {
+          const remoteSha = await this.redisSync.get(kbId).catch(() => null);
+          if (remoteSha) {
+            if (this.headShaInFlight.get(kbId) === promise) {
+              this.headShaCache.set(kbId, remoteSha);
+            }
+            return remoteSha;
+          }
+          const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
+          if (this.headShaInFlight.get(kbId) === promise) {
+            this.headShaCache.set(kbId, sha);
+            void this.redisSync.set(kbId, sha).catch(() => undefined);
+          }
+          return sha;
+        }
+        const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
+        if (this.headShaInFlight.get(kbId) === promise) {
+          this.headShaCache.set(kbId, sha);
+        }
+        return sha;
+      } finally {
+        if (this.headShaInFlight.get(kbId) === promise) {
+          this.headShaInFlight.delete(kbId);
+        }
+      }
+    });
+
+    this.headShaInFlight.set(kbId, promise);
+    return promise;
   }
 
   setHeadSha(kbId: string, sha: string | null | undefined): void {
+    this.headShaInFlight.delete(kbId);
     if (sha) {
       this.headShaCache.set(kbId, sha);
       if (this.redisSync) {
@@ -119,6 +144,7 @@ export class StorageManager {
   }
 
   invalidateHeadSha(kbId: string): void {
+    this.headShaInFlight.delete(kbId);
     this.headShaCache.delete(kbId);
     if (this.redisSync) {
       void this.redisSync.del(kbId).catch(() => undefined);
@@ -126,6 +152,7 @@ export class StorageManager {
   }
 
   applyRemoteHeadSha(kbId: string, sha: string | null): void {
+    this.headShaInFlight.delete(kbId);
     if (sha) {
       this.headShaCache.set(kbId, sha);
     } else {

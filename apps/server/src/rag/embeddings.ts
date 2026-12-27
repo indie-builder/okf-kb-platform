@@ -251,26 +251,29 @@ function computeLocalHashEmbedding(
   return normalizeVector(vec);
 }
 
+const IS_LITTLE_ENDIAN =
+  new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44;
+
 export function normalizeVector(vec: Float32Array): Float32Array {
-  let normSq = 0;
-  for (let i = 0; i < vec.length; i += 1) {
-    const v = vec[i] ?? 0;
-    normSq += v * v;
-  }
+  const normSq = dotProductAt(vec, 0, vec, vec.length);
   if (normSq === 0) return vec;
   const invNorm = 1 / Math.sqrt(normSq);
   const out = new Float32Array(vec.length);
   for (let i = 0; i < vec.length; i += 1) {
-    out[i] = (vec[i] ?? 0) * invNorm;
+    out[i] = vec[i] * invNorm;
   }
   return out;
 }
 
 export function encodeVector(vec: Float32Array): Uint8Array {
-  const bytes = new Uint8Array(vec.length * 4);
+  const bytes = new Uint8Array(vec.byteLength);
+  if (IS_LITTLE_ENDIAN) {
+    bytes.set(new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength));
+    return bytes;
+  }
   const view = new DataView(bytes.buffer);
   for (let i = 0; i < vec.length; i += 1) {
-    view.setFloat32(i * 4, vec[i] ?? 0, true);
+    view.setFloat32(i * 4, vec[i], true);
   }
   return bytes;
 }
@@ -278,6 +281,10 @@ export function encodeVector(vec: Float32Array): Uint8Array {
 export function decodeVector(bytes: Uint8Array | Buffer): Float32Array {
   const count = Math.floor(bytes.byteLength / 4);
   const out = new Float32Array(count);
+  if (IS_LITTLE_ENDIAN) {
+    new Uint8Array(out.buffer).set(bytes.subarray(0, count * 4));
+    return out;
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, count * 4);
   for (let i = 0; i < count; i += 1) {
     out[i] = view.getFloat32(i * 4, true);
@@ -285,20 +292,91 @@ export function decodeVector(bytes: Uint8Array | Buffer): Float32Array {
   return out;
 }
 
+export function dotProductAt(
+  matrix: Float32Array,
+  rowOffset: number,
+  query: Float32Array,
+  dims: number,
+): number {
+  if (
+    dims <= 0 ||
+    rowOffset < 0 ||
+    dims > query.length ||
+    rowOffset + dims > matrix.length
+  ) {
+    return 0;
+  }
+  let sum0 = 0;
+  let sum1 = 0;
+  let sum2 = 0;
+  let sum3 = 0;
+  let i = 0;
+  let o = rowOffset;
+  const limit = dims - 3;
+  for (; i < limit; i += 4, o += 4) {
+    sum0 += matrix[o] * query[i];
+    sum1 += matrix[o + 1] * query[i + 1];
+    sum2 += matrix[o + 2] * query[i + 2];
+    sum3 += matrix[o + 3] * query[i + 3];
+  }
+  let sum = sum0 + sum1 + sum2 + sum3;
+  for (; i < dims; i += 1, o += 1) {
+    sum += matrix[o] * query[i];
+  }
+  return sum;
+}
+
 export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-  if (a.length === 0 || a.length !== b.length) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    const av = a[i] ?? 0;
-    const bv = b[i] ?? 0;
+  const len = a.length;
+  if (len === 0 || len !== b.length) return 0;
+  let dot0 = 0;
+  let dot1 = 0;
+  let dot2 = 0;
+  let dot3 = 0;
+  let normA0 = 0;
+  let normA1 = 0;
+  let normA2 = 0;
+  let normA3 = 0;
+  let normB0 = 0;
+  let normB1 = 0;
+  let normB2 = 0;
+  let normB3 = 0;
+  let i = 0;
+  const limit = len - 3;
+  for (; i < limit; i += 4) {
+    const a0 = a[i];
+    const b0 = b[i];
+    const a1 = a[i + 1];
+    const b1 = b[i + 1];
+    const a2 = a[i + 2];
+    const b2 = b[i + 2];
+    const a3 = a[i + 3];
+    const b3 = b[i + 3];
+    dot0 += a0 * b0;
+    dot1 += a1 * b1;
+    dot2 += a2 * b2;
+    dot3 += a3 * b3;
+    normA0 += a0 * a0;
+    normA1 += a1 * a1;
+    normA2 += a2 * a2;
+    normA3 += a3 * a3;
+    normB0 += b0 * b0;
+    normB1 += b1 * b1;
+    normB2 += b2 * b2;
+    normB3 += b3 * b3;
+  }
+  let dot = dot0 + dot1 + dot2 + dot3;
+  let normA = normA0 + normA1 + normA2 + normA3;
+  let normB = normB0 + normB1 + normB2 + normB3;
+  for (; i < len; i += 1) {
+    const av = a[i];
+    const bv = b[i];
     dot += av * bv;
     normA += av * av;
     normB += bv * bv;
   }
   if (normA === 0 || normB === 0) return 0;
-  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  return dot / Math.sqrt(normA * normB);
 }
 
 export function reciprocalRankFusion<T>(

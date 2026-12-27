@@ -18,6 +18,7 @@ export class TieredCache {
   private readonly getRedis?: () => RedisClient | null;
   private readonly redisPrefix: string;
   private readonly l1 = new Map<string, L1Entry>();
+  private readonly inFlight = new Map<string, Promise<unknown>>();
 
   constructor(options: TieredCacheOptions) {
     this.maxEntries = Math.max(0, options.maxEntries);
@@ -27,31 +28,14 @@ export class TieredCache {
   }
 
   async get<T>(key: string): Promise<T | undefined> {
-    const now = Date.now();
-    if (this.maxEntries > 0) {
-      const hit = this.l1.get(key);
-      if (hit) {
-        if (hit.expiresAt > now) {
-          this.l1.delete(key);
-          this.l1.set(key, hit);
-          return hit.value as T;
-        }
-        this.l1.delete(key);
-      }
+    const l1Hit = this.getL1<T>(key);
+    if (l1Hit !== undefined) {
+      return l1Hit;
     }
 
     const redis = this.getRedis?.();
     if (redis) {
-      try {
-        const raw = await redis.get(`${this.redisPrefix}${key}`);
-        if (raw !== null) {
-          const parsed = JSON.parse(raw) as T;
-          this.setL1(key, parsed, this.defaultTtlSec);
-          return parsed;
-        }
-      } catch {
-        // Non-fatal L2 miss
-      }
+      return this.getL2<T>(redis, key, this.defaultTtlSec);
     }
 
     return undefined;
@@ -66,47 +50,111 @@ export class TieredCache {
 
     const redis = this.getRedis?.();
     if (redis) {
-      try {
-        await redis.set(
+      await redis
+        .set(
           `${this.redisPrefix}${key}`,
           JSON.stringify(value),
           "EX",
           Math.max(1, Math.floor(ttlSec)),
-        );
-      } catch {
-        // Non-fatal L2 write error
-      }
+        )
+        .catch(() => undefined);
     }
   }
 
-  async getOrSet<T>(
+  getOrSet<T>(
     key: string,
     loader: () => Promise<T>,
     ttlSec = this.defaultTtlSec,
   ): Promise<T> {
-    const cached = await this.get<T>(key);
-    if (cached !== undefined) {
-      return cached;
+    const l1Hit = this.getL1<T>(key);
+    if (l1Hit !== undefined) {
+      return Promise.resolve(l1Hit);
     }
-    const fresh = await loader();
-    await this.set(key, fresh, ttlSec);
-    return fresh;
+
+    const pending = this.inFlight.get(key);
+    if (pending) {
+      return pending as Promise<T>;
+    }
+
+    const promise: Promise<T> = Promise.resolve().then(async () => {
+      try {
+        const redis = this.getRedis?.();
+        if (redis) {
+          const redisHit = await this.getL2<T>(redis, key, ttlSec);
+          if (redisHit !== undefined) {
+            return redisHit;
+          }
+        }
+        const fresh = await loader();
+        if (this.inFlight.get(key) === promise) {
+          await this.set(key, fresh, ttlSec);
+        }
+        return fresh;
+      } finally {
+        if (this.inFlight.get(key) === promise) {
+          this.inFlight.delete(key);
+        }
+      }
+    });
+
+    this.inFlight.set(key, promise);
+    return promise;
   }
 
   async delete(key: string): Promise<void> {
     this.l1.delete(key);
+    this.inFlight.delete(key);
     const redis = this.getRedis?.();
     if (redis) {
-      try {
-        await redis.del(`${this.redisPrefix}${key}`);
-      } catch {
-        // Non-fatal
+      await redis.del(`${this.redisPrefix}${key}`).catch(() => undefined);
+    }
+  }
+
+  deletePrefix(prefix: string): void {
+    for (const key of this.l1.keys()) {
+      if (key.startsWith(prefix)) {
+        this.l1.delete(key);
+      }
+    }
+    for (const key of this.inFlight.keys()) {
+      if (key.startsWith(prefix)) {
+        this.inFlight.delete(key);
       }
     }
   }
 
   clear(): void {
     this.l1.clear();
+    this.inFlight.clear();
+  }
+
+  private getL1<T>(key: string): T | undefined {
+    if (this.maxEntries <= 0) return undefined;
+    const hit = this.l1.get(key);
+    if (!hit) return undefined;
+    if (hit.expiresAt > Date.now()) {
+      this.l1.delete(key);
+      this.l1.set(key, hit);
+      return hit.value as T;
+    }
+    this.l1.delete(key);
+    return undefined;
+  }
+
+  private async getL2<T>(
+    redis: RedisClient,
+    key: string,
+    ttlSec: number,
+  ): Promise<T | undefined> {
+    const raw = await redis.get(`${this.redisPrefix}${key}`).catch(() => null);
+    if (raw === null) return undefined;
+    try {
+      const parsed = JSON.parse(raw) as T;
+      this.setL1(key, parsed, ttlSec);
+      return parsed;
+    } catch {
+      return undefined;
+    }
   }
 
   private setL1(key: string, value: unknown, ttlSec: number): void {

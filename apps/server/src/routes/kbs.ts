@@ -157,11 +157,12 @@ export function createKbRoutes(kbService: KbService) {
       sortBy: "path",
       sortOrder: "asc",
     });
-    const { etag } = await kbService.computeKbEtag(
+    const rawSearch = new URL(c.req.url).search;
+    const { kb, versionTag, etag } = await kbService.computeKbEtag(
       actor,
       kbId,
       "pages",
-      new URL(c.req.url).search,
+      rawSearch,
     );
     c.header("ETag", etag);
     c.header("Cache-Control", "private, no-cache");
@@ -169,18 +170,28 @@ export function createKbRoutes(kbService: KbService) {
       return c.body(null, 304);
     }
 
-    const all = await kbService.listPages(actor, kbId);
-    const { items: pages, pagination } = paginateItems(all, query, {
-      filterText: (page) =>
-        `${page.path} ${page.title} ${page.type} ${page.description ?? ""} ${page.tags.join(" ")}`,
-      sorters: {
-        path: (a, b) => a.path.localeCompare(b.path),
-        title: (a, b) => a.title.localeCompare(b.title),
-        type: (a, b) => a.type.localeCompare(b.type),
+    const bytes = await kbService.getOrSetJsonBytes(
+      "pages",
+      kb.id,
+      versionTag,
+      rawSearch,
+      async () => {
+        const all = await kbService.listPagesForKb(kb);
+        const { items: pages, pagination } = paginateItems(all, query, {
+          filterText: (page) =>
+            `${page.path} ${page.title} ${page.type} ${page.description ?? ""} ${page.tags.join(" ")}`,
+          sorters: {
+            path: (a, b) => a.path.localeCompare(b.path),
+            title: (a, b) => a.title.localeCompare(b.title),
+            type: (a, b) => a.type.localeCompare(b.type),
+          },
+          defaultSortBy: "path",
+        });
+        return { pages, pagination };
       },
-      defaultSortBy: "path",
-    });
-    return c.json({ pages, pagination });
+    );
+    c.header("Content-Type", "application/json; charset=utf-8");
+    return c.body(bytes, 200);
   });
 
   routes.get("/kbs/:kbId/pages/content", async (c) => {
@@ -383,27 +394,49 @@ export function createKbRoutes(kbService: KbService) {
   routes.get("/kbs/:kbId/graph", async (c) => {
     const kbId = c.req.param("kbId");
     const actor = c.get("principal") ?? c.get("auth");
-    const { etag } = await kbService.computeKbEtag(actor, kbId, "graph");
+    const { kb, versionTag, etag } = await kbService.computeKbEtag(
+      actor,
+      kbId,
+      "graph",
+    );
     c.header("ETag", etag);
     c.header("Cache-Control", "private, no-cache");
     if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
       return c.body(null, 304);
     }
-    const graph = await kbService.getGraph(actor, kbId);
-    return c.json(graph);
+    const bytes = await kbService.getOrSetJsonBytes(
+      "graph",
+      kb.id,
+      versionTag,
+      "",
+      () => kbService.getGraphForKb(kb),
+    );
+    c.header("Content-Type", "application/json; charset=utf-8");
+    return c.body(bytes, 200);
   });
 
   routes.get("/kbs/:kbId/lint", async (c) => {
     const kbId = c.req.param("kbId");
     const actor = c.get("principal") ?? c.get("auth");
-    const { etag } = await kbService.computeKbEtag(actor, kbId, "lint");
+    const { kb, versionTag, etag } = await kbService.computeKbEtag(
+      actor,
+      kbId,
+      "lint",
+    );
     c.header("ETag", etag);
     c.header("Cache-Control", "private, no-cache");
     if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
       return c.body(null, 304);
     }
-    const report = await kbService.lintKnowledgeBase(actor, kbId);
-    return c.json(report);
+    const bytes = await kbService.getOrSetJsonBytes(
+      "lint",
+      kb.id,
+      versionTag,
+      "",
+      () => kbService.lintKnowledgeBaseForKb(kb),
+    );
+    c.header("Content-Type", "application/json; charset=utf-8");
+    return c.body(bytes, 200);
   });
 
   routes.post("/kbs/:kbId/facts/sweep", async (c) => {
@@ -420,14 +453,25 @@ export function createKbRoutes(kbService: KbService) {
   routes.get("/kbs/:kbId/export/okf", async (c) => {
     const kbId = c.req.param("kbId");
     const actor = c.get("principal") ?? c.get("auth");
-    const { etag } = await kbService.computeKbEtag(actor, kbId, "export");
+    const { kb, versionTag, etag } = await kbService.computeKbEtag(
+      actor,
+      kbId,
+      "export",
+    );
     c.header("ETag", etag);
     c.header("Cache-Control", "private, no-cache");
     if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
       return c.body(null, 304);
     }
-    const bundle = await kbService.exportOkfBundle(actor, kbId);
-    return c.json(bundle);
+    const bytes = await kbService.getOrSetJsonBytes(
+      "export",
+      kb.id,
+      versionTag,
+      "",
+      () => kbService.exportOkfBundleForKb(kb),
+    );
+    c.header("Content-Type", "application/json; charset=utf-8");
+    return c.body(bytes, 200);
   });
 
   routes.post("/kbs/:kbId/import/okf", async (c) => {

@@ -39,6 +39,8 @@ type OkfChatUIMessage = UIMessage<
   }
 >;
 
+const UTF8_ENCODER = new TextEncoder();
+
 const ChatMessagePartSchema = z.looseObject({
   type: z.string().min(1),
   text: z.string().optional(),
@@ -221,7 +223,6 @@ export function createRetrievalRoutes(
       c.req.raw.signal,
     );
 
-    const encoder = new TextEncoder();
     let streamClosed = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -260,7 +261,7 @@ export function createRetrievalRoutes(
             }
             const event = mapAgentStreamEvent(rawEvent);
             controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify(event)}\n\n`),
+              UTF8_ENCODER.encode(`data: ${JSON.stringify(event)}\n\n`),
             );
           }
         } catch (error) {
@@ -268,7 +269,7 @@ export function createRetrievalRoutes(
             const message =
               error instanceof Error ? error.message : String(error);
             controller.enqueue(
-              encoder.encode(
+              UTF8_ENCODER.encode(
                 `data: ${JSON.stringify({ type: "error", message })}\n\n`,
               ),
             );

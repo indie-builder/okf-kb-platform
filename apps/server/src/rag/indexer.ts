@@ -18,17 +18,58 @@ import type {
   IndexedSectionHit,
   IndexedSourceChunkHit,
   KbEmbeddingRecord,
+  KbEmbeddingTargetKind,
   SectionIndexEntry,
 } from "../db/types.js";
 import type { Logger } from "../lib/logger.js";
 import { errorMessage } from "../services/errors.js";
 import {
-  cosineSimilarity,
   decodeVector,
+  dotProductAt,
   type EmbeddingService,
   encodeVector,
+  normalizeVector,
   reciprocalRankFusion,
 } from "./embeddings.js";
+
+const MAX_VECTOR_MATRIX_CACHE_ENTRIES = 128;
+const MAX_VECTOR_MATRIX_CACHE_BYTES = 256 * 1024 * 1024;
+const NORM_EPSILON = 1e-5;
+
+interface PackedVectorRef {
+  id: string;
+  targetId: string;
+  kbId: string;
+  pagePath: string;
+  sectionAnchor: string;
+}
+
+interface PackedVectorMatrix {
+  dimensions: number;
+  count: number;
+  data: Float32Array;
+  refs: PackedVectorRef[];
+}
+
+interface ScoredVectorRef {
+  ref: PackedVectorRef;
+  similarity: number;
+}
+
+const EMPTY_PACKED_VECTOR_MATRIX: PackedVectorMatrix = {
+  dimensions: 0,
+  count: 0,
+  data: new Float32Array(0),
+  refs: [],
+};
+
+function ensureNormalizedVector(vec: Float32Array): Float32Array {
+  const normSq = dotProductAt(vec, 0, vec, vec.length);
+  if (normSq === 0 || Math.abs(normSq - 1) <= NORM_EPSILON) {
+    return vec;
+  }
+  return normalizeVector(vec);
+}
 
 export function hashSectionContent(entry: {
   title: string;
@@ -151,6 +192,12 @@ export class SectionIndexer {
   private readonly db: DatabaseStore;
   private embeddingService?: EmbeddingService;
   private logger?: Logger;
+  private readonly vectorMatrixCache = new Map<string, PackedVectorMatrix>();
+  private readonly vectorMatrixInFlight = new Map<
+    string,
+    Promise<PackedVectorMatrix>
+  >();
+  private vectorMatrixCacheBytes = 0;
 
   constructor(
     db: DatabaseStore,
@@ -165,9 +212,33 @@ export class SectionIndexer {
     embeddingService: EmbeddingService,
     logger?: Logger,
   ): void {
+    if (this.embeddingService !== embeddingService) {
+      this.invalidateEmbeddingCache();
+    }
     this.embeddingService = embeddingService;
     if (logger) {
       this.logger = logger;
+    }
+  }
+
+  invalidateEmbeddingCache(kbId?: string): void {
+    if (!kbId) {
+      this.vectorMatrixCache.clear();
+      this.vectorMatrixInFlight.clear();
+      this.vectorMatrixCacheBytes = 0;
+      return;
+    }
+    const prefix = `${kbId}\0`;
+    for (const [key, matrix] of this.vectorMatrixCache) {
+      if (key.startsWith(prefix)) {
+        this.vectorMatrixCache.delete(key);
+        this.vectorMatrixCacheBytes -= matrix.data.byteLength;
+      }
+    }
+    for (const key of this.vectorMatrixInFlight.keys()) {
+      if (key.startsWith(prefix)) {
+        this.vectorMatrixInFlight.delete(key);
+      }
     }
   }
 
@@ -205,6 +276,7 @@ export class SectionIndexer {
     const normalizedPage = pagePath.replace(/^\/+/u, "");
     await this.db.deletePageSections(kbId, normalizedPage);
     await this.db.deleteKbEmbeddingsByPage(kbId, normalizedPage);
+    this.invalidateEmbeddingCache(kbId);
   }
 
   async syncSourceChunkEmbeddings(
@@ -221,9 +293,11 @@ export class SectionIndexer {
     const embedder = this.embeddingService;
     if (!embedder?.isEnabled()) return 0;
 
+    let mutated = false;
     try {
       const pagePath = `sources/${sourceId}`;
       if (chunks.length === 0) {
+        mutated = true;
         await this.db.deleteKbEmbeddingsBySource(kbId, sourceId);
         return 0;
       }
@@ -282,6 +356,7 @@ export class SectionIndexer {
           nextTargetIds.has(row.targetId) && !changedIds.has(row.targetId),
       );
 
+      mutated = true;
       if (hasRemovedChunks) {
         await this.db.deleteKbEmbeddingsBySource(kbId, sourceId);
         await this.db.upsertKbEmbeddingsBatch([
@@ -300,6 +375,10 @@ export class SectionIndexer {
         error: errorMessage(error),
       });
       return 0;
+    } finally {
+      if (mutated) {
+        this.invalidateEmbeddingCache(kbId);
+      }
     }
   }
 
@@ -308,6 +387,7 @@ export class SectionIndexer {
     sourceId: string,
   ): Promise<void> {
     await this.db.deleteKbEmbeddingsBySource(kbId, sourceId);
+    this.invalidateEmbeddingCache(kbId);
   }
 
   async reindexSourceChunkEmbeddings(
@@ -316,6 +396,7 @@ export class SectionIndexer {
     const allChunks = await this.db.listKbSourceChunks(kbId);
     const embedder = this.embeddingService;
     if (!embedder?.isEnabled()) {
+      this.invalidateEmbeddingCache(kbId);
       return { sourceChunkCount: allChunks.length, embeddingCount: 0 };
     }
 
@@ -432,6 +513,8 @@ export class SectionIndexer {
         error: errorMessage(error),
       });
       return { sourceChunkCount: allChunks.length, embeddingCount: 0 };
+    } finally {
+      this.invalidateEmbeddingCache(kbId);
     }
   }
 
@@ -443,6 +526,7 @@ export class SectionIndexer {
     const embedder = this.embeddingService;
     if (!embedder?.isEnabled()) return;
 
+    let mutated = false;
     try {
       const model = embedder.getModelId();
       const existingAll = await this.db.listKbEmbeddings({
@@ -480,6 +564,7 @@ export class SectionIndexer {
         changedEntries,
       );
 
+      mutated = true;
       if (hasRemovedSections) {
         await this.db.deleteKbEmbeddingsByPage(kbId, pagePath);
         const keptUnchanged = existingPageRows.filter(
@@ -502,6 +587,10 @@ export class SectionIndexer {
         pagePath,
         error: errorMessage(error),
       });
+    } finally {
+      if (mutated) {
+        this.invalidateEmbeddingCache(kbId);
+      }
     }
   }
 
@@ -510,7 +599,10 @@ export class SectionIndexer {
     entries: readonly SectionIndexEntry[],
   ): Promise<void> {
     const embedder = this.embeddingService;
-    if (!embedder?.isEnabled()) return;
+    if (!embedder?.isEnabled()) {
+      this.invalidateEmbeddingCache(kbId);
+      return;
+    }
 
     try {
       const model = embedder.getModelId();
@@ -593,6 +685,8 @@ export class SectionIndexer {
         kbId,
         error: errorMessage(error),
       });
+    } finally {
+      this.invalidateEmbeddingCache(kbId);
     }
   }
 
@@ -792,31 +886,25 @@ export class SectionIndexer {
 
     const model = embedder.getModelId();
     const candidateKbIds = input.kbIds ?? [];
-    const embeddingRecords =
-      candidateKbIds.length > 0
-        ? await this.db.listKbEmbeddings({
-            kbIds: candidateKbIds,
-            model,
-            targetKind: "section",
-          })
-        : [];
-
-    const scoredEmbeddings = embeddingRecords
-      .map((record) => ({
-        record,
-        similarity: cosineSimilarity(queryVec, decodeVector(record.vectorBlob)),
-      }))
-      .filter((entry) => entry.similarity > 0)
-      .sort((left, right) => right.similarity - left.similarity)
-      .slice(0, poolLimit);
+    const normalizedQueryVec = ensureNormalizedVector(queryVec);
+    const matrices = await this.getPackedVectorMatrices(
+      candidateKbIds,
+      model,
+      "section",
+    );
+    const scoredEmbeddings = this.scoreMatricesTopK(
+      matrices,
+      normalizedQueryVec,
+      poolLimit,
+    );
 
     let vectorHits: IndexedSectionHit[] = [];
     if (scoredEmbeddings.length > 0) {
       const sectionRows = await this.db.getSectionsByRefs(
-        scoredEmbeddings.map(({ record }) => ({
-          kbId: record.kbId,
-          page: record.pagePath,
-          section: record.sectionAnchor,
+        scoredEmbeddings.map(({ ref }) => ({
+          kbId: ref.kbId,
+          page: ref.pagePath,
+          section: ref.sectionAnchor,
         })),
       );
       const sectionByKey = new Map(
@@ -826,9 +914,9 @@ export class SectionIndexer {
         ]),
       );
       vectorHits = scoredEmbeddings
-        .flatMap(({ record, similarity }): IndexedSectionHit[] => {
+        .flatMap(({ ref, similarity }): IndexedSectionHit[] => {
           const hit = sectionByKey.get(
-            `${record.kbId}\0${record.pagePath}\0${record.sectionAnchor}`,
+            `${ref.kbId}\0${ref.pagePath}\0${ref.sectionAnchor}`,
           );
           if (!hit) return [];
           const boosted =
@@ -882,7 +970,7 @@ export class SectionIndexer {
       limit,
       terms,
       "hybrid",
-      queryVec,
+      normalizedQueryVec,
     );
 
     return {
@@ -962,38 +1050,29 @@ export class SectionIndexer {
     let chunkHits: IndexedSourceChunkHit[] = lexicalChunks;
     if (useHybrid && queryVec && this.embeddingService) {
       const candidateKbIds = input.kbIds ?? [];
-      const chunkEmbeddings =
-        candidateKbIds.length > 0
-          ? await this.db.listKbEmbeddings({
-              kbIds: candidateKbIds,
-              model: this.embeddingService.getModelId(),
-              targetKind: "source_chunk",
-            })
-          : [];
-
-      const scoredEmbeddings = chunkEmbeddings
-        .map((record) => ({
-          record,
-          similarity: cosineSimilarity(
-            queryVec,
-            decodeVector(record.vectorBlob),
-          ),
-        }))
-        .filter((entry) => entry.similarity > 0)
-        .sort((left, right) => right.similarity - left.similarity)
-        .slice(0, poolLimit);
+      const normalizedQueryVec = ensureNormalizedVector(queryVec);
+      const matrices = await this.getPackedVectorMatrices(
+        candidateKbIds,
+        this.embeddingService.getModelId(),
+        "source_chunk",
+      );
+      const scoredEmbeddings = this.scoreMatricesTopK(
+        matrices,
+        normalizedQueryVec,
+        poolLimit,
+      );
 
       let vectorChunks: IndexedSourceChunkHit[] = [];
       if (scoredEmbeddings.length > 0) {
         const resolvedChunks = await this.db.getSourceChunksByIds(
-          scoredEmbeddings.map(({ record }) => record.targetId),
+          scoredEmbeddings.map(({ ref }) => ref.targetId),
         );
         const chunkById = new Map(
           resolvedChunks.map((row) => [row.chunkId, row]),
         );
         vectorChunks = scoredEmbeddings.flatMap(
-          ({ record, similarity }): IndexedSourceChunkHit[] => {
-            const hit = chunkById.get(record.targetId);
+          ({ ref, similarity }): IndexedSourceChunkHit[] => {
+            const hit = chunkById.get(ref.targetId);
             if (!hit) return [];
             if (input.workspaceId && hit.workspaceId !== input.workspaceId) {
               return [];
@@ -1082,6 +1161,214 @@ export class SectionIndexer {
         chunkIndex: chunk.chunkIndex,
       });
     }
+  }
+
+  private getCachedVectorMatrix(
+    kbId: string,
+    model: string,
+    targetKind: KbEmbeddingTargetKind,
+  ): PackedVectorMatrix | undefined {
+    const key = `${kbId}\0${model}\0${targetKind}`;
+    const hit = this.vectorMatrixCache.get(key);
+    if (!hit) return undefined;
+    this.vectorMatrixCache.delete(key);
+    this.vectorMatrixCache.set(key, hit);
+    return hit;
+  }
+
+  private setCachedVectorMatrix(key: string, matrix: PackedVectorMatrix): void {
+    const existing = this.vectorMatrixCache.get(key);
+    if (existing) {
+      this.vectorMatrixCacheBytes -= existing.data.byteLength;
+      this.vectorMatrixCache.delete(key);
+    }
+    const entryBytes = matrix.data.byteLength;
+    if (entryBytes > MAX_VECTOR_MATRIX_CACHE_BYTES) {
+      return;
+    }
+    while (
+      this.vectorMatrixCache.size >= MAX_VECTOR_MATRIX_CACHE_ENTRIES ||
+      (this.vectorMatrixCache.size > 0 &&
+        this.vectorMatrixCacheBytes + entryBytes >
+          MAX_VECTOR_MATRIX_CACHE_BYTES)
+    ) {
+      const oldestKey = this.vectorMatrixCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.vectorMatrixCache.get(oldestKey);
+      this.vectorMatrixCache.delete(oldestKey);
+      if (oldest) {
+        this.vectorMatrixCacheBytes -= oldest.data.byteLength;
+      }
+    }
+    this.vectorMatrixCache.set(key, matrix);
+    this.vectorMatrixCacheBytes += entryBytes;
+  }
+
+  private loadPackedVectorMatrix(
+    kbId: string,
+    model: string,
+    targetKind: KbEmbeddingTargetKind,
+  ): Promise<PackedVectorMatrix> {
+    const key = `${kbId}\0${model}\0${targetKind}`;
+    const cached = this.getCachedVectorMatrix(kbId, model, targetKind);
+    if (cached) {
+      return Promise.resolve(cached);
+    }
+    const pending = this.vectorMatrixInFlight.get(key);
+    if (pending) {
+      return pending;
+    }
+
+    const promise = Promise.resolve().then(
+      async (): Promise<PackedVectorMatrix> => {
+        try {
+          const records = await this.db.listKbEmbeddings({
+            kbIds: [kbId],
+            model,
+            targetKind,
+          });
+          let matrix = EMPTY_PACKED_VECTOR_MATRIX;
+          if (records.length > 0) {
+            let dimensions = 0;
+            for (const record of records) {
+              const len = Math.floor(record.vectorBlob.byteLength / 4);
+              if (len > 0) {
+                dimensions = len;
+                break;
+              }
+            }
+            if (dimensions > 0) {
+              const rawData = new Float32Array(records.length * dimensions);
+              const refs: PackedVectorRef[] = [];
+              let count = 0;
+              for (const record of records) {
+                const vec = decodeVector(record.vectorBlob);
+                if (vec.length !== dimensions) continue;
+                const normSq = dotProductAt(vec, 0, vec, dimensions);
+                if (normSq === 0) continue;
+                const rowOffset = count * dimensions;
+                if (Math.abs(normSq - 1) <= NORM_EPSILON) {
+                  rawData.set(vec, rowOffset);
+                } else {
+                  const invNorm = 1 / Math.sqrt(normSq);
+                  for (let j = 0; j < dimensions; j += 1) {
+                    rawData[rowOffset + j] = vec[j] * invNorm;
+                  }
+                }
+                refs.push({
+                  id: record.id,
+                  targetId: record.targetId,
+                  kbId: record.kbId,
+                  pagePath: record.pagePath,
+                  sectionAnchor: record.sectionAnchor,
+                });
+                count += 1;
+              }
+              if (count > 0) {
+                matrix = {
+                  dimensions,
+                  count,
+                  data:
+                    count === records.length
+                      ? rawData
+                      : rawData.slice(0, count * dimensions),
+                  refs,
+                };
+              }
+            }
+          }
+          if (this.vectorMatrixInFlight.get(key) === promise) {
+            this.setCachedVectorMatrix(key, matrix);
+          }
+          return matrix;
+        } finally {
+          if (this.vectorMatrixInFlight.get(key) === promise) {
+            this.vectorMatrixInFlight.delete(key);
+          }
+        }
+      },
+    );
+
+    this.vectorMatrixInFlight.set(key, promise);
+    return promise;
+  }
+
+  private async getPackedVectorMatrices(
+    kbIds: readonly string[],
+    model: string,
+    targetKind: KbEmbeddingTargetKind,
+  ): Promise<PackedVectorMatrix[]> {
+    if (kbIds.length === 0) return [];
+    const uniqueKbIds = kbIds.length === 1 ? kbIds : Array.from(new Set(kbIds));
+    let missing: string[] | null = null;
+    const matrices: PackedVectorMatrix[] = [];
+    for (const kbId of uniqueKbIds) {
+      const cached = this.getCachedVectorMatrix(kbId, model, targetKind);
+      if (cached) {
+        matrices.push(cached);
+      } else {
+        if (!missing) missing = [];
+        missing.push(kbId);
+      }
+    }
+    if (missing) {
+      const loaded = await Promise.all(
+        missing.map((kbId) =>
+          this.loadPackedVectorMatrix(kbId, model, targetKind),
+        ),
+      );
+      for (const matrix of loaded) {
+        matrices.push(matrix);
+      }
+    }
+    return matrices;
+  }
+
+  private scoreMatricesTopK(
+    matrices: readonly PackedVectorMatrix[],
+    queryVec: Float32Array,
+    topKLimit: number,
+  ): ScoredVectorRef[] {
+    if (topKLimit <= 0 || queryVec.length === 0) return [];
+    const queryDims = queryVec.length;
+    const top: ScoredVectorRef[] = [];
+    let minScore = 0;
+
+    for (let m = 0; m < matrices.length; m += 1) {
+      const matrix = matrices[m];
+      if (matrix.count === 0 || matrix.dimensions !== queryDims) continue;
+      const data = matrix.data;
+      const refs = matrix.refs;
+      const count = matrix.count;
+      for (let i = 0, offset = 0; i < count; i += 1, offset += queryDims) {
+        const similarity = dotProductAt(data, offset, queryVec, queryDims);
+        if (!(similarity > minScore)) continue;
+        const ref = refs[i];
+        if (top.length < topKLimit) {
+          let pos = top.length;
+          while (pos > 0 && top[pos - 1].similarity < similarity) {
+            pos -= 1;
+          }
+          top.splice(pos, 0, { ref, similarity });
+          if (top.length === topKLimit) {
+            minScore = top[topKLimit - 1].similarity;
+          }
+        } else {
+          const reused = top[topKLimit - 1];
+          reused.ref = ref;
+          reused.similarity = similarity;
+          let pos = topKLimit - 1;
+          while (pos > 0 && top[pos - 1].similarity < similarity) {
+            top[pos] = top[pos - 1];
+            pos -= 1;
+          }
+          top[pos] = reused;
+          minScore = top[topKLimit - 1].similarity;
+        }
+      }
+    }
+
+    return top;
   }
 
   private buildEntriesForPage(
