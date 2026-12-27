@@ -14,39 +14,20 @@ const INVISIBLE_UNICODE_CHARS =
 const HTML_COMMENT = /<!--[\s\S]*?-->/gu;
 const TABLE_ESCAPED_PIPE_WIKILINK = /\[\[[^\]]*\\\|[^\]]*\]\]/gu;
 
-const DLP_RULES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  {
-    label: "本地路径",
-    pattern:
-      /(?<![a-zA-Z0-9._-])(?:\/Users\/[a-zA-Z0-9._-]+|\/home\/[a-zA-Z0-9._-]+)|[A-Za-z]:\\Users\\[a-zA-Z0-9._-]+/gu,
-  },
-  {
-    label: "GitHub 令牌",
-    pattern: /(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/gu,
-  },
-  {
-    label: "GitLab 令牌",
-    pattern: /glpat-[A-Za-z0-9_-]{20,}/gu,
-  },
-  {
-    label: "Anthropic 密钥",
-    pattern: /sk-ant-[A-Za-z0-9_-]{20,}/gu,
-  },
-  {
-    label: "OpenAI 密钥",
-    pattern: /sk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{24,}/gu,
-  },
-  {
-    label: "AWS 访问密钥",
-    pattern: /\bAKIA[0-9A-Z]{16}\b/gu,
-  },
-  {
-    label: "Google API 密钥",
-    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/gu,
-  },
+const DLP_RULES: ReadonlyArray<[string, RegExp]> = [
+  [
+    "本地路径",
+    /(?<![a-zA-Z0-9._-])(?:\/Users\/[a-zA-Z0-9._-]+|\/home\/[a-zA-Z0-9._-]+)|[A-Za-z]:\\Users\\[a-zA-Z0-9._-]+/gu,
+  ],
+  ["GitHub 令牌", /(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/gu],
+  ["GitLab 令牌", /glpat-[A-Za-z0-9_-]{20,}/gu],
+  ["Anthropic 密钥", /sk-ant-[A-Za-z0-9_-]{20,}/gu],
+  ["OpenAI 密钥", /sk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{24,}/gu],
+  ["AWS 访问密钥", /\bAKIA[0-9A-Z]{16}\b/gu],
+  ["Google API 密钥", /\bAIza[0-9A-Za-z_-]{35}\b/gu],
 ];
 
-const MERMAID_DIAGRAM_HEADERS = new Set([
+const MERMAID_HEADERS = new Set([
   "graph",
   "flowchart",
   "sequenceDiagram",
@@ -79,20 +60,14 @@ const MERMAID_DIAGRAM_HEADERS = new Set([
 function hasUnbalancedDoubleQuotes(line: string): boolean {
   let inQuotes = false;
   for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === "\\" && inQuotes) {
-      i += 1;
-      continue;
-    }
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-    }
+    if (line[i] === "\\" && inQuotes) i += 1;
+    else if (line[i] === '"') inQuotes = !inQuotes;
   }
   return inQuotes;
 }
 
 function validateMermaidBlock(
-  blockIndex: number,
+  idx: number,
   lines: readonly string[],
 ): ClientOkfWarning[] {
   const warnings: ClientOkfWarning[] = [];
@@ -103,94 +78,73 @@ function validateMermaidBlock(
     const trimmed = lines[i].trim();
     if (!trimmed) continue;
     if (inDirective) {
-      if (trimmed.includes("}%%")) {
-        inDirective = false;
-      }
+      if (trimmed.includes("}%%")) inDirective = false;
       continue;
     }
     if (trimmed.startsWith("%%{")) {
-      if (!trimmed.includes("}%%")) {
-        inDirective = true;
-      }
+      if (!trimmed.includes("}%%")) inDirective = true;
       continue;
     }
-    if (trimmed.startsWith("%%")) {
-      continue;
-    }
-    meaningful.push({ lineNo: i + 1, trimmed });
+    if (!trimmed.startsWith("%%")) meaningful.push({ lineNo: i + 1, trimmed });
   }
 
-  let startIndex = 0;
+  let start = 0;
   if (meaningful[0]?.trimmed === "---") {
-    const closingIdx = meaningful.findIndex(
-      (entry, idx) => idx > 0 && entry.trimmed === "---",
-    );
-    if (closingIdx > 0) {
-      startIndex = closingIdx + 1;
-    }
+    const close = meaningful.findIndex((e, i) => i > 0 && e.trimmed === "---");
+    if (close > 0) start = close + 1;
+  }
+  const content = meaningful.slice(start);
+  if (content.length === 0) {
+    return [
+      { code: "invalid_mermaid", message: `Mermaid 图表 #${idx} 内容为空。` },
+    ];
   }
 
-  const contentLines = meaningful.slice(startIndex);
-  if (contentLines.length === 0) {
-    warnings.push({
-      code: "invalid_mermaid",
-      message: `Mermaid 图表 #${blockIndex} 内容为空。`,
-    });
-    return warnings;
-  }
-
-  const headerLine = contentLines[0];
-  const headerMatch = /^([A-Za-z0-9_-]+)(?=$|[\s:{])/u.exec(headerLine.trimmed);
-  const diagramType = headerMatch?.[1] ?? "";
-  if (!MERMAID_DIAGRAM_HEADERS.has(diagramType)) {
-    warnings.push({
-      code: "invalid_mermaid",
-      message: `Mermaid 图表 #${blockIndex} 首行图表类型无法识别：「${headerLine.trimmed}」。`,
-    });
-    return warnings;
+  const diagramType =
+    /^([A-Za-z0-9_-]+)(?=$|[\s:{])/u.exec(content[0].trimmed)?.[1] ?? "";
+  if (!MERMAID_HEADERS.has(diagramType)) {
+    return [
+      {
+        code: "invalid_mermaid",
+        message: `Mermaid 图表 #${idx} 首行图表类型无法识别：「${content[0].trimmed}」。`,
+      },
+    ];
   }
 
   const isFlowchart = diagramType === "graph" || diagramType === "flowchart";
   let subgraphDepth = 0;
-
-  for (let i = 0; i < contentLines.length; i += 1) {
-    const { lineNo, trimmed } = contentLines[i];
+  for (let i = 0; i < content.length; i += 1) {
+    const { lineNo, trimmed } = content[i];
     if (hasUnbalancedDoubleQuotes(trimmed)) {
       warnings.push({
         code: "invalid_mermaid",
-        message: `Mermaid 图表 #${blockIndex} 第 ${lineNo} 行存在未闭合的双引号。`,
+        message: `Mermaid 图表 #${idx} 第 ${lineNo} 行存在未闭合的双引号。`,
       });
     }
-
     if (i === 0 || !isFlowchart) continue;
-
-    if (/^subgraph(?:\s|$)/iu.test(trimmed)) {
-      subgraphDepth += 1;
-    } else if (/^end(?:\s*;)?$/iu.test(trimmed)) {
+    if (/^subgraph(?:\s|$)/iu.test(trimmed)) subgraphDepth += 1;
+    else if (/^end(?:\s*;)?$/iu.test(trimmed)) {
       if (subgraphDepth === 0) {
         warnings.push({
           code: "invalid_mermaid",
-          message: `Mermaid 图表 #${blockIndex} 第 ${lineNo} 行存在多余的 end。`,
+          message: `Mermaid 图表 #${idx} 第 ${lineNo} 行存在多余的 end。`,
         });
       } else {
         subgraphDepth -= 1;
       }
     }
   }
-
   if (isFlowchart && subgraphDepth > 0) {
     warnings.push({
       code: "invalid_mermaid",
-      message: `Mermaid 图表 #${blockIndex} 有 ${subgraphDepth} 个 subgraph 缺少对应的 end。`,
+      message: `Mermaid 图表 #${idx} 有 ${subgraphDepth} 个 subgraph 缺少对应的 end。`,
     });
   }
-
   return warnings;
 }
 
 export function lintOkfClientDraft(markdown: string): ClientOkfWarning[] {
   const warnings: ClientOkfWarning[] = [];
-
   const fmMatch = FRONTMATTER_BLOCK.exec(markdown);
   let body = markdown;
   if (!fmMatch) {
@@ -208,11 +162,11 @@ export function lintOkfClientDraft(markdown: string): ClientOkfWarning[] {
     body = markdown.slice(fmMatch[0].length);
   }
 
-  const invisibleMatches = markdown.match(INVISIBLE_UNICODE_CHARS);
-  if (invisibleMatches && invisibleMatches.length > 0) {
+  const invisible = markdown.match(INVISIBLE_UNICODE_CHARS);
+  if (invisible?.length) {
     warnings.push({
       code: "dlp_leak",
-      message: `检测到 ${invisibleMatches.length} 个隐藏零宽或双向控制字符，建议清理后再保存。`,
+      message: `检测到 ${invisible.length} 个隐藏零宽或双向控制字符，建议清理后再保存。`,
     });
   }
 
@@ -220,50 +174,45 @@ export function lintOkfClientDraft(markdown: string): ClientOkfWarning[] {
     .normalize("NFKC")
     .replace(HTML_COMMENT, "")
     .replace(INVISIBLE_UNICODE_CHARS, "");
-
-  for (const rule of DLP_RULES) {
-    const matches = normalized.match(rule.pattern);
-    if (matches && matches.length > 0) {
+  for (const [label, pattern] of DLP_RULES) {
+    const matches = normalized.match(pattern);
+    if (matches?.length) {
       warnings.push({
         code: "dlp_leak",
-        message: `检测到疑似${rule.label}泄露（${matches.length} 处），请脱敏后保存。`,
+        message: `检测到疑似${label}泄露（${matches.length} 处），请脱敏后保存。`,
       });
     }
   }
 
   const lines = body.split(/\r?\n/u);
-  let activeFence: {
+  let fence: {
     char: string;
     length: number;
     isMermaid: boolean;
     blockIndex: number;
     lines: string[];
   } | null = null;
-  let mermaidBlockCount = 0;
+  let mermaidCount = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (!activeFence) {
-      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/u.exec(line);
-      if (openMatch) {
-        const fence = openMatch[1];
-        const info = (openMatch[2] ?? "").trim();
-        const fenceChar = fence[0];
-        const lang = info.split(/\s+/u)[0]?.toLowerCase() ?? "";
-        const isMermaid = fenceChar === "`" && lang === "mermaid";
-        if (isMermaid) {
-          mermaidBlockCount += 1;
-        }
-        activeFence = {
-          char: fenceChar,
-          length: fence.length,
+    if (!fence) {
+      const open = /^[ \t]*(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (open) {
+        const char = open[1][0];
+        const lang =
+          (open[2] ?? "").trim().split(/\s+/u)[0]?.toLowerCase() ?? "";
+        const isMermaid = char === "`" && lang === "mermaid";
+        if (isMermaid) mermaidCount += 1;
+        fence = {
+          char,
+          length: open[1].length,
           isMermaid,
-          blockIndex: mermaidBlockCount,
+          blockIndex: mermaidCount,
           lines: [],
         };
         continue;
       }
-
       if (line.trimStart().startsWith("|")) {
         for (const match of line.matchAll(TABLE_ESCAPED_PIPE_WIKILINK)) {
           warnings.push({
@@ -275,32 +224,25 @@ export function lintOkfClientDraft(markdown: string): ClientOkfWarning[] {
       continue;
     }
 
-    const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u.exec(line);
+    const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u.exec(line);
     if (
-      closeMatch &&
-      closeMatch[1][0] === activeFence.char &&
-      closeMatch[1].length >= activeFence.length
+      close &&
+      close[1][0] === fence.char &&
+      close[1].length >= fence.length
     ) {
-      if (activeFence.isMermaid) {
-        warnings.push(
-          ...validateMermaidBlock(activeFence.blockIndex, activeFence.lines),
-        );
-      }
-      activeFence = null;
+      if (fence.isMermaid)
+        warnings.push(...validateMermaidBlock(fence.blockIndex, fence.lines));
+      fence = null;
       continue;
     }
-
-    if (activeFence.isMermaid) {
-      activeFence.lines.push(line);
-    }
+    if (fence.isMermaid) fence.lines.push(line);
   }
 
-  if (activeFence?.isMermaid) {
+  if (fence?.isMermaid) {
     warnings.push({
       code: "invalid_mermaid",
-      message: `Mermaid 图表 #${activeFence.blockIndex} 缺少闭合代码围栏。`,
+      message: `Mermaid 图表 #${fence.blockIndex} 缺少闭合代码围栏。`,
     });
   }
-
   return warnings;
 }

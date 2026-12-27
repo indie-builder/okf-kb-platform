@@ -1,164 +1,201 @@
+import * as L from "lucide-react";
 import {
-  BookOpen,
-  Check,
-  ChevronDown,
-  Copy,
-  Download,
-  Loader2,
-  Network,
-  Search,
-  Settings,
-  Trash2,
-  Upload,
-  X,
-} from "lucide-react";
-import {
+  type ChangeEvent,
+  type ComponentType,
+  type FormEvent,
   lazy,
+  type ReactNode,
   Suspense,
   useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
-import {
-  deleteKb,
-  exportOkf,
-  importOkfBundle,
-  reindexKnowledgeBase,
-  updateKb,
-} from "@/api";
+import * as api from "@/api";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import {
-  PageHeader,
-  PageSettingBody,
-  PageSettingRow,
-  PageSettingSection,
-  PageShell,
-} from "@/components/layout/PageShell";
-import {
-  AlertDialog,
-  AlertDialogBackdrop,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
+import * as P from "@/components/layout/PageShell";
+import * as AD from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import * as Col from "@/components/ui/collapsible";
+import * as Dlg from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@/components/ui/segmented-control";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import * as SC from "@/components/ui/segmented-control";
+import * as Sel from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
 import type { KbSubView, WikiMode } from "@/lib/router";
 import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  ImportOkfBundleMode,
-  ImportOkfFile,
-  KbQaConfig,
-  KbQaProfileMode,
-  KnowledgeBase,
-  KnowledgeBaseMode,
-  Workspace,
-} from "@/types";
+import type * as T from "@/types";
 
-const CrossKbChatView = lazy(() =>
-  import("@/views/CrossKbChatView").then((m) => ({
-    default: m.CrossKbChatView,
-  })),
-);
-const GraphView = lazy(() =>
-  import("@/views/GraphView").then((m) => ({ default: m.GraphView })),
-);
-const KbIntegrationsView = lazy(() =>
-  import("@/views/KbIntegrationsView").then((m) => ({
-    default: m.KbIntegrationsView,
-  })),
-);
-const KbSearchLabView = lazy(() =>
-  import("@/views/KbSearchLabView").then((m) => ({
-    default: m.KbSearchLabView,
-  })),
-);
-const SourcesJobsView = lazy(() =>
-  import("@/views/SourcesJobsView").then((m) => ({
-    default: m.SourcesJobsView,
-  })),
-);
-const WikiView = lazy(() =>
-  import("@/views/WikiView").then((m) => ({ default: m.WikiView })),
-);
+const lv = <P, K extends string>(
+  fn: () => Promise<Record<K, ComponentType<P>>>,
+  k: K,
+) => lazy(() => fn().then((m) => ({ default: m[k] })));
 
-function SubViewFallback() {
+const CrossKbChatView = lv(
+  () => import("@/views/CrossKbChatView"),
+  "CrossKbChatView",
+);
+const GraphView = lv(() => import("@/views/GraphView"), "GraphView");
+const KbIntegrationsView = lv(
+  () => import("@/views/KbIntegrationsView"),
+  "KbIntegrationsView",
+);
+const KbSearchLabView = lv(
+  () => import("@/views/KbSearchLabView"),
+  "KbSearchLabView",
+);
+const SourcesJobsView = lv(
+  () => import("@/views/SourcesJobsView"),
+  "SourcesJobsView",
+);
+const WikiView = lv(() => import("@/views/WikiView"), "WikiView");
+
+const { PageSettingRow: Row, PageSettingSection: Section } = P;
+const itemsOf = (s: string) =>
+  s.split("|").map((x) => {
+    const [value = "", label = ""] = x.split(":");
+    return { value, label };
+  });
+const MODE_ITEMS = itemsOf("hybrid:混合库|docs:文档库|code:代码库");
+const LANG_ITEMS = itemsOf(
+  "zh-CN:简体中文|zh-TW:繁體中文|en:English|ja:日本語|ko:한국어",
+);
+const QA_MODES = itemsOf("auto:自动|code:代码研发|docs:文档业务");
+const WIKI_MODES = [
+  ["docs", L.BookOpen, "文档"],
+  ["search", L.Search, "检索"],
+  ["graph", L.Network, "图谱"],
+] as const;
+const MAX_PINNED = 12;
+
+const nonEmpty = (s: string) =>
+  s
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+const normLang = (l: string) =>
+  LANG_ITEMS.some((i) => i.value === l) ? l : "zh-CN";
+const errMsg = (e: unknown, fb: string) =>
+  e instanceof Error ? e.message : fb;
+
+const toDraft = (kb: T.KnowledgeBase) => ({
+  name: kb.name,
+  desc: kb.description ?? "",
+  mode: kb.mode,
+  lang: normLang(kb.language),
+  protectStablePages: Boolean(kb.protectStablePages),
+  profileMode: kb.qaConfig?.profileMode ?? ("auto" as T.KbQaProfileMode),
+  welcomeTitle: kb.qaConfig?.welcomeTitle ?? "",
+  welcomeSubtitle: kb.qaConfig?.welcomeSubtitle ?? "",
+  pinnedText: (kb.qaConfig?.pinnedQuestions ?? []).join("\n"),
+  autoStarters: kb.qaConfig?.autoStarterQuestions ?? true,
+  answerTemplate: kb.qaConfig?.answerTemplate ?? "",
+  defaultStrict: kb.qaConfig?.defaultStrictCitation ?? false,
+  customInstructions: kb.qaConfig?.customInstructions ?? "",
+});
+type KbDraft = ReturnType<typeof toDraft>;
+
+function toQaConfig(d: KbDraft): T.KbQaConfig {
+  const pinned = nonEmpty(d.pinnedText).slice(0, MAX_PINNED);
+  const pick = <K extends keyof T.KbQaConfig>(k: K, v: string) =>
+    v.trim() ? { [k]: v.trim() } : {};
+  return {
+    profileMode: d.profileMode,
+    ...pick("welcomeTitle", d.welcomeTitle),
+    ...pick("welcomeSubtitle", d.welcomeSubtitle),
+    ...(pinned.length ? { pinnedQuestions: pinned } : {}),
+    autoStarterQuestions: d.autoStarters,
+    ...pick("answerTemplate", d.answerTemplate),
+    defaultStrictCitation: d.defaultStrict,
+    ...pick("customInstructions", d.customInstructions),
+  };
+}
+
+function isImportFile(x: unknown): x is T.ImportOkfFile {
+  if (!x || typeof x !== "object") return false;
+  const r = x as { path?: unknown; content?: unknown };
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
-      <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#EAECEF] px-6">
-        <div className="flex items-center gap-2.5">
-          <Skeleton className="size-4 rounded" />
-          <Skeleton className="h-4 w-28" />
-          <Skeleton className="h-4 w-16 rounded-full" />
-        </div>
-        <div className="flex items-center gap-2">
-          <Skeleton className="h-7 w-20 rounded-md" />
-          <Skeleton className="h-7 w-7 rounded-md" />
-        </div>
-      </div>
-      <div className="flex min-h-0 flex-1 gap-6 p-6">
-        <div className="hidden w-56 shrink-0 flex-col gap-2.5 md:flex">
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-5 w-4/5" />
-          <Skeleton className="h-5 w-3/4" />
-          <Skeleton className="h-5 w-5/6" />
-          <Skeleton className="h-5 w-2/3" />
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-4">
-          <Skeleton className="h-7 w-2/5" />
-          <Skeleton className="h-4 w-3/4" />
-          <Skeleton className="h-4 w-full" />
-          <Skeleton className="h-4 w-5/6" />
-          <Skeleton className="mt-2 h-32 w-full rounded-xl" />
-        </div>
-      </div>
-    </div>
+    typeof r.path === "string" &&
+    typeof r.content === "string" &&
+    !!r.path.trim()
   );
 }
 
+const SubViewFallback = () => (
+  <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
+    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#EAECEF] px-6">
+      <div className="flex items-center gap-2.5">
+        <Skeleton className="size-4 rounded" />
+        <Skeleton className="h-4 w-28" />
+        <Skeleton className="h-4 w-16 rounded-full" />
+      </div>
+      <div className="flex items-center gap-2">
+        <Skeleton className="h-7 w-20 rounded-md" />
+        <Skeleton className="h-7 w-7 rounded-md" />
+      </div>
+    </div>
+    <div className="flex min-h-0 flex-1 gap-6 p-6">
+      <div className="hidden w-56 shrink-0 flex-col gap-2.5 md:flex">
+        {["h-8 w-full", "h-5 w-4/5", "h-5 w-3/4", "h-5 w-5/6", "h-5 w-2/3"].map(
+          (c) => (
+            <Skeleton key={c} className={c} />
+          ),
+        )}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-4">
+        {[
+          "h-7 w-2/5",
+          "h-4 w-3/4",
+          "h-4 w-full",
+          "h-4 w-5/6",
+          "mt-2 h-32 w-full rounded-xl",
+        ].map((c) => (
+          <Skeleton key={c} className={c} />
+        ))}
+      </div>
+    </div>
+  </div>
+);
+
+const ConfirmContent = (p: {
+  title: string;
+  desc: string;
+  cancel: string;
+  ok: string;
+  agent?: string;
+  onOk: () => void;
+}) => (
+  <>
+    <AD.AlertDialogBackdrop />
+    <AD.AlertDialogContent>
+      <AD.AlertDialogTitle>{p.title}</AD.AlertDialogTitle>
+      <AD.AlertDialogDescription>{p.desc}</AD.AlertDialogDescription>
+      <div className="flex justify-end gap-2">
+        <AD.AlertDialogClose>{p.cancel}</AD.AlertDialogClose>
+        <AD.AlertDialogClose
+          value="confirm"
+          destructive
+          data-agent-confirm={p.agent}
+          onClick={p.onOk}
+        >
+          {p.ok}
+        </AD.AlertDialogClose>
+      </div>
+    </AD.AlertDialogContent>
+  </>
+);
+
 interface KnowledgeBaseDetailViewProps {
-  config: ApiConfig;
-  workspace: Workspace | null;
-  kb: KnowledgeBase;
-  kbs: KnowledgeBase[];
-  kbStats?: {
-    pageCount: number;
-    sourceCount: number;
-  };
+  config: T.ApiConfig;
+  workspace: T.Workspace | null;
+  kb: T.KnowledgeBase;
+  kbs: T.KnowledgeBase[];
+  kbStats?: { pageCount: number; sourceCount: number };
   activeView: KbSubView;
   wikiMode: WikiMode;
   searchQuery?: string;
@@ -176,16 +213,8 @@ interface KnowledgeBaseDetailViewProps {
   onSyncAskSession?: (sessionId?: string, replace?: boolean) => void;
   onExpandToCrossKbChat: (kbId: string) => void;
   onOpenGovernanceApiKeys: () => void;
-  onOpenWikiPage: (
-    page: string,
-    section?: string,
-    openProvenance?: boolean,
-  ) => void;
-  onOpenExternalWikiPage?: (
-    kbId: string,
-    page: string,
-    section?: string,
-  ) => void;
+  onOpenWikiPage: (p: string, s?: string, prov?: boolean) => void;
+  onOpenExternalWikiPage?: (kbId: string, p: string, s?: string) => void;
   onNavigateQuality: (feedbackId?: string) => void;
   onNavigateSources: (focusSync?: boolean) => void;
   onOpenExternalKbQuality?: (kbId: string, feedbackId?: string) => void;
@@ -199,673 +228,497 @@ interface KnowledgeBaseDetailViewProps {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
-const MODE_ITEMS = [
-  { value: "hybrid", label: "混合库" },
-  { value: "docs", label: "文档库" },
-  { value: "code", label: "代码库" },
-];
-
-const LANGUAGE_ITEMS = [
-  { value: "zh-CN", label: "简体中文" },
-  { value: "zh-TW", label: "繁體中文" },
-  { value: "en", label: "English" },
-  { value: "ja", label: "日本語" },
-  { value: "ko", label: "한국어" },
-];
-
-const QA_PROFILE_MODE_ITEMS = [
-  { value: "auto", label: "自动" },
-  { value: "code", label: "代码研发" },
-  { value: "docs", label: "文档业务" },
-];
-
-const MAX_PINNED_QUESTIONS = 12;
-
-function getNonEmptyLines(raw: string): string[] {
-  return raw
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-function parsePinnedQuestionsText(raw: string): string[] {
-  return getNonEmptyLines(raw).slice(0, MAX_PINNED_QUESTIONS);
-}
-
-function buildNormalizedQaConfig(draft: {
-  profileMode: KbQaProfileMode;
-  welcomeTitle: string;
-  welcomeSubtitle: string;
-  pinnedQuestionsText: string;
-  autoStarterQuestions: boolean;
-  answerTemplate: string;
-  defaultStrictCitation: boolean;
-  customInstructions: string;
-}): KbQaConfig {
-  const pinnedQuestions = parsePinnedQuestionsText(draft.pinnedQuestionsText);
-  return {
-    profileMode: draft.profileMode,
-    ...(draft.welcomeTitle.trim()
-      ? { welcomeTitle: draft.welcomeTitle.trim() }
-      : {}),
-    ...(draft.welcomeSubtitle.trim()
-      ? { welcomeSubtitle: draft.welcomeSubtitle.trim() }
-      : {}),
-    ...(pinnedQuestions.length > 0 ? { pinnedQuestions } : {}),
-    autoStarterQuestions: draft.autoStarterQuestions,
-    ...(draft.answerTemplate.trim()
-      ? { answerTemplate: draft.answerTemplate.trim() }
-      : {}),
-    defaultStrictCitation: draft.defaultStrictCitation,
-    ...(draft.customInstructions.trim()
-      ? { customInstructions: draft.customInstructions.trim() }
-      : {}),
-  };
-}
-
-function normalizeStoredQaConfig(cfg?: KbQaConfig): KbQaConfig {
-  return buildNormalizedQaConfig({
-    profileMode: cfg?.profileMode ?? "auto",
-    welcomeTitle: cfg?.welcomeTitle ?? "",
-    welcomeSubtitle: cfg?.welcomeSubtitle ?? "",
-    pinnedQuestionsText: (cfg?.pinnedQuestions ?? []).join("\n"),
-    autoStarterQuestions: cfg?.autoStarterQuestions ?? true,
-    answerTemplate: cfg?.answerTemplate ?? "",
-    defaultStrictCitation: cfg?.defaultStrictCitation ?? false,
-    customInstructions: cfg?.customInstructions ?? "",
-  });
-}
-
-function normalizeLanguage(lang: string): string {
-  return LANGUAGE_ITEMS.some((item) => item.value === lang) ? lang : "zh-CN";
-}
-
-export function KnowledgeBaseDetailView({
-  config,
-  workspace,
-  kb,
-  kbs,
-  activeView,
-  wikiMode,
-  searchQuery,
-  requestedPage,
-  requestedSection,
-  openProvenance,
-  focusSync,
-  highlightFeedbackId,
-  requestedSessionId,
-  immersive,
-  onToggleImmersive,
-  onNavigateView,
-  onChangeWikiMode,
-  onSyncSearchQuery,
-  onSyncAskSession,
-  onExpandToCrossKbChat,
-  onOpenGovernanceApiKeys,
-  onOpenWikiPage,
-  onOpenExternalWikiPage,
-  onNavigateQuality,
-  onNavigateSources,
-  onOpenExternalKbQuality,
-  onOpenExternalKbSources,
-  onSyncWikiPath,
-  onOpenFeedbackCountChange,
-  onOpenProposalCountChange,
-  onKbUpdated,
-  onKbDeleted,
-  onBadgesChanged,
-  onNotify,
-}: KnowledgeBaseDetailViewProps) {
+export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
+  const {
+    config,
+    workspace,
+    kb,
+    activeView,
+    wikiMode,
+    onNavigateView,
+    onKbUpdated,
+    onNotify,
+  } = props;
   const { hasPermission } = usePermissions(kb.workspaceId);
-  const canUpdateKb = hasPermission("kb:update");
-  const canDeleteKb = hasPermission("kb:delete");
-  const canWritePages = hasPermission("page:write");
+  const canUpdate = hasPermission("kb:update");
+  const canDelete = hasPermission("kb:delete");
+  const canWrite = hasPermission("page:write");
 
-  const [editName, setEditName] = useState(kb.name);
-  const [editDesc, setEditDesc] = useState(kb.description ?? "");
-  const [editMode, setEditMode] = useState<KnowledgeBaseMode>(kb.mode);
-  const [editLang, setEditLang] = useState(() =>
-    normalizeLanguage(kb.language),
-  );
-  const [protectStablePages, setProtectStablePages] = useState(
-    Boolean(kb.protectStablePages),
-  );
-  const [qaProfileMode, setQaProfileMode] = useState<KbQaProfileMode>(
-    kb.qaConfig?.profileMode ?? "auto",
-  );
-  const [qaWelcomeTitle, setQaWelcomeTitle] = useState(
-    kb.qaConfig?.welcomeTitle ?? "",
-  );
-  const [qaWelcomeSubtitle, setQaWelcomeSubtitle] = useState(
-    kb.qaConfig?.welcomeSubtitle ?? "",
-  );
-  const [qaPinnedText, setQaPinnedText] = useState(
-    (kb.qaConfig?.pinnedQuestions ?? []).join("\n"),
-  );
-  const [qaAutoStarters, setQaAutoStarters] = useState(
-    kb.qaConfig?.autoStarterQuestions ?? true,
-  );
-  const [qaAnswerTemplate, setQaAnswerTemplate] = useState(
-    kb.qaConfig?.answerTemplate ?? "",
-  );
-  const [qaDefaultStrict, setQaDefaultStrict] = useState(
-    kb.qaConfig?.defaultStrictCitation ?? false,
-  );
-  const [qaCustomInstructions, setQaCustomInstructions] = useState(
-    kb.qaConfig?.customInstructions ?? "",
-  );
-  const [advancedQaOpen, setAdvancedQaOpen] = useState(false);
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [reindexing, setReindexing] = useState(false);
-  const [reindexSummary, setReindexSummary] = useState<string | null>(null);
-  const [copiedKbId, setCopiedKbId] = useState(false);
-  const [pendingLeaveView, setPendingLeaveView] = useState<KbSubView | null>(
-    null,
-  );
-  const [pendingCreatePath, setPendingCreatePath] = useState<string | null>(
-    null,
-  );
-  const importFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [importDraft, setImportDraft] = useState<{
-    filename: string;
-    files: ImportOkfFile[];
-  } | null>(null);
-  const [importMode, setImportMode] = useState<ImportOkfBundleMode>("merge");
-  const [importCommitMessage, setImportCommitMessage] = useState("");
-  const [importingOkf, setImportingOkf] = useState(false);
-
-  const prevViewRef = useRef<KbSubView>(activeView);
-  const prevKbIdRef = useRef<string>(kb.id);
-  const bypassDirtyGuardRef = useRef(false);
-
-  const resetDraftToKb = useCallback((source: KnowledgeBase) => {
-    setEditName(source.name);
-    setEditDesc(source.description ?? "");
-    setEditMode(source.mode);
-    setEditLang(normalizeLanguage(source.language));
-    setProtectStablePages(Boolean(source.protectStablePages));
-    setQaProfileMode(source.qaConfig?.profileMode ?? "auto");
-    setQaWelcomeTitle(source.qaConfig?.welcomeTitle ?? "");
-    setQaWelcomeSubtitle(source.qaConfig?.welcomeSubtitle ?? "");
-    setQaPinnedText((source.qaConfig?.pinnedQuestions ?? []).join("\n"));
-    setQaAutoStarters(source.qaConfig?.autoStarterQuestions ?? true);
-    setQaAnswerTemplate(source.qaConfig?.answerTemplate ?? "");
-    setQaDefaultStrict(source.qaConfig?.defaultStrictCitation ?? false);
-    setQaCustomInstructions(source.qaConfig?.customInstructions ?? "");
-  }, []);
-
-  useEffect(() => {
-    resetDraftToKb(kb);
-    setPendingLeaveView(null);
-    setPendingCreatePath(null);
-    setReindexSummary(null);
-  }, [kb, resetDraftToKb]);
-
-  const draftQaConfig = buildNormalizedQaConfig({
-    profileMode: qaProfileMode,
-    welcomeTitle: qaWelcomeTitle,
-    welcomeSubtitle: qaWelcomeSubtitle,
-    pinnedQuestionsText: qaPinnedText,
-    autoStarterQuestions: qaAutoStarters,
-    answerTemplate: qaAnswerTemplate,
-    defaultStrictCitation: qaDefaultStrict,
-    customInstructions: qaCustomInstructions,
+  const [draft, setDraft] = useState(() => toDraft(kb));
+  const [ui, setUi] = useState({
+    advOpen: false,
+    saving: false,
+    reindexing: false,
+    reindexMsg: null as string | null,
+    copiedId: false,
+    leaveView: null as KbSubView | null,
+    createPath: null as string | null,
+    importDraft: null as { filename: string; files: T.ImportOkfFile[] } | null,
+    importMode: "merge" as T.ImportOkfBundleMode,
+    importMsg: "",
+    importing: false,
   });
+  const setU = (p: Partial<typeof ui>) => setUi((s) => ({ ...s, ...p }));
+  const patch = (p: Partial<KbDraft>) => setDraft((d) => ({ ...d, ...p }));
+  const resetDraft = useCallback(() => setDraft(toDraft(kb)), [kb]);
 
-  const storedQaConfig = normalizeStoredQaConfig(kb.qaConfig);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const prevViewRef = useRef(activeView);
+  const prevKbRef = useRef(kb.id);
+  const bypassRef = useRef(false);
 
-  const isDirty =
-    canUpdateKb &&
-    (editName.trim() !== kb.name.trim() ||
-      editDesc.trim() !== (kb.description ?? "").trim() ||
-      editMode !== kb.mode ||
-      editLang !== normalizeLanguage(kb.language) ||
-      protectStablePages !== Boolean(kb.protectStablePages) ||
-      JSON.stringify(draftQaConfig) !== JSON.stringify(storedQaConfig));
+  const guard = useCallback(
+    async (fn: () => Promise<void>, fb: string) => {
+      try {
+        await fn();
+      } catch (e) {
+        onNotify(errMsg(e, fb), "error");
+      }
+    },
+    [onNotify],
+  );
 
   useEffect(() => {
-    if (prevKbIdRef.current !== kb.id) {
-      prevKbIdRef.current = kb.id;
+    setDraft(toDraft(kb));
+    setUi((s) => ({
+      ...s,
+      leaveView: null,
+      createPath: null,
+      reindexMsg: null,
+    }));
+  }, [kb]);
+
+  const draftQa = toQaConfig(draft);
+  const base = toDraft(kb);
+  const isDirty =
+    canUpdate &&
+    (draft.name.trim() !== base.name.trim() ||
+      draft.desc.trim() !== base.desc.trim() ||
+      draft.mode !== base.mode ||
+      draft.lang !== base.lang ||
+      draft.protectStablePages !== base.protectStablePages ||
+      JSON.stringify(draftQa) !== JSON.stringify(toQaConfig(base)));
+
+  useEffect(() => {
+    if (prevKbRef.current !== kb.id) {
+      prevKbRef.current = kb.id;
       prevViewRef.current = activeView;
-      bypassDirtyGuardRef.current = false;
+      bypassRef.current = false;
       return;
     }
-
     if (
       prevViewRef.current === "settings" &&
       activeView !== "settings" &&
       isDirty &&
-      !bypassDirtyGuardRef.current
+      !bypassRef.current
     ) {
-      setPendingLeaveView(activeView);
+      setUi((s) => ({ ...s, leaveView: activeView }));
       onNavigateView("settings");
       return;
     }
-
-    bypassDirtyGuardRef.current = false;
+    bypassRef.current = false;
     prevViewRef.current = activeView;
   }, [activeView, isDirty, kb.id, onNavigateView]);
 
   useEffect(() => {
     if (activeView !== "settings" || !isDirty) return undefined;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
+    const h = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
     };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
   }, [activeView, isDirty]);
 
-  const handleCopyKbId = async () => {
-    try {
-      await navigator.clipboard.writeText(kb.id);
-      setCopiedKbId(true);
-      onNotify("已复制知识库 ID", "success");
-      window.setTimeout(() => setCopiedKbId(false), 1800);
-    } catch {
-      onNotify("复制失败，请检查剪贴板权限", "error");
-    }
-  };
-
-  const handleExport = async () => {
-    try {
-      const bundle = await exportOkf(config, kb.id);
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-        type: "application/json",
+  const saveSettings = useCallback(async () => {
+    if (!canUpdate || !draft.name.trim() || !isDirty || ui.saving) return;
+    setUi((s) => ({ ...s, saving: true }));
+    await guard(async () => {
+      await api.updateKb(config, kb.id, {
+        name: draft.name.trim(),
+        description: draft.desc.trim(),
+        mode: draft.mode,
+        language: draft.lang.trim() || "zh-CN",
+        protectStablePages: draft.protectStablePages,
+        qaConfig: draftQa,
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${kb.slug || kb.id}-kb-export.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      onNotify(`已导出知识包（共 ${bundle.files.length} 个文件）`, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "导出知识包失败", "error");
-    }
-  };
+      await onKbUpdated();
+      onNotify("知识库配置已更新", "success");
+    }, "更新知识库配置失败");
+    setUi((s) => ({ ...s, saving: false }));
+  }, [
+    canUpdate,
+    config,
+    draft,
+    draftQa,
+    guard,
+    isDirty,
+    kb.id,
+    onKbUpdated,
+    onNotify,
+    ui.saving,
+  ]);
 
-  const handleImportFileSelected = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
+  useEffect(() => {
+    if (activeView !== "settings" || !canUpdate) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void saveSettings();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeView, canUpdate, saveSettings]);
+
+  const onCopyId = () =>
+    guard(async () => {
+      await navigator.clipboard.writeText(kb.id);
+      setU({ copiedId: true });
+      onNotify("已复制知识库 ID", "success");
+      window.setTimeout(() => setUi((s) => ({ ...s, copiedId: false })), 1800);
+    }, "复制失败，请检查剪贴板权限");
+
+  const onExport = () =>
+    guard(async () => {
+      const b = await api.exportOkf(config, kb.id);
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(b, null, 2)], { type: "application/json" }),
+      );
+      Object.assign(document.createElement("a"), {
+        href: url,
+        download: `${kb.slug || kb.id}-kb-export.json`,
+      }).click();
+      URL.revokeObjectURL(url);
+      onNotify(`已导出知识包（共 ${b.files.length} 个文件）`, "success");
+    }, "导出知识包失败");
+
+  const onImportFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    try {
-      const rawText = await file.text();
-      const parsed: unknown = JSON.parse(rawText);
-      const rawFiles =
+    void guard(async () => {
+      const parsed: unknown = JSON.parse(await file.text());
+      const raw =
         parsed && typeof parsed === "object" && "files" in parsed
           ? (parsed as { files?: unknown }).files
           : null;
-      if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
-        onNotify("备份文件格式无效：缺少非空 files 数组", "error");
-        return;
-      }
-      const validFiles: ImportOkfFile[] = [];
-      for (const item of rawFiles) {
-        if (
-          item &&
-          typeof item === "object" &&
-          typeof (item as { path?: unknown }).path === "string" &&
-          typeof (item as { content?: unknown }).content === "string" &&
-          (item as { path: string }).path.trim().length > 0
-        ) {
-          validFiles.push({
-            path: (item as { path: string }).path,
-            content: (item as { content: string }).content,
-          });
-        }
-      }
-      if (validFiles.length === 0) {
-        onNotify("备份文件中未解析到有效文档条目", "error");
-        return;
-      }
-      setImportMode("merge");
-      setImportCommitMessage("");
-      setImportDraft({ filename: file.name, files: validFiles });
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "解析 OKF 备份 JSON 失败",
-        "error",
-      );
-    }
+      if (!Array.isArray(raw) || !raw.length)
+        return onNotify("备份文件格式无效：缺少非空 files 数组", "error");
+      const files = raw
+        .filter(isImportFile)
+        .map(({ path, content }) => ({ path, content }));
+      if (!files.length)
+        return onNotify("备份文件中未解析到有效文档条目", "error");
+      setU({
+        importMode: "merge",
+        importMsg: "",
+        importDraft: { filename: file.name, files },
+      });
+    }, "解析 OKF 备份 JSON 失败");
   };
 
-  const handleConfirmImportOkf = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!canWritePages || !importDraft || importingOkf) return;
-    setImportingOkf(true);
-    try {
-      const res = await importOkfBundle(config, kb.id, {
-        files: importDraft.files,
-        mode: importMode,
-        ...(importCommitMessage.trim()
-          ? { commitMessage: importCommitMessage.trim() }
-          : {}),
+  const onConfirmImport = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canWrite || !ui.importDraft || ui.importing) return;
+    setU({ importing: true });
+    await guard(async () => {
+      const res = await api.importOkfBundle(config, kb.id, {
+        files: ui.importDraft!.files,
+        mode: ui.importMode,
+        ...(ui.importMsg.trim() ? { commitMessage: ui.importMsg.trim() } : {}),
       });
-      setImportDraft(null);
-      setImportCommitMessage("");
+      setU({ importDraft: null, importMsg: "" });
       await onKbUpdated();
-      onBadgesChanged();
+      props.onBadgesChanged();
       onNotify(
         res.removedFiles > 0
           ? `已导入 ${res.importedFiles} 个文件，清理 ${res.removedFiles} 个旧文件（共 ${res.pageCount} 篇文档）`
           : `已导入 ${res.importedFiles} 个文件（共 ${res.pageCount} 篇文档）`,
         "success",
       );
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "导入 OKF 备份失败",
-        "error",
-      );
-    } finally {
-      setImportingOkf(false);
-    }
+    }, "导入 OKF 备份失败");
+    setU({ importing: false });
   };
 
-  const saveKbSettings = useCallback(async () => {
-    if (!canUpdateKb || !editName.trim() || !isDirty || savingSettings) return;
-    setSavingSettings(true);
-    try {
-      await updateKb(config, kb.id, {
-        name: editName.trim(),
-        description: editDesc.trim(),
-        mode: editMode,
-        language: editLang.trim() || "zh-CN",
-        protectStablePages,
-        qaConfig: draftQaConfig,
-      });
-      await onKbUpdated();
-      onNotify("知识库配置已更新", "success");
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "更新知识库配置失败",
-        "error",
-      );
-    } finally {
-      setSavingSettings(false);
-    }
-  }, [
-    canUpdateKb,
-    config,
-    draftQaConfig,
-    editDesc,
-    editLang,
-    editMode,
-    editName,
-    isDirty,
-    kb.id,
-    onKbUpdated,
-    onNotify,
-    protectStablePages,
-    savingSettings,
-  ]);
-
-  const handleSaveKbSettings = async (event: React.FormEvent) => {
-    event.preventDefault();
-    await saveKbSettings();
-  };
-
-  useEffect(() => {
-    if (activeView !== "settings" || !canUpdateKb) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        void saveKbSettings();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, canUpdateKb, saveKbSettings]);
-
-  const handleDeleteKb = async () => {
-    try {
-      await deleteKb(config, kb.id);
+  const onDelete = () =>
+    guard(async () => {
+      await api.deleteKb(config, kb.id);
       onNotify(`已删除知识库「${kb.name}」`, "info");
-      await onKbDeleted();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "删除知识库失败", "error");
-    }
+      await props.onKbDeleted();
+    }, "删除知识库失败");
+
+  const onReindex = async () => {
+    if (!canWrite || ui.reindexing) return;
+    setU({ reindexing: true });
+    await guard(async () => {
+      const r = await api.reindexKnowledgeBase(config, kb.id);
+      const msg = r.hybridEnabled
+        ? `已重建 ${r.sectionCount} 个章节索引与 ${r.embeddingCount} 条向量`
+        : `已重建 ${r.pageCount} 篇文档、${r.sectionCount} 个章节索引`;
+      setU({ reindexMsg: msg });
+      onNotify(msg, "success");
+    }, "重建索引失败");
+    setU({ reindexing: false });
   };
 
-  const handleReindex = async () => {
-    if (!canWritePages || reindexing) return;
-    setReindexing(true);
-    try {
-      const res = await reindexKnowledgeBase(config, kb.id);
-      const summary = res.hybridEnabled
-        ? `已重建 ${res.sectionCount} 个章节索引与 ${res.embeddingCount} 条向量`
-        : `已重建 ${res.pageCount} 篇文档、${res.sectionCount} 个章节索引`;
-      setReindexSummary(summary);
-      onNotify(summary, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "重建索引失败", "error");
-    } finally {
-      setReindexing(false);
-    }
-  };
+  const wrap = (key: string, label: string, node: ReactNode) => (
+    <ErrorBoundary resetKey={`${key}:${kb.id}`} label={label}>
+      <Suspense fallback={<SubViewFallback />}>{node}</Suspense>
+    </ErrorBoundary>
+  );
+  const shared = { config, kb, onNotify };
 
   if (activeView === "wiki") {
-    const wikiModeSwitcher = (
-      <SegmentedControl
+    const sw = (
+      <SC.SegmentedControl
         aria-label="切换知识文档视图"
         value={wikiMode}
-        onValueChange={(val) => {
-          if (val === "docs" || val === "search" || val === "graph") {
-            onChangeWikiMode(val);
-          }
-        }}
+        onValueChange={(v) =>
+          (v === "docs" || v === "search" || v === "graph") &&
+          props.onChangeWikiMode(v)
+        }
       >
-        <SegmentedControlItem value="docs">
-          <BookOpen size={12.5} aria-hidden="true" />
-          文档
-        </SegmentedControlItem>
-        <SegmentedControlItem value="search">
-          <Search size={12.5} aria-hidden="true" />
-          检索
-        </SegmentedControlItem>
-        <SegmentedControlItem value="graph">
-          <Network size={12.5} aria-hidden="true" />
-          图谱
-        </SegmentedControlItem>
-      </SegmentedControl>
+        {WIKI_MODES.map(([val, Icon, lbl]) => (
+          <SC.SegmentedControlItem key={val} value={val}>
+            <Icon size={12.5} aria-hidden />
+            {lbl}
+          </SC.SegmentedControlItem>
+        ))}
+      </SC.SegmentedControl>
     );
-
-    if (wikiMode === "graph") {
-      return (
-        <ErrorBoundary resetKey={`graph:${kb.id}`} label="知识图谱">
-          <Suspense fallback={<SubViewFallback />}>
-            <GraphView
-              key={kb.id}
-              config={config}
-              kb={kb}
-              modeSwitcher={wikiModeSwitcher}
-              onOpenInWiki={(pagePath, section) =>
-                onOpenWikiPage(pagePath, section)
-              }
-              onNotify={onNotify}
-            />
-          </Suspense>
-        </ErrorBoundary>
+    if (wikiMode === "graph")
+      return wrap(
+        "graph",
+        "知识图谱",
+        <GraphView
+          key={kb.id}
+          {...shared}
+          modeSwitcher={sw}
+          onOpenInWiki={props.onOpenWikiPage}
+        />,
       );
-    }
-
-    if (wikiMode === "search") {
-      return (
-        <ErrorBoundary resetKey={`search:${kb.id}`} label="知识检索">
-          <Suspense fallback={<SubViewFallback />}>
-            <KbSearchLabView
-              key={kb.id}
-              config={config}
-              workspace={workspace}
-              kb={kb}
-              initialQuery={searchQuery}
-              modeSwitcher={wikiModeSwitcher}
-              onQueryExecuted={onSyncSearchQuery}
-              onOpenInWiki={(pagePath, section) =>
-                onOpenWikiPage(pagePath, section)
-              }
-            />
-          </Suspense>
-        </ErrorBoundary>
+    if (wikiMode === "search")
+      return wrap(
+        "search",
+        "知识检索",
+        <KbSearchLabView
+          key={kb.id}
+          config={config}
+          workspace={workspace}
+          kb={kb}
+          initialQuery={props.searchQuery}
+          modeSwitcher={sw}
+          onQueryExecuted={props.onSyncSearchQuery}
+          onOpenInWiki={props.onOpenWikiPage}
+        />,
       );
-    }
-
-    return (
-      <ErrorBoundary resetKey={`wiki:${kb.id}`} label="知识文档">
-        <Suspense fallback={<SubViewFallback />}>
-          <WikiView
-            key={kb.id}
-            config={config}
-            kb={kb}
-            requestedPath={requestedPage}
-            requestedSection={requestedSection}
-            initialCreatePath={pendingCreatePath}
-            onInitialCreatePathConsumed={() => setPendingCreatePath(null)}
-            openProvenance={openProvenance}
-            modeSwitcher={!immersive ? wikiModeSwitcher : undefined}
-            immersive={immersive}
-            onToggleImmersive={onToggleImmersive}
-            onPathChange={onSyncWikiPath}
-            onSearchFullText={(query) => onChangeWikiMode("search", query)}
-            onNotify={onNotify}
-          />
-        </Suspense>
-      </ErrorBoundary>
+    return wrap(
+      "wiki",
+      "知识文档",
+      <WikiView
+        key={kb.id}
+        {...shared}
+        requestedPath={props.requestedPage}
+        requestedSection={props.requestedSection}
+        initialCreatePath={ui.createPath}
+        onInitialCreatePathConsumed={() => setU({ createPath: null })}
+        openProvenance={props.openProvenance}
+        modeSwitcher={!props.immersive ? sw : undefined}
+        immersive={props.immersive}
+        onToggleImmersive={props.onToggleImmersive}
+        onPathChange={props.onSyncWikiPath}
+        onSearchFullText={(q) => props.onChangeWikiMode("search", q)}
+      />,
     );
   }
 
-  if (activeView === "ask") {
-    return (
-      <ErrorBoundary resetKey={`ask:${kb.id}`} label="智能问答">
-        <Suspense fallback={<SubViewFallback />}>
-          <CrossKbChatView
-            key={kb.id}
-            config={config}
-            workspace={workspace}
-            kbs={kbs}
-            lockedKbId={kb.id}
-            requestedKbId={kb.id}
-            requestedSessionId={requestedSessionId}
-            onSyncChatRoute={(next, replace) =>
-              onSyncAskSession?.(next.sessionId, replace)
-            }
-            onExpandToCrossKb={onExpandToCrossKbChat}
-            onJumpToCitation={(targetKbId, page, section) => {
-              if (targetKbId === kb.id) {
-                onOpenWikiPage(page, section);
-              } else {
-                onOpenExternalWikiPage?.(targetKbId, page, section);
-              }
-            }}
-            onJumpToKbJobs={(targetKbId, feedbackId) => {
-              if (targetKbId === kb.id) {
-                onNavigateQuality(feedbackId);
-              } else {
-                onOpenExternalKbQuality?.(targetKbId, feedbackId);
-              }
-            }}
-            onJumpToKbSources={(targetKbId) => {
-              if (targetKbId === kb.id) {
-                onNavigateSources();
-              } else {
-                onOpenExternalKbSources?.(targetKbId);
-              }
-            }}
-            onNotify={onNotify}
-          />
-        </Suspense>
-      </ErrorBoundary>
+  if (activeView === "ask")
+    return wrap(
+      "ask",
+      "智能问答",
+      <CrossKbChatView
+        key={kb.id}
+        config={config}
+        workspace={workspace}
+        kbs={props.kbs}
+        lockedKbId={kb.id}
+        requestedKbId={kb.id}
+        requestedSessionId={props.requestedSessionId}
+        onSyncChatRoute={(n, r) => props.onSyncAskSession?.(n.sessionId, r)}
+        onExpandToCrossKb={props.onExpandToCrossKbChat}
+        onJumpToCitation={(id, p, s) =>
+          id === kb.id
+            ? props.onOpenWikiPage(p, s)
+            : props.onOpenExternalWikiPage?.(id, p, s)
+        }
+        onJumpToKbJobs={(id, f) =>
+          id === kb.id
+            ? props.onNavigateQuality(f)
+            : props.onOpenExternalKbQuality?.(id, f)
+        }
+        onJumpToKbSources={(id) =>
+          id === kb.id
+            ? props.onNavigateSources()
+            : props.onOpenExternalKbSources?.(id)
+        }
+        onNotify={onNotify}
+      />,
     );
-  }
 
   if (activeView === "sources" || activeView === "quality") {
-    return (
-      <ErrorBoundary
-        resetKey={`${activeView}:${kb.id}`}
-        label={activeView === "sources" ? "资料接入" : "更新与质量"}
+    const openProv = (p: string, prov?: boolean) =>
+      props.onOpenWikiPage(p, undefined, prov);
+    return wrap(
+      activeView,
+      activeView === "sources" ? "资料接入" : "更新与质量",
+      <SourcesJobsView
+        key={kb.id}
+        {...shared}
+        section={activeView}
+        focusSync={activeView === "sources" ? props.focusSync : undefined}
+        highlightFeedbackId={
+          activeView === "quality" ? (props.highlightFeedbackId ?? null) : null
+        }
+        onNavigateSection={(n) =>
+          (n === "sources" || n === "quality") && onNavigateView(n)
+        }
+        onNavigateQuality={props.onNavigateQuality}
+        onOpenInWiki={openProv}
+        onNavigateWiki={openProv}
+        onCreatePageFromLint={(p) => {
+          setU({ createPath: p });
+          onNavigateView("wiki");
+          props.onChangeWikiMode("docs");
+        }}
+        onKbUpdated={() => void onKbUpdated()}
+        onBadgesChanged={props.onBadgesChanged}
+        onOpenFeedbackCountChange={props.onOpenFeedbackCountChange}
+        onOpenProposalCountChange={props.onOpenProposalCountChange}
+      />,
+    );
+  }
+
+  if (activeView === "integrations")
+    return wrap(
+      "integrations",
+      "API 与 MCP",
+      <KbIntegrationsView
+        key={kb.id}
+        {...shared}
+        workspace={workspace}
+        onOpenApiKeys={props.onOpenGovernanceApiKeys}
+      />,
+    );
+
+  const selRow = (
+    label: string,
+    items: Array<{ value: string; label: string }>,
+    val: string,
+    set: (v: string) => void,
+  ) => (
+    <Row label={label}>
+      <Sel.Select
+        items={items}
+        value={val}
+        disabled={!canUpdate}
+        onValueChange={(v) => typeof v === "string" && v && set(v)}
       >
-        <Suspense fallback={<SubViewFallback />}>
-          <SourcesJobsView
-            key={kb.id}
-            config={config}
-            kb={kb}
-            section={activeView}
-            focusSync={activeView === "sources" ? focusSync : undefined}
-            highlightFeedbackId={
-              activeView === "quality" ? (highlightFeedbackId ?? null) : null
-            }
-            onNavigateSection={(next) => {
-              if (next === "sources" || next === "quality") {
-                onNavigateView(next);
-              }
-            }}
-            onNavigateQuality={() => onNavigateQuality()}
-            onOpenInWiki={(pagePath: string, openProv?: boolean) =>
-              onOpenWikiPage(pagePath, undefined, openProv)
-            }
-            onNavigateWiki={(pagePath: string, openProv?: boolean) =>
-              onOpenWikiPage(pagePath, undefined, openProv)
-            }
-            onCreatePageFromLint={(targetPath: string) => {
-              setPendingCreatePath(targetPath);
-              onNavigateView("wiki");
-              onChangeWikiMode("docs");
-            }}
-            onKbUpdated={() => void onKbUpdated()}
-            onBadgesChanged={onBadgesChanged}
-            onOpenFeedbackCountChange={onOpenFeedbackCountChange}
-            onOpenProposalCountChange={onOpenProposalCountChange}
-            onNotify={onNotify}
-          />
-        </Suspense>
-      </ErrorBoundary>
-    );
-  }
+        <Sel.SelectTrigger aria-label={label} className="max-w-[260px]">
+          <Sel.SelectValue />
+        </Sel.SelectTrigger>
+        <Sel.SelectContent>
+          {items.map((i) => (
+            <Sel.SelectItem key={i.value} value={i.value}>
+              {i.label}
+            </Sel.SelectItem>
+          ))}
+        </Sel.SelectContent>
+      </Sel.Select>
+    </Row>
+  );
+  const txtRow = (
+    k: "name" | "welcomeTitle" | "welcomeSubtitle",
+    label: string,
+    req?: boolean,
+    ph?: string,
+  ) => (
+    <Row label={label}>
+      <Input
+        aria-label={label}
+        value={draft[k]}
+        onValueChange={(v) => patch({ [k]: v })}
+        disabled={!canUpdate}
+        required={req}
+        placeholder={ph}
+      />
+    </Row>
+  );
+  const areaRow = (
+    k: "desc" | "answerTemplate" | "customInstructions",
+    label: string,
+    ph: string,
+  ) => (
+    <Row label={label} align="start">
+      <Textarea
+        aria-label={label}
+        rows={3}
+        value={draft[k]}
+        onValueChange={(v) => patch({ [k]: v })}
+        disabled={!canUpdate}
+        placeholder={ph}
+      />
+    </Row>
+  );
+  const swRow = (
+    k: "protectStablePages" | "autoStarters" | "defaultStrict",
+    label: string,
+    desc?: string,
+  ) => (
+    <Row label={label} description={desc}>
+      <Switch
+        checked={draft[k]}
+        onCheckedChange={(v) => patch({ [k]: v })}
+        disabled={!canUpdate}
+        aria-label={label}
+      />
+    </Row>
+  );
 
-  if (activeView === "integrations") {
-    return (
-      <ErrorBoundary resetKey={`integrations:${kb.id}`} label="API 与 MCP">
-        <Suspense fallback={<SubViewFallback />}>
-          <KbIntegrationsView
-            key={kb.id}
-            config={config}
-            workspace={workspace}
-            kb={kb}
-            onOpenApiKeys={onOpenGovernanceApiKeys}
-            onNotify={onNotify}
-          />
-        </Suspense>
-      </ErrorBoundary>
-    );
-  }
-
-  const pinnedLineCount = getNonEmptyLines(qaPinnedText).length;
-  const configuredAdvancedCount = [
-    pinnedLineCount > 0,
-    qaAnswerTemplate.trim().length > 0,
-    qaCustomInstructions.trim().length > 0,
+  const pinnedCount = nonEmpty(draft.pinnedText).length;
+  const advCount = [
+    pinnedCount > 0,
+    draft.answerTemplate.trim(),
+    draft.customInstructions.trim(),
   ].filter(Boolean).length;
+  const onLeave = () => {
+    const t = ui.leaveView;
+    setU({ leaveView: null });
+    resetDraft();
+    if (t) {
+      bypassRef.current = true;
+      onNavigateView(t);
+    }
+  };
 
   return (
-    <PageShell>
-      <PageHeader
-        icon={<Settings size={16} />}
+    <P.PageShell>
+      <P.PageHeader
+        icon={<L.Settings size={16} />}
         title="知识库设置"
         meta={
           <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
         }
         actions={
-          canUpdateKb ? (
+          canUpdate ? (
             isDirty ? (
               <>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={savingSettings}
-                  onClick={() => resetDraftToKb(kb)}
+                  disabled={ui.saving}
+                  onClick={resetDraft}
                 >
                   放弃
                 </Button>
@@ -873,9 +726,9 @@ export function KnowledgeBaseDetailView({
                   type="submit"
                   form="kb-settings-form"
                   size="sm"
-                  disabled={savingSettings || !editName.trim()}
+                  disabled={ui.saving || !draft.name.trim()}
                 >
-                  {savingSettings ? "保存中..." : "保存修改"}
+                  {ui.saving ? "保存中..." : "保存修改"}
                 </Button>
               </>
             ) : undefined
@@ -884,95 +737,36 @@ export function KnowledgeBaseDetailView({
           )
         }
       />
-
-      <PageSettingBody>
+      <P.PageSettingBody>
         <form
           id="kb-settings-form"
           className="flex flex-col gap-9"
-          onSubmit={handleSaveKbSettings}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveSettings();
+          }}
         >
-          <PageSettingSection title="基本信息">
-            <PageSettingRow label="名称">
-              <Input
-                aria-label="名称"
-                value={editName}
-                onValueChange={setEditName}
-                disabled={!canUpdateKb}
-                required
-              />
-            </PageSettingRow>
-
-            <PageSettingRow label="类型">
-              <Select
-                items={MODE_ITEMS}
-                value={editMode}
-                disabled={!canUpdateKb}
-                onValueChange={(val) => {
-                  if (val === "hybrid" || val === "docs" || val === "code") {
-                    setEditMode(val);
-                  }
-                }}
-              >
-                <SelectTrigger aria-label="类型" className="max-w-[260px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {MODE_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </PageSettingRow>
-
-            <PageSettingRow label="默认语言">
-              <Select
-                items={LANGUAGE_ITEMS}
-                value={editLang}
-                disabled={!canUpdateKb}
-                onValueChange={(val) => {
-                  if (typeof val === "string" && val) setEditLang(val);
-                }}
-              >
-                <SelectTrigger aria-label="默认语言" className="max-w-[260px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {LANGUAGE_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </PageSettingRow>
-
-            <PageSettingRow label="简介" align="start">
-              <Textarea
-                aria-label="简介"
-                rows={3}
-                value={editDesc}
-                onValueChange={setEditDesc}
-                disabled={!canUpdateKb}
-                placeholder="简要描述知识库覆盖范围..."
-              />
-            </PageSettingRow>
-
-            <PageSettingRow
-              label="稳定文档主干保护"
-              description="开启后，Agent 修改已确认文档需经提案审批"
-            >
-              <Switch
-                checked={protectStablePages}
-                onCheckedChange={setProtectStablePages}
-                disabled={!canUpdateKb}
-                aria-label="稳定文档主干保护"
-              />
-            </PageSettingRow>
-
-            {canWritePages && (
-              <PageSettingRow
+          <Section title="基本信息">
+            {txtRow("name", "名称", true)}
+            {selRow(
+              "类型",
+              MODE_ITEMS,
+              draft.mode,
+              (v) =>
+                (v === "hybrid" || v === "docs" || v === "code") &&
+                patch({ mode: v as T.KnowledgeBaseMode }),
+            )}
+            {selRow("默认语言", LANG_ITEMS, draft.lang, (lang) =>
+              patch({ lang }),
+            )}
+            {areaRow("desc", "简介", "简要描述知识库覆盖范围...")}
+            {swRow(
+              "protectStablePages",
+              "稳定文档主干保护",
+              "开启后，Agent 修改已确认文档需经提案审批",
+            )}
+            {canWrite && (
+              <Row
                 label="检索与向量索引"
                 description="重建全部 OKF 章节与原文的检索及向量索引（开启或切换向量模型后执行）"
               >
@@ -981,112 +775,64 @@ export function KnowledgeBaseDetailView({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={reindexing}
-                    onClick={() => void handleReindex()}
+                    disabled={ui.reindexing}
+                    onClick={() => void onReindex()}
                   >
-                    {reindexing ? "重建中…" : "重建索引"}
+                    {ui.reindexing ? "重建中…" : "重建索引"}
                   </Button>
-                  {reindexSummary && (
+                  {ui.reindexMsg && (
                     <span className="text-[12px] text-[#6B7280]">
-                      {reindexSummary}
+                      {ui.reindexMsg}
                     </span>
                   )}
                 </div>
-              </PageSettingRow>
+              </Row>
             )}
-          </PageSettingSection>
+          </Section>
 
-          <PageSettingSection title="问答配置">
-            <PageSettingRow label="问答场景">
-              <Select
-                items={QA_PROFILE_MODE_ITEMS}
-                value={qaProfileMode}
-                disabled={!canUpdateKb}
-                onValueChange={(val) => {
-                  if (val === "auto" || val === "code" || val === "docs") {
-                    setQaProfileMode(val);
-                  }
-                }}
-              >
-                <SelectTrigger aria-label="问答场景" className="max-w-[260px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {QA_PROFILE_MODE_ITEMS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </PageSettingRow>
-
-            <PageSettingRow label="欢迎标题">
-              <Input
-                aria-label="欢迎标题"
-                value={qaWelcomeTitle}
-                onValueChange={setQaWelcomeTitle}
-                disabled={!canUpdateKb}
-                placeholder="留空则按场景自动生成"
-              />
-            </PageSettingRow>
-
-            <PageSettingRow label="欢迎副标题">
-              <Input
-                aria-label="欢迎副标题"
-                value={qaWelcomeSubtitle}
-                onValueChange={setQaWelcomeSubtitle}
-                disabled={!canUpdateKb}
-                placeholder="留空则按场景自动生成"
-              />
-            </PageSettingRow>
-
-            <PageSettingRow label="自动推荐提问">
-              <Switch
-                checked={qaAutoStarters}
-                onCheckedChange={setQaAutoStarters}
-                disabled={!canUpdateKb}
-                aria-label="自动推荐提问"
-              />
-            </PageSettingRow>
-
-            <PageSettingRow
-              label="严格引用模式"
-              description="依据不足时明确拒答"
-            >
-              <Switch
-                checked={qaDefaultStrict}
-                onCheckedChange={setQaDefaultStrict}
-                disabled={!canUpdateKb}
-                aria-label="严格引用模式"
-              />
-            </PageSettingRow>
-
+          <Section title="问答配置">
+            {selRow(
+              "问答场景",
+              QA_MODES,
+              draft.profileMode,
+              (v) =>
+                (v === "auto" || v === "code" || v === "docs") &&
+                patch({ profileMode: v }),
+            )}
+            {txtRow("welcomeTitle", "欢迎标题", false, "留空则按场景自动生成")}
+            {txtRow(
+              "welcomeSubtitle",
+              "欢迎副标题",
+              false,
+              "留空则按场景自动生成",
+            )}
+            {swRow("autoStarters", "自动推荐提问")}
+            {swRow("defaultStrict", "严格引用模式", "依据不足时明确拒答")}
             <div className="pt-4">
-              <Collapsible
-                open={advancedQaOpen}
-                onOpenChange={setAdvancedQaOpen}
+              <Col.Collapsible
+                open={ui.advOpen}
+                onOpenChange={(advOpen) => setU({ advOpen })}
               >
-                <CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-[#0F0F10]">
+                <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[13px] font-medium text-[#0F0F10]">
                   <span className="flex items-center gap-2">
-                    <ChevronDown
+                    <L.ChevronDown
                       size={14}
                       className={cn(
                         "shrink-0 text-[#6B7280] transition-transform duration-150",
-                        !advancedQaOpen && "-rotate-90",
+                        !ui.advOpen && "-rotate-90",
                       )}
-                      aria-hidden="true"
+                      aria-hidden
                     />
                     <span>自定义提示与固定提问</span>
                   </span>
-                  {configuredAdvancedCount > 0 && (
+                  {advCount > 0 && (
                     <span className="font-mono text-[12px] font-normal tabular-nums text-[#6B7280]">
-                      已配置 {configuredAdvancedCount} 项
+                      已配置 {advCount} 项
                     </span>
                   )}
-                </CollapsibleTrigger>
-                <CollapsibleContent className="px-4 py-1">
-                  <PageSettingRow
+                </Col.CollapsibleTrigger>
+                <Col.CollapsibleContent className="px-4 py-1">
+                  <Row
                     label="固定提问"
                     description="每行一条，最多 12 条"
                     align="start"
@@ -1095,62 +841,50 @@ export function KnowledgeBaseDetailView({
                       <Textarea
                         aria-label="固定提问"
                         rows={3}
-                        value={qaPinnedText}
-                        onValueChange={setQaPinnedText}
-                        disabled={!canUpdateKb}
+                        value={draft.pinnedText}
+                        onValueChange={(pinnedText) => patch({ pinnedText })}
+                        disabled={!canUpdate}
                         placeholder={
                           "梳理核心调用链路与鉴权流程\n总结常见故障排查步骤"
                         }
                       />
                       <div className="flex items-center justify-end gap-2 text-[11.5px]">
-                        {pinnedLineCount > MAX_PINNED_QUESTIONS && (
+                        {pinnedCount > MAX_PINNED && (
                           <span className="font-medium text-[#B42318]">
-                            超出 {MAX_PINNED_QUESTIONS} 条将自动截断
+                            超出 {MAX_PINNED} 条将自动截断
                           </span>
                         )}
                         <span
                           className={cn(
                             "font-mono tabular-nums",
-                            pinnedLineCount > MAX_PINNED_QUESTIONS
+                            pinnedCount > MAX_PINNED
                               ? "font-semibold text-[#B42318]"
                               : "text-[#6B7280]",
                           )}
                         >
-                          {pinnedLineCount}/{MAX_PINNED_QUESTIONS}
+                          {pinnedCount}/{MAX_PINNED}
                         </span>
                       </div>
                     </div>
-                  </PageSettingRow>
-
-                  <PageSettingRow label="回答格式" align="start">
-                    <Textarea
-                      aria-label="回答格式"
-                      rows={3}
-                      value={qaAnswerTemplate}
-                      onValueChange={setQaAnswerTemplate}
-                      disabled={!canUpdateKb}
-                      placeholder="例如：先给结论，再按步骤列出要点并标注引用"
-                    />
-                  </PageSettingRow>
-
-                  <PageSettingRow label="附加指令" align="start">
-                    <Textarea
-                      aria-label="附加指令"
-                      rows={3}
-                      value={qaCustomInstructions}
-                      onValueChange={setQaCustomInstructions}
-                      disabled={!canUpdateKb}
-                      placeholder="例如：涉及金额与风控规则时注明生效版本"
-                    />
-                  </PageSettingRow>
-                </CollapsibleContent>
-              </Collapsible>
+                  </Row>
+                  {areaRow(
+                    "answerTemplate",
+                    "回答格式",
+                    "例如：先给结论，再按步骤列出要点并标注引用",
+                  )}
+                  {areaRow(
+                    "customInstructions",
+                    "附加指令",
+                    "例如：涉及金额与风控规则时注明生效版本",
+                  )}
+                </Col.CollapsibleContent>
+              </Col.Collapsible>
             </div>
-          </PageSettingSection>
+          </Section>
         </form>
 
-        <PageSettingSection title="数据与导出">
-          <PageSettingRow label="知识库 ID">
+        <Section title="数据与导出">
+          <Row label="知识库 ID">
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5">
               <code className="truncate font-mono text-[12.5px] text-[#0F0F10]">
                 {kb.id}
@@ -1159,126 +893,97 @@ export function KnowledgeBaseDetailView({
                 variant="outline"
                 size="xs"
                 className="shrink-0 bg-white"
-                onClick={() => void handleCopyKbId()}
+                onClick={() => void onCopyId()}
               >
-                {copiedKbId ? (
-                  <>
-                    <Check
-                      size={12}
-                      className="text-[#00C352]"
-                      aria-hidden="true"
-                    />
-                    已复制
-                  </>
+                {ui.copiedId ? (
+                  <L.Check size={12} className="text-[#00C352]" aria-hidden />
                 ) : (
-                  <>
-                    <Copy size={12} aria-hidden="true" />
-                    复制
-                  </>
+                  <L.Copy size={12} aria-hidden />
                 )}
+                {ui.copiedId ? "已复制" : "复制"}
               </Button>
             </div>
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="OKF 知识包备份"
-            description="导出或导入标准 JSON 归档"
-          >
+          </Row>
+          <Row label="OKF 知识包备份" description="导出或导入标准 JSON 归档">
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void handleExport()}
+                onClick={() => void onExport()}
               >
-                <Download size={13} aria-hidden="true" />
+                <L.Download size={13} aria-hidden />
                 导出 OKF 备份
               </Button>
-              {canWritePages && (
+              {canWrite && (
                 <>
                   <input
-                    ref={importFileInputRef}
+                    ref={fileRef}
                     type="file"
                     accept=".json,application/json"
                     aria-label="选择 OKF 备份 JSON 文件"
                     className="sr-only"
-                    onChange={(e) => void handleImportFileSelected(e)}
+                    onChange={onImportFile}
                   />
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => importFileInputRef.current?.click()}
+                    onClick={() => fileRef.current?.click()}
                   >
-                    <Upload size={13} aria-hidden="true" />
+                    <L.Upload size={13} aria-hidden />
                     导入 OKF 备份
                   </Button>
                 </>
               )}
             </div>
-          </PageSettingRow>
-        </PageSettingSection>
+          </Row>
+        </Section>
 
-        {canDeleteKb && (
-          <PageSettingSection title="危险操作">
-            <PageSettingRow
+        {canDelete && (
+          <Section title="危险操作">
+            <Row
               label="删除知识库"
               description="永久删除全部文档与资料，不可撤销"
             >
-              <AlertDialog>
-                <AlertDialogTrigger
+              <AD.AlertDialog>
+                <AD.AlertDialogTrigger
                   className={cn(
-                    buttonVariants({
-                      variant: "destructive",
-                      size: "sm",
-                    }),
+                    buttonVariants({ variant: "destructive", size: "sm" }),
                   )}
                 >
-                  <Trash2 size={13} aria-hidden="true" />
+                  <L.Trash2 size={13} aria-hidden />
                   删除知识库
-                </AlertDialogTrigger>
-                <AlertDialogBackdrop />
-                <AlertDialogContent>
-                  <AlertDialogTitle>确认删除「{kb.name}」？</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    此操作不可撤销，将永久删除该知识库内的全部文档与资料。
-                  </AlertDialogDescription>
-                  <div className="flex justify-end gap-2">
-                    <AlertDialogClose>取消</AlertDialogClose>
-                    <AlertDialogClose
-                      value="confirm"
-                      destructive
-                      data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
-                      onClick={() => void handleDeleteKb()}
-                    >
-                      确认删除
-                    </AlertDialogClose>
-                  </div>
-                </AlertDialogContent>
-              </AlertDialog>
-            </PageSettingRow>
-          </PageSettingSection>
+                </AD.AlertDialogTrigger>
+                <ConfirmContent
+                  title={`确认删除「${kb.name}」？`}
+                  desc="此操作不可撤销，将永久删除该知识库内的全部文档与资料。"
+                  cancel="取消"
+                  ok="确认删除"
+                  agent={`永久删除知识库 ${kb.name} 并返回知识库列表`}
+                  onOk={() => void onDelete()}
+                />
+              </AD.AlertDialog>
+            </Row>
+          </Section>
         )}
-      </PageSettingBody>
+      </P.PageSettingBody>
 
-      <Dialog
-        open={importDraft !== null}
-        onOpenChange={(open) => {
-          if (!open && !importingOkf) {
-            setImportDraft(null);
-            setImportCommitMessage("");
-          }
-        }}
+      <Dlg.Dialog
+        open={ui.importDraft !== null}
+        onOpenChange={(o) =>
+          !o && !ui.importing && setU({ importDraft: null, importMsg: "" })
+        }
       >
-        <DialogBackdrop />
-        <DialogContent className="max-w-md">
+        <Dlg.DialogBackdrop />
+        <Dlg.DialogContent className="max-w-md">
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <DialogTitle>导入 OKF 备份</DialogTitle>
-              <DialogDescription>
-                {importDraft?.filename ?? ""} · 共{" "}
-                {importDraft?.files.length ?? 0} 个文件
-              </DialogDescription>
+              <Dlg.DialogTitle>导入 OKF 备份</Dlg.DialogTitle>
+              <Dlg.DialogDescription>
+                {ui.importDraft?.filename ?? ""} · 共{" "}
+                {ui.importDraft?.files.length ?? 0} 个文件
+              </Dlg.DialogDescription>
             </div>
-            <DialogClose
+            <Dlg.DialogClose
               render={
                 <Button
                   variant="ghost"
@@ -1288,114 +993,83 @@ export function KnowledgeBaseDetailView({
                 />
               }
             >
-              <X size={15} aria-hidden="true" />
-            </DialogClose>
+              <L.X size={15} aria-hidden />
+            </Dlg.DialogClose>
           </div>
-
-          <form
-            className="flex flex-col gap-3.5"
-            onSubmit={handleConfirmImportOkf}
-          >
+          <form className="flex flex-col gap-3.5" onSubmit={onConfirmImport}>
             <Field name="importMode">
               <FieldLabel>导入模式</FieldLabel>
-              <SegmentedControl
+              <SC.SegmentedControl
                 aria-label="选择 OKF 导入模式"
-                value={importMode}
-                onValueChange={(val) => {
-                  if (val === "merge" || val === "replace") {
-                    setImportMode(val);
-                  }
-                }}
+                value={ui.importMode}
+                onValueChange={(v) =>
+                  (v === "merge" || v === "replace") && setU({ importMode: v })
+                }
               >
-                <SegmentedControlItem value="merge">
+                <SC.SegmentedControlItem value="merge">
                   合并导入
-                </SegmentedControlItem>
-                <SegmentedControlItem value="replace">
+                </SC.SegmentedControlItem>
+                <SC.SegmentedControlItem value="replace">
                   覆盖替换
-                </SegmentedControlItem>
-              </SegmentedControl>
+                </SC.SegmentedControlItem>
+              </SC.SegmentedControl>
             </Field>
-
             <p className="m-0 text-[12px] leading-relaxed text-[#6B7280]">
-              {importMode === "merge"
+              {ui.importMode === "merge"
                 ? "仅新增或更新备份中包含的文档，保留知识库内其他现有文档。"
                 : "将删除知识库中未包含在本次备份内的现有文档，并以备份内容为准重建索引。"}
             </p>
-
             <Field name="importCommitMessage">
               <FieldLabel>提交说明（可选）</FieldLabel>
               <Input
-                value={importCommitMessage}
-                disabled={importingOkf}
-                onValueChange={setImportCommitMessage}
+                value={ui.importMsg}
+                disabled={ui.importing}
+                onValueChange={(importMsg) => setU({ importMsg })}
                 placeholder="留空则自动记录导入文件数量"
               />
             </Field>
-
             <div className="mt-1 flex justify-end gap-2">
-              <DialogClose
+              <Dlg.DialogClose
                 render={
-                  <Button variant="ghost" size="sm" disabled={importingOkf} />
+                  <Button variant="ghost" size="sm" disabled={ui.importing} />
                 }
               >
                 取消
-              </DialogClose>
+              </Dlg.DialogClose>
               <Button
                 type="submit"
                 size="sm"
-                variant={importMode === "replace" ? "destructive" : "default"}
-                disabled={importingOkf}
+                variant={
+                  ui.importMode === "replace" ? "destructive" : "default"
+                }
+                disabled={ui.importing}
               >
-                {importingOkf && (
-                  <Loader2
-                    size={12}
-                    className="animate-spin"
-                    aria-hidden="true"
-                  />
+                {ui.importing && (
+                  <L.Loader2 size={12} className="animate-spin" aria-hidden />
                 )}
-                {importingOkf
+                {ui.importing
                   ? "导入中..."
-                  : importMode === "replace"
+                  : ui.importMode === "replace"
                     ? "确认覆盖替换"
                     : "确认合并导入"}
               </Button>
             </div>
           </form>
-        </DialogContent>
-      </Dialog>
+        </Dlg.DialogContent>
+      </Dlg.Dialog>
 
-      <AlertDialog
-        open={pendingLeaveView !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingLeaveView(null);
-        }}
+      <AD.AlertDialog
+        open={ui.leaveView !== null}
+        onOpenChange={(o) => !o && setU({ leaveView: null })}
       >
-        <AlertDialogBackdrop />
-        <AlertDialogContent>
-          <AlertDialogTitle>放弃未保存的修改？</AlertDialogTitle>
-          <AlertDialogDescription>
-            离开当前页面将丢弃尚未保存的更改。
-          </AlertDialogDescription>
-          <div className="flex justify-end gap-2">
-            <AlertDialogClose>继续编辑</AlertDialogClose>
-            <AlertDialogClose
-              value="confirm"
-              destructive
-              onClick={() => {
-                const target = pendingLeaveView;
-                setPendingLeaveView(null);
-                resetDraftToKb(kb);
-                if (target) {
-                  bypassDirtyGuardRef.current = true;
-                  onNavigateView(target);
-                }
-              }}
-            >
-              放弃并离开
-            </AlertDialogClose>
-          </div>
-        </AlertDialogContent>
-      </AlertDialog>
-    </PageShell>
+        <ConfirmContent
+          title="放弃未保存的修改？"
+          desc="离开当前页面将丢弃尚未保存的更改。"
+          cancel="继续编辑"
+          ok="放弃并离开"
+          onOk={onLeave}
+        />
+      </AD.AlertDialog>
+    </P.PageShell>
   );
 }

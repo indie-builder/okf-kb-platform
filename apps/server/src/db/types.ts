@@ -1,37 +1,4 @@
-import type {
-  ApiKey,
-  AuthType,
-  ChatFeedback,
-  ChatFeedbackRating,
-  ChatGovernanceStatus,
-  ChatMessage,
-  ChatSession,
-  ClaimOperation,
-  CompileJob,
-  DataSource,
-  EffectiveQaProfile,
-  KbFaq,
-  KbPlanPageEntry,
-  KbProposal,
-  KbProposalStatus,
-  KbSearchMode,
-  KnowledgeBase,
-  PageClaims,
-  RbacRole,
-  SessionClientType,
-  SyncConnectionStatus,
-  SyncMode,
-  SyncRunLog,
-  SyncRunStatus,
-  SystemRole,
-  UsageEventKind,
-  User,
-  UserStatus,
-  Workspace,
-  WorkspaceInvitation,
-  WorkspaceMember,
-  WorkspaceUsageSummary,
-} from "@okf-kb/shared";
+import type * as S from "@okf-kb/shared";
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type { MigrationResult } from "./migrator.js";
 
@@ -41,8 +8,8 @@ export interface AuditLogRecord {
   actorKeyId: string | null;
   actorUserId?: string | null;
   actorEmail?: string | null;
-  authType?: AuthType;
-  actorRole: RbacRole;
+  authType?: S.AuthType;
+  actorRole: S.RbacRole;
   action: string;
   resourceType: string;
   resourceId: string | null;
@@ -53,7 +20,7 @@ export interface AuditLogRecord {
 }
 
 export interface StoredUserRecord {
-  user: User;
+  user: S.User;
   passwordHash: string | null;
 }
 
@@ -61,7 +28,7 @@ export interface StoredSessionRecord {
   id: string;
   userId: string;
   tokenHash: string;
-  clientType: SessionClientType;
+  clientType: S.SessionClientType;
   userAgent: string | null;
   ipAddress: string | null;
   expiresAt: string;
@@ -71,30 +38,30 @@ export interface StoredSessionRecord {
 }
 
 export interface StoredWorkspaceInvitationRecord {
-  invitation: WorkspaceInvitation;
+  invitation: S.WorkspaceInvitation;
   tokenHash: string;
 }
 
 export interface WorkspaceMembershipWithWorkspace {
-  workspace: Workspace;
-  member: WorkspaceMember;
+  workspace: S.Workspace;
+  member: S.WorkspaceMember;
 }
 
 export interface SetupBootstrapInput {
-  user: User;
+  user: S.User;
   passwordHash: string;
-  workspace: Workspace;
-  member: WorkspaceMember;
+  workspace: S.Workspace;
+  member: S.WorkspaceMember;
   replacePlaceholderUserId?: string;
 }
 
 export interface AcceptInvitationTransactionInput {
   invitationId: string;
-  user: User;
+  user: S.User;
   passwordHash?: string | null;
   isNewUser: boolean;
   activateExistingUser?: boolean;
-  member: WorkspaceMember;
+  member: S.WorkspaceMember;
   acceptedAt: string;
 }
 
@@ -105,7 +72,7 @@ export interface DbPingResult {
 }
 
 export interface StoredApiKeyRecord {
-  apiKey: ApiKey;
+  apiKey: S.ApiKey;
   keyHash: string;
   isGlobalDevKey: boolean;
 }
@@ -142,7 +109,7 @@ export interface SectionSearchQuery {
   terms: string[];
   paths?: string[];
   limit: number;
-  mode: KbSearchMode;
+  mode: S.KbSearchMode;
 }
 
 export interface IndexedSectionHit {
@@ -166,7 +133,7 @@ export interface SourceChunkSearchQuery {
   query: string;
   terms: string[];
   limit: number;
-  mode: KbSearchMode;
+  mode: S.KbSearchMode;
 }
 
 export interface IndexedSourceChunkHit {
@@ -200,7 +167,7 @@ export interface WorkspaceKbAggregate {
 }
 
 export interface KbRunPlan {
-  pages: KbPlanPageEntry[];
+  pages: S.KbPlanPageEntry[];
   removePages?: string[];
 }
 
@@ -226,14 +193,14 @@ export interface StoredSyncConnection {
   kbId: string;
   name: string;
   type: string;
-  status: SyncConnectionStatus;
-  syncMode: SyncMode;
+  status: S.SyncConnectionStatus;
+  syncMode: S.SyncMode;
   syncSchedule: string | null;
   autoCompile: boolean;
   syncDeletions: boolean;
   encryptedConfig: string;
   lastSyncAt: string | null;
-  lastSyncStatus: SyncRunStatus | null;
+  lastSyncStatus: S.SyncRunStatus | null;
   lastSyncCursor: Record<string, unknown> | null;
   lastSyncSummary: Record<string, unknown> | null;
   errorMessage: string | null;
@@ -242,8 +209,8 @@ export interface StoredSyncConnection {
 }
 
 export interface StoredKbProposalRecord {
-  proposal: KbProposal;
-  claimOps: ClaimOperation[] | null;
+  proposal: S.KbProposal;
+  claimOps: S.ClaimOperation[] | null;
 }
 
 export type KbEmbeddingTargetKind = "section" | "source_chunk";
@@ -266,7 +233,7 @@ export interface UsageEventRecord {
   id: string;
   workspaceId: string;
   kbId?: string | null;
-  kind: UsageEventKind;
+  kind: S.UsageEventKind;
   model?: string | null;
   inputTokens: number;
   outputTokens: number;
@@ -280,29 +247,29 @@ export interface DatabaseStore {
   close(): Promise<void>;
   ping(): Promise<DbPingResult>;
 
-  listWorkspaces(): Promise<Workspace[]>;
-  getWorkspace(id: string): Promise<Workspace | null>;
-  getWorkspaceBySlug(slug: string): Promise<Workspace | null>;
-  createWorkspace(workspace: Workspace): Promise<Workspace>;
+  listWorkspaces(): Promise<S.Workspace[]>;
+  getWorkspace(id: string): Promise<S.Workspace | null>;
+  getWorkspaceBySlug(slug: string): Promise<S.Workspace | null>;
+  createWorkspace(workspace: S.Workspace): Promise<S.Workspace>;
   updateWorkspace(
     id: string,
-    patch: Partial<Pick<Workspace, "name" | "description" | "updatedAt">>,
-  ): Promise<Workspace | null>;
+    patch: Partial<Pick<S.Workspace, "name" | "description" | "updatedAt">>,
+  ): Promise<S.Workspace | null>;
   deleteWorkspace(id: string): Promise<boolean>;
   createWorkspaceWithOwner(
-    workspace: Workspace,
-    ownerMember: WorkspaceMember,
-  ): Promise<{ workspace: Workspace; member: WorkspaceMember }>;
+    workspace: S.Workspace,
+    ownerMember: S.WorkspaceMember,
+  ): Promise<{ workspace: S.Workspace; member: S.WorkspaceMember }>;
 
   getUserById(id: string): Promise<StoredUserRecord | null>;
   getUserByEmail(email: string): Promise<StoredUserRecord | null>;
   listUsers(
     options?: SqlPaginationOptions,
-  ): Promise<{ items: User[]; total: number }>;
+  ): Promise<{ items: S.User[]; total: number }>;
   countPasswordUsers(): Promise<number>;
   countActivePlatformAdmins(withPasswordOnly?: boolean): Promise<number>;
   createUser(
-    user: User,
+    user: S.User,
     passwordHash: string | null,
   ): Promise<StoredUserRecord>;
   updateUser(
@@ -311,8 +278,8 @@ export interface DatabaseStore {
       name?: string;
       avatarUrl?: string | null;
       passwordHash?: string | null;
-      systemRole?: SystemRole;
-      status?: UserStatus;
+      systemRole?: S.SystemRole;
+      status?: S.UserStatus;
       lastLoginAt?: string | null;
       updatedAt: string;
     },
@@ -320,26 +287,32 @@ export interface DatabaseStore {
   updateUserAdminSafe(
     id: string,
     patch: {
-      status?: UserStatus;
-      systemRole?: SystemRole;
+      status?: S.UserStatus;
+      systemRole?: S.SystemRole;
       updatedAt: string;
     },
-  ): Promise<User | null>;
-  completeFirstRunSetup(
-    input: SetupBootstrapInput,
-  ): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }>;
+  ): Promise<S.User | null>;
+  completeFirstRunSetup(input: SetupBootstrapInput): Promise<{
+    user: S.User;
+    workspace: S.Workspace;
+    member: S.WorkspaceMember;
+  }>;
   registerUserWithWorkspace(input: {
-    user: User;
+    user: S.User;
     passwordHash: string;
-    workspace: Workspace;
-    member: WorkspaceMember;
-  }): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }>;
+    workspace: S.Workspace;
+    member: S.WorkspaceMember;
+  }): Promise<{
+    user: S.User;
+    workspace: S.Workspace;
+    member: S.WorkspaceMember;
+  }>;
 
   createSession(session: StoredSessionRecord): Promise<StoredSessionRecord>;
   getSessionById(id: string): Promise<StoredSessionRecord | null>;
   getSessionByTokenHash(
     tokenHash: string,
-  ): Promise<{ session: StoredSessionRecord; user: User } | null>;
+  ): Promise<{ session: StoredSessionRecord; user: S.User } | null>;
   listUserSessions(userId: string): Promise<StoredSessionRecord[]>;
   touchSession(
     id: string,
@@ -359,15 +332,15 @@ export interface DatabaseStore {
 
   createWorkspaceInvitation(
     record: StoredWorkspaceInvitationRecord,
-  ): Promise<WorkspaceInvitation>;
+  ): Promise<S.WorkspaceInvitation>;
   listWorkspaceInvitations(
     workspaceId: string,
     includeClosed?: boolean,
-  ): Promise<WorkspaceInvitation[]>;
+  ): Promise<S.WorkspaceInvitation[]>;
   getWorkspaceInvitationById(
     workspaceId: string,
     inviteId: string,
-  ): Promise<WorkspaceInvitation | null>;
+  ): Promise<S.WorkspaceInvitation | null>;
   getWorkspaceInvitationByTokenHash(
     tokenHash: string,
   ): Promise<StoredWorkspaceInvitationRecord | null>;
@@ -378,34 +351,34 @@ export interface DatabaseStore {
   ): Promise<boolean>;
   acceptWorkspaceInvitation(
     input: AcceptInvitationTransactionInput,
-  ): Promise<{ user: User; member: WorkspaceMember }>;
+  ): Promise<{ user: S.User; member: S.WorkspaceMember }>;
 
-  listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]>;
+  listWorkspaceMembers(workspaceId: string): Promise<S.WorkspaceMember[]>;
   getWorkspaceMember(
     workspaceId: string,
     memberId: string,
-  ): Promise<WorkspaceMember | null>;
+  ): Promise<S.WorkspaceMember | null>;
   getWorkspaceMemberByUserId(
     workspaceId: string,
     userId: string,
-  ): Promise<WorkspaceMember | null>;
+  ): Promise<S.WorkspaceMember | null>;
   listUserWorkspaces(
     userId: string,
   ): Promise<WorkspaceMembershipWithWorkspace[]>;
   countWorkspaceOwners(workspaceId: string): Promise<number>;
-  createWorkspaceMember(member: WorkspaceMember): Promise<WorkspaceMember>;
+  createWorkspaceMember(member: S.WorkspaceMember): Promise<S.WorkspaceMember>;
   updateWorkspaceMemberRole(
     workspaceId: string,
     memberId: string,
-    role: RbacRole,
+    role: S.RbacRole,
     updatedAt: string,
-  ): Promise<WorkspaceMember | null>;
+  ): Promise<S.WorkspaceMember | null>;
   updateWorkspaceMemberRoleSafe(
     workspaceId: string,
     memberId: string,
-    role: RbacRole,
+    role: S.RbacRole,
     updatedAt: string,
-  ): Promise<WorkspaceMember | null>;
+  ): Promise<S.WorkspaceMember | null>;
   deleteWorkspaceMember(
     workspaceId: string,
     memberId: string,
@@ -420,11 +393,11 @@ export interface DatabaseStore {
     targetMemberId: string,
     demoteSelfTo: "admin" | "editor",
     updatedAt: string,
-  ): Promise<WorkspaceMember[]>;
+  ): Promise<S.WorkspaceMember[]>;
 
-  listApiKeys(workspaceId: string): Promise<ApiKey[]>;
+  listApiKeys(workspaceId: string): Promise<S.ApiKey[]>;
   getApiKeyByHash(keyHash: string): Promise<StoredApiKeyRecord | null>;
-  createApiKey(record: StoredApiKeyRecord): Promise<ApiKey>;
+  createApiKey(record: StoredApiKeyRecord): Promise<S.ApiKey>;
   touchApiKeyLastUsed(id: string, timestamp: string): Promise<void>;
   revokeApiKey(
     workspaceId: string,
@@ -432,14 +405,14 @@ export interface DatabaseStore {
     revokedAt: string,
   ): Promise<boolean>;
 
-  listKnowledgeBases(workspaceId?: string): Promise<KnowledgeBase[]>;
-  getKnowledgeBase(kbId: string): Promise<KnowledgeBase | null>;
-  createKnowledgeBase(kb: KnowledgeBase): Promise<KnowledgeBase>;
+  listKnowledgeBases(workspaceId?: string): Promise<S.KnowledgeBase[]>;
+  getKnowledgeBase(kbId: string): Promise<S.KnowledgeBase | null>;
+  createKnowledgeBase(kb: S.KnowledgeBase): Promise<S.KnowledgeBase>;
   updateKnowledgeBase(
     kbId: string,
     patch: Partial<
       Pick<
-        KnowledgeBase,
+        S.KnowledgeBase,
         | "name"
         | "description"
         | "mode"
@@ -450,29 +423,29 @@ export interface DatabaseStore {
         | "updatedAt"
       >
     >,
-  ): Promise<KnowledgeBase | null>;
+  ): Promise<S.KnowledgeBase | null>;
   deleteKnowledgeBase(kbId: string): Promise<boolean>;
 
-  listDataSources(kbId: string): Promise<DataSource[]>;
+  listDataSources(kbId: string): Promise<S.DataSource[]>;
   listDataSourcesPaginated(
     kbId: string,
     options: SqlPaginationOptions,
-  ): Promise<{ items: DataSource[]; total: number }>;
+  ): Promise<{ items: S.DataSource[]; total: number }>;
   getKbSourcesDigest(kbId: string): Promise<string>;
-  getDataSource(kbId: string, sourceId: string): Promise<DataSource | null>;
+  getDataSource(kbId: string, sourceId: string): Promise<S.DataSource | null>;
   findDataSourceByContentHash(
     kbId: string,
     contentHash: string,
-  ): Promise<DataSource | null>;
+  ): Promise<S.DataSource | null>;
   findDataSourceByExternalUri(
     kbId: string,
     externalUri: string,
-  ): Promise<DataSource | null>;
+  ): Promise<S.DataSource | null>;
   listDataSourcesByExternalConnection(
     kbId: string,
     connectionId: string,
-  ): Promise<DataSource[]>;
-  upsertDataSource(source: DataSource): Promise<DataSource>;
+  ): Promise<S.DataSource[]>;
+  upsertDataSource(source: S.DataSource): Promise<S.DataSource>;
   deleteDataSource(kbId: string, sourceId: string): Promise<boolean>;
   replaceSourceChunks(
     kbId: string,
@@ -493,22 +466,22 @@ export interface DatabaseStore {
     options: SqlPaginationOptions,
   ): Promise<{ items: SourceChunkRecord[]; total: number }>;
 
-  listCompileJobs(kbId: string): Promise<CompileJob[]>;
+  listCompileJobs(kbId: string): Promise<S.CompileJob[]>;
   listCompileJobsPaginated(
     kbId: string,
     options: SqlPaginationOptions,
-  ): Promise<{ items: CompileJob[]; total: number }>;
+  ): Promise<{ items: S.CompileJob[]; total: number }>;
   getWorkspaceKbAggregates(
     workspaceId: string,
   ): Promise<Map<string, WorkspaceKbAggregate>>;
-  getCompileJob(jobId: string): Promise<CompileJob | null>;
-  upsertCompileJob(job: CompileJob): Promise<CompileJob>;
+  getCompileJob(jobId: string): Promise<S.CompileJob | null>;
+  upsertCompileJob(job: S.CompileJob): Promise<S.CompileJob>;
   saveCompileJobOptions(
     jobId: string,
     options: Record<string, unknown>,
   ): Promise<void>;
   getCompileJobOptions(jobId: string): Promise<Record<string, unknown>>;
-  claimNextPendingCompileJob(): Promise<CompileJob | null>;
+  claimNextPendingCompileJob(): Promise<S.CompileJob | null>;
   recoverStaleRunningJobs(
     staleBeforeIso: string,
     errorMessage: string,
@@ -527,13 +500,13 @@ export interface DatabaseStore {
   getKbRun(sessionId: string): Promise<KbRunRecord | null>;
   updateKbRun(run: KbRunRecord): Promise<KbRunRecord>;
 
-  getPageClaims(kbId: string, page: string): Promise<PageClaims | null>;
+  getPageClaims(kbId: string, page: string): Promise<S.PageClaims | null>;
   getPageClaimsUpdatedAt(kbId: string, page: string): Promise<string | null>;
-  listKbPageClaims(kbId: string): Promise<Map<string, PageClaims>>;
+  listKbPageClaims(kbId: string): Promise<Map<string, S.PageClaims>>;
   upsertPageClaims(
     kbId: string,
     page: string,
-    claims: PageClaims,
+    claims: S.PageClaims,
   ): Promise<void>;
   deletePageClaims(kbId: string, page: string): Promise<void>;
 
@@ -577,46 +550,46 @@ export interface DatabaseStore {
     connectionId: string,
   ): Promise<boolean>;
 
-  createSyncRunLog(log: SyncRunLog): Promise<SyncRunLog>;
-  updateSyncRunLog(log: SyncRunLog): Promise<SyncRunLog>;
+  createSyncRunLog(log: S.SyncRunLog): Promise<S.SyncRunLog>;
+  updateSyncRunLog(log: S.SyncRunLog): Promise<S.SyncRunLog>;
   listSyncRunLogs(
     connectionId: string,
     limit: number,
     offset?: number,
-  ): Promise<SyncRunLog[]>;
+  ): Promise<S.SyncRunLog[]>;
   countSyncRunLogs(connectionId: string): Promise<number>;
 
   listChatSessions(
     workspaceId: string,
     options: SqlPaginationOptions & { kbId?: string },
-  ): Promise<{ items: ChatSession[]; total: number }>;
-  getChatSession(sessionId: string): Promise<ChatSession | null>;
-  getChatSessionByShareToken(shareToken: string): Promise<ChatSession | null>;
-  createChatSession(session: ChatSession): Promise<ChatSession>;
+  ): Promise<{ items: S.ChatSession[]; total: number }>;
+  getChatSession(sessionId: string): Promise<S.ChatSession | null>;
+  getChatSessionByShareToken(shareToken: string): Promise<S.ChatSession | null>;
+  createChatSession(session: S.ChatSession): Promise<S.ChatSession>;
   updateChatSession(
     sessionId: string,
     patch: {
       title?: string;
       pinned?: boolean;
       kbIds?: string[];
-      activeProfile?: EffectiveQaProfile;
+      activeProfile?: S.EffectiveQaProfile;
       shareToken?: string | null;
       shareExpiresAt?: string | null;
       messageCount?: number;
       lastMessageAt?: string | null;
       updatedAt: string;
     },
-  ): Promise<ChatSession | null>;
+  ): Promise<S.ChatSession | null>;
   deleteChatSession(sessionId: string): Promise<boolean>;
 
-  listChatMessages(sessionId: string): Promise<ChatMessage[]>;
-  getChatMessage(messageId: string): Promise<ChatMessage | null>;
-  createChatMessage(message: ChatMessage): Promise<ChatMessage>;
+  listChatMessages(sessionId: string): Promise<S.ChatMessage[]>;
+  getChatMessage(messageId: string): Promise<S.ChatMessage | null>;
+  createChatMessage(message: S.ChatMessage): Promise<S.ChatMessage>;
   updateChatMessage(
     messageId: string,
     patch: Partial<
       Pick<
-        ChatMessage,
+        S.ChatMessage,
         | "parts"
         | "plainText"
         | "mode"
@@ -630,50 +603,48 @@ export interface DatabaseStore {
         | "traceId"
       >
     >,
-  ): Promise<ChatMessage | null>;
+  ): Promise<S.ChatMessage | null>;
   importChatSessions(
-    entries: Array<{ session: ChatSession; messages: ChatMessage[] }>,
-  ): Promise<{ imported: ChatSession[]; skippedCount: number }>;
+    entries: Array<{ session: S.ChatSession; messages: S.ChatMessage[] }>,
+  ): Promise<{ imported: S.ChatSession[]; skippedCount: number }>;
 
-  upsertChatFeedback(feedback: ChatFeedback): Promise<ChatFeedback>;
-  getChatFeedbackById(feedbackId: string): Promise<ChatFeedback | null>;
-  listChatFeedbackBySession(sessionId: string): Promise<ChatFeedback[]>;
+  upsertChatFeedback(feedback: S.ChatFeedback): Promise<S.ChatFeedback>;
+  getChatFeedbackById(feedbackId: string): Promise<S.ChatFeedback | null>;
+  listChatFeedbackBySession(sessionId: string): Promise<S.ChatFeedback[]>;
   listKbChatFeedback(
     kbId: string,
     options: SqlPaginationOptions & {
-      status?: ChatGovernanceStatus;
-      rating?: ChatFeedbackRating;
+      status?: S.ChatGovernanceStatus;
+      rating?: S.ChatFeedbackRating;
     },
-  ): Promise<{ items: ChatFeedback[]; total: number }>;
+  ): Promise<{ items: S.ChatFeedback[]; total: number }>;
   updateChatFeedbackGovernance(
     kbId: string,
     feedbackId: string,
     patch: {
-      governanceStatus: ChatGovernanceStatus;
+      governanceStatus: S.ChatGovernanceStatus;
       comment?: string | null;
       updatedAt: string;
     },
-  ): Promise<ChatFeedback | null>;
+  ): Promise<S.ChatFeedback | null>;
 
   createKbProposal(
-    proposal: KbProposal,
-    claimOps?: ClaimOperation[] | null,
-  ): Promise<KbProposal>;
+    proposal: S.KbProposal,
+    claimOps?: S.ClaimOperation[] | null,
+  ): Promise<S.KbProposal>;
   getKbProposal(
     kbId: string,
     proposalId: string,
   ): Promise<StoredKbProposalRecord | null>;
   listKbProposals(
     kbId: string,
-    options: SqlPaginationOptions & {
-      status?: KbProposalStatus;
-    },
-  ): Promise<{ items: KbProposal[]; total: number }>;
+    options: SqlPaginationOptions & { status?: S.KbProposalStatus },
+  ): Promise<{ items: S.KbProposal[]; total: number }>;
   updateKbProposalStatus(
     kbId: string,
     proposalId: string,
     patch: {
-      status: KbProposalStatus;
+      status: S.KbProposalStatus;
       reviewerUserId?: string | null;
       reviewerEmail?: string | null;
       reviewNote?: string | null;
@@ -681,7 +652,7 @@ export interface DatabaseStore {
       reviewedAt: string;
       updatedAt: string;
     },
-  ): Promise<KbProposal | null>;
+  ): Promise<S.KbProposal | null>;
   countOpenKbProposals(kbId: string): Promise<number>;
 
   upsertKbEmbeddingsBatch(records: readonly KbEmbeddingRecord[]): Promise<void>;
@@ -694,23 +665,23 @@ export interface DatabaseStore {
   }): Promise<KbEmbeddingRecord[]>;
   countKbEmbeddings(kbId: string, model?: string): Promise<number>;
 
-  createKbFaq(faq: KbFaq): Promise<KbFaq>;
-  getKbFaq(kbId: string, faqId: string): Promise<KbFaq | null>;
+  createKbFaq(faq: S.KbFaq): Promise<S.KbFaq>;
+  getKbFaq(kbId: string, faqId: string): Promise<S.KbFaq | null>;
   listKbFaqs(params: {
     kbId: string;
     enabledOnly?: boolean;
     q?: string;
     page?: number;
     pageSize?: number;
-  }): Promise<{ items: KbFaq[]; total: number }>;
+  }): Promise<{ items: S.KbFaq[]; total: number }>;
   updateKbFaq(
     kbId: string,
     faqId: string,
-    patch: Partial<KbFaq>,
-  ): Promise<KbFaq | null>;
+    patch: Partial<S.KbFaq>,
+  ): Promise<S.KbFaq | null>;
   deleteKbFaq(kbId: string, faqId: string): Promise<boolean>;
   incrementKbFaqHit(kbId: string, faqId: string): Promise<void>;
-  listEnabledKbFaqsForSearch(kbIds: readonly string[]): Promise<KbFaq[]>;
+  listEnabledKbFaqsForSearch(kbIds: readonly string[]): Promise<S.KbFaq[]>;
 
   recordUsageEvent(event: UsageEventRecord): Promise<void>;
   getWorkspaceUsageSummary(params: {
@@ -718,5 +689,5 @@ export interface DatabaseStore {
     sinceIso: string;
     periodDays: number;
     monthlyQuotaTokens: number;
-  }): Promise<WorkspaceUsageSummary>;
+  }): Promise<S.WorkspaceUsageSummary>;
 }

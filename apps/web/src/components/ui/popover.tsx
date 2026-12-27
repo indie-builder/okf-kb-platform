@@ -9,74 +9,49 @@ import {
 import type * as React from "react";
 import { cn } from "@/lib/utils";
 
-const Popover = UiPopover;
-const PopoverTrigger = UiPopoverTrigger;
-const PopoverClose = UiPopoverClose;
-
-type PopoverContentProps = Omit<
-  React.ComponentProps<typeof UiPopoverContent>,
+type P<T extends React.ElementType> = Omit<
+  React.ComponentProps<T>,
   "className"
-> & {
-  className?: string;
-};
+> & { className?: string };
 
-function PopoverContent({
+export const Popover = UiPopover;
+export const PopoverTrigger = UiPopoverTrigger;
+export const PopoverClose = UiPopoverClose;
+
+export const PopoverContent = ({
   className,
   sideOffset = 6,
   ...props
-}: PopoverContentProps) {
-  return (
-    <UiPopoverContent
-      sideOffset={sideOffset}
-      className={cn(
-        "z-50 flex w-[364px] flex-col gap-3 rounded-[12px] border border-[#E5E7EB] bg-white p-4 text-[#0F0F10] shadow-[0_12px_32px_-6px_rgba(15,15,16,0.16)] outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+}: P<typeof UiPopoverContent>) => (
+  <UiPopoverContent
+    sideOffset={sideOffset}
+    className={cn(
+      "z-50 flex w-[364px] flex-col gap-3 rounded-[12px] border border-[#E5E7EB] bg-white p-4 text-[#0F0F10] shadow-[0_12px_32px_-6px_rgba(15,15,16,0.16)] outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
+      className,
+    )}
+    {...props}
+  />
+);
 
-type PopoverTitleProps = Omit<
-  React.ComponentProps<typeof UiPopoverTitle>,
-  "className"
-> & {
-  className?: string;
-};
+export const PopoverTitle = ({
+  className,
+  ...props
+}: P<typeof UiPopoverTitle>) => (
+  <UiPopoverTitle
+    className={cn(
+      "m-0 inline-flex items-center gap-1.5 text-[13px] font-semibold text-foreground",
+      className,
+    )}
+    {...props}
+  />
+);
 
-function PopoverTitle({ className, ...props }: PopoverTitleProps) {
-  return (
-    <UiPopoverTitle
-      className={cn(
-        "m-0 inline-flex items-center gap-1.5 text-[13px] font-semibold text-foreground",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-type PopoverDescriptionProps = Omit<
-  React.ComponentProps<typeof UiPopoverDescription>,
-  "className"
-> & {
-  className?: string;
-};
-
-function PopoverDescription({ className, ...props }: PopoverDescriptionProps) {
-  return (
-    <UiPopoverDescription
-      className={cn("m-0 text-xs text-muted-foreground", className)}
-      {...props}
-    />
-  );
-}
-
-export {
-  Popover,
-  PopoverClose,
-  PopoverContent,
-  PopoverDescription,
-  PopoverTitle,
-  PopoverTrigger,
-};
+export const PopoverDescription = ({
+  className,
+  ...props
+}: P<typeof UiPopoverDescription>) => (
+  <UiPopoverDescription
+    className={cn("m-0 text-xs text-muted-foreground", className)}
+    {...props}
+  />
+);

@@ -1,0 +1,1937 @@
+import type * as S from "@okf-kb/shared";
+import { computePathBoost } from "../rag/indexer.js";
+import { conflict, forbidden, notFound } from "../services/errors.js";
+import * as M from "./mappers.js";
+import type { DbRow, SqlExec, SqlParam } from "./mappers.js";
+import type { MigrationResult } from "./migrator.js";
+import type * as T from "./types.js";
+
+type P<K extends keyof T.DatabaseStore> = Parameters<T.DatabaseStore[K]>;
+
+const MEM_JOIN =
+  "SELECT wm.*, u.email AS user_email, u.name AS user_name FROM workspace_members wm LEFT JOIN users u ON wm.user_id = u.id";
+const CHUNK_SQL =
+  "SELECT sc.id AS chunk_id, sc.kb_id, kb.workspace_id, sc.source_id, ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content FROM source_chunks sc JOIN data_sources ds ON ds.id = sc.source_id JOIN knowledge_bases kb ON kb.id = sc.kb_id";
+const ph = (n: number) => Array(n).fill("?").join(", ");
+const js = (v: unknown) => JSON.stringify(v);
+const jn = (v: unknown) => (v ? JSON.stringify(v) : null);
+
+const C = {
+  ws: "id slug name description createdAt updatedAt",
+  user: "id email name avatarUrl systemRole status lastLoginAt createdAt updatedAt",
+  sess: "id userId tokenHash clientType userAgent ipAddress expiresAt lastSeenAt revokedAt createdAt",
+  inv: "id workspaceId email role invitedByUserId expiresAt acceptedAt revokedAt createdAt",
+  mem: "id workspaceId userId email name role createdAt updatedAt",
+  key: "id workspaceId name prefix role createdByUserId lastUsedAt expiresAt revokedAt createdAt",
+  kb: "id workspaceId slug name description mode language storagePath gitBranch pageCount protectStablePages createdAt updatedAt",
+  ds: "id kbId type name uri status contentHash lastSyncedAt error createdAt updatedAt",
+  job: "id kbId workspaceId type status progress totalPages completedPages currentStep message error startedAt finishedAt createdAt updatedAt",
+  audit:
+    "id workspaceId actorKeyId actorUserId actorEmail authType actorRole action resourceType resourceId requestId traceId createdAt",
+  run: "id kbId workspaceId mode language status summary createdAt updatedAt finishedAt",
+  sync: "id workspaceId kbId name type status syncMode syncSchedule autoCompile syncDeletions encryptedConfig lastSyncAt lastSyncStatus errorMessage createdAt updatedAt",
+  slog: "id connectionId kbId workspaceId status trigger syncMode itemsAdded itemsUpdated itemsDeleted itemsSkipped compileJobId driftIssueCount errorMessage traceId startedAt finishedAt",
+  csess:
+    "id workspaceId actorKeyId actorUserId title activeProfile pinned shareToken shareExpiresAt messageCount lastMessageAt createdAt updatedAt",
+  cmsg: "id parentMessageId role plainText mode profileUsed inputTokens outputTokens latencyMs ttftMs aborted traceId createdAt",
+  cfb: "id workspaceId sessionId messageId actorKeyId actorUserId rating comment targetKbId targetPage governanceStatus createdAt updatedAt",
+  prop: "id kbId workspaceId path title summary status baseVersionHash proposedMarkdown diffText proposerUserId proposerEmail proposerKeyId proposerKind reviewerUserId reviewerEmail reviewNote appliedCommitSha createdAt updatedAt reviewedAt",
+  faq: "id kbId workspaceId question answer sourcePage enabled hitCount createdBy createdAt updatedAt",
+} as const;
+
+export abstract class BaseDatabaseStore implements T.DatabaseStore {
+  protected abstract readonly isPg: boolean;
+  protected abstract queryAll<R extends object = DbRow>(
+    sql: string,
+    params?: readonly SqlParam[],
+  ): Promise<R[]>;
+  protected abstract queryOne<R extends object = DbRow>(
+    sql: string,
+    params?: readonly SqlParam[],
+  ): Promise<R | null>;
+  protected abstract execSql(
+    sql: string,
+    params?: readonly SqlParam[],
+  ): Promise<void>;
+  protected abstract inTx<R>(fn: (tx: SqlExec) => Promise<R>): Promise<R>;
+
+  protected abstract pingQuery(): Promise<void>;
+  protected abstract rawSearchSections(
+    query: T.SectionSearchQuery,
+    candidateLimit: number,
+  ): Promise<T.IndexedSectionHit[]>;
+
+  abstract init(): Promise<MigrationResult>;
+  abstract close(): Promise<void>;
+  abstract replaceSourceChunks(
+    kbId: string,
+    sourceId: string,
+    chunks: readonly T.SourceChunkRecord[],
+  ): Promise<void>;
+  abstract claimNextPendingCompileJob(): Promise<S.CompileJob | null>;
+  abstract replacePageSections(
+    kbId: string,
+    page: string,
+    entries: readonly T.SectionIndexEntry[],
+  ): Promise<void>;
+  abstract replaceKbSectionsBatch(
+    kbId: string,
+    entries: readonly T.SectionIndexEntry[],
+  ): Promise<void>;
+  abstract deletePageSections(kbId: string, page: string): Promise<void>;
+  abstract deleteKbSections(kbId: string): Promise<void>;
+  abstract getSectionsByRefs(
+    refs: ReadonlyArray<{ kbId: string; page: string; section: string }>,
+  ): Promise<T.IndexedSectionHit[]>;
+  abstract searchSourceChunks(
+    query: T.SourceChunkSearchQuery,
+  ): Promise<T.IndexedSourceChunkHit[]>;
+
+  async ping(): Promise<T.DbPingResult> {
+    const start = performance.now();
+    try {
+      await this.pingQuery();
+      return {
+        ok: true,
+        latencyMs: Math.round((performance.now() - start) * 100) / 100,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        latencyMs: Math.round((performance.now() - start) * 100) / 100,
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async searchSections(
+    search: T.SectionSearchQuery,
+  ): Promise<T.IndexedSectionHit[]> {
+    const hits = await this.rawSearchSections(
+      search,
+      Math.max(search.limit * 5, 30),
+    );
+    return hits
+      .map((h) => ({
+        ...h,
+        score: h.score * computePathBoost(h.sourcePaths, h.page, search.paths),
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, search.limit);
+  }
+
+  protected bool = (v: boolean): SqlParam => (this.isPg ? v : v ? 1 : 0);
+  protected jb = () => (this.isPg ? "?::jsonb" : "?");
+  protected ilike = (e: string) =>
+    this.isPg ? `${e} ILIKE ? ESCAPE '\\'` : `lower(${e}) LIKE ? ESCAPE '\\'`;
+  protected likePat = (q: string) =>
+    `%${M.escapeLike(this.isPg ? q : q.toLowerCase())}%`;
+  private pushLike(
+    conds: string[],
+    params: SqlParam[],
+    exprs: readonly string[],
+    q?: string,
+  ) {
+    const t = q?.trim();
+    if (!t) return;
+    const pat = this.likePat(t);
+    conds.push(`(${exprs.map(this.ilike).join(" OR ")})`);
+    for (let i = 0; i < exprs.length; i += 1) params.push(pat);
+  }
+
+  private pickRow(
+    obj: object,
+    spec: string,
+    extra?: Record<string, SqlParam>,
+  ): Record<string, SqlParam> {
+    const rec = obj as DbRow;
+    const out: Record<string, SqlParam> = {};
+    for (const k of spec.split(" ")) {
+      const v = rec[k];
+      out[M.toSnake(k)] =
+        typeof v === "boolean"
+          ? this.bool(v)
+          : v === undefined
+            ? null
+            : (v as SqlParam);
+    }
+    return extra ? { ...out, ...extra } : out;
+  }
+
+  private async cnt(t: string, w = "", p: readonly SqlParam[] = []) {
+    const r = await this.queryOne<{ count: number | string }>(
+      `SELECT count(*) AS count FROM ${t}${w ? ` WHERE ${w}` : ""}`,
+      p,
+    );
+    return Number(r?.count ?? 0);
+  }
+  private async all<R>(
+    sql: string,
+    p: readonly SqlParam[],
+    f: (r: DbRow) => R,
+  ) {
+    return (await this.queryAll(sql, p)).map(f);
+  }
+  private async one<R>(
+    sql: string,
+    p: readonly SqlParam[],
+    f: (r: DbRow) => R,
+  ) {
+    const r = await this.queryOne(sql, p);
+    return r ? f(r) : null;
+  }
+  private by<R>(
+    t: string,
+    w: string,
+    p: readonly SqlParam[],
+    f: (r: DbRow) => R,
+  ) {
+    return this.one(`SELECT * FROM ${t} WHERE ${w} LIMIT 1`, p, f);
+  }
+  private listBy<R>(
+    t: string,
+    tail: string,
+    p: readonly SqlParam[],
+    f: (r: DbRow) => R,
+  ) {
+    return this.all(`SELECT * FROM ${t} ${tail}`, p, f);
+  }
+  private async del(t: string, w: string, p: readonly SqlParam[]) {
+    return (
+      (await this.queryAll(`DELETE FROM ${t} WHERE ${w} RETURNING id`, p))
+        .length > 0
+    );
+  }
+  private async retBool(sql: string, p: readonly SqlParam[]) {
+    return (await this.queryAll(sql, p)).length > 0;
+  }
+
+  private ins(
+    t: string,
+    row: Record<string, SqlParam>,
+    opts?: {
+      jb?: readonly string[];
+      conflict?: string;
+      noUp?: readonly string[];
+      tx?: SqlExec;
+    },
+  ) {
+    const cols = Object.keys(row);
+    const jbs = new Set(opts?.jb ?? []);
+    let sql = `INSERT INTO ${t} (${cols.join(", ")}) VALUES (${cols.map((c) => (jbs.has(c) ? this.jb() : "?")).join(", ")})`;
+    if (opts?.conflict) {
+      const skip = new Set([
+        ...opts.conflict.split(",").map((c) => c.trim()),
+        ...(opts.noUp ?? ["created_at"]),
+      ]);
+      const sets = cols
+        .filter((c) => !skip.has(c))
+        .map((c) => `${c} = excluded.${c}`);
+      sql += ` ON CONFLICT (${opts.conflict}) DO UPDATE SET ${sets.join(", ")}`;
+    }
+    const p = cols.map((c) => row[c]!);
+    return opts?.tx ? opts.tx.run(sql, p) : this.execSql(sql, p);
+  }
+
+  private upd(
+    t: string,
+    patch: Record<string, SqlParam | undefined>,
+    w: string,
+    wp: readonly SqlParam[],
+    opts?: { jb?: readonly string[]; tx?: SqlExec },
+  ) {
+    const jbs = new Set(opts?.jb ?? []);
+    const es = Object.entries(patch).filter(
+      (e): e is [string, SqlParam] => e[1] !== undefined,
+    );
+    const sql = `UPDATE ${t} SET ${es.map(([c]) => `${c} = ${jbs.has(c) ? this.jb() : "?"}`).join(", ")} WHERE ${w}`;
+    const p = [...es.map(([, v]) => v), ...wp];
+    return opts?.tx ? opts.tx.run(sql, p) : this.execSql(sql, p);
+  }
+
+  private async page<R>(
+    t: string,
+    w: string,
+    p: readonly SqlParam[],
+    ord: string,
+    lim: number,
+    off: number,
+    f: (r: DbRow) => R,
+  ) {
+    const [total, rows] = await Promise.all([
+      this.cnt(t, w, p),
+      this.queryAll(
+        `SELECT * FROM ${t}${w ? ` WHERE ${w}` : ""} ORDER BY ${ord} LIMIT ? OFFSET ?`,
+        [...p, lim, off],
+      ),
+    ]);
+    return { items: rows.map(f), total };
+  }
+
+  private async assertNotLastOwner(tx: SqlExec, wsId: string, msg: string) {
+    const c = await tx.one<{ count: number | string }>(
+      "SELECT count(*) AS count FROM workspace_members WHERE workspace_id = ? AND role = 'owner'",
+      [wsId],
+    );
+    if (Number(c?.count ?? 0) <= 1) throw conflict(msg);
+  }
+
+  private async ensureUser(tx: SqlExec, m: S.WorkspaceMember) {
+    const byId = await tx.one<{ id: string }>(
+      "SELECT id FROM users WHERE id = ? LIMIT 1",
+      [m.userId],
+    );
+    if (byId) return byId.id;
+    const email = m.email.trim().toLowerCase();
+    const byEmail = await tx.one<{ id: string }>(
+      `SELECT id FROM users WHERE ${this.isPg ? "LOWER(email) = ?" : "email = ?"} LIMIT 1`,
+      [email],
+    );
+    if (byEmail) return byEmail.id;
+    await this.ins(
+      "users",
+      {
+        id: m.userId,
+        email,
+        name: m.name?.trim() || email,
+        avatar_url: null,
+        password_hash: null,
+        system_role:
+          m.userId === "user-default-owner" ? "platform_admin" : "user",
+        status: "active",
+        last_login_at: null,
+        created_at: m.createdAt,
+        updated_at: m.updatedAt,
+      },
+      { tx },
+    );
+    return m.userId;
+  }
+
+  private csRow = (s: S.ChatSession) =>
+    this.pickRow(s, C.csess, { kb_ids_json: js(s.kbIds) });
+  private cmRow = (m: S.ChatMessage, sid: string) =>
+    this.pickRow(m, C.cmsg, {
+      session_id: sid,
+      parts_json: js(m.parts),
+      citations_json: js(m.citations),
+    });
+
+  listWorkspaces() {
+    return this.listBy(
+      "workspaces",
+      "ORDER BY created_at ASC",
+      [],
+      M.mapWorkspace,
+    );
+  }
+  getWorkspace(id: string) {
+    return this.by("workspaces", "id = ?", [id], M.mapWorkspace);
+  }
+  getWorkspaceBySlug(slug: string) {
+    return this.by("workspaces", "slug = ?", [slug], M.mapWorkspace);
+  }
+  async createWorkspace(w: S.Workspace) {
+    await this.ins("workspaces", this.pickRow(w, C.ws));
+    return w;
+  }
+  async updateWorkspace(id: string, patch: P<"updateWorkspace">[1]) {
+    const cur = await this.getWorkspace(id);
+    if (!cur) return null;
+    const next: S.Workspace = {
+      ...cur,
+      ...M.pickDefined(patch),
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    await this.upd(
+      "workspaces",
+      {
+        name: next.name,
+        description: next.description ?? null,
+        updated_at: next.updatedAt,
+      },
+      "id = ?",
+      [id],
+    );
+    return next;
+  }
+  deleteWorkspace(id: string) {
+    return this.del("workspaces", "id = ?", [id]);
+  }
+  createWorkspaceWithOwner(w: S.Workspace, owner: S.WorkspaceMember) {
+    const email = owner.email.trim().toLowerCase();
+    return this.inTx(async (tx) => {
+      await this.ins("workspaces", this.pickRow(w, C.ws), { tx });
+      const userId = await this.ensureUser(tx, { ...owner, email });
+      const member: S.WorkspaceMember = { ...owner, userId, email };
+      await this.ins("workspace_members", this.pickRow(member, C.mem), { tx });
+      return { workspace: w, member };
+    });
+  }
+
+  getUserById(id: string) {
+    return this.by("users", "id = ?", [id], M.mapUser);
+  }
+  getUserByEmail(email: string) {
+    return this.by(
+      "users",
+      this.isPg ? "LOWER(email) = ?" : "email = ?",
+      [email.trim().toLowerCase()],
+      M.mapUser,
+    );
+  }
+  listUsers(o?: T.SqlPaginationOptions) {
+    const q = o?.q?.trim();
+    const col =
+      o?.sortBy === "email"
+        ? "email"
+        : o?.sortBy === "name"
+          ? "name"
+          : "created_at";
+    return this.page(
+      "users",
+      q ? `(${this.ilike("email")} OR ${this.ilike("name")})` : "",
+      q ? [this.likePat(q), this.likePat(q)] : [],
+      `${col} ${o?.sortOrder === "asc" ? "ASC" : "DESC"}`,
+      M.clampLimit(o?.limit),
+      M.clampOffset(o?.offset),
+      (r) => M.mapUser(r).user,
+    );
+  }
+  countPasswordUsers() {
+    return this.cnt("users", "status = 'active' AND password_hash IS NOT NULL");
+  }
+  countActivePlatformAdmins(withPwd = false) {
+    return this.cnt(
+      "users",
+      `status = 'active' AND system_role = 'platform_admin'${withPwd ? " AND password_hash IS NOT NULL" : ""}`,
+    );
+  }
+  async createUser(u: S.User, passwordHash: string | null) {
+    const norm: S.User = { ...u, email: u.email.trim().toLowerCase() };
+    await this.ins(
+      "users",
+      this.pickRow(norm, C.user, { password_hash: passwordHash }),
+    );
+    return { user: norm, passwordHash };
+  }
+  async updateUser(id: string, p: P<"updateUser">[1]) {
+    if (!(await this.getUserById(id))) return null;
+    await this.upd(
+      "users",
+      {
+        updated_at: p.updatedAt,
+        name: p.name,
+        avatar_url: p.avatarUrl,
+        password_hash: p.passwordHash,
+        system_role: p.systemRole,
+        status: p.status,
+        last_login_at: p.lastLoginAt,
+      },
+      "id = ?",
+      [id],
+    );
+    return this.getUserById(id);
+  }
+  updateUserAdminSafe(id: string, p: P<"updateUserAdminSafe">[1]) {
+    return this.inTx(async (tx) => {
+      const row = await tx.one("SELECT * FROM users WHERE id = ? LIMIT 1", [
+        id,
+      ]);
+      if (!row) return null;
+      const nextStatus = p.status ?? (String(row.status) as S.UserStatus);
+      const nextRole =
+        p.systemRole ?? (String(row.system_role) as S.SystemRole);
+      if (
+        row.status === "active" &&
+        row.system_role === "platform_admin" &&
+        (nextStatus !== "active" || nextRole !== "platform_admin")
+      ) {
+        const c = await tx.one<{ count: number | string }>(
+          "SELECT count(*) AS count FROM users WHERE status = 'active' AND system_role = 'platform_admin'",
+        );
+        if (Number(c?.count ?? 0) <= 1) {
+          throw conflict(
+            "Cannot disable or demote the last active platform administrator.",
+          );
+        }
+      }
+      if (nextStatus === "disabled" && row.status !== "disabled") {
+        const owned = await tx.all<{ workspace_id: string }>(
+          "SELECT workspace_id FROM workspace_members WHERE user_id = ? AND role = 'owner'",
+          [id],
+        );
+        for (const m of owned) {
+          await this.assertNotLastOwner(
+            tx,
+            m.workspace_id,
+            `Cannot disable user because they are the sole owner of workspace "${m.workspace_id}".`,
+          );
+        }
+      }
+      const u = await tx.one(
+        "UPDATE users SET status = ?, system_role = ?, updated_at = ? WHERE id = ? RETURNING *",
+        [nextStatus, nextRole, p.updatedAt, id],
+      );
+      return u ? M.mapUser(u).user : null;
+    });
+  }
+  completeFirstRunSetup(i: T.SetupBootstrapInput) {
+    const email = i.user.email.trim().toLowerCase();
+    return this.inTx(async (tx) => {
+      if (this.isPg) await tx.run("SELECT pg_advisory_xact_lock(7061501)");
+      const c = await tx.one<{ count: number | string }>(
+        "SELECT count(*) AS count FROM users WHERE status = 'active' AND password_hash IS NOT NULL",
+      );
+      if (Number(c?.count ?? 0) > 0)
+        throw forbidden("Initial setup has already been completed.");
+      const user: S.User = { ...i.user, email };
+      await this.ins(
+        "users",
+        this.pickRow(user, C.user, { password_hash: i.passwordHash }),
+        { tx },
+      );
+      const exWs = await tx.one(
+        "SELECT * FROM workspaces WHERE id = ? LIMIT 1",
+        [i.workspace.id],
+      );
+      let workspace: S.Workspace;
+      if (exWs) {
+        await this.upd(
+          "workspaces",
+          { name: i.workspace.name, updated_at: i.workspace.updatedAt },
+          "id = ?",
+          [i.workspace.id],
+          { tx },
+        );
+        workspace = {
+          ...M.mapWorkspace(exWs),
+          name: i.workspace.name,
+          updatedAt: i.workspace.updatedAt,
+        };
+      } else {
+        await this.ins("workspaces", this.pickRow(i.workspace, C.ws), { tx });
+        workspace = i.workspace;
+      }
+      const member: S.WorkspaceMember = {
+        ...i.member,
+        workspaceId: workspace.id,
+        userId: user.id,
+        email,
+      };
+      await this.ins("workspace_members", this.pickRow(member, C.mem), { tx });
+      if (
+        i.replacePlaceholderUserId &&
+        i.replacePlaceholderUserId !== user.id
+      ) {
+        await tx.run(
+          "DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+          [workspace.id, i.replacePlaceholderUserId],
+        );
+      }
+      return { user, workspace, member };
+    });
+  }
+  registerUserWithWorkspace(i: P<"registerUserWithWorkspace">[0]) {
+    const email = i.user.email.trim().toLowerCase();
+    return this.inTx(async (tx) => {
+      const user: S.User = { ...i.user, email };
+      await this.ins(
+        "users",
+        this.pickRow(user, C.user, { password_hash: i.passwordHash }),
+        { tx },
+      );
+      await this.ins("workspaces", this.pickRow(i.workspace, C.ws), { tx });
+      const member: S.WorkspaceMember = {
+        ...i.member,
+        workspaceId: i.workspace.id,
+        userId: user.id,
+        email,
+      };
+      await this.ins("workspace_members", this.pickRow(member, C.mem), { tx });
+      return { user, workspace: i.workspace, member };
+    });
+  }
+
+  async createSession(s: T.StoredSessionRecord) {
+    await this.ins("sessions", this.pickRow(s, C.sess));
+    return s;
+  }
+  getSessionById(id: string) {
+    return this.by("sessions", "id = ?", [id], M.mapSession);
+  }
+  async getSessionByTokenHash(tokenHash: string) {
+    const r = await this.queryOne(
+      "SELECT s.*, u.id AS u_id, u.email AS u_email, u.name AS u_name, u.avatar_url AS u_avatar_url, u.password_hash AS u_password_hash, u.system_role AS u_system_role, u.status AS u_status, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at FROM sessions s JOIN users u ON s.user_id = u.id WHERE s.token_hash = ? LIMIT 1",
+      [tokenHash],
+    );
+    return r
+      ? { session: M.mapSession(r), user: M.mapUser(M.unprefix(r, "u_")).user }
+      : null;
+  }
+  listUserSessions(userId: string) {
+    return this.listBy(
+      "sessions",
+      "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC",
+      [userId, new Date().toISOString()],
+      M.mapSession,
+    );
+  }
+  touchSession(id: string, p: { lastSeenAt: string; expiresAt?: string }) {
+    return this.upd(
+      "sessions",
+      { last_seen_at: p.lastSeenAt, expires_at: p.expiresAt },
+      "id = ?",
+      [id],
+    );
+  }
+  revokeSession(id: string, revokedAt: string, userId?: string) {
+    return this.retBool(
+      `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL${userId !== undefined ? " AND user_id = ?" : ""} RETURNING id`,
+      userId !== undefined ? [revokedAt, id, userId] : [revokedAt, id],
+    );
+  }
+  async revokeAllUserSessions(
+    userId: string,
+    revokedAt: string,
+    exceptId?: string,
+  ) {
+    return (
+      await this.queryAll(
+        `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${exceptId !== undefined ? " AND id <> ?" : ""} RETURNING id`,
+        exceptId !== undefined
+          ? [revokedAt, userId, exceptId]
+          : [revokedAt, userId],
+      )
+    ).length;
+  }
+  async pruneExpiredSessions(nowIso: string) {
+    return (
+      await this.queryAll(
+        "DELETE FROM sessions WHERE expires_at <= ? RETURNING id",
+        [nowIso],
+      )
+    ).length;
+  }
+
+  async createWorkspaceInvitation(rec: T.StoredWorkspaceInvitationRecord) {
+    const inv: S.WorkspaceInvitation = {
+      ...rec.invitation,
+      email: rec.invitation.email.trim().toLowerCase(),
+    };
+    await this.ins(
+      "workspace_invitations",
+      this.pickRow(inv, C.inv, { token_hash: rec.tokenHash }),
+    );
+    return inv;
+  }
+  listWorkspaceInvitations(wsId: string, includeClosed = false) {
+    return this.listBy(
+      "workspace_invitations",
+      `WHERE workspace_id = ?${includeClosed ? "" : " AND accepted_at IS NULL AND revoked_at IS NULL"} ORDER BY created_at DESC`,
+      [wsId],
+      (r) => M.mapInvitation(r).invitation,
+    );
+  }
+  getWorkspaceInvitationById(wsId: string, inviteId: string) {
+    return this.by(
+      "workspace_invitations",
+      "workspace_id = ? AND id = ?",
+      [wsId, inviteId],
+      (r) => M.mapInvitation(r).invitation,
+    );
+  }
+  getWorkspaceInvitationByTokenHash(tokenHash: string) {
+    return this.by(
+      "workspace_invitations",
+      "token_hash = ?",
+      [tokenHash],
+      M.mapInvitation,
+    );
+  }
+  revokeWorkspaceInvitation(wsId: string, inviteId: string, revokedAt: string) {
+    return this.retBool(
+      "UPDATE workspace_invitations SET revoked_at = ? WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL AND accepted_at IS NULL RETURNING id",
+      [revokedAt, wsId, inviteId],
+    );
+  }
+  acceptWorkspaceInvitation(i: T.AcceptInvitationTransactionInput) {
+    const email = i.user.email.trim().toLowerCase();
+    return this.inTx(async (tx) => {
+      const inv = await tx.one(
+        "SELECT * FROM workspace_invitations WHERE id = ? LIMIT 1",
+        [i.invitationId],
+      );
+      if (
+        !inv ||
+        inv.revoked_at ||
+        inv.accepted_at ||
+        Date.parse(String(inv.expires_at)) <= Date.now()
+      ) {
+        throw conflict("Invitation is expired, revoked, or already accepted.");
+      }
+      const user: S.User = { ...i.user, email };
+      if (i.isNewUser) {
+        await this.ins(
+          "users",
+          this.pickRow(user, C.user, { password_hash: i.passwordHash ?? null }),
+          { tx },
+        );
+      } else if (i.activateExistingUser) {
+        await this.upd(
+          "users",
+          {
+            name: user.name,
+            password_hash: i.passwordHash,
+            status: "active",
+            updated_at: i.acceptedAt,
+          },
+          "id = ?",
+          [user.id],
+          { tx },
+        );
+      }
+      const wsId = String(inv.workspace_id);
+      const exMem = await tx.one(
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ? LIMIT 1",
+        [wsId, user.id],
+      );
+      const member: S.WorkspaceMember = exMem
+        ? M.mapWorkspaceMember(exMem)
+        : {
+            ...i.member,
+            workspaceId: wsId,
+            userId: user.id,
+            email,
+            name: user.name,
+            role: String(inv.role) as S.RbacRole,
+          };
+      if (!exMem)
+        await this.ins("workspace_members", this.pickRow(member, C.mem), {
+          tx,
+        });
+      await tx.run(
+        "UPDATE workspace_invitations SET accepted_at = ? WHERE id = ?",
+        [i.acceptedAt, i.invitationId],
+      );
+      const fresh = await tx.one("SELECT * FROM users WHERE id = ? LIMIT 1", [
+        user.id,
+      ]);
+      return { user: fresh ? M.mapUser(fresh).user : user, member };
+    });
+  }
+
+  listWorkspaceMembers(wsId: string) {
+    return this.all(
+      `${MEM_JOIN} WHERE wm.workspace_id = ? ORDER BY wm.created_at ASC`,
+      [wsId],
+      M.mapWorkspaceMember,
+    );
+  }
+  getWorkspaceMember(wsId: string, id: string) {
+    return this.one(
+      `${MEM_JOIN} WHERE wm.workspace_id = ? AND wm.id = ? LIMIT 1`,
+      [wsId, id],
+      M.mapWorkspaceMember,
+    );
+  }
+  getWorkspaceMemberByUserId(wsId: string, uid: string) {
+    return this.one(
+      `${MEM_JOIN} WHERE wm.workspace_id = ? AND wm.user_id = ? LIMIT 1`,
+      [wsId, uid],
+      M.mapWorkspaceMember,
+    );
+  }
+  async listUserWorkspaces(userId: string) {
+    const rows = await this.queryAll(
+      "SELECT wm.*, u.email AS user_email, u.name AS user_name, w.id AS w_id, w.slug AS w_slug, w.name AS w_name, w.description AS w_description, w.created_at AS w_created_at, w.updated_at AS w_updated_at FROM workspace_members wm JOIN workspaces w ON wm.workspace_id = w.id LEFT JOIN users u ON wm.user_id = u.id WHERE wm.user_id = ? ORDER BY w.created_at ASC",
+      [userId],
+    );
+    return rows.map((r) => ({
+      workspace: M.mapWorkspace(M.unprefix(r, "w_")),
+      member: M.mapWorkspaceMember(r),
+    }));
+  }
+  countWorkspaceOwners(wsId: string) {
+    return this.cnt(
+      "workspace_members",
+      "workspace_id = ? AND role = 'owner'",
+      [wsId],
+    );
+  }
+  createWorkspaceMember(m: S.WorkspaceMember) {
+    const email = m.email.trim().toLowerCase();
+    return this.inTx(async (tx) => {
+      const userId = await this.ensureUser(tx, { ...m, email });
+      const resolved: S.WorkspaceMember = { ...m, userId, email };
+      await this.ins("workspace_members", this.pickRow(resolved, C.mem), {
+        tx,
+      });
+      return resolved;
+    });
+  }
+  async updateWorkspaceMemberRole(
+    wsId: string,
+    id: string,
+    role: S.RbacRole,
+    updatedAt: string,
+  ) {
+    const cur = await this.getWorkspaceMember(wsId, id);
+    if (!cur) return null;
+    await this.upd(
+      "workspace_members",
+      { role, updated_at: updatedAt },
+      "workspace_id = ? AND id = ?",
+      [wsId, id],
+    );
+    return { ...cur, role, updatedAt };
+  }
+  updateWorkspaceMemberRoleSafe(
+    wsId: string,
+    id: string,
+    role: S.RbacRole,
+    updatedAt: string,
+  ) {
+    return this.inTx(async (tx) => {
+      const cur = await tx.one(
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
+        [wsId, id],
+      );
+      if (!cur) return null;
+      if (cur.role === "owner" && role !== "owner") {
+        await this.assertNotLastOwner(
+          tx,
+          wsId,
+          "Cannot demote the last owner of a workspace.",
+        );
+      }
+      await this.upd(
+        "workspace_members",
+        { role, updated_at: updatedAt },
+        "workspace_id = ? AND id = ?",
+        [wsId, id],
+        { tx },
+      );
+      const u = await tx.one<{ email: string; name: string }>(
+        "SELECT email, name FROM users WHERE id = ? LIMIT 1",
+        [String(cur.user_id)],
+      );
+      return M.mapWorkspaceMember({
+        ...cur,
+        role,
+        updated_at: updatedAt,
+        user_email: u?.email ?? null,
+        user_name: u?.name ?? null,
+      });
+    });
+  }
+  deleteWorkspaceMember(wsId: string, id: string) {
+    return this.del("workspace_members", "workspace_id = ? AND id = ?", [
+      wsId,
+      id,
+    ]);
+  }
+  deleteWorkspaceMemberSafe(wsId: string, id: string) {
+    return this.inTx(async (tx) => {
+      const cur = await tx.one(
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
+        [wsId, id],
+      );
+      if (!cur) return false;
+      if (cur.role === "owner")
+        await this.assertNotLastOwner(
+          tx,
+          wsId,
+          "Cannot remove the last owner of a workspace.",
+        );
+      return (
+        (
+          await tx.all(
+            "DELETE FROM workspace_members WHERE workspace_id = ? AND id = ? RETURNING id",
+            [wsId, id],
+          )
+        ).length > 0
+      );
+    });
+  }
+  transferWorkspaceOwnership(
+    wsId: string,
+    fromId: string,
+    targetId: string,
+    demoteSelfTo: "admin" | "editor",
+    updatedAt: string,
+  ) {
+    return this.inTx(async (tx) => {
+      const from = await tx.one(
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
+        [wsId, fromId],
+      );
+      if (!from) throw notFound(`Member "${fromId}" not found.`);
+      if (from.role !== "owner")
+        throw forbidden("Only an existing owner can transfer ownership.");
+      const target = await tx.one(
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND id = ? LIMIT 1",
+        [wsId, targetId],
+      );
+      if (!target) throw notFound(`Member "${targetId}" not found.`);
+      if (from.id === target.id)
+        throw conflict("Target member is already the current owner.");
+      await this.upd(
+        "workspace_members",
+        { role: "owner", updated_at: updatedAt },
+        "workspace_id = ? AND id = ?",
+        [wsId, targetId],
+        { tx },
+      );
+      await this.upd(
+        "workspace_members",
+        { role: demoteSelfTo, updated_at: updatedAt },
+        "workspace_id = ? AND id = ?",
+        [wsId, fromId],
+        { tx },
+      );
+      return (
+        await tx.all(
+          `${MEM_JOIN} WHERE wm.workspace_id = ? ORDER BY wm.created_at ASC`,
+          [wsId],
+        )
+      ).map(M.mapWorkspaceMember);
+    });
+  }
+
+  listApiKeys(wsId: string) {
+    return this.listBy(
+      "api_keys",
+      "WHERE workspace_id = ? AND revoked_at IS NULL ORDER BY created_at DESC",
+      [wsId],
+      (r) => M.mapApiKey(r).apiKey,
+    );
+  }
+  getApiKeyByHash(keyHash: string) {
+    return this.by("api_keys", "key_hash = ?", [keyHash], M.mapApiKey);
+  }
+  async createApiKey({
+    apiKey: k,
+    keyHash,
+    isGlobalDevKey,
+  }: T.StoredApiKeyRecord) {
+    await this.ins(
+      "api_keys",
+      this.pickRow(k, C.key, {
+        key_hash: keyHash,
+        scopes_json: jn(k.scopes),
+        allowed_kb_ids_json: jn(k.allowedKbIds),
+        is_global_dev_key: this.bool(isGlobalDevKey),
+      }),
+      { jb: ["scopes_json", "allowed_kb_ids_json"] },
+    );
+    return k;
+  }
+  touchApiKeyLastUsed(id: string, ts: string) {
+    return this.upd("api_keys", { last_used_at: ts }, "id = ?", [id]);
+  }
+  revokeApiKey(wsId: string, keyId: string, revokedAt: string) {
+    return this.retBool(
+      "UPDATE api_keys SET revoked_at = ? WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL RETURNING id",
+      [revokedAt, wsId, keyId],
+    );
+  }
+
+  listKnowledgeBases(wsId?: string) {
+    return this.listBy(
+      "knowledge_bases",
+      `${wsId ? "WHERE workspace_id = ? " : ""}ORDER BY created_at DESC`,
+      wsId ? [wsId] : [],
+      M.mapKnowledgeBase,
+    );
+  }
+  getKnowledgeBase(kbId: string) {
+    return this.by("knowledge_bases", "id = ?", [kbId], M.mapKnowledgeBase);
+  }
+  async createKnowledgeBase(kb: S.KnowledgeBase) {
+    await this.ins(
+      "knowledge_bases",
+      this.pickRow(kb, C.kb, {
+        git_branch: kb.gitBranch ?? "main",
+        page_count: kb.pageCount ?? 0,
+        qa_config_json: jn(kb.qaConfig),
+        protect_stable_pages: this.bool(Boolean(kb.protectStablePages)),
+      }),
+      { jb: ["qa_config_json"] },
+    );
+    return kb;
+  }
+  async updateKnowledgeBase(kbId: string, patch: P<"updateKnowledgeBase">[1]) {
+    const cur = await this.getKnowledgeBase(kbId);
+    if (!cur) return null;
+    const next: S.KnowledgeBase = {
+      ...cur,
+      ...M.pickDefined(patch),
+      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    };
+    await this.upd(
+      "knowledge_bases",
+      this.pickRow(next, "name description mode language updatedAt", {
+        page_count: next.pageCount ?? 0,
+        qa_config_json: jn(next.qaConfig),
+        protect_stable_pages: this.bool(Boolean(next.protectStablePages)),
+      }),
+      "id = ?",
+      [kbId],
+      { jb: ["qa_config_json"] },
+    );
+    return next;
+  }
+  deleteKnowledgeBase(kbId: string) {
+    return this.del("knowledge_bases", "id = ?", [kbId]);
+  }
+
+  listDataSources(kbId: string) {
+    return this.listBy(
+      "data_sources",
+      "WHERE kb_id = ? ORDER BY created_at DESC",
+      [kbId],
+      M.mapDataSource,
+    );
+  }
+  listDataSourcesPaginated(kbId: string, o: T.SqlPaginationOptions) {
+    const q = o.q?.trim();
+    const col =
+      o.sortBy === "updatedAt"
+        ? "updated_at"
+        : o.sortBy === "name"
+          ? "name"
+          : o.sortBy === "type"
+            ? "type"
+            : "created_at";
+    return this.page(
+      "data_sources",
+      q
+        ? `kb_id = ? AND ${this.ilike("(name || ' ' || type || ' ' || coalesce(uri, '') || ' ' || status)")}`
+        : "kb_id = ?",
+      q ? [kbId, this.likePat(q)] : [kbId],
+      `${col} ${o.sortOrder === "asc" ? "ASC" : "DESC"}, id DESC`,
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapDataSource,
+    );
+  }
+  async getKbSourcesDigest(kbId: string) {
+    return M.computeSourcesDigest(
+      await this.queryAll(
+        "SELECT id, content_hash, updated_at FROM data_sources WHERE kb_id = ? ORDER BY id ASC",
+        [kbId],
+      ),
+    );
+  }
+  getDataSource(kbId: string, id: string) {
+    return this.by(
+      "data_sources",
+      "kb_id = ? AND id = ?",
+      [kbId, id],
+      M.mapDataSource,
+    );
+  }
+  findDataSourceByContentHash(kbId: string, hash: string) {
+    return this.by(
+      "data_sources",
+      "kb_id = ? AND content_hash = ? AND status = 'ready'",
+      [kbId, hash],
+      M.mapDataSource,
+    );
+  }
+  findDataSourceByExternalUri(kbId: string, uri: string) {
+    return this.by(
+      "data_sources",
+      "kb_id = ? AND external_uri = ?",
+      [kbId, uri],
+      M.mapDataSource,
+    );
+  }
+  listDataSourcesByExternalConnection(kbId: string, connId: string) {
+    return this.listBy(
+      "data_sources",
+      "WHERE kb_id = ? AND external_connection_id = ? ORDER BY created_at DESC",
+      [kbId, connId],
+      M.mapDataSource,
+    );
+  }
+  async upsertDataSource(s: S.DataSource) {
+    await this.ins(
+      "data_sources",
+      this.pickRow(s, C.ds, {
+        config_json: js(s.config),
+        metadata_json: js(s.metadata),
+        external_connection_id:
+          typeof s.metadata.externalConnectionId === "string"
+            ? s.metadata.externalConnectionId
+            : null,
+        external_uri:
+          typeof s.metadata.externalUri === "string"
+            ? s.metadata.externalUri
+            : null,
+      }),
+      {
+        jb: ["config_json", "metadata_json"],
+        conflict: "id",
+        noUp: ["kb_id", "created_at"],
+      },
+    );
+    return s;
+  }
+  deleteDataSource(kbId: string, id: string) {
+    return this.del("data_sources", "kb_id = ? AND id = ?", [kbId, id]);
+  }
+
+  listSourceChunks(kbId: string, srcId: string) {
+    return this.listBy(
+      "source_chunks",
+      "WHERE kb_id = ? AND source_id = ? ORDER BY chunk_index ASC",
+      [kbId, srcId],
+      M.mapSourceChunk,
+    );
+  }
+  listKbSourceChunks(kbId: string) {
+    return this.all(
+      `${CHUNK_SQL} WHERE sc.kb_id = ? ORDER BY sc.source_id ASC, sc.chunk_index ASC`,
+      [kbId],
+      (r) => M.mapChunkHit(r),
+    );
+  }
+  async getSourceChunksByIds(ids: readonly string[]) {
+    if (ids.length === 0) return [];
+    const out: T.IndexedSourceChunkHit[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
+      for (const r of await this.queryAll(
+        `${CHUNK_SQL} WHERE sc.id IN (${ph(batch.length)})`,
+        batch,
+      )) {
+        out.push(M.mapChunkHit(r));
+      }
+    }
+    return out;
+  }
+  listSourceChunksPaginated(
+    kbId: string,
+    srcId: string,
+    o: T.SqlPaginationOptions,
+  ) {
+    const q = o.q?.trim();
+    const h = this.isPg
+      ? "metadata_json->>'heading'"
+      : "json_extract(metadata_json, '$.heading')";
+    const pat = q ? this.likePat(q) : "";
+    return this.page(
+      "source_chunks",
+      q
+        ? `kb_id = ? AND source_id = ? AND (${this.ilike("content")} OR ${this.ilike(`coalesce(${h}, '')`)})`
+        : "kb_id = ? AND source_id = ?",
+      q ? [kbId, srcId, pat, pat] : [kbId, srcId],
+      `chunk_index ${o.sortOrder === "desc" ? "DESC" : "ASC"}`,
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapSourceChunk,
+    );
+  }
+
+  listCompileJobs(kbId: string) {
+    return this.listBy(
+      "compile_jobs",
+      "WHERE kb_id = ? ORDER BY created_at DESC",
+      [kbId],
+      M.mapCompileJob,
+    );
+  }
+  listCompileJobsPaginated(kbId: string, o: T.SqlPaginationOptions) {
+    const q = o.q?.trim();
+    const col =
+      o.sortBy === "updatedAt"
+        ? "updated_at"
+        : o.sortBy === "status"
+          ? "status"
+          : "created_at";
+    return this.page(
+      "compile_jobs",
+      q
+        ? `kb_id = ? AND ${this.ilike("(id || ' ' || status || ' ' || type || ' ' || coalesce(message, ''))")}`
+        : "kb_id = ?",
+      q ? [kbId, this.likePat(q)] : [kbId],
+      `${col} ${o.sortOrder === "asc" ? "ASC" : "DESC"}, id DESC`,
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapCompileJob,
+    );
+  }
+  async getWorkspaceKbAggregates(wsId: string) {
+    const tie = this.isPg ? "id" : "rowid";
+    const [sources, claims, latest, complete] = await Promise.all([
+      this.queryAll(
+        "SELECT ds.kb_id, ds.id, ds.content_hash, ds.updated_at FROM data_sources ds JOIN knowledge_bases kb ON kb.id = ds.kb_id WHERE kb.workspace_id = ? ORDER BY ds.kb_id ASC, ds.id ASC",
+        [wsId],
+      ),
+      this.queryAll(
+        "SELECT pc.kb_id, pc.page, pc.updated_at FROM page_claims pc JOIN knowledge_bases kb ON kb.id = pc.kb_id WHERE kb.workspace_id = ? ORDER BY pc.kb_id ASC, pc.page ASC",
+        [wsId],
+      ),
+      this.queryAll(
+        `SELECT kb_id, status FROM (SELECT kb_id, status, ROW_NUMBER() OVER (PARTITION BY kb_id ORDER BY created_at DESC, ${tie} DESC) AS rn FROM compile_jobs WHERE workspace_id = ?) ranked WHERE rn = 1`,
+        [wsId],
+      ),
+      this.queryAll(
+        "SELECT kb_id, MAX(coalesce(finished_at, updated_at)) AS compiled_at FROM compile_jobs WHERE workspace_id = ? AND status = 'complete' GROUP BY kb_id",
+        [wsId],
+      ),
+    ]);
+    return M.buildWorkspaceKbAggregates(sources, claims, latest, complete);
+  }
+  getCompileJob(id: string) {
+    return this.by("compile_jobs", "id = ?", [id], M.mapCompileJob);
+  }
+  async upsertCompileJob(j: S.CompileJob) {
+    await this.ins("compile_jobs", this.pickRow(j, C.job), {
+      conflict: "id",
+      noUp: ["kb_id", "workspace_id", "type", "created_at"],
+    });
+    return j;
+  }
+  saveCompileJobOptions(jobId: string, options: Record<string, unknown>) {
+    return this.ins(
+      "compile_job_options",
+      { job_id: jobId, options_json: js(options) },
+      { jb: ["options_json"], conflict: "job_id", noUp: [] },
+    );
+  }
+  async getCompileJobOptions(jobId: string) {
+    const r = await this.queryOne<{ options_json: unknown }>(
+      "SELECT options_json FROM compile_job_options WHERE job_id = ? LIMIT 1",
+      [jobId],
+    );
+    return r ? M.asRecord(r.options_json) : {};
+  }
+  async recoverStaleRunningJobs(staleBeforeIso: string, errorMessage: string) {
+    const now = new Date().toISOString();
+    return (
+      await this.queryAll(
+        "UPDATE compile_jobs SET status = 'failed', error = ?, finished_at = ?, updated_at = ? WHERE status IN ('running', 'planning', 'generating', 'finalizing') AND updated_at < ? RETURNING id",
+        [errorMessage, now, now, staleBeforeIso],
+      )
+    ).length;
+  }
+
+  createAuditLog(e: T.AuditLogRecord) {
+    return this.ins(
+      "audit_logs",
+      this.pickRow(e, C.audit, {
+        auth_type: e.authType ?? "api_key",
+        metadata_json: js(e.metadata),
+      }),
+      { jb: ["metadata_json"] },
+    );
+  }
+  listAuditLogs(
+    wsId: string,
+    limit: number,
+    offset = 0,
+    sortOrder: "asc" | "desc" = "desc",
+  ) {
+    const d = sortOrder === "asc" ? "ASC" : "DESC";
+    return this.listBy(
+      "audit_logs",
+      `WHERE workspace_id = ? ORDER BY ${this.isPg ? `created_at ${d}` : `created_at ${d}, rowid ${d}`} LIMIT ? OFFSET ?`,
+      [wsId, M.clampLimit(limit), M.clampOffset(offset)],
+      M.mapAuditLog,
+    );
+  }
+  countAuditLogs(wsId: string) {
+    return this.cnt("audit_logs", "workspace_id = ?", [wsId]);
+  }
+
+  async createKbRun(r: T.KbRunRecord) {
+    await this.ins(
+      "kb_runs",
+      this.pickRow(r, C.run, {
+        initial_provenance_json: js(r.initialProvenance),
+        plan_json: jn(r.plan),
+        completed_pages_json: js(r.completedPages),
+      }),
+      { jb: ["initial_provenance_json", "plan_json", "completed_pages_json"] },
+    );
+    return r;
+  }
+  getKbRun(id: string) {
+    return this.by("kb_runs", "id = ?", [id], M.mapKbRun);
+  }
+  async updateKbRun(r: T.KbRunRecord) {
+    await this.upd(
+      "kb_runs",
+      this.pickRow(r, "status summary updatedAt finishedAt", {
+        plan_json: jn(r.plan),
+        completed_pages_json: js(r.completedPages),
+      }),
+      "id = ?",
+      [r.id],
+      { jb: ["plan_json", "completed_pages_json"] },
+    );
+    return r;
+  }
+
+  async getPageClaims(kbId: string, page: string) {
+    const r = await this.queryOne<{ claims_json: unknown }>(
+      "SELECT claims_json FROM page_claims WHERE kb_id = ? AND page = ? LIMIT 1",
+      [kbId, page],
+    );
+    return r ? (M.parseJsonValue<S.PageClaims>(r.claims_json) ?? null) : null;
+  }
+  async getPageClaimsUpdatedAt(kbId: string, page: string) {
+    return (
+      (
+        await this.queryOne<{ updated_at: string }>(
+          "SELECT updated_at FROM page_claims WHERE kb_id = ? AND page = ? LIMIT 1",
+          [kbId, page],
+        )
+      )?.updated_at ?? null
+    );
+  }
+  async listKbPageClaims(kbId: string) {
+    const map = new Map<string, S.PageClaims>();
+    for (const r of await this.queryAll<{ page: string; claims_json: unknown }>(
+      "SELECT page, claims_json FROM page_claims WHERE kb_id = ? ORDER BY page ASC",
+      [kbId],
+    )) {
+      const p = M.parseJsonValue<S.PageClaims>(r.claims_json);
+      if (p) map.set(r.page, p);
+    }
+    return map;
+  }
+  upsertPageClaims(kbId: string, page: string, claims: S.PageClaims) {
+    return this.ins(
+      "page_claims",
+      {
+        kb_id: kbId,
+        page,
+        claims_json: js(claims),
+        updated_at: new Date().toISOString(),
+      },
+      { jb: ["claims_json"], conflict: "kb_id, page", noUp: [] },
+    );
+  }
+  deletePageClaims(kbId: string, page: string) {
+    return this.execSql(
+      "DELETE FROM page_claims WHERE kb_id = ? AND page = ?",
+      [kbId, page],
+    );
+  }
+  replaceKbSections(kbId: string, entries: readonly T.SectionIndexEntry[]) {
+    return this.replaceKbSectionsBatch(kbId, entries);
+  }
+
+  listExternalSyncConnections(kbId?: string) {
+    return this.listBy(
+      "external_sync_connections",
+      `${kbId ? "WHERE kb_id = ? " : ""}ORDER BY created_at DESC`,
+      kbId ? [kbId] : [],
+      M.mapSyncConnection,
+    );
+  }
+  listScheduledSyncConnections() {
+    return this.listBy(
+      "external_sync_connections",
+      "WHERE status = 'active' AND sync_schedule IS NOT NULL ORDER BY created_at ASC",
+      [],
+      M.mapSyncConnection,
+    );
+  }
+  getExternalSyncConnection(kbId: string, id: string) {
+    return this.by(
+      "external_sync_connections",
+      "kb_id = ? AND id = ?",
+      [kbId, id],
+      M.mapSyncConnection,
+    );
+  }
+  getExternalSyncConnectionById(id: string) {
+    return this.by(
+      "external_sync_connections",
+      "id = ?",
+      [id],
+      M.mapSyncConnection,
+    );
+  }
+  async upsertExternalSyncConnection(r: T.StoredSyncConnection) {
+    await this.ins(
+      "external_sync_connections",
+      this.pickRow(r, C.sync, {
+        last_sync_cursor_json: jn(r.lastSyncCursor),
+        last_sync_summary_json: jn(r.lastSyncSummary),
+      }),
+      {
+        jb: ["last_sync_cursor_json", "last_sync_summary_json"],
+        conflict: "id",
+        noUp: ["workspace_id", "kb_id", "type", "created_at"],
+      },
+    );
+    return r;
+  }
+  deleteExternalSyncConnection(kbId: string, id: string) {
+    return this.del("external_sync_connections", "kb_id = ? AND id = ?", [
+      kbId,
+      id,
+    ]);
+  }
+
+  async createSyncRunLog(l: S.SyncRunLog) {
+    await this.ins("sync_run_logs", this.pickRow(l, C.slog));
+    return l;
+  }
+  async updateSyncRunLog(l: S.SyncRunLog) {
+    await this.upd(
+      "sync_run_logs",
+      this.pickRow(
+        l,
+        "status itemsAdded itemsUpdated itemsDeleted itemsSkipped compileJobId driftIssueCount errorMessage finishedAt",
+      ),
+      "id = ?",
+      [l.id],
+    );
+    return l;
+  }
+  listSyncRunLogs(connId: string, limit: number, offset = 0) {
+    return this.listBy(
+      "sync_run_logs",
+      `WHERE connection_id = ? ORDER BY started_at DESC, ${this.isPg ? "id" : "rowid"} DESC LIMIT ? OFFSET ?`,
+      [connId, M.clampLimit(limit), M.clampOffset(offset)],
+      M.mapSyncRunLog,
+    );
+  }
+  countSyncRunLogs(connId: string) {
+    return this.cnt("sync_run_logs", "connection_id = ?", [connId]);
+  }
+
+  listChatSessions(
+    wsId: string,
+    o: T.SqlPaginationOptions & { kbId?: string },
+  ) {
+    const conds = ["workspace_id = ?"];
+    const p: SqlParam[] = [wsId];
+    if (o.kbId) {
+      conds.push(
+        this.isPg
+          ? "kb_ids_json @> ?::jsonb"
+          : "EXISTS (SELECT 1 FROM json_each(kb_ids_json) WHERE json_each.value = ?)",
+      );
+      p.push(this.isPg ? js([o.kbId]) : o.kbId);
+    }
+    const q = o.q?.trim();
+    if (q) {
+      const pat = this.likePat(q);
+      conds.push(
+        `(${this.ilike("title")} OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = chat_sessions.id AND ${this.ilike("m.plain_text")}))`,
+      );
+      p.push(pat, pat);
+    }
+    return this.page(
+      "chat_sessions",
+      conds.join(" AND "),
+      p,
+      "pinned DESC, COALESCE(last_message_at, updated_at) DESC, created_at DESC",
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapChatSession,
+    );
+  }
+  getChatSession(id: string) {
+    return this.by("chat_sessions", "id = ?", [id], M.mapChatSession);
+  }
+  getChatSessionByShareToken(tok: string) {
+    return this.by("chat_sessions", "share_token = ?", [tok], M.mapChatSession);
+  }
+  async createChatSession(s: S.ChatSession) {
+    await this.ins("chat_sessions", this.csRow(s), { jb: ["kb_ids_json"] });
+    return s;
+  }
+  async updateChatSession(id: string, patch: P<"updateChatSession">[1]) {
+    const cur = await this.getChatSession(id);
+    if (!cur) return null;
+    const next: S.ChatSession = { ...cur, ...M.pickDefined(patch) };
+    await this.upd(
+      "chat_sessions",
+      this.pickRow(
+        next,
+        "title pinned activeProfile shareToken shareExpiresAt messageCount lastMessageAt updatedAt",
+        { kb_ids_json: js(next.kbIds) },
+      ),
+      "id = ?",
+      [id],
+      { jb: ["kb_ids_json"] },
+    );
+    return next;
+  }
+  deleteChatSession(id: string) {
+    return this.del("chat_sessions", "id = ?", [id]);
+  }
+
+  listChatMessages(sid: string) {
+    return this.listBy(
+      "chat_messages",
+      "WHERE session_id = ? ORDER BY created_at ASC, id ASC",
+      [sid],
+      M.mapChatMessage,
+    );
+  }
+  getChatMessage(id: string) {
+    return this.by("chat_messages", "id = ?", [id], M.mapChatMessage);
+  }
+  async createChatMessage(m: S.ChatMessage) {
+    await this.inTx(async (tx) => {
+      await this.ins("chat_messages", this.cmRow(m, m.sessionId), {
+        jb: ["parts_json", "citations_json"],
+        tx,
+      });
+      await tx.run(
+        "UPDATE chat_sessions SET message_count = message_count + 1, last_message_at = ?, updated_at = ? WHERE id = ?",
+        [m.createdAt, m.createdAt, m.sessionId],
+      );
+    });
+    return m;
+  }
+  async updateChatMessage(id: string, patch: P<"updateChatMessage">[1]) {
+    const cur = await this.getChatMessage(id);
+    if (!cur) return null;
+    const next: S.ChatMessage = { ...cur, ...M.pickDefined(patch) };
+    await this.upd(
+      "chat_messages",
+      this.pickRow(
+        next,
+        "plainText mode profileUsed inputTokens outputTokens latencyMs ttftMs aborted traceId",
+        {
+          parts_json: js(next.parts),
+          citations_json: js(next.citations),
+        },
+      ),
+      "id = ?",
+      [id],
+      { jb: ["parts_json", "citations_json"] },
+    );
+    return next;
+  }
+  async importChatSessions(
+    entries: Array<{ session: S.ChatSession; messages: S.ChatMessage[] }>,
+  ) {
+    const imported: S.ChatSession[] = [];
+    let skippedCount = 0;
+    await this.inTx(async (tx) => {
+      for (const e of entries) {
+        if (
+          await tx.one("SELECT id FROM chat_sessions WHERE id = ? LIMIT 1", [
+            e.session.id,
+          ])
+        ) {
+          skippedCount += 1;
+          continue;
+        }
+        const stored: S.ChatSession = {
+          ...e.session,
+          messageCount: e.messages.length,
+          lastMessageAt:
+            e.messages.at(-1)?.createdAt ?? e.session.lastMessageAt ?? null,
+        };
+        await this.ins("chat_sessions", this.csRow(stored), {
+          jb: ["kb_ids_json"],
+          tx,
+        });
+        for (const msg of e.messages) {
+          await this.ins("chat_messages", this.cmRow(msg, stored.id), {
+            jb: ["parts_json", "citations_json"],
+            tx,
+          });
+        }
+        imported.push(stored);
+      }
+    });
+    return { imported, skippedCount };
+  }
+
+  async upsertChatFeedback(fb: S.ChatFeedback) {
+    const actor = fb.actorUserId
+      ? "actor_user_id = ?"
+      : fb.actorKeyId
+        ? "actor_key_id = ?"
+        : "actor_user_id IS NULL AND actor_key_id IS NULL";
+    const cur = await this.queryOne(
+      `SELECT * FROM chat_feedback WHERE message_id = ? AND ${actor} LIMIT 1`,
+      fb.actorUserId
+        ? [fb.messageId, fb.actorUserId]
+        : fb.actorKeyId
+          ? [fb.messageId, fb.actorKeyId]
+          : [fb.messageId],
+    );
+    const updatedAt = fb.updatedAt ?? fb.createdAt;
+    if (cur) {
+      const next: S.ChatFeedback = {
+        ...M.mapChatFeedback(cur),
+        rating: fb.rating,
+        tags: fb.tags,
+        comment: fb.comment ?? null,
+        targetKbId: fb.targetKbId ?? null,
+        targetPage: fb.targetPage ?? null,
+        governanceStatus: fb.governanceStatus,
+        updatedAt,
+      };
+      await this.upd(
+        "chat_feedback",
+        this.pickRow(
+          next,
+          "rating comment targetKbId targetPage governanceStatus updatedAt",
+          { tags_json: js(next.tags) },
+        ),
+        "id = ?",
+        [String(cur.id)],
+        { jb: ["tags_json"] },
+      );
+      return next;
+    }
+    await this.ins(
+      "chat_feedback",
+      this.pickRow(fb, C.cfb, {
+        tags_json: js(fb.tags),
+        updated_at: updatedAt,
+      }),
+      { jb: ["tags_json"] },
+    );
+    return { ...fb, updatedAt };
+  }
+  getChatFeedbackById(id: string) {
+    return this.by("chat_feedback", "id = ?", [id], M.mapChatFeedback);
+  }
+  listChatFeedbackBySession(sid: string) {
+    return this.listBy(
+      "chat_feedback",
+      "WHERE session_id = ? ORDER BY updated_at DESC",
+      [sid],
+      M.mapChatFeedback,
+    );
+  }
+  listKbChatFeedback(kbId: string, o: P<"listKbChatFeedback">[1]) {
+    const conds = ["target_kb_id = ?"];
+    const p: SqlParam[] = [kbId];
+    if (o.status) {
+      conds.push("governance_status = ?");
+      p.push(o.status);
+    }
+    if (o.rating) {
+      conds.push("rating = ?");
+      p.push(o.rating);
+    }
+    this.pushLike(
+      conds,
+      p,
+      [
+        "coalesce(comment, '')",
+        "coalesce(target_page, '')",
+        this.isPg ? "tags_json::text" : "tags_json",
+      ],
+      o.q,
+    );
+    return this.page(
+      "chat_feedback",
+      conds.join(" AND "),
+      p,
+      "created_at DESC",
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapChatFeedback,
+    );
+  }
+  async updateChatFeedbackGovernance(
+    kbId: string,
+    id: string,
+    patch: P<"updateChatFeedbackGovernance">[2],
+  ) {
+    const cur = await this.queryOne(
+      "SELECT * FROM chat_feedback WHERE id = ? AND target_kb_id = ? LIMIT 1",
+      [id, kbId],
+    );
+    if (!cur) return null;
+    const comment =
+      patch.comment !== undefined
+        ? patch.comment
+        : ((cur.comment as string | null) ?? null);
+    await this.upd(
+      "chat_feedback",
+      {
+        governance_status: patch.governanceStatus,
+        comment,
+        updated_at: patch.updatedAt,
+      },
+      "id = ?",
+      [id],
+    );
+    return M.mapChatFeedback({
+      ...cur,
+      governance_status: patch.governanceStatus,
+      comment,
+      updated_at: patch.updatedAt,
+    });
+  }
+
+  async createKbProposal(
+    p: S.KbProposal,
+    claimOps: S.ClaimOperation[] | null = null,
+  ) {
+    await this.ins(
+      "kb_proposals",
+      this.pickRow(p, C.prop, {
+        lint_warnings_json: js(p.lintWarnings),
+        claim_ops_json: jn(claimOps),
+        preflight_summary_json: jn(p.preflightSummary),
+      }),
+      {
+        jb: ["lint_warnings_json", "claim_ops_json", "preflight_summary_json"],
+      },
+    );
+    return p;
+  }
+  async getKbProposal(kbId: string, id: string) {
+    const r = await this.queryOne(
+      "SELECT * FROM kb_proposals WHERE id = ? AND kb_id = ? LIMIT 1",
+      [id, kbId],
+    );
+    if (!r) return null;
+    const raw = M.parseJsonValue<unknown>(r.claim_ops_json);
+    return {
+      proposal: M.mapKbProposal(r),
+      claimOps: Array.isArray(raw) ? (raw as S.ClaimOperation[]) : null,
+    };
+  }
+  listKbProposals(kbId: string, o: P<"listKbProposals">[1]) {
+    const conds = ["kb_id = ?"];
+    const p: SqlParam[] = [kbId];
+    if (o.status) {
+      conds.push("status = ?");
+      p.push(o.status);
+    }
+    this.pushLike(conds, p, ["path", "title", "summary"], o.q);
+    return this.page(
+      "kb_proposals",
+      conds.join(" AND "),
+      p,
+      "created_at DESC",
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapKbProposal,
+    );
+  }
+  async updateKbProposalStatus(
+    kbId: string,
+    id: string,
+    patch: P<"updateKbProposalStatus">[2],
+  ) {
+    const cur = await this.queryOne(
+      "SELECT * FROM kb_proposals WHERE id = ? AND kb_id = ? LIMIT 1",
+      [id, kbId],
+    );
+    if (!cur) return null;
+    const u: Record<string, SqlParam | undefined> = {
+      status: patch.status,
+      reviewer_user_id: patch.reviewerUserId,
+      reviewer_email: patch.reviewerEmail,
+      review_note: patch.reviewNote,
+      applied_commit_sha: patch.appliedCommitSha,
+      reviewed_at: patch.reviewedAt,
+      updated_at: patch.updatedAt,
+    };
+    await this.upd("kb_proposals", u, "id = ?", [id]);
+    return M.mapKbProposal({ ...cur, ...M.pickDefined(u) });
+  }
+  countOpenKbProposals(kbId: string) {
+    return this.cnt("kb_proposals", "kb_id = ? AND status = 'open'", [kbId]);
+  }
+
+  async upsertKbEmbeddingsBatch(records: readonly T.KbEmbeddingRecord[]) {
+    if (records.length === 0) return;
+    const deduped = Array.from(new Map(records.map((r) => [r.id, r])).values());
+    await this.inTx(async (tx) => {
+      for (let i = 0; i < deduped.length; i += 100) {
+        const batch = deduped.slice(i, i + 100);
+        await tx.run(
+          `INSERT INTO kb_embeddings (id, kb_id, target_kind, target_id, page_path, section_anchor, model, dimensions, content_hash, vector_blob, updated_at) VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")} ON CONFLICT (id) DO UPDATE SET kb_id = excluded.kb_id, target_kind = excluded.target_kind, target_id = excluded.target_id, page_path = excluded.page_path, section_anchor = excluded.section_anchor, model = excluded.model, dimensions = excluded.dimensions, content_hash = excluded.content_hash, vector_blob = excluded.vector_blob, updated_at = excluded.updated_at`,
+          batch.flatMap((r) => [
+            r.id,
+            r.kbId,
+            r.targetKind,
+            r.targetId,
+            r.pagePath,
+            r.sectionAnchor,
+            r.model,
+            r.dimensions,
+            r.contentHash,
+            M.toBuffer(r.vectorBlob),
+            r.updatedAt,
+          ]),
+        );
+      }
+    });
+  }
+  deleteKbEmbeddingsByPage(kbId: string, pagePath: string) {
+    return this.execSql(
+      "DELETE FROM kb_embeddings WHERE kb_id = ? AND page_path = ?",
+      [kbId, pagePath],
+    );
+  }
+  deleteKbEmbeddingsBySource(kbId: string, srcId: string) {
+    return this.execSql(
+      "DELETE FROM kb_embeddings WHERE kb_id = ? AND target_kind = 'source_chunk' AND (page_path = ? OR target_id = ? OR target_id LIKE ? ESCAPE '\\' OR target_id IN (SELECT id FROM source_chunks WHERE kb_id = ? AND source_id = ?))",
+      [
+        kbId,
+        `sources/${srcId}`,
+        srcId,
+        `${M.escapeLike(srcId)}:%`,
+        kbId,
+        srcId,
+      ],
+    );
+  }
+  listKbEmbeddings(p: {
+    kbIds: readonly string[];
+    model: string;
+    targetKind?: T.KbEmbeddingTargetKind;
+  }) {
+    if (p.kbIds.length === 0) return Promise.resolve([]);
+    const conds = [`kb_id IN (${ph(p.kbIds.length)})`, "model = ?"];
+    const vals: SqlParam[] = [...p.kbIds, p.model];
+    if (p.targetKind) {
+      conds.push("target_kind = ?");
+      vals.push(p.targetKind);
+    }
+    return this.listBy(
+      "kb_embeddings",
+      `WHERE ${conds.join(" AND ")} ORDER BY kb_id ASC, id ASC`,
+      vals,
+      M.mapKbEmbedding,
+    );
+  }
+  countKbEmbeddings(kbId: string, model?: string) {
+    return model
+      ? this.cnt("kb_embeddings", "kb_id = ? AND model = ?", [kbId, model])
+      : this.cnt("kb_embeddings", "kb_id = ?", [kbId]);
+  }
+
+  async createKbFaq(f: S.KbFaq) {
+    await this.ins(
+      "kb_faqs",
+      this.pickRow(f, C.faq, {
+        similar_questions_json: js(f.similarQuestions),
+        tags_json: js(f.tags),
+      }),
+    );
+    return (await this.getKbFaq(f.kbId, f.id)) ?? f;
+  }
+  getKbFaq(kbId: string, id: string) {
+    return this.by("kb_faqs", "kb_id = ? AND id = ?", [kbId, id], M.mapKbFaq);
+  }
+  listKbFaqs(p: P<"listKbFaqs">[0]) {
+    const page = Math.max(1, Math.trunc(p.page ?? 1));
+    const size = M.clampLimit(p.pageSize);
+    const conds = ["kb_id = ?"];
+    const vals: SqlParam[] = [p.kbId];
+    if (p.enabledOnly) {
+      conds.push("enabled = ?");
+      vals.push(this.bool(true));
+    }
+    this.pushLike(
+      conds,
+      vals,
+      ["question", "similar_questions_json", "answer", "tags_json"],
+      p.q,
+    );
+    return this.page(
+      "kb_faqs",
+      conds.join(" AND "),
+      vals,
+      "updated_at DESC, created_at DESC",
+      size,
+      (page - 1) * size,
+      M.mapKbFaq,
+    );
+  }
+  async updateKbFaq(kbId: string, id: string, patch: Partial<S.KbFaq>) {
+    if (!(await this.getKbFaq(kbId, id))) return null;
+    await this.upd(
+      "kb_faqs",
+      {
+        updated_at: patch.updatedAt ?? new Date().toISOString(),
+        question: patch.question,
+        similar_questions_json:
+          patch.similarQuestions !== undefined
+            ? js(patch.similarQuestions)
+            : undefined,
+        answer: patch.answer,
+        source_page:
+          patch.sourcePage !== undefined
+            ? (patch.sourcePage ?? null)
+            : undefined,
+        tags_json: patch.tags !== undefined ? js(patch.tags) : undefined,
+        enabled:
+          patch.enabled !== undefined ? this.bool(patch.enabled) : undefined,
+        hit_count: patch.hitCount,
+        created_by:
+          patch.createdBy !== undefined ? (patch.createdBy ?? null) : undefined,
+      },
+      "kb_id = ? AND id = ?",
+      [kbId, id],
+    );
+    return this.getKbFaq(kbId, id);
+  }
+  deleteKbFaq(kbId: string, id: string) {
+    return this.del("kb_faqs", "kb_id = ? AND id = ?", [kbId, id]);
+  }
+  incrementKbFaqHit(kbId: string, id: string) {
+    return this.execSql(
+      "UPDATE kb_faqs SET hit_count = hit_count + 1 WHERE kb_id = ? AND id = ?",
+      [kbId, id],
+    );
+  }
+  listEnabledKbFaqsForSearch(kbIds: readonly string[]) {
+    if (kbIds.length === 0) return Promise.resolve([]);
+    return this.listBy(
+      "kb_faqs",
+      `WHERE kb_id IN (${ph(kbIds.length)}) AND enabled = ? ORDER BY hit_count DESC, updated_at DESC`,
+      [...kbIds, this.bool(true)],
+      M.mapKbFaq,
+    );
+  }
+
+  recordUsageEvent(e: T.UsageEventRecord) {
+    const inp = Math.max(0, Math.trunc(e.inputTokens));
+    const out = Math.max(0, Math.trunc(e.outputTokens));
+    return this.ins("usage_events", {
+      id: e.id,
+      workspace_id: e.workspaceId,
+      kb_id: e.kbId ?? null,
+      kind: e.kind,
+      model: e.model ?? null,
+      input_tokens: inp,
+      output_tokens: out,
+      total_tokens:
+        e.totalTokens !== undefined
+          ? Math.max(0, Math.trunc(e.totalTokens))
+          : inp + out,
+      metadata_json: js(e.metadata ?? {}),
+      created_at: e.createdAt,
+    });
+  }
+  async getWorkspaceUsageSummary(p: P<"getWorkspaceUsageSummary">[0]) {
+    const [kindRows, kbRows] = await Promise.all([
+      this.queryAll(
+        "SELECT kind, count(*) AS count, coalesce(sum(input_tokens), 0) AS input_tokens, coalesce(sum(output_tokens), 0) AS output_tokens, coalesce(sum(total_tokens), 0) AS total_tokens FROM usage_events WHERE workspace_id = ? AND created_at >= ? GROUP BY kind",
+        [p.workspaceId, p.sinceIso],
+      ),
+      this.queryAll(
+        "SELECT kb_id, count(*) AS total_events, coalesce(sum(total_tokens), 0) AS total_tokens FROM usage_events WHERE workspace_id = ? AND created_at >= ? AND kb_id IS NOT NULL GROUP BY kb_id ORDER BY coalesce(sum(total_tokens), 0) DESC, kb_id ASC",
+        [p.workspaceId, p.sinceIso],
+      ),
+    ]);
+    return M.buildWorkspaceUsageSummary(p, kindRows, kbRows);
+  }
+}

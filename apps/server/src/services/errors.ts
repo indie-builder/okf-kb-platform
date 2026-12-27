@@ -14,102 +14,11 @@ export type ErrorCode =
   | "service_unavailable"
   | "gateway_timeout"
   | "internal_error";
-
 export interface AppErrorOptions {
   details?: unknown;
   isOperational?: boolean;
   cause?: unknown;
 }
-
-export class AppError extends Error {
-  readonly status: number;
-  readonly code: ErrorCode;
-  readonly isOperational: boolean;
-  readonly details?: unknown;
-
-  constructor(
-    status: number,
-    code: ErrorCode,
-    message: string,
-    detailsOrOptions?: unknown,
-  ) {
-    const opts = isAppErrorOptions(detailsOrOptions)
-      ? detailsOrOptions
-      : { details: detailsOrOptions };
-    super(
-      message,
-      opts.cause !== undefined ? { cause: opts.cause } : undefined,
-    );
-    this.name = "AppError";
-    this.status = status;
-    this.code = code;
-    this.isOperational = opts.isOperational ?? true;
-    this.details = opts.details;
-  }
-}
-
-export const HttpError = AppError;
-export type HttpError = AppError;
-
-function isAppErrorOptions(value: unknown): value is AppErrorOptions {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const rec = value as Record<string, unknown>;
-  return (
-    "isOperational" in rec ||
-    "cause" in rec ||
-    ("details" in rec &&
-      Object.keys(rec).every(
-        (k) => k === "details" || k === "isOperational" || k === "cause",
-      ))
-  );
-}
-
-export function badRequest(message: string, details?: unknown): AppError {
-  return new AppError(400, "bad_request", message, { details });
-}
-
-export function validationError(message: string, details?: unknown): AppError {
-  return new AppError(422, "validation_error", message, { details });
-}
-
-export function unauthorized(message = "Unauthorized"): AppError {
-  return new AppError(401, "unauthorized", message);
-}
-
-export function forbidden(message = "Forbidden"): AppError {
-  return new AppError(403, "forbidden", message);
-}
-
-export function notFound(message: string): AppError {
-  return new AppError(404, "not_found", message);
-}
-
-export function conflict(message: string, details?: unknown): AppError {
-  return new AppError(409, "conflict", message, { details });
-}
-
-export function payloadTooLarge(message: string): AppError {
-  return new AppError(413, "payload_too_large", message);
-}
-
-export function tooManyRequests(message: string): AppError {
-  return new AppError(429, "rate_limited", message);
-}
-
-export function badGateway(message: string): AppError {
-  return new AppError(502, "bad_gateway", message);
-}
-
-export function serviceUnavailable(message: string): AppError {
-  return new AppError(503, "service_unavailable", message);
-}
-
-export function gatewayTimeout(message = "Request timed out."): AppError {
-  return new AppError(504, "gateway_timeout", message);
-}
-
 export interface NormalizedError {
   status: number;
   code: ErrorCode;
@@ -117,80 +26,101 @@ export interface NormalizedError {
   details?: unknown;
   isOperational: boolean;
 }
+const OPT_KEYS = new Set(["details", "isOperational", "cause"]);
+const isOpts = (v: unknown): v is AppErrorOptions =>
+  typeof v === "object" &&
+  v !== null &&
+  !Array.isArray(v) &&
+  ("isOperational" in v ||
+    "cause" in v ||
+    ("details" in v && Object.keys(v).every((k) => OPT_KEYS.has(k))));
 
-export function normalizeError(error: unknown): NormalizedError {
-  if (error instanceof AppError) {
-    return {
-      status: error.status,
-      code: error.code,
-      message: error.message,
-      ...(error.details !== undefined ? { details: error.details } : {}),
-      isOperational: error.isOperational,
-    };
+export class AppError extends Error {
+  readonly isOperational: boolean;
+  readonly details?: unknown;
+  constructor(
+    readonly status: number,
+    readonly code: ErrorCode,
+    msg: string,
+    extra?: unknown,
+  ) {
+    const o = isOpts(extra) ? extra : { details: extra };
+    super(msg, o.cause !== undefined ? { cause: o.cause } : undefined);
+    this.name = "AppError";
+    this.isOperational = o.isOperational ?? true;
+    this.details = o.details;
   }
-
-  if (error instanceof ZodError) {
-    return {
-      status: 400,
-      code: "validation_error",
-      message: "Request validation failed.",
-      details: {
-        issues: error.issues.map((issue) => ({
-          path: issue.path.join("."),
-          code: issue.code,
-          message: issue.message,
-        })),
-      },
-      isOperational: true,
-    };
-  }
-
-  if (error instanceof SyntaxError) {
-    return {
-      status: 400,
-      code: "bad_request",
-      message: "Malformed JSON request body.",
-      isOperational: true,
-    };
-  }
-
-  const dbCode = extractDatabaseErrorCode(error);
-  if (dbCode === "SQLITE_CONSTRAINT_UNIQUE" || dbCode === "23505") {
-    return {
-      status: 409,
-      code: "conflict",
-      message: "Resource already exists or violates a unique constraint.",
-      isOperational: true,
-    };
-  }
-  if (dbCode === "SQLITE_CONSTRAINT_FOREIGNKEY" || dbCode === "23503") {
-    return {
-      status: 400,
-      code: "bad_request",
-      message: "Referenced resource does not exist.",
-      isOperational: true,
-    };
-  }
-
-  return {
-    status: 500,
-    code: "internal_error",
-    message: "Internal server error.",
-    isOperational: false,
-  };
 }
+export const HttpError = AppError;
+export type HttpError = AppError;
 
-function extractDatabaseErrorCode(error: unknown): string | undefined {
-  if (typeof error !== "object" || error === null) return undefined;
-  const rec = error as Record<string, unknown>;
-  if (typeof rec.code === "string") return rec.code;
-  if (typeof rec.errno === "string") return rec.errno;
-  if (rec.cause && typeof rec.cause === "object") {
-    return extractDatabaseErrorCode(rec.cause);
+const mk = (s: number, c: ErrorCode) => (m: string, d?: unknown) =>
+  new AppError(s, c, m, { details: d });
+const mk1 = (s: number, c: ErrorCode) => (m: string) => new AppError(s, c, m);
+const mkd =
+  (s: number, c: ErrorCode, def: string) =>
+  (m = def) =>
+    new AppError(s, c, m);
+export const badRequest = mk(400, "bad_request");
+export const validationError = mk(422, "validation_error");
+export const conflict = mk(409, "conflict");
+export const notFound = mk1(404, "not_found");
+export const payloadTooLarge = mk1(413, "payload_too_large");
+export const tooManyRequests = mk1(429, "rate_limited");
+export const badGateway = mk1(502, "bad_gateway");
+export const serviceUnavailable = mk1(503, "service_unavailable");
+export const unauthorized = mkd(401, "unauthorized", "Unauthorized");
+export const forbidden = mkd(403, "forbidden", "Forbidden");
+export const gatewayTimeout = mkd(504, "gateway_timeout", "Request timed out.");
+
+const norm = (
+  status: number,
+  code: ErrorCode,
+  message: string,
+  details?: unknown,
+  isOperational = true,
+): NormalizedError =>
+  details !== undefined
+    ? { status, code, message, details, isOperational }
+    : { status, code, message, isOperational };
+
+const dbErrCode = (e: unknown): string | undefined => {
+  if (typeof e !== "object" || e === null) return undefined;
+  const { code, errno, cause } = e as Record<string, unknown>;
+  if (typeof code === "string") return code;
+  if (typeof errno === "string") return errno;
+  return cause && typeof cause === "object" ? dbErrCode(cause) : undefined;
+};
+
+const UNIQUE_MSG = "Resource already exists or violates a unique constraint.";
+const FK_MSG = "Referenced resource does not exist.";
+export function normalizeError(e: unknown): NormalizedError {
+  if (e instanceof AppError)
+    return norm(e.status, e.code, e.message, e.details, e.isOperational);
+  if (e instanceof ZodError) {
+    const issues = e.issues.map((i) => ({
+      path: i.path.join("."),
+      code: i.code,
+      message: i.message,
+    }));
+    return norm(400, "validation_error", "Request validation failed.", {
+      issues,
+    });
   }
-  return undefined;
+  if (e instanceof SyntaxError)
+    return norm(400, "bad_request", "Malformed JSON request body.");
+  const c = dbErrCode(e);
+  if (c === "SQLITE_CONSTRAINT_UNIQUE" || c === "23505")
+    return norm(409, "conflict", UNIQUE_MSG);
+  if (c === "SQLITE_CONSTRAINT_FOREIGNKEY" || c === "23503")
+    return norm(400, "bad_request", FK_MSG);
+  return norm(
+    500,
+    "internal_error",
+    "Internal server error.",
+    undefined,
+    false,
+  );
 }
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+export const errorMessage = (e: unknown): string =>
+  e instanceof Error ? e.message : String(e);

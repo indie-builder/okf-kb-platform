@@ -12,74 +12,48 @@ export interface SplitSourceOptions {
   chunkOverlap?: number;
 }
 
-const MARKDOWN_SEPARATORS = [
-  "\n## ",
-  "\n### ",
-  "\n#### ",
-  "\n\n",
-  "\n",
-  " ",
-  "",
-];
-const PLAIN_SEPARATORS = ["\n\n", "\n", "。", ". ", " ", ""];
-
-function splitBySeparator(text: string, separator: string): string[] {
-  if (!separator) return Array.from(text);
-  const raw = text.split(separator);
-  if (raw.length <= 1) return [text];
-  return raw.map((part, idx) => (idx === 0 ? part : `${separator}${part}`));
-}
+const MD_SEPS = ["\n## ", "\n### ", "\n#### ", "\n\n", "\n", " ", ""];
+const PLAIN_SEPS = ["\n\n", "\n", "。", ". ", " ", ""];
 
 function recursiveSplit(
   text: string,
-  separators: readonly string[],
-  chunkSize: number,
-  chunkOverlap: number,
+  seps: readonly string[],
+  size: number,
+  overlap: number,
 ): string[] {
-  if (text.length <= chunkSize) return [text];
+  if (text.length <= size) return [text];
+  const idx = seps.findIndex((s) => !s || text.includes(s));
+  const sep = idx >= 0 ? seps[idx]! : "";
+  const rest = idx >= 0 ? seps.slice(idx + 1) : [];
+  const pieces = sep
+    ? text.split(sep).map((p, i) => (i ? `${sep}${p}` : p))
+    : Array.from(text);
 
-  const sepIdx = separators.findIndex((s) => s === "" || text.includes(s));
-  const sep = sepIdx >= 0 ? separators[sepIdx]! : "";
-  const nextSeparators =
-    sepIdx >= 0 ? separators.slice(sepIdx + 1) : ([] as string[]);
-
-  const pieces = splitBySeparator(text, sep);
   const chunks: string[] = [];
-  let current = "";
-
-  const pushCurrent = () => {
-    const cleaned = current.trim();
-    if (cleaned) chunks.push(cleaned);
+  let cur = "";
+  const flush = () => {
+    const t = cur.trim();
+    if (t) chunks.push(t);
   };
-
-  for (const piece of pieces) {
-    if (piece.length > chunkSize && nextSeparators.length > 0) {
-      pushCurrent();
-      current = "";
-      chunks.push(
-        ...recursiveSplit(piece, nextSeparators, chunkSize, chunkOverlap),
-      );
-      continue;
-    }
-
-    if (current.length + piece.length <= chunkSize) {
-      current += piece;
+  for (const p of pieces) {
+    if (p.length > size && rest.length) {
+      flush();
+      cur = "";
+      chunks.push(...recursiveSplit(p, rest, size, overlap));
+    } else if (cur.length + p.length <= size) {
+      cur += p;
     } else {
-      pushCurrent();
-      const overlap =
-        chunkOverlap > 0 && current.length > chunkOverlap
-          ? current.slice(current.length - chunkOverlap)
-          : "";
-      current = overlap + piece;
-      while (current.length > chunkSize) {
-        chunks.push(current.slice(0, chunkSize).trim());
-        current = current.slice(Math.max(1, chunkSize - chunkOverlap));
+      flush();
+      cur =
+        (overlap > 0 && cur.length > overlap ? cur.slice(-overlap) : "") + p;
+      while (cur.length > size) {
+        chunks.push(cur.slice(0, size).trim());
+        cur = cur.slice(Math.max(1, size - overlap));
       }
     }
   }
-
-  pushCurrent();
-  return chunks.filter((chunk) => chunk.length > 0);
+  flush();
+  return chunks.filter(Boolean);
 }
 
 export async function splitSourceText(
@@ -88,22 +62,18 @@ export async function splitSourceText(
 ): Promise<SplitSourceChunk[]> {
   const trimmed = text.trim();
   if (!trimmed) return [];
-
-  const chunkSize = options.chunkSize ?? 1200;
-  const chunkOverlap = Math.min(options.chunkOverlap ?? 150, chunkSize - 1);
-  const isMarkdown =
+  const size = options.chunkSize ?? 1200;
+  const overlap = Math.min(options.chunkOverlap ?? 150, size - 1);
+  const isMd =
     options.mimeType?.includes("markdown") ||
     options.name.toLowerCase().endsWith(".md") ||
     /^#{1,3}\s+/mu.test(trimmed);
-
-  const chunks = recursiveSplit(
+  return recursiveSplit(
     trimmed,
-    isMarkdown ? MARKDOWN_SEPARATORS : PLAIN_SEPARATORS,
-    chunkSize,
-    chunkOverlap,
-  );
-
-  return chunks.map((content, chunkIndex) => ({
+    isMd ? MD_SEPS : PLAIN_SEPS,
+    size,
+    overlap,
+  ).map((content, chunkIndex) => ({
     chunkIndex,
     content,
     metadata: {

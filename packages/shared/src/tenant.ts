@@ -1,189 +1,170 @@
-import { z } from "zod";
-import { KbQaConfigSchema } from "./chat.js";
+import { E, arr as a, ew, o, obj, s } from "./_z.js";
+import type { I } from "./_z.js";
+import { KbQaConfigSchema } from "./retrieval.js";
 
-export const RBAC_ROLES = ["owner", "admin", "editor", "viewer"] as const;
-export const RbacRoleSchema = z.enum(RBAC_ROLES);
-export type RbacRole = z.infer<typeof RbacRoleSchema>;
+export const [AUTH_TYPES, AuthTypeSchema] = E(
+  "session api_key dev_fallback system",
+);
+export type AuthType = I<typeof AuthTypeSchema>;
 
-export const PERMISSIONS = [
-  "workspace:read",
-  "workspace:update",
-  "workspace:delete",
-  "workspace:transfer",
-  "member:manage",
-  "apikey:manage",
-  "audit:read",
-  "kb:read",
-  "kb:create",
-  "kb:update",
-  "kb:delete",
-  "page:write",
-  "source:write",
-  "compile:run",
-  "sync:read",
-  "sync:manage",
-] as const;
-export const PermissionSchema = z.enum(PERMISSIONS);
-export type Permission = z.infer<typeof PermissionSchema>;
+export const [RBAC_ROLES, RbacRoleSchema] = E("owner admin editor viewer");
+export type RbacRole = I<typeof RbacRoleSchema>;
+export const [PERMISSIONS, PermissionSchema] = E(
+  "workspace:read workspace:update workspace:delete workspace:transfer member:manage apikey:manage audit:read kb:read kb:create kb:update kb:delete page:write source:write compile:run sync:read sync:manage",
+);
+export type Permission = I<typeof PermissionSchema>;
+export const [API_KEY_SCOPES, ApiKeyScopeSchema] = E(
+  "kb:read kb:write kb:compile kb:admin sync:manage audit:read workspace:admin workspace:owner",
+);
+export type ApiKeyScope = I<typeof ApiKeyScopeSchema>;
+export const [KNOWLEDGE_BASE_MODES, KnowledgeBaseModeSchema] =
+  E("docs code hybrid");
+export type KnowledgeBaseMode = I<typeof KnowledgeBaseModeSchema>;
+const scopesO = a(ApiKeyScopeSchema).optional();
 
-export const API_KEY_SCOPES = [
-  "kb:read",
-  "kb:write",
-  "kb:compile",
-  "kb:admin",
-  "sync:manage",
-  "audit:read",
-  "workspace:admin",
-  "workspace:owner",
-] as const;
-export const ApiKeyScopeSchema = z.enum(API_KEY_SCOPES);
-export type ApiKeyScope = z.infer<typeof ApiKeyScopeSchema>;
-
-export const KNOWLEDGE_BASE_MODES = ["docs", "code", "hybrid"] as const;
-export const KnowledgeBaseModeSchema = z.enum(KNOWLEDGE_BASE_MODES);
-export type KnowledgeBaseMode = z.infer<typeof KnowledgeBaseModeSchema>;
-
-export const WorkspaceSchema = z.object({
-  id: z.string().min(1),
-  slug: z.string().min(1),
-  name: z.string().min(1),
-  description: z.string().optional(),
-  createdAt: z.string().min(1),
-  updatedAt: z.string().min(1),
+export const WorkspaceSchema = o(
+  "id:s1 slug:s1 name:s1 description:s? createdAt:s1 updatedAt:s1",
+);
+export type Workspace = I<typeof WorkspaceSchema>;
+export const CreateWorkspaceInputSchema = o(
+  "name:n120 slug:slug? description:d1000?",
+);
+export type CreateWorkspaceInput = I<typeof CreateWorkspaceInputSchema>;
+export const UpdateWorkspaceInputSchema = CreateWorkspaceInputSchema.omit({
+  slug: true,
+}).partial();
+export type UpdateWorkspaceInput = I<typeof UpdateWorkspaceInputSchema>;
+export const WorkspaceMemberSchema = o(
+  "id:s1 workspaceId:s1 userId:s1 email:email name:s1? createdAt:s1 updatedAt:s1",
+  { role: RbacRoleSchema },
+);
+export type WorkspaceMember = I<typeof WorkspaceMemberSchema>;
+export const AddWorkspaceMemberInputSchema = o(
+  "userId:s1? email:email name:n120?",
+  { role: RbacRoleSchema },
+);
+export type AddWorkspaceMemberInput = I<typeof AddWorkspaceMemberInputSchema>;
+const updRole = obj({ role: RbacRoleSchema });
+export const UpdateWorkspaceMemberRoleInputSchema = updRole;
+export type UpdateWorkspaceMemberRoleInput = I<typeof updRole>;
+export const TransferOwnershipInputSchema = o("targetMemberId:s1", {
+  demoteSelfTo: ew("admin editor").optional(),
 });
-export type Workspace = z.infer<typeof WorkspaceSchema>;
-
-export const CreateWorkspaceInputSchema = z.object({
-  name: z.string().min(1).max(120),
-  slug: z
-    .string()
-    .min(1)
-    .max(80)
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
-    .optional(),
-  description: z.string().max(1000).optional(),
-});
-export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
-
-export const UpdateWorkspaceInputSchema = z.object({
-  name: z.string().min(1).max(120).optional(),
-  description: z.string().max(1000).optional(),
-});
-export type UpdateWorkspaceInput = z.infer<typeof UpdateWorkspaceInputSchema>;
-
-export const WorkspaceMemberSchema = z.object({
-  id: z.string().min(1),
-  workspaceId: z.string().min(1),
-  userId: z.string().min(1),
-  email: z.string().email(),
-  name: z.string().min(1).optional(),
-  role: RbacRoleSchema,
-  createdAt: z.string().min(1),
-  updatedAt: z.string().min(1),
-});
-export type WorkspaceMember = z.infer<typeof WorkspaceMemberSchema>;
-
-export const AddWorkspaceMemberInputSchema = z.object({
-  userId: z.string().min(1).optional(),
-  email: z.string().email(),
-  name: z.string().min(1).max(120).optional(),
-  role: RbacRoleSchema,
-});
-export type AddWorkspaceMemberInput = z.infer<
-  typeof AddWorkspaceMemberInputSchema
->;
-
-export const UpdateWorkspaceMemberRoleInputSchema = z.object({
-  role: RbacRoleSchema,
-});
-export type UpdateWorkspaceMemberRoleInput = z.infer<
-  typeof UpdateWorkspaceMemberRoleInputSchema
->;
-
-export const TransferOwnershipInputSchema = z.object({
-  targetMemberId: z.string().min(1),
-  demoteSelfTo: z.enum(["admin", "editor"]).optional(),
-});
-export type TransferOwnershipInput = z.infer<
-  typeof TransferOwnershipInputSchema
->;
-
-export const KnowledgeBaseSchema = z.object({
-  id: z.string().min(1),
-  workspaceId: z.string().min(1),
-  slug: z.string().min(1),
-  name: z.string().min(1),
-  description: z.string().optional(),
-  mode: KnowledgeBaseModeSchema,
-  language: z.string().min(1),
-  storagePath: z.string().min(1).optional(),
-  gitBranch: z.string().min(1).optional(),
-  pageCount: z.number().int().nonnegative().optional(),
-  qaConfig: KbQaConfigSchema.optional(),
-  protectStablePages: z.boolean().optional(),
-  createdAt: z.string().min(1),
-  updatedAt: z.string().min(1),
-});
-export type KnowledgeBase = z.infer<typeof KnowledgeBaseSchema>;
-
-export const CreateKnowledgeBaseInputSchema = z.object({
-  name: z.string().min(1).max(120),
-  slug: z
-    .string()
-    .min(1)
-    .max(80)
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
-    .optional(),
-  description: z.string().max(1000).optional(),
-  mode: KnowledgeBaseModeSchema.optional(),
-  language: z.string().min(1).max(32).optional(),
-  qaConfig: KbQaConfigSchema.optional(),
-});
-export type CreateKnowledgeBaseInput = z.infer<
-  typeof CreateKnowledgeBaseInputSchema
->;
-
-export const UpdateKnowledgeBaseInputSchema = z.object({
-  name: z.string().min(1).max(120).optional(),
-  description: z.string().max(1000).optional(),
-  mode: KnowledgeBaseModeSchema.optional(),
-  language: z.string().min(1).max(32).optional(),
-  qaConfig: KbQaConfigSchema.optional(),
-  protectStablePages: z.boolean().optional(),
-});
-export type UpdateKnowledgeBaseInput = z.infer<
-  typeof UpdateKnowledgeBaseInputSchema
->;
-
-export const ApiKeySchema = z.object({
-  id: z.string().min(1),
-  workspaceId: z.string().min(1),
-  name: z.string().min(1),
-  prefix: z.string().min(1),
-  role: RbacRoleSchema,
-  createdByUserId: z.string().min(1).optional(),
-  scopes: z.array(ApiKeyScopeSchema).optional(),
-  allowedKbIds: z.array(z.string().min(1)).optional(),
-  lastUsedAt: z.string().min(1).optional(),
-  expiresAt: z.string().min(1).optional(),
-  revokedAt: z.string().min(1).optional(),
-  createdAt: z.string().min(1),
-});
-export type ApiKey = z.infer<typeof ApiKeySchema>;
+export type TransferOwnershipInput = I<typeof TransferOwnershipInputSchema>;
+export const KnowledgeBaseSchema = o(
+  "id:s1 workspaceId:s1 slug:s1 name:s1 description:s? language:s1 storagePath:s1? gitBranch:s1? pageCount:nni? protectStablePages:b? createdAt:s1 updatedAt:s1",
+  { mode: KnowledgeBaseModeSchema, qaConfig: KbQaConfigSchema.optional() },
+);
+export type KnowledgeBase = I<typeof KnowledgeBaseSchema>;
+export const CreateKnowledgeBaseInputSchema = o(
+  "name:n120 slug:slug? description:d1000? language:n32?",
+  {
+    mode: KnowledgeBaseModeSchema.optional(),
+    qaConfig: KbQaConfigSchema.optional(),
+  },
+);
+export type CreateKnowledgeBaseInput = I<typeof CreateKnowledgeBaseInputSchema>;
+export const UpdateKnowledgeBaseInputSchema =
+  CreateKnowledgeBaseInputSchema.omit({ slug: true })
+    .partial()
+    .extend(o("protectStablePages:b?").shape);
+export type UpdateKnowledgeBaseInput = I<typeof UpdateKnowledgeBaseInputSchema>;
+export const ApiKeySchema = o(
+  "id:s1 workspaceId:s1 name:s1 prefix:s1 createdByUserId:s1? allowedKbIds:s1A? lastUsedAt:s1? expiresAt:s1? revokedAt:s1? createdAt:s1",
+  { role: RbacRoleSchema, scopes: scopesO },
+);
+export type ApiKey = I<typeof ApiKeySchema>;
 export const ApiKeyRecordSchema = ApiKeySchema;
 export type ApiKeyRecord = ApiKey;
-
-export const CreateApiKeyInputSchema = z.object({
-  name: z.string().min(1).max(120),
-  role: RbacRoleSchema.optional(),
-  scopes: z.array(ApiKeyScopeSchema).optional(),
-  allowedKbIds: z.array(z.string().min(1)).optional(),
-  expiresAt: z.string().min(1).optional(),
-});
-export type CreateApiKeyInput = z.infer<typeof CreateApiKeyInputSchema>;
-
-export const CreateApiKeyResponseSchema = z.object({
+export const CreateApiKeyInputSchema = o(
+  "name:n120 allowedKbIds:s1A? expiresAt:s1?",
+  { role: RbacRoleSchema.optional(), scopes: scopesO },
+);
+export type CreateApiKeyInput = I<typeof CreateApiKeyInputSchema>;
+export const CreateApiKeyResponseSchema = o("secretKey:s1", {
   apiKey: ApiKeySchema,
-  secretKey: z.string().min(1),
 });
-export type CreateApiKeyResponse = z.infer<typeof CreateApiKeyResponseSchema>;
+export type CreateApiKeyResponse = I<typeof CreateApiKeyResponseSchema>;
+
+export const [SYSTEM_ROLES, SystemRoleSchema] = E("platform_admin user");
+export type SystemRole = I<typeof SystemRoleSchema>;
+export const [USER_STATUSES, UserStatusSchema] = E("active disabled");
+export type UserStatus = I<typeof UserStatusSchema>;
+export const [SESSION_CLIENT_TYPES, SessionClientTypeSchema] = E("web cli");
+export type SessionClientType = I<typeof SessionClientTypeSchema>;
+export const [AUTH_REGISTRATION_MODES, AuthRegistrationModeSchema] = E(
+  "invite_only open disabled",
+);
+export type AuthRegistrationMode = I<typeof AuthRegistrationModeSchema>;
+export const [INVITATION_ROLES, InvitationRoleSchema] = E(
+  "admin editor viewer",
+);
+export type InvitationRole = I<typeof InvitationRoleSchema>;
+export const PasswordSchema = s.min(10).max(128);
+export const UserSchema = o(
+  "id:s1 email:email name:s1 avatarUrl:s1~? lastLoginAt:s1~? createdAt:s1 updatedAt:s1",
+  { systemRole: SystemRoleSchema, status: UserStatusSchema },
+);
+export type User = I<typeof UserSchema>;
+export const SessionInfoSchema = o(
+  "id:s1 userAgent:s~? ipAddress:s~? lastSeenAt:s1 expiresAt:s1 createdAt:s1 current:b?",
+  { clientType: SessionClientTypeSchema },
+);
+export type SessionInfo = I<typeof SessionInfoSchema>;
+export const WorkspaceInvitationSchema = o(
+  "id:s1 workspaceId:s1 email:email invitedByUserId:s1~? expiresAt:s1 acceptedAt:s1~? revokedAt:s1~? createdAt:s1",
+  { role: InvitationRoleSchema },
+);
+export type WorkspaceInvitation = I<typeof WorkspaceInvitationSchema>;
+const crInv = o("email:email", { role: InvitationRoleSchema });
+export const CreateWorkspaceInvitationInputSchema = crInv;
+export type CreateWorkspaceInvitationInput = I<typeof crInv>;
+export const AuthStatusSchema = o(
+  "authRequired:b setupRequired:b allowWorkspaceCreate:b providers:sA",
+  { registrationMode: AuthRegistrationModeSchema },
+);
+export type AuthStatus = I<typeof AuthStatusSchema>;
+export const AuthPrincipalInfoSchema = o("apiKeyId:s1? allowedKbIds:s1A~?", {
+  kind: AuthTypeSchema,
+  systemRole: SystemRoleSchema,
+  scopes: a(ApiKeyScopeSchema).nullable().optional(),
+});
+export type AuthPrincipalInfo = I<typeof AuthPrincipalInfoSchema>;
+export const AuthMeWorkspaceSchema = WorkspaceSchema.extend({
+  role: RbacRoleSchema,
+  permissions: a(PermissionSchema),
+});
+export type AuthMeWorkspace = I<typeof AuthMeWorkspaceSchema>;
+export const AuthMeResponseSchema = obj({
+  principal: AuthPrincipalInfoSchema,
+  user: UserSchema.nullable(),
+  workspaces: a(AuthMeWorkspaceSchema),
+});
+export type AuthMeResponse = I<typeof AuthMeResponseSchema>;
+export const SetupInputSchema = o("email:email name:n120 workspaceName:n120?", {
+  password: PasswordSchema,
+});
+export type SetupInput = I<typeof SetupInputSchema>;
+export const LoginInputSchema = o("email:email password:n128", {
+  clientType: SessionClientTypeSchema.optional(),
+});
+export type LoginInput = I<typeof LoginInputSchema>;
+export const RegisterInputSchema = SetupInputSchema.omit({
+  workspaceName: true,
+});
+export type RegisterInput = I<typeof RegisterInputSchema>;
+export const AcceptInvitationInputSchema = o("name:n120?", {
+  password: PasswordSchema.optional(),
+});
+export type AcceptInvitationInput = I<typeof AcceptInvitationInputSchema>;
+export const UpdateProfileInputSchema = o("name:n120? avatarUrl:url~?");
+export type UpdateProfileInput = I<typeof UpdateProfileInputSchema>;
+export const ChangePasswordInputSchema = o("currentPassword:n128", {
+  newPassword: PasswordSchema,
+});
+export type ChangePasswordInput = I<typeof ChangePasswordInputSchema>;
+export const AdminUpdateUserInputSchema = obj({
+  status: UserStatusSchema.optional(),
+  systemRole: SystemRoleSchema.optional(),
+});
+export type AdminUpdateUserInput = I<typeof AdminUpdateUserInputSchema>;

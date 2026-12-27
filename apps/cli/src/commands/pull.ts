@@ -1,118 +1,63 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import {
-  FsOkfStorage,
-  listWikiConceptPaths,
-  OKF_VERSION,
-  validatePersistedFile,
-  type FrontmatterIssue,
-} from "@okf-kb/okf-core";
-import { CliError, parseCliArgs, printJson } from "../args.js";
-import { OkfKbClient } from "../client.js";
-import { loadConfig, resolveKbId } from "../config.js";
-
+import * as C from "@okf-kb/okf-core";
+import * as A from "../args.js";
+import { createKbClient, K } from "../client.js";
 const PULL_USAGE = `Usage: okfkb pull <outDir> [--kb <kbId>] [--format okf] [--json]
-
-Downloads an OKF v0.3 export bundle from the server, writes it to <outDir>,
-and validates every written concept page via @okf-kb/okf-core.
-
-Options:
-  --kb <kbId>          Target knowledge base ID (defaults to config defaultKbId)
-  --format <fmt>       Export format (currently: okf)
-  --json               Output raw JSON`;
-
-interface PageValidationFailure {
-  path: string;
-  issues: FrontmatterIssue[];
-}
-
+Export an OKF v0.3 bundle into <outDir> and validate concept pages via @okf-kb/okf-core.`;
 export async function pullCommand(argv: readonly string[]): Promise<void> {
-  const parsed = parseCliArgs(argv, {
-    kb: { type: "string" },
-    format: { type: "string", short: "f" },
-    json: { type: "boolean" },
-    help: { type: "boolean", short: "h" },
-  });
-
-  if (parsed.booleans.help) {
-    process.stdout.write(`${PULL_USAGE}\n`);
-    return;
-  }
-
-  const rawOutDir = parsed.positionals[0];
-  if (!rawOutDir) {
-    throw new CliError(`Missing <outDir> argument.\n\n${PULL_USAGE}`);
-  }
-
-  const format = (parsed.strings.format ?? "okf").toLowerCase();
-  if (format !== "okf") {
-    throw new CliError(`Unsupported --format "${format}". Expected "okf".`);
-  }
-
-  const config = await loadConfig();
-  const kbId = resolveKbId(parsed.strings.kb, config);
-  const client = new OkfKbClient(config);
-
-  const bundle = await client.exportOkf(kbId);
+  const p = A.parseOrHelp(argv, `format:s:f ${A.KB_OPT_SPEC}`, PULL_USAGE);
+  if (!p) return;
+  const rawOutDir = A.reqPos(
+    p.positionals,
+    `Missing <outDir> argument.\n\n${PULL_USAGE}`,
+  );
+  const fmt = (p.strings.format ?? "okf").toLowerCase();
+  if (fmt !== "okf")
+    throw new A.CliError(`Unsupported --format "${fmt}". Expected "okf".`);
+  const { client, kbId } = await createKbClient(p.strings.kb);
+  const bundle = await client.g<{
+    okfVersion: string;
+    kbId: string;
+    files: Array<{ path: string; content: string }>;
+  }>(K(kbId, "/export/okf"));
   const outDir = path.resolve(rawOutDir);
   await mkdir(outDir, { recursive: true });
-
-  const storage = new FsOkfStorage(outDir);
-  for (const file of bundle.files) {
-    await storage.write(file.path, file.content);
+  const storage = new C.FsOkfStorage(outDir);
+  for (const f of bundle.files) await storage.write(f.path, f.content);
+  const conceptPaths = await C.listWikiConceptPaths(storage);
+  const failures: Array<{ path: string; issues: C.FrontmatterIssue[] }> = [];
+  for (const cp of conceptPaths) {
+    const val = await C.validatePersistedFile(storage, cp);
+    if (!val.valid) failures.push({ path: cp, issues: val.issues });
   }
-
-  const conceptPaths = await listWikiConceptPaths(storage);
-  const failures: PageValidationFailure[] = [];
-
-  for (const conceptPath of conceptPaths) {
-    const validation = await validatePersistedFile(storage, conceptPath);
-    if (!validation.valid) {
-      failures.push({ path: conceptPath, issues: validation.issues });
-    }
-  }
-
-  const summary = {
-    kbId: bundle.kbId,
-    okfVersion: bundle.okfVersion,
-    expectedOkfVersion: OKF_VERSION,
-    outDir,
-    filesWritten: bundle.files.length,
-    conceptPagesValidated: conceptPaths.length,
-    valid: failures.length === 0,
-    failures,
-  };
-
-  if (parsed.booleans.json) {
-    printJson(summary);
-    if (failures.length > 0) {
-      process.exitCode = 1;
-    }
+  if (p.booleans.json) {
+    A.printJson({
+      kbId: bundle.kbId,
+      okfVersion: bundle.okfVersion,
+      expectedOkfVersion: C.OKF_VERSION,
+      outDir,
+      filesWritten: bundle.files.length,
+      conceptPagesValidated: conceptPaths.length,
+      valid: !failures.length,
+      failures,
+    });
+    if (failures.length) process.exitCode = 1;
     return;
   }
-
-  process.stdout.write(
-    `Pulled OKF v${bundle.okfVersion} bundle for KB ${bundle.kbId} into ${outDir}\n` +
-      `  Files written:           ${bundle.files.length}\n` +
-      `  Concept pages validated: ${conceptPaths.length} (OKF v${OKF_VERSION})\n`,
+  A.out(
+    `Pulled OKF v${bundle.okfVersion} bundle for KB ${bundle.kbId} into ${outDir}\n  Files written:           ${bundle.files.length}\n  Concept pages validated: ${conceptPaths.length} (OKF v${C.OKF_VERSION})`,
   );
-
-  if (failures.length > 0) {
+  if (failures.length) {
     const details = failures
       .map(
-        (failure) =>
-          `  - ${failure.path}:\n${failure.issues
-            .map(
-              (issue) =>
-                `      * [${issue.code}]${issue.line ? ` line ${issue.line}:` : ""} ${issue.message}`,
-            )
-            .join("\n")}`,
+        (f) =>
+          `  - ${f.path}:\n${f.issues.map((i) => `      * [${i.code}]${i.line ? ` line ${i.line}:` : ""} ${i.message}`).join("\n")}`,
       )
       .join("\n");
-    throw new CliError(
-      `OKF v${OKF_VERSION} validation failed for ${failures.length} concept page(s):\n${details}`,
+    throw new A.CliError(
+      `OKF v${C.OKF_VERSION} validation failed for ${failures.length} concept page(s):\n${details}`,
     );
   }
-
-  process.stdout.write("  Validation:              PASS\n");
+  A.out("  Validation:              PASS");
 }

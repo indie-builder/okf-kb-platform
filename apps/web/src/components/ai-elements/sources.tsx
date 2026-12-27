@@ -9,34 +9,27 @@ import { cn } from "@/lib/utils";
 import { BookIcon, ChevronDownIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 
-export type SourcesProps = Omit<
-  ComponentProps<typeof Collapsible>,
-  "className"
-> & {
+export const Sources = ({
+  className,
+  ...props
+}: Omit<ComponentProps<typeof Collapsible>, "className"> & {
   className?: string;
-};
-
-export const Sources = ({ className, ...props }: SourcesProps) => (
+}) => (
   <Collapsible
     className={cn("not-prose mb-4 text-primary text-xs", className)}
     {...props}
   />
 );
 
-export type SourcesTriggerProps = Omit<
-  ComponentProps<typeof CollapsibleTrigger>,
-  "className"
-> & {
-  className?: string;
-  count: number;
-};
-
 export const SourcesTrigger = ({
   className,
   count,
   children,
   ...props
-}: SourcesTriggerProps) => (
+}: Omit<ComponentProps<typeof CollapsibleTrigger>, "className"> & {
+  className?: string;
+  count: number;
+}) => (
   <CollapsibleTrigger
     className={cn("flex items-center gap-2", className)}
     {...props}
@@ -50,30 +43,27 @@ export const SourcesTrigger = ({
   </CollapsibleTrigger>
 );
 
-export type SourcesContentProps = Omit<
-  ComponentProps<typeof CollapsibleContent>,
-  "className"
-> & {
-  className?: string;
-};
-
 export const SourcesContent = ({
   className,
   ...props
-}: SourcesContentProps) => (
+}: Omit<ComponentProps<typeof CollapsibleContent>, "className"> & {
+  className?: string;
+}) => (
   <CollapsibleContent
     className={cn(
-      "mt-3 flex w-fit flex-col gap-2",
-      "data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 outline-none data-[closed]:animate-out data-[open]:animate-in",
+      "mt-3 flex w-fit flex-col gap-2 data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 outline-none data-[closed]:animate-out data-[open]:animate-in",
       className,
     )}
     {...props}
   />
 );
 
-export type SourceProps = ComponentProps<"a">;
-
-export const Source = ({ href, title, children, ...props }: SourceProps) => (
+export const Source = ({
+  href,
+  title,
+  children,
+  ...props
+}: ComponentProps<"a">) => (
   <a
     className="flex items-center gap-2"
     href={href}

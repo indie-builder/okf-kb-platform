@@ -1,1476 +1,962 @@
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import {
-  createWikiPageWorkerMcpServer,
-  createWikiPlannerMcpServer,
-  normalizeWikiPagePath,
-  WIKI_PLANNER_ALLOWED_TOOLS,
-  WIKI_WORKER_ALLOWED_TOOLS,
-} from "./mcp-tools.js";
-import type {
-  CompiledPageOutcome,
-  CompileKnowledgeBaseOptions,
-  CompileKnowledgeBaseResult,
-  PlannedPage,
-  ProposedClaim,
-  SourceDescriptor,
-  WikiCompileProgress,
-  WikiCompilerMode,
-  WikiPlan,
-} from "./types.js";
-
-export type WikiCompilerRunOptions = CompileKnowledgeBaseOptions & {
-  compileMode?: "full" | "incremental";
-  force?: boolean;
-  targetSourceIds?: string[];
-  changedSourceIds?: string[];
-  driftPages?: string[];
-  driftSummary?: string[];
-  protectedVerifiedPages?: string[];
-  existingPageTitles?: Record<string, string>;
-};
-
-function resolveCompilerMode(
-  options: WikiCompilerRunOptions,
-): WikiCompilerMode {
-  if (options.mode === "fallback") {
-    return "template-fallback";
-  }
-  if (options.mode === "claude-agent-sdk") {
-    return "claude-agent-sdk";
-  }
-  const apiKey = options.anthropicApiKey ?? process.env.ANTHROPIC_API_KEY;
-  return apiKey && apiKey.trim().length > 0
-    ? "claude-agent-sdk"
-    : "template-fallback";
-}
-
-async function emitProgress(
-  options: CompileKnowledgeBaseOptions,
-  progress: WikiCompileProgress,
-): Promise<void> {
-  await options.onProgress?.(progress);
-}
-
-async function runWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  const runners = Array.from({ length: limit }, async () => {
-    while (nextIndex < items.length) {
-      const current = nextIndex;
-      nextIndex += 1;
-      results[current] = await worker(items[current], current);
-    }
-  });
-
-  await Promise.all(runners);
-  return results;
-}
-
-function matchesSourceIdSet(
-  sourceId: string,
-  targetSet: ReadonlySet<string>,
-): boolean {
-  if (targetSet.has(sourceId)) return true;
-  const separatorIndex = sourceId.indexOf("::");
-  if (separatorIndex > 0) {
-    return targetSet.has(sourceId.slice(0, separatorIndex));
-  }
-  return false;
-}
-
-function buildPlannerSystemPrompt(
-  options: WikiCompilerRunOptions,
-  protectedPages: ReadonlySet<string>,
-): string {
-  const maxPages = options.maxPages ?? 12;
-  const isIncremental = options.compileMode === "incremental";
+import { z } from "zod";
+import * as U from "./_shared.js";
+import type * as T from "./types.js";
+export { normPath as normalizeWikiPagePath } from "./_shared.js";
+export const WIKI_PLANNER_ALLOWED_TOOLS = [
+  "mcp__okf-wiki-planner__list_sources",
+  "mcp__okf-wiki-planner__read_source",
+  "mcp__okf-wiki-planner__list_repo_files",
+  "mcp__okf-wiki-planner__read_repo_file",
+  "mcp__okf-wiki-planner__list_existing_pages",
+  "mcp__okf-wiki-planner__read_page",
+  "mcp__okf-wiki-planner__submit_plan",
+] as const;
+export const WIKI_WORKER_ALLOWED_TOOLS = [
+  "mcp__okf-wiki-worker__read_source",
+  "mcp__okf-wiki-worker__list_repo_files",
+  "mcp__okf-wiki-worker__read_repo_file",
+  "mcp__okf-wiki-worker__read_page",
+  "mcp__okf-wiki-worker__write_page",
+  "mcp__okf-wiki-worker__inspect_claims",
+  "mcp__okf-wiki-worker__submit_page",
+] as const;
+const QS = "quickstart.md";
+const LINE_S = { startLine: U.iMin(1), endLine: U.iMin(1) };
+const repoFn =
+  <A, R>(fn: ((a: A) => Promise<R>) | undefined, w: string) =>
+  async (a: A) =>
+    fn
+      ? U.ok(await fn(a))
+      : U.err(
+          "repo_tools_unavailable",
+          `Repository file ${w} is not available for this knowledge base.`,
+        );
+function sharedTools(ports: T.WikiCompilerPorts, rpDesc: string) {
   return [
-    "You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.",
-    "Inspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.",
-    "For Git repository sources (especially large repositories), use list_repo_files to discover the directory structure and read_repo_file (with line ranges) to inspect key files on demand instead of reading huge concatenated source blobs.",
-    isIncremental
-      ? `This is an INCREMENTAL compilation run (at most ${maxPages} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.`
-      : "Design a clean, non-overlapping concept graph of Markdown pages (at most " +
-        `${maxPages} pages) that always includes quickstart.md as the top-level orientation-guide.`,
-    "Organize topic pages under concise category folders such as architecture/, concepts/, workflows/, guides/, or topics/.",
-    "Assign every planned page concrete seedSourceIds and relatedPages for cross-linking.",
-    "You are strictly read-only over pages. Call submit_plan exactly once when your plan is ready.",
-    ...(protectedPages.size > 0
-      ? [
-          `Do NOT plan or overwrite these human-verified pages: ${[...protectedPages].join(", ")}.`,
-        ]
-      : []),
-    ...(options.language
-      ? [`Author all titles and summaries in language: ${options.language}.`]
-      : []),
-    ...(options.instructions
-      ? [`Additional project instructions:\n${options.instructions}`]
-      : []),
-  ].join("\n");
+    U.rro(
+      "read_source",
+      "Read content or a line/page range from an ingested source or repo file.",
+      {
+        sourceId: U.s1,
+        ...LINE_S,
+        startChar: U.iMin(0),
+        endChar: U.iMin(0),
+        page: U.iMin(1),
+      },
+      async ({ sourceId, ...rest }) => {
+        const r = U.def(rest) as T.SourceReadRange;
+        const eff = Object.keys(r).length ? r : undefined;
+        const content = await ports.readSource(sourceId, eff);
+        return U.ok({
+          sourceId,
+          range: eff ?? null,
+          charCount: content.length,
+          content,
+        });
+      },
+    ),
+    U.rro(
+      "list_repo_files",
+      "List files in ingested Git repositories with optional filters.",
+      { sourceId: U.s1o, dir: U.s1o, pattern: U.s1o, limit: U.iMin(1, 500) },
+      repoFn(ports.listRepoFiles, "listing"),
+    ),
+    U.rro(
+      "read_repo_file",
+      "Read a file or line range from an ingested Git repository.",
+      { sourceId: U.s1o, path: U.s1, ...LINE_S },
+      repoFn(ports.readRepoFile, "reading"),
+    ),
+    U.rro("read_page", rpDesc, { path: U.s1 }, async (a) => {
+      const p = U.normPath(a.path);
+      const markdown = await ports.readPage(p);
+      return U.ok({ path: p, exists: markdown !== null, markdown });
+    }),
+  ] as const;
 }
-
-function buildWorkerSystemPrompt(
-  options: CompileKnowledgeBaseOptions,
-  page: PlannedPage,
-  allPages: readonly PlannedPage[],
-): string {
-  const siblingList = allPages
-    .filter((candidate) => candidate.path !== page.path)
-    .map((candidate) => `- ${candidate.path} (${candidate.title})`)
-    .join("\n");
-
-  return [
-    "You are an OKF v0.3 Wiki Page Author working in a strict single-page sandbox.",
-    `Your ONLY writable page path is: ${page.path}`,
-    "Workflow:",
-    "1. Call inspect_claims for your assigned page to review any existing claims.",
-    "2. Read relevant ingested sources with read_source (and any related wiki pages with read_page). For Git repositories, use list_repo_files and read_repo_file with line ranges on demand instead of reading huge concatenated repository blobs.",
-    "3. Author complete OKF v0.3 Markdown and save it via write_page with path strictly equal to your assigned path.",
-    "4. If write_page returns lintWarnings (e.g. invalid_mermaid, dlp_leak, broken_link, table_escaped_pipe), fix all reported warnings and re-run write_page before calling submit_page.",
-    "5. Submit grounded claims via submit_page.",
-    "",
-    "OKF v0.3 Markdown requirements:",
-    "- Begin with YAML frontmatter containing: type, title, description, and tags (YAML list).",
-    "- Use clear H1/H2 structure and concise, verifiable technical prose.",
-    "- Include relative Markdown links to related concept pages.",
-    "- Every substantive factual claim submitted via submit_page MUST cite concrete evidence URIs:",
-    "  * Use `doc://<sourceId>#L<start>-L<end>` (or `doc://<sourceId>#page-<n>`) for document, upload, URL, Feishu, or Notion sources.",
-    "  * Use `repo://<path>#L<start>-L<end>` for Git repository source files.",
-    ...(siblingList ? ["", "Other pages in this wiki plan:", siblingList] : []),
-    ...(options.language
-      ? ["", `Write page content in language: ${options.language}.`]
-      : []),
-    ...(options.instructions
-      ? ["", `Additional instructions:\n${options.instructions}`]
-      : []),
-  ].join("\n");
-}
-
-function ensureQuickstartInPlan(
-  plan: WikiPlan,
-  options: CompileKnowledgeBaseOptions,
-  sources: readonly SourceDescriptor[],
-): { plan: WikiPlan; changed: boolean } {
-  const hasQuickstart = plan.pages.some(
-    (page) => page.path === "quickstart.md",
+export function createWikiPlannerMcpServer(
+  ports: T.WikiCompilerPorts,
+  hooks?: T.WikiPlannerMcpServerHooks,
+): U.McpCfg {
+  const [rs, lrf, rrf, rp] = sharedTools(
+    ports,
+    "Read an existing OKF page (read-only).",
   );
-  if (hasQuickstart) {
-    return { plan, changed: false };
-  }
-
-  const quickstart: PlannedPage = {
-    path: "quickstart.md",
-    title: `${options.kbName} Quickstart`,
-    type: "orientation-guide",
-    purpose: `Top-level orientation guide and navigation map for ${options.kbName}.`,
-    seedSourceIds: sources.map((source) => source.id),
-    relatedPages: plan.pages.map((page) => page.path),
-  };
-
-  return {
-    plan: {
-      summary: plan.summary,
-      pages: [quickstart, ...plan.pages],
-    },
-    changed: true,
-  };
-}
-
-class AdaptiveConcurrencyGate {
-  private readonly maxConcurrency: number;
-  private currentConcurrency: number;
-  private activeCount = 0;
-  private consecutiveSuccesses = 0;
-  private readonly waiters: Array<() => void> = [];
-
-  constructor(maxConcurrency: number) {
-    this.maxConcurrency = Math.max(1, maxConcurrency);
-    this.currentConcurrency = this.maxConcurrency;
-  }
-
-  async acquire(signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) {
-      throw new Error("Compilation aborted");
-    }
-    if (this.activeCount < this.currentConcurrency) {
-      this.activeCount += 1;
-      return;
-    }
-    await new Promise<void>((resolve, reject) => {
-      const wake = () => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      };
-      const onAbort = () => {
-        const idx = this.waiters.indexOf(wake);
-        if (idx >= 0) {
-          this.waiters.splice(idx, 1);
-        }
-        reject(new Error("Compilation aborted"));
-      };
-      if (signal) {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-      this.waiters.push(wake);
+  const lt = <X>(n: string, d: string, k: string, fn: () => Promise<X[]>) =>
+    U.rro(n, d, {}, async () => {
+      const xs = await fn();
+      return U.ok({ total: xs.length, [k]: xs });
     });
-  }
-
-  release(): void {
-    this.activeCount = Math.max(0, this.activeCount - 1);
-    this.drainWaiters();
-  }
-
-  recordRateLimit(): void {
-    this.consecutiveSuccesses = 0;
-    this.currentConcurrency = 1;
-  }
-
-  recordSuccess(): void {
-    this.consecutiveSuccesses += 1;
-    if (
-      this.currentConcurrency < this.maxConcurrency &&
-      this.consecutiveSuccesses >= 2
-    ) {
-      this.currentConcurrency += 1;
-      this.consecutiveSuccesses = 0;
-      this.drainWaiters();
+  return U.mkServer("okf-wiki-planner", [
+    lt(
+      "list_sources",
+      "List all ingested sources available for compilation.",
+      "sources",
+      () => ports.listSources(),
+    ),
+    rs,
+    lrf,
+    rrf,
+    lt(
+      "list_existing_pages",
+      "List existing OKF Markdown page paths.",
+      "pages",
+      () => ports.listExistingPages(),
+    ),
+    rp,
+    U.reg(
+      "submit_plan",
+      "Submit the ordered compilation plan of OKF Markdown pages.",
+      {
+        summary: U.so,
+        pages: z
+          .array(
+            z.object({
+              path: U.s1,
+              title: U.s1,
+              type: U.s1o,
+              purpose: U.s1,
+              seedSourceIds: U.s1a,
+              relatedPages: U.s1a,
+              instructions: U.s1a,
+            }),
+          )
+          .min(1),
+      },
+      async (a) => {
+        const seen = new Set<string>();
+        const pages: T.PlannedPage[] = [];
+        for (const p of a.pages) {
+          const norm = U.normPath(p.path);
+          if (!norm.endsWith(".md"))
+            return U.err(
+              "invalid_page_path",
+              `Planned page path must end with .md: ${p.path}`,
+            );
+          if (seen.has(norm)) continue;
+          seen.add(norm);
+          pages.push({
+            ...p,
+            path: norm,
+            title: p.title.trim(),
+            type: p.type?.trim(),
+            purpose: p.purpose.trim(),
+            relatedPages: p.relatedPages?.map(U.normPath),
+          });
+        }
+        const plan: T.WikiPlan = { summary: a.summary?.trim(), pages };
+        const res = await ports.submitPlan(plan);
+        hooks?.onPlanSubmitted?.(plan, res);
+        return U.ok({
+          accepted: res.accepted,
+          pages: pages.map((p) => p.path),
+        });
+      },
+    ),
+  ]);
+}
+export function createWikiPageWorkerMcpServer(
+  ports: T.WikiCompilerPorts,
+  assignedPath: string,
+  hooks?: T.WikiPageWorkerMcpServerHooks,
+): U.McpCfg {
+  const asg = U.normPath(assignedPath);
+  const sb = (v: string, r: string) =>
+    U.err(
+      "sandbox_violation",
+      `Page worker may only ${v} assigned path "${asg}", got "${r}"`,
+      { assignedPath: asg, requestedPath: r },
+    );
+  return U.mkServer("okf-wiki-worker", [
+    ...sharedTools(ports, "Read any existing wiki page for context."),
+    U.reg(
+      "write_page",
+      `Write OKF v0.3 Markdown strictly to assigned path (${asg}).`,
+      { path: U.s1, markdown: U.s1 },
+      async (a) => {
+        const req = U.normPath(a.path);
+        if (req !== asg) return sb("write to", req);
+        await ports.writePage(asg, a.markdown);
+        hooks?.onPageWritten?.(asg, a.markdown);
+        const lw = ports.lintPage
+          ? await ports.lintPage(asg, a.markdown)
+          : undefined;
+        const extra = lw
+          ? {
+              ...(lw.length && { lintWarnings: lw }),
+              needsRepair: lw.length > 0,
+            }
+          : {};
+        return U.ok({
+          written: true,
+          path: asg,
+          bytes: Buffer.byteLength(a.markdown, "utf8"),
+          ...extra,
+        });
+      },
+    ),
+    U.rro(
+      "inspect_claims",
+      "Inspect existing grounded claims for a page (defaults to assigned page).",
+      { pagePath: U.s1o },
+      async (a) => {
+        const target = a.pagePath ? U.normPath(a.pagePath) : asg;
+        const claims = await ports.inspectClaims(target);
+        return U.ok({ pagePath: target, total: claims.length, claims });
+      },
+    ),
+    U.reg(
+      "submit_page",
+      `Submit completed work and grounded claims for assigned page (${asg}).`,
+      {
+        path: U.s1o,
+        summary: U.so,
+        confirmedClaimIds: U.s1a,
+        retractedClaimIds: U.s1a,
+        claims: z
+          .array(
+            z.object({
+              id: U.s1o,
+              statement: U.s1,
+              evidence: z
+                .array(z.object({ resource: U.s1, excerpt: U.so }))
+                .min(1),
+            }),
+          )
+          .optional(),
+      },
+      async (a) => {
+        if (a.path) {
+          const req = U.normPath(a.path);
+          if (req !== asg) return sb("submit", req);
+        }
+        const payload: T.SubmitPageInput = {
+          ...a,
+          path: asg,
+          summary: a.summary?.trim(),
+        };
+        const res = await ports.submitPage(payload);
+        hooks?.onPageSubmitted?.(payload, res);
+        return U.ok({ path: asg, ...res });
+      },
+    ),
+  ]);
+}
+const abortErr = () => new Error("Compilation aborted");
+const mkOut = (
+  p: T.PlannedPage,
+  c: number,
+  error?: string,
+): T.CompiledPageOutcome => ({
+  path: p.path,
+  title: p.title,
+  status: error ? "failed" : "completed",
+  claimsSubmitted: c,
+  ...(error && { error }),
+});
+async function runConc<X, R>(
+  xs: readonly X[],
+  c: number,
+  fn: (x: X, i: number) => Promise<R>,
+) {
+  const out = new Array<R>(xs.length);
+  let i = 0;
+  const w = async () => {
+    while (i < xs.length) {
+      const k = i++;
+      out[k] = await fn(xs[k]!, k);
     }
-  }
-
-  private drainWaiters(): void {
-    while (
-      this.activeCount < this.currentConcurrency &&
-      this.waiters.length > 0
-    ) {
-      const next = this.waiters.shift();
-      if (next) {
-        this.activeCount += 1;
-        next();
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(c, xs.length || 1)) }, w),
+  );
+  return out;
+}
+const matchSrc = (id: string, set: ReadonlySet<string>) => {
+  const p = id.split("::", 1)[0]!;
+  return set.has(id) || (Boolean(p) && set.has(p));
+};
+const normPlan = (p: T.WikiPlan): T.WikiPlan => ({
+  summary: p.summary,
+  pages: p.pages.map((x) => ({
+    ...x,
+    path: U.normPath(x.path),
+    relatedPages: x.relatedPages?.map(U.normPath),
+  })),
+});
+const qsPlanOf = (
+  kb: string,
+  sdk: boolean,
+  seedSourceIds: string[],
+  relatedPages: string[],
+): T.PlannedPage => ({
+  path: QS,
+  title: `${kb} Quickstart`,
+  type: "orientation-guide",
+  purpose: `${sdk ? "Top-level orientation guide and navigation map" : "Orientation guide and knowledge map"} for ${kb}.`,
+  seedSourceIds,
+  relatedPages,
+});
+function mkGate(m: number) {
+  const max = Math.max(1, m);
+  let [cur, act, okN] = [max, 0, 0];
+  const q: Array<() => void> = [];
+  const drain = () => {
+    while (act < cur && q.length) {
+      act++;
+      q.shift()!();
+    }
+  };
+  return {
+    async acquire(sig?: AbortSignal) {
+      if (sig?.aborted) throw abortErr();
+      if (act < cur) {
+        act++;
+        return;
       }
-    }
-  }
+      await new Promise<void>((res, rej) => {
+        const wake = () => {
+          sig?.removeEventListener("abort", onA);
+          res();
+        };
+        const onA = () => {
+          const i = q.indexOf(wake);
+          if (i >= 0) q.splice(i, 1);
+          rej(abortErr());
+        };
+        sig?.addEventListener("abort", onA, { once: true });
+        q.push(wake);
+      });
+    },
+    release: () => {
+      act = Math.max(0, act - 1);
+      drain();
+    },
+    rateLimit: () => {
+      okN = 0;
+      cur = 1;
+    },
+    success: () => {
+      if (++okN >= 2 && cur < max) {
+        cur++;
+        okN = 0;
+        drain();
+      }
+    },
+  };
 }
-
-function getErrorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isRateLimitOrOverloadError(error: unknown): boolean {
-  const msg = getErrorText(error).toLowerCase();
-  return (
-    /\b429\b/u.test(msg) ||
-    /rate[_ -]?limit/u.test(msg) ||
-    msg.includes("too many requests") ||
-    msg.includes("overloaded") ||
-    /\b529\b/u.test(msg)
-  );
-}
-
-function isTransientSdkError(error: unknown): boolean {
-  const msg = getErrorText(error).toLowerCase();
-  return (
-    /\b50[234]\b/u.test(msg) ||
-    msg.includes("service unavailable") ||
-    msg.includes("econnreset") ||
-    msg.includes("etimedout") ||
-    msg.includes("epipe") ||
-    msg.includes("socket hang up") ||
-    msg.includes("stream reset") ||
-    msg.includes("connection reset") ||
-    msg.includes("network error") ||
-    msg.includes("fetch failed")
-  );
-}
-
-function extractRetryAfterMs(error: unknown): number | null {
-  const msg = getErrorText(error);
-  const match =
+const RL_RE = /\b(?:429|529)\b|rate[_ -]?limit|too many requests|overloaded/iu;
+const TR_RE =
+  /\b50[234]\b|service unavailable|econnreset|etimedout|epipe|socket hang up|stream reset|connection reset|network error|fetch failed/iu;
+const retryAfter = (msg: string) => {
+  const m =
     /retry[-_ ]after\s*[:=]\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?/iu.exec(
       msg,
     );
-  if (!match) return null;
-  const value = Number(match[1]);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  const unit = (match[2] ?? "s").toLowerCase();
-  const rawMs = unit === "ms" ? Math.ceil(value) : Math.ceil(value * 1000);
-  return Math.min(120_000, rawMs);
-}
-
-async function sleepAbortable(
-  delayMs: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (delayMs <= 0) return;
-  if (signal?.aborted) {
-    throw new Error("Compilation aborted");
-  }
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error("Compilation aborted"));
+  const v = m ? Number(m[1]) : NaN;
+  return Number.isFinite(v) && v > 0
+    ? Math.min(
+        120_000,
+        Math.ceil((m![2] ?? "s").toLowerCase() === "ms" ? v : v * 1000),
+      )
+    : null;
+};
+async function sleep(ms: number, sig?: AbortSignal) {
+  if (ms <= 0) return;
+  if (sig?.aborted) throw abortErr();
+  await new Promise<void>((res, rej) => {
+    const onA = () => {
+      clearTimeout(t);
+      rej(abortErr());
     };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, delayMs);
-    if (signal) {
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
+    const t = setTimeout(() => {
+      sig?.removeEventListener("abort", onA);
+      res();
+    }, ms);
+    sig?.addEventListener("abort", onA, { once: true });
   });
 }
-
-async function consumeSdkQuery(
+async function runRetry(
   prompt: string,
-  sdkOptions: Parameters<typeof query>[0]["options"],
+  options: Parameters<typeof query>[0]["options"],
+  maxR: number,
+  baseD: number,
+  sig: AbortSignal | undefined,
+  gate: ReturnType<typeof mkGate>,
 ): Promise<string> {
-  let finalText = "";
-  for await (const message of query({ prompt, options: sdkOptions })) {
-    if (message.type === "result") {
-      if (message.subtype === "success") {
-        if (message.is_error) {
-          throw new Error(
-            message.result || "Claude Agent SDK execution failed",
-          );
-        }
-        finalText = message.result;
-      } else {
-        throw new Error(
-          message.errors.join("; ") ||
-            `Claude Agent SDK execution ended with ${message.subtype}`,
-        );
-      }
-    }
-  }
-  return finalText;
-}
-
-async function consumeSdkQueryWithRetry(
-  prompt: string,
-  sdkOptions: Parameters<typeof query>[0]["options"],
-  retryConfig: {
-    maxRetries: number;
-    baseRetryDelayMs: number;
-    signal?: AbortSignal;
-  },
-  gate: AdaptiveConcurrencyGate,
-): Promise<string> {
-  let attempt = 0;
-  for (;;) {
-    await gate.acquire(retryConfig.signal);
+  for (let a = 0; ;) {
+    await gate.acquire(sig);
     try {
-      const result = await consumeSdkQuery(prompt, sdkOptions);
-      gate.recordSuccess();
+      let text = "";
+      for await (const m of query({ prompt, options }))
+        if (m.type === "result") {
+          if (m.subtype !== "success")
+            throw new Error(
+              m.errors.join("; ") ||
+                `Claude Agent SDK execution ended with ${m.subtype}`,
+            );
+          if (m.is_error)
+            throw new Error(m.result || "Claude Agent SDK execution failed");
+          text = m.result;
+        }
+      gate.success();
       gate.release();
-      return result;
-    } catch (error) {
-      const rateLimited = isRateLimitOrOverloadError(error);
-      if (rateLimited) {
-        gate.recordRateLimit();
-      }
+      return text;
+    } catch (e) {
+      const msg = U.errMsg(e);
+      const rl = RL_RE.test(msg);
+      if (rl) gate.rateLimit();
       gate.release();
-
-      const canRetry =
-        attempt < retryConfig.maxRetries &&
-        !retryConfig.signal?.aborted &&
-        (rateLimited || isTransientSdkError(error));
-      if (!canRetry) {
-        throw error;
-      }
-
-      const retryAfterMs = extractRetryAfterMs(error);
-      const expDelay = retryConfig.baseRetryDelayMs * 2 ** attempt;
-      const baseDelay = retryAfterMs !== null ? retryAfterMs : expDelay;
-      const jitter = Math.floor(
-        Math.random() * Math.max(50, Math.floor(baseDelay * 0.25)),
+      if (a >= maxR || sig?.aborted || (!rl && !TR_RE.test(msg))) throw e;
+      const b = retryAfter(msg) ?? baseD * 2 ** a++;
+      await sleep(
+        b + Math.floor(Math.random() * Math.max(50, Math.floor(b * 0.25))),
+        sig,
       );
-      attempt += 1;
-      await sleepAbortable(baseDelay + jitter, retryConfig.signal);
     }
   }
 }
-
-function normalizeInitialPlan(initialPlan: WikiPlan): WikiPlan {
-  return {
-    summary: initialPlan.summary,
-    pages: initialPlan.pages.map((page) => ({
-      ...page,
-      path: normalizeWikiPagePath(page.path),
-      relatedPages: page.relatedPages?.map(normalizeWikiPagePath),
-    })),
-  };
-}
-
-async function compileWithClaudeSdk(
-  options: WikiCompilerRunOptions,
-): Promise<CompileKnowledgeBaseResult> {
-  const mode: WikiCompilerMode = "claude-agent-sdk";
-  const env = options.anthropicApiKey
-    ? { ...process.env, ANTHROPIC_API_KEY: options.anthropicApiKey }
-    : undefined;
-  const maxConcurrency = Math.max(1, options.concurrency ?? 3);
-  const gate = new AdaptiveConcurrencyGate(maxConcurrency);
-  const retryConfig = {
-    maxRetries: Math.max(0, options.maxRetries ?? 3),
-    baseRetryDelayMs: Math.max(100, options.baseRetryDelayMs ?? 1500),
-    signal: options.abortController?.signal,
-  };
-  const preCompletedSet = new Set(
-    (options.completedPagePaths ?? []).map(normalizeWikiPagePath),
+const dash = (s: string, re: RegExp) =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(re, "-")
+    .replace(/^-+|-+$/gu, "");
+const slug = (v: string, fb: string) => {
+  const s = dash(v.replace(/\.[a-z0-9]{1,8}$/iu, ""), /[^a-z0-9]+/gu).slice(
+    0,
+    48,
   );
-
-  let plan: WikiPlan;
-
-  if (options.initialPlan) {
-    plan = normalizeInitialPlan(options.initialPlan);
-  } else {
-    await emitProgress(options, {
-      phase: "planning",
-      mode,
-      message: `Planning OKF wiki structure for ${options.kbName}`,
-    });
-
-    const sources = await options.ports.listSources();
-    const existingPages = (await options.ports.listExistingPages()).map(
-      normalizeWikiPagePath,
-    );
-    const existingSet = new Set(existingPages);
-    const isIncremental =
-      options.compileMode === "incremental" && existingPages.length > 0;
-    const protectedPages = options.force
-      ? new Set<string>()
-      : new Set(
-          (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
-        );
-
-    let submittedPlan: WikiPlan | null = null;
-
-    const plannerServer = createWikiPlannerMcpServer(options.ports, {
-      onPlanSubmitted: (planned) => {
-        submittedPlan = planned;
+  return s.length >= 2 ? s : dash(fb, /[^a-z0-9]+/gu).slice(0, 32) || "topic";
+};
+const evUri = (s: T.SourceDescriptor, a: number, b: number) =>
+  `${s.kind === "git" && s.path ? `repo://${U.normPath(s.path)}` : `doc://${s.id}`}#L${Math.max(1, a)}-L${Math.max(1, a, b)}`;
+const rel = (from: string, to: string) => {
+  const r = path.posix.relative(
+    path.posix.dirname(from).replace(/^\.$/u, ""),
+    to,
+  );
+  return r.startsWith(".") ? r : `./${r}`;
+};
+const yStr = (v: string) => JSON.stringify(v.replace(/\r?\n/gu, " ").trim());
+const sumTxt = (t: string, m: number) =>
+  U.trunc(
+    t
+      .replace(/```[\s\S]*?```/gu, " ")
+      .replace(/^[-*+]\s+/gmu, "")
+      .replace(/\s+/gu, " ")
+      .trim(),
+    m,
+  );
+const mkFm = (type: string, title: string, desc: string, tags: string[]) => {
+  const u = [
+    ...new Set(tags.map((t) => dash(t, /[^\p{L}\p{N}_-]+/gu)).filter(Boolean)),
+  ].slice(0, 8);
+  return `---\ntype: ${yStr(type)}\ntitle: ${yStr(title)}\ndescription: ${yStr(desc)}\ntags: [${u.map(yStr).join(", ")}]\n---`;
+};
+const mkClaim = (
+  statement: string,
+  resource: string,
+  excerpt?: string,
+): T.ProposedClaim => ({ statement, evidence: [{ resource, excerpt }] });
+function extractSecs(raw: string, fb: string) {
+  const ls = raw.split(/\r?\n/u);
+  const rec = (
+    heading: string,
+    startLine: number,
+    endLine: number,
+    body: string,
+  ) => ({ heading, startLine, endLine, body });
+  const out: ReturnType<typeof rec>[] = [];
+  let [h, st, buf] = [fb, 1, [] as string[]];
+  const flush = (end: number) => {
+    const b = buf.join("\n").trim();
+    if (b) out.push(rec(h, st, Math.max(st, end), b));
+    buf = [];
+  };
+  ls.forEach((l, i) => {
+    const m = /^(#{1,3})\s+(.+?)\s*$/u.exec(l);
+    if (m) {
+      flush(i);
+      [h, st] = [m[2]!.trim(), i + 1];
+    } else buf.push(l);
+  });
+  flush(ls.length);
+  return out.length
+    ? out.slice(0, 6)
+    : [
+        rec(
+          fb,
+          1,
+          Math.max(1, ls.length),
+          raw.trim() || "Source contains no extracted text content.",
+        ),
+      ];
+}
+type ProgFn = (
+  p: T.WikiCompilePhase,
+  m: string,
+  t?: number,
+  d?: number,
+  c?: string,
+) => void | Promise<void>;
+async function runCompile(
+  o: T.WikiCompilerRunOptions,
+  sdk: boolean,
+  mode: T.WikiCompilerMode,
+  prog: ProgFn,
+): Promise<T.CompileKnowledgeBaseResult> {
+  const pSet = (xs?: readonly string[]) => new Set((xs ?? []).map(U.normPath));
+  const preSet = pSet(o.completedPagePaths);
+  const prot = o.force ? new Set<string>() : pSet(o.protectedVerifiedPages);
+  const conc = Math.max(1, o.concurrency ?? 3);
+  const gate = mkGate(conc);
+  const [maxR, baseD, sig] = [
+    Math.max(0, o.maxRetries ?? 3),
+    Math.max(100, o.baseRetryDelayMs ?? 1500),
+    o.abortController?.signal,
+  ];
+  const callSdk = (
+    pr: string,
+    n: string,
+    srv: U.McpCfg,
+    tl: readonly string[],
+    tr: number,
+    sys: string,
+  ) => runRetry(pr, U.sdkOpts(o, n, srv, tl, tr, sys), maxR, baseD, sig, gate);
+  const [srcs, rawEx] =
+    !sdk || !o.initialPlan
+      ? await Promise.all([o.ports.listSources(), o.ports.listExistingPages()])
+      : [[], []];
+  const ex = rawEx.map(U.normPath);
+  const exSet = new Set(ex);
+  const isInc = o.compileMode === "incremental" && ex.length > 0;
+  const cands = srcs.slice(0, Math.max(0, (o.maxPages ?? 25) - 1));
+  let plan: T.WikiPlan;
+  let allE: Array<{ s: T.SourceDescriptor; p: T.PlannedPage }> = [];
+  let topE: typeof allE = [];
+  let qsP: T.PlannedPage | undefined;
+  if (o.initialPlan) {
+    plan = normPlan(o.initialPlan);
+    if (!sdk) {
+      const byId = new Map(srcs.map((s) => [s.id, s]));
+      qsP = plan.pages.find((p) => p.path === QS);
+      allE = topE = plan.pages
+        .filter((p) => p.path !== QS)
+        .flatMap((p) => {
+          const s =
+            p.seedSourceIds
+              ?.map((id) => byId.get(id))
+              .find((x): x is T.SourceDescriptor => x !== undefined) ?? srcs[0];
+          return s ? [{ s, p }] : [];
+        });
+    }
+  } else if (sdk) {
+    await prog("planning", `Planning OKF wiki structure for ${o.kbName}`);
+    let sub: T.WikiPlan | null = null;
+    const srv = createWikiPlannerMcpServer(o.ports, {
+      onPlanSubmitted: (p) => {
+        sub = p;
       },
     });
-
-    const plannerPrompt = [
-      `Knowledge base name: ${options.kbName}`,
-      ...(options.kbDescription
-        ? [`Description: ${options.kbDescription}`]
-        : []),
-      ...(options.kbMode ? [`Knowledge base mode: ${options.kbMode}`] : []),
-      `Compile mode: ${isIncremental ? "incremental" : "full"}`,
-      `Ingested source count: ${sources.length}`,
-      `Existing page count: ${existingPages.length}`,
-      ...(options.targetSourceIds && options.targetSourceIds.length > 0
-        ? [`Target source IDs: ${options.targetSourceIds.join(", ")}`]
-        : []),
-      ...(options.changedSourceIds && options.changedSourceIds.length > 0
-        ? [`Changed/new source IDs: ${options.changedSourceIds.join(", ")}`]
-        : []),
-      ...(options.driftPages && options.driftPages.length > 0
-        ? [`Pages with claim drift: ${options.driftPages.join(", ")}`]
-        : []),
-      ...(options.driftSummary && options.driftSummary.length > 0
-        ? [
-            `Drift issues:\n${options.driftSummary
-              .slice(0, 20)
-              .map((line) => `- ${line}`)
-              .join("\n")}`,
-          ]
-        : []),
-      ...(protectedPages.size > 0
-        ? [
-            `Protected human-verified pages (do not overwrite): ${[...protectedPages].join(", ")}`,
-          ]
-        : []),
+    const mp = o.maxPages ?? 12;
+    const sys = U.joinLines([
+      `You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.\nInspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.\nFor Git repository sources (especially large repositories), use list_repo_files to discover the directory structure and read_repo_file (with line ranges) to inspect key files on demand instead of reading huge concatenated source blobs.\n${isInc ? `This is an INCREMENTAL compilation run (at most ${mp} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.` : `Design a clean, non-overlapping concept graph of Markdown pages (at most ${mp} pages) that always includes quickstart.md as the top-level orientation-guide.`}\nOrganize topic pages under concise category folders such as architecture/, concepts/, workflows/, guides/, or topics/.\nAssign every planned page concrete seedSourceIds and relatedPages for cross-linking.\nYou are strictly read-only over pages. Call submit_plan exactly once when your plan is ready.`,
+      prot.size > 0 &&
+        `Do NOT plan or overwrite these human-verified pages: ${[...prot].join(", ")}.`,
+      o.language &&
+        `Author all titles and summaries in language: ${o.language}.`,
+      o.instructions && `Additional project instructions:\n${o.instructions}`,
+    ]);
+    const pr = U.joinLines([
+      `Knowledge base name: ${o.kbName}`,
+      o.kbDescription && `Description: ${o.kbDescription}`,
+      o.kbMode && `Knowledge base mode: ${o.kbMode}`,
+      `Compile mode: ${isInc ? "incremental" : "full"}\nIngested source count: ${srcs.length}\nExisting page count: ${ex.length}`,
+      o.targetSourceIds?.length &&
+        `Target source IDs: ${o.targetSourceIds.join(", ")}`,
+      o.changedSourceIds?.length &&
+        `Changed/new source IDs: ${o.changedSourceIds.join(", ")}`,
+      o.driftPages?.length &&
+        `Pages with claim drift: ${o.driftPages.join(", ")}`,
+      o.driftSummary?.length &&
+        `Drift issues:\n${o.driftSummary
+          .slice(0, 20)
+          .map((l) => `- ${l}`)
+          .join("\n")}`,
+      prot.size > 0 &&
+        `Protected human-verified pages (do not overwrite): ${[...prot].join(", ")}`,
       "Inspect the sources and existing pages, then call submit_plan with the finalized wiki plan.",
-    ].join("\n");
-
-    await consumeSdkQueryWithRetry(
-      plannerPrompt,
-      {
-        mcpServers: {
-          "okf-wiki-planner": plannerServer,
-        },
-        tools: [],
-        allowedTools: [...WIKI_PLANNER_ALLOWED_TOOLS],
-        permissionMode: "bypassPermissions",
-        allowDangerouslySkipPermissions: true,
-        strictMcpConfig: true,
-        persistSession: false,
-        settingSources: [],
-        maxTurns: options.plannerMaxTurns ?? 12,
-        systemPrompt: buildPlannerSystemPrompt(options, protectedPages),
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.cwd ? { cwd: options.cwd } : {}),
-        ...(options.abortController
-          ? { abortController: options.abortController }
-          : {}),
-        ...(env ? { env } : {}),
-      },
-      retryConfig,
-      gate,
+    ]);
+    await callSdk(
+      pr,
+      "okf-wiki-planner",
+      srv,
+      WIKI_PLANNER_ALLOWED_TOOLS,
+      o.plannerMaxTurns ?? 12,
+      sys,
     );
-
-    if (!submittedPlan) {
+    if (!sub)
       throw new Error(
         "Wiki planner agent finished without calling submit_plan",
       );
-    }
-
-    const rawPlan = submittedPlan as WikiPlan;
-    const filteredPages = rawPlan.pages.filter(
-      (page) => !protectedPages.has(normalizeWikiPagePath(page.path)),
-    );
-    const basePlan: WikiPlan = {
-      summary: rawPlan.summary,
-      pages: filteredPages,
-    };
-    const shouldEnsureQuickstart =
-      (!isIncremental || !existingSet.has("quickstart.md")) &&
-      !protectedPages.has("quickstart.md");
-    const ensured = shouldEnsureQuickstart
-      ? ensureQuickstartInPlan(basePlan, options, sources)
-      : {
-          plan: basePlan,
-          changed: filteredPages.length !== rawPlan.pages.length,
-        };
-    plan = ensured.plan;
-    if (ensured.changed || filteredPages.length !== rawPlan.pages.length) {
-      await options.ports.submitPlan(plan);
-    }
-    await options.onPlanCreated?.(plan);
-  }
-
-  if (plan.pages.length === 0) {
-    await emitProgress(options, {
-      phase: "complete",
-      mode,
-      totalPages: 0,
-      completedPages: 0,
-      message: "Incremental compile skipped: no affected unprotected pages",
-    });
-    return {
-      mode,
-      plan,
-      pages: [],
-      completedCount: 0,
-      failedCount: 0,
-    };
-  }
-
-  const totalPages = plan.pages.length;
-  const preCompletedOutcomes: CompiledPageOutcome[] = plan.pages
-    .filter((page) => preCompletedSet.has(page.path))
-    .map((page) => ({
-      path: page.path,
-      title: page.title,
-      status: "completed" as const,
-      claimsSubmitted: 0,
-    }));
-  let completedPages = preCompletedOutcomes.length;
-
-  await emitProgress(options, {
-    phase: "generating",
-    mode,
-    totalPages,
-    completedPages,
-    message:
-      completedPages > 0
-        ? `Resuming compilation (${completedPages}/${totalPages} already completed)`
-        : `Generating ${totalPages} OKF page(s) with bounded concurrency`,
-  });
-
-  const executeWorker = async (
-    page: PlannedPage,
-  ): Promise<CompiledPageOutcome> => {
-    let pageWritten = false;
-    let pageSubmitted = false;
-    let claimsSubmitted = 0;
-
-    const workerServer = createWikiPageWorkerMcpServer(
-      options.ports,
-      page.path,
-      {
-        onPageWritten: () => {
-          pageWritten = true;
-        },
-        onPageSubmitted: (input) => {
-          pageSubmitted = true;
-          claimsSubmitted =
-            (input.claims?.length ?? 0) +
-            (input.confirmedClaimIds?.length ?? 0);
-        },
-      },
-    );
-
-    const workerPrompt = [
-      `Assigned page path: ${page.path}`,
-      `Page title: ${page.title}`,
-      `OKF type: ${page.type ?? (page.path === "quickstart.md" ? "orientation-guide" : "concept")}`,
-      `Purpose: ${page.purpose}`,
-      ...(page.seedSourceIds && page.seedSourceIds.length > 0
-        ? [`Seed source IDs: ${page.seedSourceIds.join(", ")}`]
-        : []),
-      ...(page.relatedPages && page.relatedPages.length > 0
-        ? [`Related pages to cross-link: ${page.relatedPages.join(", ")}`]
-        : []),
-      ...(page.instructions && page.instructions.length > 0
-        ? [
-            `Page instructions:\n${page.instructions.map((item) => `- ${item}`).join("\n")}`,
-          ]
-        : []),
-      "Read the relevant sources, inspect existing claims, write the OKF v0.3 page via write_page, and finalize via submit_page.",
-    ].join("\n");
-
-    let outcome: CompiledPageOutcome;
-    try {
-      await consumeSdkQueryWithRetry(
-        workerPrompt,
-        {
-          mcpServers: {
-            "okf-wiki-worker": workerServer,
-          },
-          tools: [],
-          allowedTools: [...WIKI_WORKER_ALLOWED_TOOLS],
-          permissionMode: "bypassPermissions",
-          allowDangerouslySkipPermissions: true,
-          strictMcpConfig: true,
-          persistSession: false,
-          settingSources: [],
-          maxTurns: options.workerMaxTurns ?? 15,
-          systemPrompt: buildWorkerSystemPrompt(options, page, plan.pages),
-          ...(options.model ? { model: options.model } : {}),
-          ...(options.cwd ? { cwd: options.cwd } : {}),
-          ...(options.abortController
-            ? { abortController: options.abortController }
-            : {}),
-          ...(env ? { env } : {}),
-        },
-        retryConfig,
-        gate,
-      );
-
-      if (!pageWritten) {
-        throw new Error(`Worker finished without writing ${page.path}`);
-      }
-
-      if (!pageSubmitted) {
-        await options.ports.submitPage({
-          path: page.path,
-          summary: `Generated ${page.title}`,
-          claims: [],
-        });
-      }
-
-      completedPages += 1;
-      await emitProgress(options, {
-        phase: "generating",
-        mode,
-        totalPages,
-        completedPages,
-        currentPage: page.path,
-        message: `Completed ${page.path} (${completedPages}/${totalPages})`,
-      });
-
-      outcome = {
-        path: page.path,
-        title: page.title,
-        status: "completed",
-        claimsSubmitted,
-      };
-    } catch (error) {
-      const errorMessage = getErrorText(error);
-      completedPages += 1;
-      await emitProgress(options, {
-        phase: "generating",
-        mode,
-        totalPages,
-        completedPages,
-        currentPage: page.path,
-        message: `Failed ${page.path}: ${errorMessage}`,
-      });
-      outcome = {
-        path: page.path,
-        title: page.title,
-        status: "failed",
-        claimsSubmitted,
-        error: errorMessage,
-      };
-    }
-
-    await options.onPageCompleted?.(outcome);
-    return outcome;
-  };
-
-  const topicPages = plan.pages.filter(
-    (page) => page.path !== "quickstart.md" && !preCompletedSet.has(page.path),
-  );
-  const quickstartPages = plan.pages.filter(
-    (page) => page.path === "quickstart.md" && !preCompletedSet.has(page.path),
-  );
-
-  const topicOutcomes = await runWithConcurrency(
-    topicPages,
-    maxConcurrency,
-    executeWorker,
-  );
-
-  const quickstartOutcomes: CompiledPageOutcome[] = [];
-  for (const page of quickstartPages) {
-    quickstartOutcomes.push(await executeWorker(page));
-  }
-
-  const outcomeByPath = new Map(
-    [...preCompletedOutcomes, ...topicOutcomes, ...quickstartOutcomes].map(
-      (outcome) => [outcome.path, outcome],
-    ),
-  );
-  const orderedOutcomes = plan.pages.map(
-    (page) =>
-      outcomeByPath.get(page.path) ?? {
-        path: page.path,
-        title: page.title,
-        status: "failed" as const,
-        claimsSubmitted: 0,
-        error: "Page was not executed",
-      },
-  );
-
-  await emitProgress(options, {
-    phase: "finalizing",
-    mode,
-    totalPages,
-    completedPages: totalPages,
-    message: "Finalizing compiled knowledge base",
-  });
-
-  const completedCount = orderedOutcomes.filter(
-    (item) => item.status === "completed",
-  ).length;
-  const failedCount = orderedOutcomes.length - completedCount;
-
-  await emitProgress(options, {
-    phase: "complete",
-    mode,
-    totalPages,
-    completedPages: completedCount,
-    message: `Compiled ${completedCount}/${totalPages} page(s) using Claude Agent SDK`,
-  });
-
-  return {
-    mode,
-    plan,
-    pages: orderedOutcomes,
-    completedCount,
-    failedCount,
-  };
-}
-
-function slugifySegment(value: string, fallback: string): string {
-  const ascii = value
-    .toLowerCase()
-    .replace(/\.[a-z0-9]{1,8}$/iu, "")
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 48);
-  if (ascii.length >= 2) {
-    return ascii;
-  }
-  const fallbackSlug = fallback
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 32);
-  return fallbackSlug || "topic";
-}
-
-function formatEvidenceUri(
-  source: SourceDescriptor,
-  startLine: number,
-  endLine: number,
-): string {
-  const safeStart = Math.max(1, startLine);
-  const safeEnd = Math.max(safeStart, endLine);
-  if (source.kind === "git" && source.path) {
-    const cleanRepoPath = normalizeWikiPagePath(source.path);
-    return `repo://${cleanRepoPath}#L${safeStart}-L${safeEnd}`;
-  }
-  return `doc://${source.id}#L${safeStart}-L${safeEnd}`;
-}
-
-function relativeMarkdownLink(fromPage: string, toPage: string): string {
-  const fromDir = path.posix.dirname(fromPage);
-  const relative = path.posix.relative(fromDir === "." ? "" : fromDir, toPage);
-  return relative.startsWith(".") ? relative : `./${relative}`;
-}
-
-function yamlString(value: string): string {
-  return JSON.stringify(value.replace(/\r?\n/gu, " ").trim());
-}
-
-function buildOkfFrontmatter(input: {
-  type: string;
-  title: string;
-  description: string;
-  tags: string[];
-}): string {
-  const uniqueTags = Array.from(
-    new Set(
-      input.tags
-        .map((tag) =>
-          tag
-            .trim()
-            .toLowerCase()
-            .replace(/[^\p{L}\p{N}_-]+/gu, "-")
-            .replace(/^-+|-+$/gu, ""),
-        )
-        .filter((tag) => tag.length > 0),
-    ),
-  ).slice(0, 8);
-
-  const renderedTags =
-    uniqueTags.length > 0
-      ? `[${uniqueTags.map((tag) => yamlString(tag)).join(", ")}]`
-      : "[]";
-
-  return [
-    "---",
-    `type: ${yamlString(input.type)}`,
-    `title: ${yamlString(input.title)}`,
-    `description: ${yamlString(input.description)}`,
-    `tags: ${renderedTags}`,
-    "---",
-  ].join("\n");
-}
-
-interface ExtractedSection {
-  heading: string;
-  startLine: number;
-  endLine: number;
-  body: string;
-}
-
-function extractSourceSections(
-  rawContent: string,
-  fallbackHeading: string,
-): ExtractedSection[] {
-  const lines = rawContent.split(/\r?\n/u);
-  const sections: ExtractedSection[] = [];
-  let currentHeading = fallbackHeading;
-  let currentStart = 1;
-  let buffer: string[] = [];
-
-  const flush = (endLine: number) => {
-    const body = buffer.join("\n").trim();
-    if (body.length > 0) {
-      sections.push({
-        heading: currentHeading,
-        startLine: currentStart,
-        endLine: Math.max(currentStart, endLine),
-        body,
-      });
-    }
-    buffer = [];
-  };
-
-  lines.forEach((line, index) => {
-    const lineNumber = index + 1;
-    const headingMatch = /^(#{1,3})\s+(.+?)\s*$/u.exec(line);
-    if (headingMatch) {
-      flush(lineNumber - 1);
-      currentHeading = headingMatch[2].trim();
-      currentStart = lineNumber;
-      return;
-    }
-    buffer.push(line);
-  });
-
-  flush(lines.length);
-
-  if (sections.length === 0) {
-    const fallbackBody =
-      rawContent.trim() || "Source contains no extracted text content.";
-    return [
-      {
-        heading: fallbackHeading,
-        startLine: 1,
-        endLine: Math.max(1, lines.length),
-        body: fallbackBody,
-      },
-    ];
-  }
-
-  return sections.slice(0, 6);
-}
-
-function summarizeParagraph(text: string, maxChars: number): string {
-  const singleLine = text
-    .replace(/```[\s\S]*?```/gu, " ")
-    .replace(/^[-*+]\s+/gmu, "")
-    .replace(/\s+/gu, " ")
-    .trim();
-  if (singleLine.length <= maxChars) {
-    return singleLine;
-  }
-  return `${singleLine.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
-}
-
-function deriveClaimsFromSections(
-  source: SourceDescriptor,
-  sections: readonly ExtractedSection[],
-): ProposedClaim[] {
-  return sections
-    .flatMap((section): ProposedClaim[] => {
-      const summary = summarizeParagraph(section.body, 220);
-      if (!summary) {
-        return [];
-      }
-      return [
-        {
-          statement: `${source.title} (${section.heading}): ${summary}`,
-          evidence: [
-            {
-              resource: formatEvidenceUri(
-                source,
-                section.startLine,
-                section.endLine,
-              ),
-              excerpt: summarizeParagraph(section.body, 160),
-            },
-          ],
-        },
-      ];
-    })
-    .slice(0, 5);
-}
-
-async function compileWithTemplateFallback(
-  options: WikiCompilerRunOptions,
-): Promise<CompileKnowledgeBaseResult> {
-  const mode: WikiCompilerMode = "template-fallback";
-  const preCompletedSet = new Set(
-    (options.completedPagePaths ?? []).map(normalizeWikiPagePath),
-  );
-
-  const sources = await options.ports.listSources();
-  const sourceById = new Map(sources.map((source) => [source.id, source]));
-  const existingPages = (await options.ports.listExistingPages()).map(
-    normalizeWikiPagePath,
-  );
-  const existingSet = new Set(existingPages);
-  const isIncremental =
-    options.compileMode === "incremental" && existingPages.length > 0;
-  const maxTopicPages = Math.max(0, (options.maxPages ?? 25) - 1);
-  const candidateSources = sources.slice(0, maxTopicPages);
-
-  let plan: WikiPlan;
-  let topicEntries: Array<{ source: SourceDescriptor; planned: PlannedPage }>;
-  let allTopicEntries: Array<{
-    source: SourceDescriptor;
-    planned: PlannedPage;
-  }>;
-  let quickstartPlan: PlannedPage | undefined;
-
-  if (options.initialPlan) {
-    plan = normalizeInitialPlan(options.initialPlan);
-    quickstartPlan = plan.pages.find((page) => page.path === "quickstart.md");
-    const resolvedEntries = plan.pages
-      .filter((page) => page.path !== "quickstart.md")
-      .flatMap((planned) => {
-        const matchedSource =
-          planned.seedSourceIds
-            ?.map((id) => sourceById.get(id))
-            .find((item): item is SourceDescriptor => item !== undefined) ??
-          sources[0];
-        return matchedSource ? [{ source: matchedSource, planned }] : [];
-      });
-    allTopicEntries = resolvedEntries;
-    topicEntries = resolvedEntries;
-  } else {
-    await emitProgress(options, {
-      phase: "planning",
-      mode,
-      message: `Building deterministic OKF plan for ${options.kbName}`,
-    });
-
-    const protectedPages = options.force
-      ? new Set<string>()
-      : new Set(
-          (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
-        );
-    const targetSourceSet = new Set(options.targetSourceIds ?? []);
-    const changedSourceSet = new Set(options.changedSourceIds ?? []);
-    const driftPageSet = new Set(
-      (options.driftPages ?? []).map(normalizeWikiPagePath),
-    );
-    const usedPaths = new Set<string>(["quickstart.md"]);
-
-    allTopicEntries = candidateSources.map((source, index) => {
-      const folder = source.kind === "git" ? "code" : "topics";
-      const baseSlug = slugifySegment(
-        source.title || source.path || source.id,
-        `source-${index + 1}`,
-      );
-      let candidate = `${folder}/${baseSlug}.md`;
-      let suffix = 2;
-      while (usedPaths.has(candidate)) {
-        candidate = `${folder}/${baseSlug}-${suffix}.md`;
-        suffix += 1;
-      }
-      usedPaths.add(candidate);
-
-      const planned: PlannedPage = {
-        path: candidate,
-        title: source.title || baseSlug,
-        type: source.kind === "git" ? "reference" : "concept",
-        purpose: `Synthesize grounded OKF documentation from source ${source.title || source.id}.`,
-        seedSourceIds: [source.id],
-        relatedPages: ["quickstart.md"],
-      };
-      return { source, planned };
-    });
-
-    const allTopicPaths = allTopicEntries.map((entry) => entry.planned.path);
-    allTopicEntries.forEach((entry, index) => {
-      const peerPaths = allTopicPaths
-        .filter((candidate, candidateIndex) => candidateIndex !== index)
-        .slice(0, 4);
-      entry.planned.relatedPages = ["quickstart.md", ...peerPaths];
-    });
-
-    topicEntries = allTopicEntries.filter(({ source, planned }) => {
-      if (protectedPages.has(planned.path)) return false;
-      if (targetSourceSet.size > 0) {
-        return (
-          matchesSourceIdSet(source.id, targetSourceSet) ||
-          driftPageSet.has(planned.path)
-        );
-      }
-      if (isIncremental) {
-        return (
-          matchesSourceIdSet(source.id, changedSourceSet) ||
-          driftPageSet.has(planned.path) ||
-          !existingSet.has(planned.path)
-        );
-      }
-      return true;
-    });
-
-    const selectedSources = topicEntries.map((entry) => entry.source);
-    const includeQuickstart =
-      !protectedPages.has("quickstart.md") &&
-      (!isIncremental ||
-        topicEntries.length > 0 ||
-        driftPageSet.has("quickstart.md") ||
-        !existingSet.has("quickstart.md"));
-
-    quickstartPlan = includeQuickstart
-      ? {
-          path: "quickstart.md",
-          title: `${options.kbName} Quickstart`,
-          type: "orientation-guide",
-          purpose: `Orientation guide and knowledge map for ${options.kbName}.`,
-          seedSourceIds: candidateSources.map((source) => source.id),
-          relatedPages: Array.from(
-            new Set([
-              ...allTopicPaths,
-              ...existingPages.filter((p) => p !== "quickstart.md"),
-            ]),
+    const raw = sub as T.WikiPlan;
+    const flt = raw.pages.filter((p) => !prot.has(U.normPath(p.path)));
+    let chg = flt.length !== raw.pages.length;
+    plan = { summary: raw.summary, pages: flt };
+    if (
+      (!isInc || !exSet.has(QS)) &&
+      !prot.has(QS) &&
+      !plan.pages.some((p) => p.path === QS)
+    ) {
+      plan = {
+        summary: plan.summary,
+        pages: [
+          qsPlanOf(
+            o.kbName,
+            true,
+            srcs.map((s) => s.id),
+            plan.pages.map((p) => p.path),
           ),
-        }
-      : undefined;
-
-    const plannedPages = [
-      ...(quickstartPlan ? [quickstartPlan] : []),
-      ...topicEntries.map((entry) => entry.planned),
-    ];
-
-    plan = {
-      summary: isIncremental
-        ? `Deterministic incremental OKF v0.3 wiki plan updating ${plannedPages.length} affected page(s).`
-        : `Deterministic OKF v0.3 wiki plan covering ${selectedSources.length} source(s) across ${plannedPages.length} page(s).`,
-      pages: plannedPages,
-    };
-
-    await options.ports.submitPlan(plan);
-    await options.onPlanCreated?.(plan);
-  }
-
-  if (plan.pages.length === 0) {
-    await emitProgress(options, {
-      phase: "complete",
-      mode,
-      totalPages: 0,
-      completedPages: 0,
-      message: "Incremental compile skipped: no affected unprotected pages",
-    });
-    return {
-      mode,
-      plan,
-      pages: [],
-      completedCount: 0,
-      failedCount: 0,
-    };
-  }
-
-  const totalPages = plan.pages.length;
-  const preCompletedOutcomes: CompiledPageOutcome[] = plan.pages
-    .filter((page) => preCompletedSet.has(page.path))
-    .map((page) => ({
-      path: page.path,
-      title: page.title,
-      status: "completed" as const,
-      claimsSubmitted: 0,
-    }));
-  let completedPages = preCompletedOutcomes.length;
-
-  await emitProgress(options, {
-    phase: "generating",
-    mode,
-    totalPages,
-    completedPages,
-    message:
-      completedPages > 0
-        ? `Resuming deterministic compilation (${completedPages}/${totalPages} already completed)`
-        : `Compiling ${totalPages} deterministic OKF v0.3 page(s)`,
-  });
-
-  const topicSummaries = new Map<
-    string,
-    { description: string; evidenceUri: string }
-  >();
-
-  const pendingTopicEntries = topicEntries.filter(
-    ({ planned }) => !preCompletedSet.has(planned.path),
-  );
-
-  const topicOutcomes = await runWithConcurrency(
-    pendingTopicEntries,
-    options.concurrency ?? 3,
-    async ({ source, planned }): Promise<CompiledPageOutcome> => {
-      let outcome: CompiledPageOutcome;
-      try {
-        await options.ports.inspectClaims(planned.path);
-        const rawSource = await options.ports.readSource(source.id);
-        const totalLines = Math.max(1, rawSource.split(/\r?\n/u).length);
-        const sections = extractSourceSections(rawSource, planned.title);
-        const overviewText =
-          source.summary?.trim() ||
-          summarizeParagraph(sections[0]?.body ?? rawSource, 240) ||
-          `Grounded overview derived from ${source.title}.`;
-        const primaryEvidenceUri = formatEvidenceUri(
-          source,
-          1,
-          Math.min(totalLines, 40),
-        );
-
-        const frontmatter = buildOkfFrontmatter({
-          type: planned.type ?? "concept",
-          title: planned.title,
-          description: summarizeParagraph(overviewText, 160),
-          tags: [options.kbMode ?? "docs", source.kind, ...(source.tags ?? [])],
-        });
-
-        const relatedLinks = (planned.relatedPages ?? []).map((targetPath) => {
-          const targetPlan = plan.pages.find(
-            (candidate) => candidate.path === targetPath,
-          );
-          const label = targetPlan?.title ?? targetPath;
-          return `- [${label}](${relativeMarkdownLink(planned.path, targetPath)})`;
-        });
-
-        const renderedSections = sections.map((section) => {
-          const uri = formatEvidenceUri(
-            source,
-            section.startLine,
-            section.endLine,
-          );
-          const bodySnippet =
-            section.body.length > 1800
-              ? `${section.body.slice(0, 1797).trimEnd()}...`
-              : section.body;
-          return [
-            `## ${section.heading}`,
-            "",
-            bodySnippet,
-            "",
-            `> Source evidence: \`${uri}\``,
-          ].join("\n");
-        });
-
-        const markdown = [
-          frontmatter,
-          "",
-          `# ${planned.title}`,
-          "",
-          "## Overview",
-          "",
-          overviewText,
-          "",
-          ...renderedSections.flatMap((block) => [block, ""]),
-          "## Evidence & Sources",
-          "",
-          `- \`${primaryEvidenceUri}\` — ${source.title} (${source.kind})`,
-          ...(source.uri ? [`- Original URI: ${source.uri}`] : []),
-          "",
-          "## Related Pages",
-          "",
-          ...relatedLinks,
-          "",
-        ].join("\n");
-
-        const claims = deriveClaimsFromSections(source, sections);
-        await options.ports.writePage(planned.path, markdown);
-        await options.ports.submitPage({
-          path: planned.path,
-          summary: `Compiled ${planned.title} from ${source.id}`,
-          claims,
-        });
-
-        topicSummaries.set(planned.path, {
-          description: summarizeParagraph(overviewText, 140),
-          evidenceUri: primaryEvidenceUri,
-        });
-
-        completedPages += 1;
-        await emitProgress(options, {
-          phase: "generating",
-          mode,
-          totalPages,
-          completedPages,
-          currentPage: planned.path,
-          message: `Compiled ${planned.path} (${completedPages}/${totalPages})`,
-        });
-
-        outcome = {
-          path: planned.path,
-          title: planned.title,
-          status: "completed",
-          claimsSubmitted: claims.length,
-        };
-      } catch (error) {
-        const message = getErrorText(error);
-        completedPages += 1;
-        await emitProgress(options, {
-          phase: "generating",
-          mode,
-          totalPages,
-          completedPages,
-          currentPage: planned.path,
-          message: `Failed ${planned.path}: ${message}`,
-        });
-        outcome = {
-          path: planned.path,
-          title: planned.title,
-          status: "failed",
-          claimsSubmitted: 0,
-          error: message,
-        };
-      }
-      await options.onPageCompleted?.(outcome);
-      return outcome;
-    },
-  );
-
-  let quickstartOutcome: CompiledPageOutcome | null = null;
-  if (quickstartPlan && !preCompletedSet.has("quickstart.md")) {
-    try {
-      await options.ports.inspectClaims("quickstart.md");
-      const description =
-        options.kbDescription?.trim() ||
-        `Orientation guide and grounded concept map for ${options.kbName}.`;
-
-      const frontmatter = buildOkfFrontmatter({
-        type: "orientation-guide",
-        title: quickstartPlan.title,
-        description: summarizeParagraph(description, 160),
-        tags: ["quickstart", "orientation", options.kbMode ?? "docs"],
-      });
-
-      const knownPageEntries = new Map<
-        string,
-        { title: string; suffix: string }
-      >();
-      for (const existingPath of existingPages) {
-        if (existingPath === "quickstart.md") continue;
-        const fallbackTitle =
-          options.existingPageTitles?.[existingPath] ??
-          path.posix.basename(existingPath, ".md");
-        knownPageEntries.set(existingPath, {
-          title: fallbackTitle,
-          suffix: "",
-        });
-      }
-      for (const { planned } of allTopicEntries) {
-        const meta = topicSummaries.get(planned.path);
-        const suffix = meta?.description ? ` — ${meta.description}` : "";
-        if (
-          existingSet.has(planned.path) ||
-          topicSummaries.has(planned.path) ||
-          !isIncremental
-        ) {
-          knownPageEntries.set(planned.path, { title: planned.title, suffix });
-        }
-      }
-
-      const mapLines =
-        knownPageEntries.size > 0
-          ? [...knownPageEntries.entries()].map(
-              ([pagePath, info]) =>
-                `- [${info.title}](${relativeMarkdownLink("quickstart.md", pagePath)})${info.suffix}`,
-            )
-          : [
-              "- No source documents have been ingested yet. Upload documents or connect a repository and recompile.",
-            ];
-
-      const sourceLines =
-        candidateSources.length > 0
-          ? candidateSources.map((source) => {
-              const ref = formatEvidenceUri(source, 1, 20);
-              return `- **${source.title}** (\`${source.kind}\`): \`${ref}\``;
-            })
-          : ["- None"];
-
-      const quickstartMarkdown = [
-        frontmatter,
-        "",
-        `# ${quickstartPlan.title}`,
-        "",
-        "## Overview",
-        "",
-        description,
-        "",
-        "## Knowledge Map",
-        "",
-        ...mapLines,
-        "",
-        "## Indexed Sources",
-        "",
-        ...sourceLines,
-        "",
-      ].join("\n");
-
-      const quickstartClaims: ProposedClaim[] = topicEntries
-        .slice(0, 8)
-        .map(({ source, planned }) => {
-          const meta = topicSummaries.get(planned.path);
-          return {
-            statement: `${options.kbName} documents "${planned.title}" in ${planned.path} grounded in source ${source.title}.`,
-            evidence: [
-              {
-                resource: meta?.evidenceUri ?? formatEvidenceUri(source, 1, 20),
-                excerpt: meta?.description,
-              },
-            ],
-          };
-        });
-
-      await options.ports.writePage("quickstart.md", quickstartMarkdown);
-      await options.ports.submitPage({
-        path: "quickstart.md",
-        summary: `Compiled orientation guide for ${options.kbName}`,
-        claims: quickstartClaims,
-      });
-
-      completedPages += 1;
-      await emitProgress(options, {
-        phase: "generating",
-        mode,
-        totalPages,
-        completedPages,
-        currentPage: "quickstart.md",
-        message: `Compiled quickstart.md (${completedPages}/${totalPages})`,
-      });
-
-      quickstartOutcome = {
-        path: "quickstart.md",
-        title: quickstartPlan.title,
-        status: "completed",
-        claimsSubmitted: quickstartClaims.length,
+          ...plan.pages,
+        ],
       };
-    } catch (error) {
-      const message = getErrorText(error);
-      completedPages += 1;
-      quickstartOutcome = {
-        path: "quickstart.md",
-        title: quickstartPlan.title,
-        status: "failed",
-        claimsSubmitted: 0,
-        error: message,
-      };
+      chg = true;
     }
-    await options.onPageCompleted?.(quickstartOutcome);
+    if (chg) await o.ports.submitPlan(plan);
+  } else {
+    await prog("planning", `Building deterministic OKF plan for ${o.kbName}`);
+    const [tS, cS, dS] = [
+      new Set(o.targetSourceIds),
+      new Set(o.changedSourceIds),
+      pSet(o.driftPages),
+    ];
+    const used = new Set([QS]);
+    allE = cands.map((s, idx) => {
+      const dir = s.kind === "git" ? "code" : "topics";
+      const base = slug(s.title || s.path || s.id, `source-${idx + 1}`);
+      let fp = `${dir}/${base}.md`;
+      for (let n = 2; used.has(fp); n++) fp = `${dir}/${base}-${n}.md`;
+      used.add(fp);
+      return {
+        s,
+        p: {
+          path: fp,
+          title: s.title || base,
+          type: s.kind === "git" ? "reference" : "concept",
+          purpose: `Synthesize grounded OKF documentation from source ${s.title || s.id}.`,
+          seedSourceIds: [s.id],
+          relatedPages: [QS],
+        },
+      };
+    });
+    const allP = allE.map((e) => e.p.path);
+    allE.forEach((e, i) => {
+      e.p.relatedPages = [QS, ...allP.filter((_, j) => j !== i).slice(0, 4)];
+    });
+    topE = allE.filter(
+      ({ s, p }) =>
+        !prot.has(p.path) &&
+        (tS.size
+          ? matchSrc(s.id, tS) || dS.has(p.path)
+          : !isInc ||
+            matchSrc(s.id, cS) ||
+            dS.has(p.path) ||
+            !exSet.has(p.path)),
+    );
+    qsP =
+      !prot.has(QS) &&
+      (!isInc || topE.length > 0 || dS.has(QS) || !exSet.has(QS))
+        ? qsPlanOf(
+            o.kbName,
+            false,
+            cands.map((s) => s.id),
+            [...new Set([...allP, ...ex.filter((p) => p !== QS)])],
+          )
+        : undefined;
+    const pages = [...(qsP ? [qsP] : []), ...topE.map((e) => e.p)];
+    plan = {
+      summary: isInc
+        ? `Deterministic incremental OKF v0.3 wiki plan updating ${pages.length} affected page(s).`
+        : `Deterministic OKF v0.3 wiki plan covering ${topE.length} source(s) across ${pages.length} page(s).`,
+      pages,
+    };
+    await o.ports.submitPlan(plan);
   }
-
-  const outcomeByPath = new Map(
-    [
-      ...preCompletedOutcomes,
-      ...(quickstartOutcome ? [quickstartOutcome] : []),
-      ...topicOutcomes,
-    ].map((outcome) => [outcome.path, outcome]),
+  if (!o.initialPlan) await o.onPlanCreated?.(plan);
+  if (!plan.pages.length) {
+    await prog(
+      "complete",
+      "Incremental compile skipped: no affected unprotected pages",
+      0,
+      0,
+    );
+    return { mode, plan, pages: [], completedCount: 0, failedCount: 0 };
+  }
+  const total = plan.pages.length;
+  const outcomes = plan.pages
+    .filter((p) => preSet.has(p.path))
+    .map((p) => mkOut(p, 0));
+  let done = outcomes.length;
+  const pGen = (m: string, c?: string) => prog("generating", m, total, done, c);
+  await pGen(
+    done
+      ? `${sdk ? "Resuming compilation" : "Resuming deterministic compilation"} (${done}/${total} already completed)`
+      : sdk
+        ? `Generating ${total} OKF page(s) with bounded concurrency`
+        : `Compiling ${total} deterministic OKF v0.3 page(s)`,
   );
-  const orderedOutcomes = plan.pages.map(
-    (page) =>
-      outcomeByPath.get(page.path) ?? {
-        path: page.path,
-        title: page.title,
-        status: "failed" as const,
-        claimsSubmitted: 0,
-        error: "Page was not executed",
-      },
+  const runP = async (
+    p: T.PlannedPage,
+    fn: () => Promise<number>,
+    rf = true,
+  ): Promise<T.CompiledPageOutcome> => {
+    let out: T.CompiledPageOutcome;
+    try {
+      const c = await fn();
+      done++;
+      await pGen(
+        `${sdk ? "Completed" : "Compiled"} ${p.path} (${done}/${total})`,
+        p.path,
+      );
+      out = mkOut(p, c);
+    } catch (e) {
+      const er = U.errMsg(e);
+      done++;
+      if (rf) await pGen(`Failed ${p.path}: ${er}`, p.path);
+      out = mkOut(p, 0, er);
+    }
+    await o.onPageCompleted?.(out);
+    return out;
+  };
+  const save = async (
+    p: string,
+    md: string,
+    summary: string,
+    claims: T.ProposedClaim[],
+  ) => {
+    await o.ports.writePage(p, md);
+    await o.ports.submitPage({ path: p, summary, claims });
+    return claims.length;
+  };
+  if (sdk) {
+    const runW = (p: T.PlannedPage) =>
+      runP(p, async () => {
+        let [wr, sub, cl] = [false, false, 0];
+        const srv = createWikiPageWorkerMcpServer(o.ports, p.path, {
+          onPageWritten: () => {
+            wr = true;
+          },
+          onPageSubmitted: (i) => {
+            sub = true;
+            cl = (i.claims?.length ?? 0) + (i.confirmedClaimIds?.length ?? 0);
+          },
+        });
+        const sibs = plan.pages
+          .filter((c) => c.path !== p.path)
+          .map((c) => `- ${c.path} (${c.title})`)
+          .join("\n");
+        const sys = U.joinLines([
+          `You are an OKF v0.3 Wiki Page Author working in a strict single-page sandbox.\nYour ONLY writable page path is: ${p.path}\nWorkflow:\n1. Call inspect_claims for your assigned page to review any existing claims.\n2. Read relevant ingested sources with read_source (and any related wiki pages with read_page). For Git repositories, use list_repo_files and read_repo_file with line ranges on demand instead of reading huge concatenated repository blobs.\n3. Author complete OKF v0.3 Markdown and save it via write_page with path strictly equal to your assigned path.\n4. If write_page returns lintWarnings (e.g. invalid_mermaid, dlp_leak, broken_link, table_escaped_pipe), fix all reported warnings and re-run write_page before calling submit_page.\n5. Submit grounded claims via submit_page.\n\nOKF v0.3 Markdown requirements:\n- Begin with YAML frontmatter containing: type, title, description, and tags (YAML list).\n- Use clear H1/H2 structure and concise, verifiable technical prose.\n- Include relative Markdown links to related concept pages.\n- Every substantive factual claim submitted via submit_page MUST cite concrete evidence URIs:\n  * Use \`doc://<sourceId>#L<start>-L<end>\` (or \`doc://<sourceId>#page-<n>\`) for document, upload, URL, Feishu, or Notion sources.\n  * Use \`repo://<path>#L<start>-L<end>\` for Git repository source files.`,
+          sibs && `\nOther pages in this wiki plan:\n${sibs}`,
+          o.language && `\nWrite page content in language: ${o.language}.`,
+          o.instructions && `\nAdditional instructions:\n${o.instructions}`,
+        ]);
+        const pr = U.joinLines([
+          `Assigned page path: ${p.path}\nPage title: ${p.title}\nOKF type: ${p.type ?? (p.path === QS ? "orientation-guide" : "concept")}\nPurpose: ${p.purpose}`,
+          p.seedSourceIds?.length &&
+            `Seed source IDs: ${p.seedSourceIds.join(", ")}`,
+          p.relatedPages?.length &&
+            `Related pages to cross-link: ${p.relatedPages.join(", ")}`,
+          p.instructions?.length &&
+            `Page instructions:\n${p.instructions.map((x) => `- ${x}`).join("\n")}`,
+          "Read the relevant sources, inspect existing claims, write the OKF v0.3 page via write_page, and finalize via submit_page.",
+        ]);
+        await callSdk(
+          pr,
+          "okf-wiki-worker",
+          srv,
+          WIKI_WORKER_ALLOWED_TOOLS,
+          o.workerMaxTurns ?? 15,
+          sys,
+        );
+        if (!wr) throw new Error(`Worker finished without writing ${p.path}`);
+        if (!sub)
+          await o.ports.submitPage({
+            path: p.path,
+            summary: `Generated ${p.title}`,
+            claims: [],
+          });
+        return cl;
+      });
+    const pending = plan.pages.filter((p) => !preSet.has(p.path));
+    outcomes.push(
+      ...(await runConc(
+        pending.filter((p) => p.path !== QS),
+        conc,
+        runW,
+      )),
+    );
+    for (const p of pending.filter((x) => x.path === QS))
+      outcomes.push(await runW(p));
+  } else {
+    const sums = new Map<string, { d: string; u: string }>();
+    const pending = topE.filter(({ p }) => !preSet.has(p.path));
+    const runT = ({ s, p }: (typeof allE)[number]) =>
+      runP(p, async () => {
+        await o.ports.inspectClaims(p.path);
+        const raw = await o.ports.readSource(s.id);
+        const secs = extractSecs(raw, p.title);
+        const ov =
+          s.summary?.trim() ||
+          sumTxt(secs[0]?.body ?? raw, 240) ||
+          `Grounded overview derived from ${s.title}.`;
+        const uri = evUri(
+          s,
+          1,
+          Math.min(Math.max(1, raw.split(/\r?\n/u).length), 40),
+        );
+        const rls = (p.relatedPages ?? [])
+          .map(
+            (t) =>
+              `- [${plan.pages.find((c) => c.path === t)?.title ?? t}](${rel(p.path, t)})`,
+          )
+          .join("\n");
+        const sMd = secs
+          .map(
+            (x) =>
+              `## ${x.heading}\n\n${U.trunc(x.body, 1800)}\n\n> Source evidence: \`${evUri(s, x.startLine, x.endLine)}\`\n`,
+          )
+          .join("\n");
+        const fm = mkFm(p.type ?? "concept", p.title, sumTxt(ov, 160), [
+          o.kbMode ?? "docs",
+          s.kind,
+          ...(s.tags ?? []),
+        ]);
+        const md = `${fm}\n\n# ${p.title}\n\n## Overview\n\n${ov}\n\n${sMd}\n## Evidence & Sources\n\n- \`${uri}\` — ${s.title} (${s.kind})${s.uri ? `\n- Original URI: ${s.uri}` : ""}\n\n## Related Pages\n\n${rls}\n`;
+        const cl = secs
+          .flatMap((x) => {
+            const st = sumTxt(x.body, 220);
+            return st
+              ? [
+                  mkClaim(
+                    `${s.title} (${x.heading}): ${st}`,
+                    evUri(s, x.startLine, x.endLine),
+                    sumTxt(x.body, 160),
+                  ),
+                ]
+              : [];
+          })
+          .slice(0, 5);
+        sums.set(p.path, { d: sumTxt(ov, 140), u: uri });
+        return save(p.path, md, `Compiled ${p.title} from ${s.id}`, cl);
+      });
+    outcomes.push(...(await runConc(pending, conc, runT)));
+    if (qsP && !preSet.has(QS)) {
+      outcomes.push(
+        await runP(
+          qsP,
+          async () => {
+            await o.ports.inspectClaims(QS);
+            const desc =
+              o.kbDescription?.trim() ||
+              `Orientation guide and grounded concept map for ${o.kbName}.`;
+            const kn = new Map<string, [string, string]>();
+            for (const p of ex)
+              if (p !== QS)
+                kn.set(p, [
+                  o.existingPageTitles?.[p] ?? path.posix.basename(p, ".md"),
+                  "",
+                ]);
+            for (const { p } of allE) {
+              const m = sums.get(p.path);
+              if (exSet.has(p.path) || m || !isInc)
+                kn.set(p.path, [p.title, m?.d ? ` — ${m.d}` : ""]);
+            }
+            const mLs = kn.size
+              ? [...kn.entries()]
+                  .map(([p, [t, sf]]) => `- [${t}](${rel(QS, p)})${sf}`)
+                  .join("\n")
+              : "- No source documents have been ingested yet. Upload documents or connect a repository and recompile.";
+            const sLs = cands.length
+              ? cands
+                  .map(
+                    (s) =>
+                      `- **${s.title}** (\`${s.kind}\`): \`${evUri(s, 1, 20)}\``,
+                  )
+                  .join("\n")
+              : "- None";
+            const fm = mkFm("orientation-guide", qsP.title, sumTxt(desc, 160), [
+              "quickstart",
+              "orientation",
+              o.kbMode ?? "docs",
+            ]);
+            const md = `${fm}\n\n# ${qsP.title}\n\n## Overview\n\n${desc}\n\n## Knowledge Map\n\n${mLs}\n\n## Indexed Sources\n\n${sLs}\n`;
+            const cl = topE.slice(0, 8).map(({ s, p }) => {
+              const m = sums.get(p.path);
+              return mkClaim(
+                `${o.kbName} documents "${p.title}" in ${p.path} grounded in source ${s.title}.`,
+                m?.u ?? evUri(s, 1, 20),
+                m?.d,
+              );
+            });
+            return save(
+              QS,
+              md,
+              `Compiled orientation guide for ${o.kbName}`,
+              cl,
+            );
+          },
+          false,
+        ),
+      );
+    }
+  }
+  const byPath = new Map(outcomes.map((x) => [x.path, x]));
+  const pages = plan.pages.map(
+    (p) => byPath.get(p.path) ?? mkOut(p, 0, "Page was not executed"),
   );
-  const completedCount = orderedOutcomes.filter(
-    (item) => item.status === "completed",
-  ).length;
-  const failedCount = orderedOutcomes.length - completedCount;
-
-  await emitProgress(options, {
-    phase: "finalizing",
-    mode,
-    totalPages,
-    completedPages: totalPages,
-    message: "Finalizing compiled OKF knowledge base",
-  });
-
-  await emitProgress(options, {
-    phase: "complete",
-    mode,
-    totalPages,
-    completedPages: completedCount,
-    message: `Compiled ${completedCount}/${totalPages} page(s) using template fallback`,
-  });
-
+  const okC = pages.filter((p) => p.status === "completed").length;
+  await prog(
+    "finalizing",
+    `Finalizing compiled ${sdk ? "" : "OKF "}knowledge base`,
+    total,
+    total,
+  );
+  await prog(
+    "complete",
+    `Compiled ${okC}/${total} page(s) using ${sdk ? "Claude Agent SDK" : "template fallback"}`,
+    total,
+    okC,
+  );
   return {
     mode,
     plan,
-    pages: orderedOutcomes,
-    completedCount,
-    failedCount,
+    pages,
+    completedCount: okC,
+    failedCount: pages.length - okC,
   };
 }
-
 export async function compileKnowledgeBaseWithAgent(
-  options: WikiCompilerRunOptions,
-): Promise<CompileKnowledgeBaseResult> {
-  const mode = resolveCompilerMode(options);
-  try {
-    if (mode === "claude-agent-sdk") {
-      return await compileWithClaudeSdk(options);
-    }
-    return await compileWithTemplateFallback(options);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    await emitProgress(options, {
-      phase: "failed",
+  o: T.WikiCompilerRunOptions,
+): Promise<T.CompileKnowledgeBaseResult> {
+  const sdk = U.useSdk(o);
+  const mode: T.WikiCompilerMode = sdk
+    ? "claude-agent-sdk"
+    : "template-fallback";
+  const prog: ProgFn = (phase, message, t, d, c) =>
+    o.onProgress?.({
+      phase,
       mode,
       message,
+      ...U.def({ totalPages: t, completedPages: d, currentPage: c }),
     });
-    throw error;
+  try {
+    return await runCompile(o, sdk, mode, prog);
+  } catch (e) {
+    await prog("failed", U.errMsg(e));
+    throw e;
   }
 }

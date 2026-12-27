@@ -1,739 +1,380 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import {
-  KnowledgeBaseModeSchema,
-  type OkfLintWarningDto,
-} from "@okf-kb/shared";
+import * as S from "@okf-kb/shared";
 import { z } from "zod";
+import * as A from "../args.js";
 import {
-  CliError,
-  formatPaginationFooter,
-  formatTable,
-  maskSecret,
-  parseCliArgs,
-  parsePositiveInt,
-  parseSortOrder,
-  printJson,
-} from "../args.js";
-import {
-  OkfKbClient,
+  createClient,
+  createKbClient,
+  K,
+  W,
   type ImportOkfFile,
-  type ListPaginationParams,
 } from "../client.js";
-import {
-  loadConfig,
-  readStoredConfig,
-  resolveKbId,
-  updateConfig,
-} from "../config.js";
-
-const IMPORT_BUNDLE_SCHEMA = z.looseObject({
-  files: z.array(
-    z.object({
-      path: z.string().min(1),
-      content: z.string(),
-    }),
-  ),
+import { readStoredConfig, updateConfig } from "../config.js";
+const IMPORT_SC = z.looseObject({
+  files: z.array(z.object({ path: z.string().min(1), content: z.string() })),
 });
-
-const IMPORT_EXCLUDED_DIRS = new Set([".git", "node_modules"]);
-const IMPORT_EXCLUDED_FILES = new Set(["index.md", "log.md"]);
-
-async function collectMarkdownFilesFromDir(
-  rootDir: string,
-  currentDir: string,
-  out: ImportOkfFile[],
+const EXCL_DIRS = new Set([".git", "node_modules"]);
+const EXCL_FILES = new Set(["index.md", "log.md"]);
+const LINT_ORDER =
+  "dlp_leak stale_verification invalid_mermaid broken_link orphan_page expired_stale_after table_escaped_pipe".split(
+    " ",
+  );
+async function collectMd(
+  root: string,
+  cur: string,
+  res: ImportOkfFile[],
 ): Promise<void> {
-  const entries = await readdir(currentDir, { withFileTypes: true });
-  entries.sort((left, right) => left.name.localeCompare(right.name));
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
-    const fullPath = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      if (IMPORT_EXCLUDED_DIRS.has(entry.name)) continue;
-      await collectMarkdownFilesFromDir(rootDir, fullPath, out);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    const lower = entry.name.toLowerCase();
-    if (!lower.endsWith(".md") || IMPORT_EXCLUDED_FILES.has(lower)) continue;
-    const relPath = path.relative(rootDir, fullPath).split(path.sep).join("/");
-    const content = await readFile(fullPath, "utf8");
-    out.push({ path: relPath, content });
+  for (const e of (await readdir(cur, { withFileTypes: true })).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    if (e.name.startsWith(".")) continue;
+    const fp = path.join(cur, e.name);
+    if (e.isDirectory() && !EXCL_DIRS.has(e.name))
+      await collectMd(root, fp, res);
+    else if (
+      e.isFile() &&
+      e.name.toLowerCase().endsWith(".md") &&
+      !EXCL_FILES.has(e.name.toLowerCase())
+    )
+      res.push({
+        path: path.relative(root, fp).split(path.sep).join("/"),
+        content: await readFile(fp, "utf8"),
+      });
   }
 }
-
-const KB_USAGE = `Usage: okfkb kb <subcommand> [options]
-
+const USAGE = `Usage: okfkb kb <subcommand> [options]
 Subcommands:
-  list [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all]
-                                                  List knowledge bases
-  create <name> [--mode docs|code|hybrid] [--description <desc>] [--language <lang>] [--slug <slug>] [--workspace <wsId>] [--use]
-                                                  Create a knowledge base
-  update [kbId] [--kb <kbId>] [--name <name>] [--description <desc>] [--mode docs|code|hybrid] [--language <lang>]
-                                                  Update a knowledge base
-  delete [kbId] [--kb <kbId>]                     Delete a knowledge base
-  use <kbId> [--workspace <wsId>]                 Set default knowledge base
-  pages [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all]
-                                                  List OKF pages in a KB
-  claims [--kb <kbId>]                            Inspect grounded claims & drift issues
-  graph [--kb <kbId>]                             Show knowledge graph summary
-  lint [kbId] [--kb <kbId>]                       Run OKF linter and inspect warnings & wanted pages
-  reindex [kbId] [--kb <kbId>]                    Rebuild search index & vector embeddings
-  import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--message <msg>] [--json]
-                                                  Import an OKF .json backup bundle or local Markdown directory
-
-Options:
-  --page <n>                                      Page number (1-based)
-  --page-size <n>                                 Items per page (default: 100)
-  --sort-order asc|desc                           Sort direction
-  --all                                           Fetch all pages automatically
-  --json                                          Output raw JSON`;
-
+  list [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
+  create <name> [--mode docs|code|hybrid] [--description <d>] [--language <l>] [--slug <s>] [--workspace <w>] [--use] [--json]
+  update [kbId] [--kb <kbId>] [--name <n>] [--description <d>] [--mode docs|code|hybrid] [--language <l>] [--json]
+  delete [kbId] [--kb <kbId>] [--json]  |  use <kbId> [--workspace <wsId>] [--json]
+  pages [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
+  claims | graph | lint | reindex [--kb <kbId>] [--json]
+  import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--message <msg>] [--json]`;
+const MODES = ["docs", "code", "hybrid"] as const;
 export async function kbCommand(argv: readonly string[]): Promise<void> {
-  const sub = argv[0];
-  if (!sub || sub === "--help" || sub === "-h" || sub === "help") {
-    process.stdout.write(`${KB_USAGE}\n`);
-    return;
-  }
-
-  if (sub === "list") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      workspace: { type: "string", short: "w" },
-      page: { type: "string" },
-      "page-size": { type: "string" },
-      "sort-order": { type: "string" },
-      all: { type: "boolean" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const paginationParams: ListPaginationParams = {
-      ...(parsed.strings.page
-        ? { page: parsePositiveInt(parsed.strings.page, "page") }
-        : {}),
-      pageSize: parsed.strings["page-size"]
-        ? parsePositiveInt(parsed.strings["page-size"], "page-size")
-        : 100,
-      ...(parsed.strings["sort-order"]
-        ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
-        : {}),
-    };
-
-    const config = await loadConfig();
-    const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
-    const client = new OkfKbClient(config);
-    const { kbs, pagination } = parsed.booleans.all
-      ? { kbs: await client.listKbs(workspaceId), pagination: undefined }
-      : await client.listKbsPage(workspaceId, paginationParams);
-
-    if (parsed.booleans.json) {
-      printJson({
-        workspaceId,
-        kbs,
-        defaultKbId: config.defaultKbId ?? null,
-        ...(pagination ? { pagination } : {}),
-      });
-      return;
-    }
-
-    if (kbs.length === 0) {
-      process.stdout.write(`No knowledge bases in workspace ${workspaceId}.\n`);
-      if (pagination) {
-        process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
-      }
-      return;
-    }
-
-    const rows = kbs.map((kb) => [
-      kb.id === config.defaultKbId ? "*" : "",
-      kb.id,
-      kb.name,
-      kb.mode,
-      kb.language,
-      String(kb.pageCount ?? 0),
-      kb.description ?? "",
-    ]);
-    process.stdout.write(
-      `${formatTable(["", "ID", "NAME", "MODE", "LANG", "PAGES", "DESCRIPTION"], rows)}\n`,
-    );
-    if (pagination) {
-      process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
-    }
-    return;
-  }
-
-  if (sub === "create") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      mode: { type: "string", short: "m" },
-      description: { type: "string", short: "d" },
-      language: { type: "string", short: "l" },
-      slug: { type: "string" },
-      workspace: { type: "string", short: "w" },
-      use: { type: "boolean" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const name = parsed.positionals.join(" ").trim();
-    if (!name) {
-      throw new CliError("Knowledge base name is required.\n\n" + KB_USAGE);
-    }
-
-    const modeRaw = parsed.strings.mode;
-    const modeParsed = modeRaw
-      ? KnowledgeBaseModeSchema.safeParse(modeRaw)
-      : undefined;
-    if (modeParsed && !modeParsed.success) {
-      throw new CliError(
-        `Invalid --mode "${modeRaw}". Expected one of: docs, code, hybrid.`,
+  const m = A.matchSub(argv, USAGE, "kb", {
+    list: `workspace:s:w all:b ${A.PAGE_OPT_SPEC}`,
+    create:
+      "mode:s:m description:s:d language:s:l slug:s workspace:s:w use:b json:b help:b:h",
+    update:
+      "kb:s name:s:n description:s:d mode:s:m language:s:l json:b help:b:h",
+    delete: A.KB_OPT_SPEC,
+    use: "workspace:s:w json:b help:b:h",
+    pages: `all:b ${A.KB_PAGE_OPT_SPEC}`,
+    claims: A.KB_OPT_SPEC,
+    graph: A.KB_OPT_SPEC,
+    lint: A.KB_OPT_SPEC,
+    reindex: A.KB_OPT_SPEC,
+    import: "kb:s mode:s:m message:s json:b help:b:h",
+  });
+  if (!m) return;
+  const { sub, p, s, b, pos } = m;
+  const done = (v: unknown, msg: string) =>
+    b.json ? A.printJson(v) : A.out(msg);
+  if (sub === "list" || sub === "create" || sub === "use") {
+    const { config, client } = await createClient();
+    const wsId = s.workspace?.trim() || config.workspaceId;
+    if (sub === "list") {
+      const { items: kbs, pagination } = await client.pageOrAll(
+        W(wsId, "/kbs"),
+        "kbs",
+        S.KnowledgeBaseSchema,
+        p,
+      );
+      if (b.json)
+        return A.printJson({
+          workspaceId: wsId,
+          kbs,
+          defaultKbId: config.defaultKbId ?? null,
+          pagination,
+        });
+      return A.printTable(
+        "|ID|NAME|MODE|LANG|PAGES|DESCRIPTION",
+        kbs.map((k) => [
+          k.id === config.defaultKbId ? "*" : "",
+          k.id,
+          k.name,
+          k.mode,
+          k.language,
+          String(k.pageCount ?? 0),
+          k.description ?? "",
+        ]),
+        `No knowledge bases in workspace ${wsId}.`,
+        pagination,
       );
     }
-
-    const config = await loadConfig();
-    const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
-    const client = new OkfKbClient(config);
-    const kb = await client.createKb(workspaceId, {
-      name,
-      ...(modeParsed?.success ? { mode: modeParsed.data } : {}),
-      ...(parsed.strings.description
-        ? { description: parsed.strings.description }
-        : {}),
-      ...(parsed.strings.language ? { language: parsed.strings.language } : {}),
-      ...(parsed.strings.slug ? { slug: parsed.strings.slug } : {}),
-    });
-
-    if (parsed.booleans.use) {
-      await updateConfig({ workspaceId, defaultKbId: kb.id });
-    }
-
-    if (parsed.booleans.json) {
-      printJson({ kb, active: Boolean(parsed.booleans.use) });
-      return;
-    }
-
-    process.stdout.write(
-      `Created KB ${kb.name} (${kb.id}, mode: ${kb.mode}, workspace: ${kb.workspaceId})${parsed.booleans.use ? " [default]" : ""}\n`,
-    );
-    return;
-  }
-
-  if (sub === "update") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      name: { type: "string", short: "n" },
-      description: { type: "string", short: "d" },
-      mode: { type: "string", short: "m" },
-      language: { type: "string", short: "l" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const modeRaw = parsed.strings.mode;
-    const modeParsed = modeRaw
-      ? KnowledgeBaseModeSchema.safeParse(modeRaw)
-      : undefined;
-    if (modeParsed && !modeParsed.success) {
-      throw new CliError(
-        `Invalid --mode "${modeRaw}". Expected one of: docs, code, hybrid.`,
+    if (sub === "create") {
+      const name = pos.join(" ").trim();
+      if (!name)
+        throw new A.CliError(`Knowledge base name is required.\n\n${USAGE}`);
+      const kb = await client.u(
+        "POST",
+        W(wsId, "/kbs"),
+        "kb",
+        S.KnowledgeBaseSchema,
+        {
+          name,
+          mode: A.parseOptEnum(s.mode, MODES, "--mode"),
+          description: s.description,
+          language: s.language,
+          slug: s.slug,
+        },
+      );
+      if (b.use) await updateConfig({ workspaceId: wsId, defaultKbId: kb.id });
+      return done(
+        { kb, active: Boolean(b.use) },
+        `Created KB ${kb.name} (${kb.id}, mode: ${kb.mode}, workspace: ${kb.workspaceId})${b.use ? " [default]" : ""}`,
       );
     }
-
-    const patch = {
-      ...(parsed.strings.name?.trim()
-        ? { name: parsed.strings.name.trim() }
-        : {}),
-      ...(parsed.strings.description !== undefined
-        ? { description: parsed.strings.description }
-        : {}),
-      ...(modeParsed?.success ? { mode: modeParsed.data } : {}),
-      ...(parsed.strings.language?.trim()
-        ? { language: parsed.strings.language.trim() }
-        : {}),
-    };
-
-    if (Object.keys(patch).length === 0) {
-      throw new CliError(
-        "Provide at least one option to update (--name, --description, --mode, or --language).",
+    const target = A.reqPos(pos, `Knowledge base ID is required.\n\n${USAGE}`);
+    const kbs = await client.listKbs(wsId);
+    const match = kbs.find((k) => k.id === target || k.slug === target);
+    if (!match)
+      throw new A.CliError(
+        `Knowledge base "${target}" not found in workspace ${wsId}.${kbs.length ? ` Available: ${kbs.map((k) => `${k.id} (${k.slug})`).join(", ")}` : ""}`,
       );
-    }
-
-    const config = await loadConfig();
-    const kbId = resolveKbId(
-      parsed.positionals[0] ?? parsed.strings.kb,
-      config,
-    );
-    const client = new OkfKbClient(config);
-    const kb = await client.updateKb(kbId, patch);
-
-    if (parsed.booleans.json) {
-      printJson({ kb });
-      return;
-    }
-
-    process.stdout.write(
-      `Updated KB ${kb.name} (${kb.id}, mode: ${kb.mode}, lang: ${kb.language})\n`,
-    );
-    return;
-  }
-
-  if (sub === "delete") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const config = await loadConfig();
-    const kbId = resolveKbId(
-      parsed.positionals[0] ?? parsed.strings.kb,
-      config,
-    );
-    const client = new OkfKbClient(config);
-    const result = await client.deleteKb(kbId);
-
-    const stored = await readStoredConfig();
-    if (stored && stored.defaultKbId === kbId) {
-      await updateConfig({ defaultKbId: null });
-    }
-
-    if (parsed.booleans.json) {
-      printJson({ kbId, ...result });
-      return;
-    }
-
-    process.stdout.write(`Deleted KB ${kbId}.\n`);
-    return;
-  }
-
-  if (sub === "use") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      workspace: { type: "string", short: "w" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const target = parsed.positionals[0]?.trim();
-    if (!target) {
-      throw new CliError("Knowledge base ID is required.\n\n" + KB_USAGE);
-    }
-
-    const config = await loadConfig();
-    const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
-    const client = new OkfKbClient(config);
-    const kbs = await client.listKbs(workspaceId);
-    const match = kbs.find((kb) => kb.id === target || kb.slug === target);
-    if (!match) {
-      const available = kbs.map((kb) => `${kb.id} (${kb.slug})`).join(", ");
-      throw new CliError(
-        `Knowledge base "${target}" not found in workspace ${workspaceId}.${available ? ` Available: ${available}` : ""}`,
-      );
-    }
-
     const updated = await updateConfig({
-      workspaceId,
+      workspaceId: wsId,
       defaultKbId: match.id,
     });
-
-    if (parsed.booleans.json) {
-      printJson({
+    return done(
+      {
         kb: match,
         config: {
           ...updated.config,
-          apiKey: maskSecret(updated.config.apiKey),
+          apiKey: A.maskSecret(updated.config.apiKey),
         },
-      });
-      return;
-    }
-
-    process.stdout.write(
-      `Default KB set to ${match.name} (${match.id}) in workspace ${workspaceId}\n`,
+      },
+      `Default KB set to ${match.name} (${match.id}) in workspace ${wsId}`,
     );
-    return;
   }
-
-  if (sub === "pages") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      page: { type: "string" },
-      "page-size": { type: "string" },
-      "sort-order": { type: "string" },
-      all: { type: "boolean" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-    const paginationParams: ListPaginationParams = {
-      ...(parsed.strings.page
-        ? { page: parsePositiveInt(parsed.strings.page, "page") }
-        : {}),
-      pageSize: parsed.strings["page-size"]
-        ? parsePositiveInt(parsed.strings["page-size"], "page-size")
-        : 100,
-      ...(parsed.strings["sort-order"]
-        ? { sortOrder: parseSortOrder(parsed.strings["sort-order"]) }
-        : {}),
+  const { client, kbId } = await createKbClient(
+    sub === "import" ? s.kb : (pos[0] ?? s.kb),
+  );
+  if (sub === "update") {
+    const patch = {
+      ...(s.name?.trim() ? { name: s.name.trim() } : {}),
+      ...(s.description !== undefined ? { description: s.description } : {}),
+      ...(s.mode ? { mode: A.parseOptEnum(s.mode, MODES, "--mode") } : {}),
+      ...(s.language?.trim() ? { language: s.language.trim() } : {}),
     };
-
-    const config = await loadConfig();
-    const kbId = resolveKbId(parsed.strings.kb, config);
-    const client = new OkfKbClient(config);
-    const { pages, pagination } = parsed.booleans.all
-      ? { pages: await client.listPages(kbId), pagination: undefined }
-      : await client.listPagesPage(kbId, paginationParams);
-
-    if (parsed.booleans.json) {
-      printJson({
-        kbId,
-        pages,
-        ...(pagination ? { pagination } : {}),
-      });
-      return;
-    }
-    if (pages.length === 0) {
-      process.stdout.write(`No OKF pages in KB ${kbId}.\n`);
-      if (pagination) {
-        process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
-      }
-      return;
-    }
-    const rows = pages.map((page) => [
-      page.path,
-      page.type,
-      page.status ?? "stable",
-      String(page.sources.length),
-      page.title,
-    ]);
-    process.stdout.write(
-      `${formatTable(["PATH", "TYPE", "STATUS", "SOURCES", "TITLE"], rows)}\n`,
+    if (!Object.keys(patch).length)
+      throw new A.CliError(
+        "Provide at least one option to update (--name, --description, --mode, or --language).",
+      );
+    const kb = await client.u(
+      "PATCH",
+      K(kbId),
+      "kb",
+      S.KnowledgeBaseSchema,
+      patch,
     );
-    if (pagination) {
-      process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
-    }
-    return;
+    return done(
+      { kb },
+      `Updated KB ${kb.name} (${kb.id}, mode: ${kb.mode}, lang: ${kb.language})`,
+    );
   }
-
+  if (sub === "delete") {
+    const res = await client.d(K(kbId));
+    if ((await readStoredConfig())?.defaultKbId === kbId)
+      await updateConfig({ defaultKbId: null });
+    return done({ kbId, ...res }, `Deleted KB ${kbId}.`);
+  }
+  if (sub === "pages") {
+    const { items: pages, pagination } = await client.pageOrAll(
+      K(kbId, "/pages"),
+      "pages",
+      S.OkfPageSummarySchema,
+      p,
+    );
+    if (b.json) return A.printJson({ kbId, pages, pagination });
+    return A.printTable(
+      "PATH|TYPE|STATUS|SOURCES|TITLE",
+      pages.map((pg) => [
+        pg.path,
+        pg.type,
+        pg.status ?? "stable",
+        String(pg.sources.length),
+        pg.title,
+      ]),
+      `No OKF pages in KB ${kbId}.`,
+      pagination,
+    );
+  }
   if (sub === "claims") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-    const config = await loadConfig();
-    const kbId = resolveKbId(parsed.strings.kb, config);
-    const client = new OkfKbClient(config);
-    const claims = await client.getClaims(kbId);
-
-    if (parsed.booleans.json) {
-      printJson({ kbId, ...claims });
-      return;
-    }
-
-    const pageEntries = Object.entries(claims.pages);
-    const totalClaims = pageEntries.reduce(
-      (sum, [, doc]) => sum + doc.claims.length,
-      0,
+    const raw = await client.g<{
+      pages:
+        | Record<string, { claims: S.Claim[] }>
+        | Array<{ page: string; claims: S.Claim[] }>;
+      issues: S.GroundingIssue[];
+    }>(K(kbId, "/claims"));
+    const pages = Array.isArray(raw.pages)
+      ? Object.fromEntries(raw.pages.map((e) => [e.page, { claims: e.claims }]))
+      : raw.pages;
+    if (b.json) return A.printJson({ kbId, pages, issues: raw.issues });
+    const es = Object.entries(pages);
+    A.out(
+      `KB ${kbId}: ${es.reduce((sum, [, d]) => sum + d.claims.length, 0)} claims across ${es.length} pages, ${raw.issues.length} drift issue(s).`,
     );
-    process.stdout.write(
-      `KB ${kbId}: ${totalClaims} claims across ${pageEntries.length} pages, ${claims.issues.length} drift issue(s).\n`,
-    );
-    if (claims.issues.length > 0) {
-      const rows = claims.issues.map((issue) => [
-        issue.kind,
-        issue.page,
-        issue.claimId,
-        issue.resources.join(", "),
-      ]);
-      process.stdout.write(
-        `\n${formatTable(["KIND", "PAGE", "CLAIM", "RESOURCES"], rows)}\n`,
+    if (raw.issues.length)
+      A.out(
+        `\n${A.formatTable(
+          "KIND|PAGE|CLAIM|RESOURCES",
+          raw.issues.map((i) => [
+            i.kind,
+            i.page,
+            i.claimId,
+            i.resources.join(", "),
+          ]),
+        )}`,
       );
-    }
     return;
   }
-
   if (sub === "graph") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-    const config = await loadConfig();
-    const kbId = resolveKbId(parsed.strings.kb, config);
-    const client = new OkfKbClient(config);
-    const graph = await client.getGraph(kbId);
-
-    if (parsed.booleans.json) {
-      printJson(graph);
-      return;
-    }
-
-    process.stdout.write(
-      `Knowledge Graph for ${kbId}: ${graph.nodes.length} nodes, ${graph.edges.length} edges, types: ${graph.types.join(", ") || "(none)"}\n`,
+    const g = await client.g<{
+      root: string;
+      generatedAt: string;
+      types: string[];
+      nodes: Array<{ path: string; type: string; title: string }>;
+      edges: unknown[];
+    }>(K(kbId, "/graph"));
+    if (b.json) return A.printJson(g);
+    A.out(
+      `Knowledge Graph for ${kbId}: ${g.nodes.length} nodes, ${g.edges.length} edges, types: ${g.types.join(", ") || "(none)"}`,
     );
-    if (graph.nodes.length > 0) {
-      const rows = graph.nodes.map((node) => [
-        node.path,
-        node.type,
-        node.title,
-      ]);
-      process.stdout.write(
-        `\n${formatTable(["PATH", "TYPE", "TITLE"], rows)}\n`,
+    if (g.nodes.length)
+      A.out(
+        `\n${A.formatTable(
+          "PATH|TYPE|TITLE",
+          g.nodes.map((n) => [n.path, n.type, n.title]),
+        )}`,
       );
-    }
     return;
   }
-
   if (sub === "lint") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const config = await loadConfig();
-    const kbId = resolveKbId(
-      parsed.positionals[0] ?? parsed.strings.kb,
-      config,
+    const d = await client.g<{
+      pageCount: number;
+      warnings: S.OkfLintWarningDto[];
+      wantedPages?: Array<{
+        target: string;
+        count: number;
+        referencedBy: string[];
+      }>;
+    }>(K(kbId, "/lint"));
+    const wantedPages = d.wantedPages ?? [];
+    if (b.json)
+      return A.printJson({
+        kbId,
+        pageCount: d.pageCount,
+        warnings: d.warnings,
+        wantedPages,
+      });
+    A.out(
+      `Lint report for KB ${kbId}: ${d.pageCount} page(s), ${d.warnings.length} warning(s), ${wantedPages.length} wanted page(s).`,
     );
-    const client = new OkfKbClient(config);
-    const report = await client.lintKb(kbId);
-
-    if (parsed.booleans.json) {
-      printJson({ kbId, ...report });
-      return;
+    if (!d.warnings.length && !wantedPages.length)
+      return A.out("All OKF lint checks passed with no warnings.");
+    const grp = new Map<string, S.OkfLintWarningDto[]>();
+    for (const w of d.warnings)
+      (grp.get(w.code) ?? (grp.set(w.code, []), grp.get(w.code)!)).push(w);
+    for (const code of [
+      ...LINT_ORDER,
+      ...[...grp.keys()].filter((c) => !LINT_ORDER.includes(c)),
+    ]) {
+      const items = grp.get(code);
+      if (items?.length)
+        A.out(
+          `\n[${code}] (${items.length}):\n${A.formatTable(
+            "PAGE|TARGET|MESSAGE",
+            items.map((w) => [
+              w.page,
+              w.target ?? w.staleAfter ?? "-",
+              w.message,
+            ]),
+          )}`,
+        );
     }
-
-    process.stdout.write(
-      `Lint report for KB ${kbId}: ${report.pageCount} page(s), ${report.warnings.length} warning(s), ${report.wantedPages.length} wanted page(s).\n`,
-    );
-
-    if (report.warnings.length === 0 && report.wantedPages.length === 0) {
-      process.stdout.write("All OKF lint checks passed with no warnings.\n");
-      return;
-    }
-
-    const orderedCodes = [
-      "dlp_leak",
-      "stale_verification",
-      "invalid_mermaid",
-      "broken_link",
-      "orphan_page",
-      "expired_stale_after",
-      "table_escaped_pipe",
-    ] as const;
-
-    const grouped = new Map<string, OkfLintWarningDto[]>();
-    for (const warning of report.warnings) {
-      const list = grouped.get(warning.code) ?? [];
-      list.push(warning);
-      grouped.set(warning.code, list);
-    }
-
-    const allCodes = [
-      ...orderedCodes,
-      ...[...grouped.keys()].filter(
-        (code) => !(orderedCodes as readonly string[]).includes(code),
-      ),
-    ];
-
-    for (const code of allCodes) {
-      const items = grouped.get(code);
-      if (!items || items.length === 0) continue;
-      process.stdout.write(`\n[${code}] (${items.length}):\n`);
-      const rows = items.map((warning) => [
-        warning.page,
-        warning.target ?? warning.staleAfter ?? "-",
-        warning.message,
-      ]);
-      process.stdout.write(
-        `${formatTable(["PAGE", "TARGET", "MESSAGE"], rows)}\n`,
-      );
-    }
-
-    if (report.wantedPages.length > 0) {
-      const topWanted = [...report.wantedPages]
-        .sort((left, right) => right.count - left.count)
+    if (wantedPages.length) {
+      const top = [...wantedPages]
+        .sort((x, y) => y.count - x.count)
         .slice(0, 20);
-      process.stdout.write(`\nTop Wanted Pages (${topWanted.length}):\n`);
-      const rows = topWanted.map((wanted) => [
-        wanted.target,
-        String(wanted.count),
-        wanted.referencedBy.join(", "),
-      ]);
-      process.stdout.write(
-        `${formatTable(["TARGET", "REFS", "REFERENCED BY"], rows)}\n`,
+      A.out(
+        `\nTop Wanted Pages (${top.length}):\n${A.formatTable(
+          "TARGET|REFS|REFERENCED BY",
+          top.map((w) => [
+            w.target,
+            String(w.count),
+            w.referencedBy.join(", "),
+          ]),
+        )}`,
       );
     }
     return;
   }
-
   if (sub === "reindex") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const config = await loadConfig();
-    const kbId = resolveKbId(
-      parsed.positionals[0] ?? parsed.strings.kb,
-      config,
-    );
-    const client = new OkfKbClient(config);
-    const result = await client.reindexKb(kbId);
-
-    if (parsed.booleans.json) {
-      printJson(result);
-      return;
-    }
-
-    const hybridStatus = result.hybridEnabled
-      ? result.embeddingModel
-        ? `enabled (${result.embeddingModel})`
+    const r = await client.p<{
+      kbId: string;
+      pageCount: number;
+      sectionCount: number;
+      sourceChunkCount: number;
+      embeddingCount: number;
+      hybridEnabled: boolean;
+      rerankEnabled: boolean;
+      embeddingModel?: string;
+    }>(K(kbId, "/reindex"), undefined, {});
+    const hyb = r.hybridEnabled
+      ? r.embeddingModel
+        ? `enabled (${r.embeddingModel})`
         : "enabled"
       : "disabled";
-    const rerankStatus = result.rerankEnabled ? "enabled" : "disabled";
-    process.stdout.write(
-      `Reindexed KB ${result.kbId}: ${result.pageCount} page(s), ${result.sectionCount} section(s), ${result.sourceChunkCount} source chunk(s), ${result.embeddingCount} embedding(s)\n` +
-        `Hybrid search: ${hybridStatus} | Rerank: ${rerankStatus}\n`,
+    return done(
+      r,
+      `Reindexed KB ${r.kbId}: ${r.pageCount} page(s), ${r.sectionCount} section(s), ${r.sourceChunkCount} source chunk(s), ${r.embeddingCount} embedding(s)\nHybrid search: ${hyb} | Rerank: ${r.rerankEnabled ? "enabled" : "disabled"}`,
     );
-    return;
   }
-
-  if (sub === "import") {
-    const parsed = parseCliArgs(argv.slice(1), {
-      kb: { type: "string" },
-      mode: { type: "string", short: "m" },
-      message: { type: "string" },
-      json: { type: "boolean" },
-      help: { type: "boolean", short: "h" },
-    });
-    if (parsed.booleans.help) {
-      process.stdout.write(`${KB_USAGE}\n`);
-      return;
-    }
-
-    const inputTarget = parsed.positionals[0]?.trim();
-    if (!inputTarget) {
-      throw new CliError(`Missing <bundleJsonOrDir> argument.\n\n${KB_USAGE}`);
-    }
-
-    const modeRaw = parsed.strings.mode?.trim().toLowerCase();
-    if (modeRaw && modeRaw !== "merge" && modeRaw !== "replace") {
-      throw new CliError(
-        `Invalid --mode "${parsed.strings.mode}". Expected "merge" or "replace".`,
-      );
-    }
-    const mode: "merge" | "replace" | undefined =
-      modeRaw === "merge" || modeRaw === "replace" ? modeRaw : undefined;
-
-    const resolvedTarget = path.resolve(inputTarget);
-    let targetStat: Awaited<ReturnType<typeof stat>>;
-    try {
-      targetStat = await stat(resolvedTarget);
-    } catch {
-      throw new CliError(`Path not found: ${resolvedTarget}`);
-    }
-
-    let files: ImportOkfFile[] = [];
-    if (targetStat.isDirectory()) {
-      await collectMarkdownFilesFromDir(resolvedTarget, resolvedTarget, files);
-    } else if (targetStat.isFile()) {
-      const rawText = await readFile(resolvedTarget, "utf8");
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(rawText);
-      } catch (err) {
-        throw new CliError(
-          `Failed to parse JSON bundle "${resolvedTarget}": ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      const validated = IMPORT_BUNDLE_SCHEMA.safeParse(parsedJson);
-      if (!validated.success) {
-        throw new CliError(
-          `Invalid OKF bundle JSON "${resolvedTarget}": expected { files: [{ path, content }] }.`,
-        );
-      }
-      files = validated.data.files.map((entry) => ({
-        path: entry.path.replace(/\\/gu, "/").replace(/^\/+/u, ""),
-        content: entry.content,
-      }));
-    } else {
-      throw new CliError(
-        `Target must be a JSON bundle file or directory: ${resolvedTarget}`,
-      );
-    }
-
-    if (files.length === 0) {
-      throw new CliError(
-        `No importable Markdown files found in "${resolvedTarget}".`,
-      );
-    }
-
-    const config = await loadConfig();
-    const kbId = resolveKbId(parsed.strings.kb, config);
-    const client = new OkfKbClient(config);
-    const result = await client.importOkfBundle(kbId, {
-      files,
-      ...(mode ? { mode } : {}),
-      ...(parsed.strings.message?.trim()
-        ? { commitMessage: parsed.strings.message.trim() }
-        : {}),
-    });
-
-    if (parsed.booleans.json) {
-      printJson(result);
-      return;
-    }
-
-    process.stdout.write(
-      `Imported OKF bundle into KB ${result.kbId} (mode: ${result.mode})\n` +
-        `  Imported files: ${result.importedFiles}\n` +
-        `  Removed files:  ${result.removedFiles}\n` +
-        `  Pages indexed:  ${result.pageCount} (${result.sectionCount} sections)\n` +
-        `  Commit SHA:     ${result.commitSha ?? "(no changes)"}\n`,
+  const target = A.reqPos(
+    pos,
+    `Missing <bundleJsonOrDir> argument.\n\n${USAGE}`,
+  );
+  const mode = A.parseOptEnum(s.mode, ["merge", "replace"] as const, "--mode");
+  const resolved = path.resolve(target);
+  const st = await stat(resolved).catch(() => {
+    throw new A.CliError(`Path not found: ${resolved}`);
+  });
+  let files: ImportOkfFile[] = [];
+  if (st.isDirectory()) await collectMd(resolved, resolved, files);
+  else if (st.isFile()) {
+    const val = IMPORT_SC.safeParse(
+      A.parseJson(
+        await readFile(resolved, "utf8"),
+        `Failed to parse JSON bundle "${resolved}"`,
+      ),
     );
-    return;
-  }
-
-  throw new CliError(`Unknown kb subcommand: ${sub}\n\n${KB_USAGE}`);
+    if (!val.success)
+      throw new A.CliError(
+        `Invalid OKF bundle JSON "${resolved}": expected { files: [{ path, content }] }.`,
+      );
+    files = val.data.files.map((f) => ({
+      path: f.path.replace(/\\/gu, "/").replace(/^\/+/u, ""),
+      content: f.content,
+    }));
+  } else
+    throw new A.CliError(
+      `Target must be a JSON bundle file or directory: ${resolved}`,
+    );
+  if (!files.length)
+    throw new A.CliError(
+      `No importable Markdown files found in "${resolved}".`,
+    );
+  const res = await client.p(
+    K(kbId, "/import/okf"),
+    S.ImportOkfBundleResponseSchema,
+    { files, mode, commitMessage: s.message?.trim() || undefined },
+  );
+  return done(
+    res,
+    `Imported OKF bundle into KB ${res.kbId} (mode: ${res.mode})\n  Imported files: ${res.importedFiles}\n  Removed files:  ${res.removedFiles}\n  Pages indexed:  ${res.pageCount} (${res.sectionCount} sections)\n  Commit SHA:     ${res.commitSha ?? "(no changes)"}`,
+  );
 }

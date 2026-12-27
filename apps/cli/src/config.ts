@@ -1,261 +1,177 @@
 import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isMissing } from "@okf-kb/okf-core";
 import { z } from "zod";
-import { CliError } from "./args.js";
-
-export const CliAuthTypeSchema = z.enum(["session", "api_key"]);
-export type CliAuthType = z.infer<typeof CliAuthTypeSchema>;
-
-const StoredCliConfigSchema = z
+import { CliError, maskSecret, parseJson } from "./args.js";
+export type CliAuthType = "session" | "api_key";
+const s1 = z.string().min(1);
+const StoredSc = z
   .object({
-    serverUrl: z.string().min(1),
-    authType: CliAuthTypeSchema.optional(),
-    token: z.string().min(1).optional(),
-    apiKey: z.string().min(1).optional(),
-    workspaceId: z.string().min(1),
-    defaultKbId: z.string().min(1).optional(),
+    serverUrl: s1,
+    authType: z.enum(["session", "api_key"]).optional(),
+    token: s1.optional(),
+    apiKey: s1.optional(),
+    workspaceId: s1,
+    defaultKbId: s1.optional(),
   })
-  .refine((data) => Boolean(data.token?.trim() || data.apiKey?.trim()), {
+  .refine((d) => Boolean(d.token?.trim() || d.apiKey?.trim()), {
     message: "Either token or apiKey is required",
   });
-
-export const CliConfigSchema = z.object({
-  serverUrl: z.string().min(1),
-  authType: CliAuthTypeSchema.optional(),
-  apiKey: z.string().min(1),
-  workspaceId: z.string().min(1),
-  defaultKbId: z.string().min(1).optional(),
-});
-
-export type CliConfig = z.infer<typeof CliConfigSchema>;
-
-export interface CliConfigSaveInput {
+export type CliConfig = {
   serverUrl: string;
   authType?: CliAuthType;
-  token?: string;
-  apiKey?: string;
+  apiKey: string;
   workspaceId: string;
   defaultKbId?: string;
-}
-
+};
+export type CliConfigSaveInput = Omit<CliConfig, "apiKey"> & {
+  token?: string;
+  apiKey?: string;
+};
 export const DEFAULT_CLI_CONFIG: CliConfig = {
   serverUrl: "http://localhost:3100",
   authType: "api_key",
   apiKey: "okf_dev_local_key",
   workspaceId: "ws-default",
 };
-
-export function inferAuthType(
-  credential: string,
-  explicit?: CliAuthType,
-): CliAuthType {
-  if (explicit) return explicit;
-  return credential.startsWith("okf_ses_") ? "session" : "api_key";
-}
-
-export function getConfigDir(): string {
-  const override = process.env.OKFKB_CONFIG_DIR?.trim();
-  return override ? path.resolve(override) : path.join(os.homedir(), ".okfkb");
-}
-
-export function getConfigPath(): string {
-  return path.join(getConfigDir(), "config.json");
-}
-
+const inferAuth = (cred: string, exp?: CliAuthType): CliAuthType =>
+  exp ?? (cred.startsWith("okf_ses_") ? "session" : "api_key");
+const cfgDir = () => {
+  const o = process.env.OKFKB_CONFIG_DIR?.trim();
+  return o ? path.resolve(o) : path.join(os.homedir(), ".okfkb");
+};
+export const getConfigPath = () => path.join(cfgDir(), "config.json");
+export const maskConfig = (c: CliConfig, nullKb = false) => {
+  const authType = c.authType ?? "api_key";
+  return {
+    serverUrl: c.serverUrl,
+    authType,
+    ...(authType === "session"
+      ? { token: maskSecret(c.apiKey) }
+      : { apiKey: maskSecret(c.apiKey) }),
+    workspaceId: c.workspaceId,
+    defaultKbId: nullKb ? (c.defaultKbId ?? null) : c.defaultKbId,
+  };
+};
 export function normalizeServerUrl(raw: string): string {
-  const trimmed = raw.trim();
-  let parsed: URL;
+  let u: URL;
   try {
-    parsed = new URL(trimmed);
+    u = new URL(raw.trim());
   } catch {
     throw new CliError(`Invalid server URL: ${raw}`);
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+  if (u.protocol !== "http:" && u.protocol !== "https:")
     throw new CliError(`Server URL must use http or https: ${raw}`);
-  }
-  return parsed.toString().replace(/\/+$/u, "");
+  return u.toString().replace(/\/+$/u, "");
 }
-
-function isEnoent(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "ENOENT"
-  );
-}
-
 export async function readStoredConfig(): Promise<CliConfig | null> {
-  const configPath = getConfigPath();
-  let raw: string;
-  try {
-    raw = await readFile(configPath, "utf8");
-  } catch (error) {
-    if (isEnoent(error)) return null;
-    throw error;
-  }
-
-  let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    throw new CliError(`Invalid JSON in config file: ${configPath}`);
-  }
-
-  const parsed = StoredCliConfigSchema.safeParse(json);
-  if (!parsed.success) {
-    throw new CliError(
-      `Invalid config in ${configPath}: ${parsed.error.issues.map((item) => item.message).join("; ")}`,
-    );
-  }
-
-  const credential = (
-    parsed.data.token?.trim() ||
-    parsed.data.apiKey?.trim() ||
-    ""
-  ).trim();
-  const authType = inferAuthType(credential, parsed.data.authType);
-
-  return {
-    serverUrl: normalizeServerUrl(parsed.data.serverUrl),
-    authType,
-    apiKey: credential,
-    workspaceId: parsed.data.workspaceId.trim(),
-    ...(parsed.data.defaultKbId?.trim()
-      ? { defaultKbId: parsed.data.defaultKbId.trim() }
-      : {}),
-  };
-}
-
-export async function loadConfig(): Promise<CliConfig> {
-  const stored = await readStoredConfig();
-  const base = stored ?? DEFAULT_CLI_CONFIG;
-  const serverUrl = process.env.OKFKB_SERVER_URL?.trim()
-    ? normalizeServerUrl(process.env.OKFKB_SERVER_URL)
-    : base.serverUrl;
-  const envToken = process.env.OKFKB_TOKEN?.trim();
-  const envApiKey = process.env.OKFKB_API_KEY?.trim();
-  const apiKey = envApiKey || envToken || base.apiKey;
-  const authType =
-    envApiKey || envToken
-      ? inferAuthType(apiKey)
-      : inferAuthType(apiKey, base.authType);
-  const workspaceId =
-    process.env.OKFKB_WORKSPACE_ID?.trim() || base.workspaceId;
-  const envKb = process.env.OKFKB_KB_ID?.trim();
-  const defaultKbId = envKb || base.defaultKbId;
-
-  return {
-    serverUrl,
-    authType,
-    apiKey,
-    workspaceId,
-    ...(defaultKbId ? { defaultKbId } : {}),
-  };
-}
-
-export async function saveConfig(config: CliConfigSaveInput): Promise<string> {
-  const credential = (
-    config.token?.trim() ||
-    config.apiKey?.trim() ||
-    ""
-  ).trim();
-  if (!credential) {
-    throw new CliError("Missing authentication token or API key.");
-  }
-  const authType = inferAuthType(credential, config.authType);
-  const serverUrl = normalizeServerUrl(config.serverUrl);
-  const workspaceId = config.workspaceId.trim();
-  const defaultKbId = config.defaultKbId?.trim() || undefined;
-
-  CliConfigSchema.parse({
-    serverUrl,
-    authType,
-    apiKey: credential,
-    workspaceId,
-    ...(defaultKbId ? { defaultKbId } : {}),
+  const cp = getConfigPath();
+  const raw = await readFile(cp, "utf8").catch((e: unknown) => {
+    if (isMissing(e)) return null;
+    throw e;
   });
-
-  const persisted = {
-    serverUrl,
-    authType,
-    ...(authType === "session"
-      ? { token: credential }
-      : { apiKey: credential }),
-    workspaceId,
-    ...(defaultKbId ? { defaultKbId } : {}),
+  if (raw === null) return null;
+  const p = StoredSc.safeParse(
+    parseJson(raw, `Invalid JSON in config file: ${cp}`),
+  );
+  if (!p.success)
+    throw new CliError(
+      `Invalid config in ${cp}: ${p.error.issues.map((i) => i.message).join("; ")}`,
+    );
+  const apiKey = (p.data.token?.trim() || p.data.apiKey?.trim() || "").trim();
+  return {
+    serverUrl: normalizeServerUrl(p.data.serverUrl),
+    authType: inferAuth(apiKey, p.data.authType),
+    apiKey,
+    workspaceId: p.data.workspaceId.trim(),
+    defaultKbId: p.data.defaultKbId?.trim() || undefined,
   };
-
-  const configDir = getConfigDir();
-  const configPath = getConfigPath();
-  await mkdir(configDir, { recursive: true, mode: 0o700 });
-  await writeFile(configPath, `${JSON.stringify(persisted, null, 2)}\n`, {
+}
+export async function loadConfig(): Promise<CliConfig> {
+  const base = (await readStoredConfig()) ?? DEFAULT_CLI_CONFIG;
+  const envUrl = process.env.OKFKB_SERVER_URL?.trim();
+  const envCred =
+    process.env.OKFKB_API_KEY?.trim() || process.env.OKFKB_TOKEN?.trim();
+  const apiKey = envCred || base.apiKey;
+  return {
+    serverUrl: envUrl ? normalizeServerUrl(envUrl) : base.serverUrl,
+    authType: inferAuth(apiKey, envCred ? undefined : base.authType),
+    apiKey,
+    workspaceId: process.env.OKFKB_WORKSPACE_ID?.trim() || base.workspaceId,
+    defaultKbId: process.env.OKFKB_KB_ID?.trim() || base.defaultKbId,
+  };
+}
+export async function saveConfig(cfg: CliConfigSaveInput): Promise<string> {
+  const cred = (cfg.token?.trim() || cfg.apiKey?.trim() || "").trim();
+  if (!cred) throw new CliError("Missing authentication token or API key.");
+  const authType = inferAuth(cred, cfg.authType);
+  const workspaceId = cfg.workspaceId.trim();
+  if (!workspaceId) throw new CliError("Workspace ID is required.");
+  const data = {
+    serverUrl: normalizeServerUrl(cfg.serverUrl),
+    authType,
+    ...(authType === "session" ? { token: cred } : { apiKey: cred }),
+    workspaceId,
+    defaultKbId: cfg.defaultKbId?.trim() || undefined,
+  };
+  const cp = getConfigPath();
+  await mkdir(cfgDir(), { recursive: true, mode: 0o700 });
+  await writeFile(cp, `${JSON.stringify(data, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
-  await chmod(configPath, 0o600);
-  return configPath;
+  await chmod(cp, 0o600);
+  return cp;
 }
-
 export async function updateConfig(
   patch: Partial<Omit<CliConfigSaveInput, "defaultKbId">> & {
     defaultKbId?: string | null;
   },
-): Promise<{ config: CliConfig; path: string }> {
-  const current = (await readStoredConfig()) ?? DEFAULT_CLI_CONFIG;
-  const nextKb =
-    patch.defaultKbId === null
-      ? undefined
-      : (patch.defaultKbId ?? current.defaultKbId);
-  const nextCredential = (
+) {
+  const cur = (await readStoredConfig()) ?? DEFAULT_CLI_CONFIG;
+  const apiKey = (
     patch.token?.trim() ||
     patch.apiKey?.trim() ||
-    current.apiKey
+    cur.apiKey
   ).trim();
-  const nextAuthType = inferAuthType(
-    nextCredential,
-    patch.authType ??
-      (patch.token ? "session" : patch.apiKey ? undefined : current.authType),
-  );
-  const next: CliConfig = {
+  const config: CliConfig = {
     serverUrl: patch.serverUrl
       ? normalizeServerUrl(patch.serverUrl)
-      : current.serverUrl,
-    authType: nextAuthType,
-    apiKey: nextCredential,
-    workspaceId: (patch.workspaceId ?? current.workspaceId).trim(),
-    ...(nextKb ? { defaultKbId: nextKb } : {}),
+      : cur.serverUrl,
+    authType: inferAuth(
+      apiKey,
+      patch.authType ??
+        (patch.token ? "session" : patch.apiKey ? undefined : cur.authType),
+    ),
+    apiKey,
+    workspaceId: (patch.workspaceId ?? cur.workspaceId).trim(),
+    defaultKbId:
+      patch.defaultKbId === null
+        ? undefined
+        : (patch.defaultKbId ?? cur.defaultKbId),
   };
-  const configPath = await saveConfig(next);
-  return { config: next, path: configPath };
+  return { config, path: await saveConfig(config) };
 }
-
-export async function removeStoredConfig(): Promise<{
-  path: string;
-  removed: boolean;
-}> {
-  const configPath = getConfigPath();
-  try {
-    await unlink(configPath);
-    return { path: configPath, removed: true };
-  } catch (error) {
-    if (isEnoent(error)) {
-      return { path: configPath, removed: false };
-    }
-    throw error;
-  }
+export async function removeStoredConfig() {
+  const cp = getConfigPath();
+  const removed = await unlink(cp).then(
+    () => true,
+    (e: unknown) => {
+      if (isMissing(e)) return false;
+      throw e;
+    },
+  );
+  return { path: cp, removed };
 }
-
 export function resolveKbId(
   explicitKbId: string | undefined,
   config: CliConfig,
 ): string {
   const kbId = explicitKbId?.trim() || config.defaultKbId?.trim();
-  if (!kbId) {
+  if (!kbId)
     throw new CliError(
       "No knowledge base specified. Pass --kb <kbId> or run `okfkb kb use <kbId>`.",
     );
-  }
   return kbId;
 }

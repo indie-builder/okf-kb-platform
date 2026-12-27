@@ -1,35 +1,27 @@
 import { isDynamicToolUIPart, isTextUIPart, type UIMessage } from "ai";
-import type {
-  ChatMessage,
-  ChatMetaDataPart,
-  ChatProfileDataPart,
-  ChatSessionDataPart,
-  ChatToolHitSummary,
-  ChatToolOutput,
-  CitationTrustStatus,
-  ImportChatSessionEntry,
-  ImportChatSessionsInput,
-  KbCitation,
-} from "@/types";
+import type * as T from "@/types";
 
 export type OkfChatUIMessage = UIMessage<
   never,
   {
-    session: ChatSessionDataPart;
-    profile: ChatProfileDataPart;
-    citations: { citations: KbCitation[] };
-    meta: ChatMetaDataPart;
+    session: T.ChatSessionDataPart;
+    profile: T.ChatProfileDataPart;
+    citations: { citations: T.KbCitation[] };
+    meta: T.ChatMetaDataPart;
   }
 >;
-
+export type NotifyFn = (
+  msg: string,
+  tone?: "info" | "success" | "error",
+) => void;
+export type WikiJumpFn = (kbId: string, page: string, section?: string) => void;
 export interface BranchNode {
-  message: ChatMessage;
+  message: T.ChatMessage;
   uiMessage: OkfChatUIMessage;
   branchKey: string;
-  siblings: ChatMessage[];
+  siblings: T.ChatMessage[];
   currentIndex: number;
 }
-
 export interface LegacyLocalSession {
   id?: string;
   title?: string;
@@ -42,381 +34,287 @@ export interface LegacyLocalSession {
   }>;
 }
 
-export function legacyStorageKey(wsId: string): string {
-  return `okf_kb_chat_sessions_v2_${wsId}`;
-}
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const uniq = <V>(xs: V[], key: (v: V) => string) => {
+  const s = new Set<string>();
+  return xs.filter((x) => {
+    const k = key(x);
+    return !s.has(k) && Boolean(s.add(k));
+  });
+};
+const ROLES = new Set(["user", "assistant", "system"]);
 
+export const legacyStorageKey = (id: string) => `okf_kb_chat_sessions_v2_${id}`;
 export function detectLegacyLocalSessions(wsId: string): LegacyLocalSession[] {
   try {
-    const raw = window.localStorage.getItem(legacyStorageKey(wsId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is LegacyLocalSession =>
-        typeof item === "object" &&
-        item !== null &&
-        Array.isArray((item as LegacyLocalSession).messages) &&
-        ((item as LegacyLocalSession).messages?.length ?? 0) > 0,
+    const a: unknown = JSON.parse(
+      localStorage.getItem(legacyStorageKey(wsId)) ?? "null",
     );
+    return Array.isArray(a)
+      ? a.filter(
+          (i): i is LegacyLocalSession =>
+            isObj(i) && Array.isArray(i.messages) && i.messages.length > 0,
+        )
+      : [];
   } catch {
     return [];
   }
 }
-
 export function clearLegacyLocalSessions(wsId: string): void {
   try {
-    window.localStorage.removeItem(legacyStorageKey(wsId));
+    localStorage.removeItem(legacyStorageKey(wsId));
   } catch {
     return;
   }
 }
 
-export function buildLegacyImportPayload(
+export const buildLegacyImportPayload = (
   sessions: LegacyLocalSession[],
-): ImportChatSessionsInput {
-  const entries: ImportChatSessionEntry[] = sessions
-    .map((session) => {
-      const messages = (session.messages ?? [])
-        .filter(
-          (m) =>
-            m.role === "user" || m.role === "assistant" || m.role === "system",
-        )
+): T.ImportChatSessionsInput => ({
+  sessions: sessions
+    .map((s): T.ImportChatSessionEntry => ({
+      ...(s.id ? { id: s.id } : {}),
+      ...(s.title ? { title: s.title } : {}),
+      ...(s.updatedAt ? { updatedAt: s.updatedAt } : {}),
+      messages: (s.messages ?? [])
+        .filter((m) => Boolean(m.role && ROLES.has(m.role)))
         .map((m) => ({
           ...(m.id ? { id: m.id } : {}),
           role: m.role as "user" | "assistant" | "system",
-          ...(Array.isArray(m.parts) && m.parts.length > 0
+          ...(Array.isArray(m.parts) && m.parts.length
             ? { parts: m.parts }
             : {}),
           ...(typeof m.content === "string" ? { content: m.content } : {}),
-        }));
-      return {
-        ...(session.id ? { id: session.id } : {}),
-        ...(session.title ? { title: session.title } : {}),
-        ...(session.updatedAt ? { updatedAt: session.updatedAt } : {}),
-        messages,
-      };
-    })
-    .filter((entry) => entry.messages.length > 0);
-  return { sessions: entries };
-}
+        })),
+    }))
+    .filter((e) => e.messages.length > 0),
+});
 
-export function extractMessageText(message: OkfChatUIMessage): string {
-  return message.parts
+export const extractMessageText = (m: OkfChatUIMessage) =>
+  m.parts
     .filter(isTextUIPart)
-    .map((part) => part.text)
+    .map((p) => p.text)
     .join("");
-}
+export const extractCitations = (m: OkfChatUIMessage): T.KbCitation[] =>
+  uniq(
+    m.parts.flatMap((p) =>
+      p.type === "data-citations" && Array.isArray(p.data?.citations)
+        ? p.data.citations
+        : [],
+    ),
+    (c) => `${c.kbId ?? ""}:${c.ref}`,
+  ).map((c, i) => ({ ...c, index: c.index ?? i + 1 }));
 
-export function extractCitations(message: OkfChatUIMessage): KbCitation[] {
-  const seen = new Set<string>();
-  const out: KbCitation[] = [];
-  for (const part of message.parts) {
-    if (part.type === "data-citations" && Array.isArray(part.data?.citations)) {
-      for (const cit of part.data.citations) {
-        const key = `${cit.kbId ?? ""}:${cit.ref}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(cit);
-      }
-    }
-  }
-  return out.map((cit, idx) => ({
-    ...cit,
-    index: cit.index ?? idx + 1,
-  }));
-}
-
-export function extractMeta(
-  message: OkfChatUIMessage,
-): ChatMetaDataPart | null {
-  for (let i = message.parts.length - 1; i >= 0; i -= 1) {
-    const part = message.parts[i];
-    if (part?.type === "data-meta" && part.data) {
-      return part.data;
-    }
+type DMap = {
+  "data-meta": T.ChatMetaDataPart;
+  "data-profile": T.ChatProfileDataPart;
+  "data-session": T.ChatSessionDataPart;
+};
+const lastData = <K extends keyof DMap>(
+  m: OkfChatUIMessage,
+  t: K,
+): DMap[K] | null => {
+  for (let i = m.parts.length - 1; i >= 0; i -= 1) {
+    const p = m.parts[i];
+    if (p?.type === t && "data" in p && p.data) return p.data as DMap[K];
   }
   return null;
-}
+};
+export const extractMeta = (m: OkfChatUIMessage) => lastData(m, "data-meta");
+export const extractProfileData = (m: OkfChatUIMessage) =>
+  lastData(m, "data-profile");
+export const extractSessionData = (m: OkfChatUIMessage) =>
+  lastData(m, "data-session");
 
-export function extractProfileData(
-  message: OkfChatUIMessage,
-): ChatProfileDataPart | null {
-  for (let i = message.parts.length - 1; i >= 0; i -= 1) {
-    const part = message.parts[i];
-    if (part?.type === "data-profile" && part.data) {
-      return part.data;
-    }
-  }
-  return null;
-}
-
-export function extractSessionData(
-  message: OkfChatUIMessage,
-): ChatSessionDataPart | null {
-  for (let i = message.parts.length - 1; i >= 0; i -= 1) {
-    const part = message.parts[i];
-    if (part?.type === "data-session" && part.data) {
-      return part.data;
-    }
-  }
-  return null;
-}
-
-export function parseToolOutput(output: unknown): ChatToolOutput | null {
-  if (!output || typeof output !== "object" || Array.isArray(output)) {
-    return null;
-  }
-  const rec = output as Record<string, unknown>;
-  if (typeof rec.summary !== "string") return null;
-  const topHits = Array.isArray(rec.topHits)
-    ? rec.topHits.filter(
-        (h): h is ChatToolHitSummary =>
-          typeof h === "object" &&
-          h !== null &&
-          typeof (h as ChatToolHitSummary).kbId === "string" &&
-          typeof (h as ChatToolHitSummary).page === "string",
-      )
-    : undefined;
+export function parseToolOutput(o: unknown): T.ChatToolOutput | null {
+  if (!isObj(o) || typeof o.summary !== "string") return null;
   return {
-    summary: rec.summary,
-    count: typeof rec.count === "number" ? rec.count : undefined,
-    durationMs: typeof rec.durationMs === "number" ? rec.durationMs : undefined,
-    topHits,
+    summary: o.summary,
+    count: typeof o.count === "number" ? o.count : undefined,
+    durationMs: typeof o.durationMs === "number" ? o.durationMs : undefined,
+    topHits: Array.isArray(o.topHits)
+      ? o.topHits.filter(
+          (h): h is T.ChatToolHitSummary =>
+            isObj(h) &&
+            typeof h.kbId === "string" &&
+            typeof h.page === "string",
+        )
+      : undefined,
   };
 }
+export const extractAllToolHits = (
+  m: OkfChatUIMessage,
+): T.ChatToolHitSummary[] =>
+  uniq(
+    m.parts
+      .filter(isDynamicToolUIPart)
+      .flatMap((p) =>
+        p.state === "output-available"
+          ? (parseToolOutput(p.output)?.topHits ?? [])
+          : [],
+      ),
+    (h) => `${h.kbId}:${h.page}:${h.section ?? ""}`,
+  );
 
-export function extractAllToolHits(
-  message: OkfChatUIMessage,
-): ChatToolHitSummary[] {
-  const out: ChatToolHitSummary[] = [];
-  const seen = new Set<string>();
-  for (const part of message.parts.filter(isDynamicToolUIPart)) {
-    if (part.state !== "output-available") continue;
-    const parsed = parseToolOutput(part.output);
-    for (const hit of parsed?.topHits ?? []) {
-      const key = `${hit.kbId}:${hit.page}:${hit.section ?? ""}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(hit);
-    }
-  }
-  return out;
-}
-
-export function chatMessageToUiMessage(msg: ChatMessage): OkfChatUIMessage {
-  const parts = Array.isArray(msg.parts)
-    ? ([...msg.parts] as OkfChatUIMessage["parts"])
+export function chatMessageToUiMessage(m: T.ChatMessage): OkfChatUIMessage {
+  const parts = Array.isArray(m.parts)
+    ? ([...m.parts] as OkfChatUIMessage["parts"])
     : [];
-  const hasText = parts.some((p) => p.type === "text");
-  if (!hasText && msg.plainText) {
-    parts.push({ type: "text", text: msg.plainText });
-  }
-  const hasCitations = parts.some((p) => p.type === "data-citations");
-  if (!hasCitations && msg.citations.length > 0) {
-    parts.push({
-      type: "data-citations",
-      data: { citations: msg.citations },
-    });
-  }
-  const hasMeta = parts.some((p) => p.type === "data-meta");
-  if (!hasMeta && msg.mode) {
+  const has = (t: string) => parts.some((p) => p.type === t);
+  if (!has("text") && m.plainText)
+    parts.push({ type: "text", text: m.plainText });
+  if (!has("data-citations") && m.citations.length)
+    parts.push({ type: "data-citations", data: { citations: m.citations } });
+  if (!has("data-meta") && m.mode)
     parts.push({
       type: "data-meta",
       data: {
-        mode: msg.mode,
-        ...(msg.latencyMs != null ? { latencyMs: msg.latencyMs } : {}),
-        ...(msg.ttftMs != null ? { ttftMs: msg.ttftMs } : {}),
-        ...(msg.inputTokens != null ? { inputTokens: msg.inputTokens } : {}),
-        ...(msg.outputTokens != null ? { outputTokens: msg.outputTokens } : {}),
-        ...(msg.traceId ? { traceId: msg.traceId } : {}),
-        aborted: msg.aborted,
+        mode: m.mode,
+        aborted: m.aborted,
+        ...(m.latencyMs != null && { latencyMs: m.latencyMs }),
+        ...(m.ttftMs != null && { ttftMs: m.ttftMs }),
+        ...(m.inputTokens != null && { inputTokens: m.inputTokens }),
+        ...(m.outputTokens != null && { outputTokens: m.outputTokens }),
+        ...(m.traceId && { traceId: m.traceId }),
       },
     });
-  }
-  return {
-    id: msg.id,
-    role: msg.role,
-    parts,
-  };
+  return { id: m.id, role: m.role, parts };
 }
 
 export function buildBranchPath(
-  allMessages: ChatMessage[],
-  selection: Record<string, number>,
+  all: T.ChatMessage[],
+  sel: Record<string, number>,
 ): BranchNode[] {
-  if (allMessages.length === 0) return [];
-  const byId = new Map(allMessages.map((m) => [m.id, m]));
-  const childrenMap = new Map<string, ChatMessage[]>();
-  const rootKey = "__root__";
-
-  for (const msg of allMessages) {
-    const key =
-      msg.parentMessageId && byId.has(msg.parentMessageId)
-        ? msg.parentMessageId
-        : rootKey;
-    const list = childrenMap.get(key) ?? [];
-    list.push(msg);
-    childrenMap.set(key, list);
+  if (!all.length) return [];
+  const ids = new Set(all.map((m) => m.id));
+  const kids = new Map<string, T.ChatMessage[]>();
+  for (const m of all) {
+    const k =
+      m.parentMessageId && ids.has(m.parentMessageId)
+        ? m.parentMessageId
+        : "__root__";
+    (kids.get(k) ?? kids.set(k, []).get(k)!).push(m);
   }
-
-  for (const list of childrenMap.values()) {
-    list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  }
-
+  for (const l of kids.values())
+    l.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const path: BranchNode[] = [];
-  const visited = new Set<string>();
-  let parentKey = rootKey;
-
-  while (true) {
-    const siblings = childrenMap.get(parentKey);
-    if (!siblings || siblings.length === 0) break;
-    const savedIndex = selection[parentKey];
-    const currentIndex =
-      savedIndex !== undefined &&
-      savedIndex >= 0 &&
-      savedIndex < siblings.length
-        ? savedIndex
-        : siblings.length - 1;
-    const chosen = siblings[currentIndex];
-    if (!chosen || visited.has(chosen.id)) break;
-    visited.add(chosen.id);
+  const seen = new Set<string>();
+  for (
+    let k = "__root__", sibs = kids.get(k);
+    sibs?.length;
+    sibs = kids.get(k)
+  ) {
+    const s = sel[k];
+    const i =
+      s !== undefined && s >= 0 && s < sibs.length ? s : sibs.length - 1;
+    const msg = sibs[i];
+    if (!msg || seen.has(msg.id)) break;
+    seen.add(msg.id);
     path.push({
-      message: chosen,
-      uiMessage: chatMessageToUiMessage(chosen),
-      branchKey: parentKey,
-      siblings,
-      currentIndex,
+      message: msg,
+      uiMessage: chatMessageToUiMessage(msg),
+      branchKey: k,
+      siblings: sibs,
+      currentIndex: i,
     });
-    parentKey = chosen.id;
+    k = msg.id;
   }
-
   return path;
 }
 
 export function injectInlineCitationLinks(
-  markdown: string,
-  citations: KbCitation[],
+  md: string,
+  cits: T.KbCitation[],
 ): string {
-  if (citations.length === 0 || !markdown.includes("[")) return markdown;
-  const validIndices = new Set(citations.map((c, i) => c.index ?? i + 1));
-  const lines = markdown.split("\n");
-  let inFence = false;
-  const out = lines.map((line) => {
-    const trimmed = line.trimStart();
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      inFence = !inFence;
-      return line;
-    }
-    if (inFence) return line;
-    const segments = line.split(/(`[^`]*`)/g);
-    return segments
-      .map((seg, idx) => {
-        if (idx % 2 === 1) return seg;
-        return seg.replace(
-          /(?<!\[)\[(\d{1,2})\](?!\(|\[)/g,
-          (match, numStr: string) => {
-            const num = Number(numStr);
-            if (!validIndices.has(num)) return match;
-            return `[${num}](#okf-cite-${num})`;
-          },
-        );
-      })
-      .join("");
-  });
-  return out.join("\n");
-}
-
-export function trustStatusMeta(status?: CitationTrustStatus): {
-  label: string;
-  variant: "success" | "secondary" | "warning" | "destructive";
-  dotClass: string;
-} {
-  switch (status) {
-    case "verified":
-      return {
-        label: "人工已校验",
-        variant: "success",
-        dotClass: "bg-[#00C352]",
-      };
-    case "stale":
-      return {
-        label: "声明已漂移",
-        variant: "warning",
-        dotClass: "bg-[#F59E0B]",
-      };
-    case "unresolved":
-      return {
-        label: "来源未解析",
-        variant: "destructive",
-        dotClass: "bg-[#D92D20]",
-      };
-    default:
-      return {
-        label: "AI 编译",
-        variant: "secondary",
-        dotClass: "bg-[#9CA3AF]",
-      };
-  }
-}
-
-export function formatMessageMarkdown(
-  message: OkfChatUIMessage,
-  includeFootnotes: boolean,
-): string {
-  const text = extractMessageText(message);
-  if (!includeFootnotes) return text;
-  const citations = extractCitations(message);
-  if (citations.length === 0) return text;
-  const footnotes = citations
-    .map((c, idx) => {
-      const n = c.index ?? idx + 1;
-      const kbPrefix = c.kbName ? `[${c.kbName}] ` : "";
-      const sec = c.section ? `#${c.section}` : "";
-      return `[${n}]: ${kbPrefix}${c.title ?? c.page} (${c.page}${sec})`;
+  if (!cits.length || !md.includes("[")) return md;
+  const ok = new Set(cits.map((c, i) => c.index ?? i + 1));
+  let f = false;
+  return md
+    .split("\n")
+    .map((l) => {
+      const t = l.trimStart();
+      if (t.startsWith("```") || t.startsWith("~~~")) return ((f = !f), l);
+      return f
+        ? l
+        : l
+            .split(/(`[^`]*`)/g)
+            .map((s, i) =>
+              i % 2
+                ? s
+                : s.replace(/(?<!\[)\[(\d{1,2})\](?!\(|\[)/g, (m, n: string) =>
+                    ok.has(Number(n)) ? `[${n}](#okf-cite-${n})` : m,
+                  ),
+            )
+            .join("");
     })
     .join("\n");
-  return `${text}\n\n---\n\n${footnotes}`;
 }
 
-export function formatConversationMarkdown(
-  title: string,
-  messages: OkfChatUIMessage[],
+type TrustT = [
+  string,
+  "success" | "secondary" | "warning" | "destructive",
+  string,
+];
+const TRUST: Partial<Record<T.CitationTrustStatus, TrustT>> = {
+  verified: ["人工已校验", "success", "bg-[#00C352]"],
+  stale: ["声明已漂移", "warning", "bg-[#F59E0B]"],
+  unresolved: ["来源未解析", "destructive", "bg-[#D92D20]"],
+};
+export const trustStatusMeta = (s?: T.CitationTrustStatus) => {
+  const [label, variant, dotClass] =
+    (s && TRUST[s]) || (["AI 编译", "secondary", "bg-[#9CA3AF]"] as TrustT);
+  return { label, variant, dotClass };
+};
+
+export function formatMessageMarkdown(
+  msg: OkfChatUIMessage,
+  footnotes: boolean,
 ): string {
-  const header = `# ${title || "OKF-KB 智能问答对话"}\n\n导出时间：${new Date().toLocaleString("zh-CN")}\n`;
-  const body = messages
-    .map((msg) => {
-      const roleLabel = msg.role === "user" ? "用户" : "OKF Agent";
-      return `## ${roleLabel}\n\n${formatMessageMarkdown(msg, msg.role === "assistant")}`;
-    })
-    .join("\n\n");
-  return `${header}\n${body}\n`;
+  const text = extractMessageText(msg);
+  const cits = footnotes ? extractCitations(msg) : [];
+  if (!cits.length) return text;
+  const notes = cits
+    .map(
+      (c, i) =>
+        `[${c.index ?? i + 1}]: ${c.kbName ? `[${c.kbName}] ` : ""}${c.title ?? c.page} (${c.page}${c.section ? `#${c.section}` : ""})`,
+    )
+    .join("\n");
+  return `${text}\n\n---\n\n${notes}`;
 }
-
-export function formatDurationMs(ms?: number | null): string {
-  if (ms === undefined || ms === null || Number.isNaN(ms)) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
+export const formatConversationMarkdown = (
+  title: string,
+  msgs: OkfChatUIMessage[],
+) =>
+  `# ${title || "OKF-KB 智能问答对话"}\n\n导出时间：${new Date().toLocaleString("zh-CN")}\n\n${msgs.map((m) => `## ${m.role === "user" ? "用户" : "OKF Agent"}\n\n${formatMessageMarkdown(m, m.role === "assistant")}`).join("\n\n")}\n`;
+export const formatDurationMs = (ms?: number | null) =>
+  ms == null || Number.isNaN(ms)
+    ? ""
+    : ms < 1000
+      ? `${Math.round(ms)}ms`
+      : `${(ms / 1000).toFixed(1)}s`;
 export function formatRelativeTime(iso?: string | null): string {
-  if (!iso) return "";
-  const ts = Date.parse(iso);
+  const ts = iso ? Date.parse(iso) : Number.NaN;
   if (Number.isNaN(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  const days = Math.floor(diffSec / 86400);
-  if (days < 7) return `${days} 天前`;
-  return new Date(ts).toLocaleDateString("zh-CN", {
-    month: "numeric",
-    day: "numeric",
-  });
+  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (s < 60) return "刚刚";
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  const d = Math.floor(s / 86400);
+  return d < 7
+    ? `${d} 天前`
+    : new Date(ts).toLocaleDateString("zh-CN", {
+        month: "numeric",
+        day: "numeric",
+      });
 }
-
-export function extractDocSourceId(resource: string): string | null {
-  const base = resource.split("#")[0] ?? "";
-  const match = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(base);
-  return match ? match[1] : null;
+export const extractDocSourceId = (res: string) =>
+  /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(res.split("#")[0] ?? "")?.[1] ?? null;
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -10,80 +10,51 @@ import {
 import type * as React from "react";
 import { cn } from "@/lib/utils";
 
-const Drawer = UiDrawer;
-const DrawerTrigger = UiDrawerTrigger;
-const DrawerClose = UiDrawerClose;
-
-type DrawerBackdropProps = Omit<
-  React.ComponentProps<typeof UiDrawerBackdrop>,
+type P<T extends React.ElementType> = Omit<
+  React.ComponentProps<T>,
   "className"
-> & {
-  className?: string;
-};
+> & { className?: string };
 
-function DrawerBackdrop({ className, ...props }: DrawerBackdropProps) {
-  return (
-    <UiDrawerBackdrop className={cn("bg-slate-950/45", className)} {...props} />
-  );
-}
+export const Drawer = UiDrawer;
+export const DrawerTrigger = UiDrawerTrigger;
+export const DrawerClose = UiDrawerClose;
 
-type DrawerContentProps = Omit<
-  React.ComponentProps<typeof UiDrawerContent>,
-  "className"
-> & {
-  className?: string;
-};
+export const DrawerBackdrop = ({
+  className,
+  ...props
+}: P<typeof UiDrawerBackdrop>) => (
+  <UiDrawerBackdrop className={cn("bg-slate-950/45", className)} {...props} />
+);
 
-function DrawerContent({ className, ...props }: DrawerContentProps) {
-  return (
-    <UiDrawerContent
-      className={cn(
-        "flex h-full w-[min(860px,92vw)] flex-col border-l border-border bg-card text-card-foreground shadow-2xl outline-none",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+export const DrawerContent = ({
+  className,
+  ...props
+}: P<typeof UiDrawerContent>) => (
+  <UiDrawerContent
+    className={cn(
+      "flex h-full w-[min(860px,92vw)] flex-col border-l border-border bg-card text-card-foreground shadow-2xl outline-none",
+      className,
+    )}
+    {...props}
+  />
+);
 
-type DrawerTitleProps = Omit<
-  React.ComponentProps<typeof UiDrawerTitle>,
-  "className"
-> & {
-  className?: string;
-};
+export const DrawerTitle = ({
+  className,
+  ...props
+}: P<typeof UiDrawerTitle>) => (
+  <UiDrawerTitle
+    className={cn("m-0 text-base font-bold text-foreground", className)}
+    {...props}
+  />
+);
 
-function DrawerTitle({ className, ...props }: DrawerTitleProps) {
-  return (
-    <UiDrawerTitle
-      className={cn("m-0 text-base font-bold text-foreground", className)}
-      {...props}
-    />
-  );
-}
-
-type DrawerDescriptionProps = Omit<
-  React.ComponentProps<typeof UiDrawerDescription>,
-  "className"
-> & {
-  className?: string;
-};
-
-function DrawerDescription({ className, ...props }: DrawerDescriptionProps) {
-  return (
-    <UiDrawerDescription
-      className={cn("m-0 font-mono text-xs text-muted-foreground", className)}
-      {...props}
-    />
-  );
-}
-
-export {
-  Drawer,
-  DrawerBackdrop,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerTitle,
-  DrawerTrigger,
-};
+export const DrawerDescription = ({
+  className,
+  ...props
+}: P<typeof UiDrawerDescription>) => (
+  <UiDrawerDescription
+    className={cn("m-0 font-mono text-xs text-muted-foreground", className)}
+    {...props}
+  />
+);

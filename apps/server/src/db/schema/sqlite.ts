@@ -1,208 +1,183 @@
 import {
   blob,
-  index,
+  index as ix,
   integer,
   primaryKey,
   real,
   sqliteTable,
   text,
-  uniqueIndex,
+  uniqueIndex as uix,
 } from "drizzle-orm/sqlite-core";
 
+const CAS = { onDelete: "cascade" } as const;
+const NUL = { onDelete: "set null" } as const;
+const pk = (n = "id") => text(n).primaryKey();
+const req = (n: string) => text(n).notNull();
+const wsFk = () => req("workspace_id").references(() => workspaces.id, CAS);
+const kbFk = () => req("kb_id").references(() => knowledgeBases.id, CAS);
+const usrFk = () => req("user_id").references(() => users.id, CAS);
+const int0 = (n: string) => integer(n).notNull().default(0);
+const ts = () => ({
+  createdAt: req("created_at"),
+  updatedAt: req("updated_at"),
+});
+
 export const workspaces = sqliteTable("workspaces", {
-  id: text("id").primaryKey(),
-  slug: text("slug").notNull().unique(),
-  name: text("name").notNull(),
+  id: pk(),
+  slug: req("slug").unique(),
+  name: req("name"),
   description: text("description"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
+  ...ts(),
 });
 
 export const users = sqliteTable("users", {
-  id: text("id").primaryKey(),
-  email: text("email").notNull().unique(),
-  name: text("name").notNull(),
+  id: pk(),
+  email: req("email").unique(),
+  name: req("name"),
   avatarUrl: text("avatar_url"),
   passwordHash: text("password_hash"),
-  systemRole: text("system_role").notNull().default("user"),
-  status: text("status").notNull().default("active"),
+  systemRole: req("system_role").default("user"),
+  status: req("status").default("active"),
   lastLoginAt: text("last_login_at"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
+  ...ts(),
 });
 
 export const sessions = sqliteTable(
   "sessions",
   {
-    id: text("id").primaryKey(),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    tokenHash: text("token_hash").notNull().unique(),
-    clientType: text("client_type").notNull().default("web"),
+    id: pk(),
+    userId: usrFk(),
+    tokenHash: req("token_hash").unique(),
+    clientType: req("client_type").default("web"),
     userAgent: text("user_agent"),
     ipAddress: text("ip_address"),
-    expiresAt: text("expires_at").notNull(),
-    lastSeenAt: text("last_seen_at").notNull(),
+    expiresAt: req("expires_at"),
+    lastSeenAt: req("last_seen_at"),
     revokedAt: text("revoked_at"),
-    createdAt: text("created_at").notNull(),
+    createdAt: req("created_at"),
   },
-  (table) => [
-    index("idx_sessions_user_revoked").on(table.userId, table.revokedAt),
-    index("idx_sessions_expires_at").on(table.expiresAt),
+  (t) => [
+    ix("idx_sessions_user_revoked").on(t.userId, t.revokedAt),
+    ix("idx_sessions_expires_at").on(t.expiresAt),
   ],
 );
 
 export const workspaceInvitations = sqliteTable(
   "workspace_invitations",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    email: text("email").notNull(),
-    role: text("role").notNull(),
-    tokenHash: text("token_hash").notNull().unique(),
-    invitedByUserId: text("invited_by_user_id").references(() => users.id, {
-      onDelete: "set null",
-    }),
-    expiresAt: text("expires_at").notNull(),
+    id: pk(),
+    workspaceId: wsFk(),
+    email: req("email"),
+    role: req("role"),
+    tokenHash: req("token_hash").unique(),
+    invitedByUserId: text("invited_by_user_id").references(() => users.id, NUL),
+    expiresAt: req("expires_at"),
     acceptedAt: text("accepted_at"),
     revokedAt: text("revoked_at"),
-    createdAt: text("created_at").notNull(),
+    createdAt: req("created_at"),
   },
-  (table) => [
-    index("idx_workspace_invitations_ws_email").on(
-      table.workspaceId,
-      table.email,
-    ),
-    index("idx_workspace_invitations_expires_at").on(table.expiresAt),
+  (t) => [
+    ix("idx_workspace_invitations_ws_email").on(t.workspaceId, t.email),
+    ix("idx_workspace_invitations_expires_at").on(t.expiresAt),
   ],
 );
 
 export const workspaceMembers = sqliteTable(
   "workspace_members",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    userId: text("user_id").notNull(),
-    email: text("email").notNull(),
+    id: pk(),
+    workspaceId: wsFk(),
+    userId: req("user_id"),
+    email: req("email"),
     name: text("name"),
-    role: text("role").notNull(),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    role: req("role"),
+    ...ts(),
   },
-  (table) => [
-    uniqueIndex("idx_workspace_members_ws_user").on(
-      table.workspaceId,
-      table.userId,
-    ),
-    index("idx_workspace_members_user").on(table.userId),
+  (t) => [
+    uix("idx_workspace_members_ws_user").on(t.workspaceId, t.userId),
+    ix("idx_workspace_members_user").on(t.userId),
   ],
 );
 
 export const apiKeys = sqliteTable("api_keys", {
-  id: text("id").primaryKey(),
-  workspaceId: text("workspace_id")
-    .notNull()
-    .references(() => workspaces.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  prefix: text("prefix").notNull(),
-  keyHash: text("key_hash").notNull().unique(),
-  role: text("role").notNull(),
+  id: pk(),
+  workspaceId: wsFk(),
+  name: req("name"),
+  prefix: req("prefix"),
+  keyHash: req("key_hash").unique(),
+  role: req("role"),
   createdByUserId: text("created_by_user_id"),
   scopesJson: text("scopes_json"),
   allowedKbIdsJson: text("allowed_kb_ids_json"),
-  isGlobalDevKey: integer("is_global_dev_key").notNull().default(0),
+  isGlobalDevKey: int0("is_global_dev_key"),
   lastUsedAt: text("last_used_at"),
   expiresAt: text("expires_at"),
   revokedAt: text("revoked_at"),
-  createdAt: text("created_at").notNull(),
+  createdAt: req("created_at"),
 });
 
 export const knowledgeBases = sqliteTable(
   "knowledge_bases",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    slug: text("slug").notNull(),
-    name: text("name").notNull(),
+    id: pk(),
+    workspaceId: wsFk(),
+    slug: req("slug"),
+    name: req("name"),
     description: text("description"),
-    mode: text("mode").notNull(),
-    language: text("language").notNull(),
+    mode: req("mode"),
+    language: req("language"),
     storagePath: text("storage_path"),
     gitBranch: text("git_branch"),
-    pageCount: integer("page_count").notNull().default(0),
+    pageCount: int0("page_count"),
     qaConfigJson: text("qa_config_json"),
-    protectStablePages: integer("protect_stable_pages").notNull().default(0),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    protectStablePages: int0("protect_stable_pages"),
+    ...ts(),
   },
-  (table) => [
-    uniqueIndex("idx_knowledge_bases_ws_slug").on(
-      table.workspaceId,
-      table.slug,
-    ),
-  ],
+  (t) => [uix("idx_knowledge_bases_ws_slug").on(t.workspaceId, t.slug)],
 );
 
 export const dataSources = sqliteTable(
   "data_sources",
   {
-    id: text("id").primaryKey(),
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    type: text("type").notNull(),
-    name: text("name").notNull(),
+    id: pk(),
+    kbId: kbFk(),
+    type: req("type"),
+    name: req("name"),
     uri: text("uri"),
-    status: text("status").notNull(),
-    configJson: text("config_json").notNull(),
+    status: req("status"),
+    configJson: req("config_json"),
     contentHash: text("content_hash"),
-    metadataJson: text("metadata_json").notNull(),
+    metadataJson: req("metadata_json"),
     lastSyncedAt: text("last_synced_at"),
     error: text("error"),
     externalConnectionId: text("external_connection_id"),
     externalUri: text("external_uri"),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    ...ts(),
   },
-  (table) => [
-    index("idx_data_sources_kb_sha256").on(table.kbId, table.contentHash),
-    index("idx_data_sources_kb_ext_uri").on(table.kbId, table.externalUri),
-    index("idx_data_sources_ext_conn").on(table.externalConnectionId),
+  (t) => [
+    ix("idx_data_sources_kb_sha256").on(t.kbId, t.contentHash),
+    ix("idx_data_sources_kb_ext_uri").on(t.kbId, t.externalUri),
+    ix("idx_data_sources_ext_conn").on(t.externalConnectionId),
   ],
 );
 
 export const sourceChunks = sqliteTable("source_chunks", {
-  id: text("id").primaryKey(),
-  sourceId: text("source_id")
-    .notNull()
-    .references(() => dataSources.id, { onDelete: "cascade" }),
-  kbId: text("kb_id")
-    .notNull()
-    .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+  id: pk(),
+  sourceId: req("source_id").references(() => dataSources.id, CAS),
+  kbId: kbFk(),
   chunkIndex: integer("chunk_index").notNull(),
-  content: text("content").notNull(),
-  metadataJson: text("metadata_json").notNull(),
+  content: req("content"),
+  metadataJson: req("metadata_json"),
 });
 
 export const compileJobs = sqliteTable(
   "compile_jobs",
   {
-    id: text("id").primaryKey(),
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    type: text("type").notNull(),
-    status: text("status").notNull(),
+    id: pk(),
+    kbId: kbFk(),
+    workspaceId: wsFk(),
+    type: req("type"),
+    status: req("status"),
     progress: real("progress").notNull().default(0),
     totalPages: integer("total_pages"),
     completedPages: integer("completed_pages"),
@@ -211,205 +186,172 @@ export const compileJobs = sqliteTable(
     error: text("error"),
     startedAt: text("started_at"),
     finishedAt: text("finished_at"),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    ...ts(),
   },
-  (table) => [
-    index("idx_compile_jobs_status_created").on(table.status, table.createdAt),
-    index("idx_compile_jobs_kb_created").on(table.kbId, table.createdAt),
+  (t) => [
+    ix("idx_compile_jobs_status_created").on(t.status, t.createdAt),
+    ix("idx_compile_jobs_kb_created").on(t.kbId, t.createdAt),
   ],
 );
 
 export const compileJobOptions = sqliteTable("compile_job_options", {
-  jobId: text("job_id")
-    .primaryKey()
-    .references(() => compileJobs.id, { onDelete: "cascade" }),
-  optionsJson: text("options_json").notNull().default("{}"),
+  jobId: pk("job_id").references(() => compileJobs.id, CAS),
+  optionsJson: req("options_json").default("{}"),
 });
 
 export const kbRuns = sqliteTable("kb_runs", {
-  id: text("id").primaryKey(),
-  kbId: text("kb_id")
-    .notNull()
-    .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-  workspaceId: text("workspace_id")
-    .notNull()
-    .references(() => workspaces.id, { onDelete: "cascade" }),
-  mode: text("mode").notNull(),
-  language: text("language").notNull(),
-  status: text("status").notNull(),
-  initialProvenanceJson: text("initial_provenance_json").notNull(),
+  id: pk(),
+  kbId: kbFk(),
+  workspaceId: wsFk(),
+  mode: req("mode"),
+  language: req("language"),
+  status: req("status"),
+  initialProvenanceJson: req("initial_provenance_json"),
   planJson: text("plan_json"),
-  completedPagesJson: text("completed_pages_json").notNull(),
+  completedPagesJson: req("completed_pages_json"),
   summary: text("summary"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
+  ...ts(),
   finishedAt: text("finished_at"),
 });
 
 export const pageClaims = sqliteTable(
   "page_claims",
   {
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    page: text("page").notNull(),
-    claimsJson: text("claims_json").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    kbId: kbFk(),
+    page: req("page"),
+    claimsJson: req("claims_json"),
+    updatedAt: req("updated_at"),
   },
-  (table) => [primaryKey({ columns: [table.kbId, table.page] })],
+  (t) => [primaryKey({ columns: [t.kbId, t.page] })],
 );
 
 export const wikiSections = sqliteTable(
   "wiki_sections",
   {
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    workspaceId: text("workspace_id").notNull(),
-    page: text("page").notNull(),
-    section: text("section").notNull(),
-    ref: text("ref").notNull(),
-    title: text("title").notNull(),
-    heading: text("heading").notNull(),
-    description: text("description").notNull(),
-    identifiers: text("identifiers").notNull(),
-    prose: text("prose").notNull(),
-    sourcePathsJson: text("source_paths_json").notNull(),
-    excerpt: text("excerpt").notNull(),
+    kbId: kbFk(),
+    workspaceId: req("workspace_id"),
+    page: req("page"),
+    section: req("section"),
+    ref: req("ref"),
+    title: req("title"),
+    heading: req("heading"),
+    description: req("description"),
+    identifiers: req("identifiers"),
+    prose: req("prose"),
+    sourcePathsJson: req("source_paths_json"),
+    excerpt: req("excerpt"),
     contentHash: text("content_hash"),
-    updatedAt: text("updated_at").notNull(),
+    updatedAt: req("updated_at"),
   },
-  (table) => [
-    primaryKey({ columns: [table.kbId, table.page, table.section] }),
-    index("idx_wiki_sections_ws_kb").on(table.workspaceId, table.kbId),
-    index("idx_wiki_sections_kb_hash").on(table.kbId, table.contentHash),
+  (t) => [
+    primaryKey({ columns: [t.kbId, t.page, t.section] }),
+    ix("idx_wiki_sections_ws_kb").on(t.workspaceId, t.kbId),
+    ix("idx_wiki_sections_kb_hash").on(t.kbId, t.contentHash),
   ],
 );
 
 export const auditLogs = sqliteTable(
   "audit_logs",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+    id: pk(),
+    workspaceId: wsFk(),
     actorKeyId: text("actor_key_id"),
     actorUserId: text("actor_user_id"),
     actorEmail: text("actor_email"),
-    authType: text("auth_type").notNull().default("api_key"),
-    actorRole: text("actor_role").notNull(),
-    action: text("action").notNull(),
-    resourceType: text("resource_type").notNull(),
+    authType: req("auth_type").default("api_key"),
+    actorRole: req("actor_role"),
+    action: req("action"),
+    resourceType: req("resource_type"),
     resourceId: text("resource_id"),
     requestId: text("request_id"),
     traceId: text("trace_id"),
-    metadataJson: text("metadata_json").notNull().default("{}"),
-    createdAt: text("created_at").notNull(),
+    metadataJson: req("metadata_json").default("{}"),
+    createdAt: req("created_at"),
   },
-  (table) => [
-    index("idx_audit_logs_ws_created").on(table.workspaceId, table.createdAt),
-    index("idx_audit_logs_trace_id").on(table.traceId),
-    index("idx_audit_logs_ws_actor_user").on(
-      table.workspaceId,
-      table.actorUserId,
-    ),
+  (t) => [
+    ix("idx_audit_logs_ws_created").on(t.workspaceId, t.createdAt),
+    ix("idx_audit_logs_trace_id").on(t.traceId),
+    ix("idx_audit_logs_ws_actor_user").on(t.workspaceId, t.actorUserId),
   ],
 );
 
 export const externalSyncConnections = sqliteTable(
   "external_sync_connections",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    name: text("name").notNull(),
-    type: text("type").notNull(),
-    status: text("status").notNull().default("active"),
-    syncMode: text("sync_mode").notNull().default("incremental"),
+    id: pk(),
+    workspaceId: wsFk(),
+    kbId: kbFk(),
+    name: req("name"),
+    type: req("type"),
+    status: req("status").default("active"),
+    syncMode: req("sync_mode").default("incremental"),
     syncSchedule: text("sync_schedule"),
     autoCompile: integer("auto_compile").notNull().default(1),
-    syncDeletions: integer("sync_deletions").notNull().default(0),
-    encryptedConfig: text("encrypted_config").notNull(),
+    syncDeletions: int0("sync_deletions"),
+    encryptedConfig: req("encrypted_config"),
     lastSyncAt: text("last_sync_at"),
     lastSyncStatus: text("last_sync_status"),
     lastSyncCursorJson: text("last_sync_cursor_json"),
     lastSyncSummaryJson: text("last_sync_summary_json"),
     errorMessage: text("error_message"),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    ...ts(),
   },
-  (table) => [
-    index("idx_ext_sync_conn_kb").on(table.kbId, table.createdAt),
-    index("idx_ext_sync_conn_sched").on(table.status, table.syncSchedule),
+  (t) => [
+    ix("idx_ext_sync_conn_kb").on(t.kbId, t.createdAt),
+    ix("idx_ext_sync_conn_sched").on(t.status, t.syncSchedule),
   ],
 );
 
 export const syncRunLogs = sqliteTable(
   "sync_run_logs",
   {
-    id: text("id").primaryKey(),
-    connectionId: text("connection_id")
-      .notNull()
-      .references(() => externalSyncConnections.id, { onDelete: "cascade" }),
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    status: text("status").notNull(),
-    trigger: text("trigger").notNull(),
-    syncMode: text("sync_mode").notNull(),
-    itemsAdded: integer("items_added").notNull().default(0),
-    itemsUpdated: integer("items_updated").notNull().default(0),
-    itemsDeleted: integer("items_deleted").notNull().default(0),
-    itemsSkipped: integer("items_skipped").notNull().default(0),
+    id: pk(),
+    connectionId: req("connection_id").references(
+      () => externalSyncConnections.id,
+      CAS,
+    ),
+    kbId: kbFk(),
+    workspaceId: wsFk(),
+    status: req("status"),
+    trigger: req("trigger"),
+    syncMode: req("sync_mode"),
+    itemsAdded: int0("items_added"),
+    itemsUpdated: int0("items_updated"),
+    itemsDeleted: int0("items_deleted"),
+    itemsSkipped: int0("items_skipped"),
     compileJobId: text("compile_job_id"),
-    driftIssueCount: integer("drift_issue_count").notNull().default(0),
+    driftIssueCount: int0("drift_issue_count"),
     errorMessage: text("error_message"),
     traceId: text("trace_id"),
-    startedAt: text("started_at").notNull(),
+    startedAt: req("started_at"),
     finishedAt: text("finished_at"),
   },
-  (table) => [
-    index("idx_sync_run_logs_conn_started").on(
-      table.connectionId,
-      table.startedAt,
-    ),
-  ],
+  (t) => [ix("idx_sync_run_logs_conn_started").on(t.connectionId, t.startedAt)],
 );
 
 export const chatSessions = sqliteTable(
   "chat_sessions",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+    id: pk(),
+    workspaceId: wsFk(),
     actorKeyId: text("actor_key_id"),
     actorUserId: text("actor_user_id"),
-    title: text("title").notNull(),
-    kbIdsJson: text("kb_ids_json").notNull().default("[]"),
-    activeProfile: text("active_profile").notNull().default("cross-kb"),
-    pinned: integer("pinned").notNull().default(0),
+    title: req("title"),
+    kbIdsJson: req("kb_ids_json").default("[]"),
+    activeProfile: req("active_profile").default("cross-kb"),
+    pinned: int0("pinned"),
     shareToken: text("share_token").unique(),
     shareExpiresAt: text("share_expires_at"),
-    messageCount: integer("message_count").notNull().default(0),
+    messageCount: int0("message_count"),
     lastMessageAt: text("last_message_at"),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    ...ts(),
   },
-  (table) => [
-    index("idx_chat_sessions_ws_pinned_last").on(
-      table.workspaceId,
-      table.pinned,
-      table.lastMessageAt,
-      table.updatedAt,
+  (t) => [
+    ix("idx_chat_sessions_ws_pinned_last").on(
+      t.workspaceId,
+      t.pinned,
+      t.lastMessageAt,
+      t.updatedAt,
     ),
   ],
 );
@@ -417,189 +359,142 @@ export const chatSessions = sqliteTable(
 export const chatMessages = sqliteTable(
   "chat_messages",
   {
-    id: text("id").primaryKey(),
-    sessionId: text("session_id")
-      .notNull()
-      .references(() => chatSessions.id, { onDelete: "cascade" }),
+    id: pk(),
+    sessionId: req("session_id").references(() => chatSessions.id, CAS),
     parentMessageId: text("parent_message_id"),
-    role: text("role").notNull(),
-    partsJson: text("parts_json").notNull().default("[]"),
-    plainText: text("plain_text").notNull().default(""),
+    role: req("role"),
+    partsJson: req("parts_json").default("[]"),
+    plainText: req("plain_text").default(""),
     mode: text("mode"),
     profileUsed: text("profile_used"),
-    citationsJson: text("citations_json").notNull().default("[]"),
+    citationsJson: req("citations_json").default("[]"),
     inputTokens: integer("input_tokens"),
     outputTokens: integer("output_tokens"),
     latencyMs: real("latency_ms"),
     ttftMs: real("ttft_ms"),
-    aborted: integer("aborted").notNull().default(0),
+    aborted: int0("aborted"),
     traceId: text("trace_id"),
-    createdAt: text("created_at").notNull(),
+    createdAt: req("created_at"),
   },
-  (table) => [
-    index("idx_chat_messages_session_created").on(
-      table.sessionId,
-      table.createdAt,
-    ),
-    index("idx_chat_messages_session_parent").on(
-      table.sessionId,
-      table.parentMessageId,
-    ),
+  (t) => [
+    ix("idx_chat_messages_session_created").on(t.sessionId, t.createdAt),
+    ix("idx_chat_messages_session_parent").on(t.sessionId, t.parentMessageId),
   ],
 );
 
 export const chatFeedback = sqliteTable(
   "chat_feedback",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    sessionId: text("session_id")
-      .notNull()
-      .references(() => chatSessions.id, { onDelete: "cascade" }),
-    messageId: text("message_id")
-      .notNull()
-      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    id: pk(),
+    workspaceId: wsFk(),
+    sessionId: req("session_id").references(() => chatSessions.id, CAS),
+    messageId: req("message_id").references(() => chatMessages.id, CAS),
     actorKeyId: text("actor_key_id"),
     actorUserId: text("actor_user_id"),
-    rating: text("rating").notNull(),
-    tagsJson: text("tags_json").notNull().default("[]"),
+    rating: req("rating"),
+    tagsJson: req("tags_json").default("[]"),
     comment: text("comment"),
     targetKbId: text("target_kb_id"),
     targetPage: text("target_page"),
-    governanceStatus: text("governance_status").notNull().default("open"),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    governanceStatus: req("governance_status").default("open"),
+    ...ts(),
   },
-  (table) => [
-    index("idx_chat_feedback_ws_created").on(
-      table.workspaceId,
-      table.createdAt,
-    ),
-    index("idx_chat_feedback_kb_status").on(
-      table.targetKbId,
-      table.governanceStatus,
-    ),
-    index("idx_chat_feedback_message").on(table.messageId),
+  (t) => [
+    ix("idx_chat_feedback_ws_created").on(t.workspaceId, t.createdAt),
+    ix("idx_chat_feedback_kb_status").on(t.targetKbId, t.governanceStatus),
+    ix("idx_chat_feedback_message").on(t.messageId),
   ],
 );
 
 export const kbProposals = sqliteTable(
   "kb_proposals",
   {
-    id: text("id").primaryKey(),
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    path: text("path").notNull(),
-    title: text("title").notNull(),
-    summary: text("summary").notNull().default(""),
-    status: text("status").notNull().default("open"),
+    id: pk(),
+    kbId: kbFk(),
+    workspaceId: wsFk(),
+    path: req("path"),
+    title: req("title"),
+    summary: req("summary").default(""),
+    status: req("status").default("open"),
     baseVersionHash: text("base_version_hash"),
-    proposedMarkdown: text("proposed_markdown").notNull(),
-    diffText: text("diff_text").notNull().default(""),
-    lintWarningsJson: text("lint_warnings_json").notNull().default("[]"),
+    proposedMarkdown: req("proposed_markdown"),
+    diffText: req("diff_text").default(""),
+    lintWarningsJson: req("lint_warnings_json").default("[]"),
     claimOpsJson: text("claim_ops_json"),
     preflightSummaryJson: text("preflight_summary_json"),
     proposerUserId: text("proposer_user_id"),
     proposerEmail: text("proposer_email"),
     proposerKeyId: text("proposer_key_id"),
-    proposerKind: text("proposer_kind").notNull(),
+    proposerKind: req("proposer_kind"),
     reviewerUserId: text("reviewer_user_id"),
     reviewerEmail: text("reviewer_email"),
     reviewNote: text("review_note"),
     appliedCommitSha: text("applied_commit_sha"),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    ...ts(),
     reviewedAt: text("reviewed_at"),
   },
-  (table) => [
-    index("idx_kb_proposals_kb_status_created").on(
-      table.kbId,
-      table.status,
-      table.createdAt,
-    ),
+  (t) => [
+    ix("idx_kb_proposals_kb_status_created").on(t.kbId, t.status, t.createdAt),
   ],
 );
 
 export const kbEmbeddings = sqliteTable(
   "kb_embeddings",
   {
-    id: text("id").primaryKey(),
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    targetKind: text("target_kind").notNull(),
-    targetId: text("target_id").notNull(),
-    pagePath: text("page_path").notNull(),
-    sectionAnchor: text("section_anchor").notNull(),
-    model: text("model").notNull(),
+    id: pk(),
+    kbId: kbFk(),
+    targetKind: req("target_kind"),
+    targetId: req("target_id"),
+    pagePath: req("page_path"),
+    sectionAnchor: req("section_anchor"),
+    model: req("model"),
     dimensions: integer("dimensions").notNull(),
-    contentHash: text("content_hash").notNull(),
+    contentHash: req("content_hash"),
     vectorBlob: blob("vector_blob", { mode: "buffer" }).notNull(),
-    updatedAt: text("updated_at").notNull(),
+    updatedAt: req("updated_at"),
   },
-  (table) => [
-    index("idx_kb_embeddings_kb_model").on(table.kbId, table.model),
-    index("idx_kb_embeddings_kb_page").on(table.kbId, table.pagePath),
+  (t) => [
+    ix("idx_kb_embeddings_kb_model").on(t.kbId, t.model),
+    ix("idx_kb_embeddings_kb_page").on(t.kbId, t.pagePath),
   ],
 );
 
 export const kbFaqs = sqliteTable(
   "kb_faqs",
   {
-    id: text("id").primaryKey(),
-    kbId: text("kb_id")
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    question: text("question").notNull(),
-    similarQuestionsJson: text("similar_questions_json")
-      .notNull()
-      .default("[]"),
-    answer: text("answer").notNull(),
+    id: pk(),
+    kbId: kbFk(),
+    workspaceId: wsFk(),
+    question: req("question"),
+    similarQuestionsJson: req("similar_questions_json").default("[]"),
+    answer: req("answer"),
     sourcePage: text("source_page"),
-    tagsJson: text("tags_json").notNull().default("[]"),
+    tagsJson: req("tags_json").default("[]"),
     enabled: integer("enabled").notNull().default(1),
-    hitCount: integer("hit_count").notNull().default(0),
+    hitCount: int0("hit_count"),
     createdBy: text("created_by"),
-    createdAt: text("created_at").notNull(),
-    updatedAt: text("updated_at").notNull(),
+    ...ts(),
   },
-  (table) => [
-    index("idx_kb_faqs_kb_enabled").on(
-      table.kbId,
-      table.enabled,
-      table.updatedAt,
-    ),
-  ],
+  (t) => [ix("idx_kb_faqs_kb_enabled").on(t.kbId, t.enabled, t.updatedAt)],
 );
 
 export const usageEvents = sqliteTable(
   "usage_events",
   {
-    id: text("id").primaryKey(),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
+    id: pk(),
+    workspaceId: wsFk(),
     kbId: text("kb_id"),
-    kind: text("kind").notNull(),
+    kind: req("kind"),
     model: text("model"),
-    inputTokens: integer("input_tokens").notNull().default(0),
-    outputTokens: integer("output_tokens").notNull().default(0),
-    totalTokens: integer("total_tokens").notNull().default(0),
-    metadataJson: text("metadata_json").notNull().default("{}"),
-    createdAt: text("created_at").notNull(),
+    inputTokens: int0("input_tokens"),
+    outputTokens: int0("output_tokens"),
+    totalTokens: int0("total_tokens"),
+    metadataJson: req("metadata_json").default("{}"),
+    createdAt: req("created_at"),
   },
-  (table) => [
-    index("idx_usage_events_ws_created").on(table.workspaceId, table.createdAt),
-    index("idx_usage_events_kb_created").on(table.kbId, table.createdAt),
+  (t) => [
+    ix("idx_usage_events_ws_created").on(t.workspaceId, t.createdAt),
+    ix("idx_usage_events_kb_created").on(t.kbId, t.createdAt),
   ],
 );
 

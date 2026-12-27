@@ -1,384 +1,247 @@
-import {
-  applyClaimOperations,
-  CODE_CLAIMS_SCHEMA_VERSION,
-  CompositeEvidenceResolver,
-  createMapClaimsPreflightStore,
-  DOCUMENT_EVIDENCE_PREFIX,
-  DocumentEvidenceResolver,
-  EvidenceResourceError,
-  ExternalEvidenceResolver,
-  isExternalEvidenceUri,
-  listWikiConceptPaths,
-  RepositoryEvidenceResolver,
-  runClaimsPreflight,
-  WebEvidenceResolver,
-  type EvidenceResolver,
-  type ResolvedEvidence,
-} from "@okf-kb/okf-core";
-import type {
-  ClaimOperation,
-  GroundingIssue,
-  InspectedClaim,
-  OkfActorEvent,
-  PageClaims,
-} from "@okf-kb/shared";
+import * as Core from "@okf-kb/okf-core";
+import type * as S from "@okf-kb/shared";
 import type { DatabaseStore } from "../db/types.js";
 import type { StorageManager } from "./storage-manager.js";
 
-const DOC_LINE_RANGE_RESOURCE =
-  /^doc:\/\/([^/#]+)#L([1-9]\d*)(?:-L([1-9]\d*))?$/u;
+const LINE_RE = /^doc:\/\/([^/#]+)#L([1-9]\d*)(?:-L([1-9]\d*))?$/u;
+const stripSlash = (p: string) => p.replace(/^\/+/u, "");
+const stripHash = (u: string) => u.replace(/#.*$/u, "");
+type DocRes = {
+  text: string;
+  pages?: Array<{ pageNumber: number; text: string }>;
+  contentHash?: string;
+} | null;
 
-class LineAwareDocumentEvidenceResolver implements EvidenceResolver {
-  private readonly base: DocumentEvidenceResolver;
-  private readonly getDoc: (sourceId: string) => Promise<{
-    text: string;
-    pages?: Array<{ pageNumber: number; text: string }>;
-    contentHash?: string;
-  } | null>;
-
-  constructor(
-    getDoc: (sourceId: string) => Promise<{
-      text: string;
-      pages?: Array<{ pageNumber: number; text: string }>;
-      contentHash?: string;
-    } | null>,
-  ) {
-    this.getDoc = getDoc;
-    this.base = new DocumentEvidenceResolver({ getDocument: getDoc });
-  }
-
-  async resolve(
-    resource: string,
-    previousVersion?: string,
-  ): Promise<ResolvedEvidence | null> {
-    const lineMatch = DOC_LINE_RANGE_RESOURCE.exec(resource);
-    if (!lineMatch) {
-      return this.base.resolve(resource);
-    }
-
-    const sourceId = decodeURIComponent(lineMatch[1]);
-    const startLine = Number(lineMatch[2]);
-    const endLine = Number(lineMatch[3] ?? lineMatch[2]);
-    if (endLine < startLine) {
-      throw new EvidenceResourceError(
-        `Invalid line range in document evidence: ${resource}`,
-      );
-    }
-
-    const doc = await this.getDoc(sourceId);
-    if (!doc) return null;
-
-    const lines = doc.text.split(/\r?\n/u);
-    if (startLine > lines.length) return null;
-    const clampedEnd = Math.min(endLine, lines.length);
-    const slice = lines.slice(startLine - 1, clampedEnd).join("\n");
-    const hash = new Bun.CryptoHasher("sha256").update(slice).digest("hex");
-    const version = `doc-lines-v1:sha256:${hash}`;
-
-    return {
-      evidence: {
-        resource: `doc://${encodeURIComponent(sourceId)}#L${startLine}-L${clampedEnd}`,
-        version:
-          previousVersion && previousVersion === version
-            ? previousVersion
-            : version,
-      },
-      content: slice,
-    };
-  }
+function makeDocResolver(
+  getDoc: (id: string) => Promise<DocRes>,
+): Core.EvidenceResolver {
+  const base = new Core.DocumentEvidenceResolver({ getDocument: getDoc });
+  return {
+    async resolve(res, prev) {
+      const m = LINE_RE.exec(res);
+      if (!m) return base.resolve(res);
+      const id = decodeURIComponent(m[1]!);
+      const [start, end] = [Number(m[2]), Number(m[3] ?? m[2])];
+      if (end < start)
+        throw new Core.EvidenceResourceError(
+          `Invalid line range in document evidence: ${res}`,
+        );
+      const lines = (await getDoc(id))?.text.split(/\r?\n/u);
+      if (!lines || start > lines.length) return null;
+      const clamped = Math.min(end, lines.length);
+      const slice = lines.slice(start - 1, clamped).join("\n");
+      const hash = new Bun.CryptoHasher("sha256").update(slice).digest("hex");
+      const version = `doc-lines-v1:sha256:${hash}`;
+      const resource = `doc://${encodeURIComponent(id)}#L${start}-L${clamped}`;
+      return {
+        evidence: { resource, version: prev === version ? prev : version },
+        content: slice,
+      };
+    },
+  };
 }
 
-class MultiRepositoryEvidenceResolver implements EvidenceResolver {
-  private readonly resolvers: RepositoryEvidenceResolver[];
-
-  constructor(repoRoots: readonly string[]) {
-    this.resolvers = repoRoots.map(
-      (rootDir) => new RepositoryEvidenceResolver({ rootDir }),
-    );
-  }
-
-  async resolve(
-    resource: string,
-    previousVersion?: string,
-  ): Promise<ResolvedEvidence | null> {
-    for (const resolver of this.resolvers) {
-      const resolved = await resolver.resolve(resource, previousVersion);
-      if (resolved) return resolved;
-    }
-    return null;
-  }
-}
+const mapClaim = (
+  c: S.PageClaims["claims"][number],
+  i?: S.GroundingIssue,
+): S.InspectedClaim => ({
+  id: c.id,
+  statement: c.statement,
+  evidence: c.evidence.map((e) => e.resource),
+  ...(i ? { issue: { kind: i.kind, resources: i.resources } } : {}),
+});
 
 export interface InspectedPageClaimsEntry {
   page: string;
   pageVersion: string;
   schemaVersion: number;
-  claims: InspectedClaim[];
-  verification?: OkfActorEvent;
+  claims: S.InspectedClaim[];
+  verification?: S.OkfActorEvent;
 }
 
 export class ClaimsService {
-  private readonly db: DatabaseStore;
-  private readonly storageManager: StorageManager;
+  constructor(
+    private readonly db: DatabaseStore,
+    private readonly sm: StorageManager,
+  ) {}
 
-  constructor(db: DatabaseStore, storageManager: StorageManager) {
-    this.db = db;
-    this.storageManager = storageManager;
-  }
-
-  async createEvidenceResolver(kbId: string): Promise<EvidenceResolver> {
-    const sources = await this.db.listDataSources(kbId);
-    const repoRoots = Array.from(
-      new Set(
-        sources.flatMap((source) =>
-          typeof source.metadata.repoRoot === "string" &&
-          source.metadata.repoRoot.trim().length > 0
-            ? [source.metadata.repoRoot]
-            : [],
-        ),
-      ),
-    );
-
-    const urlSources = new Map<string, string>();
-    const externalSources = new Map<string, string>();
-    for (const source of sources) {
-      if (source.type === "url" && source.uri) {
-        urlSources.set(source.uri.replace(/#.*$/u, ""), source.id);
-      }
-      const candidates = [
-        source.uri,
-        typeof source.metadata.externalUri === "string"
-          ? source.metadata.externalUri
-          : undefined,
-      ];
-      for (const candidate of candidates) {
-        if (!candidate) continue;
-        const clean = candidate.replace(/#.*$/u, "");
-        if (isExternalEvidenceUri(clean)) {
-          externalSources.set(clean, source.id);
-        }
+  async createEvidenceResolver(kbId: string): Promise<Core.EvidenceResolver> {
+    const roots = new Set<string>();
+    const urls = new Map<string, string>();
+    const exts = new Map<string, string>();
+    for (const s of await this.db.listDataSources(kbId)) {
+      const rr = s.metadata.repoRoot;
+      if (typeof rr === "string" && rr.trim()) roots.add(rr);
+      if (s.type === "url" && s.uri) urls.set(stripHash(s.uri), s.id);
+      const ext =
+        typeof s.metadata.externalUri === "string"
+          ? s.metadata.externalUri
+          : "";
+      for (const raw of [s.uri ?? "", ext]) {
+        const clean = stripHash(raw);
+        if (clean && Core.isExternalEvidenceUri(clean)) exts.set(clean, s.id);
       }
     }
-
-    const docResolver = new LineAwareDocumentEvidenceResolver(
-      async (sourceId) => {
-        const stored = await this.storageManager.readSourceDocument(
-          kbId,
-          sourceId,
-        );
-        if (!stored) return null;
-        return {
-          text: stored.markdown,
-          pages: stored.pages.map((page) => ({
-            pageNumber: page.page_number,
-            text: page.text,
-          })),
-          contentHash: stored.contentHash,
-        };
-      },
-    );
-
-    const webResolver = new WebEvidenceResolver({
-      getSnapshot: async (url) => {
-        const normalized = url.replace(/#.*$/u, "");
-        const sourceId = urlSources.get(normalized);
-        if (!sourceId) return null;
-        const stored = await this.storageManager.readSourceDocument(
-          kbId,
-          sourceId,
-        );
-        if (!stored) return null;
-        return {
-          url: normalized,
-          content: stored.markdown,
-          contentHash: stored.contentHash,
-        };
+    const read = (id: string) => this.sm.readSourceDocument(kbId, id);
+    const readMap = async (m: Map<string, string>, raw: string) => {
+      const id = m.get(stripHash(raw));
+      return id ? read(id) : null;
+    };
+    const document = makeDocResolver(async (id) => {
+      const d = await read(id);
+      if (!d) return null;
+      const pages = d.pages.map((p) => ({
+        pageNumber: p.page_number,
+        text: p.text,
+      }));
+      return { text: d.markdown, pages, contentHash: d.contentHash };
+    });
+    const web = new Core.WebEvidenceResolver({
+      getSnapshot: async (u) => {
+        const d = await readMap(urls, u);
+        return d
+          ? {
+              url: stripHash(u),
+              content: d.markdown,
+              contentHash: d.contentHash,
+            }
+          : null;
       },
     });
-
-    const externalResolver = new ExternalEvidenceResolver({
+    const external = new Core.ExternalEvidenceResolver({
       provider: {
-        getExternalResource: async (uri) => {
-          const clean = uri.replace(/#.*$/u, "");
-          const sourceId = externalSources.get(clean);
-          if (!sourceId) return null;
-          const stored = await this.storageManager.readSourceDocument(
-            kbId,
-            sourceId,
-          );
-          if (!stored) return null;
-          return {
-            content: stored.markdown,
-            contentHash: stored.contentHash,
-          };
+        getExternalResource: async (u) => {
+          const d = await readMap(exts, u);
+          return d ? { content: d.markdown, contentHash: d.contentHash } : null;
         },
       },
     });
-
-    return new CompositeEvidenceResolver({
-      document: docResolver,
-      web: webResolver,
-      external: externalResolver,
-      ...(repoRoots.length > 0
-        ? { repository: new MultiRepositoryEvidenceResolver(repoRoots) }
-        : {}),
+    const repos = [...roots].map(
+      (rootDir) => new Core.RepositoryEvidenceResolver({ rootDir }),
+    );
+    const repository: Core.EvidenceResolver | undefined = repos.length
+      ? {
+          async resolve(res, prev) {
+            for (const r of repos) {
+              const hit = await r.resolve(res, prev);
+              if (hit) return hit;
+            }
+            return null;
+          },
+        }
+      : undefined;
+    return new Core.CompositeEvidenceResolver({
+      document,
+      web,
+      external,
+      ...(repository ? { repository } : {}),
     });
   }
 
-  async inspectKbClaims(
+  private async preflight(
     kbId: string,
-    knownPages?: readonly string[],
-  ): Promise<{
-    pages: InspectedPageClaimsEntry[];
-    issues: GroundingIssue[];
-  }> {
-    const existingPages = knownPages
-      ? knownPages.map((p) => p.replace(/^\/+/u, ""))
-      : (
-          await listWikiConceptPaths(
-            this.storageManager.getKbStorage(kbId),
-            "/",
-          )
-        ).map((p) => p.replace(/^\/+/u, ""));
-    const persistedClaims = await this.db.listKbPageClaims(kbId);
-    const resolver = await this.createEvidenceResolver(kbId);
-
-    const preflight = await runClaimsPreflight(
-      createMapClaimsPreflightStore(existingPages, persistedClaims),
-      resolver,
+    pages: string[],
+    map: Map<string, S.PageClaims>,
+  ) {
+    return Core.runClaimsPreflight(
+      Core.createMapClaimsPreflightStore(pages, map),
+      await this.createEvidenceResolver(kbId),
     );
-
-    const issuesByPageAndClaim = new Map<string, GroundingIssue>();
-    for (const issue of preflight.issues) {
-      issuesByPageAndClaim.set(`${issue.page}::${issue.claimId}`, issue);
-    }
-
-    const pages: InspectedPageClaimsEntry[] = [];
-    for (const page of existingPages) {
-      const pageClaims = preflight.persisted.get(page);
-      if (!pageClaims) continue;
-      pages.push({
-        page,
-        pageVersion: pageClaims.pageVersion,
-        schemaVersion: pageClaims.schemaVersion,
-        claims: pageClaims.claims.map((claim) => {
-          const issue = issuesByPageAndClaim.get(`${page}::${claim.id}`);
-          return {
-            id: claim.id,
-            statement: claim.statement,
-            evidence: claim.evidence.map((ev) => ev.resource),
-            ...(issue
-              ? { issue: { kind: issue.kind, resources: issue.resources } }
-              : {}),
-          };
-        }),
-        ...(pageClaims.verification
-          ? { verification: pageClaims.verification }
-          : {}),
-      });
-    }
-
-    return { pages, issues: preflight.issues };
   }
 
-  async inspectPageClaims(
-    kbId: string,
-    pagePath: string,
-  ): Promise<{ claims: InspectedClaim[]; issues: GroundingIssue[] }> {
-    const normalized = pagePath.replace(/^\/+/u, "");
-    const pageClaims = await this.db.getPageClaims(kbId, normalized);
-    if (!pageClaims) {
-      return { claims: [], issues: [] };
-    }
-
-    const resolver = await this.createEvidenceResolver(kbId);
-    const preflight = await runClaimsPreflight(
-      createMapClaimsPreflightStore(
-        [normalized],
-        new Map([[normalized, pageClaims]]),
-      ),
-      resolver,
+  async inspectKbClaims(kbId: string, knownPages?: readonly string[]) {
+    const raw =
+      knownPages ??
+      (await Core.listWikiConceptPaths(this.sm.getKbStorage(kbId), "/"));
+    const existing = raw.map(stripSlash);
+    const pre = await this.preflight(
+      kbId,
+      existing,
+      await this.db.listKbPageClaims(kbId),
     );
-
-    const issueById = new Map(
-      preflight.issues.map((issue) => [issue.claimId, issue]),
+    const byKey = new Map(
+      pre.issues.map((i) => [`${i.page}::${i.claimId}`, i]),
     );
+    const pages = existing.flatMap((page): InspectedPageClaimsEntry[] => {
+      const pc = pre.persisted.get(page);
+      if (!pc) return [];
+      const claims = pc.claims.map((c) =>
+        mapClaim(c, byKey.get(`${page}::${c.id}`)),
+      );
+      const { pageVersion, schemaVersion, verification } = pc;
+      return [
+        {
+          page,
+          pageVersion,
+          schemaVersion,
+          claims,
+          ...(verification ? { verification } : {}),
+        },
+      ];
+    });
+    return { pages, issues: pre.issues };
+  }
 
+  async inspectPageClaims(kbId: string, pagePath: string) {
+    const norm = stripSlash(pagePath);
+    const pc = await this.db.getPageClaims(kbId, norm);
+    if (!pc)
+      return {
+        claims: [] as S.InspectedClaim[],
+        issues: [] as S.GroundingIssue[],
+      };
+    const pre = await this.preflight(kbId, [norm], new Map([[norm, pc]]));
+    const byId = new Map(pre.issues.map((i) => [i.claimId, i]));
     return {
-      claims: pageClaims.claims.map((claim) => {
-        const issue = issueById.get(claim.id);
-        return {
-          id: claim.id,
-          statement: claim.statement,
-          evidence: claim.evidence.map((ev) => ev.resource),
-          ...(issue
-            ? { issue: { kind: issue.kind, resources: issue.resources } }
-            : {}),
-        };
-      }),
-      issues: preflight.issues,
+      claims: pc.claims.map((c) => mapClaim(c, byId.get(c.id))),
+      issues: pre.issues,
     };
   }
 
   async reconcilePageClaims(
     kbId: string,
     pagePath: string,
-    operations: readonly ClaimOperation[],
+    operations: readonly S.ClaimOperation[],
     pageVersion: string,
     actor = "okf-kb/compiler",
-  ): Promise<PageClaims> {
-    const normalized = pagePath.replace(/^\/+/u, "");
-    const existing = await this.db.getPageClaims(kbId, normalized);
-    const resolver = await this.createEvidenceResolver(kbId);
-
-    const nextClaims =
-      operations.length > 0
-        ? await applyClaimOperations({
-            claims: existing?.claims ?? [],
-            operations,
-            resolver,
-          })
-        : (existing?.claims ?? []);
-
-    const record: PageClaims = {
-      schemaVersion: CODE_CLAIMS_SCHEMA_VERSION,
+  ): Promise<S.PageClaims> {
+    const norm = stripSlash(pagePath);
+    const [ex, resolver] = await Promise.all([
+      this.db.getPageClaims(kbId, norm),
+      this.createEvidenceResolver(kbId),
+    ]);
+    const claims = operations.length
+      ? await Core.applyClaimOperations({
+          claims: ex?.claims ?? [],
+          operations,
+          resolver,
+        })
+      : (ex?.claims ?? []);
+    const record: S.PageClaims = {
+      schemaVersion: Core.CODE_CLAIMS_SCHEMA_VERSION,
       pageVersion,
-      claims: nextClaims,
-      verification: {
-        by: actor,
-        at: new Date().toISOString(),
-      },
+      claims,
+      verification: { by: actor, at: new Date().toISOString() },
     };
-    await this.db.upsertPageClaims(kbId, normalized, record);
+    await this.db.upsertPageClaims(kbId, norm, record);
     return record;
   }
 
-  async collectSourceResourcesByPage(
-    kbId: string,
-  ): Promise<Map<string, string[]>> {
-    const allClaims = await this.db.listKbPageClaims(kbId);
+  async collectSourceResourcesByPage(kbId: string) {
     const byPage = new Map<string, string[]>();
-    for (const [page, record] of allClaims) {
-      const resources = Array.from(
-        new Set(
-          record.claims.flatMap((claim) =>
-            claim.evidence.map((ev) =>
-              normalizeResourceForFrontmatterSources(ev.resource),
-            ),
-          ),
+    for (const [page, rec] of await this.db.listKbPageClaims(kbId)) {
+      const res = rec.claims.flatMap((c) =>
+        c.evidence.map((e) =>
+          normalizeResourceForFrontmatterSources(e.resource),
         ),
       );
-      byPage.set(`/${page.replace(/^\/+/u, "")}`, resources);
+      byPage.set(`/${stripSlash(page)}`, [...new Set(res)]);
     }
     return byPage;
   }
 }
 
-export function normalizeResourceForFrontmatterSources(
-  resource: string,
-): string {
-  if (resource.startsWith(DOCUMENT_EVIDENCE_PREFIX)) {
-    return resource.split("#", 1)[0];
-  }
-  return resource;
-}
+export const normalizeResourceForFrontmatterSources = (res: string) =>
+  res.startsWith(Core.DOCUMENT_EVIDENCE_PREFIX)
+    ? (res.split("#", 1)[0] ?? res)
+    : res;

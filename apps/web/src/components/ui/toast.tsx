@@ -14,13 +14,9 @@ export function notifyToast(
   message: string,
   tone: "info" | "success" | "error" = "info",
 ) {
-  if (tone === "success") {
-    appToaster.success(message, { duration: 3400 });
-  } else if (tone === "error") {
-    appToaster.error(message, { duration: 5000 });
-  } else {
-    appToaster.info(message, { duration: 3400 });
-  }
+  if (tone === "success") appToaster.success(message, { duration: 3400 });
+  else if (tone === "error") appToaster.error(message, { duration: 5000 });
+  else appToaster.info(message, { duration: 3400 });
 }
 
 export function Toaster() {

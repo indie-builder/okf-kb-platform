@@ -7,45 +7,44 @@ export interface BodySizeGuardOptions {
   maxUploadBytes: number;
 }
 
+export interface RequestTimeoutOptions {
+  timeoutMs: number;
+}
+
+const STREAM_EXEMPT = new Set(["/api/v1/ask", "/api/v1/chat", "/mcp"]);
+
 export function createBodySizeLimitMiddleware(
   options: BodySizeGuardOptions,
 ): MiddlewareHandler<{ Variables: AppVariables }> {
   return async (c, next) => {
-    const method = c.req.method.toUpperCase();
-    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
-      await next();
-      return;
-    }
-
-    const contentType = (c.req.header("content-type") ?? "").toLowerCase();
-    const isMultipart = contentType.includes("multipart/form-data");
-    const limit = isMultipart
+    const m = c.req.method.toUpperCase();
+    if (m === "GET" || m === "HEAD" || m === "OPTIONS") return next();
+    const limit = (c.req.header("content-type") ?? "")
+      .toLowerCase()
+      .includes("multipart/form-data")
       ? options.maxUploadBytes
       : options.maxJsonBodyBytes;
-
-    const rawLength = c.req.header("content-length");
-    if (rawLength !== undefined) {
-      const declared = Number(rawLength);
-      if (Number.isFinite(declared) && declared > limit) {
-        throw payloadTooLarge(
-          `Request body exceeds maximum allowed size (${limit} bytes).`,
-        );
-      }
-    } else if (c.req.raw.body) {
-      const cloned = c.req.raw.clone();
-      const reader = cloned.body?.getReader();
+    const fail = () =>
+      payloadTooLarge(
+        `Request body exceeds maximum allowed size (${limit} bytes).`,
+      );
+    const rawLen = c.req.header("content-length");
+    if (rawLen !== undefined) {
+      if (Number.isFinite(Number(rawLen)) && Number(rawLen) > limit)
+        throw fail();
+    } else {
+      const reader = c.req.raw.body
+        ? c.req.raw.clone().body?.getReader()
+        : null;
       if (reader) {
-        let observed = 0;
+        let seen = 0;
         try {
           for (;;) {
             const chunk = await reader.read();
             if (chunk.done) break;
-            observed += chunk.value.byteLength;
-            if (observed > limit) {
+            if ((seen += chunk.value.byteLength) > limit) {
               await reader.cancel();
-              throw payloadTooLarge(
-                `Request body exceeds maximum allowed size (${limit} bytes).`,
-              );
+              throw fail();
             }
           }
         } finally {
@@ -53,41 +52,29 @@ export function createBodySizeLimitMiddleware(
         }
       }
     }
-
-    await next();
+    return next();
   };
-}
-
-export interface RequestTimeoutOptions {
-  timeoutMs: number;
 }
 
 export function createRequestTimeoutMiddleware(
   options: RequestTimeoutOptions,
 ): MiddlewareHandler<{ Variables: AppVariables }> {
   return async (c, next) => {
-    if (
-      options.timeoutMs <= 0 ||
-      c.req.path === "/api/v1/ask" ||
-      c.req.path === "/api/v1/chat" ||
-      c.req.path === "/mcp"
-    ) {
-      await next();
-      return;
-    }
-
+    if (options.timeoutMs <= 0 || STREAM_EXEMPT.has(c.req.path)) return next();
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       await Promise.race([
         next(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(
-              gatewayTimeout(
-                `Request exceeded timeout of ${options.timeoutMs}ms.`,
+          timer = setTimeout(
+            () =>
+              reject(
+                gatewayTimeout(
+                  `Request exceeded timeout of ${options.timeoutMs}ms.`,
+                ),
               ),
-            );
-          }, options.timeoutMs);
+            options.timeoutMs,
+          );
         }),
       ]);
     } finally {

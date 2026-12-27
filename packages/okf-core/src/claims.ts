@@ -1,26 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type {
   Claim,
   ClaimEvidence,
   ClaimOperation,
   GroundingIssue,
-  GroundingIssueKind,
   PageClaims,
   ProposedClaimEvidence,
 } from "@okf-kb/shared";
-
-export type {
-  Claim,
-  ClaimEvidence,
-  ClaimOperation,
-  GroundingIssue,
-  GroundingIssueKind,
-  PageClaims,
-  ProposedClaimEvidence,
-};
-
+import * as FM from "./frontmatter.js";
+import { isMissing, type OkfStorageBackend } from "./storage.js";
 export const CODE_CLAIMS_SCHEMA_VERSION = 1;
 export const REPOSITORY_EVIDENCE_PREFIX = "repo://";
 export const DOCUMENT_EVIDENCE_PREFIX = "doc://";
@@ -31,1585 +22,803 @@ export const BUILTIN_EXTERNAL_EVIDENCE_SCHEMES = [
   "feishu",
   "lark",
 ] as const;
-
-const CORE_EVIDENCE_SCHEMES = new Set(["repo", "doc", "web"]);
-const EXTERNAL_URI_SCHEME_PATTERN = /^([a-z][a-z0-9+.-]*):\/\//iu;
-
-const RANGE_CONTEXT_LINE_COUNT = 3;
-const LINE_RANGE_VERSION_PREFIX = "repo-lines-v1:sha256:";
-const LINE_RANGE_VERSION_METADATA_FIELD_COUNT = 7;
-
+const RP = REPOSITORY_EVIDENCE_PREFIX;
+const DP = DOCUMENT_EVIDENCE_PREFIX;
+const WP = WEB_EVIDENCE_PREFIX;
+const CORE = new Set(["repo", "doc", "web"]);
+const EXT_RE = /^([a-z][a-z0-9+.-]*):\/\//iu;
+const LINE_RE = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u;
+const SHA_RE = /^[0-9a-f]{64}$/u;
+const CTX = 3;
+const LINE_PRE = "repo-lines-v1:sha256:";
+const MANAGED = ["okf-source-", "openwiki-source-"];
 export class ClaimsError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ClaimsError";
-  }
+  override name = "ClaimsError";
 }
-
 export class EvidenceResourceError extends ClaimsError {
-  constructor(message: string) {
-    super(message);
-    this.name = "EvidenceResourceError";
-  }
+  override name = "EvidenceResourceError";
 }
-
 export class EvidenceResolutionError extends ClaimsError {
-  constructor(message: string) {
-    super(message);
-    this.name = "EvidenceResolutionError";
-  }
+  override name = "EvidenceResolutionError";
 }
-
 export class EvidenceSecurityError extends EvidenceResolutionError {
-  constructor(message: string) {
-    super(message);
-    this.name = "EvidenceSecurityError";
-  }
+  override name = "EvidenceSecurityError";
 }
-
 export class ClaimSessionError extends ClaimsError {
-  constructor(message: string) {
-    super(message);
-    this.name = "ClaimSessionError";
-  }
+  override name = "ClaimSessionError";
 }
-
-export interface ResolvedEvidence {
-  evidence: ClaimEvidence;
-  content: string;
-}
-
-export interface EvidenceResolver {
-  resolve(
-    resource: string,
-    previousVersion?: string,
-  ): Promise<ResolvedEvidence | null>;
-}
-
-export interface RepositoryLineRange {
-  startLine: number;
-  endLine: number;
-}
-
-export interface RepositoryEvidenceResource {
+export type ClaimEvidenceResources = ReadonlyMap<string, readonly string[]>;
+export type ResolvedEvidence = { evidence: ClaimEvidence; content: string };
+export type EvidenceResolver = {
+  resolve(r: string, prev?: string): Promise<ResolvedEvidence | null>;
+};
+export type RepositoryLineRange = { startLine: number; endLine: number };
+export type RepositoryEvidenceResource = {
   path: string;
   range?: RepositoryLineRange;
-}
-
-export interface DocumentEvidenceResource {
+};
+export type DocumentEvidenceResource = {
   sourceId: string;
   pageNumber?: number;
-}
-
-export interface DocumentSourcePage {
-  pageNumber: number;
-  text: string;
-}
-
-export interface DocumentSourceContent {
+};
+export type DocumentSourcePage = { pageNumber: number; text: string };
+export type DocumentSourceContent = {
   text: string;
   pages?: readonly DocumentSourcePage[];
   contentHash?: string;
-}
-
-export interface DocumentSourceProvider {
-  getDocument(sourceId: string): Promise<DocumentSourceContent | null>;
-}
-
-export interface WebEvidenceResource {
-  url: string;
-}
-
-export interface WebSnapshotContent {
+};
+export type DocumentSourceProvider = {
+  getDocument(id: string): Promise<DocumentSourceContent | null>;
+};
+export type WebEvidenceResource = { url: string };
+export type WebSnapshotContent = {
   url: string;
   content: string;
   contentHash?: string;
-}
-
-export interface WebSnapshotProvider {
+};
+export type WebSnapshotProvider = {
   getSnapshot(url: string): Promise<WebSnapshotContent | null>;
-}
-
-export interface ExternalEvidenceResource {
+};
+export type ExternalEvidenceResource = {
   scheme: string;
   locator: string;
   fragment?: string;
   uri: string;
-}
-
-export interface ExternalEvidenceContent {
+};
+export type ExternalEvidenceContent = {
   content: string;
   contentHash?: string;
   sourceVersion?: string;
-}
-
-export interface ExternalSourceProvider {
+};
+export type ExternalSourceProvider = {
   getExternalResource(
     uri: string,
     parsed: ExternalEvidenceResource,
   ): Promise<ExternalEvidenceContent | null>;
-}
-
-export interface ExternalEvidenceResolverOptions {
+};
+export type ExternalEvidenceResolverOptions = {
   provider: ExternalSourceProvider;
   allowedSchemes?: readonly string[];
-}
-
-export interface RepositoryEvidenceResolverOptions {
+};
+export type RepositoryEvidenceResolverOptions = {
   rootDir: string;
-  isIgnored?: (relativePath: string) => boolean;
-}
-
-export interface CompositeEvidenceResolverOptions {
+  isIgnored?: (p: string) => boolean;
+};
+export type CompositeEvidenceResolverOptions = {
   repository?: EvidenceResolver;
   document?: EvidenceResolver;
   web?: EvidenceResolver;
   external?: EvidenceResolver;
   customResolvers?: ReadonlyMap<string, EvidenceResolver>;
-}
-
-export interface ApplyClaimOperationsInput {
+};
+export type ApplyClaimOperationsInput = {
   claims: readonly Claim[];
   operations: readonly ClaimOperation[];
   resolver: EvidenceResolver;
   createClaimId?: () => string;
-}
-
-export interface ClaimsPreflightStore {
+};
+export type ClaimsPreflightStore = {
   discoverPages(): Promise<string[]>;
   discoverClaimPages(): Promise<string[]>;
   loadPageClaims(page: string): Promise<PageClaims | null>;
-}
-
-export interface ClaimsPreflightResult {
+};
+export type ClaimsPreflightResult = {
   issues: GroundingIssue[];
   persisted: Map<string, PageClaims>;
   orphanPages: string[];
+};
+type Span = [number, number];
+function rErr(m: string): never {
+  throw new EvidenceResourceError(m);
 }
-
-interface LineRangeVersionMetadata {
-  selectedLineCount: number;
-  firstSelectedLineHash: string;
-  lastSelectedLineHash: string;
-  precedingContextLineCount: number;
-  precedingContextHash: string;
-  followingContextLineCount: number;
-  followingContextHash: string;
+function sErr(m: string): never {
+  throw new EvidenceSecurityError(m);
 }
-
-interface ParsedLineRangeVersion {
-  contentHash: string;
-  metadata: LineRangeVersionMetadata;
+function cErr(m: string): never {
+  throw new ClaimSessionError(m);
 }
-
-interface SourceLineSpan {
-  startIndex: number;
-  endIndexExclusive: number;
-}
-
-interface ResolveLineRangeEvidenceInput {
-  resource: string;
-  source: string;
-  startLine: number;
-  endLine: number;
-  previousVersion?: string;
-}
-
-export function formatRepositoryEvidenceResource(
-  resource: RepositoryEvidenceResource,
-): string {
-  let encodedPath: string;
-  try {
-    encodedPath = resource.path
-      .split("/")
-      .map((segment) => encodeURIComponent(segment))
-      .join("/");
-  } catch {
-    throw new EvidenceResourceError(
-      "Repository evidence contains an invalid Unicode sequence.",
-    );
-  }
-  const fragment =
-    resource.range === undefined ? undefined : formatLineRange(resource.range);
-  const formatted = `${REPOSITORY_EVIDENCE_PREFIX}${encodedPath}${
-    fragment === undefined ? "" : `#${fragment}`
-  }`;
-  const parsed = parseRepositoryEvidenceResource(formatted);
-  if (
-    parsed.path !== resource.path ||
-    !areLineRangesEqual(parsed.range, resource.range)
-  ) {
-    throw new EvidenceResourceError(
-      `Repository evidence is not normalized: ${formatted}`,
-    );
-  }
-  return formatted;
-}
-
-export function parseRepositoryEvidenceResource(
+const mkEv = (
   resource: string,
-): RepositoryEvidenceResource {
-  if (!resource.startsWith(REPOSITORY_EVIDENCE_PREFIX)) {
-    throw new EvidenceResourceError(
-      `Unsupported repository evidence resource: ${resource}`,
-    );
+  version: string,
+  content: string,
+): ResolvedEvidence => ({ evidence: { resource, version }, content });
+const hasCtrl = (v: string) => {
+  for (let i = 0; i < v.length; i += 1)
+    if (v.charCodeAt(i) <= 31 || v.charCodeAt(i) === 127) return true;
+  return false;
+};
+const inside = (root: string, cand: string) => {
+  const rel = path.relative(root, cand);
+  return (
+    rel.length > 0 &&
+    rel !== ".." &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
+};
+const noDup = (s: Set<string>, k: string, m: string) => {
+  if (s.has(k)) cErr(m);
+  s.add(k);
+};
+const canon = (v: string, lbl: string) => {
+  if (!v.trim()) cErr(`${lbl} cannot be empty.`);
+  if (v !== v.trim()) cErr(`${lbl} cannot contain surrounding whitespace.`);
+};
+const canonEv = (e: ClaimEvidence, pfx: string) => {
+  canon(e.resource, `${pfx} evidence resource`);
+  canon(e.version, `${pfx} evidence version`);
+};
+function parseUri(res: string, pre: string, dec: boolean, lbl: string) {
+  if (!res.startsWith(pre)) rErr(`Unsupported ${lbl.toLowerCase()}: ${res}`);
+  const b = res.slice(pre.length);
+  const idx = b.indexOf("#");
+  let main = idx === -1 ? b : b.slice(0, idx);
+  let frag = idx === -1 ? undefined : b.slice(idx + 1);
+  if (frag?.includes("#"))
+    rErr(`${lbl} contains an unescaped fragment delimiter: ${res}`);
+  if (dec) {
+    try {
+      main = decodeURIComponent(main);
+      frag = frag === undefined ? undefined : decodeURIComponent(frag);
+    } catch {
+      rErr(`${lbl} contains invalid percent encoding: ${res}`);
+    }
   }
-
-  const body = resource.slice(REPOSITORY_EVIDENCE_PREFIX.length);
-  const fragmentIndex = body.indexOf("#");
-  const encodedPath =
-    fragmentIndex === -1 ? body : body.slice(0, fragmentIndex);
-  const encodedFragment =
-    fragmentIndex === -1 ? undefined : body.slice(fragmentIndex + 1);
-  if (encodedFragment?.includes("#")) {
-    throw new EvidenceResourceError(
-      `Evidence resource contains an unescaped fragment delimiter: ${resource}`,
-    );
-  }
-
-  let decodedPath: string;
-  let decodedFragment: string | undefined;
+  if (hasCtrl(main) || (frag !== undefined && hasCtrl(frag)))
+    rErr(`${lbl} contains a control character: ${res}`);
+  return { main, frag };
+}
+export function formatRepositoryEvidenceResource(
+  r: RepositoryEvidenceResource,
+): string {
+  let enc = "";
   try {
-    decodedPath = decodeURIComponent(encodedPath);
-    decodedFragment =
-      encodedFragment === undefined
-        ? undefined
-        : decodeURIComponent(encodedFragment);
+    enc = r.path.split("/").map(encodeURIComponent).join("/");
   } catch {
-    throw new EvidenceResourceError(
-      `Evidence resource contains invalid percent encoding: ${resource}`,
-    );
+    rErr("Repository evidence contains an invalid Unicode sequence.");
   }
-
+  let frag = "";
+  if (r.range) {
+    const { startLine: a, endLine: b } = r.range;
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 1 || b < a)
+      rErr("Repository evidence line range is invalid.");
+    frag = `#L${a}-L${b}`;
+  }
+  const f = `${RP}${enc}${frag}`;
+  const p = parseRepositoryEvidenceResource(f);
   if (
-    containsControlCharacter(decodedPath) ||
-    (decodedFragment !== undefined && containsControlCharacter(decodedFragment))
-  ) {
-    throw new EvidenceResourceError(
-      `Evidence resource contains a control character: ${resource}`,
-    );
-  }
-
-  const normalized = path.posix
-    .normalize(decodedPath.replace(/\\/gu, "/"))
+    p.path !== r.path ||
+    p.range?.startLine !== r.range?.startLine ||
+    p.range?.endLine !== r.range?.endLine
+  )
+    rErr(`Repository evidence is not normalized: ${f}`);
+  return f;
+}
+export function parseRepositoryEvidenceResource(
+  res: string,
+): RepositoryEvidenceResource {
+  const { main, frag } = parseUri(
+    res,
+    RP,
+    true,
+    "Repository evidence resource",
+  );
+  const norm = path.posix
+    .normalize(main.replace(/\\/gu, "/"))
     .replace(/^\.\//u, "");
   if (
-    normalized.length === 0 ||
-    normalized === "." ||
-    normalized.startsWith("../") ||
-    path.posix.isAbsolute(normalized) ||
-    /^[a-z]:\//iu.test(normalized)
-  ) {
-    throw new EvidenceResourceError(
-      `Evidence path must remain inside the repository: ${resource}`,
+    !norm ||
+    norm === "." ||
+    norm.startsWith("../") ||
+    path.posix.isAbsolute(norm) ||
+    /^[a-z]:\//iu.test(norm)
+  )
+    rErr(`Evidence path must remain inside the repository: ${res}`);
+  if (/^(?:\.git|openwiki)(?:\/|$)/iu.test(norm))
+    rErr(
+      `Evidence cannot reference Git metadata or generated wiki output: ${res}`,
     );
-  }
-  const normalizedLower = normalized.toLowerCase();
-  if (
-    normalizedLower === ".git" ||
-    normalizedLower.startsWith(".git/") ||
-    normalizedLower === "openwiki" ||
-    normalizedLower.startsWith("openwiki/")
-  ) {
-    throw new EvidenceResourceError(
-      `Evidence cannot reference Git metadata or generated wiki output: ${resource}`,
-    );
-  }
-
-  const range =
-    decodedFragment === undefined
-      ? undefined
-      : parseLineRange(decodedFragment, resource);
-
-  return {
-    path: normalized,
-    ...(range === undefined ? {} : { range }),
-  };
+  if (frag === undefined) return { path: norm };
+  const m = LINE_RE.exec(frag);
+  if (!m)
+    rErr(`Evidence fragment must be a line range such as #L10-L24: ${res}`);
+  const [a, b] = [+m[1]!, +(m[2] ?? m[1]!)];
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b))
+    rErr(`Evidence line range exceeds the supported integer range: ${res}`);
+  if (b < a) rErr(`Evidence line range must end at or after its start: ${res}`);
+  return { path: norm, range: { startLine: a, endLine: b } };
 }
-
 export function parseDocumentEvidenceResource(
-  resource: string,
+  res: string,
 ): DocumentEvidenceResource {
-  if (!resource.startsWith(DOCUMENT_EVIDENCE_PREFIX)) {
-    throw new EvidenceResourceError(
-      `Unsupported document evidence resource: ${resource}`,
-    );
-  }
-
-  const body = resource.slice(DOCUMENT_EVIDENCE_PREFIX.length);
-  const fragmentIndex = body.indexOf("#");
-  const encodedSourceId =
-    fragmentIndex === -1 ? body : body.slice(0, fragmentIndex);
-  const encodedFragment =
-    fragmentIndex === -1 ? undefined : body.slice(fragmentIndex + 1);
-  if (encodedFragment?.includes("#")) {
-    throw new EvidenceResourceError(
-      `Document evidence contains an unescaped fragment delimiter: ${resource}`,
-    );
-  }
-
-  let sourceId: string;
-  let decodedFragment: string | undefined;
-  try {
-    sourceId = decodeURIComponent(encodedSourceId).trim();
-    decodedFragment =
-      encodedFragment === undefined
-        ? undefined
-        : decodeURIComponent(encodedFragment).trim();
-  } catch {
-    throw new EvidenceResourceError(
-      `Document evidence contains invalid percent encoding: ${resource}`,
-    );
-  }
-
+  const { main, frag } = parseUri(res, DP, true, "Document evidence resource");
+  const sourceId = main.trim();
   if (
     !sourceId ||
-    sourceId.includes("/") ||
-    sourceId.includes("\\") ||
+    /[/\\]/u.test(sourceId) ||
     sourceId === "." ||
-    sourceId === ".." ||
-    containsControlCharacter(sourceId)
-  ) {
-    throw new EvidenceResourceError(
-      `Document evidence sourceId is invalid: ${resource}`,
-    );
-  }
-
-  if (decodedFragment === undefined) {
-    return { sourceId };
-  }
-
-  const match = /^page-([1-9]\d*)$/u.exec(decodedFragment);
-  if (!match) {
-    throw new EvidenceResourceError(
-      `Document evidence fragment must match #page-N: ${resource}`,
-    );
-  }
-  const pageNumber = Number(match[1]);
-  if (!Number.isSafeInteger(pageNumber)) {
-    throw new EvidenceResourceError(
-      `Document evidence page number exceeds safe integer bounds: ${resource}`,
-    );
-  }
+    sourceId === ".."
+  )
+    rErr(`Document evidence sourceId is invalid: ${res}`);
+  if (frag === undefined) return { sourceId };
+  const m = /^page-([1-9]\d*)$/u.exec(frag.trim());
+  if (!m) rErr(`Document evidence fragment must match #page-N: ${res}`);
+  const pageNumber = +m[1]!;
+  if (!Number.isSafeInteger(pageNumber))
+    rErr(`Document evidence page number exceeds safe integer bounds: ${res}`);
   return { sourceId, pageNumber };
 }
-
 export function formatDocumentEvidenceResource(
-  resource: DocumentEvidenceResource,
+  r: DocumentEvidenceResource,
 ): string {
-  const encodedId = encodeURIComponent(resource.sourceId);
-  const formatted =
-    resource.pageNumber === undefined
-      ? `${DOCUMENT_EVIDENCE_PREFIX}${encodedId}`
-      : `${DOCUMENT_EVIDENCE_PREFIX}${encodedId}#page-${resource.pageNumber}`;
-  parseDocumentEvidenceResource(formatted);
-  return formatted;
+  const f = `${DP}${encodeURIComponent(r.sourceId)}${r.pageNumber === undefined ? "" : `#page-${r.pageNumber}`}`;
+  parseDocumentEvidenceResource(f);
+  return f;
 }
-
-export function parseWebEvidenceResource(
-  resource: string,
-): WebEvidenceResource {
-  if (!resource.startsWith(WEB_EVIDENCE_PREFIX)) {
-    throw new EvidenceResourceError(
-      `Unsupported web evidence resource: ${resource}`,
-    );
-  }
-
-  const rawTarget = resource.slice(WEB_EVIDENCE_PREFIX.length).trim();
-  if (!rawTarget || containsControlCharacter(rawTarget)) {
-    throw new EvidenceResourceError(`Web evidence URL is invalid: ${resource}`);
-  }
-
-  const candidate = /^https?:\/\//iu.test(rawTarget)
-    ? rawTarget
-    : `https://${rawTarget}`;
-
-  let parsed: URL;
+export function parseWebEvidenceResource(res: string): WebEvidenceResource {
+  if (!res.startsWith(WP)) rErr(`Unsupported web evidence resource: ${res}`);
+  const raw = res.slice(WP.length).trim();
+  if (!raw || hasCtrl(raw)) rErr(`Web evidence URL is invalid: ${res}`);
+  let u!: URL;
   try {
-    parsed = new URL(candidate);
+    u = new URL(/^https?:\/\//iu.test(raw) ? raw : `https://${raw}`);
   } catch {
-    throw new EvidenceResourceError(
-      `Web evidence URL is malformed: ${resource}`,
-    );
+    rErr(`Web evidence URL is malformed: ${res}`);
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new EvidenceResourceError(
-      `Web evidence only supports http and https URLs: ${resource}`,
-    );
-  }
-  parsed.hash = "";
-  return { url: parsed.toString() };
+  if (u.protocol !== "http:" && u.protocol !== "https:")
+    rErr(`Web evidence only supports http and https URLs: ${res}`);
+  u.hash = "";
+  return { url: u.toString() };
 }
-
-export function formatWebEvidenceResource(
-  resource: WebEvidenceResource,
-): string {
-  const parsed = parseWebEvidenceResource(
-    `${WEB_EVIDENCE_PREFIX}${resource.url}`,
-  );
-  return `${WEB_EVIDENCE_PREFIX}${parsed.url}`;
-}
-
-export function isExternalEvidenceUri(
-  resource: string,
-  allowedSchemes?: ReadonlySet<string>,
-): boolean {
-  const match = EXTERNAL_URI_SCHEME_PATTERN.exec(resource);
-  if (!match) return false;
-  const scheme = match[1].toLowerCase();
-  if (CORE_EVIDENCE_SCHEMES.has(scheme)) return false;
-  return allowedSchemes ? allowedSchemes.has(scheme) : true;
-}
-
+export const formatWebEvidenceResource = (r: WebEvidenceResource) =>
+  `${WP}${parseWebEvidenceResource(`${WP}${r.url}`).url}`;
+export const isExternalEvidenceUri = (
+  res: string,
+  allowed?: ReadonlySet<string>,
+) => {
+  const s = EXT_RE.exec(res)?.[1]?.toLowerCase();
+  return Boolean(s && !CORE.has(s) && (!allowed || allowed.has(s)));
+};
 export function parseExternalEvidenceResource(
-  resource: string,
-  options?: { allowedSchemes?: ReadonlySet<string> },
+  res: string,
+  o?: { allowedSchemes?: ReadonlySet<string> },
 ): ExternalEvidenceResource {
-  const match = EXTERNAL_URI_SCHEME_PATTERN.exec(resource);
-  if (!match) {
-    throw new EvidenceResourceError(
-      `Unsupported external evidence resource: ${resource}`,
+  const m = EXT_RE.exec(res);
+  if (!m) rErr(`Unsupported external evidence resource: ${res}`);
+  const scheme = m[1]!.toLowerCase();
+  if (CORE.has(scheme))
+    rErr(
+      `Core evidence scheme "${scheme}://" cannot be parsed as an external resource: ${res}`,
     );
-  }
-  const scheme = match[1].toLowerCase();
-  if (CORE_EVIDENCE_SCHEMES.has(scheme)) {
-    throw new EvidenceResourceError(
-      `Core evidence scheme "${scheme}://" cannot be parsed as an external resource: ${resource}`,
-    );
-  }
-  if (options?.allowedSchemes && !options.allowedSchemes.has(scheme)) {
-    throw new EvidenceResourceError(
-      `External evidence scheme "${scheme}://" is not allowed: ${resource}`,
-    );
-  }
-
-  const body = resource.slice(match[0].length);
-  const fragmentIndex = body.indexOf("#");
-  const locator = (
-    fragmentIndex === -1 ? body : body.slice(0, fragmentIndex)
-  ).trim();
-  const fragment =
-    fragmentIndex === -1 ? undefined : body.slice(fragmentIndex + 1).trim();
-
-  if (fragment?.includes("#")) {
-    throw new EvidenceResourceError(
-      `External evidence contains an unescaped fragment delimiter: ${resource}`,
-    );
-  }
-  if (
-    !locator ||
-    containsControlCharacter(locator) ||
-    (fragment !== undefined && containsControlCharacter(fragment))
-  ) {
-    throw new EvidenceResourceError(
-      `External evidence locator or fragment is invalid: ${resource}`,
-    );
-  }
-
-  const normalizedFragment =
-    fragment && fragment.length > 0 ? fragment : undefined;
-  const uri = normalizedFragment
-    ? `${scheme}://${locator}#${normalizedFragment}`
-    : `${scheme}://${locator}`;
-
+  if (o?.allowedSchemes && !o.allowedSchemes.has(scheme))
+    rErr(`External evidence scheme "${scheme}://" is not allowed: ${res}`);
+  const { main, frag: rf } = parseUri(res, m[0], false, "External evidence");
+  const locator = main.trim();
+  const frag = rf?.trim() || undefined;
+  if (!locator)
+    rErr(`External evidence locator or fragment is invalid: ${res}`);
   return {
     scheme,
     locator,
-    ...(normalizedFragment ? { fragment: normalizedFragment } : {}),
-    uri,
+    ...(frag ? { fragment: frag } : {}),
+    uri: `${scheme}://${locator}${frag ? `#${frag}` : ""}`,
   };
 }
-
-export function formatExternalEvidenceResource(resource: {
+export const formatExternalEvidenceResource = (r: {
   scheme: string;
   locator: string;
   fragment?: string;
-}): string {
-  const raw = resource.fragment
-    ? `${resource.scheme.toLowerCase()}://${resource.locator}#${resource.fragment}`
-    : `${resource.scheme.toLowerCase()}://${resource.locator}`;
-  return parseExternalEvidenceResource(raw).uri;
+}) =>
+  parseExternalEvidenceResource(
+    `${r.scheme.toLowerCase()}://${r.locator}${r.fragment ? `#${r.fragment}` : ""}`,
+  ).uri;
+export function toPageLevelEvidenceResource(r: string): string {
+  if (r.startsWith(RP))
+    return formatRepositoryEvidenceResource({
+      path: parseRepositoryEvidenceResource(r).path,
+    });
+  if (r.startsWith(DP))
+    return formatDocumentEvidenceResource({
+      sourceId: parseDocumentEvidenceResource(r).sourceId,
+    });
+  if (r.startsWith(WP))
+    return formatWebEvidenceResource(parseWebEvidenceResource(r));
+  if (isExternalEvidenceUri(r)) {
+    const p = parseExternalEvidenceResource(r);
+    return `${p.scheme}://${p.locator}`;
+  }
+  return r.split("#", 1)[0]!;
 }
-
+export async function synchronizeClaimSources(
+  b: OkfStorageBackend,
+  byPage: ClaimEvidenceResources,
+  rootPath = "/",
+): Promise<void> {
+  const concepts = new Set(await FM.listWikiConceptPaths(b, rootPath));
+  for (const p of [...byPage.keys()].sort(FM.cmp)) {
+    if (!concepts.has(p)) continue;
+    const c = await b.read(p);
+    const rep = FM.repairOkfFrontmatter(c, p).content;
+    const cur = FM.asRecArr(FM.parseFrontmatterFields(rep)?.sources).filter(
+      (e) => FM.isNonEmpty(e.resource),
+    );
+    const kept = cur.filter(
+      (e) =>
+        typeof e.id !== "string" ||
+        !MANAGED.some((x) => (e.id as string).startsWith(x)),
+    );
+    const seen = new Set(kept.map((e) => e.resource));
+    const next = [
+      ...kept,
+      ...[...new Set((byPage.get(p) ?? []).map(toPageLevelEvidenceResource))]
+        .sort(FM.cmp)
+        .filter((r) => !seen.has(r))
+        .map((resource) => ({
+          id: `okf-source-${FM.sha256(resource).slice(0, 24)}`,
+          resource,
+        })),
+    ];
+    const proj = isDeepStrictEqual(cur, next)
+      ? rep
+      : FM.repairOkfFrontmatter(FM.setOkfSources(rep, next), p).content;
+    if (proj !== c) await b.write(p, proj);
+  }
+}
 export class RepositoryEvidenceResolver implements EvidenceResolver {
   private readonly rootDir: string;
-  private realRootDirPromise?: Promise<string>;
-  private readonly isIgnored?: (relativePath: string) => boolean;
-
-  constructor(options: RepositoryEvidenceResolverOptions) {
-    if (!path.isAbsolute(options.rootDir)) {
-      throw new EvidenceResourceError(
-        "Repository evidence root must be absolute.",
-      );
-    }
-    this.rootDir = path.resolve(options.rootDir);
-    this.isIgnored = options.isIgnored;
+  private realRoot?: Promise<string>;
+  private readonly isIgnored?: (p: string) => boolean;
+  constructor(o: RepositoryEvidenceResolverOptions) {
+    if (!path.isAbsolute(o.rootDir))
+      rErr("Repository evidence root must be absolute.");
+    this.rootDir = path.resolve(o.rootDir);
+    this.isIgnored = o.isIgnored;
   }
-
-  async resolve(
-    resource: string,
-    previousVersion?: string,
-  ): Promise<ResolvedEvidence | null> {
-    const parsed = parseRepositoryEvidenceResource(resource);
-    const canonicalResource = formatRepositoryEvidenceResource(parsed);
-    if (this.isIgnored?.(parsed.path)) {
-      throw new EvidenceResourceError(
-        `Evidence path is excluded by ignore rules: ${parsed.path}`,
-      );
-    }
-
-    const absolutePath = this.resolveSafePath(parsed.path);
-    let source: string;
+  async resolve(res: string, prev?: string): Promise<ResolvedEvidence | null> {
+    const p = parseRepositoryEvidenceResource(res);
+    const canon = formatRepositoryEvidenceResource(p);
+    if (this.isIgnored?.(p.path))
+      rErr(`Evidence path is excluded by ignore rules: ${p.path}`);
+    const abs = path.resolve(this.rootDir, p.path);
+    const rel = path.relative(this.rootDir, abs);
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))
+      rErr(`Evidence path escapes the repository: ${p.path}`);
+    let src: string;
     try {
-      const metadata = await lstat(absolutePath);
-      if (metadata.isSymbolicLink()) {
-        throw new EvidenceSecurityError(
-          `Evidence cannot reference a symbolic link: ${parsed.path}`,
+      const m = await lstat(abs);
+      if (m.isSymbolicLink())
+        sErr(`Evidence cannot reference a symbolic link: ${p.path}`);
+      if (!m.isFile()) return null;
+      this.realRoot ??= realpath(this.rootDir).catch((e) =>
+        sErr(
+          `Unable to resolve repository root ${this.rootDir}: ${FM.errMsg(e)}`,
+        ),
+      );
+      const rr = await this.realRoot;
+      const phys = await realpath(abs);
+      if (!inside(rr, phys) || phys !== path.resolve(rr, p.path))
+        sErr(
+          `Evidence path traverses a symbolic link or filesystem alias: ${p.path}`,
         );
-      }
-      if (!metadata.isFile()) {
-        return null;
-      }
-      const realRootDir = await this.getRealRootDir();
-      const physicalPath = await realpath(absolutePath);
-      const expectedPhysicalPath = path.resolve(realRootDir, parsed.path);
-      if (
-        !isPathInside(realRootDir, physicalPath) ||
-        physicalPath !== expectedPhysicalPath
-      ) {
-        throw new EvidenceSecurityError(
-          `Evidence path traverses a symbolic link or filesystem alias: ${parsed.path}`,
-        );
-      }
-      source = await readFile(physicalPath, "utf8");
-    } catch (error) {
-      if (isMissingFileError(error)) {
-        return null;
-      }
-      if (error instanceof EvidenceResolutionError) {
-        throw error;
-      }
+      src = await readFile(phys, "utf8");
+    } catch (e) {
+      if (isMissing(e)) return null;
+      if (e instanceof EvidenceResolutionError) throw e;
       throw new EvidenceResolutionError(
-        `Unable to read evidence ${parsed.path}: ${toErrorMessage(error)}`,
+        `Unable to read evidence ${p.path}: ${FM.errMsg(e)}`,
       );
     }
-
-    if (!parsed.range) {
-      return {
-        evidence: {
-          resource: canonicalResource,
-          version: createHashedVersion("repo-file-v1", source),
-        },
-        content: source,
-      };
-    }
-
-    return resolveLineRangeEvidence({
-      resource: canonicalResource,
-      source,
-      startLine: parsed.range.startLine,
-      endLine: parsed.range.endLine,
-      previousVersion,
-    });
-  }
-
-  private resolveSafePath(relativePath: string): string {
-    const absolutePath = path.resolve(this.rootDir, relativePath);
-    const relative = path.relative(this.rootDir, absolutePath);
-    if (
-      relative === ".." ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    ) {
-      throw new EvidenceResourceError(
-        `Evidence path escapes the repository: ${relativePath}`,
-      );
-    }
-    return absolutePath;
-  }
-
-  private async getRealRootDir(): Promise<string> {
-    this.realRootDirPromise ??= realpath(this.rootDir).catch(
-      (error: unknown) => {
-        throw new EvidenceSecurityError(
-          `Unable to resolve repository root ${this.rootDir}: ${toErrorMessage(error)}`,
-        );
-      },
-    );
-    return this.realRootDirPromise;
+    return p.range
+      ? resolveLineRange(p.path, src, p.range.startLine, p.range.endLine, prev)
+      : mkEv(canon, `repo-file-v1:sha256:${FM.sha256(src)}`, src);
   }
 }
-
 export class DocumentEvidenceResolver implements EvidenceResolver {
-  private readonly provider: DocumentSourceProvider;
-
-  constructor(provider: DocumentSourceProvider) {
-    this.provider = provider;
-  }
-
-  async resolve(resource: string): Promise<ResolvedEvidence | null> {
-    const parsed = parseDocumentEvidenceResource(resource);
-    const canonicalResource = formatDocumentEvidenceResource(parsed);
-    const doc = await this.provider.getDocument(parsed.sourceId);
+  constructor(private readonly provider: DocumentSourceProvider) {}
+  async resolve(res: string): Promise<ResolvedEvidence | null> {
+    const p = parseDocumentEvidenceResource(res);
+    const doc = await this.provider.getDocument(p.sourceId);
     if (!doc) return null;
-
-    if (parsed.pageNumber !== undefined) {
-      const page = doc.pages?.find(
-        (candidate) => candidate.pageNumber === parsed.pageNumber,
+    const canon = formatDocumentEvidenceResource(p);
+    if (p.pageNumber === undefined)
+      return mkEv(
+        canon,
+        `doc-v1:sha256:${doc.contentHash ?? FM.sha256(doc.text)}`,
+        doc.text,
       );
-      if (page) {
-        return {
-          evidence: {
-            resource: canonicalResource,
-            version: createHashedVersion("doc-page-v1", page.text),
-          },
-          content: page.text,
-        };
-      }
-      if (!doc.pages && parsed.pageNumber === 1) {
-        return {
-          evidence: {
-            resource: canonicalResource,
-            version: createHashedVersion("doc-page-v1", doc.text),
-          },
-          content: doc.text,
-        };
-      }
-      return null;
-    }
-
-    const digest = doc.contentHash ?? hashText(doc.text);
-    return {
-      evidence: {
-        resource: canonicalResource,
-        version: `doc-v1:sha256:${digest}`,
-      },
-      content: doc.text,
-    };
+    const txt =
+      doc.pages?.find((x) => x.pageNumber === p.pageNumber)?.text ??
+      (!doc.pages && p.pageNumber === 1 ? doc.text : undefined);
+    return txt === undefined
+      ? null
+      : mkEv(canon, `doc-page-v1:sha256:${FM.sha256(txt)}`, txt);
   }
 }
-
 export class WebEvidenceResolver implements EvidenceResolver {
-  private readonly provider: WebSnapshotProvider;
-
-  constructor(provider: WebSnapshotProvider) {
-    this.provider = provider;
-  }
-
-  async resolve(resource: string): Promise<ResolvedEvidence | null> {
-    const parsed = parseWebEvidenceResource(resource);
-    const canonicalResource = formatWebEvidenceResource(parsed);
-    const snapshot = await this.provider.getSnapshot(parsed.url);
-    if (!snapshot) return null;
-
-    const digest = snapshot.contentHash ?? hashText(snapshot.content);
-    return {
-      evidence: {
-        resource: canonicalResource,
-        version: `web-v1:sha256:${digest}`,
-      },
-      content: snapshot.content,
-    };
+  constructor(private readonly provider: WebSnapshotProvider) {}
+  async resolve(res: string): Promise<ResolvedEvidence | null> {
+    const p = parseWebEvidenceResource(res);
+    const s = await this.provider.getSnapshot(p.url);
+    return s
+      ? mkEv(
+          formatWebEvidenceResource(p),
+          `web-v1:sha256:${s.contentHash ?? FM.sha256(s.content)}`,
+          s.content,
+        )
+      : null;
   }
 }
-
 export class ExternalEvidenceResolver implements EvidenceResolver {
   private readonly provider: ExternalSourceProvider;
-  private readonly allowedSchemes?: ReadonlySet<string>;
-
-  constructor(
-    providerOrOptions: ExternalSourceProvider | ExternalEvidenceResolverOptions,
-  ) {
-    if ("provider" in providerOrOptions) {
-      this.provider = providerOrOptions.provider;
-      this.allowedSchemes = providerOrOptions.allowedSchemes
-        ? new Set(
-            providerOrOptions.allowedSchemes.map((scheme) =>
-              scheme.toLowerCase(),
-            ),
-          )
+  private readonly allowed?: ReadonlySet<string>;
+  constructor(i: ExternalSourceProvider | ExternalEvidenceResolverOptions) {
+    this.provider = "provider" in i ? i.provider : i;
+    this.allowed =
+      "provider" in i && i.allowedSchemes
+        ? new Set(i.allowedSchemes.map((s) => s.toLowerCase()))
         : undefined;
-    } else {
-      this.provider = providerOrOptions;
-    }
   }
-
-  async resolve(resource: string): Promise<ResolvedEvidence | null> {
-    const parsed = parseExternalEvidenceResource(resource, {
-      allowedSchemes: this.allowedSchemes,
+  async resolve(res: string): Promise<ResolvedEvidence | null> {
+    const p = parseExternalEvidenceResource(res, {
+      allowedSchemes: this.allowed,
     });
-    const baseUri = formatExternalEvidenceResource({
-      scheme: parsed.scheme,
-      locator: parsed.locator,
-    });
-    const resolved =
-      (await this.provider.getExternalResource(parsed.uri, parsed)) ??
-      (parsed.fragment
-        ? await this.provider.getExternalResource(baseUri, {
-            scheme: parsed.scheme,
-            locator: parsed.locator,
-            uri: baseUri,
+    const base = `${p.scheme}://${p.locator}`;
+    const r =
+      (await this.provider.getExternalResource(p.uri, p)) ??
+      (p.fragment
+        ? await this.provider.getExternalResource(base, {
+            scheme: p.scheme,
+            locator: p.locator,
+            uri: base,
           })
         : null);
-    if (!resolved) return null;
-
-    let content = resolved.content;
-    if (parsed.fragment) {
-      const lineMatch = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(parsed.fragment);
-      if (lineMatch) {
-        const startLine = Number(lineMatch[1]);
-        const endLine = Number(lineMatch[2] ?? lineMatch[1]);
-        const lines = splitSourceLines(resolved.content);
-        const span = toSourceLineSpan(startLine, endLine, lines.length);
-        if (!span) return null;
-        content = getLineRangeContent(lines, span);
-      }
+    if (!r) return null;
+    let c = r.content;
+    const m = p.fragment ? LINE_RE.exec(p.fragment) : null;
+    if (m) {
+      const ls = splitLines(r.content);
+      const end = +(m[2] ?? m[1]!);
+      if (end > ls.length) return null;
+      c = ls.slice(+m[1]! - 1, end).join("");
     }
-
-    const digest =
-      parsed.fragment && content !== resolved.content
-        ? hashText(content)
-        : (resolved.contentHash ?? hashText(content));
-    return {
-      evidence: {
-        resource: parsed.uri,
-        version: `${parsed.scheme}-v1:sha256:${digest}`,
-      },
-      content,
-    };
-  }
-}
-
-export class CompositeEvidenceResolver implements EvidenceResolver {
-  private readonly resolvers: Map<string, EvidenceResolver>;
-  private readonly external?: EvidenceResolver;
-
-  constructor(options: CompositeEvidenceResolverOptions) {
-    this.resolvers = new Map<string, EvidenceResolver>();
-    if (options.repository) {
-      this.resolvers.set(REPOSITORY_EVIDENCE_PREFIX, options.repository);
-    }
-    if (options.document) {
-      this.resolvers.set(DOCUMENT_EVIDENCE_PREFIX, options.document);
-    }
-    if (options.web) {
-      this.resolvers.set(WEB_EVIDENCE_PREFIX, options.web);
-    }
-    this.external = options.external;
-    for (const [prefix, resolver] of options.customResolvers ?? []) {
-      this.resolvers.set(prefix, resolver);
-    }
-  }
-
-  async resolve(
-    resource: string,
-    previousVersion?: string,
-  ): Promise<ResolvedEvidence | null> {
-    for (const [prefix, resolver] of this.resolvers) {
-      if (resource.startsWith(prefix)) {
-        return resolver.resolve(resource, previousVersion);
-      }
-    }
-    if (this.external && isExternalEvidenceUri(resource)) {
-      return this.external.resolve(resource, previousVersion);
-    }
-    throw new EvidenceResourceError(
-      `No evidence resolver configured for resource: ${resource}`,
+    return mkEv(
+      p.uri,
+      `${p.scheme}-v1:sha256:${p.fragment && c !== r.content ? FM.sha256(c) : (r.contentHash ?? FM.sha256(c))}`,
+      c,
     );
   }
 }
-
+export class CompositeEvidenceResolver implements EvidenceResolver {
+  private readonly map = new Map<string, EvidenceResolver>();
+  private readonly external?: EvidenceResolver;
+  constructor(o: CompositeEvidenceResolverOptions) {
+    if (o.repository) this.map.set(RP, o.repository);
+    if (o.document) this.map.set(DP, o.document);
+    if (o.web) this.map.set(WP, o.web);
+    this.external = o.external;
+    for (const [k, v] of o.customResolvers ?? []) this.map.set(k, v);
+  }
+  async resolve(res: string, prev?: string): Promise<ResolvedEvidence | null> {
+    for (const [k, r] of this.map)
+      if (res.startsWith(k)) return r.resolve(res, prev);
+    if (this.external && isExternalEvidenceUri(res))
+      return this.external.resolve(res, prev);
+    rErr(`No evidence resolver configured for resource: ${res}`);
+  }
+}
 export function cacheEvidenceResolver(
   resolver: EvidenceResolver,
 ): EvidenceResolver {
-  const cache = new Map<string, Promise<ResolvedEvidence | null>>();
+  const c = new Map<string, Promise<ResolvedEvidence | null>>();
   return {
-    resolve(
-      resource: string,
-      previousVersion?: string,
-    ): Promise<ResolvedEvidence | null> {
-      const key = JSON.stringify([resource, previousVersion]);
-      const cached = cache.get(key);
-      if (cached) return cached;
-      const pending = resolver.resolve(resource, previousVersion);
-      cache.set(key, pending);
-      return pending;
+    resolve(res, prev) {
+      const k = JSON.stringify([res, prev]);
+      let p = c.get(k);
+      if (!p) c.set(k, (p = resolver.resolve(res, prev)));
+      return p;
     },
   };
 }
-
+export const cloneClaims = (claims: readonly Claim[]): Claim[] =>
+  claims.map((c) => ({ ...c, evidence: c.evidence.map((e) => ({ ...e })) }));
 export async function applyClaimOperations(
   input: ApplyClaimOperationsInput,
 ): Promise<Claim[]> {
-  if (input.operations.length === 0) {
-    throw new ClaimSessionError(
-      "A claim mutation requires at least one operation.",
-    );
-  }
-
-  const createClaimId =
+  if (!input.operations.length)
+    cErr("A claim mutation requires at least one operation.");
+  const makeId =
     input.createClaimId ?? (() => `claim_${randomUUID().replaceAll("-", "")}`);
-  validateClaims(input.claims);
-  const working = cloneClaims(input.claims);
-  const reservedIds = new Set(input.claims.map((claim) => claim.id));
-  const targetedIds = new Set<string>();
-  const resolvedByOperation = new Map<number, ClaimEvidence[]>();
+  const ids = new Set<string>();
+  for (const c of input.claims) {
+    canon(c.id, "Claim id");
+    noDup(ids, c.id, `Duplicate claim id: ${c.id}`);
+    canon(c.statement, `Claim ${c.id} statement`);
+    if (!c.evidence.length)
+      cErr(`Claim ${c.id} requires at least one evidence resource.`);
+    const seen = new Set<string>();
+    for (const e of c.evidence) {
+      canonEv(e, `Claim ${c.id}`);
+      noDup(seen, e.resource, `Claim ${c.id} repeats evidence ${e.resource}`);
+    }
+  }
+  const work = cloneClaims(input.claims);
+  const targeted = new Set<string>();
+  for (const op of input.operations) {
+    if (op.op !== "add") {
+      canon(op.id, `${op.op[0]!.toUpperCase()}${op.op.slice(1)} claim id`);
+      noDup(
+        targeted,
+        op.id,
+        `Claim ${op.id} is targeted more than once in one batch.`,
+      );
+      if (!ids.has(op.id)) cErr(`Unknown claim id: ${op.id}`);
+    }
+    if (op.op === "add" || op.op === "update") {
+      if (
+        op.op === "update" &&
+        op.statement === undefined &&
+        op.evidence === undefined
+      )
+        cErr("An update requires a statement or evidence change.");
+      if (op.statement !== undefined && !op.statement.trim())
+        cErr("Claim statement cannot be empty.");
+      if (op.evidence !== undefined) {
+        if (!op.evidence.length)
+          cErr("A claim requires at least one evidence resource.");
+        for (const p of op.evidence)
+          canon(p.resource, "Proposed evidence resource");
+      }
+    }
+  }
   const resolver = cacheEvidenceResolver(input.resolver);
-
-  for (const operation of input.operations) {
-    validateOperation(operation);
-    if (operation.op !== "add") {
-      if (targetedIds.has(operation.id)) {
-        throw new ClaimSessionError(
-          `Claim ${operation.id} is targeted more than once in one batch.`,
-        );
-      }
-      targetedIds.add(operation.id);
-      if (!reservedIds.has(operation.id)) {
-        throw new ClaimSessionError(`Unknown claim id: ${operation.id}`);
-      }
-    }
-  }
-
-  for (const [index, operation] of input.operations.entries()) {
-    if (operation.op === "add") {
-      resolvedByOperation.set(
-        index,
-        await resolveEvidenceList(operation.evidence, resolver),
+  const resolved = new Map<number, ClaimEvidence[]>();
+  for (const [i, op] of input.operations.entries()) {
+    if (op.op === "retract") continue;
+    const list: readonly (ProposedClaimEvidence | ClaimEvidence)[] =
+      op.op === "add"
+        ? op.evidence
+        : op.op === "update" && op.evidence !== undefined
+          ? op.evidence
+          : work.find((c) => c.id === op.id)!.evidence;
+    const evs: ClaimEvidence[] = [];
+    const inR = new Set<string>();
+    const outR = new Set<string>();
+    for (const item of list) {
+      noDup(inR, item.resource, `Claim evidence repeats ${item.resource}`);
+      const r = await resolver.resolve(
+        item.resource,
+        "version" in item ? item.version : undefined,
       );
-      continue;
-    }
-    if (operation.op === "confirm" || operation.op === "update") {
-      const current = working.find((claim) => claim.id === operation.id);
-      if (!current) {
-        throw new ClaimSessionError(`Unknown claim id: ${operation.id}`);
-      }
-      const proposed =
-        operation.op === "update" && operation.evidence !== undefined
-          ? operation.evidence
-          : current.evidence;
-      resolvedByOperation.set(
-        index,
-        await resolveEvidenceList(proposed, resolver),
+      if (!r) cErr(`Evidence does not resolve: ${item.resource}`);
+      canonEv(r.evidence, "Resolved");
+      noDup(
+        outR,
+        r.evidence.resource,
+        `Claim evidence resolves to duplicate resource ${r.evidence.resource}`,
       );
+      evs.push(r.evidence);
     }
+    resolved.set(i, evs);
   }
-
-  for (const [index, operation] of input.operations.entries()) {
-    if (operation.op === "add") {
-      working.push({
-        id: createUniqueClaimId(reservedIds, createClaimId),
-        statement: operation.statement.trim(),
-        evidence: requireResolvedEvidence(resolvedByOperation, index),
+  for (const [i, op] of input.operations.entries()) {
+    if (op.op === "add") {
+      let id = "";
+      for (let a = 0; a < 10 && !id; a += 1) {
+        const cand = makeId();
+        canon(cand, "Generated claim id");
+        if (!ids.has(cand)) {
+          ids.add(cand);
+          id = cand;
+        }
+      }
+      if (!id) cErr("Unable to allocate a unique claim identifier.");
+      work.push({
+        id,
+        statement: op.statement.trim(),
+        evidence: resolved.get(i)!,
       });
       continue;
     }
-
-    const claimIndex = working.findIndex((claim) => claim.id === operation.id);
-    if (claimIndex === -1) {
-      throw new ClaimSessionError(`Unknown claim id: ${operation.id}`);
-    }
-    if (operation.op === "retract") {
-      working.splice(claimIndex, 1);
-      continue;
-    }
-    const current = working[claimIndex];
-    working[claimIndex] = {
-      id: operation.id,
-      statement:
-        operation.op === "update" && operation.statement !== undefined
-          ? operation.statement.trim()
-          : current.statement,
-      evidence: requireResolvedEvidence(resolvedByOperation, index),
-    };
+    const idx = work.findIndex((c) => c.id === op.id);
+    if (idx === -1) cErr(`Unknown claim id: ${op.id}`);
+    if (op.op === "retract") work.splice(idx, 1);
+    else
+      work[idx] = {
+        id: op.id,
+        statement:
+          op.op === "update" && op.statement !== undefined
+            ? op.statement.trim()
+            : work[idx]!.statement,
+        evidence: resolved.get(i)!,
+      };
   }
-
-  return cloneClaims(working);
+  return cloneClaims(work);
 }
-
-export function cloneClaims(claims: readonly Claim[]): Claim[] {
-  return claims.map((claim) => ({
-    ...claim,
-    evidence: claim.evidence.map((evidence) => ({ ...evidence })),
-  }));
-}
-
-export function createMapClaimsPreflightStore(
-  existingPages: readonly string[],
-  pageClaimsByPage: ReadonlyMap<string, PageClaims>,
-): ClaimsPreflightStore {
-  return {
-    async discoverPages() {
-      return [...existingPages].sort((left, right) =>
-        left.localeCompare(right),
-      );
-    },
-    async discoverClaimPages() {
-      return [...pageClaimsByPage.keys()].sort((left, right) =>
-        left.localeCompare(right),
-      );
-    },
-    async loadPageClaims(page: string) {
-      return pageClaimsByPage.get(page) ?? null;
-    },
-  };
-}
-
+export const createMapClaimsPreflightStore = (
+  pages: readonly string[],
+  byPage: ReadonlyMap<string, PageClaims>,
+): ClaimsPreflightStore => ({
+  discoverPages: async () => [...pages].sort(FM.cmp),
+  discoverClaimPages: async () => [...byPage.keys()].sort(FM.cmp),
+  loadPageClaims: async (p) => byPage.get(p) ?? null,
+});
 export async function runClaimsPreflight(
   store: ClaimsPreflightStore,
   resolver: EvidenceResolver,
 ): Promise<ClaimsPreflightResult> {
   const pages = await store.discoverPages();
   const persisted = new Map<string, PageClaims>();
-  for (const page of pages) {
-    const pageClaims = await store.loadPageClaims(page);
-    if (pageClaims) {
-      persisted.set(page, pageClaims);
-    }
+  for (const p of pages) {
+    const pc = await store.loadPageClaims(p);
+    if (pc) persisted.set(p, pc);
   }
-
   const pageSet = new Set(pages);
   const orphanPages = (await store.discoverClaimPages())
-    .filter((page) => !pageSet.has(page))
-    .sort((left, right) => left.localeCompare(right));
-
+    .filter((p) => !pageSet.has(p))
+    .sort(FM.cmp);
   const issues: GroundingIssue[] = [];
-  const cachedResolver = cacheEvidenceResolver(resolver);
-
-  for (const page of pages) {
-    const pageClaims = persisted.get(page);
-    if (!pageClaims) continue;
-
-    for (const claim of pageClaims.claims) {
-      const changedResources: string[] = [];
-      const unresolvedResources: string[] = [];
-
-      for (const evidence of claim.evidence) {
-        let current: ResolvedEvidence | null;
-        try {
-          current = await cachedResolver.resolve(
-            evidence.resource,
-            evidence.version,
-          );
-        } catch (error) {
-          if (!(error instanceof EvidenceSecurityError)) {
-            throw error;
-          }
-          current = null;
-        }
-        if (!current) {
-          unresolvedResources.push(evidence.resource);
-        } else if (current.evidence.version !== evidence.version) {
-          changedResources.push(evidence.resource);
-        }
+  const cached = cacheEvidenceResolver(resolver);
+  for (const page of pages)
+    for (const c of persisted.get(page)?.claims ?? []) {
+      const [stale, unres]: [string[], string[]] = [[], []];
+      for (const ev of c.evidence) {
+        const cur = await cached.resolve(ev.resource, ev.version).catch((e) => {
+          if (e instanceof EvidenceSecurityError) return null;
+          throw e;
+        });
+        if (!cur) unres.push(ev.resource);
+        else if (cur.evidence.version !== ev.version) stale.push(ev.resource);
       }
-
-      if (unresolvedResources.length > 0) {
+      if (unres.length || stale.length)
         issues.push({
           page,
-          kind: "unresolved",
-          claimId: claim.id,
-          resources: unresolvedResources.sort(),
+          kind: unres.length ? "unresolved" : "stale",
+          claimId: c.id,
+          resources: (unres.length ? unres : stale).sort(),
         });
-      } else if (changedResources.length > 0) {
-        issues.push({
-          page,
-          kind: "stale",
-          claimId: claim.id,
-          resources: changedResources.sort(),
-        });
-      }
     }
-  }
-
-  issues.sort(compareGroundingIssues);
+  issues.sort(
+    (a, b) =>
+      FM.cmp(a.page, b.page) ||
+      FM.cmp(a.kind, b.kind) ||
+      FM.cmp(a.claimId, b.claimId),
+  );
   return { issues, persisted, orphanPages };
 }
-
-function compareGroundingIssues(
-  left: GroundingIssue,
-  right: GroundingIssue,
-): number {
-  return (
-    left.page.localeCompare(right.page) ||
-    left.kind.localeCompare(right.kind) ||
-    left.claimId.localeCompare(right.claimId)
-  );
-}
-
-async function resolveEvidenceList(
-  evidenceInputs: readonly (ProposedClaimEvidence | ClaimEvidence)[],
-  resolver: EvidenceResolver,
-): Promise<ClaimEvidence[]> {
-  const evidence: ClaimEvidence[] = [];
-  const inputResources = new Set<string>();
-  const resolvedResources = new Set<string>();
-  for (const input of evidenceInputs) {
-    if (inputResources.has(input.resource)) {
-      throw new ClaimSessionError(`Claim evidence repeats ${input.resource}`);
-    }
-    inputResources.add(input.resource);
-    const previousVersion = "version" in input ? input.version : undefined;
-    const resolved = await resolver.resolve(input.resource, previousVersion);
-    if (!resolved) {
-      throw new ClaimSessionError(
-        `Evidence does not resolve: ${input.resource}`,
-      );
-    }
-    validateEvidence(resolved.evidence, "Resolved evidence");
-    if (resolvedResources.has(resolved.evidence.resource)) {
-      throw new ClaimSessionError(
-        `Claim evidence resolves to duplicate resource ${resolved.evidence.resource}`,
-      );
-    }
-    resolvedResources.add(resolved.evidence.resource);
-    evidence.push(resolved.evidence);
-  }
-  return evidence;
-}
-
-function validateClaims(claims: readonly Claim[]): void {
-  const ids = new Set<string>();
-  for (const claim of claims) {
-    requireCanonicalNonEmpty(claim.id, "Claim id");
-    if (ids.has(claim.id)) {
-      throw new ClaimSessionError(`Duplicate claim id: ${claim.id}`);
-    }
-    ids.add(claim.id);
-    requireCanonicalNonEmpty(claim.statement, `Claim ${claim.id} statement`);
-    if (claim.evidence.length === 0) {
-      throw new ClaimSessionError(
-        `Claim ${claim.id} requires at least one evidence resource.`,
-      );
-    }
-    const resources = new Set<string>();
-    for (const evidence of claim.evidence) {
-      validateEvidence(evidence, `Claim ${claim.id} evidence`);
-      if (resources.has(evidence.resource)) {
-        throw new ClaimSessionError(
-          `Claim ${claim.id} repeats evidence ${evidence.resource}`,
-        );
-      }
-      resources.add(evidence.resource);
-    }
-  }
-}
-
-function validateEvidence(evidence: ClaimEvidence, label: string): void {
-  requireCanonicalNonEmpty(evidence.resource, `${label} resource`);
-  requireCanonicalNonEmpty(evidence.version, `${label} version`);
-}
-
-function requireResolvedEvidence(
-  resolvedByOperation: ReadonlyMap<number, ClaimEvidence[]>,
-  index: number,
-): ClaimEvidence[] {
-  const evidence = resolvedByOperation.get(index);
-  if (!evidence) {
-    throw new ClaimSessionError("Resolved claim evidence is missing.");
-  }
-  return evidence;
-}
-
-function validateOperation(operation: ClaimOperation): void {
-  if (operation.op === "retract") {
-    requireCanonicalNonEmpty(operation.id, "Retract claim id");
-    return;
-  }
-  if (operation.op === "confirm") {
-    requireCanonicalNonEmpty(operation.id, "Confirm claim id");
-    return;
-  }
-  if (operation.op === "update") {
-    requireCanonicalNonEmpty(operation.id, "Update claim id");
-    if (operation.statement === undefined && operation.evidence === undefined) {
-      throw new ClaimSessionError(
-        "An update requires a statement or evidence change.",
-      );
-    }
-  }
-  if (operation.statement !== undefined && !operation.statement.trim()) {
-    throw new ClaimSessionError("Claim statement cannot be empty.");
-  }
-  if (operation.evidence !== undefined && operation.evidence.length === 0) {
-    throw new ClaimSessionError(
-      "A claim requires at least one evidence resource.",
-    );
-  }
-  for (const proposed of operation.evidence ?? []) {
-    requireCanonicalNonEmpty(proposed.resource, "Proposed evidence resource");
-  }
-}
-
-function requireCanonicalNonEmpty(value: string, label: string): void {
-  if (!value.trim()) {
-    throw new ClaimSessionError(`${label} cannot be empty.`);
-  }
-  if (value !== value.trim()) {
-    throw new ClaimSessionError(
-      `${label} cannot contain surrounding whitespace.`,
-    );
-  }
-}
-
-function createUniqueClaimId(
-  reservedIds: Set<string>,
-  createClaimId: () => string,
-): string {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const id = createClaimId();
-    requireCanonicalNonEmpty(id, "Generated claim id");
-    if (!reservedIds.has(id)) {
-      reservedIds.add(id);
-      return id;
-    }
-  }
-  throw new ClaimSessionError("Unable to allocate a unique claim identifier.");
-}
-
-function resolveLineRangeEvidence(
-  input: ResolveLineRangeEvidenceInput,
-): ResolvedEvidence | null {
-  const lines = splitSourceLines(input.source);
-  const hintedSpan = toSourceLineSpan(
-    input.startLine,
-    input.endLine,
-    lines.length,
-  );
-  const previousVersion = input.previousVersion;
-  const parsedPreviousVersion = parseLineRangeVersion(previousVersion);
-
-  if (!parsedPreviousVersion || !previousVersion) {
-    return hintedSpan
-      ? createLineRangeEvidence(input.resource, lines, hintedSpan)
-      : null;
-  }
-
-  const unchangedSpan = locateUnchangedLineRange(
-    lines,
-    hintedSpan,
-    parsedPreviousVersion,
-  );
-  if (unchangedSpan) {
-    return {
-      evidence: {
-        resource: formatLineRangeResource(input.resource, unchangedSpan),
-        version: previousVersion,
-      },
-      content: getLineRangeContent(lines, unchangedSpan),
-    };
-  }
-
-  const changedSpan = locateChangedLineRange(
-    lines,
-    parsedPreviousVersion.metadata,
-  );
-  return changedSpan
-    ? createLineRangeEvidence(input.resource, lines, changedSpan)
-    : null;
-}
-
-function splitSourceLines(source: string): string[] {
-  const lines: string[] = [];
-  let start = 0;
-  while (start < source.length) {
-    const newline = source.indexOf("\n", start);
-    const end = newline === -1 ? source.length : newline + 1;
-    lines.push(source.slice(start, end));
-    start = end;
-  }
-  return lines;
-}
-
-function toSourceLineSpan(
-  startLine: number,
-  endLine: number,
-  lineCount: number,
-): SourceLineSpan | null {
-  return endLine <= lineCount
-    ? { startIndex: startLine - 1, endIndexExclusive: endLine }
-    : null;
-}
-
-function createLineRangeEvidence(
-  resource: string,
-  lines: readonly string[],
-  span: SourceLineSpan,
-): ResolvedEvidence {
-  const content = getLineRangeContent(lines, span);
-  return {
-    evidence: {
-      resource: formatLineRangeResource(resource, span),
-      version: formatLineRangeVersion(content, lines, span),
-    },
-    content,
-  };
-}
-
-function formatLineRangeResource(
-  resource: string,
-  span: SourceLineSpan,
-): string {
-  return formatRepositoryEvidenceResource({
-    path: parseRepositoryEvidenceResource(resource).path,
-    range: {
-      startLine: span.startIndex + 1,
-      endLine: span.endIndexExclusive,
-    },
+const splitLines = (src: string): string[] =>
+  src.match(/[^\n]*\n|[^\n]+/gu) ?? [];
+const fmtSpan = (p: string, [s, e]: Span) =>
+  formatRepositoryEvidenceResource({
+    path: p,
+    range: { startLine: s + 1, endLine: e },
   });
-}
-
-function locateUnchangedLineRange(
-  lines: readonly string[],
-  hintedSpan: SourceLineSpan | null,
-  previousVersion: ParsedLineRangeVersion,
-): SourceLineSpan | null {
-  const { metadata } = previousVersion;
-  if (
-    hintedSpan &&
-    hintedSpan.endIndexExclusive - hintedSpan.startIndex ===
-      metadata.selectedLineCount &&
-    hashText(getLineRangeContent(lines, hintedSpan)) ===
-      previousVersion.contentHash
-  ) {
-    return hintedSpan;
-  }
-
-  const matchingSpans: SourceLineSpan[] = [];
-  const lineHashes = lines.map((line) => hashText(line));
-  for (
-    let startIndex = 0;
-    startIndex + metadata.selectedLineCount <= lines.length;
-    startIndex += 1
-  ) {
-    const endIndexExclusive = startIndex + metadata.selectedLineCount;
-    if (
-      lineHashes[startIndex] !== metadata.firstSelectedLineHash ||
-      lineHashes[endIndexExclusive - 1] !== metadata.lastSelectedLineHash
-    ) {
-      continue;
-    }
-    const candidateSpan = { startIndex, endIndexExclusive };
-    if (
-      hashText(getLineRangeContent(lines, candidateSpan)) ===
-      previousVersion.contentHash
-    ) {
-      matchingSpans.push(candidateSpan);
-    }
-  }
-  if (matchingSpans.length === 1) {
-    return matchingSpans[0];
-  }
-  const contextMatches = matchingSpans.filter((candidate) =>
-    hasMatchingRangeContext(lines, candidate, metadata),
-  );
-  return contextMatches.length === 1 ? contextMatches[0] : null;
-}
-
-function locateChangedLineRange(
-  lines: readonly string[],
-  metadata: LineRangeVersionMetadata,
-): SourceLineSpan | null {
-  const startIndexes = findContextBoundaries(
-    lines,
-    metadata.precedingContextLineCount,
-    metadata.precedingContextHash,
-    "before",
-  );
-  const endIndexesExclusive = findContextBoundaries(
-    lines,
-    metadata.followingContextLineCount,
-    metadata.followingContextHash,
-    "after",
-  );
-  const candidateSpans: SourceLineSpan[] = [];
-  for (const startIndex of startIndexes) {
-    for (const endIndexExclusive of endIndexesExclusive) {
-      if (endIndexExclusive > startIndex) {
-        candidateSpans.push({ startIndex, endIndexExclusive });
-        if (candidateSpans.length > 1) {
-          return null;
-        }
-      }
-    }
-  }
-  return candidateSpans[0] ?? null;
-}
-
-function findContextBoundaries(
-  lines: readonly string[],
-  contextLineCount: number,
-  contextHash: string,
-  side: "before" | "after",
-): number[] {
-  if (contextLineCount === 0) {
-    return [side === "before" ? 0 : lines.length];
-  }
-  const boundaryIndexes: number[] = [];
-  for (
-    let contextStartIndex = 0;
-    contextStartIndex + contextLineCount <= lines.length;
-    contextStartIndex += 1
-  ) {
-    if (
-      hashText(
-        lines
-          .slice(contextStartIndex, contextStartIndex + contextLineCount)
-          .join(""),
-      ) === contextHash
-    ) {
-      boundaryIndexes.push(
-        side === "before"
-          ? contextStartIndex + contextLineCount
-          : contextStartIndex,
-      );
-    }
-  }
-  return boundaryIndexes;
-}
-
-function hasMatchingRangeContext(
-  lines: readonly string[],
-  span: SourceLineSpan,
-  metadata: LineRangeVersionMetadata,
-): boolean {
-  const precedingContextMatches =
-    metadata.precedingContextLineCount === 0
-      ? span.startIndex === 0
-      : span.startIndex >= metadata.precedingContextLineCount &&
-        hashText(
-          lines
-            .slice(
-              span.startIndex - metadata.precedingContextLineCount,
-              span.startIndex,
-            )
-            .join(""),
-        ) === metadata.precedingContextHash;
-  const followingContextMatches =
-    metadata.followingContextLineCount === 0
-      ? span.endIndexExclusive === lines.length
-      : span.endIndexExclusive + metadata.followingContextLineCount <=
-          lines.length &&
-        hashText(
-          lines
-            .slice(
-              span.endIndexExclusive,
-              span.endIndexExclusive + metadata.followingContextLineCount,
-            )
-            .join(""),
-        ) === metadata.followingContextHash;
-  return precedingContextMatches && followingContextMatches;
-}
-
-function getLineRangeContent(
-  lines: readonly string[],
-  span: SourceLineSpan,
-): string {
-  return lines.slice(span.startIndex, span.endIndexExclusive).join("");
-}
-
-function formatLineRangeVersion(
-  content: string,
-  lines: readonly string[],
-  span: SourceLineSpan,
-): string {
-  const precedingContextStartIndex = Math.max(
-    0,
-    span.startIndex - RANGE_CONTEXT_LINE_COUNT,
-  );
-  const followingContextEndIndexExclusive = Math.min(
-    lines.length,
-    span.endIndexExclusive + RANGE_CONTEXT_LINE_COUNT,
-  );
-  const metadata: LineRangeVersionMetadata = {
-    selectedLineCount: span.endIndexExclusive - span.startIndex,
-    firstSelectedLineHash: hashText(lines[span.startIndex]),
-    lastSelectedLineHash: hashText(lines[span.endIndexExclusive - 1]),
-    precedingContextLineCount: span.startIndex - precedingContextStartIndex,
-    precedingContextHash: hashText(
-      lines.slice(precedingContextStartIndex, span.startIndex).join(""),
-    ),
-    followingContextLineCount:
-      followingContextEndIndexExclusive - span.endIndexExclusive,
-    followingContextHash: hashText(
-      lines
-        .slice(span.endIndexExclusive, followingContextEndIndexExclusive)
-        .join(""),
-    ),
+function makeRange(p: string, ls: readonly string[], [s, e]: Span) {
+  const content = ls.slice(s, e).join("");
+  const [pre, post] = [Math.max(0, s - CTX), Math.min(ls.length, e + CTX)];
+  const meta = {
+    selectedLineCount: e - s,
+    firstSelectedLineHash: FM.sha256(ls[s]!),
+    lastSelectedLineHash: FM.sha256(ls[e - 1]!),
+    precedingContextLineCount: s - pre,
+    precedingContextHash: FM.sha256(ls.slice(pre, s).join("")),
+    followingContextLineCount: post - e,
+    followingContextHash: FM.sha256(ls.slice(e, post).join("")),
   };
-  const encoded = Buffer.from(JSON.stringify(metadata), "utf8").toString(
-    "base64url",
+  return mkEv(
+    fmtSpan(p, [s, e]),
+    `${LINE_PRE}${FM.sha256(content)}:${Buffer.from(JSON.stringify(meta), "utf8").toString("base64url")}`,
+    content,
   );
-  return `${LINE_RANGE_VERSION_PREFIX}${hashText(content)}:${encoded}`;
 }
-
-function parseLineRangeVersion(
-  value: string | undefined,
-): ParsedLineRangeVersion | null {
-  if (!value?.startsWith(LINE_RANGE_VERSION_PREFIX)) {
-    return null;
-  }
-  const versionBody = value.slice(LINE_RANGE_VERSION_PREFIX.length);
-  const metadataSeparatorIndex = versionBody.indexOf(":");
-  if (metadataSeparatorIndex === -1) {
-    return null;
-  }
-  const contentHash = versionBody.slice(0, metadataSeparatorIndex);
-  if (!isSha256Hash(contentHash)) {
-    return null;
-  }
+function parseRangeVer(v?: string) {
+  if (!v?.startsWith(LINE_PRE)) return null;
+  const b = v.slice(LINE_PRE.length);
+  const sep = b.indexOf(":");
+  const ch = sep === -1 ? "" : b.slice(0, sep);
+  if (!SHA_RE.test(ch)) return null;
   try {
-    const decodedMetadata: unknown = JSON.parse(
-      Buffer.from(
-        versionBody.slice(metadataSeparatorIndex + 1),
-        "base64url",
-      ).toString("utf8"),
+    const r: unknown = JSON.parse(
+      Buffer.from(b.slice(sep + 1), "base64url").toString("utf8"),
     );
-    if (!isLineRangeVersionMetadata(decodedMetadata)) {
+    const okI = (x: unknown, lo: number, hi: number) =>
+      typeof x === "number" && Number.isSafeInteger(x) && x >= lo && x <= hi;
+    if (
+      !FM.isRecord(r) ||
+      Object.keys(r).length !== 7 ||
+      !okI(r.selectedLineCount, 1, Number.MAX_SAFE_INTEGER) ||
+      !okI(r.precedingContextLineCount, 0, CTX) ||
+      !okI(r.followingContextLineCount, 0, CTX)
+    )
       return null;
-    }
-    return { contentHash, metadata: decodedMetadata };
+    const hs = [
+      r.firstSelectedLineHash,
+      r.lastSelectedLineHash,
+      r.precedingContextHash,
+      r.followingContextHash,
+    ];
+    if (!hs.every((x) => typeof x === "string" && SHA_RE.test(x))) return null;
+    return [
+      ch,
+      r.selectedLineCount as number,
+      r.precedingContextLineCount as number,
+      r.followingContextLineCount as number,
+      ...(hs as [string, string, string, string]),
+    ] as const;
   } catch {
     return null;
   }
 }
-
-function isLineRangeVersionMetadata(
-  value: unknown,
-): value is LineRangeVersionMetadata {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
+function resolveLineRange(
+  fp: string,
+  src: string,
+  start: number,
+  end: number,
+  prevVer?: string,
+): ResolvedEvidence | null {
+  const ls = splitLines(src);
+  const hinted: Span | null = end <= ls.length ? [start - 1, end] : null;
+  const p = parseRangeVer(prevVer);
+  if (!p || !prevVer) return hinted ? makeRange(fp, ls, hinted) : null;
+  const [ch, n, preN, postN, fH, lH, preH, postH] = p;
+  const hS = (a: number, b: number) => FM.sha256(ls.slice(a, b).join(""));
+  const ctxOk = (pos: number, cnt: number, h: string, edge: boolean) =>
+    cnt === 0
+      ? edge
+      : pos >= 0 && pos + cnt <= ls.length && hS(pos, pos + cnt) === h;
+  let hit: Span | null = null;
+  if (hinted && hinted[1] - hinted[0] === n && hS(hinted[0], hinted[1]) === ch)
+    hit = hinted;
+  else {
+    const hs = ls.map(FM.sha256);
+    const hits: Span[] = [];
+    for (let i = 0; i + n <= ls.length; i += 1)
+      if (hs[i] === fH && hs[i + n - 1] === lH && hS(i, i + n) === ch)
+        hits.push([i, i + n]);
+    const ctx =
+      hits.length === 1
+        ? hits
+        : hits.filter(
+            ([s, e]) =>
+              ctxOk(s - preN, preN, preH, s === 0) &&
+              ctxOk(e, postN, postH, e === ls.length),
+          );
+    if (ctx.length === 1) hit = ctx[0]!;
   }
-  const record = value as Record<string, unknown>;
-  return (
-    Object.keys(record).length === LINE_RANGE_VERSION_METADATA_FIELD_COUNT &&
-    isSafeIntegerInRange(
-      record.selectedLineCount,
-      1,
-      Number.MAX_SAFE_INTEGER,
-    ) &&
-    isSafeIntegerInRange(
-      record.precedingContextLineCount,
-      0,
-      RANGE_CONTEXT_LINE_COUNT,
-    ) &&
-    isSafeIntegerInRange(
-      record.followingContextLineCount,
-      0,
-      RANGE_CONTEXT_LINE_COUNT,
-    ) &&
-    isSha256Hash(record.firstSelectedLineHash) &&
-    isSha256Hash(record.lastSelectedLineHash) &&
-    isSha256Hash(record.precedingContextHash) &&
-    isSha256Hash(record.followingContextHash)
-  );
-}
-
-function parseLineRange(
-  fragment: string,
-  resource: string,
-): RepositoryLineRange {
-  const match = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u.exec(fragment);
-  if (!match) {
-    throw new EvidenceResourceError(
-      `Evidence fragment must be a line range such as #L10-L24: ${resource}`,
-    );
-  }
-  const startLine = Number(match[1]);
-  const endLine = Number(match[2] ?? match[1]);
-  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)) {
-    throw new EvidenceResourceError(
-      `Evidence line range exceeds the supported integer range: ${resource}`,
-    );
-  }
-  if (endLine < startLine) {
-    throw new EvidenceResourceError(
-      `Evidence line range must end at or after its start: ${resource}`,
-    );
-  }
-  return { startLine, endLine };
-}
-
-function formatLineRange(range: RepositoryLineRange): string {
-  const { startLine, endLine } = range;
-  if (
-    !Number.isSafeInteger(startLine) ||
-    !Number.isSafeInteger(endLine) ||
-    startLine < 1 ||
-    endLine < startLine
-  ) {
-    throw new EvidenceResourceError(
-      "Repository evidence line range is invalid.",
-    );
-  }
-  return `L${startLine}-L${endLine}`;
-}
-
-function areLineRangesEqual(
-  left: RepositoryLineRange | undefined,
-  right: RepositoryLineRange | undefined,
-): boolean {
-  return (
-    left === right ||
-    (left !== undefined &&
-      right !== undefined &&
-      left.startLine === right.startLine &&
-      left.endLine === right.endLine)
-  );
-}
-
-function containsControlCharacter(value: string): boolean {
-  return [...value].some((character) => {
-    const codePoint = character.codePointAt(0);
-    return codePoint !== undefined && (codePoint <= 0x1f || codePoint === 0x7f);
-  });
-}
-
-function isSafeIntegerInRange(
-  value: unknown,
-  minimum: number,
-  maximum: number,
-): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value >= minimum &&
-    value <= maximum
-  );
-}
-
-function isPathInside(rootDir: string, candidate: string): boolean {
-  const relative = path.relative(rootDir, candidate);
-  return (
-    relative.length > 0 &&
-    relative !== ".." &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  );
-}
-
-function createHashedVersion(algorithm: string, content: string): string {
-  return `${algorithm}:sha256:${hashText(content)}`;
-}
-
-function hashText(content: string): string {
-  return createHash("sha256").update(content).digest("hex");
-}
-
-function isSha256Hash(value: unknown): value is string {
-  return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
-}
-
-function isMissingFileError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    ((error as { code?: unknown }).code === "ENOENT" ||
-      (error as { code?: unknown }).code === "ENOTDIR")
-  );
-}
-
-function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (hit)
+    return mkEv(fmtSpan(fp, hit), prevVer, ls.slice(hit[0], hit[1]).join(""));
+  const bounds = (cnt: number, h: string, before: boolean) => {
+    if (cnt === 0) return [before ? 0 : ls.length];
+    const out: number[] = [];
+    for (let i = 0; i + cnt <= ls.length; i += 1)
+      if (hS(i, i + cnt) === h) out.push(before ? i + cnt : i);
+    return out;
+  };
+  let chg: Span | null = null;
+  for (const s of bounds(preN, preH, true))
+    for (const e of bounds(postN, postH, false))
+      if (e > s) {
+        if (chg) return null;
+        chg = [s, e];
+      }
+  return chg ? makeRange(fp, ls, chg) : null;
 }
