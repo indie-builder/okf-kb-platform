@@ -53,8 +53,9 @@ interface KbIntegrationsViewProps {
 
 type IntegrationScope = "kb" | "workspace";
 type IntegrationTab = "mcp" | "cli" | "rest";
+type McpProfile = "agent" | "read" | "full";
 type McpClientKind = "claude-code" | "cursor" | "codex" | "antigravity";
-type CliPresetKind = "login" | "push" | "search" | "pull" | "mcp";
+type CliPresetKind = "init" | "login" | "push" | "search" | "pull" | "mcp";
 type CurlPresetKind = "search" | "ask" | "pages";
 
 const MCP_CLIENT_FILENAMES: Record<McpClientKind, string> = {
@@ -64,23 +65,92 @@ const MCP_CLIENT_FILENAMES: Record<McpClientKind, string> = {
   antigravity: "mcp_config.json",
 };
 
-const MCP_TOOL_GROUPS = [
-  {
-    category: "检索与问答",
-    tools: ["kb_search", "kb_read", "kb_ask"],
-    summary: "按章节检索内容、读取文档原文、发起知识问答",
+interface McpToolGroup {
+  category: string;
+  tools: string[];
+  summary: string;
+}
+
+const MCP_TOOL_GROUPS_BY_PROFILE: Record<
+  McpProfile,
+  { count: number; groups: McpToolGroup[] }
+> = {
+  agent: {
+    count: 6,
+    groups: [
+      {
+        category: "检索与上下文",
+        tools: ["kb_context", "kb_search", "kb_read_batch"],
+        summary: "获取知识包上下文、按章节检索并批量读取原文",
+      },
+      {
+        category: "治理与提案",
+        tools: ["kb_check_diff", "kb_check_duplicate", "kb_propose_page"],
+        summary: "检测变更漂移、写前查重并提交修订提案",
+      },
+    ],
   },
-  {
-    category: "资料与编译",
-    tools: ["kb_ingest_source", "kb_compile_status", "kb_list_kbs"],
-    summary: "导入外部资料、查询更新进度与知识库列表",
+  read: {
+    count: 4,
+    groups: [
+      {
+        category: "只读检索",
+        tools: ["kb_context", "kb_search", "kb_read", "kb_read_batch"],
+        summary: "只读获取知识上下文、检索章节与读取文档正文",
+      },
+    ],
   },
-  {
-    category: "编辑与校验",
-    tools: ["kb_begin", "kb_finish", "kb_inspect_page_claims"],
-    summary: "创建或更新文档、自动修复格式并检查引用依据",
+  full: {
+    count: 21,
+    groups: [
+      {
+        category: "检索与问答",
+        tools: [
+          "kb_context",
+          "kb_search",
+          "kb_read",
+          "kb_read_batch",
+          "kb_ask",
+          "kb_list_faqs",
+        ],
+        summary: "上下文打包、章节检索、批量读取、知识问答与 FAQ 查询",
+      },
+      {
+        category: "治理与提案",
+        tools: [
+          "kb_propose_page",
+          "kb_list_proposals",
+          "kb_check_diff",
+          "kb_check_duplicate",
+          "kb_fact_sweep",
+        ],
+        summary: "提交/列出修订提案、变更漂移巡检、写前查重与事实纠偏",
+      },
+      {
+        category: "资料与编译",
+        tools: [
+          "kb_list_workspaces",
+          "kb_list_kbs",
+          "kb_ingest_source",
+          "kb_compile_status",
+        ],
+        summary: "查询项目与知识库、接入资料与跟踪编译进度",
+      },
+      {
+        category: "编辑与校验",
+        tools: [
+          "kb_begin",
+          "kb_submit_plan",
+          "kb_next_page",
+          "kb_inspect_page_claims",
+          "kb_submit_page",
+          "kb_finish",
+        ],
+        summary: "按编排计划读写文档、检查引用依据并完成校验提交",
+      },
+    ],
   },
-];
+};
 
 function sanitizeAlias(raw: string): string {
   return raw
@@ -158,8 +228,9 @@ export function KbIntegrationsView({
 }: KbIntegrationsViewProps) {
   const [scope, setScope] = useState<IntegrationScope>("kb");
   const [activeTab, setActiveTab] = useState<IntegrationTab>("mcp");
+  const [mcpProfile, setMcpProfile] = useState<McpProfile>("agent");
   const [mcpClient, setMcpClient] = useState<McpClientKind>("claude-code");
-  const [cliPreset, setCliPreset] = useState<CliPresetKind>("login");
+  const [cliPreset, setCliPreset] = useState<CliPresetKind>("init");
   const [curlPreset, setCurlPreset] = useState<CurlPresetKind>("search");
   const [revealKey, setRevealKey] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -195,8 +266,10 @@ export function KbIntegrationsView({
 
   const mcpUrl =
     scope === "kb"
-      ? `${effectiveOrigin}/mcp?kbId=${encodeURIComponent(kb.id)}`
-      : `${effectiveOrigin}/mcp`;
+      ? `${effectiveOrigin}/mcp?kbId=${encodeURIComponent(kb.id)}&profile=${mcpProfile}`
+      : `${effectiveOrigin}/mcp?profile=${mcpProfile}`;
+
+  const activeProfileTools = MCP_TOOL_GROUPS_BY_PROFILE[mcpProfile];
 
   const serverAlias = useMemo(() => {
     if (scope === "workspace") return "okf-kb";
@@ -277,10 +350,14 @@ http_headers = { ${headerPairs} }`;
     );
   }, [mcpClient, serverAlias, mcpUrl, displayMcpHeaders]);
 
-  const cliInstallCommand = `okfkb mcp install ${mcpClient}${scope === "kb" ? ` --kb ${kb.id}` : ""}`;
+  const cliInstallCommand = `okfkb mcp install ${mcpClient}${scope === "kb" ? ` --kb ${kb.id}` : ""} --profile ${mcpProfile}`;
+  const cliInitCommand = `okfkb init --kb ${kb.id} --profile ${mcpProfile} --ci github --hook pre-push`;
 
   const cliSnippet = useMemo(() => {
     const kbFlag = scope === "kb" ? ` --kb ${kb.id}` : "";
+    if (cliPreset === "init") {
+      return cliInitCommand;
+    }
     if (cliPreset === "login") {
       return `okfkb login --server ${effectiveOrigin} --api-key ${displayKey} --workspace ${wsId}`;
     }
@@ -296,6 +373,7 @@ http_headers = { ${headerPairs} }`;
     return cliInstallCommand;
   }, [
     cliPreset,
+    cliInitCommand,
     scope,
     kb.id,
     effectiveOrigin,
@@ -571,6 +649,34 @@ http_headers = { ${headerPairs} }`;
 
           <TabsPanel value="mcp" className="flex flex-col gap-6 pt-5">
             <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium text-[#0F0F10]">
+                  工具档位（Profile）
+                </span>
+                <SegmentedControl
+                  aria-label="选择 MCP 工具档位"
+                  value={mcpProfile}
+                  onValueChange={(val) => {
+                    if (val === "agent" || val === "read" || val === "full") {
+                      setMcpProfile(val);
+                      setProbeState(null);
+                    }
+                  }}
+                >
+                  <SegmentedControlItem value="agent">
+                    agent 精简 · 6 工具（推荐）
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="read">
+                    read 只读 · 4 工具
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="full">
+                    full 全量 · 21 工具
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
               <div className="text-[12.5px] font-medium text-[#0F0F10]">
                 端点地址
               </div>
@@ -708,43 +814,86 @@ http_headers = { ${headerPairs} }`;
                 </CodeBlockHeader>
               </CodeBlock>
 
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#6B7280]">
-                <div className="flex min-w-0 items-center gap-2">
-                  <Terminal size={13} className="shrink-0" aria-hidden="true" />
-                  <span className="shrink-0">CLI 安装：</span>
-                  <code className="truncate font-mono text-[11.5px] text-[#0F0F10]">
-                    {cliInstallCommand}
-                  </code>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 shrink-0 px-2 text-[11.5px]"
-                  onClick={() =>
-                    void copyText(
-                      "mcp-cli-install",
-                      cliInstallCommand,
-                      "已复制安装命令",
-                    )
-                  }
-                >
-                  {copiedId === "mcp-cli-install" ? (
-                    <Check
-                      size={12}
-                      className="text-[#00C352]"
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#6B7280]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Terminal
+                      size={13}
+                      className="shrink-0"
                       aria-hidden="true"
                     />
-                  ) : (
-                    <Copy size={12} aria-hidden="true" />
-                  )}
-                  {copiedId === "mcp-cli-install" ? "已复制" : "复制"}
-                </Button>
+                    <span className="shrink-0">一键初始化：</span>
+                    <code className="truncate font-mono text-[11.5px] text-[#0F0F10]">
+                      {cliInitCommand}
+                    </code>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 shrink-0 px-2 text-[11.5px]"
+                    onClick={() =>
+                      void copyText(
+                        "mcp-cli-init",
+                        cliInitCommand,
+                        "已复制初始化命令",
+                      )
+                    }
+                  >
+                    {copiedId === "mcp-cli-init" ? (
+                      <Check
+                        size={12}
+                        className="text-[#00C352]"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                    {copiedId === "mcp-cli-init" ? "已复制" : "复制"}
+                  </Button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#6B7280]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Terminal
+                      size={13}
+                      className="shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="shrink-0">CLI 安装：</span>
+                    <code className="truncate font-mono text-[11.5px] text-[#0F0F10]">
+                      {cliInstallCommand}
+                    </code>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 shrink-0 px-2 text-[11.5px]"
+                    onClick={() =>
+                      void copyText(
+                        "mcp-cli-install",
+                        cliInstallCommand,
+                        "已复制安装命令",
+                      )
+                    }
+                  >
+                    {copiedId === "mcp-cli-install" ? (
+                      <Check
+                        size={12}
+                        className="text-[#00C352]"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                    {copiedId === "mcp-cli-install" ? "已复制" : "复制"}
+                  </Button>
+                </div>
               </div>
             </div>
 
             <Collapsible open={toolsOpen} onOpenChange={setToolsOpen}>
               <CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-[#0F0F10]">
-                <span>可用工具列表 (9)</span>
+                <span>可用工具列表 ({activeProfileTools.count})</span>
                 <ChevronRight
                   size={14}
                   className={cn(
@@ -756,7 +905,7 @@ http_headers = { ${headerPairs} }`;
               </CollapsibleTrigger>
               <CollapsiblePanel className="p-0">
                 <div className="divide-y divide-[#ECEEF2]">
-                  {MCP_TOOL_GROUPS.map((group) => (
+                  {activeProfileTools.groups.map((group) => (
                     <div
                       key={group.category}
                       className="grid grid-cols-[100px_1fr] items-center gap-3 px-4 py-2.5 text-[12.5px] max-[640px]:grid-cols-1 max-[640px]:gap-1"
@@ -794,6 +943,7 @@ http_headers = { ${headerPairs} }`;
               value={cliPreset}
               onValueChange={(val) => {
                 if (
+                  val === "init" ||
                   val === "login" ||
                   val === "push" ||
                   val === "search" ||
@@ -804,6 +954,9 @@ http_headers = { ${headerPairs} }`;
                 }
               }}
             >
+              <SegmentedControlItem value="init">
+                一键初始化
+              </SegmentedControlItem>
               <SegmentedControlItem value="login">
                 登录认证
               </SegmentedControlItem>

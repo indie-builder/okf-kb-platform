@@ -4,10 +4,13 @@ import {
   ChevronDown,
   Copy,
   Download,
+  Loader2,
   Network,
   Search,
   Settings,
   Trash2,
+  Upload,
+  X,
 } from "lucide-react";
 import {
   lazy,
@@ -17,7 +20,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { deleteKb, exportOkf, reindexKnowledgeBase, updateKb } from "@/api";
+import {
+  deleteKb,
+  exportOkf,
+  importOkfBundle,
+  reindexKnowledgeBase,
+  updateKb,
+} from "@/api";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import {
   PageHeader,
@@ -42,6 +51,15 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   SegmentedControl,
@@ -62,6 +80,8 @@ import type { KbSubView, WikiMode } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
+  ImportOkfBundleMode,
+  ImportOkfFile,
   KbQaConfig,
   KbQaProfileMode,
   KnowledgeBase,
@@ -342,6 +362,17 @@ export function KnowledgeBaseDetailView({
   const [pendingLeaveView, setPendingLeaveView] = useState<KbSubView | null>(
     null,
   );
+  const [pendingCreatePath, setPendingCreatePath] = useState<string | null>(
+    null,
+  );
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importDraft, setImportDraft] = useState<{
+    filename: string;
+    files: ImportOkfFile[];
+  } | null>(null);
+  const [importMode, setImportMode] = useState<ImportOkfBundleMode>("merge");
+  const [importCommitMessage, setImportCommitMessage] = useState("");
+  const [importingOkf, setImportingOkf] = useState(false);
 
   const prevViewRef = useRef<KbSubView>(activeView);
   const prevKbIdRef = useRef<string>(kb.id);
@@ -366,6 +397,7 @@ export function KnowledgeBaseDetailView({
   useEffect(() => {
     resetDraftToKb(kb);
     setPendingLeaveView(null);
+    setPendingCreatePath(null);
     setReindexSummary(null);
   }, [kb, resetDraftToKb]);
 
@@ -450,6 +482,85 @@ export function KnowledgeBaseDetailView({
       onNotify(`已导出知识包（共 ${bundle.files.length} 个文件）`, "success");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "导出知识包失败", "error");
+    }
+  };
+
+  const handleImportFileSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const parsed: unknown = JSON.parse(rawText);
+      const rawFiles =
+        parsed && typeof parsed === "object" && "files" in parsed
+          ? (parsed as { files?: unknown }).files
+          : null;
+      if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+        onNotify("备份文件格式无效：缺少非空 files 数组", "error");
+        return;
+      }
+      const validFiles: ImportOkfFile[] = [];
+      for (const item of rawFiles) {
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { path?: unknown }).path === "string" &&
+          typeof (item as { content?: unknown }).content === "string" &&
+          (item as { path: string }).path.trim().length > 0
+        ) {
+          validFiles.push({
+            path: (item as { path: string }).path,
+            content: (item as { content: string }).content,
+          });
+        }
+      }
+      if (validFiles.length === 0) {
+        onNotify("备份文件中未解析到有效文档条目", "error");
+        return;
+      }
+      setImportMode("merge");
+      setImportCommitMessage("");
+      setImportDraft({ filename: file.name, files: validFiles });
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "解析 OKF 备份 JSON 失败",
+        "error",
+      );
+    }
+  };
+
+  const handleConfirmImportOkf = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canWritePages || !importDraft || importingOkf) return;
+    setImportingOkf(true);
+    try {
+      const res = await importOkfBundle(config, kb.id, {
+        files: importDraft.files,
+        mode: importMode,
+        ...(importCommitMessage.trim()
+          ? { commitMessage: importCommitMessage.trim() }
+          : {}),
+      });
+      setImportDraft(null);
+      setImportCommitMessage("");
+      await onKbUpdated();
+      onBadgesChanged();
+      onNotify(
+        res.removedFiles > 0
+          ? `已导入 ${res.importedFiles} 个文件，清理 ${res.removedFiles} 个旧文件（共 ${res.pageCount} 篇文档）`
+          : `已导入 ${res.importedFiles} 个文件（共 ${res.pageCount} 篇文档）`,
+        "success",
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "导入 OKF 备份失败",
+        "error",
+      );
+    } finally {
+      setImportingOkf(false);
     }
   };
 
@@ -610,6 +721,8 @@ export function KnowledgeBaseDetailView({
             kb={kb}
             requestedPath={requestedPage}
             requestedSection={requestedSection}
+            initialCreatePath={pendingCreatePath}
+            onInitialCreatePathConsumed={() => setPendingCreatePath(null)}
             openProvenance={openProvenance}
             modeSwitcher={!immersive ? wikiModeSwitcher : undefined}
             immersive={immersive}
@@ -695,6 +808,11 @@ export function KnowledgeBaseDetailView({
             onNavigateWiki={(pagePath: string, openProv?: boolean) =>
               onOpenWikiPage(pagePath, undefined, openProv)
             }
+            onCreatePageFromLint={(targetPath: string) => {
+              setPendingCreatePath(targetPath);
+              onNavigateView("wiki");
+              onChangeWikiMode("docs");
+            }}
             onKbUpdated={() => void onKbUpdated()}
             onBadgesChanged={onBadgesChanged}
             onOpenFeedbackCountChange={onOpenFeedbackCountChange}
@@ -1062,15 +1180,40 @@ export function KnowledgeBaseDetailView({
             </div>
           </PageSettingRow>
 
-          <PageSettingRow label="导出知识包" description="标准 JSON 归档">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void handleExport()}
-            >
-              <Download size={13} aria-hidden="true" />
-              导出知识包（JSON）
-            </Button>
+          <PageSettingRow
+            label="OKF 知识包备份"
+            description="导出或导入标准 JSON 归档"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleExport()}
+              >
+                <Download size={13} aria-hidden="true" />
+                导出 OKF 备份
+              </Button>
+              {canWritePages && (
+                <>
+                  <input
+                    ref={importFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    aria-label="选择 OKF 备份 JSON 文件"
+                    className="sr-only"
+                    onChange={(e) => void handleImportFileSelected(e)}
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => importFileInputRef.current?.click()}
+                  >
+                    <Upload size={13} aria-hidden="true" />
+                    导入 OKF 备份
+                  </Button>
+                </>
+              )}
+            </div>
           </PageSettingRow>
         </PageSettingSection>
 
@@ -1115,6 +1258,111 @@ export function KnowledgeBaseDetailView({
           </PageSettingSection>
         )}
       </PageSettingBody>
+
+      <Dialog
+        open={importDraft !== null}
+        onOpenChange={(open) => {
+          if (!open && !importingOkf) {
+            setImportDraft(null);
+            setImportCommitMessage("");
+          }
+        }}
+      >
+        <DialogBackdrop />
+        <DialogContent className="max-w-md">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <DialogTitle>导入 OKF 备份</DialogTitle>
+              <DialogDescription>
+                {importDraft?.filename ?? ""} · 共{" "}
+                {importDraft?.files.length ?? 0} 个文件
+              </DialogDescription>
+            </div>
+            <DialogClose
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="关闭导入备份弹窗"
+                  className="text-[#6B7280] hover:text-[#0F0F10]"
+                />
+              }
+            >
+              <X size={15} aria-hidden="true" />
+            </DialogClose>
+          </div>
+
+          <form
+            className="flex flex-col gap-3.5"
+            onSubmit={handleConfirmImportOkf}
+          >
+            <Field name="importMode">
+              <FieldLabel>导入模式</FieldLabel>
+              <SegmentedControl
+                aria-label="选择 OKF 导入模式"
+                value={importMode}
+                onValueChange={(val) => {
+                  if (val === "merge" || val === "replace") {
+                    setImportMode(val);
+                  }
+                }}
+              >
+                <SegmentedControlItem value="merge">
+                  合并导入
+                </SegmentedControlItem>
+                <SegmentedControlItem value="replace">
+                  覆盖替换
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </Field>
+
+            <p className="m-0 text-[12px] leading-relaxed text-[#6B7280]">
+              {importMode === "merge"
+                ? "仅新增或更新备份中包含的文档，保留知识库内其他现有文档。"
+                : "将删除知识库中未包含在本次备份内的现有文档，并以备份内容为准重建索引。"}
+            </p>
+
+            <Field name="importCommitMessage">
+              <FieldLabel>提交说明（可选）</FieldLabel>
+              <Input
+                value={importCommitMessage}
+                disabled={importingOkf}
+                onValueChange={setImportCommitMessage}
+                placeholder="留空则自动记录导入文件数量"
+              />
+            </Field>
+
+            <div className="mt-1 flex justify-end gap-2">
+              <DialogClose
+                render={
+                  <Button variant="ghost" size="sm" disabled={importingOkf} />
+                }
+              >
+                取消
+              </DialogClose>
+              <Button
+                type="submit"
+                size="sm"
+                variant={importMode === "replace" ? "destructive" : "default"}
+                disabled={importingOkf}
+              >
+                {importingOkf && (
+                  <Loader2
+                    size={12}
+                    className="animate-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                {importingOkf
+                  ? "导入中..."
+                  : importMode === "replace"
+                    ? "确认覆盖替换"
+                    : "确认合并导入"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog
         open={pendingLeaveView !== null}

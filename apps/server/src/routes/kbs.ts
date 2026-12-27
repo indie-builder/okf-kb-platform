@@ -5,6 +5,8 @@ import {
   CreateKbFaqInputSchema,
   CreateProposalInputSchema,
   DataSourceTypeSchema,
+  ImportOkfBundleInputSchema,
+  MoveOkfPageInputSchema,
   ReviewProposalInputSchema,
   UpdateKbFaqInputSchema,
   UpdateKnowledgeBaseInputSchema,
@@ -307,6 +309,17 @@ export function createKbRoutes(kbService: KbService) {
     return c.json({ deleted: true });
   });
 
+  routes.post("/kbs/:kbId/pages/move", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = MoveOkfPageInputSchema.parse(body);
+    const result = await kbService.movePage(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result);
+  });
+
   routes.get("/kbs/:kbId/pages/history", async (c) => {
     const pagePath = c.req.query("path");
     const query = parsePaginationQuery(c.req.url, {
@@ -415,6 +428,17 @@ export function createKbRoutes(kbService: KbService) {
     }
     const bundle = await kbService.exportOkfBundle(actor, kbId);
     return c.json(bundle);
+  });
+
+  routes.post("/kbs/:kbId/import/okf", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = ImportOkfBundleInputSchema.parse(body);
+    const result = await kbService.importOkfBundle(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result);
   });
 
   routes.get("/kbs/:kbId/claims", async (c) => {

@@ -76,3 +76,46 @@ export const RollbackPageInputSchema = z.object({
   authorEmail: z.string().email().optional(),
 });
 export type RollbackPageInput = z.infer<typeof RollbackPageInputSchema>;
+
+export const ImportOkfFileSchema = z.object({
+  path: z.string().min(1).max(1000),
+  content: z.string(),
+});
+export type ImportOkfFile = z.infer<typeof ImportOkfFileSchema>;
+
+export const ImportOkfBundleInputSchema = z.object({
+  files: z.array(ImportOkfFileSchema).min(1).max(2000),
+  mode: z.enum(["merge", "replace"]).optional(),
+  commitMessage: z.string().min(1).max(500).optional(),
+});
+export type ImportOkfBundleInput = z.infer<typeof ImportOkfBundleInputSchema>;
+
+export const ImportOkfBundleResponseSchema = z.object({
+  kbId: z.string().min(1),
+  mode: z.enum(["merge", "replace"]),
+  importedFiles: z.number().int().nonnegative(),
+  removedFiles: z.number().int().nonnegative(),
+  pageCount: z.number().int().nonnegative(),
+  sectionCount: z.number().int().nonnegative(),
+  commitSha: z.string().nullable(),
+});
+export type ImportOkfBundleResponse = z.infer<
+  typeof ImportOkfBundleResponseSchema
+>;
+
+export const MoveOkfPageInputSchema = z.object({
+  fromPath: z.string().min(1).max(1000),
+  toPath: z.string().min(1).max(1000),
+  rewriteLinks: z.boolean().optional(),
+  commitMessage: z.string().min(1).max(500).optional(),
+});
+export type MoveOkfPageInput = z.infer<typeof MoveOkfPageInputSchema>;
+
+export const MoveOkfPageResponseSchema = z.object({
+  kbId: z.string().min(1),
+  fromPath: z.string().min(1),
+  toPath: z.string().min(1),
+  rewrittenPages: z.array(z.string()),
+  commitSha: z.string().nullable(),
+});
+export type MoveOkfPageResponse = z.infer<typeof MoveOkfPageResponseSchema>;

@@ -1,7 +1,10 @@
+import { readdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
 import {
   KnowledgeBaseModeSchema,
   type OkfLintWarningDto,
 } from "@okf-kb/shared";
+import { z } from "zod";
 import {
   CliError,
   formatPaginationFooter,
@@ -12,13 +15,53 @@ import {
   parseSortOrder,
   printJson,
 } from "../args.js";
-import { OkfKbClient, type ListPaginationParams } from "../client.js";
+import {
+  OkfKbClient,
+  type ImportOkfFile,
+  type ListPaginationParams,
+} from "../client.js";
 import {
   loadConfig,
   readStoredConfig,
   resolveKbId,
   updateConfig,
 } from "../config.js";
+
+const IMPORT_BUNDLE_SCHEMA = z.looseObject({
+  files: z.array(
+    z.object({
+      path: z.string().min(1),
+      content: z.string(),
+    }),
+  ),
+});
+
+const IMPORT_EXCLUDED_DIRS = new Set([".git", "node_modules"]);
+const IMPORT_EXCLUDED_FILES = new Set(["index.md", "log.md"]);
+
+async function collectMarkdownFilesFromDir(
+  rootDir: string,
+  currentDir: string,
+  out: ImportOkfFile[],
+): Promise<void> {
+  const entries = await readdir(currentDir, { withFileTypes: true });
+  entries.sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const fullPath = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      if (IMPORT_EXCLUDED_DIRS.has(entry.name)) continue;
+      await collectMarkdownFilesFromDir(rootDir, fullPath, out);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const lower = entry.name.toLowerCase();
+    if (!lower.endsWith(".md") || IMPORT_EXCLUDED_FILES.has(lower)) continue;
+    const relPath = path.relative(rootDir, fullPath).split(path.sep).join("/");
+    const content = await readFile(fullPath, "utf8");
+    out.push({ path: relPath, content });
+  }
+}
 
 const KB_USAGE = `Usage: okfkb kb <subcommand> [options]
 
@@ -37,6 +80,8 @@ Subcommands:
   graph [--kb <kbId>]                             Show knowledge graph summary
   lint [kbId] [--kb <kbId>]                       Run OKF linter and inspect warnings & wanted pages
   reindex [kbId] [--kb <kbId>]                    Rebuild search index & vector embeddings
+  import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--message <msg>] [--json]
+                                                  Import an OKF .json backup bundle or local Markdown directory
 
 Options:
   --page <n>                                      Page number (1-based)
@@ -590,6 +635,102 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     process.stdout.write(
       `Reindexed KB ${result.kbId}: ${result.pageCount} page(s), ${result.sectionCount} section(s), ${result.sourceChunkCount} source chunk(s), ${result.embeddingCount} embedding(s)\n` +
         `Hybrid search: ${hybridStatus} | Rerank: ${rerankStatus}\n`,
+    );
+    return;
+  }
+
+  if (sub === "import") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      mode: { type: "string", short: "m" },
+      message: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${KB_USAGE}\n`);
+      return;
+    }
+
+    const inputTarget = parsed.positionals[0]?.trim();
+    if (!inputTarget) {
+      throw new CliError(`Missing <bundleJsonOrDir> argument.\n\n${KB_USAGE}`);
+    }
+
+    const modeRaw = parsed.strings.mode?.trim().toLowerCase();
+    if (modeRaw && modeRaw !== "merge" && modeRaw !== "replace") {
+      throw new CliError(
+        `Invalid --mode "${parsed.strings.mode}". Expected "merge" or "replace".`,
+      );
+    }
+    const mode: "merge" | "replace" | undefined =
+      modeRaw === "merge" || modeRaw === "replace" ? modeRaw : undefined;
+
+    const resolvedTarget = path.resolve(inputTarget);
+    let targetStat: Awaited<ReturnType<typeof stat>>;
+    try {
+      targetStat = await stat(resolvedTarget);
+    } catch {
+      throw new CliError(`Path not found: ${resolvedTarget}`);
+    }
+
+    let files: ImportOkfFile[] = [];
+    if (targetStat.isDirectory()) {
+      await collectMarkdownFilesFromDir(resolvedTarget, resolvedTarget, files);
+    } else if (targetStat.isFile()) {
+      const rawText = await readFile(resolvedTarget, "utf8");
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch (err) {
+        throw new CliError(
+          `Failed to parse JSON bundle "${resolvedTarget}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const validated = IMPORT_BUNDLE_SCHEMA.safeParse(parsedJson);
+      if (!validated.success) {
+        throw new CliError(
+          `Invalid OKF bundle JSON "${resolvedTarget}": expected { files: [{ path, content }] }.`,
+        );
+      }
+      files = validated.data.files.map((entry) => ({
+        path: entry.path.replace(/\\/gu, "/").replace(/^\/+/u, ""),
+        content: entry.content,
+      }));
+    } else {
+      throw new CliError(
+        `Target must be a JSON bundle file or directory: ${resolvedTarget}`,
+      );
+    }
+
+    if (files.length === 0) {
+      throw new CliError(
+        `No importable Markdown files found in "${resolvedTarget}".`,
+      );
+    }
+
+    const config = await loadConfig();
+    const kbId = resolveKbId(parsed.strings.kb, config);
+    const client = new OkfKbClient(config);
+    const result = await client.importOkfBundle(kbId, {
+      files,
+      ...(mode ? { mode } : {}),
+      ...(parsed.strings.message?.trim()
+        ? { commitMessage: parsed.strings.message.trim() }
+        : {}),
+    });
+
+    if (parsed.booleans.json) {
+      printJson(result);
+      return;
+    }
+
+    process.stdout.write(
+      `Imported OKF bundle into KB ${result.kbId} (mode: ${result.mode})\n` +
+        `  Imported files: ${result.importedFiles}\n` +
+        `  Removed files:  ${result.removedFiles}\n` +
+        `  Pages indexed:  ${result.pageCount} (${result.sectionCount} sections)\n` +
+        `  Commit SHA:     ${result.commitSha ?? "(no changes)"}\n`,
     );
     return;
   }

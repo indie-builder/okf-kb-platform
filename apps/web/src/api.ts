@@ -17,6 +17,8 @@ import type {
   ChatSession,
   ChatSessionDetailResponse,
   ChatSessionListResponse,
+  CheckDuplicatePagesInput,
+  CheckDuplicatePagesResponse,
   ClaimOperation,
   CompileJob,
   ConnectorPluginManifest,
@@ -32,11 +34,15 @@ import type {
   DataSource,
   DataSourceType,
   ExternalSyncConnection,
+  FactSweepInput,
+  FactSweepResponse,
   GroundingIssue,
   HealthReadyResponse,
   HealthResponse,
   ImportChatSessionsInput,
   ImportChatSessionsResponse,
+  ImportOkfBundleInput,
+  ImportOkfBundleResponse,
   InvitationPreviewResponse,
   KbClaimsResponse,
   KbFaq,
@@ -53,7 +59,10 @@ import type {
   KnowledgeBase,
   LoginInput,
   LoginResponse,
+  MoveOkfPageInput,
+  MoveOkfPageResponse,
   OkfExportResponse,
+  OkfLintReportResponse,
   OkfPage,
   OkfPageSummary,
   PageContentResponse,
@@ -310,7 +319,8 @@ function shouldUseShortCache(path: string): boolean {
     !path.includes("/chat/sessions") &&
     !path.includes("/proposals") &&
     !path.includes("/faqs") &&
-    !path.includes("/usage")
+    !path.includes("/usage") &&
+    !path.includes("/lint")
   );
 }
 
@@ -1221,6 +1231,86 @@ export async function exportOkf(
     config,
     `/api/v1/kbs/${encodeURIComponent(kbId)}/export/okf`,
   );
+}
+
+export async function importOkfBundle(
+  config: ApiConfig,
+  kbId: string,
+  input: ImportOkfBundleInput,
+): Promise<ImportOkfBundleResponse> {
+  const data = await requestJson<ImportOkfBundleResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/import/okf`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function moveOkfPage(
+  config: ApiConfig,
+  kbId: string,
+  input: MoveOkfPageInput,
+): Promise<MoveOkfPageResponse> {
+  const data = await requestJson<MoveOkfPageResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/move`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function lintKnowledgeBase(
+  config: ApiConfig,
+  kbId: string,
+): Promise<OkfLintReportResponse> {
+  return requestJson<OkfLintReportResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/lint`,
+  );
+}
+
+export async function checkDuplicatePages(
+  config: ApiConfig,
+  kbId: string,
+  input: CheckDuplicatePagesInput,
+  signal?: AbortSignal,
+): Promise<CheckDuplicatePagesResponse> {
+  return requestJson<CheckDuplicatePagesResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/check-duplicate`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+      ...(signal ? { signal } : {}),
+    },
+  );
+}
+
+export async function runFactSweep(
+  config: ApiConfig,
+  kbId: string,
+  input: FactSweepInput,
+): Promise<FactSweepResponse> {
+  const data = await requestJson<FactSweepResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/facts/sweep`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  if (input.applyAsProposals) {
+    clearApiCaches();
+  }
+  return data;
 }
 
 export async function listSources(

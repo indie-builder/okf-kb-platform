@@ -91,6 +91,8 @@ import {
   type DiffAffectedPage,
   type EffectiveQaProfile,
   type GroundingIssue,
+  type ImportOkfBundleInput,
+  type ImportOkfBundleResponse,
   type InspectedClaim,
   type KbAskStreamEvent,
   type KbCitation,
@@ -109,6 +111,8 @@ import {
   type KbSearchResponse,
   type KbSearchResult,
   type KnowledgeBase,
+  type MoveOkfPageInput,
+  type MoveOkfPageResponse,
   type OkfActorEvent,
   type OkfPage,
   type OkfPageSummary,
@@ -2404,6 +2408,130 @@ export class KbService {
     );
   }
 
+  async movePage(
+    auth: AuthActor,
+    kbId: string,
+    input: MoveOkfPageInput,
+  ): Promise<MoveOkfPageResponse> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const fromPath = normalizeMovablePagePath(input.fromPath);
+    const toPath = normalizeMovablePagePath(input.toPath);
+    if (fromPath === toPath) {
+      throw badRequest("fromPath and toPath must be different.");
+    }
+
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+    if (!(await storage.exists(fromPath))) {
+      throw notFound(`Page "${fromPath}" not found.`);
+    }
+    if (await storage.exists(toPath)) {
+      throw conflict(`Target page "${toPath}" already exists.`);
+    }
+
+    const rewriteLinks = input.rewriteLinks !== false;
+    const originalMarkdown = await storage.read(fromPath);
+    const fromDirChanged =
+      path.posix.dirname(`/${fromPath}`) !== path.posix.dirname(`/${toPath}`);
+    const movedMarkdown = rewriteMovedPageLinks(
+      originalMarkdown,
+      fromPath,
+      toPath,
+      fromDirChanged,
+      rewriteLinks,
+    );
+
+    const rewrittenEntries: Array<{ path: string; content: string }> = [];
+    if (rewriteLinks) {
+      const conceptPaths = await listWikiConceptPaths(storage, "/");
+      for (const fullPath of conceptPaths) {
+        const relative = fullPath.replace(/^\/+/u, "");
+        if (relative === fromPath) continue;
+        const pageMarkdown = await storage.read(relative);
+        const rewritten = rewriteReferencingPageLinks(
+          pageMarkdown,
+          relative,
+          fromPath,
+          toPath,
+        );
+        if (rewritten.changed) {
+          rewrittenEntries.push({ path: relative, content: rewritten.content });
+        }
+      }
+      rewrittenEntries.sort((a, b) => a.path.localeCompare(b.path));
+    }
+
+    const { revision } = await storage.runBatch(
+      input.commitMessage ?? `Move ${fromPath} to ${toPath}`,
+      async (fsBackend) => {
+        await fsBackend.write(toPath, movedMarkdown);
+        await fsBackend.delete(fromPath);
+        for (const entry of rewrittenEntries) {
+          await fsBackend.write(entry.path, entry.content);
+        }
+        await synchronizeWikiIndexes(fsBackend, {
+          rootPath: "/",
+          labels: resolveIndexLabels(kb.language),
+          conceptType: resolveConceptTypeLabel(kb.language),
+        });
+      },
+      { authorName: auth.actorName },
+    );
+    if (revision?.sha) {
+      this.storageManager.setHeadSha(kbId, revision.sha);
+    }
+
+    const storedMovedMarkdown = await storage.read(toPath);
+    const existingClaims = await this.db.getPageClaims(kbId, fromPath);
+    if (existingClaims) {
+      await this.db.upsertPageClaims(kbId, toPath, {
+        ...existingClaims,
+        pageVersion: hashConceptBody(storedMovedMarkdown),
+      });
+      await this.db.deletePageClaims(kbId, fromPath);
+    }
+
+    await this.indexer.deletePage(kbId, fromPath);
+    await this.indexer.indexPage(kb, toPath, storedMovedMarkdown);
+    for (const entry of rewrittenEntries) {
+      const storedRef = await storage.read(entry.path);
+      await this.indexer.indexPage(kb, entry.path, storedRef);
+    }
+
+    const now = new Date().toISOString();
+    const updatedAt =
+      now === kb.updatedAt ? new Date(Date.parse(now) + 1).toISOString() : now;
+    await this.db.updateKnowledgeBase(kbId, { updatedAt });
+    await this.invalidatePageClaimsCache(kbId);
+
+    const rewrittenPages = rewrittenEntries.map((entry) => entry.path);
+    const commitSha = revision?.sha ?? null;
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "page.move",
+      "okf_page",
+      `${kbId}:${toPath}`,
+      {
+        kbId,
+        fromPath,
+        toPath,
+        rewriteLinks,
+        rewrittenPages,
+        commitSha,
+      },
+      resolved,
+    );
+
+    return {
+      kbId,
+      fromPath,
+      toPath,
+      rewrittenPages,
+      commitSha,
+    };
+  }
+
   async getPageHistory(
     auth: AuthActor,
     kbId: string,
@@ -2741,6 +2869,131 @@ export class KbService {
         files,
       };
     });
+  }
+
+  async importOkfBundle(
+    auth: AuthActor,
+    kbId: string,
+    input: ImportOkfBundleInput,
+  ): Promise<ImportOkfBundleResponse> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const mode = input.mode ?? "merge";
+
+    const incomingByPath = new Map<string, string>();
+    for (const file of input.files) {
+      const safePath = normalizeImportFilePath(file.path);
+      incomingByPath.set(safePath, file.content);
+    }
+
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+    const existingConceptPaths = (await listWikiConceptPaths(storage, "/")).map(
+      (fullPath) => fullPath.replace(/^\/+/u, ""),
+    );
+    const incomingConceptPaths = [...incomingByPath.keys()].filter(
+      (filePath) =>
+        !RESERVED_WIKI_FILENAMES.has(
+          path.posix.basename(filePath).toLowerCase(),
+        ),
+    );
+
+    const projectedPageCount =
+      mode === "replace"
+        ? incomingConceptPaths.length
+        : new Set([...existingConceptPaths, ...incomingConceptPaths]).size;
+    if (
+      this.config.kbMaxPages > 0 &&
+      projectedPageCount > this.config.kbMaxPages
+    ) {
+      throw new AppError(
+        422,
+        "unprocessable_entity",
+        "Knowledge base page limit reached",
+        {
+          kbId: kb.id,
+          pageCount: projectedPageCount,
+          maxPages: this.config.kbMaxPages,
+        },
+      );
+    }
+
+    const removedPaths =
+      mode === "replace"
+        ? existingConceptPaths.filter(
+            (existingPath) => !incomingByPath.has(existingPath),
+          )
+        : [];
+
+    const { revision } = await storage.runBatch(
+      input.commitMessage ?? `Import OKF bundle (${input.files.length} files)`,
+      async (fsBackend) => {
+        for (const removedPath of removedPaths) {
+          await fsBackend.delete(removedPath);
+        }
+        for (const [filePath, content] of incomingByPath) {
+          await fsBackend.write(filePath, content);
+        }
+        await synchronizeWikiIndexes(fsBackend, {
+          rootPath: "/",
+          labels: resolveIndexLabels(kb.language),
+          conceptType: resolveConceptTypeLabel(kb.language),
+        });
+      },
+      { authorName: auth.actorName },
+    );
+    if (revision?.sha) {
+      this.storageManager.setHeadSha(kbId, revision.sha);
+    }
+
+    if (removedPaths.length > 0) {
+      await Promise.all(
+        removedPaths.map((removedPath) =>
+          this.db.deletePageClaims(kbId, removedPath),
+        ),
+      );
+    }
+
+    const { pageCount, sectionCount } = await this.indexer.reindexKnowledgeBase(
+      kb,
+      storage,
+    );
+    const now = new Date().toISOString();
+    const updatedAt =
+      now === kb.updatedAt ? new Date(Date.parse(now) + 1).toISOString() : now;
+    await this.db.updateKnowledgeBase(kbId, {
+      pageCount,
+      updatedAt,
+    });
+    await this.invalidatePageClaimsCache(kbId);
+
+    const commitSha = revision?.sha ?? null;
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "kb.import_okf",
+      "knowledge_base",
+      kbId,
+      {
+        kbId,
+        mode,
+        importedFiles: incomingByPath.size,
+        removedFiles: removedPaths.length,
+        pageCount,
+        sectionCount,
+        commitSha,
+      },
+      resolved,
+    );
+
+    return {
+      kbId,
+      mode,
+      importedFiles: incomingByPath.size,
+      removedFiles: removedPaths.length,
+      pageCount,
+      sectionCount,
+      commitSha,
+    };
   }
 
   async getClaims(
@@ -7292,6 +7545,277 @@ export function normalizePagePath(rawPath: string): string {
     throw badRequest(`OKF page path must be a .md file path: ${rawPath}`);
   }
   return normalized;
+}
+
+const RESERVED_WIKI_FILENAMES = new Set([
+  "index.md",
+  "log.md",
+  "instructions.md",
+]);
+
+function normalizeImportFilePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("\\")) {
+    throw badRequest(`Invalid OKF import path: "${rawPath}"`);
+  }
+  const posixPath = trimmed.replaceAll("\\", "/");
+  const segments = posixPath.split("/");
+  if (
+    segments.some(
+      (segment) =>
+        segment.length === 0 ||
+        segment === "." ||
+        segment === ".." ||
+        segment.startsWith("."),
+    )
+  ) {
+    throw badRequest(`Invalid OKF import path: "${rawPath}"`);
+  }
+  if (!posixPath.toLowerCase().endsWith(".md")) {
+    throw badRequest(`OKF import path must end with .md: "${rawPath}"`);
+  }
+  return posixPath;
+}
+
+function normalizeMovablePagePath(rawPath: string): string {
+  const trimmed = rawPath.trim().replaceAll("\\", "/").replace(/^\/+/u, "");
+  if (!trimmed) {
+    throw badRequest(`OKF page path must be a .md file path: ${rawPath}`);
+  }
+  const segments = trimmed.split("/");
+  if (
+    segments.some(
+      (segment) =>
+        segment.length === 0 ||
+        segment === "." ||
+        segment === ".." ||
+        segment.startsWith("."),
+    )
+  ) {
+    throw badRequest(`Invalid OKF page path: "${rawPath}"`);
+  }
+  if (!trimmed.toLowerCase().endsWith(".md")) {
+    throw badRequest(`OKF page path must be a .md file path: ${rawPath}`);
+  }
+  const baseName = path.posix.basename(trimmed).toLowerCase();
+  if (RESERVED_WIKI_FILENAMES.has(baseName)) {
+    throw badRequest(`Reserved OKF file cannot be moved: "${trimmed}"`);
+  }
+  return trimmed;
+}
+
+const EXTERNAL_LINK_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/iu;
+const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})/u;
+const INLINE_CODE_OR_MD_LINK_RE =
+  /(`+)(?:(?!\1)[^\n])+\1|(!?\[[^\]\n]*\]\()([^)\n]+)(\))/gu;
+
+function decodeLinkPath(value: string): string {
+  return value.replace(/%[0-9a-fA-F]{2}(?:%[0-9a-fA-F]{2})*/gu, (seq) => {
+    const bytes = new Uint8Array(
+      seq
+        .slice(1)
+        .split("%")
+        .map((hex) => Number.parseInt(hex, 16)),
+    );
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  });
+}
+
+function formatMdHrefPath(relPath: string, isAngle: boolean): string {
+  if (isAngle) return relPath;
+  return relPath
+    .split("/")
+    .map((segment) =>
+      /[\s()<>]/u.test(segment) ? encodeURIComponent(segment) : segment,
+    )
+    .join("/");
+}
+
+function rewriteMarkdownLinksOutsideFences(
+  markdown: string,
+  sourcePagePath: string,
+  transformTarget: (
+    resolvedTarget: string,
+    isRootRelative: boolean,
+  ) => string | null,
+): { content: string; changed: boolean } {
+  const lines = markdown.split("\n");
+  const sourceDir = path.posix.dirname(`/${sourcePagePath}`);
+  let changed = false;
+  let inFrontmatter = false;
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+
+  const rewrittenLines = lines.map((line, index) => {
+    const lineNoCr = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const cr = line.endsWith("\r") ? "\r" : "";
+
+    if (index === 0 && lineNoCr.trim() === "---") {
+      inFrontmatter = true;
+      return line;
+    }
+    if (inFrontmatter) {
+      if (lineNoCr.trim() === "---" || lineNoCr.trim() === "...") {
+        inFrontmatter = false;
+      }
+      return line;
+    }
+
+    if (fenceChar !== null) {
+      const closePattern = new RegExp(
+        `^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`,
+        "u",
+      );
+      if (closePattern.test(lineNoCr)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      return line;
+    }
+
+    const openMatch = FENCE_OPEN_RE.exec(lineNoCr);
+    if (openMatch?.[1]) {
+      const marker = openMatch[1];
+      const ch = marker[0] ?? "`";
+      const rest = lineNoCr.slice(openMatch[0].length);
+      if (ch !== "`" || !rest.includes("`")) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+        return line;
+      }
+    }
+
+    const updatedLine = lineNoCr.replace(
+      INLINE_CODE_OR_MD_LINK_RE,
+      (
+        fullMatch: string,
+        codeTicks: string | undefined,
+        linkPrefix: string | undefined,
+        rawInsideParens: string | undefined,
+        linkSuffix: string | undefined,
+      ) => {
+        if (codeTicks || !linkPrefix || !rawInsideParens || !linkSuffix) {
+          return fullMatch;
+        }
+        if (linkPrefix.startsWith("!")) {
+          return fullMatch;
+        }
+
+        const targetMatch = /^(\s*)(?:<([^>\n]+)>|([^\s)]+))([\s\S]*)$/u.exec(
+          rawInsideParens,
+        );
+        if (!targetMatch) {
+          return fullMatch;
+        }
+        const leadingSpace = targetMatch[1] ?? "";
+        const isAngle = targetMatch[2] !== undefined;
+        const rawHref = targetMatch[2] ?? targetMatch[3] ?? "";
+        const trailing = targetMatch[4] ?? "";
+
+        const hashIdx = rawHref.indexOf("#");
+        const queryIdx = rawHref.indexOf("?");
+        const splitIdx =
+          hashIdx === -1
+            ? queryIdx
+            : queryIdx === -1
+              ? hashIdx
+              : Math.min(hashIdx, queryIdx);
+        const pathPart = splitIdx === -1 ? rawHref : rawHref.slice(0, splitIdx);
+        const suffix = splitIdx === -1 ? "" : rawHref.slice(splitIdx);
+
+        if (!pathPart || EXTERNAL_LINK_SCHEME_RE.test(pathPart)) {
+          return fullMatch;
+        }
+        const decodedPath = decodeLinkPath(pathPart);
+        if (!decodedPath.toLowerCase().endsWith(".md")) {
+          return fullMatch;
+        }
+
+        const isRootRelative = decodedPath.startsWith("/");
+        const resolvedVirtual = isRootRelative
+          ? path.posix.normalize(decodedPath)
+          : path.posix.resolve(sourceDir, decodedPath);
+        if (
+          !resolvedVirtual.startsWith("/") ||
+          resolvedVirtual === "/.." ||
+          resolvedVirtual.startsWith("/../")
+        ) {
+          return fullMatch;
+        }
+
+        const resolvedTarget = resolvedVirtual.slice(1);
+        const nextRelPath = transformTarget(resolvedTarget, isRootRelative);
+        if (nextRelPath === null) {
+          return fullMatch;
+        }
+
+        const formattedHref = `${formatMdHrefPath(nextRelPath, isAngle)}${suffix}`;
+        const wrappedHref = isAngle ? `<${formattedHref}>` : formattedHref;
+        const replacement = `${linkPrefix}${leadingSpace}${wrappedHref}${trailing}${linkSuffix}`;
+        if (replacement !== fullMatch) {
+          changed = true;
+        }
+        return replacement;
+      },
+    );
+
+    return `${updatedLine}${cr}`;
+  });
+
+  return {
+    content: changed ? rewrittenLines.join("\n") : markdown,
+    changed,
+  };
+}
+
+function rewriteMovedPageLinks(
+  markdown: string,
+  fromPath: string,
+  toPath: string,
+  fromDirChanged: boolean,
+  rewriteSelfLinks: boolean,
+): string {
+  if (!fromDirChanged && !rewriteSelfLinks) {
+    return markdown;
+  }
+  const toDir = path.posix.dirname(`/${toPath}`);
+  return rewriteMarkdownLinksOutsideFences(
+    markdown,
+    fromPath,
+    (resolvedTarget, isRootRelative) => {
+      const isSelf = resolvedTarget === fromPath;
+      if (!fromDirChanged && !isSelf) {
+        return null;
+      }
+      const effectiveTarget =
+        isSelf && rewriteSelfLinks ? toPath : resolvedTarget;
+      if (isRootRelative) {
+        return isSelf && rewriteSelfLinks ? `/${effectiveTarget}` : null;
+      }
+      return path.posix.relative(toDir, `/${effectiveTarget}`);
+    },
+  ).content;
+}
+
+function rewriteReferencingPageLinks(
+  markdown: string,
+  referencingPath: string,
+  fromPath: string,
+  toPath: string,
+): { content: string; changed: boolean } {
+  const referencingDir = path.posix.dirname(`/${referencingPath}`);
+  return rewriteMarkdownLinksOutsideFences(
+    markdown,
+    referencingPath,
+    (resolvedTarget, isRootRelative) => {
+      if (resolvedTarget !== fromPath) {
+        return null;
+      }
+      return isRootRelative
+        ? `/${toPath}`
+        : path.posix.relative(referencingDir, `/${toPath}`);
+    },
+  );
 }
 
 function normalizeSearchMode(mode: SearchParams["mode"]): KbSearchMode {

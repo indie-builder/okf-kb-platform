@@ -50,12 +50,12 @@ Commands:
   workspace  list | create <name> | use <wsId> | usage [wsId] | api-key <list|create|revoke>
   api-key    list | create <name> | revoke <keyId>
              Manage workspace API keys
-  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | lint [kbId] | reindex [kbId]
+  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | lint [kbId] | reindex [kbId] | import <bundleJsonOrDir>
   faq        list | add --question <q> --answer <a> | delete <faqId>
              Manage standard Q&A (FAQ) entries in a knowledge base
   source     list | sync <sourceId> | chunks <sourceId> | delete <sourceId>
              Manage knowledge base data sources
-  page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path>
+  page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path> | move <fromPath> <toPath>
              Manage OKF wiki pages and Git revision history
   proposal   create <pagePath> | list | approve <proposalId> | reject <proposalId>
              Submit and review OKF page revision proposals

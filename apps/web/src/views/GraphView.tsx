@@ -65,12 +65,25 @@ interface GraphViewProps {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
+type EpistemicRelation =
+  | "supersedes"
+  | "contradicts"
+  | "corroborates"
+  | "extends"
+  | "complements"
+  | "links_to";
+
+type RelationFilter = "all" | "supersedes" | "contradicts" | "reinforce";
+
 interface SimNode {
   id: string;
   title: string;
   type: string;
   description: string;
   tags: string[];
+  status?: string;
+  supersededBy?: string;
+  deprecated: boolean;
   body: string;
   size: number;
   links: string[];
@@ -87,6 +100,7 @@ interface SimNode {
 interface SimEdge {
   source: SimNode;
   target: SimNode;
+  relation: EpistemicRelation;
 }
 
 interface Camera {
@@ -108,6 +122,92 @@ const SETTLE_FRAME_LIMIT = 12;
 const DRAG_DEADZONE_PX = 3;
 const ALL_TYPES_VALUE = "__all__";
 const MAX_FIT_ZOOM = 1.05;
+
+const DEPRECATED_STATUSES = new Set(["deprecated", "archived", "superseded"]);
+
+const VALID_EPISTEMIC_RELATIONS = new Set<EpistemicRelation>([
+  "supersedes",
+  "contradicts",
+  "corroborates",
+  "extends",
+  "complements",
+  "links_to",
+]);
+
+const RELATION_FILTER_OPTIONS: ReadonlyArray<{
+  value: RelationFilter;
+  label: string;
+  dotColor?: string;
+}> = [
+  { value: "all", label: "全部" },
+  { value: "supersedes", label: "替代", dotColor: "#4F46E5" },
+  { value: "contradicts", label: "冲突", dotColor: "#DC2626" },
+  { value: "reinforce", label: "增强", dotColor: "#0D9488" },
+];
+
+function readOptionalString(record: object, key: string): string | undefined {
+  const value = (record as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : undefined;
+}
+
+function readNodeSemanticMeta(node: WikiNode): {
+  status?: string;
+  supersededBy?: string;
+  deprecated: boolean;
+} {
+  const status = readOptionalString(node, "status");
+  const supersededBy = readOptionalString(node, "supersededBy");
+  const deprecated = status
+    ? DEPRECATED_STATUSES.has(status.toLowerCase())
+    : false;
+  return { status, supersededBy, deprecated };
+}
+
+function readEdgeRelation(edge: WikiGraph["edges"][number]): EpistemicRelation {
+  const raw = readOptionalString(edge, "relation");
+  if (raw && VALID_EPISTEMIC_RELATIONS.has(raw as EpistemicRelation)) {
+    return raw as EpistemicRelation;
+  }
+  return "links_to";
+}
+
+function matchesRelationFilter(
+  relation: EpistemicRelation,
+  filter: RelationFilter,
+): boolean {
+  if (filter === "all") return true;
+  if (filter === "supersedes") return relation === "supersedes";
+  if (filter === "contradicts") return relation === "contradicts";
+  return (
+    relation === "corroborates" ||
+    relation === "extends" ||
+    relation === "complements"
+  );
+}
+
+function formatRelationBadge(relation: EpistemicRelation): string | null {
+  if (relation === "supersedes") return "替代";
+  if (relation === "contradicts") return "冲突";
+  if (relation === "corroborates") return "印证";
+  if (relation === "extends") return "扩展";
+  if (relation === "complements") return "补充";
+  return null;
+}
+
+function relationAccentColor(relation: EpistemicRelation): string | null {
+  if (relation === "supersedes") return "#4F46E5";
+  if (relation === "contradicts") return "#DC2626";
+  if (
+    relation === "corroborates" ||
+    relation === "extends" ||
+    relation === "complements"
+  ) {
+    return "#0D9488";
+  }
+  return null;
+}
 
 const GRAPH_TYPE_PALETTE = [
   "#3B82F6",
@@ -172,6 +272,7 @@ export function GraphView({
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState(ALL_TYPES_VALUE);
+  const [relationFilter, setRelationFilter] = useState<RelationFilter>("all");
   const [darkCanvas, setDarkCanvas] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hubPanelOpen, setHubPanelOpen] = useState(false);
@@ -202,11 +303,13 @@ export function GraphView({
   } | null>(null);
   const pointerMovedRef = useRef(false);
   const visibleSetRef = useRef<Set<string>>(new Set());
+  const relationFilterRef = useRef<RelationFilter>("all");
   const darkCanvasRef = useRef(darkCanvas);
   const needsDrawRef = useRef(false);
 
   darkCanvasRef.current = darkCanvas;
   selectedIdRef.current = selectedId;
+  relationFilterRef.current = relationFilter;
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1080px)");
@@ -286,8 +389,58 @@ export function GraphView({
     [matchedNodes],
   );
 
+  const relationCounts = useMemo(() => {
+    const counts = {
+      supersedes: 0,
+      contradicts: 0,
+      reinforce: 0,
+      typedTotal: 0,
+    };
+    for (const edge of graph?.edges ?? []) {
+      const relation = readEdgeRelation(edge);
+      if (relation === "supersedes") {
+        counts.supersedes += 1;
+        counts.typedTotal += 1;
+      } else if (relation === "contradicts") {
+        counts.contradicts += 1;
+        counts.typedTotal += 1;
+      } else if (
+        relation === "corroborates" ||
+        relation === "extends" ||
+        relation === "complements"
+      ) {
+        counts.reinforce += 1;
+        counts.typedTotal += 1;
+      }
+    }
+    return counts;
+  }, [graph]);
+
+  const edgeRelationsByPair = useMemo(() => {
+    const map = new Map<string, EpistemicRelation>();
+    for (const edge of graph?.edges ?? []) {
+      const relation = readEdgeRelation(edge);
+      if (relation !== "links_to") {
+        map.set(`${edge.source}\n${edge.target}`, relation);
+      }
+    }
+    return map;
+  }, [graph]);
+
+  const selectedSemantic = useMemo(
+    () => (selectedNode ? readNodeSemanticMeta(selectedNode) : null),
+    [selectedNode],
+  );
+
+  const hoveredSemantic = useMemo(
+    () => (hoveredNode ? readNodeSemanticMeta(hoveredNode) : null),
+    [hoveredNode],
+  );
+
   const isFiltering =
-    searchQuery.trim().length > 0 || typeFilter !== ALL_TYPES_VALUE;
+    searchQuery.trim().length > 0 ||
+    typeFilter !== ALL_TYPES_VALUE ||
+    relationFilter !== "all";
 
   const stepPhysics = useCallback((iterations: number): number => {
     const nodes = simNodesRef.current;
@@ -427,12 +580,30 @@ export function GraphView({
     const nodes = simNodesRef.current;
     const edges = simEdgesRef.current;
     const visible = visibleSetRef.current;
+    const activeRelationFilter = relationFilterRef.current;
     const activeId = hoveredIdRef.current ?? selectedIdRef.current;
+
+    const filteredEdges =
+      activeRelationFilter === "all"
+        ? edges
+        : edges.filter((e) =>
+            matchesRelationFilter(e.relation, activeRelationFilter),
+          );
+
+    const relationConnectedIds = new Set<string>();
+    if (activeRelationFilter !== "all") {
+      for (const e of filteredEdges) {
+        if (visible.has(e.source.id) && visible.has(e.target.id)) {
+          relationConnectedIds.add(e.source.id);
+          relationConnectedIds.add(e.target.id);
+        }
+      }
+    }
 
     const neighbors = new Set<string>();
     if (activeId) {
       neighbors.add(activeId);
-      for (const e of edges) {
+      for (const e of filteredEdges) {
         if (e.source.id === activeId) neighbors.add(e.target.id);
         if (e.target.id === activeId) neighbors.add(e.source.id);
       }
@@ -464,34 +635,64 @@ export function GraphView({
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
-    for (const edge of edges) {
+    for (const edge of filteredEdges) {
       const bothVisible =
         visible.has(edge.source.id) && visible.has(edge.target.id);
       const isHighlighted =
         activeId !== null &&
         (edge.source.id === activeId || edge.target.id === activeId);
       const dimmed = !bothVisible || (activeId !== null && !isHighlighted);
+      const accent = relationAccentColor(edge.relation);
 
       ctx.beginPath();
+      if (edge.relation === "supersedes") {
+        ctx.setLineDash([5, 4]);
+      } else {
+        ctx.setLineDash([]);
+      }
       ctx.moveTo(edge.source.x, edge.source.y);
       ctx.lineTo(edge.target.x, edge.target.y);
       ctx.lineWidth = isHighlighted
-        ? 1.8 / Math.sqrt(cam.zoom)
-        : 1.1 / Math.sqrt(cam.zoom);
-      ctx.strokeStyle = isHighlighted
-        ? dark
-          ? "rgba(55, 130, 255, 0.9)"
-          : "rgba(37, 111, 232, 0.85)"
-        : dimmed
-          ? dark
-            ? "rgba(255, 255, 255, 0.07)"
-            : "rgba(148, 163, 184, 0.16)"
-          : dark
-            ? "rgba(255, 255, 255, 0.22)"
-            : "rgba(100, 116, 139, 0.30)";
-      ctx.stroke();
+        ? (accent ? 2 : 1.8) / Math.sqrt(cam.zoom)
+        : (edge.relation === "contradicts" || edge.relation === "supersedes"
+            ? 1.35
+            : 1.1) / Math.sqrt(cam.zoom);
 
-      if (isHighlighted) {
+      if (accent) {
+        ctx.strokeStyle = isHighlighted
+          ? hexToRgba(accent, dark ? 0.95 : 0.92)
+          : dimmed
+            ? hexToRgba(accent, dark ? 0.14 : 0.16)
+            : hexToRgba(
+                accent,
+                edge.relation === "supersedes" ||
+                  edge.relation === "contradicts"
+                  ? dark
+                    ? 0.76
+                    : 0.72
+                  : dark
+                    ? 0.62
+                    : 0.56,
+              );
+      } else {
+        ctx.strokeStyle = isHighlighted
+          ? dark
+            ? "rgba(55, 130, 255, 0.9)"
+            : "rgba(37, 111, 232, 0.85)"
+          : dimmed
+            ? dark
+              ? "rgba(255, 255, 255, 0.07)"
+              : "rgba(148, 163, 184, 0.16)"
+            : dark
+              ? "rgba(255, 255, 255, 0.22)"
+              : "rgba(100, 116, 139, 0.30)";
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const showArrow =
+        isHighlighted || (edge.relation === "supersedes" && !dimmed);
+      if (showArrow) {
         const dx = edge.target.x - edge.source.x;
         const dy = edge.target.y - edge.source.y;
         const len = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -510,7 +711,13 @@ export function GraphView({
           tipY - arrowLen * Math.sin(angle + Math.PI / 6),
         );
         ctx.closePath();
-        ctx.fillStyle = dark ? "#3782FF" : "#256FE8";
+        ctx.fillStyle = accent
+          ? isHighlighted
+            ? accent
+            : hexToRgba(accent, 0.82)
+          : dark
+            ? "#3782FF"
+            : "#256FE8";
         ctx.fill();
       }
     }
@@ -520,14 +727,20 @@ export function GraphView({
       const isSelected = node.id === selectedIdRef.current;
       const isHovered = node.id === hoveredIdRef.current;
       const isNeighbor = activeId !== null && neighbors.has(node.id);
-      const dimmed = !isVisible || (activeId !== null && !isNeighbor);
+      const inRelationScope =
+        activeRelationFilter === "all" || relationConnectedIds.has(node.id);
+      const dimmed =
+        !isVisible || !inRelationScope || (activeId !== null && !isNeighbor);
 
       if (isSelected || isHovered) {
         ctx.beginPath();
         ctx.arc(node.x, node.y, node.r + 7, 0, Math.PI * 2);
-        ctx.fillStyle = hexToRgba(node.color, dark ? 0.3 : 0.22);
+        ctx.fillStyle = hexToRgba(
+          node.color,
+          node.deprecated ? 0.14 : dark ? 0.3 : 0.22,
+        );
         ctx.fill();
-      } else if (!dimmed && dark) {
+      } else if (!dimmed && dark && !node.deprecated) {
         ctx.beginPath();
         ctx.arc(node.x, node.y, node.r + 3.5, 0, Math.PI * 2);
         ctx.fillStyle = hexToRgba(node.color, 0.14);
@@ -536,7 +749,11 @@ export function GraphView({
 
       ctx.beginPath();
       ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
-      ctx.fillStyle = dimmed ? hexToRgba(node.color, 0.22) : node.color;
+      ctx.fillStyle = dimmed
+        ? hexToRgba(node.color, node.deprecated ? 0.14 : 0.22)
+        : node.deprecated
+          ? hexToRgba(node.color, 0.48)
+          : node.color;
       ctx.fill();
 
       ctx.lineWidth = isSelected || isHovered ? 2.2 : 1.4;
@@ -545,19 +762,42 @@ export function GraphView({
           ? dark
             ? "#ffffff"
             : "#0f172a"
-          : dark
-            ? "rgba(255, 255, 255, 0.35)"
-            : "rgba(255, 255, 255, 0.95)";
+          : node.deprecated
+            ? dark
+              ? "rgba(255, 255, 255, 0.24)"
+              : "rgba(100, 116, 139, 0.45)"
+            : dark
+              ? "rgba(255, 255, 255, 0.35)"
+              : "rgba(255, 255, 255, 0.95)";
       ctx.stroke();
+
+      if (node.deprecated) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([3, 3]);
+        ctx.arc(node.x, node.y, node.r + 3, 0, Math.PI * 2);
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = dimmed
+          ? dark
+            ? "rgba(255, 255, 255, 0.16)"
+            : "rgba(100, 116, 139, 0.2)"
+          : dark
+            ? "rgba(203, 213, 225, 0.55)"
+            : "rgba(100, 116, 139, 0.62)";
+        ctx.stroke();
+        ctx.restore();
+      }
 
       const showLabel =
         isVisible &&
-        (node.anchor ||
-          isSelected ||
-          isHovered ||
-          isNeighbor ||
-          nodes.length <= 28 ||
-          cam.zoom >= 1.15);
+        (activeRelationFilter !== "all"
+          ? relationConnectedIds.has(node.id) || isSelected || isHovered
+          : node.anchor ||
+            isSelected ||
+            isHovered ||
+            isNeighbor ||
+            nodes.length <= 28 ||
+            cam.zoom >= 1.15);
 
       if (showLabel) {
         const fontSize = Math.max(10.5, Math.min(13, 12 / Math.sqrt(cam.zoom)));
@@ -580,9 +820,13 @@ export function GraphView({
           ? dark
             ? "rgba(15, 15, 16, 0.45)"
             : "rgba(255, 255, 255, 0.5)"
-          : dark
-            ? "rgba(15, 15, 16, 0.86)"
-            : "rgba(255, 255, 255, 0.92)";
+          : node.deprecated
+            ? dark
+              ? "rgba(15, 15, 16, 0.66)"
+              : "rgba(255, 255, 255, 0.72)"
+            : dark
+              ? "rgba(15, 15, 16, 0.86)"
+              : "rgba(255, 255, 255, 0.92)";
         ctx.fill();
         ctx.lineWidth = 1 / Math.sqrt(cam.zoom);
         ctx.strokeStyle =
@@ -597,9 +841,13 @@ export function GraphView({
           ? dark
             ? "rgba(255, 255, 255, 0.35)"
             : "rgba(15, 15, 16, 0.35)"
-          : dark
-            ? "#FFFFFF"
-            : "#0F0F10";
+          : node.deprecated
+            ? dark
+              ? "rgba(255, 255, 255, 0.62)"
+              : "rgba(71, 85, 105, 0.78)"
+            : dark
+              ? "#FFFFFF"
+              : "#0F0F10";
         ctx.fillText(label, node.x, pillY + pillH / 2);
       }
     }
@@ -649,7 +897,7 @@ export function GraphView({
   useEffect(() => {
     visibleSetRef.current = visibleIds;
     scheduleFrame();
-  }, [visibleIds, darkCanvas, selectedId, scheduleFrame]);
+  }, [visibleIds, relationFilter, darkCanvas, selectedId, scheduleFrame]);
 
   const fitView = useCallback(() => {
     const canvas = canvasRef.current;
@@ -690,10 +938,14 @@ export function GraphView({
       const goldenAngle = Math.PI * (3 - Math.sqrt(5));
       const nodes: SimNode[] = data.nodes.map((node, index) => {
         const anchor = isAnchorNode(node);
+        const semantic = readNodeSemanticMeta(node);
         const radius = anchor ? 0 : 95 * Math.sqrt(index + 1);
         const angle = index * goldenAngle;
         return {
           ...node,
+          status: semantic.status,
+          supersededBy: semantic.supersededBy,
+          deprecated: semantic.deprecated,
           color: graphColorForType(node.type, data.types),
           anchor,
           r: computeNodeRadius(node.size, anchor),
@@ -709,7 +961,9 @@ export function GraphView({
       for (const edge of data.edges) {
         const source = byId.get(edge.source);
         const target = byId.get(edge.target);
-        if (source && target) edges.push({ source, target });
+        if (source && target) {
+          edges.push({ source, target, relation: readEdgeRelation(edge) });
+        }
       }
 
       simNodesRef.current = nodes;
@@ -966,7 +1220,7 @@ export function GraphView({
       <div className="flex flex-col gap-3 border-b border-[#EAECEF] px-5 py-4">
         <div className="flex items-start justify-between gap-2.5">
           <div className="min-w-0 flex-1">
-            <div className="mb-1.5 flex items-center gap-2">
+            <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <span
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-semibold"
                 style={{
@@ -989,6 +1243,11 @@ export function GraphView({
                 />
                 {localizeOkfType(selectedNode.type)}
               </span>
+              {selectedSemantic?.deprecated && (
+                <span className="inline-flex items-center rounded-md border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-1.5 py-0.5 text-[11px] font-medium text-[#64748B]">
+                  已废弃
+                </span>
+              )}
               <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
                 {selectedNode.links.length + selectedNode.backlinks.length}{" "}
                 项关联
@@ -997,6 +1256,31 @@ export function GraphView({
             <h2 className="m-0 text-[16px] font-bold leading-snug tracking-[-0.015em] text-[#0F0F10]">
               {selectedNode.title}
             </h2>
+            {selectedSemantic?.deprecated && selectedSemantic.supersededBy && (
+              <div className="mt-1.5 flex items-center gap-1.5 text-[12px] text-[#64748B]">
+                <span>被</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const replacementId = selectedSemantic.supersededBy ?? "";
+                    if (nodeMap.has(replacementId)) {
+                      focusNode(replacementId);
+                    } else {
+                      onOpenInWiki(
+                        replacementId.endsWith(".md")
+                          ? replacementId
+                          : `${replacementId}.md`,
+                      );
+                    }
+                  }}
+                  className="cursor-pointer font-medium text-[#4F46E5] hover:underline"
+                >
+                  {nodeMap.get(selectedSemantic.supersededBy)?.title ??
+                    selectedSemantic.supersededBy}
+                </button>
+                <span>替代</span>
+              </div>
+            )}
           </div>
           <Button
             variant="ghost"
@@ -1058,6 +1342,15 @@ export function GraphView({
                   <div className="flex flex-col divide-y divide-[#F1F2F4]">
                     {selectedNode.links.map((id) => {
                       const target = nodeMap.get(id);
+                      const relation = edgeRelationsByPair.get(
+                        `${selectedNode.id}\n${id}`,
+                      );
+                      const relationLabel = relation
+                        ? formatRelationBadge(relation)
+                        : null;
+                      const relationColor = relation
+                        ? relationAccentColor(relation)
+                        : null;
                       return (
                         <Button
                           key={id}
@@ -1068,11 +1361,27 @@ export function GraphView({
                           <span className="truncate">
                             {target?.title ?? id}
                           </span>
-                          {target && (
-                            <span className="shrink-0 text-[11px] font-normal text-[#6B7280]">
-                              {localizeOkfType(target.type)}
-                            </span>
-                          )}
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {relationLabel && relationColor && (
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                                style={{
+                                  backgroundColor: hexToRgba(
+                                    relationColor,
+                                    0.1,
+                                  ),
+                                  color: relationColor,
+                                }}
+                              >
+                                {relationLabel}
+                              </span>
+                            )}
+                            {target && (
+                              <span className="text-[11px] font-normal text-[#6B7280]">
+                                {localizeOkfType(target.type)}
+                              </span>
+                            )}
+                          </span>
                         </Button>
                       );
                     })}
@@ -1095,6 +1404,15 @@ export function GraphView({
                   <div className="flex flex-col divide-y divide-[#F1F2F4]">
                     {selectedNode.backlinks.map((id) => {
                       const target = nodeMap.get(id);
+                      const relation = edgeRelationsByPair.get(
+                        `${id}\n${selectedNode.id}`,
+                      );
+                      const relationLabel = relation
+                        ? formatRelationBadge(relation)
+                        : null;
+                      const relationColor = relation
+                        ? relationAccentColor(relation)
+                        : null;
                       return (
                         <Button
                           key={id}
@@ -1105,11 +1423,27 @@ export function GraphView({
                           <span className="truncate">
                             {target?.title ?? id}
                           </span>
-                          {target && (
-                            <span className="shrink-0 text-[11px] font-normal text-[#6B7280]">
-                              {localizeOkfType(target.type)}
-                            </span>
-                          )}
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {relationLabel && relationColor && (
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                                style={{
+                                  backgroundColor: hexToRgba(
+                                    relationColor,
+                                    0.1,
+                                  ),
+                                  color: relationColor,
+                                }}
+                              >
+                                {relationLabel}
+                              </span>
+                            )}
+                            {target && (
+                              <span className="text-[11px] font-normal text-[#6B7280]">
+                                {localizeOkfType(target.type)}
+                              </span>
+                            )}
+                          </span>
                         </Button>
                       );
                     })}
@@ -1361,6 +1695,7 @@ export function GraphView({
                   onClick={() => {
                     setSearchQuery("");
                     setTypeFilter(ALL_TYPES_VALUE);
+                    setRelationFilter("all");
                   }}
                 >
                   重置筛选条件
@@ -1373,7 +1708,7 @@ export function GraphView({
             <div
               ref={tooltipRef}
               className={cn(
-                "pointer-events-none absolute top-0 left-0 z-6 max-w-[230px] rounded-xl border px-3 py-2 will-change-transform",
+                "pointer-events-none absolute top-0 left-0 z-6 max-w-[260px] rounded-xl border px-3 py-2 will-change-transform",
                 darkCanvas
                   ? "border-[#303032] bg-[#161617] text-white shadow-[0_12px_28px_-4px_rgba(0,0,0,0.45)]"
                   : "border-[#EAECEF] bg-white text-[#0F0F10] shadow-[0_12px_28px_-4px_rgba(15,15,16,0.14)]",
@@ -1382,9 +1717,36 @@ export function GraphView({
                 transform: `translate3d(${Math.round(hoverPosRef.current.x)}px, ${Math.round(hoverPosRef.current.y)}px, 0)`,
               }}
             >
-              <div className="text-[13px] font-semibold">
-                {hoveredNode.title}
+              <div className="flex items-center gap-1.5">
+                <div className="truncate text-[13px] font-semibold">
+                  {hoveredNode.title}
+                </div>
+                {hoveredSemantic?.deprecated && (
+                  <span
+                    className={cn(
+                      "shrink-0 rounded border border-dashed px-1 py-0.25 text-[10px] font-medium",
+                      darkCanvas
+                        ? "border-white/25 text-white/70"
+                        : "border-[#CBD5E1] text-[#64748B]",
+                    )}
+                  >
+                    已废弃
+                  </span>
+                )}
               </div>
+              {hoveredSemantic?.deprecated && hoveredSemantic.supersededBy && (
+                <div
+                  className={cn(
+                    "mt-0.5 truncate text-[11px]",
+                    darkCanvas ? "text-[#A5B4FC]" : "text-[#4F46E5]",
+                  )}
+                >
+                  被{" "}
+                  {nodeMap.get(hoveredSemantic.supersededBy)?.title ??
+                    hoveredSemantic.supersededBy}{" "}
+                  替代
+                </div>
+              )}
               <div
                 className={cn(
                   "mt-0.5 flex justify-between gap-2.5 text-[11.5px]",
@@ -1593,6 +1955,57 @@ export function GraphView({
               <span className="hidden max-[640px]:inline-flex">
                 {modeSwitcher}
               </span>
+            )}
+            {graph && graph.nodes.length > 0 && (
+              <div
+                role="group"
+                aria-label="按语义关系筛选"
+                className="inline-flex h-7 items-center rounded-lg border border-[#EAECEF] bg-[#F8FAFC] p-0.5 max-[780px]:hidden"
+              >
+                {RELATION_FILTER_OPTIONS.map((option) => {
+                  const active = relationFilter === option.value;
+                  const count =
+                    option.value === "supersedes"
+                      ? relationCounts.supersedes
+                      : option.value === "contradicts"
+                        ? relationCounts.contradicts
+                        : option.value === "reinforce"
+                          ? relationCounts.reinforce
+                          : 0;
+                  const showCount =
+                    relationCounts.typedTotal > 0 &&
+                    option.value !== "all" &&
+                    count > 0;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setRelationFilter(option.value)}
+                      className={cn(
+                        "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors",
+                        active
+                          ? "bg-white font-medium text-[#0F0F10] shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                          : "text-[#64748B] hover:text-[#0F0F10]",
+                      )}
+                    >
+                      {option.dotColor && (
+                        <span
+                          className="size-1.5 rounded-full"
+                          style={{ backgroundColor: option.dotColor }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{option.label}</span>
+                      {showCount && (
+                        <span className="font-mono text-[10.5px] tabular-nums text-[#6B7280]">
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             )}
             <InputGroup className="h-7 w-[220px] bg-white max-[640px]:w-[150px]">
               <Search

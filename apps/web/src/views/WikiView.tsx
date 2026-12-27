@@ -16,6 +16,7 @@ import {
   FilePlus2,
   FileText,
   Folder,
+  FolderInput,
   History,
   Link2,
   ListTree,
@@ -44,6 +45,7 @@ import {
 } from "react";
 import {
   ApiClientError,
+  checkDuplicatePages,
   deletePage,
   exportOkf,
   getClaims,
@@ -53,6 +55,7 @@ import {
   getPageHistory,
   listPages,
   listSources,
+  moveOkfPage,
   reconcilePageClaims,
   rollbackPage,
   savePageContent,
@@ -75,6 +78,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Collapsible,
   CollapsiblePanel,
@@ -145,6 +149,7 @@ import type {
   ApiConfig,
   Claim,
   DataSource,
+  DuplicatePageCandidate,
   GroundingIssue,
   InspectedClaim,
   KnowledgeBase,
@@ -172,6 +177,8 @@ interface WikiViewProps {
   kb: KnowledgeBase;
   requestedPath?: string;
   requestedSection?: string;
+  initialCreatePath?: string | null;
+  onInitialCreatePathConsumed?: () => void;
   openProvenance?: boolean;
   modeSwitcher?: ReactNode;
   immersive?: boolean;
@@ -416,6 +423,8 @@ export function WikiView({
   kb,
   requestedPath,
   requestedSection,
+  initialCreatePath,
+  onInitialCreatePathConsumed,
   openProvenance = false,
   modeSwitcher,
   immersive = false,
@@ -493,6 +502,14 @@ export function WikiView({
   const [newPageCustomPath, setNewPageCustomPath] = useState("");
   const [useCustomPath, setUseCustomPath] = useState(false);
   const [newPageType, setNewPageType] = useState("Reference");
+  const [duplicateCandidates, setDuplicateCandidates] = useState<
+    DuplicatePageCandidate[]
+  >([]);
+
+  const [moveDialogOpen, setMoveDialogOpen] = useState(false);
+  const [moveTargetPath, setMoveTargetPath] = useState("");
+  const [moveRewriteLinks, setMoveRewriteLinks] = useState(true);
+  const [movingPage, setMovingPage] = useState(false);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [revisions, setRevisions] = useState<PageRevision[]>([]);
@@ -1084,6 +1101,108 @@ export function WikiView({
     const prefix = newPageDir === "__root__" ? "" : `${newPageDir}/`;
     return `${prefix}${slug}.md`;
   }, [useCustomPath, newPageCustomPath, newPageTitle, newPageDir]);
+
+  useEffect(() => {
+    if (!initialCreatePath || !canWritePage) return;
+    const clean = normalizeWikiPath(initialCreatePath.trim());
+    if (!clean) {
+      onInitialCreatePathConsumed?.();
+      return;
+    }
+    const finalPath = clean.endsWith(".md") ? clean : `${clean}.md`;
+    const baseName =
+      finalPath.split("/").pop()?.replace(/\.md$/iu, "") ?? finalPath;
+    setNewPageTitle(baseName.replace(/[-_]+/g, " "));
+    setNewPageCustomPath(finalPath);
+    setUseCustomPath(true);
+    setCreatingPage(true);
+    onInitialCreatePathConsumed?.();
+  }, [initialCreatePath, canWritePage, onInitialCreatePathConsumed]);
+
+  useEffect(() => {
+    if (!creatingPage) {
+      setDuplicateCandidates([]);
+      return undefined;
+    }
+    const trimmedTitle = newPageTitle.trim();
+    if (trimmedTitle.length < 3) {
+      setDuplicateCandidates([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const template = createNewPageTemplate(trimmedTitle, newPageType);
+      void checkDuplicatePages(
+        config,
+        kb.id,
+        {
+          ...(computedNewPagePath ? { path: computedNewPagePath } : {}),
+          title: trimmedTitle,
+          markdown: template,
+          limit: 3,
+        },
+        controller.signal,
+      )
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setDuplicateCandidates(res.candidates);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setDuplicateCandidates([]);
+          }
+        });
+    }, 400);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    creatingPage,
+    newPageTitle,
+    newPageType,
+    computedNewPagePath,
+    config,
+    kb.id,
+  ]);
+
+  const handleMovePage = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!currentPage || movingPage) return;
+    const clean = normalizeWikiPath(moveTargetPath.trim());
+    if (!clean) return;
+    const finalToPath = clean.endsWith(".md") ? clean : `${clean}.md`;
+    if (finalToPath === normalizeWikiPath(currentPage.path)) {
+      onNotify("目标路径与当前路径相同", "info");
+      return;
+    }
+    setMovingPage(true);
+    try {
+      const res = await moveOkfPage(config, kb.id, {
+        fromPath: currentPage.path,
+        toPath: finalToPath,
+        rewriteLinks: moveRewriteLinks,
+      });
+      setMoveDialogOpen(false);
+      setSelectedPath(res.toPath);
+      onPathChange?.(res.toPath);
+      await loadPagesList();
+      onNotify(
+        res.rewrittenPages.length > 0
+          ? `已移动至 ${res.toPath}，同步更新 ${res.rewrittenPages.length} 篇文档的引用链接`
+          : `已移动至 ${res.toPath}`,
+        "success",
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "移动或重命名文档失败",
+        "error",
+      );
+    } finally {
+      setMovingPage(false);
+    }
+  };
 
   const handleCreatePage = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -2236,6 +2355,18 @@ export function WikiView({
                         新建文档
                       </DropdownMenuItem>
                     )}
+                    {canWritePage && (
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          setMoveTargetPath(currentPage.path);
+                          setMoveRewriteLinks(true);
+                          setMoveDialogOpen(true);
+                        }}
+                      >
+                        <FolderInput size={13} aria-hidden="true" />
+                        移动 / 重命名
+                      </DropdownMenuItem>
+                    )}
                     {onToggleImmersive && (
                       <DropdownMenuItem onSelect={onToggleImmersive}>
                         {immersive ? (
@@ -2730,6 +2861,30 @@ export function WikiView({
                 </div>
               )}
 
+              {duplicateCandidates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[12px] text-[#6B7280]">
+                  <span>检测到相似文档：</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = duplicateCandidates[0].path;
+                      setCreatingPage(false);
+                      setDuplicateCandidates([]);
+                      navigateToRelatedPage(target);
+                    }}
+                    className="cursor-pointer font-mono text-[11.5px] text-[#1B5FD6] hover:underline"
+                  >
+                    {duplicateCandidates[0].path}
+                  </button>
+                  {duplicateCandidates.length > 1 && (
+                    <span className="font-mono text-[11px] text-[#9CA3AF]">
+                      等 {duplicateCandidates.length} 篇
+                    </span>
+                  )}
+                  <span>，建议先查看避免重复</span>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-1">
                 <Button
                   type="button"
@@ -2745,6 +2900,80 @@ export function WikiView({
                   disabled={saving || !newPageTitle.trim()}
                 >
                   {saving ? "创建中..." : "创建并编辑"}
+                </Button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog
+          open={moveDialogOpen}
+          onOpenChange={(open) => {
+            if (!movingPage) setMoveDialogOpen(open);
+          }}
+        >
+          <DialogBackdrop />
+          <DialogContent className="max-w-md">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <DialogTitle>移动 / 重命名文档</DialogTitle>
+                <DialogDescription className="mt-1">
+                  当前路径：{currentPage?.path ?? ""}
+                </DialogDescription>
+              </div>
+              <DialogClose
+                aria-label="关闭移动文档弹窗"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+              >
+                <X size={15} aria-hidden="true" />
+              </DialogClose>
+            </div>
+
+            <form className="flex flex-col gap-4" onSubmit={handleMovePage}>
+              <Field name="moveTargetPath">
+                <FieldLabel>目标路径</FieldLabel>
+                <Input
+                  className="font-mono text-xs"
+                  value={moveTargetPath}
+                  disabled={movingPage}
+                  onValueChange={setMoveTargetPath}
+                  placeholder="例如：guides/getting-started.md"
+                  required
+                />
+              </Field>
+
+              <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#4B5563]">
+                <Checkbox
+                  checked={moveRewriteLinks}
+                  disabled={movingPage}
+                  onCheckedChange={(checked) =>
+                    setMoveRewriteLinks(Boolean(checked))
+                  }
+                />
+                <span>自动更新其他文档的引用链接</span>
+              </label>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={movingPage}
+                  onClick={() => setMoveDialogOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={
+                    movingPage ||
+                    !moveTargetPath.trim() ||
+                    normalizeWikiPath(moveTargetPath.trim()) ===
+                      normalizeWikiPath(currentPage?.path ?? "")
+                  }
+                >
+                  {movingPage ? "移动中..." : "确认移动"}
                 </Button>
               </div>
             </form>

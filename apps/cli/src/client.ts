@@ -444,6 +444,48 @@ const OkfExportResponseSchema = z.object({
 
 export type OkfExportResponse = z.infer<typeof OkfExportResponseSchema>;
 
+export interface ImportOkfFile {
+  path: string;
+  content: string;
+}
+
+export interface ImportOkfBundlePayload {
+  files: ImportOkfFile[];
+  mode?: "merge" | "replace";
+  commitMessage?: string;
+}
+
+const ImportOkfBundleResponseSchema = z.object({
+  kbId: z.string().min(1),
+  mode: z.enum(["merge", "replace"]),
+  importedFiles: z.number().int().nonnegative(),
+  removedFiles: z.number().int().nonnegative(),
+  pageCount: z.number().int().nonnegative(),
+  sectionCount: z.number().int().nonnegative(),
+  commitSha: z.string().nullable(),
+});
+
+export type ImportOkfBundleResponse = z.infer<
+  typeof ImportOkfBundleResponseSchema
+>;
+
+export interface MovePagePayload {
+  fromPath: string;
+  toPath: string;
+  rewriteLinks?: boolean;
+  commitMessage?: string;
+}
+
+const MovePageResponseSchema = z.object({
+  kbId: z.string().min(1),
+  fromPath: z.string().min(1),
+  toPath: z.string().min(1),
+  rewrittenPages: z.array(z.string()),
+  commitSha: z.string().nullable(),
+});
+
+export type MovePageResponse = z.infer<typeof MovePageResponseSchema>;
+
 const GraphNodeSchema = z.looseObject({
   id: z.string().min(1),
   path: z.string().min(1),
@@ -1618,6 +1660,36 @@ export class OkfKbClient {
       `/api/v1/kbs/${encodeURIComponent(kbId)}/export/okf`,
       OkfExportResponseSchema,
       { method: "GET" },
+    );
+  }
+
+  async importOkfBundle(
+    kbId: string,
+    payload: ImportOkfBundlePayload,
+  ): Promise<ImportOkfBundleResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/import/okf`,
+      ImportOkfBundleResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  async movePage(
+    kbId: string,
+    payload: MovePagePayload,
+  ): Promise<MovePageResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/move`,
+      MovePageResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
     );
   }
 

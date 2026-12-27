@@ -429,6 +429,44 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             },
           },
         },
+        ImportOkfBundleResponse: {
+          type: "object",
+          required: [
+            "kbId",
+            "mode",
+            "importedFiles",
+            "removedFiles",
+            "pageCount",
+            "sectionCount",
+            "commitSha",
+          ],
+          properties: {
+            kbId: { type: "string" },
+            mode: { type: "string", enum: ["merge", "replace"] },
+            importedFiles: { type: "integer", minimum: 0 },
+            removedFiles: { type: "integer", minimum: 0 },
+            pageCount: { type: "integer", minimum: 0 },
+            sectionCount: { type: "integer", minimum: 0 },
+            commitSha: { type: ["string", "null"] },
+          },
+        },
+        MoveOkfPageResponse: {
+          type: "object",
+          required: [
+            "kbId",
+            "fromPath",
+            "toPath",
+            "rewrittenPages",
+            "commitSha",
+          ],
+          properties: {
+            kbId: { type: "string" },
+            fromPath: { type: "string" },
+            toPath: { type: "string" },
+            rewrittenPages: { type: "array", items: { type: "string" } },
+            commitSha: { type: ["string", "null"] },
+          },
+        },
         FactSweepResponse: {
           type: "object",
           required: [
@@ -1553,6 +1591,52 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: { "200": { description: "Rolled back page" } },
         },
       },
+      "/api/v1/kbs/{kbId}/pages/move": {
+        post: {
+          tags: ["OKF Pages"],
+          summary:
+            "Move/rename an OKF page atomically with relative Markdown link rewriting and claims migration (page:write, editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["fromPath", "toPath"],
+                  properties: {
+                    fromPath: { type: "string" },
+                    toPath: { type: "string" },
+                    rewriteLinks: { type: "boolean", default: true },
+                    commitMessage: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Page moved and links rewritten",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/MoveOkfPageResponse" },
+                },
+              },
+            },
+            "400": errorResponse,
+            "403": errorResponse,
+            "404": errorResponse,
+            "409": errorResponse,
+          },
+        },
+      },
       "/api/v1/kbs/{kbId}/graph": {
         get: {
           tags: ["OKF Pages"],
@@ -1659,6 +1743,69 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             },
           ],
           responses: { "200": { description: "OKF bundle files" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/import/okf": {
+        post: {
+          tags: ["OKF Pages"],
+          summary:
+            "Import an OKF v0.3 markdown bundle in merge or replace mode with atomic Git commit and full reindex (page:write, editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["files"],
+                  properties: {
+                    files: {
+                      type: "array",
+                      minItems: 1,
+                      maxItems: 2000,
+                      items: {
+                        type: "object",
+                        required: ["path", "content"],
+                        properties: {
+                          path: { type: "string" },
+                          content: { type: "string" },
+                        },
+                      },
+                    },
+                    mode: {
+                      type: "string",
+                      enum: ["merge", "replace"],
+                      default: "merge",
+                    },
+                    commitMessage: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "OKF bundle imported and reindexed",
+              content: {
+                "application/json": {
+                  schema: {
+                    $ref: "#/components/schemas/ImportOkfBundleResponse",
+                  },
+                },
+              },
+            },
+            "400": errorResponse,
+            "403": errorResponse,
+            "404": errorResponse,
+            "422": errorResponse,
+          },
         },
       },
       "/api/v1/kbs/{kbId}/claims": {

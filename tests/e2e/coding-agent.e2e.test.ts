@@ -3901,4 +3901,450 @@ When a Session Token expires, the gateway rejects requests with HTTP 401 and pro
     expect(enCitations.some((c) => c.page === sessionTokenPagePath)).toBe(true);
     expect(String(enAskRes.json?.answer)).toContain("HTTP 401");
   });
+
+  test("POST /api/v1/kbs/:kbId/import/okf imports exported bundle in merge/replace modes, rejects traversal and viewer role", async () => {
+    const exportRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbAId}/export/okf`,
+      { token: fullApiKey },
+    );
+    expect(exportRes.status).toBe(200);
+    const exportedFiles = asArray(exportRes.json?.files).map(asRecord);
+    expect(exportedFiles.length).toBeGreaterThanOrEqual(3);
+
+    const freshKbRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "Imported Target KB",
+          description: "Fresh KB for OKF bundle import verification",
+          mode: "code",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(freshKbRes.status).toBe(201);
+    const importKbId = String(asRecord(freshKbRes.json?.kb).id);
+
+    const extraPagePath = "concepts/temporary-extra.md";
+    const seedExtraRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${importKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          path: extraPagePath,
+          markdown: `---
+type: 业务概念
+title: Temporary Extra Page
+description: Page present before import to test merge vs replace.
+status: draft
+---
+
+# Temporary Extra Page
+
+Unique temporary extra marker zzz-temp-extra-987.
+`,
+          message: "Seed extra page before merge",
+        },
+      },
+    );
+    expect(seedExtraRes.status).toBe(200);
+
+    const mergeRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${importKbId}/import/okf`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          mode: "merge",
+          files: exportedFiles.map((file) => ({
+            path: String(file.path),
+            content: String(file.content),
+          })),
+          commitMessage: "Merge exported bundle",
+        },
+      },
+    );
+    expect(mergeRes.status).toBe(200);
+    expect(mergeRes.json?.kbId).toBe(importKbId);
+    expect(mergeRes.json?.mode).toBe("merge");
+    expect(Number(mergeRes.json?.importedFiles)).toBe(exportedFiles.length);
+    expect(Number(mergeRes.json?.removedFiles)).toBe(0);
+    expect(Number(mergeRes.json?.pageCount)).toBeGreaterThanOrEqual(4);
+
+    const mergedPagesRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${importKbId}/pages`,
+      { token: fullApiKey },
+    );
+    expect(mergedPagesRes.status).toBe(200);
+    const mergedPagePaths = asArray(mergedPagesRes.json?.pages).map((p) =>
+      String(asRecord(p).path),
+    );
+    expect(mergedPagePaths).toContain(authPagePath);
+    expect(mergedPagePaths).toContain(extraPagePath);
+
+    const searchAfterMerge = await httpRequest(baseUrl, "/api/v1/search", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: importKbId,
+        query: "HMAC-SHA256 signatures",
+        mode: "bm25",
+      },
+    });
+    expect(searchAfterMerge.status).toBe(200);
+    const mergeHits = asArray(searchAfterMerge.json?.results).map(asRecord);
+    expect(mergeHits.some((hit) => hit.page === authPagePath)).toBe(true);
+
+    const replaceRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${importKbId}/import/okf`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          mode: "replace",
+          files: exportedFiles.map((file) => ({
+            path: String(file.path),
+            content: String(file.content),
+          })),
+          commitMessage: "Replace with exported bundle",
+        },
+      },
+    );
+    expect(replaceRes.status).toBe(200);
+    expect(replaceRes.json?.mode).toBe("replace");
+    expect(Number(replaceRes.json?.removedFiles)).toBe(1);
+
+    const replacedPagesRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${importKbId}/pages`,
+      { token: fullApiKey },
+    );
+    expect(replacedPagesRes.status).toBe(200);
+    const replacedPagePaths = asArray(replacedPagesRes.json?.pages).map((p) =>
+      String(asRecord(p).path),
+    );
+    expect(replacedPagePaths).toContain(authPagePath);
+    expect(replacedPagePaths).not.toContain(extraPagePath);
+
+    const traversalRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${importKbId}/import/okf`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          mode: "merge",
+          files: [
+            {
+              path: "../evil.md",
+              content: "# Evil",
+            },
+          ],
+        },
+      },
+    );
+    expect(traversalRes.status).toBe(400);
+
+    const viewerKeyRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/api-keys",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "Import Viewer Key",
+          role: "viewer",
+          scopes: ["kb:read"],
+        },
+      },
+    );
+    expect(viewerKeyRes.status).toBe(201);
+    const viewerKey = String(viewerKeyRes.json?.secretKey);
+
+    const viewerImportRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${importKbId}/import/okf`,
+      {
+        method: "POST",
+        token: viewerKey,
+        body: {
+          mode: "merge",
+          files: [
+            {
+              path: "concepts/viewer-blocked.md",
+              content: "# Blocked",
+            },
+          ],
+        },
+      },
+    );
+    expect(viewerImportRes.status).toBe(403);
+  });
+
+  test("POST /api/v1/kbs/:kbId/pages/move rewrites prose links, preserves fenced code blocks, migrates claims, updates search, and enforces 409/404", async () => {
+    const moveKbRes = await httpRequest(
+      baseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "Page Move Link Rewrite KB",
+          description:
+            "KB verifying page move, link rewriting, and claims migration",
+          mode: "code",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(moveKbRes.status).toBe(201);
+    const moveKbId = String(asRecord(moveKbRes.json?.kb).id);
+
+    const setupPath = "guides/setup.md";
+    const oldAuthPath = "drafts/old-auth.md";
+    const newAuthPath = "architecture/auth-v2.md";
+    const overviewPath = "guides/overview.md";
+
+    for (const seed of [
+      {
+        path: setupPath,
+        markdown: `---
+type: 运维手册
+title: Setup Guide
+description: Initial workspace setup instructions.
+status: stable
+---
+
+# Setup Guide
+
+Configure environment variables before booting the auth gateway.
+`,
+      },
+      {
+        path: oldAuthPath,
+        markdown: `---
+type: 架构设计
+title: Auth V2 Migration Spec
+description: Authentication v2 token rotation and verifier architecture.
+status: stable
+---
+
+# Auth V2 Migration Spec
+
+Follow [Setup Guide](../guides/setup.md) before enabling token rotation.
+
+## Tokens
+
+Unique auth-v2 migration sentinel qqq-move-sentinel-741.
+`,
+      },
+      {
+        path: overviewPath,
+        markdown: `---
+type: 运维手册
+title: Platform Overview
+description: Overview linking to authentication docs and code examples.
+status: stable
+---
+
+# Platform Overview
+
+Read [Auth](../drafts/old-auth.md#tokens) for the full token contract.
+
+\`\`\`markdown
+Keep literal example untouched: [Auth](../drafts/old-auth.md#tokens)
+\`\`\`
+`,
+      },
+    ]) {
+      const res = await httpRequest(
+        baseUrl,
+        `/api/v1/kbs/${moveKbId}/pages/content`,
+        {
+          method: "PUT",
+          cookie: ownerCookie,
+          origin: baseUrl,
+          body: {
+            path: seed.path,
+            markdown: seed.markdown,
+            message: `Seed ${seed.path}`,
+          },
+        },
+      );
+      expect(res.status).toBe(200);
+    }
+
+    const moveSourceRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${moveKbId}/sources`,
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          type: "upload",
+          name: "auth-v2-spec.txt",
+          filename: "auth-v2-spec.txt",
+          mimeType: "text/plain",
+          content:
+            "Line 1: Auth v2 enforces rotating signing keys with 15 minute TTL.\nLine 2: Expired keys are rejected immediately.\n",
+        },
+      },
+    );
+    expect(moveSourceRes.status).toBe(201);
+    const moveSourceId = String(asRecord(moveSourceRes.json?.source).id);
+
+    const addClaimRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${moveKbId}/pages/claims`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          path: oldAuthPath,
+          operations: [
+            {
+              op: "add",
+              statement:
+                "Auth v2 enforces rotating signing keys with 15 minute TTL.",
+              evidence: [{ resource: `doc://${moveSourceId}#L1-L2` }],
+            },
+          ],
+        },
+      },
+    );
+    expect(addClaimRes.status).toBe(200);
+    const originalClaimId = String(
+      asRecord(asArray(addClaimRes.json?.claims)[0]).id,
+    );
+    expect(originalClaimId.length).toBeGreaterThan(0);
+
+    const moveRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${moveKbId}/pages/move`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          fromPath: oldAuthPath,
+          toPath: newAuthPath,
+          rewriteLinks: true,
+          commitMessage: "Promote old-auth draft to architecture/auth-v2",
+        },
+      },
+    );
+    expect(moveRes.status).toBe(200);
+    expect(moveRes.json?.kbId).toBe(moveKbId);
+    expect(moveRes.json?.fromPath).toBe(oldAuthPath);
+    expect(moveRes.json?.toPath).toBe(newAuthPath);
+    expect(asArray(moveRes.json?.rewrittenPages)).toContain(overviewPath);
+
+    const overviewAfterRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${moveKbId}/pages/content?path=${encodeURIComponent(overviewPath)}`,
+      { token: fullApiKey },
+    );
+    expect(overviewAfterRes.status).toBe(200);
+    const overviewContent = String(
+      asRecord(overviewAfterRes.json?.page).markdown,
+    );
+    expect(overviewContent).toContain(
+      "Read [Auth](../architecture/auth-v2.md#tokens) for the full token contract.",
+    );
+    expect(overviewContent).toContain(
+      "Keep literal example untouched: [Auth](../drafts/old-auth.md#tokens)",
+    );
+
+    const movedPageRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${moveKbId}/pages/content?path=${encodeURIComponent(newAuthPath)}`,
+      { token: fullApiKey },
+    );
+    expect(movedPageRes.status).toBe(200);
+    const movedPageContent = String(asRecord(movedPageRes.json?.page).markdown);
+    expect(movedPageContent).toContain("[Setup Guide](../guides/setup.md)");
+    const migratedClaims = asArray(movedPageRes.json?.claims).map(asRecord);
+    expect(migratedClaims.some((claim) => claim.id === originalClaimId)).toBe(
+      true,
+    );
+
+    const searchMovedRes = await httpRequest(baseUrl, "/api/v1/search", {
+      method: "POST",
+      token: fullApiKey,
+      body: {
+        kbId: moveKbId,
+        query: "qqq-move-sentinel-741",
+        mode: "bm25",
+      },
+    });
+    expect(searchMovedRes.status).toBe(200);
+    const movedHits = asArray(searchMovedRes.json?.results).map(asRecord);
+    expect(movedHits.some((hit) => hit.page === newAuthPath)).toBe(true);
+    expect(movedHits.some((hit) => hit.page === oldAuthPath)).toBe(false);
+
+    const conflictMoveRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${moveKbId}/pages/move`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          fromPath: newAuthPath,
+          toPath: overviewPath,
+        },
+      },
+    );
+    expect(conflictMoveRes.status).toBe(409);
+
+    const missingSourceMoveRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${moveKbId}/pages/move`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          fromPath: "drafts/non-existent.md",
+          toPath: "architecture/never-created.md",
+        },
+      },
+    );
+    expect(missingSourceMoveRes.status).toBe(404);
+  });
+
+  test("CLI smoke checks: kb --help lists import and page --help lists move", async () => {
+    const runHelp = async (args: string[]) => {
+      const proc = Bun.spawn(["node", CLI_DIST_ENTRY, ...args], {
+        cwd: REPO_ROOT,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      return { exitCode, stdout, stderr };
+    };
+
+    const kbHelp = await runHelp(["kb", "--help"]);
+    expect(kbHelp.exitCode).toBe(0);
+    expect(kbHelp.stdout).toContain("import");
+
+    const pageHelp = await runHelp(["page", "--help"]);
+    expect(pageHelp.exitCode).toBe(0);
+    expect(pageHelp.stdout).toContain("move");
+  });
 });

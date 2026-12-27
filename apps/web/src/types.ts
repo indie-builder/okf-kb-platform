@@ -78,6 +78,8 @@ export type {
   KnowledgeBaseMode,
   LoginInput,
   OkfActorEvent,
+  OkfLintWarningCode,
+  OkfLintWarningDto,
   OkfPage,
   OkfPageSummary,
   OkfSource,
@@ -288,6 +290,119 @@ export interface OkfExportResponse {
   okfVersion: string;
   kbId: string;
   files: Array<{ path: string; content: string }>;
+}
+
+export interface ImportOkfFile {
+  path: string;
+  content: string;
+}
+
+export type ImportOkfBundleMode = "merge" | "replace";
+
+export interface ImportOkfBundleInput {
+  files: ImportOkfFile[];
+  mode?: ImportOkfBundleMode;
+  commitMessage?: string;
+}
+
+export interface ImportOkfBundleResponse {
+  kbId: string;
+  mode: ImportOkfBundleMode;
+  importedFiles: number;
+  removedFiles: number;
+  pageCount: number;
+  sectionCount: number;
+  commitSha: string | null;
+}
+
+export interface MoveOkfPageInput {
+  fromPath: string;
+  toPath: string;
+  rewriteLinks?: boolean;
+  commitMessage?: string;
+}
+
+export interface MoveOkfPageResponse {
+  kbId: string;
+  fromPath: string;
+  toPath: string;
+  rewrittenPages: string[];
+  commitSha: string | null;
+}
+
+export interface OkfWantedPage {
+  target: string;
+  count: number;
+  referencedBy: string[];
+}
+
+export interface OkfLintReportResponse {
+  pageCount: number;
+  warnings: import("@okf-kb/shared").OkfLintWarningDto[];
+  wantedPages: OkfWantedPage[];
+}
+
+export interface CheckDuplicatePagesInput {
+  path?: string;
+  title: string;
+  markdown: string;
+  threshold?: number;
+  limit?: number;
+}
+
+export interface DuplicatePageCandidate {
+  path: string;
+  title: string;
+  score: number;
+  reasons: string[];
+}
+
+export interface CheckDuplicatePagesResponse {
+  kbId: string;
+  hasDuplicates: boolean;
+  candidates: DuplicatePageCandidate[];
+}
+
+export interface FactSweepInput {
+  targetPath: string;
+  staleClaim: string;
+  newFact: string;
+  applyAsProposals?: boolean;
+  summary?: string;
+}
+
+export interface FactSweepPlannedEdit {
+  path: string;
+  classification: "authoritative" | "restatement";
+  matchCount: number;
+  baseVersionHash?: string;
+  diffText: string;
+}
+
+export interface FactSweepHistoricalRecord {
+  path: string;
+  reason: string;
+  matchCount: number;
+}
+
+export type FactSweepCreatedProposal = import("@okf-kb/shared").KbProposal & {
+  classification: "authoritative" | "restatement";
+};
+
+export interface FactSweepResponse {
+  kbId: string;
+  applied: boolean;
+  targetPath: string;
+  targetTitle: string;
+  staleClaim: string;
+  newFact: string;
+  totalScanned: number;
+  totalAffected: number;
+  authoritative: FactSweepPlannedEdit | null;
+  restatements: FactSweepPlannedEdit[];
+  plannedEdits: FactSweepPlannedEdit[];
+  historicalPreserved: FactSweepHistoricalRecord[];
+  createdProposals: FactSweepCreatedProposal[];
 }
 
 export interface HealthResponse {

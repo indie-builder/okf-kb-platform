@@ -61,21 +61,58 @@ okfkb login --server "$(portless get api.okf-kb)" --api-key okf_dev_local_key
 
 ### Docker Compose (ParadeDB + Redis + Docreader + Bun 1.5 + Nginx)
 
+Deploy a production-ready stack in 5 minutes:
+
 ```bash
 cp .env.example .env
 
-# Single-process server topology
-make up
+# 1. Configure secrets & first-run admin bootstrap in .env:
+#    AUTH_REQUIRED=true
+#    API_KEY_SECRET=$(openssl rand -hex 32)
+#    DOCREADER_AUTH_TOKEN=$(openssl rand -hex 24)
+#    METRICS_TOKEN=$(openssl rand -hex 24)
+#    BOOTSTRAP_ADMIN_EMAIL=admin@company.com
+#    BOOTSTRAP_ADMIN_PASSWORD='ChangeMe-StrongPassword123!'
+#    ANTHROPIC_API_KEY=sk-ant-...
 
-# Production split API + Worker topology (docker-compose.prod.yml)
-make up-prod
+# 2. Boot single-process stack OR production split API + Worker topology
+make up        # single-process server
+make up-prod   # split api + worker (docker-compose.prod.yml)
 ```
 
-| Service                                               | Default URL                    |
-| ----------------------------------------------------- | ------------------------------ |
-| Web UI & Proxy (`/api`, `/mcp`, `/health/*`, `/docs`) | `http://localhost:8080`        |
-| API Server & OpenAPI Explorer                         | `http://localhost:3100/docs`   |
-| Python Docreader                                      | `http://localhost:8090/health` |
+| Service                                               | Default URL                     |
+| ----------------------------------------------------- | ------------------------------- |
+| Web UI & Proxy (`/api`, `/mcp`, `/health/*`, `/docs`) | `http://localhost:8080`         |
+| API Server & OpenAPI Explorer                         | `http://localhost:3100/docs`    |
+| Prometheus Metrics (`Bearer` / `X-Metrics-Token`)     | `http://localhost:3100/metrics` |
+| Python Docreader                                      | `http://localhost:8090/health`  |
+
+### `okfkb` CLI Quickstart
+
+```bash
+# Authenticate (password session or API key)
+okfkb login --server http://localhost:8080 --email admin@company.com
+
+# Create a KB, ingest docs, compile wiki, search & ask
+okfkb kb create "Engineering Wiki" --mode hybrid --use
+okfkb push ./docs --compile
+okfkb search "authentication" --mode hybrid
+okfkb ask "How does session rotation work?"
+
+# Move pages with automatic link rewriting & OKF backup/restore
+okfkb page move guides/old.md guides/new.md
+okfkb pull ./okf-backup
+okfkb kb import ./okf-backup --mode merge
+
+# Bootstrap coding-agent rules, MCP config & CI drift gates in a repo
+okfkb init --profile agent --ci github
+```
+
+### Opt-In Production Add-Ons
+
+- **Hybrid Embedding & Rerank**: Set `EMBEDDING_PROVIDER=openai-compatible`, `EMBEDDING_API_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` (and optional `RERANK_API_URL` / `RERANK_API_KEY` / `RERANK_MODEL`), then run `okfkb kb reindex`.
+- **Prometheus Monitoring**: Scrape `GET /metrics` with `Authorization: Bearer $METRICS_TOKEN` (see [Deployment Guide](docs/deployment.md#5-prometheus-metrics--observability)).
+- **OKF Disaster Recovery**: Export via `okfkb pull <dir>` or `GET /api/v1/kbs/:kbId/export/okf` and restore with `okfkb kb import <bundleJsonOrDir> --mode replace` (see [Deployment Guide](docs/deployment.md#7-backup-restore--okf-disaster-recovery)).
 
 ## Common Makefile Workflows
 

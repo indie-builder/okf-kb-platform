@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   CheckCircle2,
   ChevronRight,
@@ -51,8 +52,10 @@ import {
   PageShell,
   PageToolbar,
 } from "@/components/layout/PageShell";
+import { KbFactSweepDialog } from "@/components/quality/KbFactSweepDialog";
 import { KbFaqManager } from "@/components/quality/KbFaqManager";
 import { KbFeedbackQueue } from "@/components/quality/KbFeedbackQueue";
+import { KbLintHealth } from "@/components/quality/KbLintHealth";
 import { KbProposalQueue } from "@/components/quality/KbProposalQueue";
 import {
   formatSourceSubtitle,
@@ -169,6 +172,7 @@ interface SourcesJobsViewProps {
   onNavigateJobs?: () => void;
   onOpenInWiki?: (pagePath: string, openProvenance?: boolean) => void;
   onNavigateWiki?: (path: string, openProvenance?: boolean) => void;
+  onCreatePageFromLint?: (targetPath: string) => void;
   onOpenFeedbackCountChange?: (count: number) => void;
   onOpenProposalCountChange?: (count: number) => void;
   onKbUpdated: () => void;
@@ -177,6 +181,19 @@ interface SourcesJobsViewProps {
 }
 
 type AddSourceTab = "file" | "paste" | "url";
+
+interface UploadQueueItem {
+  id: string;
+  file: File;
+  status: "pending" | "uploading" | "done" | "error";
+  error?: string;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 type ChannelFilter =
   | "all"
   | "upload"
@@ -496,6 +513,7 @@ export function SourcesJobsView({
   onNavigateJobs,
   onOpenInWiki,
   onNavigateWiki,
+  onCreatePageFromLint,
   onOpenFeedbackCountChange,
   onOpenProposalCountChange,
   onKbUpdated,
@@ -550,15 +568,24 @@ export function SourcesJobsView({
   const [feedbackRefreshSignal, setFeedbackRefreshSignal] = useState(0);
   const [proposalRefreshSignal, setProposalRefreshSignal] = useState(0);
   const [faqRefreshSignal, setFaqRefreshSignal] = useState(0);
+  const [lintRefreshSignal, setLintRefreshSignal] = useState(0);
+  const [factSweepOpen, setFactSweepOpen] = useState(false);
   const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
   const [openProposalCount, setOpenProposalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{
-    current: number;
-    total: number;
-    filename: string;
-  } | null>(null);
+  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
+  const uploadQueueRef = useRef<UploadQueueItem[]>([]);
+  const activeUploadBatchesRef = useRef(0);
+
+  const updateUploadQueue = useCallback(
+    (updater: (prev: UploadQueueItem[]) => UploadQueueItem[]) => {
+      const next = updater(uploadQueueRef.current);
+      uploadQueueRef.current = next;
+      setUploadQueue(next);
+    },
+    [],
+  );
   const [compilingMode, setCompilingMode] = useState<
     "incremental" | "full" | null
   >(null);
@@ -622,6 +649,9 @@ export function SourcesJobsView({
       setUrlName("");
       setShowCustomUrlName(false);
       setDragActive(false);
+      if (activeUploadBatchesRef.current === 0) {
+        updateUploadQueue(() => []);
+      }
     }
   };
 
@@ -714,6 +744,7 @@ export function SourcesJobsView({
         if (justCompleted) {
           onKbUpdated();
           onBadgesChanged?.();
+          setLintRefreshSignal((n) => n + 1);
           const [latestClaims, latestPages] = await Promise.all([
             getClaims(config, kb.id).catch(() => null),
             listPages(config, kb.id).catch(() => null),
@@ -912,47 +943,138 @@ export function SourcesJobsView({
     });
   };
 
-  const handleFileUpload = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+  const runUploadBatch = async (
+    targets: UploadQueueItem[],
+    isRetry = false,
+  ) => {
+    if (targets.length === 0) return;
+    activeUploadBatchesRef.current += 1;
     setSubmitting(true);
-    const uploaded: DataSource[] = [];
-    const failedNames: string[] = [];
 
-    for (let idx = 0; idx < files.length; idx += 1) {
-      const file = files[idx];
-      setUploadProgress({
-        current: idx + 1,
-        total: files.length,
-        filename: file.name,
-      });
-      try {
-        const created = await uploadSourceFile(config, kb.id, file);
-        uploaded.push(created);
-        setSources((prev) => [created, ...prev]);
-      } catch {
-        failedNames.push(file.name);
+    let uploadedCount = 0;
+    let failedCount = 0;
+    let cursor = 0;
+    const concurrency = Math.min(2, targets.length);
+
+    const worker = async () => {
+      while (cursor < targets.length) {
+        const currentIndex = cursor;
+        cursor += 1;
+        const item = targets[currentIndex];
+        updateUploadQueue((prev) =>
+          prev.map((entry) =>
+            entry.id === item.id
+              ? { ...entry, status: "uploading", error: undefined }
+              : entry,
+          ),
+        );
+        try {
+          const created = await uploadSourceFile(config, kb.id, item.file);
+          uploadedCount += 1;
+          setSources((prev) => [created, ...prev]);
+          updateUploadQueue((prev) =>
+            prev.map((entry) =>
+              entry.id === item.id
+                ? { ...entry, status: "done", error: undefined }
+                : entry,
+            ),
+          );
+        } catch (err) {
+          failedCount += 1;
+          const message = err instanceof Error ? err.message : "上传失败";
+          updateUploadQueue((prev) =>
+            prev.map((entry) =>
+              entry.id === item.id
+                ? { ...entry, status: "error", error: message }
+                : entry,
+            ),
+          );
+        }
       }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    activeUploadBatchesRef.current = Math.max(
+      0,
+      activeUploadBatchesRef.current - 1,
+    );
+    if (activeUploadBatchesRef.current === 0) {
+      setSubmitting(false);
     }
 
-    setSubmitting(false);
-    setUploadProgress(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-
-    if (uploaded.length > 0) {
+    if (uploadedCount > 0) {
       onBadgesChanged?.();
     }
-    if (failedNames.length === 0) {
-      handleAddDialogOpenChange(false);
-      onNotify(`已成功上传并解析 ${uploaded.length} 份文件`, "success");
-    } else if (uploaded.length > 0) {
+
+    const latestQueue = uploadQueueRef.current;
+    const hasRemainingErrorsOrPending = latestQueue.some(
+      (entry) =>
+        entry.status === "error" ||
+        entry.status === "pending" ||
+        entry.status === "uploading",
+    );
+
+    if (failedCount === 0) {
+      if (!hasRemainingErrorsOrPending) {
+        updateUploadQueue(() => []);
+        if (addDialogOpen) {
+          handleAddDialogOpenChange(false);
+        }
+      }
       onNotify(
-        `已上传 ${uploaded.length} 份文件，${failedNames.length} 份失败（${failedNames.slice(0, 2).join("、")}）`,
+        isRetry
+          ? `已重新上传并解析 ${uploadedCount} 份文件`
+          : `已成功上传并解析 ${uploadedCount} 份文件`,
+        "success",
+      );
+    } else if (uploadedCount > 0) {
+      onNotify(
+        `已上传 ${uploadedCount} 份文件，${failedCount} 份失败，可点击重试`,
         "error",
       );
     } else {
-      onNotify(`文件上传失败（${failedNames[0] ?? "未知错误"}）`, "error");
+      onNotify(`文件上传失败（${failedCount} 份），可点击重试`, "error");
     }
+  };
+
+  const handleFileUpload = async (
+    fileList: FileList | null,
+    openDialogOnDrop = false,
+  ) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    const stamp = Date.now().toString(36);
+    const newItems: UploadQueueItem[] = files.map((file, idx) => ({
+      id: `up-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      file,
+      status: "pending",
+    }));
+    updateUploadQueue((prev) => [
+      ...prev.filter((entry) => entry.status !== "done"),
+      ...newItems,
+    ]);
+    if (openDialogOnDrop) {
+      setAddTab("file");
+      setAddDialogOpen(true);
+    }
+    await runUploadBatch(newItems, false);
+  };
+
+  const handleRetryUploadItem = (itemId: string) => {
+    const target = uploadQueueRef.current.find(
+      (entry) => entry.id === itemId && entry.status === "error",
+    );
+    if (!target) return;
+    updateUploadQueue((prev) =>
+      prev.map((entry) =>
+        entry.id === itemId
+          ? { ...entry, status: "pending", error: undefined }
+          : entry,
+      ),
+    );
+    void runUploadBatch([target], true);
   };
 
   const deriveMarkdownFilename = (name: string): string => {
@@ -1260,90 +1382,176 @@ export function SourcesJobsView({
     [onOpenProposalCountChange],
   );
 
-  const renderUploadDropZone = (showExtraActions: boolean) => (
-    <div
-      className={cn(
-        "flex flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed px-6 py-9 text-center transition-[border-color,background-color] duration-150",
-        dragActive
-          ? "border-[#3782FF] bg-[#E6F0FF]/50"
-          : "border-[#D1D5DB] bg-[#FAFAFB] hover:border-[#3782FF]/70",
-      )}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragActive(true);
-      }}
-      onDragLeave={() => setDragActive(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragActive(false);
-        void handleFileUpload(e.dataTransfer.files);
-      }}
-    >
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept={ACCEPTED_FILE_EXTENSIONS}
-        aria-label="选择要上传的本地文件"
-        className="sr-only"
-        onChange={(e) => void handleFileUpload(e.target.files)}
-      />
-      <div className="flex size-9 items-center justify-center rounded-lg bg-[#F3F4F6] text-[#4B5563]">
-        {submitting ? (
-          <Loader2 size={17} className="animate-spin" aria-hidden="true" />
-        ) : (
-          <Upload size={17} aria-hidden="true" />
-        )}
-      </div>
-      <div className="text-[13.5px] font-semibold text-[#0F0F10]">
-        {uploadProgress
-          ? `正在上传 (${uploadProgress.current}/${uploadProgress.total})：${uploadProgress.filename}`
-          : submitting
-            ? "正在上传并解析文档..."
-            : "拖拽文件到此处上传"}
-      </div>
-      <span className="text-[12px] text-[#6B7280]">
-        支持 PDF、Word、Excel、PPT、Markdown 及常见源码
-      </span>
-      <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-        <Button
-          variant={showExtraActions ? "default" : "outline"}
-          size="sm"
-          className={showExtraActions ? undefined : "bg-white"}
-          disabled={submitting}
-          onClick={() => fileInputRef.current?.click()}
+  const renderUploadDropZone = (showExtraActions: boolean) => {
+    const doneCount = uploadQueue.filter(
+      (item) => item.status === "done",
+    ).length;
+    const activeCount = uploadQueue.filter(
+      (item) => item.status === "uploading" || item.status === "pending",
+    ).length;
+
+    return (
+      <div className="flex flex-col gap-3">
+        <div
+          className={cn(
+            "flex flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed px-6 py-8 text-center transition-[border-color,background-color] duration-150",
+            dragActive
+              ? "border-[#3782FF] bg-[#E6F0FF]/50"
+              : "border-[#D1D5DB] bg-[#FAFAFB] hover:border-[#3782FF]/70",
+          )}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            void handleFileUpload(e.dataTransfer.files);
+          }}
         >
-          选择本地文件
-        </Button>
-        {showExtraActions && (
-          <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPTED_FILE_EXTENSIONS}
+            aria-label="选择要上传的本地文件"
+            className="sr-only"
+            onChange={(e) => void handleFileUpload(e.target.files)}
+          />
+          <div className="flex size-9 items-center justify-center rounded-lg bg-[#F3F4F6] text-[#4B5563]">
+            {activeCount > 0 ? (
+              <Loader2 size={17} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload size={17} aria-hidden="true" />
+            )}
+          </div>
+          <div className="text-[13.5px] font-semibold text-[#0F0F10]">
+            {activeCount > 0
+              ? `正在批量上传 (${doneCount}/${uploadQueue.length})...`
+              : "拖拽多个文件到此处批量上传"}
+          </div>
+          <span className="text-[12px] text-[#6B7280]">
+            支持多选或拖入 PDF、Word、Excel、PPT、Markdown 及常见源码
+          </span>
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
             <Button
-              variant="outline"
+              variant={showExtraActions ? "default" : "outline"}
               size="sm"
-              className="bg-white"
-              onClick={() => {
-                setAddTab("url");
-                setAddDialogOpen(true);
-              }}
+              className={showExtraActions ? undefined : "bg-white"}
+              onClick={() => fileInputRef.current?.click()}
             >
-              抓取网页
+              选择本地文件
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="bg-white"
-              onClick={() => {
-                setAddTab("paste");
-                setAddDialogOpen(true);
-              }}
-            >
-              粘贴 Markdown
-            </Button>
-          </>
+            {showExtraActions && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="bg-white"
+                  onClick={() => {
+                    setAddTab("url");
+                    setAddDialogOpen(true);
+                  }}
+                >
+                  抓取网页
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="bg-white"
+                  onClick={() => {
+                    setAddTab("paste");
+                    setAddDialogOpen(true);
+                  }}
+                >
+                  粘贴 Markdown
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {uploadQueue.length > 0 && (
+          <div className="overflow-hidden rounded-xl border border-[#EAECEF] bg-white text-left">
+            <div className="flex items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-3.5 py-2 text-[12px]">
+              <span className="font-mono tabular-nums text-[#4B5563]">
+                上传队列 · {doneCount}/{uploadQueue.length} 已完成
+              </span>
+              {activeCount === 0 && (
+                <button
+                  type="button"
+                  onClick={() => updateUploadQueue(() => [])}
+                  className="cursor-pointer text-[11.5px] text-[#6B7280] hover:text-[#0F0F10]"
+                >
+                  清空队列
+                </button>
+              )}
+            </div>
+            <div className="max-h-[210px] divide-y divide-[#ECEEF2] overflow-y-auto">
+              {uploadQueue.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 text-[12px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-medium text-[#0F0F10]">
+                        {item.file.name}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
+                        {formatFileSize(item.file.size)}
+                      </span>
+                    </div>
+                    {item.status === "error" && item.error && (
+                      <div className="mt-0.5 truncate text-[11.5px] text-[#B42318]">
+                        {item.error}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {item.status === "pending" ? (
+                      <span className="text-[11.5px] text-[#6B7280]">
+                        等待中
+                      </span>
+                    ) : item.status === "uploading" ? (
+                      <span className="inline-flex items-center gap-1 text-[11.5px] text-[#1B5FD6]">
+                        <Loader2
+                          size={11}
+                          className="animate-spin"
+                          aria-hidden="true"
+                        />
+                        上传中
+                      </span>
+                    ) : item.status === "done" ? (
+                      <span className="inline-flex items-center gap-1 text-[11.5px] text-[#007A33]">
+                        <span
+                          className="size-1.5 rounded-full bg-[#00C352]"
+                          aria-hidden="true"
+                        />
+                        已完成
+                      </span>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        className="h-6 bg-white px-2 text-[11.5px] text-[#B42318] hover:border-[#FECDCA] hover:bg-[#FEF3F2]"
+                        onClick={() => handleRetryUploadItem(item.id)}
+                      >
+                        <RotateCcw size={10.5} aria-hidden="true" />
+                        重试
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
       </div>
-    </div>
-  );
+    );
+  };
 
   if (effectiveSection === "quality") {
     const featuredJob = activeJobs[0] ?? jobs[0] ?? null;
@@ -1397,6 +1605,7 @@ export function SourcesJobsView({
                   setFeedbackRefreshSignal((n) => n + 1);
                   setProposalRefreshSignal((n) => n + 1);
                   setFaqRefreshSignal((n) => n + 1);
+                  setLintRefreshSignal((n) => n + 1);
                 }}
                 disabled={loading}
               >
@@ -1406,6 +1615,17 @@ export function SourcesJobsView({
                   aria-hidden="true"
                 />
               </Button>
+              {canGovernFeedback && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={pages.length === 0}
+                  onClick={() => setFactSweepOpen(true)}
+                >
+                  <ArrowLeftRight size={13} aria-hidden="true" />
+                  事实纠偏
+                </Button>
+              )}
               {canRunCompile && (
                 <>
                   <DropdownMenu>
@@ -1862,9 +2082,21 @@ export function SourcesJobsView({
               onOpenCountChange={handleOpenProposalCountChange}
               onProposalApplied={() => {
                 void loadAll();
+                setLintRefreshSignal((n) => n + 1);
                 onKbUpdated();
                 onBadgesChanged?.();
               }}
+              onNotify={onNotify}
+            />
+
+            <KbLintHealth
+              config={config}
+              kbId={kb.id}
+              canWritePages={canGovernFeedback}
+              refreshSignal={lintRefreshSignal}
+              pageTitleMap={pageTitleMap}
+              onNavigateWiki={(pagePath) => navigateToWiki(pagePath, false)}
+              onCreatePage={onCreatePageFromLint}
               onNotify={onNotify}
             />
 
@@ -2311,6 +2543,20 @@ export function SourcesJobsView({
             </form>
           </DialogContent>
         </Dialog>
+
+        <KbFactSweepDialog
+          open={factSweepOpen}
+          onOpenChange={setFactSweepOpen}
+          config={config}
+          kbId={kb.id}
+          pages={pages}
+          onProposalsCreated={() => {
+            setProposalRefreshSignal((n) => n + 1);
+            setLintRefreshSignal((n) => n + 1);
+            onBadgesChanged?.();
+          }}
+          onNotify={onNotify}
+        />
       </PageShell>
     );
   }
@@ -2347,7 +2593,7 @@ export function SourcesJobsView({
             e.preventDefault();
             dragDepthRef.current = 0;
             setPageDropActive(false);
-            void handleFileUpload(e.dataTransfer.files);
+            void handleFileUpload(e.dataTransfer.files, !isEmptyKb);
           }
         }}
       >

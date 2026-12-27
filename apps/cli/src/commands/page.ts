@@ -27,7 +27,9 @@ Subcommands:
   diff <path> --from <sha> [--to <sha>] [--kb <kbId>] [--json]
       Show unified diff between two page revisions (default --to HEAD)
   rollback <path> --to <sha> [--message <msg>] [--author-name <name>] [--author-email <email>] [--kb <kbId>] [--json]
-      Roll back an OKF page to a prior revision SHA`;
+      Roll back an OKF page to a prior revision SHA
+  move <fromPath> <toPath> [--kb <kbId>] [--no-rewrite-links] [--message <msg>] [--json]
+      Move or rename an OKF page and optionally rewrite incoming/relative links`;
 
 export async function pageCommand(argv: readonly string[]): Promise<void> {
   const sub = argv[0];
@@ -359,6 +361,56 @@ export async function pageCommand(argv: readonly string[]): Promise<void> {
 
     process.stdout.write(
       `Rolled back page ${page.path} to ${targetSha} [version: ${page.versionHash.slice(0, 12)}]\n`,
+    );
+    return;
+  }
+
+  if (sub === "move") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      "no-rewrite-links": { type: "boolean" },
+      message: { type: "string", short: "m" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${PAGE_USAGE}\n`);
+      return;
+    }
+
+    const fromPath = parsed.positionals[0]?.trim();
+    const toPath = parsed.positionals[1]?.trim();
+    if (!fromPath || !toPath) {
+      throw new CliError(
+        `Both <fromPath> and <toPath> are required.\n\n${PAGE_USAGE}`,
+      );
+    }
+
+    const config = await loadConfig();
+    const kbId = resolveKbId(parsed.strings.kb, config);
+    const client = new OkfKbClient(config);
+    const result = await client.movePage(kbId, {
+      fromPath,
+      toPath,
+      ...(parsed.booleans["no-rewrite-links"] ? { rewriteLinks: false } : {}),
+      ...(parsed.strings.message?.trim()
+        ? { commitMessage: parsed.strings.message.trim() }
+        : {}),
+    });
+
+    if (parsed.booleans.json) {
+      printJson(result);
+      return;
+    }
+
+    process.stdout.write(
+      `Moved page ${result.fromPath} -> ${result.toPath} in KB ${result.kbId}\n` +
+        `  Rewritten pages (${result.rewrittenPages.length}): ${
+          result.rewrittenPages.length > 0
+            ? result.rewrittenPages.join(", ")
+            : "(none)"
+        }\n` +
+        `  Commit SHA: ${result.commitSha ?? "(none)"}\n`,
     );
     return;
   }
