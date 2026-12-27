@@ -130,7 +130,6 @@ CREATE TABLE IF NOT EXISTS wiki_sections (
   prose TEXT NOT NULL,
   source_paths JSONB NOT NULL DEFAULT '[]'::jsonb,
   excerpt TEXT NOT NULL,
-  embedding_json JSONB,
   updated_at TEXT NOT NULL,
   UNIQUE(kb_id, page, section)
 );

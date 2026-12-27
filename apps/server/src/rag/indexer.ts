@@ -14,9 +14,6 @@ import {
   RETRIEVAL_LIMITS,
 } from "@okf-kb/shared";
 import type { DatabaseStore, SectionIndexEntry } from "../db/types.js";
-import type { EmbeddingProvider } from "./embeddings.js";
-
-const EMBEDDING_BATCH_SIZE = 64;
 
 export function hashSectionContent(entry: {
   title: string;
@@ -31,13 +28,36 @@ export function hashSectionContent(entry: {
     .digest("hex");
 }
 
+export function computePathBoost(
+  sourcePaths: readonly string[],
+  pagePath: string,
+  hintPaths?: readonly string[],
+): number {
+  if (!hintPaths || hintPaths.length === 0) return 1;
+  const normalizedHints = hintPaths
+    .map((hint) =>
+      hint
+        .replaceAll("\\", "/")
+        .replace(/^\/+|^\.\//u, "")
+        .toLowerCase(),
+    )
+    .filter(Boolean);
+  if (normalizedHints.length === 0) return 1;
+
+  const normalizedPage = pagePath.toLowerCase();
+  const matched = normalizedHints.some(
+    (hint) =>
+      normalizedPage.includes(hint) ||
+      sourcePaths.some((src) => src.toLowerCase().includes(hint)),
+  );
+  return matched ? 1.45 : 1;
+}
+
 export class SectionIndexer {
   private readonly db: DatabaseStore;
-  private readonly embeddings: EmbeddingProvider;
 
-  constructor(db: DatabaseStore, embeddings: EmbeddingProvider) {
+  constructor(db: DatabaseStore) {
     this.db = db;
-    this.embeddings = embeddings;
   }
 
   async indexPage(
@@ -46,11 +66,7 @@ export class SectionIndexer {
     markdown: string,
   ): Promise<number> {
     const normalizedPage = pagePath.replace(/^\/+/u, "");
-    const entries = await this.buildEntriesForPage(
-      kb,
-      normalizedPage,
-      markdown,
-    );
+    const entries = this.buildEntriesForPage(kb, normalizedPage, markdown);
     await this.db.replacePageSections(kb.id, normalizedPage, entries);
     return entries.length;
   }
@@ -60,7 +76,7 @@ export class SectionIndexer {
     storage: OkfStorageBackend,
   ): Promise<{ pageCount: number; sectionCount: number }> {
     const conceptPaths = await listWikiConceptPaths(storage, "/");
-    const rawEntries: SectionIndexEntry[] = [];
+    const entries: SectionIndexEntry[] = [];
 
     for (const fullPath of conceptPaths) {
       const normalizedPage = fullPath.replace(/^\/+/u, "");
@@ -69,8 +85,7 @@ export class SectionIndexer {
         maxExcerptCharacters: RETRIEVAL_LIMITS.excerptCharacters,
       });
       for (const unit of units) {
-        const contentHash = hashSectionContent(unit);
-        rawEntries.push({
+        entries.push({
           kbId: kb.id,
           workspaceId: kb.workspaceId,
           page: unit.page,
@@ -83,12 +98,11 @@ export class SectionIndexer {
           prose: unit.prose,
           sourcePaths: unit.sourcePaths,
           excerpt: unit.excerpt,
-          contentHash,
+          contentHash: hashSectionContent(unit),
         });
       }
     }
 
-    const entries = await this.attachEmbeddings(kb.id, rawEntries);
     await this.db.replaceKbSectionsBatch(kb.id, entries);
     return { pageCount: conceptPaths.length, sectionCount: entries.length };
   }
@@ -106,23 +120,18 @@ export class SectionIndexer {
     mode?: KbSearchMode;
     kbNameById: ReadonlyMap<string, string>;
   }): Promise<KbSearchResponse> {
-    const mode: KbSearchMode = input.mode ?? "hybrid";
+    const mode: KbSearchMode = input.mode ?? "bm25";
     const limit = Math.min(
       RETRIEVAL_LIMITS.searchResults,
       Math.max(1, input.limit ?? RETRIEVAL_LIMITS.defaultSearchResults),
     );
     const terms = extractQueryTerms(input.query, RETRIEVAL_LIMITS.queryTerms);
-    const queryEmbedding =
-      mode !== "lexical" && this.embeddings.enabled
-        ? await this.embeddings.embedQuery(input.query)
-        : null;
 
     const hits = await this.db.searchSections({
       workspaceId: input.workspaceId,
       kbIds: input.kbIds,
       query: input.query,
       terms,
-      queryEmbedding: queryEmbedding ?? undefined,
       paths: input.paths,
       limit,
       mode,
@@ -158,15 +167,15 @@ export class SectionIndexer {
     };
   }
 
-  private async buildEntriesForPage(
+  private buildEntriesForPage(
     kb: KnowledgeBase,
-    normalizedPage: string,
+    pagePath: string,
     markdown: string,
-  ): Promise<SectionIndexEntry[]> {
-    const units = splitH2Sections(markdown, normalizedPage, {
+  ): SectionIndexEntry[] {
+    const units = splitH2Sections(markdown, pagePath, {
       maxExcerptCharacters: RETRIEVAL_LIMITS.excerptCharacters,
     });
-    const rawEntries: SectionIndexEntry[] = units.map((unit) => ({
+    return units.map((unit) => ({
       kbId: kb.id,
       workspaceId: kb.workspaceId,
       page: unit.page,
@@ -181,57 +190,5 @@ export class SectionIndexer {
       excerpt: unit.excerpt,
       contentHash: hashSectionContent(unit),
     }));
-    return this.attachEmbeddings(kb.id, rawEntries);
-  }
-
-  private async attachEmbeddings(
-    kbId: string,
-    entries: SectionIndexEntry[],
-  ): Promise<SectionIndexEntry[]> {
-    if (!this.embeddings.enabled || entries.length === 0) {
-      return entries;
-    }
-
-    const hashes = entries.flatMap((entry) =>
-      entry.contentHash ? [entry.contentHash] : [],
-    );
-    const cachedByHash = await this.db.getSectionEmbeddingsByHash(kbId, hashes);
-
-    const missingEntries: SectionIndexEntry[] = [];
-    const seenMissingHash = new Set<string>();
-    for (const entry of entries) {
-      const hash = entry.contentHash;
-      if (hash && (cachedByHash.has(hash) || seenMissingHash.has(hash))) {
-        continue;
-      }
-      if (hash) seenMissingHash.add(hash);
-      missingEntries.push(entry);
-    }
-
-    const computedByHash = new Map<string, number[]>();
-    for (let i = 0; i < missingEntries.length; i += EMBEDDING_BATCH_SIZE) {
-      const batch = missingEntries.slice(i, i + EMBEDDING_BATCH_SIZE);
-      const texts = batch.map((entry) =>
-        [entry.title, entry.heading, entry.description, entry.prose]
-          .filter(Boolean)
-          .join("\n\n")
-          .slice(0, 6000),
-      );
-      const vectors = await this.embeddings.embedDocuments(texts);
-      batch.forEach((entry, idx) => {
-        const vector = vectors[idx];
-        if (vector && entry.contentHash) {
-          computedByHash.set(entry.contentHash, vector);
-        }
-      });
-    }
-
-    return entries.map((entry) => {
-      const hash = entry.contentHash;
-      const vector = hash
-        ? (cachedByHash.get(hash) ?? computedByHash.get(hash))
-        : undefined;
-      return vector ? { ...entry, embedding: vector } : entry;
-    });
   }
 }

@@ -94,7 +94,7 @@ export function createScopedMcpServer(
     "kb_search",
     {
       description:
-        "Hybrid BM25 + semantic search over indexed OKF v0.3 H2 sections, returning compact refs and excerpts.",
+        "BM25 + CJK trigram search over indexed OKF v0.3 H2 sections with source-path boosting, returning compact refs and excerpts.",
       inputSchema: MCP_TOOL_SCHEMAS.kb_search,
     },
     async (args) =>

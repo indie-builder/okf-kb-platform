@@ -36,7 +36,7 @@ Commands:
              Upload file(s) or a directory as KB sources (optionally compile & wait)
   compile    [--kb <kbId>] [--mode init|update] [--wait]
              Trigger OKF wiki compilation and optionally wait for completion
-  search     <query> [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode hybrid|bm25|vector] [--json]
+  search     <query> [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
   read       <page> --section <anchor> [--kb <kbId>] [--provenance] [--json]
              Also supports shorthand: okfkb read <page>#<anchor>
   ask        <question> [--kb <kbId>] [--no-stream]

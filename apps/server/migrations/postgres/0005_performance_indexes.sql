@@ -14,19 +14,3 @@ CREATE INDEX IF NOT EXISTS idx_compile_jobs_kb_created
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_ws_created
   ON audit_logs(workspace_id, created_at DESC);
-
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1
-    FROM information_schema.columns
-    WHERE table_name = 'wiki_sections' AND column_name = 'embedding'
-  ) THEN
-    CREATE INDEX IF NOT EXISTS idx_wiki_sections_embedding_hnsw
-      ON wiki_sections
-      USING hnsw (embedding vector_cosine_ops)
-      WITH (m = 16, ef_construction = 64);
-  END IF;
-EXCEPTION WHEN OTHERS THEN
-  NULL;
-END $$;

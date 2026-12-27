@@ -56,15 +56,15 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 
 ## RBAC Permission Matrix
 
-| Capability                                                                                          | `viewer` | `editor` | `admin` | `owner` |
-| --------------------------------------------------------------------------------------------------- | :------: | :------: | :-----: | :-----: |
-| Health probes, OpenAPI `/openapi.json`, `/docs`                                                     |   Yes    |   Yes    |   Yes   |   Yes   |
-| List/read workspaces, KBs, pages, history, diff, graph, claims, sources, jobs                       |   Yes    |   Yes    |   Yes   |   Yes   |
-| Hybrid search (`POST /api/v1/search`), section read (`POST /api/v1/read`), Q&A (`POST /api/v1/ask`) |   Yes    |   Yes    |   Yes   |   Yes   |
-| Edit/delete/rollback OKF pages, ingest/sync/delete sources, trigger compiles, MCP authoring         |    No    |   Yes    |   Yes   |   Yes   |
-| Create/update/delete Knowledge Bases                                                                |    No    |   Yes    |   Yes   |   Yes   |
-| Manage workspace members, API keys, and view Audit Logs                                             |    No    |    No    |   Yes   |   Yes   |
-| Create/modify/delete Workspaces and transfer ownership                                              |    No    |    No    |   No    |   Yes   |
+| Capability                                                                                                               | `viewer` | `editor` | `admin` | `owner` |
+| ------------------------------------------------------------------------------------------------------------------------ | :------: | :------: | :-----: | :-----: |
+| Health probes, OpenAPI `/openapi.json`, `/docs`                                                                          |   Yes    |   Yes    |   Yes   |   Yes   |
+| List/read workspaces, KBs, pages, history, diff, graph, claims, sources, jobs                                            |   Yes    |   Yes    |   Yes   |   Yes   |
+| OKF section search (`POST /api/v1/search`), section read (`POST /api/v1/read`), Q&A (`POST /api/v1/ask`, `/api/v1/chat`) |   Yes    |   Yes    |   Yes   |   Yes   |
+| Edit/delete/rollback OKF pages, ingest/sync/delete sources, trigger compiles, MCP authoring                              |    No    |   Yes    |   Yes   |   Yes   |
+| Create/update/delete Knowledge Bases                                                                                     |    No    |   Yes    |   Yes   |   Yes   |
+| Manage workspace members, API keys, and view Audit Logs                                                                  |    No    |    No    |   Yes   |   Yes   |
+| Create/modify/delete Workspaces and transfer ownership                                                                   |    No    |    No    |   No    |   Yes   |
 
 ## Health Probes & OpenAPI Discovery
 
@@ -147,13 +147,14 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 | `POST /api/v1/kbs/:kbId/sync-connections/:connId/run`    | Trigger incremental or full sync (`{ syncMode? }`, `editor`+); runs drift preflight and auto-enqueues OKF compile job (`{ syncRun, compileJob }`).             |
 | `GET /api/v1/kbs/:kbId/sync-connections/:connId/logs`    | List paginated `SyncRunLog` execution history (`itemsAdded/Updated/Deleted/Skipped`, `compileJobId`, `driftIssueCount`, `traceId`).                            |
 
-### Hybrid Retrieval & Streaming Q&A
+### OKF Section Retrieval & Streaming Q&A
 
 | Method & Path         | Description                                                                                                                                                                                                                                                          |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/v1/search` | Hybrid BM25 + vector H2 section search (`{ query, kbId?, workspaceId?, paths?, limit?, mode?: "hybrid"\|"lexical"\|"semantic" }`; aliases `bm25`/`vector`, `kbIds` accepted).                                                                                        |
+| `POST /api/v1/search` | Pure OKF H2 section search (`{ query, kbId?, workspaceId?, paths?, limit?, mode?: "bm25"\|"exact" }`; `kbIds` accepted). Uses BM25 + CJK trigram ranking (`bm25`) or exact substring matching (`exact`) with source-path boosting.                                   |
 | `POST /api/v1/read`   | Exact section reader (`{ kbId, page, sections, includeProvenance? }`).                                                                                                                                                                                               |
 | `POST /api/v1/ask`    | Autonomous Q&A agent (`{ kbId, question, maxTurns?, mode?, stream?, conversationHistory? }`). Streams `text/event-stream` `KbAskStreamEvent` (`tool_call`, `tool_result`, `delta`, `citations`, `done`, `error`) when `stream: true` or `Accept: text/event-stream`. |
+| `POST /api/v1/chat`   | Vercel AI SDK v7 UI Message Stream (`x-vercel-ai-ui-message-stream: v1`) wrapping the Claude Agent SDK Q&A runtime for web chat components.                                                                                                                          |
 
 ## Remote Streamable HTTP MCP Server (`ALL /mcp`)
 
@@ -165,7 +166,7 @@ Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Code
 | -------------------- | ----------------------------------------------------------------------------------------------- |
 | `kb_list_workspaces` | List workspaces accessible with the active API key.                                             |
 | `kb_list_kbs`        | List Knowledge Bases in a workspace (`workspaceId?`).                                           |
-| `kb_search`          | Hybrid H2 section search across a KB or workspace with optional source-path boosts.             |
+| `kb_search`          | BM25 + CJK trigram H2 section search across a KB or workspace with optional source-path boosts. |
 | `kb_read`            | Read exact Markdown sections by heading anchor with optional OKF `sources` + Claims provenance. |
 | `kb_ask`             | Run autonomous Q&A over a Knowledge Base returning grounded answer and citations.               |
 | `kb_ingest_source`   | Ingest a new upload, URL, Git repo, Feishu, or Notion source into a KB.                         |
@@ -210,7 +211,7 @@ okfkb compile [--kb <kbId>] [--mode full|incremental] [--wait]
 okfkb pull <outDir> [--kb <kbId>] [--format okf]
 
 # Retrieval & streaming Q&A
-okfkb search "<query>" [--kb <kbId>] [--path <hint>] [--limit 5] [--mode hybrid|bm25|vector] [--json]
+okfkb search "<query>" [--kb <kbId>] [--path <hint>] [--limit 5] [--mode bm25|exact] [--json]
 okfkb read <page>#<anchor> [--kb <kbId>] [--provenance] [--json]
 okfkb ask "<question>" [--kb <kbId>] [--no-stream]
 

@@ -21,7 +21,6 @@ import {
   createSecurityHeadersMiddleware,
 } from "./middleware/security.js";
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
-import { createEmbeddingProvider } from "./rag/embeddings.js";
 import { SectionIndexer } from "./rag/indexer.js";
 import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
@@ -98,8 +97,7 @@ export async function createServerRuntime(
     defaultTtlSec: config.cacheTtlSec,
     getRedis: () => jobQueue.getRedisClient(),
   });
-  const embeddings = createEmbeddingProvider(config, cache);
-  const indexer = new SectionIndexer(db, embeddings);
+  const indexer = new SectionIndexer(db);
   const claimsService = new ClaimsService(db, storageManager);
 
   const kbService = new KbService({

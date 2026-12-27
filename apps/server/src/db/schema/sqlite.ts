@@ -183,8 +183,8 @@ export const pageClaims = sqliteTable(
   (table) => [primaryKey({ columns: [table.kbId, table.page] })],
 );
 
-export const sectionEmbeddings = sqliteTable(
-  "section_embeddings",
+export const wikiSections = sqliteTable(
+  "wiki_sections",
   {
     kbId: text("kb_id")
       .notNull()
@@ -201,13 +201,12 @@ export const sectionEmbeddings = sqliteTable(
     sourcePathsJson: text("source_paths_json").notNull(),
     excerpt: text("excerpt").notNull(),
     contentHash: text("content_hash"),
-    embeddingJson: text("embedding_json"),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.kbId, table.page, table.section] }),
-    index("idx_section_embeddings_ws_kb").on(table.workspaceId, table.kbId),
-    index("idx_section_embeddings_kb_hash").on(table.kbId, table.contentHash),
+    index("idx_wiki_sections_ws_kb").on(table.workspaceId, table.kbId),
+    index("idx_wiki_sections_kb_hash").on(table.kbId, table.contentHash),
   ],
 );
 
@@ -312,7 +311,7 @@ export const sqliteSchema = {
   compileJobOptions,
   kbRuns,
   pageClaims,
-  sectionEmbeddings,
+  wikiSections,
   auditLogs,
   externalSyncConnections,
   syncRunLogs,

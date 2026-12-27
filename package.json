@@ -12,8 +12,8 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "fmt": "bun fmt --no-script --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' .",
-    "fmt:check": "bun fmt --no-script --check --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' .",
+    "fmt": "bun fmt --no-script --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' --ignore-pattern '.agents/**' --ignore-pattern '.claude/**' .",
+    "fmt:check": "bun fmt --no-script --check --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' --ignore-pattern '.agents/**' --ignore-pattern '.claude/**' .",
     "lint": "bun lint --no-script .",
     "typecheck": "bun check --no-script -p packages/shared/tsconfig.json && bun check --no-script -p packages/okf-core/tsconfig.json && bun check --no-script -p packages/agent-runtime/tsconfig.json && bun check --no-script -p apps/server/tsconfig.json && bun check --no-script -p apps/cli/tsconfig.json && bun check --no-script -p apps/web/tsconfig.json",
     "build": "bun run --filter '*' build",

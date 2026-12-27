@@ -70,7 +70,7 @@ const HttpSearchBodySchema = z.object({
     .max(RETRIEVAL_LIMITS.sourcePathHints)
     .optional(),
   limit: z.number().int().min(1).max(RETRIEVAL_LIMITS.searchResults).optional(),
-  mode: z.enum(["hybrid", "lexical", "semantic", "bm25", "vector"]).optional(),
+  mode: z.enum(["bm25", "exact"]).optional(),
 });
 
 const HttpAskBodySchema = z.object({

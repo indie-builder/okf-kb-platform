@@ -16,7 +16,7 @@ export const RETRIEVAL_LIMITS = Object.freeze({
   queryTerms: 64,
 });
 
-export const KbSearchModeSchema = z.enum(["hybrid", "lexical", "semantic"]);
+export const KbSearchModeSchema = z.enum(["bm25", "exact"]);
 export type KbSearchMode = z.infer<typeof KbSearchModeSchema>;
 
 export const KbSearchRequestSchema = z.object({

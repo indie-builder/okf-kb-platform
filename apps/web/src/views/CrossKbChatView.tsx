@@ -553,7 +553,7 @@ export function CrossKbChatView({
               <ConversationEmptyState
                 icon={<Bot size={24} aria-hidden="true" />}
                 title="基于项目 OKF v0.3 知识体系进行跨库问答"
-                description="在左侧勾选需要检索的知识库范围，Agent 将自动执行章节混合检索与原文精读，流式生成带可溯源引用的回答。"
+                description="在左侧勾选需要检索的知识库范围，Agent 将自动执行 OKF 章节检索与原文精读，流式生成带可溯源引用的回答。"
               >
                 <Suggestions>
                   {STARTER_PROMPTS.map((item) => (

@@ -37,7 +37,7 @@ The OKF Knowledge Base Platform is a multi-tenant knowledge base and collaborati
               │              ┌──────────────────────────────────────────────┐
               │              │ Compile Worker (SERVER_ROLE=worker|all)      │
               │              │ • @okf-kb/agent-runtime (Claude Agent SDK)   │
-              │              │ • LangChain text splitters + embeddings      │
+              │              │ • Native OKF H2 splitter & BM25 indexer      │
               │              │ • OKF v0.3 Finalizer + Claims Verification   │
               │              └──────────────────────┬───────────────────────┘
               │                                     │
@@ -54,30 +54,28 @@ The OKF Knowledge Base Platform is a multi-tenant knowledge base and collaborati
 
 Managed as a Bun 1.5 workspace (`package.json` `workspaces`, `bunfig.toml`, `bun.lock`):
 
-| Path                     | Package                 | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/shared`        | `@okf-kb/shared`        | Zod v4 schemas and inferred TypeScript DTOs for tenants, RBAC, OKF pages, Git revisions/diffs, Grounded Claims, sources, jobs, retrieval, docreader, audit logs, health probes, error envelopes, and all 13 MCP tool schemas.                                                                                                                                                                                                           |
-| `packages/okf-core`      | `@okf-kb/okf-core`      | OKF v0.3 frontmatter validation/repair (accelerated with Bun 1.5 native Zig `Bun.YAML.parse` and strict `yaml` fallback), SHA-256 generated provenance, localized directory index sync, `FsOkfStorage` & `GitOkfStorage`, Markdown H2 section splitter + GitHub-compatible heading slugger, graph builder, and Grounded Claims resolvers & preflight.                                                                                   |
-| `packages/agent-runtime` | `@okf-kb/agent-runtime` | Autonomous Q&A agent (`streamKbQaAgent` / `runKbQaAgent`) and Planner -> Page Worker wiki compiler (`compileKnowledgeBaseWithAgent`) built exclusively on `@anthropic-ai/claude-agent-sdk` via decoupled TypeScript ports.                                                                                                                                                                                                              |
-| `apps/server`            | `@okf-kb/server`        | Bun 1.5 + Hono multi-tenant API using **Drizzle ORM** (`drizzle-orm/bun-sqlite` + `drizzle-orm/bun-sql` wrapping native `Bun.SQL`, plus `drizzle-kit`), `Bun.serve`, `Bun.RedisClient`, `Bun.S3Client` (AWS S3 / MinIO / Cloudflare R2 object storage), `Bun.CryptoHasher`, versioned SQL migrations, hybrid search, LangChain RAG indexing, connectors, async compile worker, audit logging, and stateless Streamable HTTP MCP server. |
-| `apps/web`               | `@okf-kb/web`           | React 19 + Vite enterprise console: OKF wiki editor, Git history/diff/rollback, pure-Canvas force-directed knowledge graph, hybrid search, streaming Agent Q&A, source ingestion, readiness probes, and audit/settings views.                                                                                                                                                                                                           |
-| `apps/cli`               | `@okf-kb/cli`           | `okfkb` CLI client (and `bun compile` standalone executable) for login, diagnostics (`doctor`), audit logs, workspace/KB management, pushing files/directories, compiling, searching, reading sections with provenance, streaming Q&A, pulling valid OKF v0.3 bundles, and MCP setup/stdio bridge.                                                                                                                                      |
-| `services/docreader`     | `docreader`             | Python FastAPI + `uvicorn` microservice powered by **PyMuPDF** (default C/C++ PDF engine with `pypdf` fallback) extracting page-aware Markdown from PDF, DOCX, XLSX, PPTX, HTML, CSV, JSON, YAML, code, and images.                                                                                                                                                                                                                     |
+| Path                     | Package                 | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/shared`        | `@okf-kb/shared`        | Zod v4 schemas and inferred TypeScript DTOs for tenants, RBAC, OKF pages, Git revisions/diffs, Grounded Claims, sources, jobs, retrieval, docreader, audit logs, health probes, error envelopes, and all 13 MCP tool schemas.                                                                                                                                                                                                     |
+| `packages/okf-core`      | `@okf-kb/okf-core`      | OKF v0.3 frontmatter validation/repair (accelerated with Bun 1.5 native Zig `Bun.YAML.parse` and strict `yaml` fallback), SHA-256 generated provenance, localized directory index sync, `FsOkfStorage` & `GitOkfStorage`, Markdown H2 section splitter + GitHub-compatible heading slugger, graph builder, and Grounded Claims resolvers & preflight.                                                                             |
+| `packages/agent-runtime` | `@okf-kb/agent-runtime` | Autonomous Q&A agent (`streamKbQaAgent` / `runKbQaAgent`) and Planner -> Page Worker wiki compiler (`compileKnowledgeBaseWithAgent`) built exclusively on `@anthropic-ai/claude-agent-sdk` via decoupled TypeScript ports.                                                                                                                                                                                                        |
+| `apps/server`            | `@okf-kb/server`        | Bun 1.5 + Hono multi-tenant API using **Drizzle ORM** (`drizzle-orm/bun-sqlite` + `drizzle-orm/bun-sql` wrapping native `Bun.SQL`, plus `drizzle-kit`), `Bun.serve`, `Bun.RedisClient`, `Bun.S3Client` (AWS S3 / MinIO / Cloudflare R2 object storage), `Bun.CryptoHasher`, versioned SQL migrations, pure OKF H2 BM25/trigram search, connectors, async compile worker, audit logging, and stateless Streamable HTTP MCP server. |
+| `apps/web`               | `@okf-kb/web`           | React 19 + Vite enterprise console: OKF wiki editor, Git history/diff/rollback, pure-Canvas force-directed knowledge graph, OKF section search, streaming Agent Q&A (Vercel AI SDK v7 + shadcn AI Elements), source ingestion, readiness probes, and audit/settings views.                                                                                                                                                        |
+| `apps/cli`               | `@okf-kb/cli`           | `okfkb` CLI client (and `bun compile` standalone executable) for login, diagnostics (`doctor`), audit logs, workspace/KB management, pushing files/directories, compiling, searching, reading sections with provenance, streaming Q&A, pulling valid OKF v0.3 bundles, and MCP setup/stdio bridge.                                                                                                                                |
+| `services/docreader`     | `docreader`             | Python FastAPI + `uvicorn` microservice powered by **PyMuPDF** (default C/C++ PDF engine with `pypdf` fallback) extracting page-aware Markdown from PDF, DOCX, XLSX, PPTX, HTML, CSV, JSON, YAML, code, and images.                                                                                                                                                                                                               |
 
-## Strict Agent vs. RAG Boundary
+## Pure OKF v0.3 Architecture (Zero Vectors, Zero LangChain)
 
-The platform enforces a hard architectural boundary between **autonomous agents** and **RAG plumbing**:
+The platform is built around a **100% pure OKF v0.3 architecture** with zero vector databases, zero embedding API dependencies, and zero `@langchain/*` packages:
 
 - **Agent Layer (`packages/agent-runtime`)**:
   - Uses **`@anthropic-ai/claude-agent-sdk`** (`query`, `createSdkMcpServer`, `tool`) exclusively.
-  - Zero `@langchain/*` and zero `deepagents` dependencies.
   - Exposes in-process SDK MCP servers (`okf-kb`, `okf-wiki-planner`, `okf-wiki-worker`) backed by clean port interfaces (`KbSearchPort`, `WikiCompilerPorts`), with strict per-worker `assignedPath` write sandboxing.
   - Ships deterministic extractive Q&A and template wiki compilation fallbacks when `ANTHROPIC_API_KEY` is unset so CI, local development, and offline tests remain fully functional.
-- **RAG / Indexing Layer (`apps/server/src/rag/`)**:
-  - Uses LangChain solely for document chunking (`@langchain/textsplitters`) and embeddings (`@langchain/openai`, gracefully falling back to BM25-only when `OPENAI_API_KEY` is absent).
-  - Never uses LangChain agent loops (`createAgent`, `createReactAgent`, `DynamicStructuredTool`).
+- **Indexing & Retrieval Layer (`apps/server/src/rag/`)**:
+  - Zero external embedding services or vector stores — documents are split natively in TypeScript (`apps/server/src/rag/splitter.ts`) and compiled into structured OKF v0.3 Markdown pages with H2 section anchors (`wiki_sections`).
   - Relational CRUD uses **Drizzle ORM** (`drizzle-orm/bun-sqlite` in SQLite mode and `drizzle-orm/bun-sql` over Bun 1.5 native `Bun.SQL` in Postgres mode, with typed schemas under `apps/server/src/db/schema/` and `drizzle-kit` tooling).
-  - Retrieval combines weighted BM25 (`bun:sqlite` FTS5 or ParadeDB `pg_search` via `Bun.SQL`) with optional vector similarity via Reciprocal Rank Fusion (RRF) and source-path hint boosting.
+  - Retrieval combines weighted BM25 (`bun:sqlite` FTS5 + CJK trigram or ParadeDB `pg_search` via `Bun.SQL`) and exact phrase matching (`bm25` | `exact`) with source-path hint boosting, followed by exact H2 section reading (`kb_read`) and Grounded Claims provenance.
 
 ## OKF v0.3, Git Storage, and Grounded Claims Drift Loop
 
@@ -136,22 +134,21 @@ To keep every endpoint, background job, and microservice consistent without pull
 
 ## Performance Architecture (100x Read / Search / Index Design)
 
-Every hot path is engineered to avoid redundant disk I/O, repeated Git subprocesses, full-table scans, and unnecessary embedding API round-trips:
+Every hot path is engineered to avoid redundant disk I/O, repeated Git subprocesses, and full-table scans:
 
 - **Versioned Two-Tier Cache (`kbId:headSha`) & Strong HTTP `ETag` / `304`**:
   - `StorageManager` tracks an atomic in-memory `headSha` per Knowledge Base updated on every commit, write, delete, or rollback, eliminating `git rev-parse HEAD` subprocesses on hot reads.
   - `TieredCache` pairs a bounded L1 in-memory LRU (`CACHE_MAX_ENTRIES`, `CACHE_TTL_SEC`) with an optional L2 `Bun.RedisClient` JSON layer.
   - Cache keys include the KB's current `headSha` (`pages:${kbId}:${headSha}`, `graph:${kbId}:${headSha}`, `page:${kbId}:${headSha}:${path}`, `search:${scopeKey}:${headShasHash}:${queryHash}`), guaranteeing zero stale reads with instant invalidation on any content commit.
-  - Query embeddings are cached by `emb:${model}:${querySha256}` so repeated semantic queries skip external embedding API calls.
   - `GET /api/v1/kbs/:kbId/pages`, `/pages/content`, `/graph`, and `/export/okf` emit strong `ETag` headers (`Cache-Control: private, no-cache`) and return `304 Not Modified` on matching `If-None-Match`.
 - **SQLite Extreme Tuning & Chinese Trigram FTS5**:
   - `bun:sqlite` opens with `WAL` journaling, `synchronous = NORMAL`, 256 MiB `mmap_size`, 64 MiB `cache_size`, and in-memory `temp_store`.
   - Alongside Porter/Unicode61 `sections_fts`, a dedicated `sections_trigram_fts` (`tokenize='trigram'`) virtual table is kept transactionally synchronized so CJK queries (`>= 3` characters) run indexed FTS5 `MATCH` lookups instead of `O(N)` `LIKE` table scans.
   - Multi-page compile reindexing commits in a single SQLite transaction (`replaceKbSectionsBatch`).
-- **PostgreSQL / ParadeDB HNSW, Covering Indexes & Pooling**:
-  - ParadeDB PostgreSQL migrations add covering B-tree indexes across `(kb_id, page_path)`, `(kb_id, content_hash)`, `(workspace_id, created_at DESC)`, and `(kb_id, sha256)`, plus a `pgvector` HNSW cosine index (`m = 16`, `ef_construction = 64`), with `Bun.SQL` pool size controlled by `DB_POOL_MAX`.
+- **PostgreSQL / ParadeDB BM25, Covering Indexes & Pooling**:
+  - ParadeDB PostgreSQL migrations add covering B-tree indexes across `(kb_id, page_path)`, `(kb_id, content_hash)`, `(workspace_id, created_at DESC)`, and `(kb_id, sha256)`, plus ParadeDB `pg_search` BM25 full-text indexes, with `Bun.SQL` pool size controlled by `DB_POOL_MAX`.
 - **Incremental Indexing, Batch Git Commits & Deduplicated Ingestion**:
-  - Each H2 section is fingerprinted with `Bun.CryptoHasher("sha256")`; unchanged `contentHash`es reuse persisted embeddings while changed sections embed in batches of 64.
+  - Each H2 section is fingerprinted with `Bun.CryptoHasher("sha256")` and upserted in a single batched transaction with zero external network hops.
   - Re-ingested sources with matching `(kbId, sha256)` reuse already-parsed Markdown, and full compile runs coalesce page writes and OKF finalization into minimal atomic Git commits (`GitOkfStorage.runBatch`).
 - **Frontmatter, Docreader & UI Efficiency**:
   - `packages/okf-core` uses Bun 1.5's native Zig `Bun.YAML.parse` on safe frontmatter read paths (with strict `yaml` fallback).
@@ -169,7 +166,7 @@ External knowledge systems integrate into OKF Knowledge Bases through a pluggabl
    - Connector credentials (`token`, `appSecret`, `accessToken`) are encrypted at rest with **AES-256-GCM** (key derived from `CREDENTIAL_ENCRYPTION_KEY || API_KEY_SECRET`) and always masked to `configSummary` (`hasToken`, `hasAppSecret`) on API responses.
 2. **Incremental Sync, Dedup & Deletion Handling**:
    - Manual, scheduled (`every:15m`, `every:1h`, `every:6h`, `every:24h`, or 5-field cron via `CompileWorker` with optional Redis lock), or webhook triggers run `fetchChanges(config, cursor, syncMode)` inside `withSpan("sync.external", ...)`.
-   - Unchanged files are skipped by SHA-256 `contentHash`; added/updated documents upsert deterministically by `(kb_id, external_uri)` into `data_sources` + `ObjectStore` + LangChain chunks; removed items are pruned when `syncDeletions` is enabled.
+   - Unchanged files are skipped by SHA-256 `contentHash`; added/updated documents upsert deterministically by `(kb_id, external_uri)` into `data_sources` + `ObjectStore` + native Markdown chunks; removed items are pruned when `syncDeletions` is enabled.
 3. **Claims Drift Preflight & Automatic OKF v0.3 Compilation**:
    - After syncing changes, `runClaimsPreflight` evaluates existing Grounded Claims through `CompositeEvidenceResolver` + `ExternalEvidenceResolver` across `github://`, `gitlab://`, `feishu://`, `lark://`, and custom plugin URIs.
    - When `autoCompile` is enabled and any items changed or drift issues were detected, the sync service automatically enqueues an incremental (or initial full) OKF v0.3 compile job (`compileJobId` recorded on `sync_run_logs`). The Claude Agent SDK compiler + OKF finalizer updates pages, projects canonical external URIs into OKF `sources`, stamps `verified`/`generated`, commits atomically to Git, re-indexes FTS5/Trigram/ParadeDB sections, and rotates `headSha` cache keys.

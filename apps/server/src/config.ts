@@ -44,9 +44,6 @@ export interface ServerConfig {
   redisUrl?: string;
   docreaderUrl?: string;
   anthropicApiKey?: string;
-  openaiApiKey?: string;
-  openaiBaseUrl?: string;
-  embeddingModel: string;
   apiKeySecret: string;
   credentialEncryptionKey: string;
   connectorPluginModules: string[];
@@ -157,13 +154,6 @@ const EnvSchema = z
     REDIS_URL: optionalUrl,
     DOCREADER_URL: optionalUrl,
     ANTHROPIC_API_KEY: optionalNonEmpty,
-    OPENAI_API_KEY: optionalNonEmpty,
-    OPENAI_BASE_URL: optionalUrl,
-    EMBEDDING_MODEL: z.preprocess(
-      (v) =>
-        typeof v === "string" && v.trim() ? v.trim() : "text-embedding-3-small",
-      z.string().min(1),
-    ),
     API_KEY_SECRET: z.preprocess(
       (v) =>
         typeof v === "string" && v.trim()
@@ -257,9 +247,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     redisUrl: data.REDIS_URL,
     docreaderUrl: data.DOCREADER_URL,
     anthropicApiKey: data.ANTHROPIC_API_KEY,
-    openaiApiKey: data.OPENAI_API_KEY,
-    openaiBaseUrl: data.OPENAI_BASE_URL,
-    embeddingModel: data.EMBEDDING_MODEL,
     apiKeySecret: data.API_KEY_SECRET,
     credentialEncryptionKey:
       data.CREDENTIAL_ENCRYPTION_KEY ?? data.API_KEY_SECRET,
