@@ -1,4 +1,12 @@
-import { Download, Save, Settings, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  Copy,
+  Download,
+  Save,
+  Settings,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { deleteKb, exportOkf, updateKb } from "@/api";
 import {
@@ -17,6 +25,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -26,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type { KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
@@ -35,6 +45,7 @@ import type {
   Workspace,
 } from "@/types";
 import { GraphView } from "@/views/GraphView";
+import { KbIntegrationsView } from "@/views/KbIntegrationsView";
 import { KbSearchLabView } from "@/views/KbSearchLabView";
 import { SourcesJobsView } from "@/views/SourcesJobsView";
 import { WikiView } from "@/views/WikiView";
@@ -43,12 +54,17 @@ interface KnowledgeBaseDetailViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
   kb: KnowledgeBase;
+  kbStats?: {
+    pageCount: number;
+    sourceCount: number;
+  };
   activeView: KbSubView;
   requestedPage?: string;
   requestedSection?: string;
   immersive: boolean;
   onToggleImmersive: () => void;
   onNavigateView: (view: KbSubView) => void;
+  onOpenGovernanceApiKeys: () => void;
   onOpenWikiPage: (page: string, section?: string) => void;
   onKbUpdated: () => Promise<void>;
   onKbDeleted: () => Promise<void>;
@@ -78,12 +94,14 @@ export function KnowledgeBaseDetailView({
   config,
   workspace,
   kb,
+  kbStats,
   activeView,
   requestedPage,
   requestedSection,
   immersive,
   onToggleImmersive,
   onNavigateView,
+  onOpenGovernanceApiKeys,
   onOpenWikiPage,
   onKbUpdated,
   onKbDeleted,
@@ -97,6 +115,7 @@ export function KnowledgeBaseDetailView({
     normalizeLanguage(kb.language),
   );
   const [savingSettings, setSavingSettings] = useState(false);
+  const [copiedKbId, setCopiedKbId] = useState(false);
 
   useEffect(() => {
     setEditName(kb.name);
@@ -104,6 +123,23 @@ export function KnowledgeBaseDetailView({
     setEditMode(kb.mode);
     setEditLang(normalizeLanguage(kb.language));
   }, [kb]);
+
+  const isDirty =
+    editName.trim() !== kb.name.trim() ||
+    editDesc.trim() !== (kb.description ?? "").trim() ||
+    editMode !== kb.mode ||
+    editLang !== normalizeLanguage(kb.language);
+
+  const handleCopyKbId = async () => {
+    try {
+      await navigator.clipboard.writeText(kb.id);
+      setCopiedKbId(true);
+      onNotify("已复制知识库 ID", "success");
+      window.setTimeout(() => setCopiedKbId(false), 1800);
+    } catch {
+      onNotify("复制失败，请检查剪贴板权限", "error");
+    }
+  };
 
   const handleExport = async () => {
     try {
@@ -125,14 +161,14 @@ export function KnowledgeBaseDetailView({
 
   const handleSaveKbSettings = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!editName.trim()) return;
+    if (!editName.trim() || !isDirty) return;
     setSavingSettings(true);
     try {
       await updateKb(config, kb.id, {
         name: editName.trim(),
         description: editDesc.trim() || undefined,
         mode: editMode,
-        language: editLang.trim() || "en",
+        language: editLang.trim() || "zh-CN",
       });
       await onKbUpdated();
       onNotify("知识库配置已更新", "success");
@@ -215,26 +251,41 @@ export function KnowledgeBaseDetailView({
     );
   }
 
+  if (activeView === "integrations") {
+    return (
+      <KbIntegrationsView
+        key={kb.id}
+        config={config}
+        workspace={workspace}
+        kb={kb}
+        onOpenApiKeys={onOpenGovernanceApiKeys}
+        onNotify={onNotify}
+      />
+    );
+  }
+
+  const pageCount = kbStats?.pageCount ?? kb.pageCount ?? 0;
+  const sourceCount = kbStats?.sourceCount ?? 0;
+
   return (
     <PageShell>
       <PageHeader
         icon={<Settings size={16} />}
         title="知识库设置"
-        meta={
-          <code className="rounded-md bg-[#F3F4F6] px-2 py-0.5 font-mono text-[11px] text-[#6B7280]">
-            {kb.name} · {kb.id}
-          </code>
-        }
+        meta={<span className="text-[12px] text-[#6B7280]">{kb.name}</span>}
         actions={
-          <Button
-            type="submit"
-            form="kb-settings-form"
-            size="sm"
-            disabled={savingSettings}
-          >
-            <Save size={13} aria-hidden="true" />
-            {savingSettings ? "保存中..." : "保存修改"}
-          </Button>
+          <>
+            {isDirty && <Badge variant="warning">有未保存修改</Badge>}
+            <Button
+              type="submit"
+              form="kb-settings-form"
+              size="sm"
+              disabled={savingSettings || !isDirty || !editName.trim()}
+            >
+              <Save size={13} aria-hidden="true" />
+              {savingSettings ? "保存中..." : "保存修改"}
+            </Button>
+          </>
         }
       />
 
@@ -246,11 +297,11 @@ export function KnowledgeBaseDetailView({
         >
           <PageSettingSection
             title="基本信息"
-            description="配置当前知识库的显示名称、资料形态、默认语言与业务范围说明。"
+            description="配置知识库名称、资料类型、默认输出语言与业务简介。"
           >
             <PageSettingRow
               label="知识库名称"
-              description="用于侧边栏、知识库体系总览及跨库问答作用域展示。"
+              description="用于侧边栏、知识库总览及跨库问答作用域展示。"
             >
               <Input
                 aria-label="知识库名称"
@@ -262,7 +313,7 @@ export function KnowledgeBaseDetailView({
 
             <PageSettingRow
               label="知识库类型"
-              description="决定默认编译管线偏好（混合库同时支持文档切片与源码符号溯源）。"
+              description="决定默认编译偏好；混合库同时支持文档切片与源码符号溯源。"
             >
               <Select
                 items={MODE_ITEMS}
@@ -291,7 +342,7 @@ export function KnowledgeBaseDetailView({
 
             <PageSettingRow
               label="默认语言"
-              description="编译生成的 OKF v0.3 页面标题、摘要与目录语言。"
+              description="自动整理生成的知识文档标题、摘要与目录语言。"
             >
               <Select
                 items={LANGUAGE_ITEMS}
@@ -314,27 +365,109 @@ export function KnowledgeBaseDetailView({
             </PageSettingRow>
 
             <PageSettingRow
-              label="知识库描述"
-              description="简要说明覆盖的业务域、核心系统或团队维护规范。"
+              label="知识库简介"
+              description="简要说明覆盖的业务域、核心系统或团队维护约定。"
               align="start"
             >
-              <Input
-                aria-label="知识库描述"
+              <Textarea
+                aria-label="知识库简介"
+                rows={3}
                 value={editDesc}
                 onValueChange={setEditDesc}
-                placeholder="描述该知识库覆盖的业务范围与资料类型"
+                placeholder="描述该知识库覆盖的业务范围与资料类型..."
               />
             </PageSettingRow>
           </PageSettingSection>
         </form>
 
         <PageSettingSection
-          title="数据导出"
+          title="知识库标识与开放接入"
+          description="查看当前知识库的只读唯一标识、规范标准与资产统计，或配置 IDE 与 AI Agent 接入。"
+        >
+          <PageSettingRow
+            label="知识库 ID"
+            description="在 API、CLI 或 MCP 检索调用中用于精确定位当前知识库。"
+          >
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5">
+              <code className="truncate font-mono text-[12.5px] text-[#0F0F10]">
+                {kb.id}
+              </code>
+              <Button
+                variant="outline"
+                size="xs"
+                className="shrink-0 bg-white"
+                onClick={() => void handleCopyKbId()}
+              >
+                {copiedKbId ? (
+                  <>
+                    <Check
+                      size={12}
+                      className="text-[#00C352]"
+                      aria-hidden="true"
+                    />
+                    已复制
+                  </>
+                ) : (
+                  <>
+                    <Copy size={12} aria-hidden="true" />
+                    复制 ID
+                  </>
+                )}
+              </Button>
+            </div>
+          </PageSettingRow>
+
+          <PageSettingRow
+            label="知识格式与版本管理"
+            description="所有文档变更均通过内置 Git 版本库自动归档并支持差异回滚。"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#0F0F10]">
+              <Badge variant="accent">OKF v0.3</Badge>
+              <span className="text-[#4B5563]">
+                Git 版本管理 · Grounded Claims 溯源
+              </span>
+            </div>
+          </PageSettingRow>
+
+          <PageSettingRow
+            label="当前资产规模"
+            description="实时汇总当前知识库内已发布的知识文档与已解析的原始资料。"
+          >
+            <div className="flex items-center gap-4 font-mono text-[13px] tabular-nums text-[#0F0F10]">
+              <span>
+                <strong>{pageCount}</strong> 篇文档
+              </span>
+              <span className="text-[#D1D5DB]">·</span>
+              <span>
+                <strong>{sourceCount}</strong> 份原始资料
+              </span>
+            </div>
+          </PageSettingRow>
+
+          <PageSettingRow
+            label="MCP 与 CLI 接入"
+            description="在 Claude Code、Cursor、Codex 或命令行中直接检索与问答本知识库。"
+          >
+            <div className="flex justify-end">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onNavigateView("integrations")}
+              >
+                配置 MCP 与 CLI 接入
+                <ArrowRight size={13} aria-hidden="true" />
+              </Button>
+            </div>
+          </PageSettingRow>
+        </PageSettingSection>
+
+        <PageSettingSection
+          title="数据导出与迁移"
           description="导出遵循 Open Knowledge Format (OKF) v0.3 规范的完整可移植知识包。"
         >
           <PageSettingRow
-            label="导出 OKF v0.3 知识包"
-            description="下载包含所有概念页 Frontmatter、Grounded Claims 与目录结构的标准 JSON 文件。"
+            label="导出完整知识包"
+            description="下载包含所有知识文档、Frontmatter 元数据、溯源声明与目录结构的标准 JSON 文件。"
           >
             <div className="flex justify-end">
               <Button
@@ -343,7 +476,7 @@ export function KnowledgeBaseDetailView({
                 onClick={() => void handleExport()}
               >
                 <Download size={13} aria-hidden="true" />
-                导出 OKF 包
+                导出 OKF 知识包
               </Button>
             </div>
           </PageSettingRow>
@@ -351,49 +484,51 @@ export function KnowledgeBaseDetailView({
 
         <PageSettingSection
           title="危险操作"
-          description="删除操作不可撤销，请确认不再需要当前知识库内的 OKF 文档与历史记录。"
+          description="以下操作不可撤销，请确认不再需要当前知识库内的文档与历史记录。"
         >
-          <PageSettingRow
-            label="删除当前知识库"
-            description={`永久移除「${kb.name}」及其全部 OKF 页面、Git 历史、数据源连接与向量索引。`}
-          >
-            <div className="flex justify-end">
-              <AlertDialog>
-                <AlertDialogTrigger
-                  className={cn(
-                    buttonVariants({
-                      variant: "destructive",
-                      size: "sm",
-                    }),
-                  )}
-                >
-                  <Trash2 size={13} aria-hidden="true" />
-                  删除知识库
-                </AlertDialogTrigger>
-                <AlertDialogBackdrop />
-                <AlertDialogContent>
-                  <AlertDialogTitle>
-                    确认删除知识库「{kb.name}」？
-                  </AlertDialogTitle>
-                  <AlertDialogDescription>
-                    该操作将永久删除「{kb.name}」及其所有 OKF 页面、Git
-                    历史与数据源，并返回项目知识库列表。
-                  </AlertDialogDescription>
-                  <div className="flex justify-end gap-2">
-                    <AlertDialogClose>取消</AlertDialogClose>
-                    <AlertDialogClose
-                      value="confirm"
-                      destructive
-                      data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
-                      onClick={() => void handleDeleteKb()}
-                    >
-                      确认永久删除
-                    </AlertDialogClose>
-                  </div>
-                </AlertDialogContent>
-              </AlertDialog>
-            </div>
-          </PageSettingRow>
+          <div className="mt-4 rounded-xl border border-[#FECDCA] bg-[#FEF3F2]/40 px-5">
+            <PageSettingRow
+              label="删除当前知识库"
+              description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与向量索引。`}
+            >
+              <div className="flex justify-end">
+                <AlertDialog>
+                  <AlertDialogTrigger
+                    className={cn(
+                      buttonVariants({
+                        variant: "destructive",
+                        size: "sm",
+                      }),
+                    )}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    删除知识库
+                  </AlertDialogTrigger>
+                  <AlertDialogBackdrop />
+                  <AlertDialogContent>
+                    <AlertDialogTitle>
+                      确认删除知识库「{kb.name}」？
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>
+                      该操作将永久删除「{kb.name}」及其所有知识文档、Git
+                      历史与原始资料，并返回项目知识库列表。
+                    </AlertDialogDescription>
+                    <div className="flex justify-end gap-2">
+                      <AlertDialogClose>取消</AlertDialogClose>
+                      <AlertDialogClose
+                        value="confirm"
+                        destructive
+                        data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
+                        onClick={() => void handleDeleteKb()}
+                      >
+                        确认永久删除
+                      </AlertDialogClose>
+                    </div>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </div>
+            </PageSettingRow>
+          </div>
         </PageSettingSection>
       </PageSettingBody>
     </PageShell>

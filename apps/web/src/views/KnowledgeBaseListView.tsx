@@ -1,5 +1,4 @@
 import {
-  Activity,
   BookOpen,
   Code2,
   Download,
@@ -23,7 +22,6 @@ import {
   deleteKb,
   exportOkf,
   getWorkspaceOverview,
-  listAuditLogs,
   triggerCompile,
 } from "@/api";
 import {
@@ -64,14 +62,12 @@ import type { KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
-  AuditLog,
   KbWithStats,
   KnowledgeBaseMode,
-  RbacRole,
   Workspace,
   WorkspaceOverview,
 } from "@/types";
-import { formatRelativeTime, localizeAuditAction } from "@/utils/markdown";
+import { formatRelativeTime } from "@/utils/markdown";
 
 interface KnowledgeBaseListViewProps {
   config: ApiConfig;
@@ -79,7 +75,6 @@ interface KnowledgeBaseListViewProps {
   refreshTick: number;
   onOpenCreateKb: () => void;
   onEnterKb: (kbId: string, view?: KbSubView) => void;
-  onNavigateToMcp: () => void;
   onKbsChanged: () => Promise<void>;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -99,13 +94,6 @@ const MODE_FILTER_ITEMS: Array<{ value: ModeFilter; label: string }> = [
   { value: "docs", label: "文档库" },
   { value: "code", label: "代码库" },
 ];
-
-const ROLE_LABELS: Record<RbacRole, string> = {
-  owner: "所有者",
-  admin: "管理员",
-  editor: "编辑者",
-  viewer: "只读",
-};
 
 function ModeIcon({
   mode,
@@ -158,12 +146,10 @@ export function KnowledgeBaseListView({
   refreshTick,
   onOpenCreateKb,
   onEnterKb,
-  onNavigateToMcp,
   onKbsChanged,
   onNotify,
 }: KnowledgeBaseListViewProps) {
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
-  const [recentEvents, setRecentEvents] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [keyword, setKeyword] = useState("");
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
@@ -176,20 +162,13 @@ export function KnowledgeBaseListView({
   const loadOverview = useCallback(async () => {
     if (!workspace) {
       setOverview(null);
-      setRecentEvents([]);
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const [data, auditRes] = await Promise.all([
-        getWorkspaceOverview(config, workspace.id),
-        listAuditLogs(config, workspace.id, { page: 1, pageSize: 5 }).catch(
-          () => ({ logs: [] }),
-        ),
-      ]);
+      const data = await getWorkspaceOverview(config, workspace.id);
       setOverview(data);
-      setRecentEvents(auditRes.logs);
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : "加载项目知识库总览失败",
@@ -283,17 +262,11 @@ export function KnowledgeBaseListView({
         count={summary.kbCount}
         meta={
           workspace ? (
-            <code className="rounded-md bg-[#F3F4F6] px-2 py-0.5 font-mono text-[11px] text-[#6B7280]">
-              {workspace.name} · {workspace.id}
-            </code>
+            <span className="text-[12px] text-[#6B7280]">{workspace.name}</span>
           ) : undefined
         }
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={onNavigateToMcp}>
-              <Workflow size={13} aria-hidden="true" />
-              MCP 接入
-            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -605,17 +578,23 @@ export function KnowledgeBaseListView({
                             配置外部同步
                           </DropdownMenuItem>
                           <DropdownMenuItem
+                            onSelect={() => onEnterKb(kb.id, "integrations")}
+                          >
+                            <Workflow size={13} aria-hidden="true" />
+                            MCP 与 CLI 接入
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
                             disabled={compilingKbId === kb.id}
                             onSelect={() => void handleCompile(kb)}
                           >
                             <Play size={13} aria-hidden="true" />
-                            编译 OKF
+                            增量编译
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             onSelect={() => void handleExport(kb)}
                           >
                             <Download size={13} aria-hidden="true" />
-                            导出 OKF
+                            导出 OKF 包
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
@@ -696,17 +675,23 @@ export function KnowledgeBaseListView({
                             配置外部同步
                           </DropdownMenuItem>
                           <DropdownMenuItem
+                            onSelect={() => onEnterKb(kb.id, "integrations")}
+                          >
+                            <Workflow size={13} aria-hidden="true" />
+                            MCP 与 CLI 接入
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
                             disabled={compilingKbId === kb.id}
                             onSelect={() => void handleCompile(kb)}
                           >
                             <Play size={13} aria-hidden="true" />
-                            编译 OKF
+                            增量编译
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             onSelect={() => void handleExport(kb)}
                           >
                             <Download size={13} aria-hidden="true" />
-                            导出 OKF
+                            导出 OKF 包
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
@@ -777,62 +762,6 @@ export function KnowledgeBaseListView({
               </span>
             </Button>
           </div>
-        )}
-
-        {kbs.length > 0 && (
-          <section aria-label="近期项目动态" className="flex flex-col">
-            <div className="flex items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 max-[860px]:px-4">
-              <div className="flex items-center gap-2 text-[12px] font-semibold text-[#4B5563]">
-                <Activity
-                  size={13}
-                  className="text-[#3782FF]"
-                  aria-hidden="true"
-                />
-                <span>最近项目动态</span>
-              </div>
-              <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                最近 {recentEvents.length} 条
-              </span>
-            </div>
-
-            {recentEvents.length === 0 ? (
-              <div className="px-6 py-6 text-[13px] text-[#6B7280] max-[860px]:px-4">
-                暂无项目操作记录，创建知识库、接入资料或编译文档后将实时呈现。
-              </div>
-            ) : (
-              <div className="divide-y divide-[#ECEEF2]">
-                {recentEvents.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="flex h-[42px] items-center justify-between gap-3 px-6 transition-colors duration-100 hover:bg-[#F8FAFC] max-[860px]:px-4"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className="size-1.5 shrink-0 rounded-full bg-[#3782FF]"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate text-[13px] font-medium text-[#0F0F10]">
-                        {localizeAuditAction(ev.action)}
-                      </span>
-                      {ev.resourceId && (
-                        <code className="max-w-[200px] truncate rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11px] text-[#6B7280]">
-                          {ev.resourceId}
-                        </code>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-3 text-[12px] text-[#6B7280]">
-                      <Badge variant="secondary">
-                        {ROLE_LABELS[ev.actorRole] ?? ev.actorRole}
-                      </Badge>
-                      <span className="w-[72px] text-right font-mono tabular-nums">
-                        {formatRelativeTime(ev.createdAt)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
         )}
       </div>
 

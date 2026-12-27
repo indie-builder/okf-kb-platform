@@ -359,3 +359,165 @@ export function formatRelativeTime(iso?: string): string {
   if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
   return new Date(time).toLocaleDateString("zh-CN");
 }
+
+export interface SourceDisplayInfo {
+  id: string;
+  name: string;
+  filename?: string;
+  type: string;
+}
+
+export function buildSourceDisplayMap(
+  sources: ReadonlyArray<{
+    id: string;
+    name: string;
+    type: string;
+    uri?: string;
+    config?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  }>,
+): Map<string, SourceDisplayInfo> {
+  const map = new Map<string, SourceDisplayInfo>();
+  for (const src of sources) {
+    const metaFilename =
+      typeof src.metadata?.filename === "string"
+        ? src.metadata.filename
+        : typeof src.config?.filename === "string"
+          ? src.config.filename
+          : undefined;
+    const info: SourceDisplayInfo = {
+      id: src.id,
+      name: src.name,
+      filename: metaFilename,
+      type: src.type,
+    };
+    map.set(src.id, info);
+    map.set(`doc://${src.id}`, info);
+    if (src.uri) map.set(src.uri, info);
+  }
+  return map;
+}
+
+export function formatSourceAnchor(anchor?: string): string | undefined {
+  if (!anchor) return undefined;
+  const lineRange = /^L(\d+)-L(\d+)$/i.exec(anchor);
+  if (lineRange) return `第 ${lineRange[1]}–${lineRange[2]} 行`;
+  const singleLine = /^L(\d+)$/i.exec(anchor);
+  if (singleLine) return `第 ${singleLine[1]} 行`;
+  const pageNum = /^page[-_]?(\d+)$/i.exec(anchor);
+  if (pageNum) return `第 ${pageNum[1]} 页`;
+  return anchor;
+}
+
+export function resolveSourceReference(
+  resource: string,
+  sourceMap: Map<string, SourceDisplayInfo>,
+  fallbackLabel?: string,
+): { name: string; detail?: string; sourceId?: string } {
+  const hashIdx = resource.indexOf("#");
+  const base = hashIdx >= 0 ? resource.slice(0, hashIdx) : resource;
+  const anchor = hashIdx >= 0 ? resource.slice(hashIdx + 1) : undefined;
+  const detail = formatSourceAnchor(anchor);
+
+  const byBase = sourceMap.get(base);
+  if (byBase) {
+    return { name: byBase.name, detail, sourceId: byBase.id };
+  }
+
+  const docPrefix = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(base);
+  if (docPrefix) {
+    const matched = sourceMap.get(docPrefix[1]);
+    if (matched) {
+      return { name: matched.name, detail, sourceId: matched.id };
+    }
+    if (fallbackLabel && !fallbackLabel.startsWith("doc://")) {
+      return { name: fallbackLabel, detail };
+    }
+    return { name: "原始参考资料", detail };
+  }
+
+  if (fallbackLabel && !fallbackLabel.startsWith("doc://")) {
+    return { name: fallbackLabel, detail };
+  }
+
+  if (base.startsWith("repo://")) {
+    return { name: base.slice("repo://".length), detail };
+  }
+  if (base.startsWith("web://")) {
+    return { name: base.slice("web://".length), detail };
+  }
+  if (/^https?:\/\//i.test(base)) {
+    try {
+      const parsed = new URL(base);
+      return {
+        name: `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`,
+        detail,
+      };
+    } catch {
+      return { name: base, detail };
+    }
+  }
+
+  return { name: base, detail };
+}
+
+export function humanizeGenerator(by?: string): string {
+  if (!by) return "人工编纂";
+  const lower = by.trim().toLowerCase();
+  if (!lower || lower === "manual" || lower.includes("human")) {
+    return "人工编纂";
+  }
+  if (lower.includes("template-fallback") || lower.includes("template")) {
+    return "标准模板整理";
+  }
+  if (lower.includes("claude") || lower.includes("agent")) {
+    return "AI 智能编译";
+  }
+  if (lower.includes("compiler") || lower.includes("okf-kb")) {
+    return "自动编译引擎";
+  }
+  return by.replace(/^okf-kb\//i, "");
+}
+
+const JOB_STATUS_LABELS: Record<string, string> = {
+  pending: "排队中",
+  planning: "内容规划",
+  generating: "文档合成",
+  finalizing: "图谱与索引",
+  complete: "已完成",
+  failed: "执行失败",
+};
+
+export function localizeJobStatus(status: string): string {
+  return JOB_STATUS_LABELS[status.trim().toLowerCase()] ?? status;
+}
+
+export function localizeJobStep(step?: string, status?: string): string {
+  const raw = step?.trim();
+  if (!raw) return status ? localizeJobStatus(status) : "";
+  const lower = raw.toLowerCase();
+  if (lower in JOB_STATUS_LABELS) {
+    return JOB_STATUS_LABELS[lower];
+  }
+  if (lower === "queued" || lower === "pending") return "等待调度";
+  if (lower.startsWith("compiled")) {
+    const countMatch = /(\d+)/.exec(raw);
+    return countMatch ? `已生成 ${countMatch[1]} 篇知识文档` : "文档编译完成";
+  }
+  if (lower.includes("indexing") || lower.includes("index")) {
+    return "更新检索索引与图谱";
+  }
+  if (lower.includes("planning")) return "规划知识目录结构";
+  if (lower.includes("generating")) return "合成结构化文档";
+  if (lower.includes("verifying") || lower.includes("verify")) {
+    return "校验文档溯源声明";
+  }
+  return raw;
+}
+
+export function formatCompactCharCount(chars: number): string {
+  if (!Number.isFinite(chars) || chars <= 0) return "0 字";
+  if (chars < 1000) return `${Math.round(chars)} 字`;
+  if (chars < 10000) return `${(chars / 1000).toFixed(1)}k 字`;
+  return `${(chars / 1000).toFixed(1)}k 字`;
+}

@@ -114,9 +114,44 @@ export interface UpsertPageResponse {
 
 export interface KbClaimsPageEntry {
   page: string;
-  claims?: import("@okf-kb/shared").Claim[];
+  pageVersion?: string;
+  schemaVersion?: number;
+  claims?: Array<{
+    id: string;
+    statement: string;
+    evidence: Array<string | import("@okf-kb/shared").ClaimEvidence>;
+  }>;
   verification?: import("@okf-kb/shared").OkfActorEvent;
   issues?: import("@okf-kb/shared").GroundingIssue[];
+}
+
+export interface SourceChunkLoc {
+  lines?: { from: number; to: number };
+  pageNumber?: number;
+  heading?: string;
+}
+
+export interface SourceChunkItem {
+  id: string;
+  sourceId: string;
+  kbId: string;
+  chunkIndex: number;
+  content: string;
+  metadata?: {
+    sourceId?: string;
+    sourceName?: string;
+    loc?: SourceChunkLoc;
+    charCount?: number;
+    heading?: string;
+    pageNumber?: number;
+    [key: string]: unknown;
+  };
+}
+
+export interface SourceChunkListResponse {
+  source: import("@okf-kb/shared").DataSource;
+  chunks: SourceChunkItem[];
+  pagination: PaginationMeta;
 }
 
 export interface KbClaimsResponse {

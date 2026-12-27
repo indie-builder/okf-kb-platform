@@ -1,4 +1,4 @@
-import { Activity, Check, ExternalLink, Plus, RefreshCw } from "lucide-react";
+import { Activity, Check, ExternalLink, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   PageHeader,
@@ -21,21 +21,15 @@ import type {
   ApiConfig,
   HealthCheckStatus,
   HealthReadyResponse,
-  Workspace,
 } from "@/types";
-import { formatRelativeTime } from "@/utils/markdown";
 
 interface SystemMonitorViewProps {
   config: ApiConfig;
   health: HealthReadyResponse | null;
   healthError: string | null;
   checkingHealth: boolean;
-  workspaces: Workspace[];
-  activeWorkspaceId: string;
   onSaveConfig: (next: ApiConfig) => void;
   onRecheckHealth: () => void;
-  onSelectWorkspace: (wsId: string) => void;
-  onOpenCreateWorkspace: () => void;
 }
 
 const LOCAL_GATEWAY_URL = "https://api.okf-kb.localhost";
@@ -75,12 +69,8 @@ export function SystemMonitorView({
   health,
   healthError,
   checkingHealth,
-  workspaces,
-  activeWorkspaceId,
   onSaveConfig,
   onRecheckHealth,
-  onSelectWorkspace,
-  onOpenCreateWorkspace,
 }: SystemMonitorViewProps) {
   const [apiKey, setApiKey] = useState(config.apiKey);
   const [endpointPreset, setEndpointPreset] = useState<ServerEndpointPreset>(
@@ -170,7 +160,7 @@ export function SystemMonitorView({
 
       <PageSettingBody>
         {healthError && (
-          <div className="rounded-xl border border-[#fecdca] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+          <div className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
             服务端探针异常：{healthError}
           </div>
         )}
@@ -265,8 +255,8 @@ export function SystemMonitorView({
 
         <form onSubmit={handleSave}>
           <PageSettingSection
-            title="API 端点与认证配置"
-            description="配置当前浏览器控制台连接 OKF-KB 服务端时使用的 API Key 与接入方式。"
+            title="控制台连接配置"
+            description="配置当前浏览器控制台连接 OKF-KB 服务端时使用的 API 密钥与接入方式。"
             actions={
               <>
                 <Button
@@ -349,62 +339,6 @@ export function SystemMonitorView({
             </PageSettingRow>
           </PageSettingSection>
         </form>
-
-        <PageSettingSection
-          title={`项目空间 (${workspaces.length})`}
-          description="所有多租户项目空间列表，可快速创建新项目或切换当前工作台上下文。"
-          actions={
-            <Button size="xs" onClick={onOpenCreateWorkspace}>
-              <Plus size={13} aria-hidden="true" />
-              新建项目
-            </Button>
-          }
-        >
-          <div className="divide-y divide-[#ECEEF2]">
-            {workspaces.map((ws) => {
-              const isCurrent = ws.id === activeWorkspaceId;
-              return (
-                <div
-                  key={ws.id}
-                  className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 py-3 transition-colors duration-100 hover:bg-[#F8FAFC]"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-[13.5px] font-semibold text-[#0F0F10]">
-                        {ws.name}
-                      </span>
-                      <code className="rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11px] text-[#6B7280]">
-                        {ws.id}
-                      </code>
-                    </div>
-                    {ws.description && (
-                      <div className="mt-0.5 truncate text-[12px] text-[#6B7280]">
-                        {ws.description}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-3">
-                    <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                      {formatRelativeTime(ws.updatedAt)}
-                    </span>
-                    {isCurrent ? (
-                      <Badge variant="success">当前项目</Badge>
-                    ) : (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => onSelectWorkspace(ws.id)}
-                      >
-                        切换进入
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </PageSettingSection>
       </PageSettingBody>
     </PageShell>
   );

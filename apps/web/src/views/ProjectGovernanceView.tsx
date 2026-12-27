@@ -9,14 +9,12 @@ import {
   Plus,
   RefreshCw,
   ScrollText,
-  Terminal,
   Trash2,
   UserPlus,
   Users,
-  Workflow,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   addWorkspaceMember,
   createApiKey,
@@ -27,13 +25,7 @@ import {
   removeWorkspaceMember,
   updateWorkspaceMemberRole,
 } from "@/api";
-import {
-  PageHeader,
-  PageSettingBody,
-  PageSettingRow,
-  PageSettingSection,
-  PageShell,
-} from "@/components/layout/PageShell";
+import { PageHeader, PageShell } from "@/components/layout/PageShell";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -45,12 +37,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
   Dialog,
   DialogBackdrop,
   DialogClose,
@@ -58,6 +44,12 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -70,10 +62,6 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@/components/ui/segmented-control";
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -85,7 +73,6 @@ import type {
   ApiConfig,
   ApiKey,
   AuditLog,
-  KnowledgeBase,
   PaginationMeta,
   RbacRole,
   Workspace,
@@ -96,12 +83,9 @@ import { formatRelativeTime, localizeAuditAction } from "@/utils/markdown";
 interface ProjectGovernanceViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
-  kbs: KnowledgeBase[];
   activeView: GovernanceSubView;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
-
-type McpClientKind = "claude-code" | "cursor" | "codex" | "antigravity";
 
 const ROLE_LABELS: Record<RbacRole, string> = {
   owner: "所有者",
@@ -144,7 +128,6 @@ function initialsForMember(member: WorkspaceMember): string {
 export function ProjectGovernanceView({
   config,
   workspace,
-  kbs,
   activeView,
   onNotify,
 }: ProjectGovernanceViewProps) {
@@ -166,7 +149,6 @@ export function ProjectGovernanceView({
   const [keyRole, setKeyRole] = useState<RbacRole>("editor");
   const [pendingRevokeKey, setPendingRevokeKey] = useState<ApiKey | null>(null);
 
-  const [mcpClient, setMcpClient] = useState<McpClientKind>("claude-code");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -239,85 +221,6 @@ export function ProjectGovernanceView({
   useEffect(() => {
     void loadAudit();
   }, [loadAudit]);
-
-  const effectiveOrigin = useMemo(() => {
-    const custom = config.serverUrl.trim().replace(/\/+$/, "");
-    if (custom) return custom;
-    if (typeof window !== "undefined") return window.location.origin;
-    return "http://localhost:3100";
-  }, [config.serverUrl]);
-
-  const effectiveKey = config.apiKey.trim() || "okf_dev_local_key";
-  const mcpUrl = `${effectiveOrigin}/mcp`;
-  const firstKbId = kbs[0]?.id;
-
-  const mcpSnippet = useMemo(() => {
-    if (mcpClient === "claude-code") {
-      return JSON.stringify(
-        {
-          mcpServers: {
-            "okf-kb": {
-              type: "http",
-              url: mcpUrl,
-              headers: {
-                Authorization: `Bearer ${effectiveKey}`,
-              },
-            },
-          },
-        },
-        null,
-        2,
-      );
-    }
-    if (mcpClient === "cursor") {
-      return JSON.stringify(
-        {
-          mcpServers: {
-            "okf-kb": {
-              url: mcpUrl,
-              headers: {
-                Authorization: `Bearer ${effectiveKey}`,
-              },
-            },
-          },
-        },
-        null,
-        2,
-      );
-    }
-    if (mcpClient === "codex") {
-      return `[mcp_servers.okf_kb]
-url = "${mcpUrl}"
-http_headers = { Authorization = "Bearer ${effectiveKey}" }`;
-    }
-    return JSON.stringify(
-      {
-        mcpServers: {
-          "okf-kb": {
-            serverUrl: mcpUrl,
-            headers: {
-              Authorization: `Bearer ${effectiveKey}`,
-            },
-          },
-        },
-      },
-      null,
-      2,
-    );
-  }, [mcpClient, mcpUrl, effectiveKey]);
-
-  const cliSnippet = useMemo(() => {
-    const wsId = workspace?.id ?? "ws-default";
-    const kbFlag = firstKbId ? ` --kb ${firstKbId}` : "";
-    return `okfkb login --server ${effectiveOrigin} --api-key ${effectiveKey} --workspace ${wsId}
-okfkb doctor
-okfkb push ./docs${kbFlag} --compile
-okfkb search "authentication flow"${kbFlag} --mode hybrid
-okfkb ask "如何验证 Grounded Claims 漂移？"${kbFlag}
-okfkb pull ./okf-export${kbFlag} --format okf
-okfkb audit --workspace ${wsId} --page 1 --page-size 25
-okfkb mcp install cursor --dry-run`;
-  }, [workspace?.id, firstKbId, effectiveOrigin, effectiveKey]);
 
   const copyText = async (id: string, value: string) => {
     await navigator.clipboard.writeText(value);
@@ -663,128 +566,6 @@ okfkb mcp install cursor --dry-run`;
               </div>
             )}
           </div>
-        </>
-      ) : activeView === "integrations" ? (
-        <>
-          <PageHeader
-            icon={<Workflow size={16} />}
-            title="MCP 与 CLI 接入"
-            meta={
-              <span className="text-[12px] text-[#6B7280]">
-                {workspace?.name ?? "默认项目"} · Remote Streamable HTTP MCP &
-                okfkb
-              </span>
-            }
-          />
-
-          <PageSettingBody>
-            <PageSettingSection
-              title="Remote Streamable HTTP MCP 接入"
-              description="连接任意支持 MCP 的 AI 编程工具或 Agent，自动获得全部 13 个 OKF 检索、问答与协作编纂工具。"
-            >
-              <PageSettingRow
-                label="MCP 服务端点"
-                description="支持 Streamable HTTP 协议及 Bearer API Key 鉴权。"
-              >
-                <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 font-mono text-[12px] text-[#0F0F10]">
-                    {mcpUrl}
-                  </code>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void copyText("mcp-url", mcpUrl)}
-                  >
-                    {copiedId === "mcp-url" ? (
-                      <Check size={13} aria-hidden="true" />
-                    ) : (
-                      <Copy size={13} aria-hidden="true" />
-                    )}
-                    {copiedId === "mcp-url" ? "已复制" : "复制"}
-                  </Button>
-                </div>
-              </PageSettingRow>
-
-              <PageSettingRow
-                label="客户端配置格式"
-                description="选择您的 IDE 或 Agent 客户端，生成开箱即用的配置片段。"
-              >
-                <SegmentedControl
-                  aria-label="MCP 客户端配置格式"
-                  value={mcpClient}
-                  onValueChange={(val) => {
-                    if (
-                      val === "claude-code" ||
-                      val === "cursor" ||
-                      val === "codex" ||
-                      val === "antigravity"
-                    ) {
-                      setMcpClient(val);
-                    }
-                  }}
-                >
-                  <SegmentedControlItem value="claude-code">
-                    Claude Code
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="cursor">
-                    Cursor
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="codex">
-                    Codex
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="antigravity">
-                    Antigravity
-                  </SegmentedControlItem>
-                </SegmentedControl>
-              </PageSettingRow>
-
-              <div className="pt-4">
-                <div className="relative">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="absolute top-2.5 right-2.5"
-                    onClick={() => void copyText("mcp", mcpSnippet)}
-                  >
-                    {copiedId === "mcp" ? (
-                      <Check size={12} aria-hidden="true" />
-                    ) : (
-                      <Copy size={12} aria-hidden="true" />
-                    )}
-                    {copiedId === "mcp" ? "已复制" : "复制配置"}
-                  </Button>
-                  <pre className="m-0 overflow-x-auto rounded-xl border border-[#303032] bg-[#0F0F10] px-4 py-3.5 font-mono text-xs leading-relaxed text-[#F3F4F6]">
-                    {mcpSnippet}
-                  </pre>
-                </div>
-              </div>
-            </PageSettingSection>
-
-            <PageSettingSection
-              title="okfkb CLI 快速命令"
-              description="已预填当前项目 ID 与 API Key，可直接推送本地目录、执行混合检索、拉取 OKF v0.3 或查看审计记录。"
-              actions={
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void copyText("cli", cliSnippet)}
-                >
-                  {copiedId === "cli" ? (
-                    <Check size={12} aria-hidden="true" />
-                  ) : (
-                    <Terminal size={12} aria-hidden="true" />
-                  )}
-                  {copiedId === "cli" ? "已复制" : "复制命令"}
-                </Button>
-              }
-            >
-              <div className="pt-4">
-                <pre className="m-0 overflow-x-auto rounded-xl border border-[#303032] bg-[#0F0F10] px-4 py-3.5 font-mono text-xs leading-relaxed text-[#F3F4F6]">
-                  {cliSnippet}
-                </pre>
-              </div>
-            </PageSettingSection>
-          </PageSettingBody>
         </>
       ) : (
         <>

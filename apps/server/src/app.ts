@@ -163,6 +163,7 @@ export async function createServerRuntime(
         "Content-Type",
         "Authorization",
         "X-API-Key",
+        "X-OKF-KB-Id",
         "X-Request-Id",
         "traceparent",
         "Idempotency-Key",

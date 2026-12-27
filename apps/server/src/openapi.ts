@@ -799,6 +799,42 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: { "201": { description: "Source ingested" } },
         },
       },
+      "/api/v1/kbs/{kbId}/sources/{sourceId}/chunks": {
+        get: {
+          tags: ["Sources & Compile"],
+          summary:
+            "List paginated source chunks with optional search filtering (viewer+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "sourceId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "page",
+              in: "query",
+              schema: { type: "integer", default: 1 },
+            },
+            {
+              name: "pageSize",
+              in: "query",
+              schema: { type: "integer", default: 20, maximum: 100 },
+            },
+            { name: "q", in: "query", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "Source metadata, chunks, and pagination" },
+            "404": errorResponse,
+          },
+        },
+      },
       "/api/v1/kbs/{kbId}/sources/{sourceId}/sync": {
         post: {
           tags: ["Sources & Compile"],

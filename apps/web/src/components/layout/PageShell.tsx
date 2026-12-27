@@ -143,8 +143,8 @@ export function PageSettingSection({
 }: PageSettingSectionProps) {
   return (
     <section className={cn("flex flex-col", className)}>
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#EAECEF] pb-3">
-        <div className="min-w-0">
+      <div className="flex items-end justify-between gap-4 border-b border-[#EAECEF] pb-3 max-[640px]:flex-wrap">
+        <div className="min-w-0 flex-1">
           <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
             {title}
           </h2>

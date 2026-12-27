@@ -33,6 +33,7 @@ import type {
   PageDiff,
   PageRevision,
   RbacRole,
+  SourceChunkListResponse,
   SyncConnectionListResponse,
   SyncMode,
   SyncRunLogListResponse,
@@ -678,6 +679,25 @@ export async function listSources(
     `/api/v1/kbs/${encodeURIComponent(kbId)}/sources`,
   );
   return Array.isArray(data) ? data : (data.sources ?? []);
+}
+
+export async function listSourceChunks(
+  config: ApiConfig,
+  kbId: string,
+  sourceId: string,
+  options: { page?: number; pageSize?: number; q?: string } = {},
+): Promise<SourceChunkListResponse> {
+  const params = new URLSearchParams();
+  if (options.page !== undefined) params.set("page", String(options.page));
+  if (options.pageSize !== undefined) {
+    params.set("pageSize", String(options.pageSize));
+  }
+  if (options.q?.trim()) params.set("q", options.q.trim());
+  const qs = params.toString();
+  return requestJson<SourceChunkListResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/sources/${encodeURIComponent(sourceId)}/chunks${qs ? `?${qs}` : ""}`,
+  );
 }
 
 export async function uploadSourceFile(

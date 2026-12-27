@@ -330,6 +330,27 @@ export function createKbRoutes(kbService: KbService) {
     return c.json({ source }, 201);
   });
 
+  routes.get("/kbs/:kbId/sources/:sourceId/chunks", async (c) => {
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "chunkIndex",
+      sortOrder: "asc",
+    });
+    const { source, chunks: allChunks } = await kbService.listSourceChunks(
+      c.get("auth"),
+      c.req.param("kbId"),
+      c.req.param("sourceId"),
+    );
+    const { items: chunks, pagination } = paginateItems(allChunks, query, {
+      filterText: (ch) => `${ch.heading ?? ""} ${ch.content}`,
+      sorters: {
+        chunkIndex: (a, b) => a.chunkIndex - b.chunkIndex,
+      },
+      defaultSortBy: "chunkIndex",
+    });
+    return c.json({ source, chunks, pagination });
+  });
+
   routes.post("/kbs/:kbId/sources/:sourceId/sync", async (c) => {
     const result = await kbService.syncSource(
       c.get("auth"),

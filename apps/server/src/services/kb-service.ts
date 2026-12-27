@@ -1039,6 +1039,43 @@ export class KbService {
     return this.db.listDataSources(kbId);
   }
 
+  async listSourceChunks(
+    auth: AuthContext,
+    kbId: string,
+    sourceId: string,
+  ): Promise<{
+    source: DataSource;
+    chunks: Array<{
+      id: string;
+      sourceId: string;
+      kbId: string;
+      chunkIndex: number;
+      content: string;
+      heading?: string;
+      metadata: Record<string, unknown>;
+    }>;
+  }> {
+    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const source = await this.db.getDataSource(kbId, sourceId);
+    if (!source) throw notFound(`Data source "${sourceId}" not found.`);
+    const rawChunks = await this.db.listSourceChunks(kbId, sourceId);
+    const chunks = rawChunks.map((chunk) => {
+      const { embedding: _omitted, ...metadata } = chunk.metadata;
+      const heading =
+        typeof metadata.heading === "string" ? metadata.heading : undefined;
+      return {
+        id: chunk.id,
+        sourceId: chunk.sourceId,
+        kbId: chunk.kbId,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        ...(heading ? { heading } : {}),
+        metadata,
+      };
+    });
+    return { source, chunks };
+  }
+
   async ingestSource(
     auth: AuthContext,
     kbId: string,

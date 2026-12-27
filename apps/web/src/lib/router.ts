@@ -1,8 +1,14 @@
 export type KbSubView =
-  "wiki" | "graph" | "sources" | "sync" | "jobs" | "search" | "settings";
+  | "wiki"
+  | "graph"
+  | "sources"
+  | "sync"
+  | "jobs"
+  | "search"
+  | "integrations"
+  | "settings";
 
-export type GovernanceSubView =
-  "members" | "api-keys" | "integrations" | "audit";
+export type GovernanceSubView = "members" | "api-keys" | "audit";
 
 export type AppRoute =
   | { section: "kbs"; wsId: string }
@@ -25,15 +31,11 @@ const KB_VIEWS = new Set<KbSubView>([
   "sync",
   "jobs",
   "search",
+  "integrations",
   "settings",
 ]);
 
-const GOV_VIEWS = new Set<GovernanceSubView>([
-  "members",
-  "api-keys",
-  "integrations",
-  "audit",
-]);
+const GOV_VIEWS = new Set<GovernanceSubView>(["members", "api-keys", "audit"]);
 
 function normalizeKbView(raw: string | null | undefined): KbSubView {
   if (!raw) return "wiki";
@@ -42,8 +44,9 @@ function normalizeKbView(raw: string | null | undefined): KbSubView {
 
 function normalizeGovView(raw: string | null | undefined): GovernanceSubView {
   if (!raw) return "members";
-  if (raw === "keys") return "api-keys";
-  if (raw === "mcp") return "integrations";
+  if (raw === "keys" || raw === "integrations" || raw === "mcp") {
+    return "api-keys";
+  }
   return GOV_VIEWS.has(raw as GovernanceSubView)
     ? (raw as GovernanceSubView)
     : "members";

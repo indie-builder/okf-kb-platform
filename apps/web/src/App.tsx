@@ -7,7 +7,6 @@ import {
   ChevronsUpDown,
   Code2,
   Database,
-  Download,
   FileText,
   FolderKanban,
   KeyRound,
@@ -18,7 +17,6 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
-  Play,
   Plug,
   Plus,
   ScrollText,
@@ -33,7 +31,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   createKb,
   createWorkspace,
-  exportOkf,
   getClaims,
   getHealthReady,
   listJobs,
@@ -42,7 +39,6 @@ import {
   listSources,
   listSyncConnections,
   listWorkspaces,
-  triggerCompile,
 } from "@/api";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
 import { Button } from "@/components/ui/button";
@@ -265,7 +261,6 @@ export function App() {
 
   const [kbMeta, setKbMeta] = useState<ActiveKbMeta>(EMPTY_KB_META);
   const [kbBadgeTick, setKbBadgeTick] = useState(0);
-  const [compilingActiveKb, setCompilingActiveKb] = useState(false);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
@@ -457,48 +452,10 @@ export function App() {
     setKbBadgeTick((n) => n + 1);
   }, []);
 
-  const handleCompileActiveKb = async () => {
-    if (!activeDetailKb) return;
-    setCompilingActiveKb(true);
-    try {
-      await triggerCompile(config, activeDetailKb.id, {
-        mode: "incremental",
-        language: activeDetailKb.language,
-      });
-      refreshKbBadges();
-      notify(`已触发「${activeDetailKb.name}」OKF v0.3 编译任务`, "success");
-      navigate({
-        section: "kb",
-        wsId: route.wsId,
-        kbId: activeDetailKb.id,
-        kbView: "jobs",
-      });
-      setSidebarOpen(false);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "触发编译失败", "error");
-    } finally {
-      setCompilingActiveKb(false);
-    }
-  };
-
-  const handleExportActiveKb = async () => {
-    if (!activeDetailKb) return;
-    try {
-      const bundle = await exportOkf(config, activeDetailKb.id);
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${activeDetailKb.slug || activeDetailKb.id}-okf-v${bundle.okfVersion}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      notify(`已导出 ${bundle.files.length} 个 OKF v0.3 文件`, "success");
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "导出 OKF 包失败", "error");
-    }
-  };
+  const openSystemMonitor = useCallback(() => {
+    navigate({ section: "system", wsId: route.wsId });
+    setSidebarOpen(false);
+  }, [navigate, route.wsId]);
 
   const handleSaveConfig = (next: ApiConfig) => {
     setConfig(next);
@@ -638,7 +595,7 @@ export function App() {
       ],
     },
     {
-      label: "管理与治理",
+      label: "项目与系统",
       items: [
         {
           key: "governance",
@@ -673,11 +630,11 @@ export function App() {
     }>;
   }> = [
     {
-      label: "知识内容",
+      label: "知识浏览",
       items: [
         {
           key: "wiki",
-          label: "OKF 知识文档",
+          label: "知识文档",
           icon: <BookOpen size={16} aria-hidden="true" />,
         },
         {
@@ -685,14 +642,19 @@ export function App() {
           label: "知识图谱",
           icon: <Network size={16} aria-hidden="true" />,
         },
+        {
+          key: "search",
+          label: "知识检索",
+          icon: <Search size={16} aria-hidden="true" />,
+        },
       ],
     },
     {
-      label: "采集与维护",
+      label: "资料与同步",
       items: [
         {
           key: "sources",
-          label: "资料库",
+          label: "原始资料",
           icon: <Database size={16} aria-hidden="true" />,
           badge:
             kbMeta.sourceCount > 0 ? (
@@ -703,7 +665,7 @@ export function App() {
         },
         {
           key: "sync",
-          label: "外部平台同步",
+          label: "外部同步",
           icon: <Plug size={16} aria-hidden="true" />,
           badge:
             kbMeta.syncCount > 0 ? (
@@ -714,7 +676,7 @@ export function App() {
         },
         {
           key: "jobs",
-          label: "编译与漂移监控",
+          label: "编译与校验",
           icon: <Activity size={16} aria-hidden="true" />,
           dotTone: kbMeta.hasActiveJob
             ? "blue"
@@ -736,12 +698,12 @@ export function App() {
       ],
     },
     {
-      label: "调优与配置",
+      label: "接入与设置",
       items: [
         {
-          key: "search",
-          label: "检索实验室",
-          icon: <Search size={16} aria-hidden="true" />,
+          key: "integrations",
+          label: "MCP 与 CLI 接入",
+          icon: <Workflow size={16} aria-hidden="true" />,
         },
         {
           key: "settings",
@@ -772,16 +734,6 @@ export function App() {
           key: "api-keys",
           label: "API 密钥",
           icon: <KeyRound size={16} aria-hidden="true" />,
-        },
-      ],
-    },
-    {
-      label: "开放接入",
-      items: [
-        {
-          key: "integrations",
-          label: "MCP 与 CLI 接入",
-          icon: <Workflow size={16} aria-hidden="true" />,
         },
       ],
     },
@@ -1001,54 +953,15 @@ export function App() {
               )}
 
               <div className="flex flex-col items-center gap-1.5 border-t border-[#262626] pt-3">
-                {sidebarMode === "kb" ? (
-                  <>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            size="icon"
-                            className="size-9 rounded-[10px]"
-                            disabled={compilingActiveKb || !activeDetailKb}
-                            onClick={() => void handleCompileActiveKb()}
-                            aria-label="编译 OKF"
-                          >
-                            <Play size={14} aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                      <TooltipContent side="right">编译 OKF</TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                            disabled={!activeDetailKb}
-                            onClick={() => void handleExportActiveKb()}
-                            aria-label="导出 OKF"
-                          >
-                            <Download size={14} aria-hidden="true" />
-                          </Button>
-                        }
-                      />
-                      <TooltipContent side="right">导出 OKF</TooltipContent>
-                    </Tooltip>
-                  </>
-                ) : (
-                  <ConnectionPopover
-                    tone="sidebar"
-                    compact
-                    config={config}
-                    health={health}
-                    healthError={healthError}
-                    checkingHealth={checkingHealth}
-                    onSave={handleSaveConfig}
-                    onRecheck={() => void runHealthCheck()}
-                  />
-                )}
+                <ConnectionPopover
+                  tone="sidebar"
+                  compact
+                  health={health}
+                  healthError={healthError}
+                  checkingHealth={checkingHealth}
+                  onRecheck={() => void runHealthCheck()}
+                  onOpenSystemMonitor={openSystemMonitor}
+                />
               </div>
             </div>
           ) : null}
@@ -1196,12 +1109,11 @@ export function App() {
                 <div className="border-t border-sidebar-border p-3.5">
                   <ConnectionPopover
                     tone="sidebar"
-                    config={config}
                     health={health}
                     healthError={healthError}
                     checkingHealth={checkingHealth}
-                    onSave={handleSaveConfig}
                     onRecheck={() => void runHealthCheck()}
+                    onOpenSystemMonitor={openSystemMonitor}
                   />
                 </div>
               </>
@@ -1304,26 +1216,15 @@ export function App() {
                   ))}
                 </nav>
 
-                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
-                  <Button
-                    size="sm"
-                    className="w-full"
-                    disabled={compilingActiveKb || !activeDetailKb}
-                    onClick={() => void handleCompileActiveKb()}
-                  >
-                    <Play size={13} aria-hidden="true" />
-                    {compilingActiveKb ? "排队编译中..." : "编译 OKF"}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="w-full border border-[#303032] bg-[#161617] text-white/80 hover:bg-[#1C1C1D] hover:text-white"
-                    disabled={!activeDetailKb}
-                    onClick={() => void handleExportActiveKb()}
-                  >
-                    <Download size={13} aria-hidden="true" />
-                    导出 OKF
-                  </Button>
+                <div className="border-t border-sidebar-border p-3.5">
+                  <ConnectionPopover
+                    tone="sidebar"
+                    health={health}
+                    healthError={healthError}
+                    checkingHealth={checkingHealth}
+                    onRecheck={() => void runHealthCheck()}
+                    onOpenSystemMonitor={openSystemMonitor}
+                  />
                 </div>
               </>
             ) : (
@@ -1424,12 +1325,11 @@ export function App() {
                 <div className="border-t border-sidebar-border p-3.5">
                   <ConnectionPopover
                     tone="sidebar"
-                    config={config}
                     health={health}
                     healthError={healthError}
                     checkingHealth={checkingHealth}
-                    onSave={handleSaveConfig}
                     onRecheck={() => void runHealthCheck()}
+                    onOpenSystemMonitor={openSystemMonitor}
                   />
                 </div>
               </>
@@ -1471,13 +1371,6 @@ export function App() {
                   kbView: view ?? "wiki",
                 })
               }
-              onNavigateToMcp={() =>
-                navigate({
-                  section: "governance",
-                  wsId: route.wsId,
-                  govView: "integrations",
-                })
-              }
               onKbsChanged={reloadKbs}
               onNotify={notify}
             />
@@ -1487,12 +1380,23 @@ export function App() {
                 config={config}
                 workspace={activeWorkspace}
                 kb={activeDetailKb}
+                kbStats={{
+                  pageCount: kbMeta.pageCount,
+                  sourceCount: kbMeta.sourceCount,
+                }}
                 activeView={route.kbView}
                 requestedPage={route.page}
                 requestedSection={route.pageSection}
                 immersive={isImmersive}
                 onToggleImmersive={() => setImmersiveReader((prev) => !prev)}
                 onNavigateView={navigateKbView}
+                onOpenGovernanceApiKeys={() =>
+                  navigate({
+                    section: "governance",
+                    wsId: route.wsId,
+                    govView: "api-keys",
+                  })
+                }
                 onOpenWikiPage={(page, section) =>
                   navigate({
                     section: "kb",
@@ -1540,7 +1444,6 @@ export function App() {
             <ProjectGovernanceView
               config={config}
               workspace={activeWorkspace}
-              kbs={kbs}
               activeView={route.govView}
               onNotify={notify}
             />
@@ -1550,12 +1453,8 @@ export function App() {
               health={health}
               healthError={healthError}
               checkingHealth={checkingHealth}
-              workspaces={workspaces}
-              activeWorkspaceId={route.wsId}
               onSaveConfig={handleSaveConfig}
               onRecheckHealth={() => void runHealthCheck()}
-              onSelectWorkspace={switchWorkspace}
-              onOpenCreateWorkspace={() => setCreateProjectOpen(true)}
             />
           )}
         </main>

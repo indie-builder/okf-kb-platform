@@ -1,7 +1,9 @@
 import {
-  ArrowLeft,
-  ArrowRight,
-  ExternalLink,
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  BookOpen,
+  CheckCircle2,
   Maximize2,
   Moon,
   Network,
@@ -9,6 +11,7 @@ import {
   PanelRightOpen,
   RefreshCw,
   Search,
+  Sparkles,
   Sun,
   X,
   ZoomIn,
@@ -22,6 +25,7 @@ import {
   PageToolbar,
 } from "@/components/layout/PageShell";
 import { MarkdownView } from "@/components/MarkdownView";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import {
@@ -106,7 +110,7 @@ export function GraphView({
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState(ALL_TYPES_VALUE);
-  const [darkCanvas, setDarkCanvas] = useState(true);
+  const [darkCanvas, setDarkCanvas] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hubPanelOpen, setHubPanelOpen] = useState(true);
   const [hoveredInfo, setHoveredInfo] = useState<{
@@ -194,6 +198,24 @@ export function GraphView({
     );
     return list.slice(0, 12);
   }, [graph]);
+
+  const orphanNodes = useMemo(
+    () =>
+      (graph?.nodes ?? []).filter(
+        (n) => n.links.length === 0 && n.backlinks.length === 0,
+      ),
+    [graph],
+  );
+
+  const avgDegree = useMemo(() => {
+    if (!graph || graph.nodes.length === 0) return "0.0";
+    return ((graph.edges.length * 2) / graph.nodes.length).toFixed(1);
+  }, [graph]);
+
+  const maxHubDegree = useMemo(() => {
+    const first = hubNodes[0];
+    return first ? Math.max(1, first.links.length + first.backlinks.length) : 1;
+  }, [hubNodes]);
 
   const visibleIds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -357,21 +379,21 @@ export function GraphView({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    ctx.fillStyle = dark ? "#0F0F10" : "#F3F4F6";
+    ctx.fillStyle = dark ? "#0F0F10" : "#F8FAFC";
     ctx.fillRect(0, 0, width, height);
 
     const gridStep = 32 * cam.zoom;
     if (gridStep >= 14) {
       ctx.fillStyle = dark
         ? "rgba(255, 255, 255, 0.08)"
-        : "rgba(15, 15, 16, 0.08)";
+        : "rgba(15, 23, 42, 0.09)";
       const offsetX =
         (((width / 2 - cam.x * cam.zoom) % gridStep) + gridStep) % gridStep;
       const offsetY =
         (((height / 2 - cam.y * cam.zoom) % gridStep) + gridStep) % gridStep;
       for (let gx = offsetX; gx < width; gx += gridStep) {
         for (let gy = offsetY; gy < height; gy += gridStep) {
-          ctx.fillRect(gx, gy, 1.2, 1.2);
+          ctx.fillRect(gx, gy, 1.25, 1.25);
         }
       }
     }
@@ -393,7 +415,7 @@ export function GraphView({
       ctx.lineTo(edge.target.x, edge.target.y);
       ctx.lineWidth = isHighlighted
         ? 1.8 / Math.sqrt(cam.zoom)
-        : 1 / Math.sqrt(cam.zoom);
+        : 1.1 / Math.sqrt(cam.zoom);
       ctx.strokeStyle = isHighlighted
         ? dark
           ? "rgba(55, 130, 255, 0.9)"
@@ -401,10 +423,10 @@ export function GraphView({
         : dimmed
           ? dark
             ? "rgba(255, 255, 255, 0.07)"
-            : "rgba(15, 15, 16, 0.06)"
+            : "rgba(148, 163, 184, 0.16)"
           : dark
             ? "rgba(255, 255, 255, 0.22)"
-            : "rgba(15, 15, 16, 0.2)";
+            : "rgba(100, 116, 139, 0.30)";
       ctx.stroke();
 
       if (isHighlighted) {
@@ -799,126 +821,41 @@ export function GraphView({
         title="知识图谱"
         count={
           graph
-            ? `${graph.nodes.length} 节点 · ${graph.edges.length} 边`
+            ? `${graph.nodes.length} 节点 · ${graph.edges.length} 关系`
             : undefined
         }
         meta={<span className="text-[12px] text-[#6B7280]">{kb.name}</span>}
         actions={
           <>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    onClick={() => zoomBy(1.22)}
-                    aria-label="放大图谱"
-                  >
-                    <ZoomIn size={14} aria-hidden="true" />
-                  </Button>
-                }
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={loading}
+              onClick={() => void loadGraphData()}
+            >
+              <RefreshCw
+                size={12}
+                className={loading ? "animate-spin" : ""}
+                aria-hidden="true"
               />
-              <TooltipContent>放大</TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    onClick={() => zoomBy(0.82)}
-                    aria-label="缩小图谱"
-                  >
-                    <ZoomOut size={14} aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <TooltipContent>缩小</TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    onClick={fitView}
-                    aria-label="自适应画布"
-                  >
-                    <Maximize2 size={14} aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <TooltipContent>自适应画布</TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    onClick={() => {
-                      if (graph) initSimulation(graph);
-                    }}
-                    aria-label="重新计算力导向布局"
-                  >
-                    <RefreshCw size={14} aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <TooltipContent>重新布局</TooltipContent>
-            </Tooltip>
-
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="icon-sm"
-                    onClick={() => setDarkCanvas((d) => !d)}
-                    aria-label="切换明暗图谱画布"
-                  >
-                    {darkCanvas ? (
-                      <Sun size={14} aria-hidden="true" />
-                    ) : (
-                      <Moon size={14} aria-hidden="true" />
-                    )}
-                  </Button>
-                }
-              />
-              <TooltipContent>
-                {darkCanvas ? "切换浅色画布" : "切换深色画布"}
-              </TooltipContent>
-            </Tooltip>
+              刷新
+            </Button>
 
             {!selectedNode && (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant={hubPanelOpen ? "secondary" : "outline"}
-                      size="xs"
-                      className="h-7 px-2 max-[1080px]:hidden"
-                      onClick={() => setHubPanelOpen((prev) => !prev)}
-                      aria-label={
-                        hubPanelOpen ? "收起知识枢纽概览" : "展开知识枢纽概览"
-                      }
-                    >
-                      {hubPanelOpen ? (
-                        <PanelRightClose size={13} aria-hidden="true" />
-                      ) : (
-                        <PanelRightOpen size={13} aria-hidden="true" />
-                      )}
-                      <span>知识枢纽</span>
-                    </Button>
-                  }
-                />
-                <TooltipContent>
-                  {hubPanelOpen ? "收起枢纽概览" : "展开枢纽概览"}
-                </TooltipContent>
-              </Tooltip>
+              <Button
+                variant={hubPanelOpen ? "secondary" : "outline"}
+                size="xs"
+                className="max-[1080px]:hidden"
+                onClick={() => setHubPanelOpen((prev) => !prev)}
+                aria-pressed={hubPanelOpen}
+              >
+                {hubPanelOpen ? (
+                  <PanelRightClose size={13} aria-hidden="true" />
+                ) : (
+                  <PanelRightOpen size={13} aria-hidden="true" />
+                )}
+                <span>枢纽面板</span>
+              </Button>
             )}
           </>
         }
@@ -1006,20 +943,28 @@ export function GraphView({
 
       <div className="flex min-h-0 flex-1 overflow-hidden max-[860px]:flex-col">
         <div
-          className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[#0F0F10]"
+          className={cn(
+            "relative min-h-0 min-w-0 flex-1 overflow-hidden",
+            darkCanvas ? "bg-[#0F0F10]" : "bg-[#F8FAFC]",
+          )}
           ref={containerRef}
         >
           {loading ? (
-            <div className="flex h-full items-center justify-center text-[13px] text-slate-400">
-              正在构建 OKF 知识图谱...
+            <div className="flex h-full items-center justify-center text-[13px] text-[#6B7280]">
+              正在构建知识图谱...
             </div>
           ) : !graph || graph.nodes.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-slate-400">
-              <h3 className="m-0 text-[15px] font-semibold text-slate-100">
+            <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-[#6B7280]">
+              <h3
+                className={cn(
+                  "m-0 text-[15px] font-semibold",
+                  darkCanvas ? "text-white" : "text-[#0F0F10]",
+                )}
+              >
                 当前知识库尚无图谱节点
               </h3>
               <p className="m-0 text-[13px]">
-                新增或编译包含页面互链的 OKF 文档后，将自动呈现知识拓扑关系。
+                新增或编译包含页面互链的知识文档后，将自动呈现知识拓扑关系。
               </p>
             </div>
           ) : (
@@ -1040,11 +985,16 @@ export function GraphView({
 
               {hoveredInfo && (
                 <div
-                  className="pointer-events-none absolute z-6 max-w-[220px] rounded-xl border border-[#303032] bg-[#161617] px-3 py-2 text-white shadow-[0_12px_28px_-4px_rgba(0,0,0,0.45)]"
+                  className={cn(
+                    "pointer-events-none absolute z-6 max-w-[230px] rounded-xl border px-3 py-2",
+                    darkCanvas
+                      ? "border-[#303032] bg-[#161617] text-white shadow-[0_12px_28px_-4px_rgba(0,0,0,0.45)]"
+                      : "border-[#EAECEF] bg-white text-[#0F0F10] shadow-[0_12px_28px_-4px_rgba(15,15,16,0.14)]",
+                  )}
                   style={{
                     left: Math.min(
                       hoveredInfo.clientX + 14,
-                      (containerRef.current?.clientWidth ?? 600) - 220,
+                      (containerRef.current?.clientWidth ?? 600) - 230,
                     ),
                     top: Math.max(16, hoveredInfo.clientY - 12),
                   }}
@@ -1052,20 +1002,157 @@ export function GraphView({
                   <div className="text-[13px] font-semibold">
                     {hoveredInfo.node.title}
                   </div>
-                  <div className="mt-0.5 flex justify-between gap-2.5 text-xs text-white/70">
+                  <div
+                    className={cn(
+                      "mt-0.5 flex justify-between gap-2.5 text-[11.5px]",
+                      darkCanvas ? "text-white/70" : "text-[#6B7280]",
+                    )}
+                  >
                     <span>{localizeOkfType(hoveredInfo.node.type)}</span>
-                    <span className="tabular-nums">
-                      出链 {hoveredInfo.node.links.length} / 入链{" "}
+                    <span className="font-mono tabular-nums">
+                      出链 {hoveredInfo.node.links.length} · 入链{" "}
                       {hoveredInfo.node.backlinks.length}
                     </span>
                   </div>
                 </div>
               )}
 
-              <div className="absolute bottom-3 left-3 z-4 inline-flex items-center gap-3 rounded-lg border border-[#303032] bg-[#161617]/90 px-2.5 py-1 text-[11.5px] tabular-nums text-white/75">
-                <span>拖拽节点调整位置</span>
-                <span>滚轮缩放画布</span>
-                <span>点击节点阅读原文</span>
+              <div
+                aria-label="图谱画布控制"
+                className={cn(
+                  "absolute right-4 bottom-4 z-5 inline-flex items-center gap-0.5 rounded-xl border p-1",
+                  darkCanvas
+                    ? "border-[#303032] bg-[#161617]/95 shadow-[0_8px_24px_-4px_rgba(0,0,0,0.5)]"
+                    : "border-[#EAECEF] bg-white/95 shadow-[0_8px_24px_-4px_rgba(15,15,16,0.12)]",
+                )}
+              >
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className={cn(
+                          "size-7 rounded-lg",
+                          darkCanvas
+                            ? "text-white/80 hover:bg-[#262626] hover:text-white"
+                            : "text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+                        )}
+                        onClick={() => zoomBy(1.22)}
+                        aria-label="放大图谱"
+                      >
+                        <ZoomIn size={14} aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>放大</TooltipContent>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className={cn(
+                          "size-7 rounded-lg",
+                          darkCanvas
+                            ? "text-white/80 hover:bg-[#262626] hover:text-white"
+                            : "text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+                        )}
+                        onClick={() => zoomBy(0.82)}
+                        aria-label="缩小图谱"
+                      >
+                        <ZoomOut size={14} aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>缩小</TooltipContent>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className={cn(
+                          "size-7 rounded-lg",
+                          darkCanvas
+                            ? "text-white/80 hover:bg-[#262626] hover:text-white"
+                            : "text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+                        )}
+                        onClick={fitView}
+                        aria-label="自适应画布"
+                      >
+                        <Maximize2 size={14} aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>适应画布</TooltipContent>
+                </Tooltip>
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className={cn(
+                          "size-7 rounded-lg",
+                          darkCanvas
+                            ? "text-white/80 hover:bg-[#262626] hover:text-white"
+                            : "text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+                        )}
+                        onClick={() => {
+                          if (graph) initSimulation(graph);
+                        }}
+                        aria-label="重新计算力导向布局"
+                      >
+                        <Sparkles size={14} aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>重新布局</TooltipContent>
+                </Tooltip>
+
+                <div
+                  className={cn(
+                    "mx-1 h-4 w-px",
+                    darkCanvas ? "bg-[#303032]" : "bg-[#EAECEF]",
+                  )}
+                  aria-hidden="true"
+                />
+
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className={cn(
+                          "size-7 rounded-lg",
+                          darkCanvas
+                            ? "text-white/80 hover:bg-[#262626] hover:text-white"
+                            : "text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+                        )}
+                        onClick={() => setDarkCanvas((d) => !d)}
+                        aria-label={
+                          darkCanvas ? "切换浅色画布" : "切换深色画布"
+                        }
+                      >
+                        {darkCanvas ? (
+                          <Sun size={14} aria-hidden="true" />
+                        ) : (
+                          <Moon size={14} aria-hidden="true" />
+                        )}
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>
+                    {darkCanvas ? "浅色画布" : "深色画布"}
+                  </TooltipContent>
+                </Tooltip>
               </div>
             </>
           )}
@@ -1073,102 +1160,169 @@ export function GraphView({
 
         {selectedNode ? (
           <aside className="flex w-[420px] shrink-0 flex-col border-l border-[#EAECEF] bg-white max-[1120px]:w-[360px] max-[860px]:h-[48%] max-[860px]:w-full max-[860px]:border-t max-[860px]:border-l-0">
-            <div className="flex items-start justify-between gap-2.5 border-b border-[#EAECEF] px-4 py-3.5">
-              <div className="min-w-0">
-                <h2 className="m-0 mb-0.5 text-[15px] font-bold text-[#0F0F10]">
-                  {selectedNode.title}
-                </h2>
-                <div className="flex items-center gap-2">
-                  <span
-                    className="text-xs font-semibold"
-                    style={{
-                      color: colorForType(selectedNode.type, graph?.types),
-                    }}
-                  >
-                    {localizeOkfType(selectedNode.type)}
-                  </span>
-                  <span className="font-mono text-xs text-[#6B7280]">
-                    {selectedNode.id}.md
-                  </span>
+            <div className="flex flex-col gap-3 border-b border-[#EAECEF] px-5 py-4">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1.5 flex items-center gap-2">
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-semibold"
+                      style={{
+                        backgroundColor: hexToRgba(
+                          colorForType(selectedNode.type, graph?.types),
+                          0.12,
+                        ),
+                        color: colorForType(selectedNode.type, graph?.types),
+                      }}
+                    >
+                      <span
+                        className="size-1.5 rounded-full"
+                        style={{
+                          backgroundColor: colorForType(
+                            selectedNode.type,
+                            graph?.types,
+                          ),
+                        }}
+                        aria-hidden="true"
+                      />
+                      {localizeOkfType(selectedNode.type)}
+                    </span>
+                    <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                      {selectedNode.links.length +
+                        selectedNode.backlinks.length}{" "}
+                      项关联
+                    </span>
+                  </div>
+                  <h2 className="m-0 text-[16px] font-bold leading-snug tracking-[-0.015em] text-[#0F0F10]">
+                    {selectedNode.title}
+                  </h2>
                 </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
                 <Button
-                  size="xs"
-                  onClick={() => onOpenInWiki(`${selectedNode.id}.md`)}
-                >
-                  <ExternalLink size={13} aria-hidden="true" />
-                  在文档中打开
-                </Button>
-                <Button
-                  variant="outline"
+                  variant="ghost"
                   size="icon-sm"
                   onClick={() => setSelectedId(null)}
                   aria-label="关闭节点详情侧栏"
                 >
-                  <X size={14} aria-hidden="true" />
+                  <X size={15} aria-hidden="true" />
                 </Button>
               </div>
-            </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-8">
               {selectedNode.description && (
-                <p className="m-0 mb-4 text-[13.5px] leading-relaxed text-[#4B5563]">
+                <p className="m-0 text-[13px] leading-relaxed text-[#4B5563]">
                   {selectedNode.description}
                 </p>
               )}
 
+              {selectedNode.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedNode.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-md bg-[#F3F4F6] px-2 py-0.5 text-[11px] font-medium text-[#4B5563]"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <Button
+                size="sm"
+                className="w-full"
+                onClick={() => onOpenInWiki(`${selectedNode.id}.md`)}
+              >
+                <BookOpen size={13} aria-hidden="true" />
+                阅读完整文档
+              </Button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-8">
               {(selectedNode.links.length > 0 ||
                 selectedNode.backlinks.length > 0) && (
-                <div className="mb-4 flex flex-col gap-2.5 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] p-3">
+                <div className="mb-5 flex flex-col gap-4 border-b border-[#EAECEF] pb-5">
                   {selectedNode.links.length > 0 && (
                     <div className="flex flex-col gap-1.5">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#6B7280]">
-                        <ArrowRight size={12} aria-hidden="true" />
-                        关联页面 ({selectedNode.links.length})
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {selectedNode.links.map((id) => (
-                          <Button
-                            key={id}
-                            variant="outline"
-                            size="xs"
-                            onClick={() => focusNode(id)}
-                          >
-                            {nodeMap.get(id)?.title ?? id}
-                          </Button>
-                        ))}
+                      <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F0F10]">
+                        <ArrowUpRight
+                          size={13}
+                          className="text-[#3782FF]"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          引用文档（出链 {selectedNode.links.length}）
+                        </span>
+                      </div>
+                      <div className="flex flex-col divide-y divide-[#F1F2F4] rounded-xl border border-[#EAECEF] bg-[#FAFAFB]">
+                        {selectedNode.links.map((id) => {
+                          const target = nodeMap.get(id);
+                          return (
+                            <Button
+                              key={id}
+                              variant="ghost"
+                              className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left text-[12.5px] font-medium text-[#0F0F10] first:rounded-t-xl last:rounded-b-xl hover:bg-white hover:text-[#1B5FD6]"
+                              onClick={() => focusNode(id)}
+                            >
+                              <span className="truncate">
+                                {target?.title ?? id}
+                              </span>
+                              {target && (
+                                <span className="shrink-0 text-[11px] font-normal text-[#6B7280]">
+                                  {localizeOkfType(target.type)}
+                                </span>
+                              )}
+                            </Button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
 
                   {selectedNode.backlinks.length > 0 && (
                     <div className="flex flex-col gap-1.5">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#6B7280]">
-                        <ArrowLeft size={12} aria-hidden="true" />
-                        反向引用 ({selectedNode.backlinks.length})
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {selectedNode.backlinks.map((id) => (
-                          <Button
-                            key={id}
-                            variant="outline"
-                            size="xs"
-                            onClick={() => focusNode(id)}
-                          >
-                            {nodeMap.get(id)?.title ?? id}
-                          </Button>
-                        ))}
+                      <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F0F10]">
+                        <ArrowDownLeft
+                          size={13}
+                          className="text-[#00C352]"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          反向引用（入链 {selectedNode.backlinks.length}）
+                        </span>
+                      </div>
+                      <div className="flex flex-col divide-y divide-[#F1F2F4] rounded-xl border border-[#EAECEF] bg-[#FAFAFB]">
+                        {selectedNode.backlinks.map((id) => {
+                          const target = nodeMap.get(id);
+                          return (
+                            <Button
+                              key={id}
+                              variant="ghost"
+                              className="h-auto w-full justify-between gap-2 rounded-none px-3 py-2 text-left text-[12.5px] font-medium text-[#0F0F10] first:rounded-t-xl last:rounded-b-xl hover:bg-white hover:text-[#1B5FD6]"
+                              onClick={() => focusNode(id)}
+                            >
+                              <span className="truncate">
+                                {target?.title ?? id}
+                              </span>
+                              {target && (
+                                <span className="shrink-0 text-[11px] font-normal text-[#6B7280]">
+                                  {localizeOkfType(target.type)}
+                                </span>
+                              )}
+                            </Button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
                 </div>
               )}
 
+              <div className="mb-2 text-[12px] font-semibold text-[#4B5563]">
+                内容预览
+              </div>
               <MarkdownView
                 markdown={selectedNode.body}
                 currentPath={`${selectedNode.id}.md`}
                 omitLeadingTitle={selectedNode.title}
+                omitLeadingDescription={selectedNode.description}
                 compact
                 onNavigateWiki={(targetPath, section) => {
                   const targetId = normalizeWikiPath(targetPath).replace(
@@ -1185,53 +1339,122 @@ export function GraphView({
             </div>
           </aside>
         ) : hubPanelOpen && graph && graph.nodes.length > 0 ? (
-          <aside className="flex w-[300px] shrink-0 flex-col border-l border-[#EAECEF] bg-white max-[1080px]:hidden">
-            <div className="flex h-10 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
+          <aside className="flex w-[320px] shrink-0 flex-col border-l border-[#EAECEF] bg-white max-[1080px]:hidden">
+            <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
               <span className="text-[12px] font-semibold text-[#4B5563]">
-                知识枢纽概览
+                图谱概览与枢纽
               </span>
-              <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                {graph.nodes.length} 页 · {graph.edges.length} 边
-              </span>
+              <Badge variant="secondary" className="font-mono tabular-nums">
+                {graph.types.length} 类文档
+              </Badge>
+            </div>
+
+            <div className="grid shrink-0 grid-cols-3 divide-x divide-[#EAECEF] border-b border-[#EAECEF] bg-white">
+              <div className="flex flex-col gap-0.5 px-3.5 py-3">
+                <span className="text-[11px] text-[#6B7280]">知识节点</span>
+                <span className="font-mono text-[16px] font-semibold tabular-nums text-[#0F0F10]">
+                  {graph.nodes.length}
+                </span>
+              </div>
+              <div className="flex flex-col gap-0.5 px-3.5 py-3">
+                <span className="text-[11px] text-[#6B7280]">关联连线</span>
+                <span className="font-mono text-[16px] font-semibold tabular-nums text-[#0F0F10]">
+                  {graph.edges.length}
+                </span>
+              </div>
+              <div className="flex flex-col gap-0.5 px-3.5 py-3">
+                <span className="text-[11px] text-[#6B7280]">平均关联度</span>
+                <span className="font-mono text-[16px] font-semibold tabular-nums text-[#0F0F10]">
+                  {avgDegree}
+                </span>
+              </div>
+            </div>
+
+            <div className="border-b border-[#EAECEF] px-4 py-2.5">
+              {orphanNodes.length > 0 ? (
+                <div className="flex flex-col gap-1.5 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2">
+                  <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#9A4A00]">
+                    <AlertCircle size={13} aria-hidden="true" />
+                    <span>{orphanNodes.length} 篇孤立文档尚未建立互链</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {orphanNodes.slice(0, 4).map((node) => (
+                      <Button
+                        key={node.id}
+                        variant="ghost"
+                        size="xs"
+                        className="h-5 rounded bg-white/80 px-1.5 text-[11px] text-[#9A4A00] hover:bg-white"
+                        onClick={() => focusNode(node.id)}
+                      >
+                        {node.title}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#007A33]">
+                  <CheckCircle2
+                    size={13}
+                    className="text-[#00C352]"
+                    aria-hidden="true"
+                  />
+                  <span>全图已连通 · 无孤立知识节点</span>
+                </div>
+              )}
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-              <p className="m-0 mb-2.5 px-2 text-[12px] leading-relaxed text-[#6B7280]">
-                点击任意节点查看双向引用关系与完整 OKF 原文。
-              </p>
-              <div className="flex flex-col divide-y divide-[#F1F2F4]">
+              <div className="mb-2 flex items-center justify-between px-2">
+                <span className="text-[11.5px] font-semibold text-[#4B5563]">
+                  核心知识枢纽排行
+                </span>
+                <span className="text-[11px] text-[#9CA3AF]">点击定位</span>
+              </div>
+              <div className="flex flex-col gap-1">
                 {hubNodes.map((node) => {
                   const degree = node.links.length + node.backlinks.length;
+                  const pct = Math.max(
+                    8,
+                    Math.round((degree / maxHubDegree) * 100),
+                  );
                   return (
                     <Button
                       key={node.id}
                       variant="ghost"
-                      className="h-auto w-full items-center justify-between gap-2 rounded-lg px-2 py-2.5 text-left hover:bg-[#F8FAFC]"
+                      className="flex h-auto w-full flex-col items-stretch gap-1.5 rounded-lg px-2.5 py-2 text-left hover:bg-[#F8FAFC]"
                       onClick={() => focusNode(node.id)}
                     >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className="size-2 shrink-0 rounded-full"
-                          style={{
-                            backgroundColor: colorForType(
-                              node.type,
-                              graph.types,
-                            ),
-                          }}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <div className="truncate text-[13px] font-medium text-[#0F0F10]">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="size-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: colorForType(
+                                node.type,
+                                graph.types,
+                              ),
+                            }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate text-[13px] font-medium text-[#0F0F10]">
                             {node.title}
-                          </div>
-                          <div className="text-[11px] font-normal text-[#6B7280]">
-                            {localizeOkfType(node.type)}
-                          </div>
+                          </span>
                         </div>
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#6B7280]">
+                          {degree} 关联
+                        </span>
                       </div>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#6B7280]">
-                        {degree} 关联
-                      </span>
+                      <div className="flex items-center gap-2 pl-4">
+                        <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#F1F2F4]">
+                          <div
+                            className="h-full rounded-full bg-[#3782FF]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="shrink-0 text-[10.5px] font-normal text-[#9CA3AF]">
+                          {localizeOkfType(node.type)}
+                        </span>
+                      </div>
                     </Button>
                   );
                 })}

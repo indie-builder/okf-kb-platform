@@ -130,6 +130,7 @@ import { formatRelativeTime } from "@/utils/markdown";
 interface ExternalSyncPanelProps {
   config: ApiConfig;
   kb: KnowledgeBase;
+  refreshSignal?: number;
   onSyncCompleted: (spawnedCompileJob: boolean) => void;
   onConnectionsCountChange?: (count: number) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
@@ -215,19 +216,132 @@ const RESOURCE_KIND_LABELS: Record<string, string> = {
   branch: "分支",
 };
 
-function CategoryIcon({ category }: { category: ConnectorPluginCategory }) {
-  if (category === "git") {
+interface LocalizedPluginMeta {
+  title: string;
+  description: string;
+  capabilitiesText: string;
+}
+
+const BUILTIN_PLUGIN_COPY: Record<string, LocalizedPluginMeta> = {
+  github: {
+    title: "GitHub 代码仓",
+    description:
+      "同步代码仓库中的技术文档、README 与源码注释，自动识别分支变更并增量更新。",
+    capabilitiesText: "代码仓库 · 增量同步 · 目录筛选",
+  },
+  gitlab: {
+    title: "GitLab 仓库",
+    description:
+      "接入 GitLab 官方或企业私有部署项目，持续同步研发规范文档与核心代码知识。",
+    capabilitiesText: "支持私有部署 · 增量同步 · 目录筛选",
+  },
+  feishu: {
+    title: "飞书知识库",
+    description:
+      "直连飞书云文档与 Wiki 知识空间，自动同步团队最新业务方案与知识沉淀。",
+    capabilitiesText: "协同文档 · 知识空间浏览 · 定时同步",
+  },
+  lark: {
+    title: "Lark 知识库",
+    description:
+      "接入国际版 Lark 知识空间与团队文档，统一归档跨区域团队知识资产。",
+    capabilitiesText: "协同文档 · 知识空间浏览 · 定时同步",
+  },
+};
+
+function getLocalizedPluginMeta(
+  plugin: ConnectorPluginManifest,
+): LocalizedPluginMeta {
+  const mapped = BUILTIN_PLUGIN_COPY[plugin.id];
+  if (mapped) return mapped;
+  const caps: string[] = [CATEGORY_LABELS[plugin.category]];
+  if (plugin.capabilities.incremental) caps.push("增量同步");
+  if (plugin.capabilities.browse) caps.push("目录浏览");
+  return {
+    title: plugin.name,
+    description: plugin.description,
+    capabilitiesText: caps.join(" · "),
+  };
+}
+
+function PlatformBrandEmblem({
+  pluginId,
+  category,
+}: {
+  pluginId: string;
+  category: ConnectorPluginCategory;
+}) {
+  if (pluginId === "github") {
     return (
-      <GitBranch size={16} className="text-[#3782FF]" aria-hidden="true" />
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#0F0F10] text-white">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.36 1.12 2.94.86.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.72 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z" />
+        </svg>
+      </span>
     );
   }
-  if (category === "docs") {
-    return <FileText size={16} className="text-[#00C352]" aria-hidden="true" />;
+  if (pluginId === "gitlab") {
+    return (
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#FFF4ED] text-[#E24329]">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M21.94 13.11 20.6 8.98l-1.9-5.85a.44.44 0 0 0-.84 0L15.96 9H8.04L6.14 3.13a.44.44 0 0 0-.84 0L3.4 8.98l-1.34 4.13a.9.9 0 0 0 .33 1.01L12 21.1l9.61-6.98a.9.9 0 0 0 .33-1.01Z" />
+        </svg>
+      </span>
+    );
   }
-  if (category === "cloud-drive") {
-    return <Cloud size={16} className="text-[#3782FF]" aria-hidden="true" />;
+  if (pluginId === "feishu" || pluginId === "lark") {
+    return (
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#E6F0FF] text-[#256FE8]">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d="M5 6.5L13.5 4L19 10.5L11.5 13L5 6.5Z" fill="#3782FF" />
+          <path
+            d="M5 13.5L11.5 13L19 10.5L14.5 19.5L5 13.5Z"
+            fill="#00C352"
+            fillOpacity="0.88"
+          />
+        </svg>
+      </span>
+    );
   }
-  return <Plug size={16} className="text-[#3782FF]" aria-hidden="true" />;
+  return (
+    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-[#EAECEF] bg-[#FAFAFB]">
+      <CategoryIcon category={category} />
+    </span>
+  );
+}
+
+function localizeSyncRunStatus(status: string): string {
+  const lower = status.toLowerCase();
+  if (lower === "success") return "成功";
+  if (lower === "failed") return "失败";
+  if (lower === "running") return "执行中";
+  return status;
+}
+
+function localizeSyncTrigger(trigger: string): string {
+  const lower = trigger.toLowerCase();
+  if (lower === "manual") return "手动触发";
+  if (lower === "schedule" || lower === "scheduled") return "定时调度";
+  if (lower === "webhook") return "事件触发";
+  return trigger;
 }
 
 function asString(val: unknown): string {
@@ -437,9 +551,25 @@ function defaultAuthMethodFor(plugin: ConnectorPluginManifest): AuthMethod {
   return "token";
 }
 
+function CategoryIcon({ category }: { category: ConnectorPluginCategory }) {
+  if (category === "git") {
+    return (
+      <GitBranch size={16} className="text-[#3782FF]" aria-hidden="true" />
+    );
+  }
+  if (category === "docs") {
+    return <FileText size={16} className="text-[#00C352]" aria-hidden="true" />;
+  }
+  if (category === "cloud-drive") {
+    return <Cloud size={16} className="text-[#3782FF]" aria-hidden="true" />;
+  }
+  return <Plug size={16} className="text-[#3782FF]" aria-hidden="true" />;
+}
+
 export function ExternalSyncPanel({
   config,
   kb,
+  refreshSignal = 0,
   onSyncCompleted,
   onConnectionsCountChange,
   onNotify,
@@ -563,7 +693,7 @@ export function ExternalSyncPanel({
 
   useEffect(() => {
     void loadData(connPage);
-  }, [loadData, connPage]);
+  }, [loadData, connPage, refreshSignal]);
 
   const setFieldValue = (key: string, value: FieldFormValue) => {
     setFieldValues((prev) => ({ ...prev, [key]: value }));
@@ -1478,287 +1608,327 @@ export function ExternalSyncPanel({
     !resolvedSummary &&
     (isGitPlugin || isFeishuPlugin);
 
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-white">
-      <div className="mx-auto flex w-full max-w-[920px] flex-col gap-9 px-8 py-7 max-[860px]:px-4 max-[860px]:py-5">
-        <section className="flex flex-col">
-          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#EAECEF] pb-3">
-            <div className="min-w-0">
-              <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                外部平台连接器插件 ({plugins.length})
-              </h2>
-              <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                由服务端{" "}
-                <code className="font-mono text-[11.5px]">
-                  /api/v1/connectors/plugins
-                </code>{" "}
-                动态发现，支持链接自动识别、资源点选、凭据 AES-256-GCM
-                加密与同步后自动编译 OKF v0.3。
-              </p>
-            </div>
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => void loadData(connPage)}
-              disabled={loading}
-            >
-              <RefreshCw
-                size={12}
-                className={loading ? "animate-spin" : ""}
-                aria-hidden="true"
-              />
-              刷新插件与连接
-            </Button>
-          </div>
+  const connectedCountByType = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const conn of connections) {
+      map.set(conn.type, (map.get(conn.type) ?? 0) + 1);
+    }
+    return map;
+  }, [connections]);
 
-          {loading && plugins.length === 0 ? (
-            <div className="divide-y divide-[#ECEEF2]">
-              {["p1", "p2", "p3", "p4"].map((id) => (
-                <div
-                  key={id}
-                  className="flex h-[64px] animate-pulse items-center gap-4 py-3"
-                >
-                  <div className="size-8 rounded-lg bg-[#F3F4F6]" />
-                  <div className="h-4 w-48 rounded bg-[#F3F4F6]" />
-                  <div className="ml-auto h-7 w-20 rounded-lg bg-[#F3F4F6]" />
-                </div>
-              ))}
+  const pluginCatalogSection = (
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+            可接入平台目录
+          </h2>
+          <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
+            2 步即可完成授权与范围配置，支持增量拉取与同步后自动整理知识文档。
+          </p>
+        </div>
+        <span className="text-[12px] text-[#6B7280]">
+          共 {plugins.length} 个官方连接器
+        </span>
+      </div>
+
+      {loading && plugins.length === 0 ? (
+        <div className="grid grid-cols-2 gap-4 max-[760px]:grid-cols-1">
+          {["p1", "p2", "p3", "p4"].map((id) => (
+            <div
+              key={id}
+              className="flex h-[136px] animate-pulse flex-col justify-between rounded-xl border border-[#EAECEF] bg-white p-4"
+            >
+              <div className="flex items-center gap-3">
+                <div className="size-9 rounded-xl bg-[#F3F4F6]" />
+                <div className="h-4 w-32 rounded bg-[#F3F4F6]" />
+              </div>
+              <div className="h-3 w-full rounded bg-[#F3F4F6]" />
+              <div className="h-7 w-20 self-end rounded-lg bg-[#F3F4F6]" />
             </div>
-          ) : plugins.length === 0 ? (
-            <div className="py-10 text-center text-[13px] text-[#6B7280]">
-              当前服务端尚未注册外部平台连接器插件。
-            </div>
-          ) : (
-            <div className="divide-y divide-[#ECEEF2]">
-              {plugins.map((plugin) => (
-                <div
-                  key={plugin.id}
-                  className="flex flex-wrap items-center justify-between gap-4 py-3.5 transition-colors duration-100 hover:bg-[#F8FAFC]"
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-[#EAECEF] bg-[#FAFAFB]">
-                      <CategoryIcon category={plugin.category} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13.5px] font-semibold text-[#0F0F10]">
-                          {plugin.name}
-                        </span>
-                        <code className="rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11px] text-[#6B7280]">
-                          {plugin.uriScheme}://
-                        </code>
-                        <Badge variant="secondary">
+          ))}
+        </div>
+      ) : plugins.length === 0 ? (
+        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFAFB] py-10 text-center text-[13px] text-[#6B7280]">
+          当前暂无可用的外部平台连接器。
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 max-[760px]:grid-cols-1">
+          {plugins.map((plugin) => {
+            const meta = getLocalizedPluginMeta(plugin);
+            const connectedCount = connectedCountByType.get(plugin.id) ?? 0;
+            return (
+              <div
+                key={plugin.id}
+                className="flex flex-col justify-between gap-4 rounded-xl border border-[#EAECEF] bg-white p-4 transition-[border-color,background-color] duration-150 hover:border-[#C7D2E2] hover:bg-[#FAFBFD]"
+              >
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <PlatformBrandEmblem
+                        pluginId={plugin.id}
+                        category={plugin.category}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-[14px] font-semibold text-[#0F0F10]">
+                          {meta.title}
+                        </div>
+                        <div className="text-[11.5px] text-[#6B7280]">
                           {CATEGORY_LABELS[plugin.category]}
-                        </Badge>
-                        {plugin.capabilities.incremental && (
-                          <Badge variant="accent">增量同步</Badge>
-                        )}
-                        {plugin.capabilities.browse && (
-                          <Badge variant="secondary">浏览资源</Badge>
-                        )}
-                        {plugin.capabilities.deletions && (
-                          <Badge variant="secondary">删除同步</Badge>
-                        )}
+                        </div>
                       </div>
-                      <p className="m-0 mt-1 text-[12.5px] leading-relaxed text-[#6B7280]">
-                        {plugin.description}
-                      </p>
                     </div>
+
+                    {connectedCount > 0 ? (
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#E6F9EE] px-2.5 py-0.5 text-[11.5px] font-medium text-[#007A33]">
+                        <span
+                          className="size-1.5 rounded-full bg-[#00C352]"
+                          aria-hidden="true"
+                        />
+                        已接入 {connectedCount} 个
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-[11.5px] text-[#9CA3AF]">
+                        未接入
+                      </span>
+                    )}
                   </div>
 
+                  <p className="m-0 line-clamp-2 text-[12.5px] leading-relaxed text-[#4B5563]">
+                    {meta.description}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-[#F1F2F4] pt-3">
+                  <span className="truncate text-[11.5px] text-[#6B7280]">
+                    {meta.capabilitiesText}
+                  </span>
                   <Button
                     variant="outline"
                     size="xs"
-                    className="shrink-0"
+                    className="shrink-0 bg-white"
                     onClick={() => openCreateDialog(plugin)}
                   >
                     <Plug size={12} aria-hidden="true" />
-                    接入
+                    接入配置
                   </Button>
                 </div>
-              ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+      <div className="mx-auto flex w-full max-w-[960px] flex-col gap-8 px-6 py-6 max-[860px]:px-4 max-[860px]:py-5">
+        {connections.length === 0 ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-4 py-3.5">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#E6F0FF] text-[#256FE8]">
+                  <Plug size={15} aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-[#0F0F10]">
+                    尚未配置自动同步通道
+                  </div>
+                  <div className="text-[12px] text-[#6B7280]">
+                    选择下方任意平台完成 2
+                    步授权，即可按计划自动同步远端文档并编译为结构化知识库。
+                  </div>
+                </div>
+              </div>
+              <Badge variant="secondary">凭据加密托管</Badge>
             </div>
-          )}
-        </section>
+            {pluginCatalogSection}
+          </>
+        ) : (
+          <>
+            <section className="flex flex-col gap-3">
+              <div className="flex items-end justify-between gap-3">
+                <div>
+                  <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                    已接入的同步通道 (
+                    {connPagination?.total ?? connections.length})
+                  </h2>
+                  <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
+                    按定时策略或手动触发增量拉取，同步完成后自动更新知识文档与溯源状态。
+                  </p>
+                </div>
+              </div>
 
-        <section className="flex flex-col">
-          <div className="flex items-end justify-between gap-3 border-b border-[#EAECEF] pb-3">
-            <div>
-              <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                已配置的同步连接 ({connPagination?.total ?? connections.length})
-              </h2>
-              <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                按定时策略或手动触发增量拉取，同步完成后自动触发 OKF v0.3
-                知识编译与证据校验。
-              </p>
-            </div>
-          </div>
+              <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
+                {connections.map((conn) => {
+                  const plugin = pluginById.get(conn.type);
+                  const localizedPlugin = plugin
+                    ? getLocalizedPluginMeta(plugin)
+                    : null;
+                  const targets = summarizeConnectionTarget(conn);
+                  const counts = extractLastSyncCounts(conn.lastSyncSummary);
+                  const hasSecret =
+                    conn.configSummary.hasToken ||
+                    conn.configSummary.hasAppSecret;
+                  const isRunning = runningConnId === conn.id;
+                  const isTesting = testingConnId === conn.id;
+                  const isToggling = togglingConnId === conn.id;
 
-          {connections.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 py-10 text-center text-[#6B7280]">
-              <Plug size={20} aria-hidden="true" />
-              <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
-                当前知识库尚未配置外部平台同步连接
-              </p>
-              <p className="m-0 max-w-md text-[12px]">
-                点击上方任意连接器右侧的「接入」，2 步即可完成 GitHub / GitLab /
-                飞书知识空间接入并自动编译为 OKF v0.3 文档。
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-[#ECEEF2]">
-              {connections.map((conn) => {
-                const plugin = pluginById.get(conn.type);
-                const targets = summarizeConnectionTarget(conn);
-                const counts = extractLastSyncCounts(conn.lastSyncSummary);
-                const hasSecret =
-                  conn.configSummary.hasToken ||
-                  conn.configSummary.hasAppSecret;
-                const isRunning = runningConnId === conn.id;
-                const isTesting = testingConnId === conn.id;
-                const isToggling = togglingConnId === conn.id;
-
-                return (
-                  <div
-                    key={conn.id}
-                    className="flex flex-col gap-2.5 py-4 transition-colors duration-100 hover:bg-[#F8FAFC]"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[13.5px] font-semibold text-[#0F0F10]">
-                            {conn.name}
-                          </span>
-                          <Badge variant="accent">
-                            {plugin?.name ?? conn.type}
-                          </Badge>
-                          <code className="rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11px] text-[#6B7280]">
-                            {plugin?.uriScheme ?? conn.type}://
-                          </code>
-                          <Badge
-                            variant={
-                              conn.status === "active"
-                                ? "success"
-                                : conn.status === "error"
-                                  ? "destructive"
-                                  : "secondary"
-                            }
-                          >
-                            {conn.status === "active"
-                              ? "运行中"
-                              : conn.status === "paused"
-                                ? "已暂停"
-                                : "异常"}
-                          </Badge>
-                          <Badge variant="secondary">
-                            <Clock size={11} aria-hidden="true" />
-                            {formatScheduleLabel(conn.syncSchedule)}
-                          </Badge>
-                          {conn.autoCompile && (
-                            <Badge variant="success">自动整理 OKF</Badge>
-                          )}
-                          {conn.syncDeletions && (
-                            <Badge variant="secondary">同步删除</Badge>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#6B7280]">
-                          {targets.map((seg) => (
-                            <code
-                              key={seg}
-                              className="rounded border border-[#EAECEF] bg-[#FAFAFB] px-1.5 py-0.5 font-mono text-[11px] text-[#0F0F10]"
-                            >
-                              {seg}
-                            </code>
-                          ))}
-                          {hasSecret && (
-                            <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
-                              <KeyRound size={11} aria-hidden="true" />
-                              已加密凭据
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          disabled={isRunning}
-                          onClick={() => void handleRunSync(conn)}
-                        >
-                          {isRunning ? (
-                            <Loader2
-                              size={12}
-                              className="animate-spin"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <Play size={12} aria-hidden="true" />
-                          )}
-                          {isRunning ? "同步中..." : "立即同步并整理 OKF"}
-                        </Button>
-
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            aria-label={`更多同步操作 ${conn.name}`}
-                          >
-                            <MoreHorizontal size={15} aria-hidden="true" />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent>
-                            <DropdownMenuItem
-                              disabled={isTesting}
-                              onSelect={() => void handleTestExisting(conn)}
-                            >
-                              <Wrench size={13} aria-hidden="true" />
-                              {isTesting ? "测试中..." : "测试连接"}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={() => openLogsDrawer(conn)}
-                            >
-                              <ScrollText size={13} aria-hidden="true" />
-                              同步日志
-                            </DropdownMenuItem>
-                            {plugin && (
-                              <DropdownMenuItem
-                                onSelect={() => openEditDialog(conn)}
+                  return (
+                    <div
+                      key={conn.id}
+                      className="flex flex-col gap-2.5 px-4 py-4 transition-colors duration-100 hover:bg-[#F8FAFC]"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-start gap-3">
+                          <PlatformBrandEmblem
+                            pluginId={conn.type}
+                            category={plugin?.category ?? "custom"}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[14px] font-semibold text-[#0F0F10]">
+                                {conn.name}
+                              </span>
+                              <span className="text-[12px] text-[#6B7280]">
+                                {localizedPlugin?.title ?? conn.type}
+                              </span>
+                              <span
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 text-[12px] font-medium",
+                                  conn.status === "active"
+                                    ? "text-[#007A33]"
+                                    : conn.status === "error"
+                                      ? "text-[#B42318]"
+                                      : "text-[#6B7280]",
+                                )}
                               >
-                                <Pencil size={13} aria-hidden="true" />
-                                编辑配置
-                              </DropdownMenuItem>
-                            )}
-                            <DropdownMenuItem
-                              disabled={isToggling}
-                              onSelect={() => void handleToggleStatus(conn)}
-                            >
-                              {conn.status === "paused" ? (
-                                <>
-                                  <Play size={13} aria-hidden="true" />
-                                  启用同步
-                                </>
-                              ) : (
-                                <>
-                                  <Pause size={13} aria-hidden="true" />
-                                  暂停同步
-                                </>
-                              )}
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              destructive
-                              onSelect={() => setPendingDeleteConn(conn)}
-                            >
-                              <Trash2 size={13} aria-hidden="true" />
-                              删除连接
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
-                    </div>
+                                <span
+                                  className={cn(
+                                    "size-1.5 rounded-full",
+                                    conn.status === "active"
+                                      ? "bg-[#00C352]"
+                                      : conn.status === "error"
+                                        ? "bg-[#D92D20]"
+                                        : "bg-[#9CA3AF]",
+                                  )}
+                                  aria-hidden="true"
+                                />
+                                {conn.status === "active"
+                                  ? "运行中"
+                                  : conn.status === "paused"
+                                    ? "已暂停"
+                                    : "异常"}
+                              </span>
+                            </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6B7280]">
-                      <div className="flex flex-wrap items-center gap-3">
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-[#6B7280]">
+                              {targets.map((seg) => (
+                                <span
+                                  key={seg}
+                                  className="rounded-md bg-[#F3F4F6] px-2 py-0.5 font-mono text-[11px] text-[#4B5563]"
+                                >
+                                  {seg}
+                                </span>
+                              ))}
+                              <span className="inline-flex items-center gap-1">
+                                <Clock size={11} aria-hidden="true" />
+                                {formatScheduleLabel(conn.syncSchedule)}
+                              </span>
+                              {conn.autoCompile && (
+                                <span className="text-[#007A33]">
+                                  · 自动编译文档
+                                </span>
+                              )}
+                              {hasSecret && (
+                                <span className="inline-flex items-center gap-1 text-[#007A33]">
+                                  · <KeyRound size={11} aria-hidden="true" />
+                                  凭据已加密
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            disabled={isRunning}
+                            onClick={() => void handleRunSync(conn)}
+                          >
+                            {isRunning ? (
+                              <Loader2
+                                size={12}
+                                className="animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Play size={12} aria-hidden="true" />
+                            )}
+                            {isRunning ? "同步中..." : "立即同步"}
+                          </Button>
+
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              aria-label={`更多同步操作 ${conn.name}`}
+                            >
+                              <MoreHorizontal size={15} aria-hidden="true" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent>
+                              <DropdownMenuItem
+                                disabled={isTesting}
+                                onSelect={() => void handleTestExisting(conn)}
+                              >
+                                <Wrench size={13} aria-hidden="true" />
+                                {isTesting ? "测试中..." : "测试连接"}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={() => openLogsDrawer(conn)}
+                              >
+                                <ScrollText size={13} aria-hidden="true" />
+                                同步日志
+                              </DropdownMenuItem>
+                              {plugin && (
+                                <DropdownMenuItem
+                                  onSelect={() => openEditDialog(conn)}
+                                >
+                                  <Pencil size={13} aria-hidden="true" />
+                                  编辑配置
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem
+                                disabled={isToggling}
+                                onSelect={() => void handleToggleStatus(conn)}
+                              >
+                                {conn.status === "paused" ? (
+                                  <>
+                                    <Play size={13} aria-hidden="true" />
+                                    启用同步
+                                  </>
+                                ) : (
+                                  <>
+                                    <Pause size={13} aria-hidden="true" />
+                                    暂停同步
+                                  </>
+                                )}
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                destructive
+                                onSelect={() => setPendingDeleteConn(conn)}
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                                删除连接
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 pl-12 text-[12px] text-[#6B7280]">
                         <span>
-                          同步模式：
+                          模式：
                           <span className="font-medium text-[#0F0F10]">
                             {conn.syncMode === "incremental"
                               ? "增量同步"
@@ -1781,37 +1951,34 @@ export function ExternalSyncPanel({
                                   : "warning"
                             }
                           >
-                            {conn.lastSyncStatus}
+                            {localizeSyncRunStatus(conn.lastSyncStatus)}
                           </Badge>
                         )}
                         {counts && (
-                          <span className="font-mono tabular-nums text-[#0F0F10]">
+                          <span className="font-mono tabular-nums text-[#4B5563]">
                             +{counts.added} 新增 · ~{counts.updated} 更新 · -
-                            {counts.deleted} 删除
+                            {counts.deleted} 移除
                           </span>
                         )}
                       </div>
-                      <span className="font-mono text-[11px] text-[#9CA3AF]">
-                        {conn.id}
-                      </span>
-                    </div>
 
-                    {conn.errorMessage && (
-                      <div className="flex items-start gap-2 rounded-lg border border-[#fecdca] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]">
-                        <AlertTriangle
-                          size={13}
-                          className="mt-0.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span>{conn.errorMessage}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                      {conn.errorMessage && (
+                        <div className="ml-12 flex items-start gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]">
+                          <AlertTriangle
+                            size={13}
+                            className="mt-0.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{conn.errorMessage}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
 
               {connPagination && connPagination.totalPages > 1 && (
-                <div className="flex items-center justify-between pt-4">
+                <div className="flex items-center justify-between pt-2">
                   <span className="font-mono text-xs tabular-nums text-[#6B7280]">
                     第 {connPagination.page} / {connPagination.totalPages} 页 ·
                     共 {connPagination.total} 条
@@ -1838,9 +2005,11 @@ export function ExternalSyncPanel({
                   </Pagination>
                 </div>
               )}
-            </div>
-          )}
-        </section>
+            </section>
+
+            {pluginCatalogSection}
+          </>
+        )}
       </div>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -2974,7 +3143,7 @@ export function ExternalSyncPanel({
                                   : "warning"
                             }
                           >
-                            {log.status}
+                            {localizeSyncRunStatus(log.status)}
                           </Badge>
                           {log.errorMessage && (
                             <div className="mt-1 max-w-[200px] truncate text-[11px] text-[#B42318]">
@@ -2984,10 +3153,12 @@ export function ExternalSyncPanel({
                         </TableCell>
                         <TableCell className="text-xs">
                           <div className="font-medium text-foreground">
-                            {log.trigger}
+                            {localizeSyncTrigger(log.trigger)}
                           </div>
                           <div className="text-muted-foreground">
-                            {log.syncMode}
+                            {log.syncMode === "incremental"
+                              ? "增量同步"
+                              : "全量同步"}
                           </div>
                         </TableCell>
                         <TableCell className="font-mono text-xs tabular-nums">

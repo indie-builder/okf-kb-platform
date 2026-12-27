@@ -738,6 +738,41 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
       await stopProcess(mcpProc);
       await pumpStdout.catch(() => undefined);
     }
+
+    const sourcesRes = await apiRequest(baseUrl, `/api/v1/kbs/${kbId}/sources`);
+    expect(sourcesRes.status).toBe(200);
+    const sourcesList = asArray(sourcesRes.json?.sources).map(asRecord);
+    expect(sourcesList.length).toBeGreaterThanOrEqual(2);
+    const authSource =
+      sourcesList.find((entry) =>
+        String(entry.name).toLowerCase().includes("auth"),
+      ) ?? sourcesList[0];
+    const authSourceId = String(authSource.id);
+
+    const chunksRes = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/sources/${authSourceId}/chunks?page=1&pageSize=1&q=HMAC`,
+    );
+    expect(chunksRes.status).toBe(200);
+    expect(asRecord(chunksRes.json?.source).id).toBe(authSourceId);
+    const chunksList = asArray(chunksRes.json?.chunks).map(asRecord);
+    expect(chunksList.length).toBe(1);
+    expect(String(chunksList[0].content)).toContain("HMAC");
+    expect("embedding" in chunksList[0]).toBe(false);
+    const chunkMeta = chunksList[0].metadata
+      ? asRecord(chunksList[0].metadata)
+      : {};
+    expect("embedding" in chunkMeta).toBe(false);
+    const chunksPage = asRecord(chunksRes.json?.pagination);
+    expect(chunksPage.page).toBe(1);
+    expect(chunksPage.pageSize).toBe(1);
+    expect(Number(chunksPage.total)).toBeGreaterThanOrEqual(1);
+
+    const missingSourceChunks = await apiRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbId}/sources/src_missing_e2e/chunks`,
+    );
+    expect(missingSourceChunks.status).toBe(404);
   }, 45_000);
 
   test("Git page revision lifecycle: edit -> history -> unified diff -> rollback", async () => {
@@ -1177,6 +1212,127 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
           entry.action === "member.remove" && entry.resourceId === memberId,
       );
     expect(removeAudit).toBeDefined();
+
+    const mcpHeaders = { Accept: "application/json, text/event-stream" };
+    const scopedInit = await apiRequest(
+      baseUrl,
+      `/mcp?kbId=${encodeURIComponent(kbId)}`,
+      {
+        method: "POST",
+        headers: mcpHeaders,
+        body: {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "okfkb-scoped-e2e", version: "1.0.0" },
+          },
+        },
+      },
+    );
+    expect(scopedInit.status).toBe(200);
+    expect(asRecord(asRecord(scopedInit.json?.result).serverInfo).name).toBe(
+      "okf-kb-platform",
+    );
+
+    const scopedListKbs = await apiRequest(
+      baseUrl,
+      `/mcp?kbId=${encodeURIComponent(kbId)}`,
+      {
+        method: "POST",
+        headers: mcpHeaders,
+        body: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "kb_list_kbs", arguments: {} },
+        },
+      },
+    );
+    expect(scopedListKbs.status).toBe(200);
+    const scopedListResult = asRecord(scopedListKbs.json?.result);
+    expect(scopedListResult.isError).not.toBe(true);
+    const scopedKbsPayload = JSON.parse(
+      String(asRecord(asArray(scopedListResult.content)[0]).text),
+    ) as Record<string, unknown>;
+    const scopedKbs = asArray(scopedKbsPayload.kbs).map(asRecord);
+    expect(scopedKbs).toHaveLength(1);
+    expect(scopedKbs[0].id).toBe(kbId);
+
+    const scopedSearch = await apiRequest(
+      baseUrl,
+      `/mcp?kbId=${encodeURIComponent(kbId)}`,
+      {
+        method: "POST",
+        headers: mcpHeaders,
+        body: {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "kb_search",
+            arguments: { query: "authentication" },
+          },
+        },
+      },
+    );
+    expect(scopedSearch.status).toBe(200);
+    const scopedSearchResult = asRecord(scopedSearch.json?.result);
+    expect(scopedSearchResult.isError).not.toBe(true);
+    const scopedSearchPayload = JSON.parse(
+      String(asRecord(asArray(scopedSearchResult.content)[0]).text),
+    ) as Record<string, unknown>;
+    const scopedHits = asArray(scopedSearchPayload.results).map(asRecord);
+    expect(scopedHits.length).toBeGreaterThan(0);
+    for (const hit of scopedHits) {
+      expect(hit.kbId).toBe(kbId);
+    }
+
+    const headerScopedRead = await apiRequest(baseUrl, "/mcp", {
+      method: "POST",
+      headers: { ...mcpHeaders, "X-OKF-KB-Id": kbId },
+      body: {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "kb_read",
+          arguments: {
+            page: topHitPage,
+            sections: [topHitSection],
+            includeProvenance: true,
+          },
+        },
+      },
+    });
+    expect(headerScopedRead.status).toBe(200);
+    const headerReadResult = asRecord(headerScopedRead.json?.result);
+    expect(headerReadResult.isError).not.toBe(true);
+    const headerReadPayload = JSON.parse(
+      String(asRecord(asArray(headerReadResult.content)[0]).text),
+    ) as Record<string, unknown>;
+    expect(headerReadPayload.kbId).toBe(kbId);
+    expect(asArray(headerReadPayload.sections).length).toBeGreaterThan(0);
+
+    const headerCompileStatus = await apiRequest(baseUrl, "/mcp", {
+      method: "POST",
+      headers: { ...mcpHeaders, "X-OKF-KB-Id": kbId },
+      body: {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "kb_compile_status", arguments: {} },
+      },
+    });
+    expect(headerCompileStatus.status).toBe(200);
+    const compileStatusResult = asRecord(headerCompileStatus.json?.result);
+    expect(compileStatusResult.isError).not.toBe(true);
+    const compileStatusPayload = JSON.parse(
+      String(asRecord(asArray(compileStatusResult.content)[0]).text),
+    ) as Record<string, unknown>;
+    expect(asArray(compileStatusPayload.jobs).length).toBeGreaterThanOrEqual(1);
   });
 
   test("pluggable external sync (GitHub + GitLab + Feishu) -> auto OKF v0.3 compile -> canonical external sources", async () => {
