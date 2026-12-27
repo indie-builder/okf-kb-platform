@@ -130,6 +130,7 @@ function normalizeGitHubRawConfig(
     "branch",
     "repoUrl",
     "token",
+    "webhookSecret",
   ]) {
     if (typeof normalized[key] === "string") {
       const trimmed = normalized[key].trim();
@@ -213,7 +214,7 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
     incremental: true,
     browse: true,
     deletions: true,
-    webhook: false,
+    webhook: true,
   },
   configFields: [
     {
@@ -284,6 +285,16 @@ const GITHUB_MANIFEST: ConnectorPluginManifest = {
       required: false,
       group: "advanced",
       placeholder: ".md, .mdx, .ts",
+    },
+    {
+      key: "webhookSecret",
+      label: "Webhook Secret",
+      type: "secret",
+      required: false,
+      group: "advanced",
+      placeholder: "whsec_...",
+      helpText:
+        "Shared secret used to verify X-Hub-Signature-256 on push webhooks.",
     },
   ],
 };
@@ -460,6 +471,7 @@ export const githubConnectorPlugin: ConnectorPlugin<GitHubSyncConfig> = {
         : {}),
       hasToken: Boolean(config.token?.trim()),
       hasAppSecret: false,
+      hasWebhookSecret: Boolean(config.webhookSecret?.trim()),
     };
   },
 

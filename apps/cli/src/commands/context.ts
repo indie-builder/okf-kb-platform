@@ -9,29 +9,34 @@ import {
 } from "../args.js";
 import { OkfKbClient } from "../client.js";
 import { loadConfig } from "../config.js";
+import { packLocalOkfContext } from "../local-okf.js";
 
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_MAX_TOKENS = 6_000;
+const DEFAULT_LOCAL_MAX_TOKENS = 8_000;
 const MIN_MAX_TOKENS = 200;
 const MAX_MAX_TOKENS = 32_000;
 const MAX_GIT_DIFF_CHARS = 200_000;
 const MAX_ACTIVE_FILES = 100;
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 
-const CONTEXT_USAGE = `Usage: okfkb context [query] [--kb <kbId>] [--workspace <wsId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--no-neighbors] [--no-provenance] [--json]
+const CONTEXT_USAGE = `Usage: okfkb context [query] [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--max-pages <n>] [--no-neighbors] [--no-provenance] [--format markdown|json] [--json]
 
 Assembles token-budgeted OKF knowledge base context for coding agents and local harnesses.
-Outputs packed Markdown to stdout and a token budget summary to stderr (unless --json is set).
+Outputs packed Markdown to stdout and a token budget summary to stderr (unless --json or --format json is set).
 
 Options:
+  --local <dir>        Pack context from a local OKF markdown directory completely offline
   --kb <kbId>          Target knowledge base ID (repeatable or comma-separated; defaults to defaultKbId)
   --workspace <wsId>   Scope context assembly to workspace ID (ignores defaultKbId unless --kb is set)
   --files <csv>        Active repo file paths (comma-separated or repeatable)
   --diff [range]       Include local git diff + changed files (staged+unstaged by default, or git diff <range>)
-  --max-tokens <n>     Token budget (${MIN_MAX_TOKENS}-${MAX_MAX_TOKENS}, default: ${DEFAULT_MAX_TOKENS})
+  --max-tokens <n>     Token budget (${MIN_MAX_TOKENS}-${MAX_MAX_TOKENS}, default: ${DEFAULT_MAX_TOKENS} remote / ${DEFAULT_LOCAL_MAX_TOKENS} local)
+  --max-pages <n>      Maximum matched pages to include in local mode
   --no-neighbors       Omit 1-hop graph neighbor summaries
   --no-provenance      Omit source/claim provenance and drift notes
+  --format <fmt>       Output format: markdown | json (default: markdown)
   --json               Output full structured JSON response`;
 
 function extractDiffFlag(argv: readonly string[]): {
@@ -162,12 +167,15 @@ export async function contextCommand(argv: readonly string[]): Promise<void> {
   const { useDiff, diffRange, rest } = extractDiffFlag(argv);
 
   const parsed = parseCliArgs(rest, {
+    local: { type: "string" },
     kb: { type: "string", multiple: true },
     workspace: { type: "string", short: "w" },
     files: { type: "string", multiple: true, short: "f" },
     "max-tokens": { type: "string" },
+    "max-pages": { type: "string" },
     "no-neighbors": { type: "boolean" },
     "no-provenance": { type: "boolean" },
+    format: { type: "string" },
     json: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   });
@@ -177,15 +185,34 @@ export async function contextCommand(argv: readonly string[]): Promise<void> {
     return;
   }
 
+  const formatRaw = parsed.strings.format?.trim().toLowerCase();
+  if (
+    formatRaw !== undefined &&
+    formatRaw !== "markdown" &&
+    formatRaw !== "json"
+  ) {
+    throw new CliError(
+      `Invalid --format "${parsed.strings.format}". Expected markdown or json.`,
+    );
+  }
+  const outputJson = Boolean(parsed.booleans.json) || formatRaw === "json";
+
+  const localDir = parsed.strings.local?.trim();
   const maxTokens = parsed.strings["max-tokens"]
     ? parsePositiveInt(parsed.strings["max-tokens"], "max-tokens")
-    : DEFAULT_MAX_TOKENS;
+    : localDir
+      ? DEFAULT_LOCAL_MAX_TOKENS
+      : DEFAULT_MAX_TOKENS;
 
   if (maxTokens < MIN_MAX_TOKENS || maxTokens > MAX_MAX_TOKENS) {
     throw new CliError(
       `Option --max-tokens must be between ${MIN_MAX_TOKENS} and ${MAX_MAX_TOKENS}.`,
     );
   }
+
+  const maxPages = parsed.strings["max-pages"]
+    ? parsePositiveInt(parsed.strings["max-pages"], "max-pages")
+    : undefined;
 
   const query = parsed.positionals.join(" ").trim();
   const explicitFiles = splitCsvValues(parsed.multiStrings.files);
@@ -214,36 +241,50 @@ export async function contextCommand(argv: readonly string[]): Promise<void> {
     );
   }
 
-  const config = await loadConfig();
-  const explicitKbs = [...new Set(splitCsvValues(parsed.multiStrings.kb))];
-  const explicitWorkspace = parsed.strings.workspace?.trim();
-  const effectiveKbs =
-    explicitKbs.length > 0
-      ? explicitKbs
-      : !explicitWorkspace && config.defaultKbId
-        ? [config.defaultKbId]
-        : [];
-  const workspaceId = explicitWorkspace || config.workspaceId;
+  const response = localDir
+    ? await packLocalOkfContext(localDir, {
+        ...(query ? { query } : {}),
+        ...(activeFiles.length > 0 ? { activeFiles } : {}),
+        ...(gitDiff ? { gitDiff: gitDiff.slice(0, MAX_GIT_DIFF_CHARS) } : {}),
+        maxTokens,
+        ...(maxPages !== undefined ? { maxPages } : {}),
+        includeNeighbors: !parsed.booleans["no-neighbors"],
+        includeProvenance: !parsed.booleans["no-provenance"],
+      })
+    : await (async () => {
+        const config = await loadConfig();
+        const explicitKbs = [
+          ...new Set(splitCsvValues(parsed.multiStrings.kb)),
+        ];
+        const explicitWorkspace = parsed.strings.workspace?.trim();
+        const effectiveKbs =
+          explicitKbs.length > 0
+            ? explicitKbs
+            : !explicitWorkspace && config.defaultKbId
+              ? [config.defaultKbId]
+              : [];
+        const workspaceId = explicitWorkspace || config.workspaceId;
 
-  const payload: ContextPackRequest = {
-    workspaceId,
-    ...(effectiveKbs.length === 1
-      ? { kbId: effectiveKbs[0], kbIds: effectiveKbs }
-      : effectiveKbs.length > 1
-        ? { kbIds: effectiveKbs }
-        : {}),
-    ...(query ? { query } : {}),
-    ...(activeFiles.length > 0 ? { activeFiles } : {}),
-    ...(gitDiff ? { gitDiff: gitDiff.slice(0, MAX_GIT_DIFF_CHARS) } : {}),
-    maxTokens,
-    includeGraphNeighbors: !parsed.booleans["no-neighbors"],
-    includeProvenance: !parsed.booleans["no-provenance"],
-  };
+        const payload: ContextPackRequest = {
+          workspaceId,
+          ...(effectiveKbs.length === 1
+            ? { kbId: effectiveKbs[0], kbIds: effectiveKbs }
+            : effectiveKbs.length > 1
+              ? { kbIds: effectiveKbs }
+              : {}),
+          ...(query ? { query } : {}),
+          ...(activeFiles.length > 0 ? { activeFiles } : {}),
+          ...(gitDiff ? { gitDiff: gitDiff.slice(0, MAX_GIT_DIFF_CHARS) } : {}),
+          maxTokens,
+          includeGraphNeighbors: !parsed.booleans["no-neighbors"],
+          includeProvenance: !parsed.booleans["no-provenance"],
+        };
 
-  const client = new OkfKbClient(config);
-  const response = await client.packContext(payload);
+        const client = new OkfKbClient(config);
+        return client.packContext(payload);
+      })();
 
-  if (parsed.booleans.json) {
+  if (outputJson) {
     printJson(response);
     return;
   }

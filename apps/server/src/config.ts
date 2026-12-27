@@ -7,6 +7,7 @@ export type StorageMode = "sqlite" | "postgres";
 export type ServerRole = "all" | "api" | "worker";
 export type CookieSecureMode = "auto" | "true" | "false";
 export type CookieSameSiteMode = "Lax" | "Strict" | "None";
+export type EmbeddingProvider = "openai-compatible" | "local-hash";
 
 const DEFAULT_DEV_API_KEY_SECRET = "okf-kb-local-dev-secret";
 const INSECURE_PLACEHOLDER_SECRETS = new Set([
@@ -60,6 +61,15 @@ export interface ServerConfig {
   cookieSameSite: CookieSameSiteMode;
   bootstrapAdminEmail?: string;
   bootstrapAdminPassword?: string;
+  embeddingProvider?: EmbeddingProvider;
+  embeddingApiUrl?: string;
+  embeddingApiKey?: string;
+  embeddingModel?: string;
+  embeddingDimensions: number;
+  rerankApiUrl?: string;
+  rerankApiKey?: string;
+  rerankModel?: string;
+  maxGitFiles: number;
 }
 
 const optionalNonEmpty = z.preprocess((value) => {
@@ -98,6 +108,17 @@ const intInRange = (defaultValue: number, min: number, max: number) =>
     }
     return value;
   }, z.number().int().min(min).max(max));
+
+const optionalIntInRange = (min: number, max: number) =>
+  z.preprocess((value) => {
+    if (value === undefined || value === null || value === "") {
+      return undefined;
+    }
+    if (typeof value === "string" && /^-?\d+$/u.test(value.trim())) {
+      return Number(value.trim());
+    }
+    return value;
+  }, z.number().int().min(min).max(max).optional());
 
 const optionalPort = z.preprocess((value) => {
   if (value === undefined || value === null || value === "") {
@@ -212,6 +233,22 @@ const EnvSchema = z
       return trimmed.length > 0 ? trimmed : undefined;
     }, z.string().email().optional()),
     BOOTSTRAP_ADMIN_PASSWORD: optionalNonEmpty,
+    EMBEDDING_PROVIDER: z.preprocess(
+      (value) => {
+        if (typeof value !== "string") return undefined;
+        const normalized = value.trim().toLowerCase();
+        return normalized.length > 0 ? normalized : undefined;
+      },
+      z.enum(["openai-compatible", "local-hash"]).optional(),
+    ),
+    EMBEDDING_API_URL: optionalUrl,
+    EMBEDDING_API_KEY: optionalNonEmpty,
+    EMBEDDING_MODEL: optionalNonEmpty,
+    EMBEDDING_DIMENSIONS: optionalIntInRange(32, 4096),
+    RERANK_API_URL: optionalUrl,
+    RERANK_API_KEY: optionalNonEmpty,
+    RERANK_MODEL: optionalNonEmpty,
+    MAX_GIT_FILES: intInRange(2000, 50, 10_000),
   })
   .superRefine((env, ctx) => {
     if (env.STORAGE_MODE === "postgres" && !env.DATABASE_URL) {
@@ -287,6 +324,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const corsOrigins = data.CORS_ORIGINS.split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+  const embeddingProvider: EmbeddingProvider | undefined =
+    data.EMBEDDING_PROVIDER ??
+    (data.EMBEDDING_API_URL ? "openai-compatible" : undefined);
+  const embeddingModel =
+    data.EMBEDDING_MODEL ??
+    (embeddingProvider === "local-hash"
+      ? "local-hash"
+      : embeddingProvider
+        ? "text-embedding-3-small"
+        : undefined);
+  const embeddingDimensions =
+    data.EMBEDDING_DIMENSIONS ??
+    (embeddingProvider === "local-hash" ? 256 : 1536);
 
   return {
     nodeEnv: data.NODE_ENV,
@@ -339,5 +389,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     cookieSameSite: data.COOKIE_SAME_SITE,
     bootstrapAdminEmail: data.BOOTSTRAP_ADMIN_EMAIL,
     bootstrapAdminPassword: data.BOOTSTRAP_ADMIN_PASSWORD,
+    embeddingProvider,
+    embeddingApiUrl: data.EMBEDDING_API_URL,
+    embeddingApiKey: data.EMBEDDING_API_KEY,
+    embeddingModel,
+    embeddingDimensions,
+    rerankApiUrl: data.RERANK_API_URL,
+    rerankApiKey: data.RERANK_API_KEY,
+    rerankModel: data.RERANK_MODEL,
+    maxGitFiles: data.MAX_GIT_FILES,
   };
 }

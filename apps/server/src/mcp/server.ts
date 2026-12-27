@@ -132,15 +132,50 @@ const SCOPED_TOOL_SCHEMAS = {
   kb_check_diff: CHECK_DIFF_SCHEMA.extend(OPTIONAL_KB_ID),
 } as const;
 
+export const MCP_PROFILES = ["agent", "read", "full"] as const;
+export type McpProfile = (typeof MCP_PROFILES)[number];
+
+const MCP_PROFILE_TOOLS: Record<McpProfile, ReadonlySet<string> | null> = {
+  agent: new Set([
+    "kb_context",
+    "kb_search",
+    "kb_read_batch",
+    "kb_check_diff",
+    "kb_propose_page",
+  ]),
+  read: new Set(["kb_context", "kb_search", "kb_read", "kb_read_batch"]),
+  full: null,
+};
+
+function parseMcpProfile(raw?: string | null): McpProfile {
+  const normalized = raw?.trim().toLowerCase();
+  if (!normalized) return "full";
+  if (
+    normalized === "agent" ||
+    normalized === "read" ||
+    normalized === "full"
+  ) {
+    return normalized;
+  }
+  throw badRequest(
+    `Invalid MCP profile "${raw}". Allowed profiles: ${MCP_PROFILES.join(", ")}.`,
+  );
+}
+
 export function createScopedMcpServer(
   kbService: KbService,
   auth: AuthActor,
   defaultKbId?: string,
+  profile: McpProfile = "full",
 ): McpServer {
   const server = new McpServer({
     name: "okf-kb-platform",
     version: "0.1.0",
   });
+
+  const allowedTools = MCP_PROFILE_TOOLS[profile];
+  const includeTool = (name: string): boolean =>
+    allowedTools === null || allowedTools.has(name);
 
   const resolveKbId = (explicitKbId?: string): string => {
     const resolved = explicitKbId?.trim() || defaultKbId;
@@ -150,419 +185,459 @@ export function createScopedMcpServer(
     return resolved;
   };
 
-  server.registerTool(
-    "kb_list_workspaces",
-    {
-      description: "List workspaces accessible to the authenticated API key.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_list_workspaces,
-    },
-    async () =>
-      runTool(async () => ({
-        workspaces: await kbService.listWorkspaces(auth),
-      })),
-  );
-
-  server.registerTool(
-    "kb_list_kbs",
-    {
-      description:
-        "List OKF knowledge bases in a workspace or across accessible workspaces.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_list_kbs,
-    },
-    async (args) =>
-      runTool(async () => {
-        const all = await kbService.listKnowledgeBases(auth, args.workspaceId);
-        return {
-          kbs: defaultKbId ? all.filter((kb) => kb.id === defaultKbId) : all,
-        };
-      }),
-  );
-
-  server.registerTool(
-    "kb_search",
-    {
-      description:
-        "BM25 + CJK trigram search over indexed OKF v0.3 H2 sections with source-path boosting, returning compact refs and excerpts.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_search,
-    },
-    async (args) =>
-      runTool(() =>
-        kbService.search(auth, {
-          kbId: args.kbId ?? defaultKbId,
-          workspaceId: args.workspaceId,
-          query: args.query,
-          paths: args.paths,
-          limit: args.limit,
-          mode: args.mode,
-        }),
-      ),
-  );
-
-  const readDesc =
-    "Read exact H2 sections from an OKF wiki page, optionally including OKF sources and claim provenance.";
-  const handleRead = (args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_read>) =>
-    runTool(() =>
-      kbService.readSections(auth, {
-        ...args,
-        kbId: resolveKbId(args.kbId),
-      }),
-    );
-  if (defaultKbId) {
+  if (includeTool("kb_list_workspaces")) {
     server.registerTool(
-      "kb_read",
-      { description: readDesc, inputSchema: SCOPED_TOOL_SCHEMAS.kb_read },
-      handleRead,
-    );
-  } else {
-    server.registerTool(
-      "kb_read",
-      { description: readDesc, inputSchema: MCP_TOOL_SCHEMAS.kb_read },
-      handleRead,
-    );
-  }
-
-  const readBatchDesc =
-    "Read multiple OKF pages or H2 sections in a single token-budgeted call with deduplication and optional provenance.";
-  const handleReadBatch = (
-    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_read_batch>,
-  ) =>
-    runTool(() =>
-      kbService.readBatch(auth, {
-        ...args,
-        items: args.items.map((item) => ({
-          ...item,
-          kbId: resolveKbId(item.kbId),
+      "kb_list_workspaces",
+      {
+        description: "List workspaces accessible to the authenticated API key.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_list_workspaces,
+      },
+      async () =>
+        runTool(async () => ({
+          workspaces: await kbService.listWorkspaces(auth),
         })),
-      }),
-    );
-  if (defaultKbId) {
-    server.registerTool(
-      "kb_read_batch",
-      {
-        description: readBatchDesc,
-        inputSchema: SCOPED_TOOL_SCHEMAS.kb_read_batch,
-      },
-      handleReadBatch,
-    );
-  } else {
-    server.registerTool(
-      "kb_read_batch",
-      {
-        description: readBatchDesc,
-        inputSchema: BatchReadRequestSchema,
-      },
-      handleReadBatch,
     );
   }
 
-  server.registerTool(
-    "kb_context",
-    {
-      description:
-        "Assemble a token-budgeted coding-agent context pack (packedMarkdown + matched pages, 1-hop graph neighbors, citations, and drift warnings) from a query, active files, and/or unified git diff.",
-      inputSchema: ContextPackRequestSchema,
-    },
-    async (args) =>
-      runTool(() =>
-        kbService.packContext(auth, {
-          kbId: args.kbId ?? (args.kbIds?.length ? undefined : defaultKbId),
-          kbIds: args.kbIds,
-          workspaceId: args.workspaceId,
-          query: args.query,
-          activeFiles: args.activeFiles,
-          gitDiff: args.gitDiff,
-          maxTokens: args.maxTokens,
-          includeGraphNeighbors: args.includeGraphNeighbors,
-          includeProvenance: args.includeProvenance,
-        }),
-      ),
-  );
-
-  server.registerTool(
-    "kb_ask",
-    {
-      description:
-        "Ask a grounded question answered by the Claude Agent SDK Q&A runtime with citations.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_ask,
-    },
-    async (args) =>
-      runTool(() =>
-        kbService.runAsk(auth, {
-          kbId: args.kbId ?? defaultKbId,
-          workspaceId: args.workspaceId,
-          question: args.question,
-          maxTurns: args.maxTurns,
-          mode: args.mode,
-        }),
-      ),
-  );
-
-  const ingestDesc =
-    "Ingest a document, URL, Git repository, Feishu doc, or Notion page into a knowledge base.";
-  const handleIngest = (
-    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_ingest_source>,
-  ) =>
-    runTool(async () => ({
-      source: await kbService.ingestSource(auth, resolveKbId(args.kbId), {
-        type: args.type,
-        name: args.name,
-        uri: args.uri,
-        content: args.content,
-        contentBase64: args.contentBase64,
-        mimeType: args.mimeType,
-        config: args.config,
-      }),
-    }));
-  if (defaultKbId) {
+  if (includeTool("kb_list_kbs")) {
     server.registerTool(
-      "kb_ingest_source",
+      "kb_list_kbs",
       {
-        description: ingestDesc,
-        inputSchema: SCOPED_TOOL_SCHEMAS.kb_ingest_source,
+        description:
+          "List OKF knowledge bases in a workspace or across accessible workspaces.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_list_kbs,
       },
-      handleIngest,
-    );
-  } else {
-    server.registerTool(
-      "kb_ingest_source",
-      {
-        description: ingestDesc,
-        inputSchema: MCP_TOOL_SCHEMAS.kb_ingest_source,
-      },
-      handleIngest,
+      async (args) =>
+        runTool(async () => {
+          const all = await kbService.listKnowledgeBases(
+            auth,
+            args.workspaceId,
+          );
+          return {
+            kbs: defaultKbId ? all.filter((kb) => kb.id === defaultKbId) : all,
+          };
+        }),
     );
   }
 
-  const compileStatusDesc =
-    "Check status of a specific compile job or recent compile jobs for a knowledge base.";
-  const handleCompileStatus = (
-    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_compile_status>,
-  ) =>
-    runTool(async () => {
-      if (args.jobId) {
-        const job = await kbService.getCompileJob(auth, args.jobId);
-        return { job };
-      }
-      const jobs = await kbService.listCompileJobs(
-        auth,
-        resolveKbId(args.kbId),
+  if (includeTool("kb_search")) {
+    server.registerTool(
+      "kb_search",
+      {
+        description:
+          "BM25 + CJK trigram (or hybrid vector + RRF) search over indexed OKF v0.3 H2 sections with source-path boosting, returning compact refs and excerpts.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_search,
+      },
+      async (args) =>
+        runTool(() =>
+          kbService.search(auth, {
+            kbId: args.kbId ?? defaultKbId,
+            workspaceId: args.workspaceId,
+            query: args.query,
+            paths: args.paths,
+            limit: args.limit,
+            mode: args.mode,
+          }),
+        ),
+    );
+  }
+
+  if (includeTool("kb_read")) {
+    const readDesc =
+      "Read exact H2 sections from an OKF wiki page, optionally including OKF sources and claim provenance.";
+    const handleRead = (args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_read>) =>
+      runTool(() =>
+        kbService.readSections(auth, {
+          ...args,
+          kbId: resolveKbId(args.kbId),
+        }),
       );
-      return { latest: jobs[0] ?? null, jobs };
-    });
-  if (defaultKbId) {
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_read",
+        { description: readDesc, inputSchema: SCOPED_TOOL_SCHEMAS.kb_read },
+        handleRead,
+      );
+    } else {
+      server.registerTool(
+        "kb_read",
+        { description: readDesc, inputSchema: MCP_TOOL_SCHEMAS.kb_read },
+        handleRead,
+      );
+    }
+  }
+
+  if (includeTool("kb_read_batch")) {
+    const readBatchDesc =
+      "Read multiple OKF pages or H2 sections in a single token-budgeted call with deduplication and optional provenance.";
+    const handleReadBatch = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_read_batch>,
+    ) =>
+      runTool(() =>
+        kbService.readBatch(auth, {
+          ...args,
+          items: args.items.map((item) => ({
+            ...item,
+            kbId: resolveKbId(item.kbId),
+          })),
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_read_batch",
+        {
+          description: readBatchDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_read_batch,
+        },
+        handleReadBatch,
+      );
+    } else {
+      server.registerTool(
+        "kb_read_batch",
+        {
+          description: readBatchDesc,
+          inputSchema: BatchReadRequestSchema,
+        },
+        handleReadBatch,
+      );
+    }
+  }
+
+  if (includeTool("kb_context")) {
     server.registerTool(
-      "kb_compile_status",
+      "kb_context",
       {
-        description: compileStatusDesc,
-        inputSchema: SCOPED_TOOL_SCHEMAS.kb_compile_status,
+        description:
+          "Assemble a token-budgeted coding-agent context pack (packedMarkdown + matched pages, 1-hop graph neighbors, citations, and drift warnings) from a query, active files, and/or unified git diff.",
+        inputSchema: ContextPackRequestSchema,
       },
-      handleCompileStatus,
-    );
-  } else {
-    server.registerTool(
-      "kb_compile_status",
-      {
-        description: compileStatusDesc,
-        inputSchema: MCP_TOOL_SCHEMAS.kb_compile_status,
-      },
-      handleCompileStatus,
+      async (args) =>
+        runTool(() =>
+          kbService.packContext(auth, {
+            kbId: args.kbId ?? (args.kbIds?.length ? undefined : defaultKbId),
+            kbIds: args.kbIds,
+            workspaceId: args.workspaceId,
+            query: args.query,
+            activeFiles: args.activeFiles,
+            gitDiff: args.gitDiff,
+            maxTokens: args.maxTokens,
+            includeGraphNeighbors: args.includeGraphNeighbors,
+            includeProvenance: args.includeProvenance,
+          }),
+        ),
     );
   }
 
-  const beginDesc =
-    "Begin a collaborative OKF wiki authoring session, snapshotting provenance and preflight claim issues.";
-  const handleBegin = (args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_begin>) =>
-    runTool(() =>
-      kbService.mcpBeginRun(auth, {
-        ...args,
-        kbId: resolveKbId(args.kbId),
-      }),
-    );
-  if (defaultKbId) {
+  if (includeTool("kb_ask")) {
     server.registerTool(
-      "kb_begin",
-      { description: beginDesc, inputSchema: SCOPED_TOOL_SCHEMAS.kb_begin },
-      handleBegin,
-    );
-  } else {
-    server.registerTool(
-      "kb_begin",
-      { description: beginDesc, inputSchema: MCP_TOOL_SCHEMAS.kb_begin },
-      handleBegin,
+      "kb_ask",
+      {
+        description:
+          "Ask a grounded question answered by the Claude Agent SDK Q&A runtime with citations.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_ask,
+      },
+      async (args) =>
+        runTool(() =>
+          kbService.runAsk(auth, {
+            kbId: args.kbId ?? defaultKbId,
+            workspaceId: args.workspaceId,
+            question: args.question,
+            maxTurns: args.maxTurns,
+            mode: args.mode,
+          }),
+        ),
     );
   }
 
-  server.registerTool(
-    "kb_submit_plan",
-    {
-      description:
-        "Submit the planned OKF page graph and optional page removals for an active collaborative run.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_submit_plan,
-    },
-    async (args) => runTool(() => kbService.mcpSubmitPlan(auth, args)),
-  );
-
-  server.registerTool(
-    "kb_next_page",
-    {
-      description:
-        "Fetch the next pending planned page in an active collaborative run along with existing content and claims.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_next_page,
-    },
-    async (args) => runTool(() => kbService.mcpNextPage(auth, args.sessionId)),
-  );
-
-  const inspectClaimsDesc =
-    "Inspect grounded claims and evidence drift status for a specific OKF page.";
-  const handleInspectClaims = (
-    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_inspect_page_claims>,
-  ) =>
-    runTool(() =>
-      kbService.mcpInspectPageClaims(auth, {
-        ...args,
-        kbId: resolveKbId(args.kbId),
-      }),
-    );
-  if (defaultKbId) {
-    server.registerTool(
-      "kb_inspect_page_claims",
-      {
-        description: inspectClaimsDesc,
-        inputSchema: SCOPED_TOOL_SCHEMAS.kb_inspect_page_claims,
-      },
-      handleInspectClaims,
-    );
-  } else {
-    server.registerTool(
-      "kb_inspect_page_claims",
-      {
-        description: inspectClaimsDesc,
-        inputSchema: MCP_TOOL_SCHEMAS.kb_inspect_page_claims,
-      },
-      handleInspectClaims,
-    );
+  if (includeTool("kb_ingest_source")) {
+    const ingestDesc =
+      "Ingest a document, URL, Git repository, Feishu doc, or Notion page into a knowledge base.";
+    const handleIngest = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_ingest_source>,
+    ) =>
+      runTool(async () => ({
+        source: await kbService.ingestSource(auth, resolveKbId(args.kbId), {
+          type: args.type,
+          name: args.name,
+          uri: args.uri,
+          content: args.content,
+          contentBase64: args.contentBase64,
+          mimeType: args.mimeType,
+          config: args.config,
+        }),
+      }));
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_ingest_source",
+        {
+          description: ingestDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_ingest_source,
+        },
+        handleIngest,
+      );
+    } else {
+      server.registerTool(
+        "kb_ingest_source",
+        {
+          description: ingestDesc,
+          inputSchema: MCP_TOOL_SCHEMAS.kb_ingest_source,
+        },
+        handleIngest,
+      );
+    }
   }
 
-  server.registerTool(
-    "kb_submit_page",
-    {
-      description:
-        "Submit an authored OKF v0.3 page and claim reconciliation operations within an active collaborative run.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_submit_page,
-    },
-    async (args) => runTool(() => kbService.mcpSubmitPage(auth, args)),
-  );
-
-  server.registerTool(
-    "kb_finish",
-    {
-      description:
-        "Finalize an active collaborative run: synchronize claim sources, verification, generated provenance, directory indexes, Git commit, and H2 search index.",
-      inputSchema: MCP_TOOL_SCHEMAS.kb_finish,
-    },
-    async (args) => runTool(() => kbService.mcpFinishRun(auth, args)),
-  );
-
-  const proposePageDesc =
-    "Submit a draft OKF page revision proposal with unified diff, lint report, and optional claim operations for human review and approval.";
-  const handleProposePage = (
-    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_propose_page>,
-  ) =>
-    runTool(() =>
-      kbService.createProposal(auth, resolveKbId(args.kbId), {
-        path: args.path,
-        markdown: args.markdown,
-        summary: args.summary,
-        baseVersionHash: args.baseVersionHash,
-        claimOps: args.claimOps,
-      }),
-    );
-  if (defaultKbId) {
-    server.registerTool(
-      "kb_propose_page",
-      {
-        description: proposePageDesc,
-        inputSchema: SCOPED_TOOL_SCHEMAS.kb_propose_page,
-      },
-      handleProposePage,
-    );
-  } else {
-    server.registerTool(
-      "kb_propose_page",
-      {
-        description: proposePageDesc,
-        inputSchema: PROPOSE_PAGE_SCHEMA,
-      },
-      handleProposePage,
-    );
-  }
-
-  const listProposalsDesc =
-    "List page revision proposals for a knowledge base filtered by status (open, approved, rejected, superseded, all).";
-  const handleListProposals = (
-    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_list_proposals>,
-  ) =>
-    runTool(() => {
-      const page = args.page ?? 1;
-      const pageSize = args.pageSize ?? 20;
-      return kbService.listProposals(auth, resolveKbId(args.kbId), {
-        page,
-        pageSize,
-        offset: (page - 1) * pageSize,
-        sortOrder: "desc",
-        ...(args.status ? { status: args.status } : {}),
+  if (includeTool("kb_compile_status")) {
+    const compileStatusDesc =
+      "Check status of a specific compile job or recent compile jobs for a knowledge base.";
+    const handleCompileStatus = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_compile_status>,
+    ) =>
+      runTool(async () => {
+        if (args.jobId) {
+          const job = await kbService.getCompileJob(auth, args.jobId);
+          return { job };
+        }
+        const jobs = await kbService.listCompileJobs(
+          auth,
+          resolveKbId(args.kbId),
+        );
+        return { latest: jobs[0] ?? null, jobs };
       });
-    });
-  if (defaultKbId) {
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_compile_status",
+        {
+          description: compileStatusDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_compile_status,
+        },
+        handleCompileStatus,
+      );
+    } else {
+      server.registerTool(
+        "kb_compile_status",
+        {
+          description: compileStatusDesc,
+          inputSchema: MCP_TOOL_SCHEMAS.kb_compile_status,
+        },
+        handleCompileStatus,
+      );
+    }
+  }
+
+  if (includeTool("kb_begin")) {
+    const beginDesc =
+      "Begin a collaborative OKF wiki authoring session, snapshotting provenance and preflight claim issues.";
+    const handleBegin = (args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_begin>) =>
+      runTool(() =>
+        kbService.mcpBeginRun(auth, {
+          ...args,
+          kbId: resolveKbId(args.kbId),
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_begin",
+        { description: beginDesc, inputSchema: SCOPED_TOOL_SCHEMAS.kb_begin },
+        handleBegin,
+      );
+    } else {
+      server.registerTool(
+        "kb_begin",
+        { description: beginDesc, inputSchema: MCP_TOOL_SCHEMAS.kb_begin },
+        handleBegin,
+      );
+    }
+  }
+
+  if (includeTool("kb_submit_plan")) {
     server.registerTool(
-      "kb_list_proposals",
+      "kb_submit_plan",
       {
-        description: listProposalsDesc,
-        inputSchema: SCOPED_TOOL_SCHEMAS.kb_list_proposals,
+        description:
+          "Submit the planned OKF page graph and optional page removals for an active collaborative run.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_submit_plan,
       },
-      handleListProposals,
-    );
-  } else {
-    server.registerTool(
-      "kb_list_proposals",
-      {
-        description: listProposalsDesc,
-        inputSchema: LIST_PROPOSALS_SCHEMA,
-      },
-      handleListProposals,
+      async (args) => runTool(() => kbService.mcpSubmitPlan(auth, args)),
     );
   }
 
-  const checkDiffDesc =
-    "Check a unified git diff or list of changed files against KB grounded claims and page sources to detect documentation drift and optionally generate a repair prompt.";
-  const handleCheckDiff = (
-    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_check_diff>,
-  ) =>
-    runTool(() =>
-      kbService.checkDiffDrift(auth, resolveKbId(args.kbId), {
-        gitDiff: args.gitDiff,
-        changedFiles: args.changedFiles,
-        includePrompt: args.includePrompt,
-      }),
-    );
-  if (defaultKbId) {
+  if (includeTool("kb_next_page")) {
     server.registerTool(
-      "kb_check_diff",
+      "kb_next_page",
       {
-        description: checkDiffDesc,
-        inputSchema: SCOPED_TOOL_SCHEMAS.kb_check_diff,
+        description:
+          "Fetch the next pending planned page in an active collaborative run along with existing content and claims.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_next_page,
       },
-      handleCheckDiff,
+      async (args) =>
+        runTool(() => kbService.mcpNextPage(auth, args.sessionId)),
     );
-  } else {
+  }
+
+  if (includeTool("kb_inspect_page_claims")) {
+    const inspectClaimsDesc =
+      "Inspect grounded claims and evidence drift status for a specific OKF page.";
+    const handleInspectClaims = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_inspect_page_claims>,
+    ) =>
+      runTool(() =>
+        kbService.mcpInspectPageClaims(auth, {
+          ...args,
+          kbId: resolveKbId(args.kbId),
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_inspect_page_claims",
+        {
+          description: inspectClaimsDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_inspect_page_claims,
+        },
+        handleInspectClaims,
+      );
+    } else {
+      server.registerTool(
+        "kb_inspect_page_claims",
+        {
+          description: inspectClaimsDesc,
+          inputSchema: MCP_TOOL_SCHEMAS.kb_inspect_page_claims,
+        },
+        handleInspectClaims,
+      );
+    }
+  }
+
+  if (includeTool("kb_submit_page")) {
     server.registerTool(
-      "kb_check_diff",
+      "kb_submit_page",
       {
-        description: checkDiffDesc,
-        inputSchema: CHECK_DIFF_SCHEMA,
+        description:
+          "Submit an authored OKF v0.3 page and claim reconciliation operations within an active collaborative run.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_submit_page,
       },
-      handleCheckDiff,
+      async (args) => runTool(() => kbService.mcpSubmitPage(auth, args)),
     );
+  }
+
+  if (includeTool("kb_finish")) {
+    server.registerTool(
+      "kb_finish",
+      {
+        description:
+          "Finalize an active collaborative run: synchronize claim sources, verification, generated provenance, directory indexes, Git commit, and H2 search index.",
+        inputSchema: MCP_TOOL_SCHEMAS.kb_finish,
+      },
+      async (args) => runTool(() => kbService.mcpFinishRun(auth, args)),
+    );
+  }
+
+  if (includeTool("kb_propose_page")) {
+    const proposePageDesc =
+      "Submit a draft OKF page revision proposal with unified diff, lint report, and optional claim operations for human review and approval.";
+    const handleProposePage = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_propose_page>,
+    ) =>
+      runTool(() =>
+        kbService.createProposal(auth, resolveKbId(args.kbId), {
+          path: args.path,
+          markdown: args.markdown,
+          summary: args.summary,
+          baseVersionHash: args.baseVersionHash,
+          claimOps: args.claimOps,
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_propose_page",
+        {
+          description: proposePageDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_propose_page,
+        },
+        handleProposePage,
+      );
+    } else {
+      server.registerTool(
+        "kb_propose_page",
+        {
+          description: proposePageDesc,
+          inputSchema: PROPOSE_PAGE_SCHEMA,
+        },
+        handleProposePage,
+      );
+    }
+  }
+
+  if (includeTool("kb_list_proposals")) {
+    const listProposalsDesc =
+      "List page revision proposals for a knowledge base filtered by status (open, approved, rejected, superseded, all).";
+    const handleListProposals = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_list_proposals>,
+    ) =>
+      runTool(() => {
+        const page = args.page ?? 1;
+        const pageSize = args.pageSize ?? 20;
+        return kbService.listProposals(auth, resolveKbId(args.kbId), {
+          page,
+          pageSize,
+          offset: (page - 1) * pageSize,
+          sortOrder: "desc",
+          ...(args.status ? { status: args.status } : {}),
+        });
+      });
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_list_proposals",
+        {
+          description: listProposalsDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_list_proposals,
+        },
+        handleListProposals,
+      );
+    } else {
+      server.registerTool(
+        "kb_list_proposals",
+        {
+          description: listProposalsDesc,
+          inputSchema: LIST_PROPOSALS_SCHEMA,
+        },
+        handleListProposals,
+      );
+    }
+  }
+
+  if (includeTool("kb_check_diff")) {
+    const checkDiffDesc =
+      "Check a unified git diff or list of changed files against KB grounded claims and page sources to detect documentation drift and optionally generate a repair prompt.";
+    const handleCheckDiff = (
+      args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_check_diff>,
+    ) =>
+      runTool(() =>
+        kbService.checkDiffDrift(auth, resolveKbId(args.kbId), {
+          gitDiff: args.gitDiff,
+          changedFiles: args.changedFiles,
+          includePrompt: args.includePrompt,
+        }),
+      );
+    if (defaultKbId) {
+      server.registerTool(
+        "kb_check_diff",
+        {
+          description: checkDiffDesc,
+          inputSchema: SCOPED_TOOL_SCHEMAS.kb_check_diff,
+        },
+        handleCheckDiff,
+      );
+    } else {
+      server.registerTool(
+        "kb_check_diff",
+        {
+          description: checkDiffDesc,
+          inputSchema: CHECK_DIFF_SCHEMA,
+        },
+        handleCheckDiff,
+      );
+    }
   }
 
   const listAccessibleKbs = async () => {
@@ -968,10 +1043,18 @@ export function createMcpRequestHandler(kbService: KbService) {
       c.req.query("kbId")?.trim() ||
       c.req.header("x-okf-kb-id")?.trim() ||
       undefined;
+    const profile = parseMcpProfile(
+      c.req.query("profile") ?? c.req.header("x-okf-mcp-profile"),
+    );
     if (defaultKbId) {
       await kbService.requireKbPermission(actor, defaultKbId, "kb:read");
     }
-    const mcpServer = createScopedMcpServer(kbService, actor, defaultKbId);
+    const mcpServer = createScopedMcpServer(
+      kbService,
+      actor,
+      defaultKbId,
+      profile,
+    );
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

@@ -2,6 +2,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import type { CliConfig } from "./config.js";
+import type { McpProfile } from "./mcp-install.js";
 
 function getRequestId(message: JSONRPCMessage): string | number | undefined {
   if (
@@ -23,17 +24,25 @@ function extractProtocolVersion(message: JSONRPCMessage): string | undefined {
 }
 
 export async function runMcpStdioBridge(
-  config: Pick<CliConfig, "serverUrl" | "apiKey"> & { kbId?: string },
+  config: Pick<CliConfig, "serverUrl" | "apiKey"> & {
+    kbId?: string;
+    profile?: McpProfile;
+  },
 ): Promise<void> {
   const endpointUrl = new URL(`${config.serverUrl.replace(/\/+$/u, "")}/mcp`);
   const kbId = config.kbId?.trim() || undefined;
+  const profile = config.profile;
   if (kbId) {
     endpointUrl.searchParams.set("kbId", kbId);
+  }
+  if (profile) {
+    endpointUrl.searchParams.set("profile", profile);
   }
 
   const headers: Record<string, string> = {
     ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
     ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
+    ...(profile ? { "X-OKF-MCP-Profile": profile } : {}),
   };
 
   const remote = new StreamableHTTPClientTransport(endpointUrl, {

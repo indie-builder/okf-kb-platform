@@ -53,12 +53,12 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       {
         name: "Retrieval & Q&A",
         description:
-          "OKF H2 section BM25 + CJK trigram search, exact section read & Claude Agent SDK Q&A",
+          "OKF H2 section BM25 + CJK trigram / hybrid vector + rerank search, exact section read & Claude Agent SDK Q&A",
       },
       {
         name: "MCP",
         description:
-          "Remote Streamable HTTP Model Context Protocol endpoint (13 tools)",
+          "Remote Streamable HTTP Model Context Protocol endpoint (18 tools with agent, read, and full profiles)",
       },
     ],
     components: {
@@ -169,6 +169,15 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
                 database: { $ref: "#/components/schemas/HealthCheckStatus" },
                 redis: { $ref: "#/components/schemas/HealthCheckStatus" },
                 docreader: { $ref: "#/components/schemas/HealthCheckStatus" },
+              },
+            },
+            capabilities: {
+              type: "object",
+              required: ["hybridSearch", "rerank"],
+              properties: {
+                hybridSearch: { type: "boolean" },
+                rerank: { type: "boolean" },
+                embeddingModel: { type: "string" },
               },
             },
           },
@@ -1693,7 +1702,8 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/api/v1/kbs/{kbId}/compile": {
         post: {
           tags: ["Sources & Compile"],
-          summary: "Enqueue async OKF wiki compile job",
+          summary:
+            "Enqueue async OKF wiki compile job (supports resumeJobId checkpoint resume)",
           parameters: [
             {
               name: "kbId",
@@ -1702,6 +1712,36 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
               schema: { type: "string" },
             },
           ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    type: {
+                      type: "string",
+                      enum: ["compile", "sync", "verify"],
+                    },
+                    mode: {
+                      type: "string",
+                      enum: ["full", "incremental", "init", "update"],
+                    },
+                    force: { type: "boolean" },
+                    language: { type: "string" },
+                    compilerMode: {
+                      type: "string",
+                      enum: ["auto", "claude-agent-sdk", "fallback"],
+                    },
+                    instructions: { type: "string" },
+                    maxPages: { type: "integer", minimum: 1, maximum: 100 },
+                    sourceIds: { type: "array", items: { type: "string" } },
+                    resumeJobId: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
           responses: { "202": { description: "Compile job queued" } },
         },
       },
@@ -1741,8 +1781,38 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/api/v1/search": {
         post: {
           tags: ["Retrieval & Q&A"],
-          summary: "BM25 + CJK trigram & exact search over OKF H2 sections",
-          responses: { "200": { description: "Ranked H2 section hits" } },
+          summary:
+            "BM25 + CJK trigram, exact, or hybrid semantic + RRF (+ optional rerank) search over OKF H2 sections",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["query"],
+                  properties: {
+                    kbId: { type: "string" },
+                    kbIds: { type: "array", items: { type: "string" } },
+                    workspaceId: { type: "string" },
+                    query: { type: "string" },
+                    paths: { type: "array", items: { type: "string" } },
+                    limit: { type: "integer", minimum: 1, maximum: 20 },
+                    mode: {
+                      type: "string",
+                      enum: ["bm25", "exact", "hybrid"],
+                      default: "bm25",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description:
+                "Ranked H2 section hits (with optional hybridUsed and reranked flags)",
+            },
+          },
         },
       },
       "/api/v1/read": {
@@ -1870,6 +1940,31 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             },
             "400": errorResponse,
             "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/webhooks/sync/{connId}": {
+        post: {
+          tags: ["External Sync"],
+          summary:
+            "Receive GitHub (X-Hub-Signature-256) or GitLab (X-Gitlab-Token) push webhooks to trigger incremental sync",
+          security: [],
+          parameters: [
+            {
+              name: "connId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Ping or ignored non-push event" },
+            "202": {
+              description: "Webhook verified and incremental sync executed",
+            },
+            "400": errorResponse,
+            "401": errorResponse,
+            "404": errorResponse,
           },
         },
       },
@@ -2364,7 +2459,36 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/mcp": {
         post: {
           tags: ["MCP"],
-          summary: "Remote Streamable HTTP MCP JSON-RPC endpoint (18 tools)",
+          summary:
+            "Remote Streamable HTTP MCP JSON-RPC endpoint (supports ?profile=agent|read|full or X-OKF-MCP-Profile)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+            },
+            {
+              name: "profile",
+              in: "query",
+              required: false,
+              schema: {
+                type: "string",
+                enum: ["agent", "read", "full"],
+                default: "full",
+              },
+            },
+            {
+              name: "X-OKF-MCP-Profile",
+              in: "header",
+              required: false,
+              schema: {
+                type: "string",
+                enum: ["agent", "read", "full"],
+                default: "full",
+              },
+            },
+          ],
           responses: { "200": { description: "MCP JSON-RPC response" } },
         },
       },

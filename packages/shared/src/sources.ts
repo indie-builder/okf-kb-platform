@@ -86,6 +86,7 @@ export const TriggerCompileJobInputSchema = z.object({
   mode: z.enum(["full", "incremental"]).optional(),
   sourceIds: z.array(z.string().min(1)).optional(),
   language: z.string().min(1).max(32).optional(),
+  resumeJobId: z.string().min(1).optional(),
 });
 export type TriggerCompileJobInput = z.infer<
   typeof TriggerCompileJobInputSchema

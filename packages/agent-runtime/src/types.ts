@@ -138,9 +138,46 @@ export interface SubmitPageInput {
   retractedClaimIds?: string[];
 }
 
+export interface RepoFileEntry {
+  sourceId: string;
+  path: string;
+  bytes?: number;
+}
+
+export interface ListRepoFilesInput {
+  sourceId?: string;
+  dir?: string;
+  pattern?: string;
+  limit?: number;
+}
+
+export interface ListRepoFilesResult {
+  files: RepoFileEntry[];
+  total: number;
+  truncated: boolean;
+}
+
+export interface ReadRepoFileInput {
+  sourceId?: string;
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+export interface ReadRepoFileResult {
+  sourceId: string;
+  path: string;
+  content: string;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+}
+
 export interface WikiCompilerPorts {
   listSources(): Promise<SourceDescriptor[]>;
   readSource(sourceId: string, range?: SourceReadRange): Promise<string>;
+  listRepoFiles?: (input?: ListRepoFilesInput) => Promise<ListRepoFilesResult>;
+  readRepoFile?: (input: ReadRepoFileInput) => Promise<ReadRepoFileResult>;
   listExistingPages(): Promise<string[]>;
   readPage(path: string): Promise<string | null>;
   writePage(path: string, markdown: string): Promise<void>;
@@ -291,6 +328,12 @@ export interface CompileKnowledgeBaseOptions {
   abortController?: AbortController;
   cwd?: string;
   onProgress?: (progress: WikiCompileProgress) => void | Promise<void>;
+  initialPlan?: WikiPlan;
+  completedPagePaths?: readonly string[];
+  onPlanCreated?: (plan: WikiPlan) => void | Promise<void>;
+  onPageCompleted?: (outcome: CompiledPageOutcome) => void | Promise<void>;
+  maxRetries?: number;
+  baseRetryDelayMs?: number;
 }
 
 export interface CompiledPageOutcome {

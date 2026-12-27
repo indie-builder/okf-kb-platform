@@ -21,12 +21,13 @@ import {
   createSecurityHeadersMiddleware,
 } from "./middleware/security.js";
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
+import { EmbeddingService } from "./rag/embeddings.js";
 import { SectionIndexer } from "./rag/indexer.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { createChatRoutes } from "./routes/chat.js";
 import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
-import { createSyncRoutes } from "./routes/sync.js";
+import { createSyncRoutes, createWebhookRoutes } from "./routes/sync.js";
 import { createWorkspaceRoutes } from "./routes/workspaces.js";
 import {
   type AppVariables,
@@ -50,12 +51,17 @@ export interface HealthCheckStatus {
   detail?: string;
 }
 
+export interface CreateServerRuntimeOptions {
+  embeddingService?: EmbeddingService;
+}
+
 export interface ServerRuntime {
   app: Hono<{ Variables: AppVariables }>;
   config: ServerConfig;
   logger: Logger;
   metrics: MetricsRegistry;
   db: DatabaseStore;
+  embeddingService: EmbeddingService;
   kbService: KbService;
   chatService: ChatService;
   syncService: SyncService;
@@ -66,6 +72,7 @@ export interface ServerRuntime {
 
 export async function createServerRuntime(
   config: ServerConfig = loadConfig(),
+  options: CreateServerRuntimeOptions = {},
 ): Promise<ServerRuntime> {
   const logger = createLogger({
     level: config.logLevel,
@@ -103,7 +110,19 @@ export async function createServerRuntime(
     defaultTtlSec: config.cacheTtlSec,
     getRedis: () => jobQueue.getRedisClient(),
   });
-  const indexer = new SectionIndexer(db);
+  const embeddingService =
+    options.embeddingService ??
+    new EmbeddingService({
+      embeddingProvider: config.embeddingProvider,
+      embeddingApiUrl: config.embeddingApiUrl,
+      embeddingApiKey: config.embeddingApiKey,
+      embeddingModel: config.embeddingModel,
+      embeddingDimensions: config.embeddingDimensions,
+      rerankApiUrl: config.rerankApiUrl,
+      rerankApiKey: config.rerankApiKey,
+      rerankModel: config.rerankModel,
+    });
+  const indexer = new SectionIndexer(db, { embeddingService, logger });
   const claimsService = new ClaimsService(db, storageManager);
 
   const kbService = new KbService({
@@ -112,6 +131,7 @@ export async function createServerRuntime(
     authService,
     storageManager,
     indexer,
+    embeddingService,
     claimsService,
     jobQueue,
     cache,
@@ -185,6 +205,7 @@ export async function createServerRuntime(
         "Authorization",
         "X-API-Key",
         "X-OKF-KB-Id",
+        "X-OKF-MCP-Profile",
         "X-Request-Id",
         "traceparent",
         "Idempotency-Key",
@@ -320,6 +341,13 @@ export async function createServerRuntime(
           docreader: docreaderCheck,
           objectStore: objectStoreCheck,
         },
+        capabilities: {
+          hybridSearch: embeddingService.isEnabled(),
+          rerank: embeddingService.isRerankEnabled(),
+          ...(embeddingService.isEnabled()
+            ? { embeddingModel: embeddingService.getModelId() }
+            : {}),
+        },
       },
       httpStatus,
     );
@@ -355,6 +383,7 @@ export async function createServerRuntime(
   apiV1.use("*", timeoutMiddleware);
   apiV1.use("*", rateLimitMiddleware);
   apiV1.route("/", createAuthRoutes({ db, config, authService, logger }));
+  apiV1.route("/", createWebhookRoutes(syncService));
   apiV1.use("*", authMiddleware);
   apiV1.use("*", idempotencyMiddleware);
   apiV1.route("/", createWorkspaceRoutes(kbService));
@@ -380,6 +409,7 @@ export async function createServerRuntime(
     logger,
     metrics,
     db,
+    embeddingService,
     kbService,
     chatService,
     syncService,

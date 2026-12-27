@@ -7,12 +7,14 @@ import {
 } from "../args.js";
 import { OkfKbClient, type SearchPayload } from "../client.js";
 import { loadConfig } from "../config.js";
+import { searchLocalOkfBundle } from "../local-okf.js";
 
-const SEARCH_USAGE = `Usage: okfkb search <query> [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
+const SEARCH_USAGE = `Usage: okfkb search <query> [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
 
-Searches OKF v0.3 knowledge base H2 sections with BM25 + CJK trigram ranking or exact substring matching.
+Searches OKF v0.3 knowledge base H2 sections with BM25 + CJK ranking or exact substring matching.
 
 Options:
+  --local <dir>        Search a local OKF markdown directory completely offline
   --kb <kbId>          Filter to knowledge base ID (repeatable; defaults to defaultKbId)
   --workspace <wsId>   Scope search to workspace ID (ignores defaultKbId unless --kb is set)
   --path <hint>        Boost results citing source path hint (repeatable)
@@ -27,6 +29,7 @@ const SEARCH_MODE_MAP: Record<string, KbSearchMode> = {
 
 export async function searchCommand(argv: readonly string[]): Promise<void> {
   const parsed = parseCliArgs(argv, {
+    local: { type: "string" },
     kb: { type: "string", multiple: true },
     workspace: { type: "string", short: "w" },
     path: { type: "string", multiple: true, short: "p" },
@@ -59,34 +62,44 @@ export async function searchCommand(argv: readonly string[]): Promise<void> {
   const limit = parsed.strings.limit
     ? parsePositiveInt(parsed.strings.limit, "limit")
     : undefined;
-
-  const config = await loadConfig();
-  const explicitKbs = parsed.multiStrings.kb ?? [];
-  const explicitWorkspace = parsed.strings.workspace?.trim();
-  const effectiveKbs =
-    explicitKbs.length > 0
-      ? explicitKbs
-      : !explicitWorkspace && config.defaultKbId
-        ? [config.defaultKbId]
-        : [];
-  const workspaceId = explicitWorkspace || config.workspaceId;
   const paths = parsed.multiStrings.path;
+  const localDir = parsed.strings.local?.trim();
 
-  const payload: SearchPayload = {
-    query,
-    workspaceId,
-    ...(effectiveKbs.length === 1
-      ? { kbId: effectiveKbs[0], kbIds: effectiveKbs }
-      : effectiveKbs.length > 1
-        ? { kbIds: effectiveKbs }
-        : {}),
-    ...(paths && paths.length > 0 ? { paths } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(mode ? { mode } : {}),
-  };
+  const response = localDir
+    ? await searchLocalOkfBundle(localDir, {
+        query,
+        ...(paths && paths.length > 0 ? { paths } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(mode ? { mode } : {}),
+      })
+    : await (async () => {
+        const config = await loadConfig();
+        const explicitKbs = parsed.multiStrings.kb ?? [];
+        const explicitWorkspace = parsed.strings.workspace?.trim();
+        const effectiveKbs =
+          explicitKbs.length > 0
+            ? explicitKbs
+            : !explicitWorkspace && config.defaultKbId
+              ? [config.defaultKbId]
+              : [];
+        const workspaceId = explicitWorkspace || config.workspaceId;
 
-  const client = new OkfKbClient(config);
-  const response = await client.search(payload);
+        const payload: SearchPayload = {
+          query,
+          workspaceId,
+          ...(effectiveKbs.length === 1
+            ? { kbId: effectiveKbs[0], kbIds: effectiveKbs }
+            : effectiveKbs.length > 1
+              ? { kbIds: effectiveKbs }
+              : {}),
+          ...(paths && paths.length > 0 ? { paths } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(mode ? { mode } : {}),
+        };
+
+        const client = new OkfKbClient(config);
+        return client.search(payload);
+      })();
 
   if (parsed.booleans.json) {
     printJson(response);

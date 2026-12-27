@@ -243,6 +243,22 @@ export interface StoredKbProposalRecord {
   claimOps: ClaimOperation[] | null;
 }
 
+export type KbEmbeddingTargetKind = "section" | "source_chunk";
+
+export interface KbEmbeddingRecord {
+  id: string;
+  kbId: string;
+  targetKind: KbEmbeddingTargetKind;
+  targetId: string;
+  pagePath: string;
+  sectionAnchor: string;
+  model: string;
+  dimensions: number;
+  contentHash: string;
+  vectorBlob: Uint8Array;
+  updatedAt: string;
+}
+
 export interface DatabaseStore {
   init(): Promise<MigrationResult>;
   close(): Promise<void>;
@@ -512,6 +528,9 @@ export interface DatabaseStore {
   ): Promise<void>;
   deletePageSections(kbId: string, page: string): Promise<void>;
   deleteKbSections(kbId: string): Promise<void>;
+  getSectionsByRefs(
+    refs: ReadonlyArray<{ kbId: string; page: string; section: string }>,
+  ): Promise<IndexedSectionHit[]>;
   searchSections(query: SectionSearchQuery): Promise<IndexedSectionHit[]>;
   searchSourceChunks(
     query: SourceChunkSearchQuery,
@@ -640,4 +659,14 @@ export interface DatabaseStore {
     },
   ): Promise<KbProposal | null>;
   countOpenKbProposals(kbId: string): Promise<number>;
+
+  upsertKbEmbeddingsBatch(records: readonly KbEmbeddingRecord[]): Promise<void>;
+  deleteKbEmbeddingsByPage(kbId: string, pagePath: string): Promise<void>;
+  deleteKbEmbeddingsBySource(kbId: string, sourceId: string): Promise<void>;
+  listKbEmbeddings(params: {
+    kbIds: readonly string[];
+    model: string;
+    targetKind?: KbEmbeddingTargetKind;
+  }): Promise<KbEmbeddingRecord[]>;
+  countKbEmbeddings(kbId: string, model?: string): Promise<number>;
 }

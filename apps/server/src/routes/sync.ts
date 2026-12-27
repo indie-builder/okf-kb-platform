@@ -11,6 +11,21 @@ import type { AppVariables } from "../services/auth.js";
 import { badRequest } from "../services/errors.js";
 import type { SyncService } from "../services/sync-service.js";
 
+export function createWebhookRoutes(syncService: SyncService) {
+  const routes = new Hono<{ Variables: AppVariables }>();
+
+  routes.post("/webhooks/sync/:connId", async (c) => {
+    const rawBody = new Uint8Array(await c.req.arrayBuffer());
+    const result = await syncService.handleWebhook(c.req.param("connId"), {
+      rawBody,
+      headers: c.req.raw.headers,
+    });
+    return c.json(result.body, result.status);
+  });
+
+  return routes;
+}
+
 export function createSyncRoutes(syncService: SyncService) {
   const routes = new Hono<{ Variables: AppVariables }>();
 

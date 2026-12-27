@@ -1,6 +1,7 @@
 import {
   bigserial,
   boolean,
+  customType,
   doublePrecision,
   index,
   integer,
@@ -10,6 +11,29 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+
+const bytea = customType<{
+  data: Uint8Array;
+  driverData: Buffer | Uint8Array | string;
+}>({
+  dataType() {
+    return "bytea";
+  },
+  toDriver(value) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  },
+  fromDriver(value) {
+    if (value instanceof Uint8Array) {
+      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    }
+    if (typeof value === "string") {
+      const hex = value.startsWith("\\x") ? value.slice(2) : value;
+      const buf = Buffer.from(hex, "hex");
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    }
+    return new Uint8Array(0);
+  },
+});
 
 export const workspaces = pgTable("workspaces", {
   id: text("id").primaryKey(),
@@ -580,6 +604,29 @@ export const kbProposals = pgTable(
   ],
 );
 
+export const kbEmbeddings = pgTable(
+  "kb_embeddings",
+  {
+    id: text("id").primaryKey(),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    targetKind: text("target_kind").notNull(),
+    targetId: text("target_id").notNull(),
+    pagePath: text("page_path").notNull(),
+    sectionAnchor: text("section_anchor").notNull(),
+    model: text("model").notNull(),
+    dimensions: integer("dimensions").notNull(),
+    contentHash: text("content_hash").notNull(),
+    vectorBlob: bytea("vector_blob").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_kb_embeddings_kb_model").on(table.kbId, table.model),
+    index("idx_kb_embeddings_kb_page").on(table.kbId, table.pagePath),
+  ],
+);
+
 export const postgresSchema = {
   workspaces,
   users,
@@ -602,4 +649,5 @@ export const postgresSchema = {
   chatMessages,
   chatFeedback,
   kbProposals,
+  kbEmbeddings,
 };

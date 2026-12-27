@@ -15,11 +15,16 @@ export const MCP_INSTALL_TARGETS = [
 export type McpInstallTarget = (typeof MCP_INSTALL_TARGETS)[number];
 export type McpTarget = McpInstallTarget;
 
+export const MCP_PROFILES = ["agent", "read", "full"] as const;
+
+export type McpProfile = (typeof MCP_PROFILES)[number];
+
 export interface McpInstallOptions {
   dryRun?: boolean;
   project?: string;
   serverName?: string;
   kbId?: string;
+  profile?: McpProfile;
 }
 
 export interface McpInstallPlan {
@@ -30,6 +35,7 @@ export interface McpInstallPlan {
   endpointUrl: string;
   serverName: string;
   kbId?: string;
+  profile?: McpProfile;
   existed: boolean;
   changed: boolean;
   content: string;
@@ -79,6 +85,10 @@ export function isMcpInstallTarget(value: string): value is McpInstallTarget {
   return (MCP_INSTALL_TARGETS as readonly string[]).includes(value);
 }
 
+export function isMcpProfile(value: string): value is McpProfile {
+  return (MCP_PROFILES as readonly string[]).includes(value);
+}
+
 function isEnoent(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -104,10 +114,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function buildMcpHeaders(
   apiKey: string,
   kbId?: string,
+  profile?: McpProfile,
 ): Record<string, string> {
   return {
     Authorization: `Bearer ${apiKey}`,
     ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
+    ...(profile ? { "X-OKF-MCP-Profile": profile } : {}),
   };
 }
 
@@ -262,11 +274,16 @@ export async function planMcpInstall(
   );
   const serverName = options.serverName?.trim() || "okf-kb";
   const kbId = options.kbId?.trim() || undefined;
+  const profile = options.profile;
   const baseEndpoint = `${config.serverUrl.replace(/\/+$/u, "")}/mcp`;
-  const endpointUrl = kbId
-    ? `${baseEndpoint}?kbId=${encodeURIComponent(kbId)}`
+  const params = new URLSearchParams();
+  if (kbId) params.set("kbId", kbId);
+  if (profile) params.set("profile", profile);
+  const queryString = params.toString();
+  const endpointUrl = queryString
+    ? `${baseEndpoint}?${queryString}`
     : baseEndpoint;
-  const headers = buildMcpHeaders(config.apiKey, kbId);
+  const headers = buildMcpHeaders(config.apiKey, kbId, profile);
   const existing = await readExistingText(configPath);
 
   const content =
@@ -289,6 +306,7 @@ export async function planMcpInstall(
     endpointUrl,
     serverName,
     ...(kbId ? { kbId } : {}),
+    ...(profile ? { profile } : {}),
     existed: existing !== null,
     changed: existing !== content,
     content,

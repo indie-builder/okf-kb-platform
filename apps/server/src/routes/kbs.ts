@@ -60,6 +60,7 @@ const CompileBodySchema = z.object({
   instructions: z.string().max(4000).optional(),
   maxPages: z.number().int().min(1).max(100).optional(),
   sourceIds: z.array(z.string().min(1)).max(200).optional(),
+  resumeJobId: z.string().min(1).optional(),
 });
 
 const VerifyPageBodySchema = z.object({

@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -99,6 +106,7 @@ async function mcpRpc(
   method: string,
   params?: Record<string, unknown>,
   queryString = "",
+  extraHeaders: Record<string, string> = {},
 ): Promise<{
   status: number;
   json: Record<string, unknown> | null;
@@ -106,7 +114,7 @@ async function mcpRpc(
   const res = await httpRequest(baseUrl, `/mcp${queryString}`, {
     method: "POST",
     token,
-    headers: MCP_HEADERS,
+    headers: { ...MCP_HEADERS, ...extraHeaders },
     body: {
       jsonrpc: "2.0",
       id: Math.floor(Math.random() * 100_000) + 1,
@@ -212,9 +220,11 @@ Token validation errors are recorded as zero-cost events in the billing stream.
 `;
 }
 
-describe("Coding-Agent Capabilities E2E (Wave A + Wave B)", () => {
+describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", () => {
   let runtime: ServerRuntime | null = null;
   let httpServer: ReturnType<typeof Bun.serve> | null = null;
+  const extraRuntimes: ServerRuntime[] = [];
+  const extraServers: Array<ReturnType<typeof Bun.serve>> = [];
   let baseUrl = "";
 
   let ownerCookie = "";
@@ -510,6 +520,14 @@ Only principals allowed on KB B can read this token specification.
     } else {
       process.env.ALLOW_LOCAL_GIT_PATHS = prevAllowLocalGit;
     }
+    for (const server of extraServers) {
+      server.stop(true);
+    }
+    extraServers.length = 0;
+    for (const extra of extraRuntimes) {
+      await extra.close();
+    }
+    extraRuntimes.length = 0;
     httpServer?.stop(true);
     httpServer = null;
     if (runtime) {
@@ -1229,5 +1247,979 @@ Only principals allowed on KB B can read this token specification.
     expect(proposalHelp.exitCode).toBe(0);
     expect(proposalHelp.stdout).toContain("okfkb proposal <subcommand>");
     expect(proposalHelp.stdout).toContain("approve");
+  });
+
+  test("Mermaid linter detects invalid_mermaid in broken proposals and passes valid flowchart TD", async () => {
+    const brokenMarkdown = `---
+type: 架构设计
+title: Broken Mermaid Proposal
+description: Page with malformed mermaid diagrams.
+status: draft
+---
+
+# Broken Mermaid Proposal
+
+## Diagram
+
+\`\`\`mermaid
+subgraph AuthCluster
+  A --> B
+\`\`\`
+
+\`\`\`mermaid
+notADiagramHeader
+  X --> Y
+\`\`\`
+`;
+    const brokenRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbAId}/proposals`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          path: "architecture/mermaid-broken.md",
+          markdown: brokenMarkdown,
+          summary: "Propose page with broken mermaid blocks",
+        },
+      },
+    );
+    expect(brokenRes.status).toBe(201);
+    const brokenWarnings = asArray(
+      asRecord(brokenRes.json?.proposal).lintWarnings,
+    ).map(asRecord);
+    const invalidMermaidWarnings = brokenWarnings.filter(
+      (warning) => warning.code === "invalid_mermaid",
+    );
+    expect(invalidMermaidWarnings.length).toBeGreaterThanOrEqual(2);
+
+    const validMarkdown = `---
+type: 架构设计
+title: Valid Mermaid Proposal
+description: Page with a valid flowchart TD diagram.
+status: draft
+---
+
+# Valid Mermaid Proposal
+
+## Diagram
+
+\`\`\`mermaid
+flowchart TD
+  subgraph AuthFlow["Auth Flow"]
+    Client[Client] --> Gateway[API Gateway]
+    Gateway --> Validator[Token Validator]
+  end
+\`\`\`
+`;
+    const validRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbAId}/proposals`,
+      {
+        method: "POST",
+        token: fullApiKey,
+        body: {
+          path: "architecture/mermaid-valid.md",
+          markdown: validMarkdown,
+          summary: "Propose page with valid flowchart TD",
+        },
+      },
+    );
+    expect(validRes.status).toBe(201);
+    const validWarnings = asArray(
+      asRecord(validRes.json?.proposal).lintWarnings,
+    ).map(asRecord);
+    expect(
+      validWarnings.filter((warning) => warning.code === "invalid_mermaid"),
+    ).toHaveLength(0);
+  });
+
+  test("MCP toolset profiles (?profile=agent, ?profile=read, ?profile=full, and X-OKF-MCP-Profile header)", async () => {
+    const expectedTemplates = [
+      "okf://kbs/{kbId}/claims/{+path}",
+      "okf://kbs/{kbId}/graph",
+      "okf://kbs/{kbId}/index",
+      "okf://kbs/{kbId}/pages/{+path}",
+    ];
+    const expectedPrompts = [
+      "kb-debug-trace",
+      "kb-orient-task",
+      "kb-review-diff",
+      "kb-update-docs",
+    ];
+
+    const agentToolsRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "tools/list",
+      undefined,
+      "?profile=agent",
+    );
+    expect(agentToolsRes.status).toBe(200);
+    const agentToolNames = asArray(asRecord(agentToolsRes.json?.result).tools)
+      .map((entry) => String(asRecord(entry).name))
+      .sort();
+    expect(agentToolNames).toEqual([
+      "kb_check_diff",
+      "kb_context",
+      "kb_propose_page",
+      "kb_read_batch",
+      "kb_search",
+    ]);
+
+    const agentTemplatesRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "resources/templates/list",
+      undefined,
+      "?profile=agent",
+    );
+    expect(agentTemplatesRes.status).toBe(200);
+    expect(
+      asArray(asRecord(agentTemplatesRes.json?.result).resourceTemplates)
+        .map((entry) => String(asRecord(entry).uriTemplate))
+        .sort(),
+    ).toEqual(expectedTemplates);
+
+    const agentPromptsRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "prompts/list",
+      undefined,
+      "?profile=agent",
+    );
+    expect(agentPromptsRes.status).toBe(200);
+    expect(
+      asArray(asRecord(agentPromptsRes.json?.result).prompts)
+        .map((entry) => String(asRecord(entry).name))
+        .sort(),
+    ).toEqual(expectedPrompts);
+
+    const readToolsRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "tools/list",
+      undefined,
+      "?profile=read",
+    );
+    expect(readToolsRes.status).toBe(200);
+    const readToolNames = asArray(asRecord(readToolsRes.json?.result).tools)
+      .map((entry) => String(asRecord(entry).name))
+      .sort();
+    expect(readToolNames).toEqual([
+      "kb_context",
+      "kb_read",
+      "kb_read_batch",
+      "kb_search",
+    ]);
+
+    const readTemplatesRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "resources/templates/list",
+      undefined,
+      "?profile=read",
+    );
+    expect(readTemplatesRes.status).toBe(200);
+    expect(
+      asArray(asRecord(readTemplatesRes.json?.result).resourceTemplates)
+        .map((entry) => String(asRecord(entry).uriTemplate))
+        .sort(),
+    ).toEqual(expectedTemplates);
+
+    const readPromptsRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "prompts/list",
+      undefined,
+      "?profile=read",
+    );
+    expect(readPromptsRes.status).toBe(200);
+    expect(
+      asArray(asRecord(readPromptsRes.json?.result).prompts)
+        .map((entry) => String(asRecord(entry).name))
+        .sort(),
+    ).toEqual(expectedPrompts);
+
+    const fullToolsRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "tools/list",
+      undefined,
+      "?profile=full",
+    );
+    expect(fullToolsRes.status).toBe(200);
+    expect(asArray(asRecord(fullToolsRes.json?.result).tools)).toHaveLength(18);
+
+    const headerAgentRes = await mcpRpc(
+      baseUrl,
+      kbAOnlyKey,
+      "tools/list",
+      undefined,
+      "",
+      { "X-OKF-MCP-Profile": "agent" },
+    );
+    expect(headerAgentRes.status).toBe(200);
+    const headerToolNames = asArray(asRecord(headerAgentRes.json?.result).tools)
+      .map((entry) => String(asRecord(entry).name))
+      .sort();
+    expect(headerToolNames).toEqual([
+      "kb_check_diff",
+      "kb_context",
+      "kb_propose_page",
+      "kb_read_batch",
+      "kb_search",
+    ]);
+  });
+
+  test("Optional hybrid semantic retrieval (local-hash enabled vs disabled BM25 fallback)", async () => {
+    const defaultReady = await httpRequest(baseUrl, "/health/ready");
+    expect(defaultReady.status).toBe(200);
+    expect(asRecord(defaultReady.json?.capabilities).hybridSearch).toBe(false);
+
+    const fallbackSearch = await httpRequest(baseUrl, "/api/v1/search", {
+      method: "POST",
+      token: kbAOnlyKey,
+      body: {
+        kbId: kbAId,
+        query: "HMAC-SHA256",
+        mode: "hybrid",
+      },
+    });
+    expect(fallbackSearch.status).toBe(200);
+    expect(fallbackSearch.json?.hybridUsed).toBe(false);
+    expect(asArray(fallbackSearch.json?.results).length).toBeGreaterThanOrEqual(
+      1,
+    );
+
+    const hybridDataDir = createTempDir("okfkb-hybrid-e2e-");
+    const hybridConfig = loadConfig({
+      NODE_ENV: "production",
+      AUTH_REQUIRED: "true",
+      STORAGE_MODE: "sqlite",
+      SERVER_ROLE: "all",
+      WORKER_POLL_MS: "100",
+      DATA_DIR: hybridDataDir,
+      API_KEY_SECRET: PROD_SECRET,
+      TRUST_PROXY: "true",
+      LOG_LEVEL: "error",
+      RATE_LIMIT_RPM: "10000",
+      ANTHROPIC_API_KEY: "",
+      DOCREADER_URL: "",
+      REDIS_URL: "",
+      EMBEDDING_PROVIDER: "local-hash",
+    });
+    const hybridRuntime = await createServerRuntime(hybridConfig);
+    extraRuntimes.push(hybridRuntime);
+    const hybridServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: hybridRuntime.app.fetch,
+    });
+    extraServers.push(hybridServer);
+    const hybridBaseUrl = `http://127.0.0.1:${hybridServer.port}`;
+
+    const hybridReady = await httpRequest(hybridBaseUrl, "/health/ready");
+    expect(hybridReady.status).toBe(200);
+    expect(asRecord(hybridReady.json?.capabilities).hybridSearch).toBe(true);
+
+    const setupRes = await httpRequest(hybridBaseUrl, "/api/v1/auth/setup", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "10.0.0.9" },
+      body: {
+        email: "hybrid@coding-agent.test",
+        name: "Hybrid Owner",
+        password: "HybridPassword123!",
+        workspaceName: "Hybrid Workspace",
+      },
+    });
+    expect(setupRes.status).toBe(201);
+    const hybridCookie = extractSessionCookie(setupRes.headers);
+
+    const kbRes = await httpRequest(
+      hybridBaseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: hybridCookie,
+        origin: hybridBaseUrl,
+        body: {
+          name: "Hybrid Retrieval KB",
+          description: "Semantic retrieval verification KB",
+          mode: "code",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const hybridKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const writeCachePage = await httpRequest(
+      hybridBaseUrl,
+      `/api/v1/kbs/${hybridKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: hybridCookie,
+        origin: hybridBaseUrl,
+        body: {
+          path: "architecture/redis-cache.md",
+          markdown: `---
+type: 架构设计
+title: Redis Cache Layer
+description: Distributed redis cache and TTL eviction policy.
+status: stable
+---
+
+# Redis Cache Layer
+
+## Eviction Policy
+
+Redis cache entries expire using sliding TTL windows and memoized lookups to protect backend storage.
+`,
+          message: "Seed redis cache page",
+        },
+      },
+    );
+    expect(writeCachePage.status).toBe(200);
+
+    const writeDeployPage = await httpRequest(
+      hybridBaseUrl,
+      `/api/v1/kbs/${hybridKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: hybridCookie,
+        origin: hybridBaseUrl,
+        body: {
+          path: "runbooks/k8s-deploy.md",
+          markdown: `---
+type: 运维手册
+title: Kubernetes Deployment
+description: Docker and kubernetes rollout procedures.
+status: stable
+---
+
+# Kubernetes Deployment
+
+## Rollout Checklist
+
+Deploy docker containers to kubernetes clusters using staged blue-green rollouts.
+`,
+          message: "Seed deployment page",
+        },
+      },
+    );
+    expect(writeDeployPage.status).toBe(200);
+
+    const embeddings = await hybridRuntime.db.listKbEmbeddings({
+      kbIds: [hybridKbId],
+      model: hybridRuntime.embeddingService.getModelId(),
+      targetKind: "section",
+    });
+    expect(embeddings.length).toBeGreaterThanOrEqual(2);
+    expect(
+      embeddings.some((row) => row.pagePath === "architecture/redis-cache.md"),
+    ).toBe(true);
+
+    const hybridSearchRes = await httpRequest(hybridBaseUrl, "/api/v1/search", {
+      method: "POST",
+      cookie: hybridCookie,
+      origin: hybridBaseUrl,
+      body: {
+        kbId: hybridKbId,
+        query: "缓存",
+        mode: "hybrid",
+      },
+    });
+    expect(hybridSearchRes.status).toBe(200);
+    expect(hybridSearchRes.json?.hybridUsed).toBe(true);
+    const hybridHits = asArray(hybridSearchRes.json?.results).map(asRecord);
+    expect(hybridHits.length).toBeGreaterThanOrEqual(1);
+    expect(hybridHits[0]?.page).toBe("architecture/redis-cache.md");
+  }, 30_000);
+
+  test("Resumable compilation (resumeJobId) and large-repo Git ingestion (>100 files)", async () => {
+    const workerDataDir = createTempDir("okfkb-worker-e2e-");
+    const workerConfig = loadConfig({
+      NODE_ENV: "production",
+      AUTH_REQUIRED: "true",
+      STORAGE_MODE: "sqlite",
+      SERVER_ROLE: "all",
+      WORKER_POLL_MS: "100",
+      DATA_DIR: workerDataDir,
+      API_KEY_SECRET: PROD_SECRET,
+      TRUST_PROXY: "true",
+      LOG_LEVEL: "error",
+      RATE_LIMIT_RPM: "10000",
+      ANTHROPIC_API_KEY: "",
+      DOCREADER_URL: "",
+      REDIS_URL: "",
+    });
+    const workerRuntime = await createServerRuntime(workerConfig);
+    extraRuntimes.push(workerRuntime);
+    const workerServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: workerRuntime.app.fetch,
+    });
+    extraServers.push(workerServer);
+    const workerBaseUrl = `http://127.0.0.1:${workerServer.port}`;
+
+    const setupRes = await httpRequest(workerBaseUrl, "/api/v1/auth/setup", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "10.0.0.12" },
+      body: {
+        email: "compiler@coding-agent.test",
+        name: "Compiler Owner",
+        password: "CompilerPassword123!",
+        workspaceName: "Compiler Workspace",
+      },
+    });
+    expect(setupRes.status).toBe(201);
+    const workerCookie = extractSessionCookie(setupRes.headers);
+
+    const kbRes = await httpRequest(
+      workerBaseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: workerCookie,
+        origin: workerBaseUrl,
+        body: {
+          name: "Large Repo & Resume KB",
+          description: "E2E test KB for large git ingestion and compile resume",
+          mode: "code",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const workerKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const largeRepoDir = createTempDir("okfkb-large-repo-");
+    mkdirSync(path.join(largeRepoDir, "src"), { recursive: true });
+    writeFileSync(
+      path.join(largeRepoDir, "README.md"),
+      "# Large Synthetic Repo\n\nContains 120 files for explorer E2E testing.\n",
+    );
+    writeFileSync(
+      path.join(largeRepoDir, "package.json"),
+      JSON.stringify(
+        { name: "large-synthetic-repo", version: "1.0.0" },
+        null,
+        2,
+      ),
+    );
+    for (let i = 1; i <= 118; i += 1) {
+      const padded = String(i).padStart(3, "0");
+      writeFileSync(
+        path.join(largeRepoDir, "src", `module-${padded}.ts`),
+        `export const moduleId${padded} = "mod-${padded}";\nexport function compute${padded}(n: number): number { return n + ${i}; }\n`,
+      );
+    }
+    for (const gitArgs of [
+      ["init"],
+      ["config", "user.email", "ci@coding-agent.test"],
+      ["config", "user.name", "CI Bot"],
+      ["add", "."],
+      ["commit", "-m", "Seed 120 files"],
+    ]) {
+      const proc = Bun.spawnSync(["git", ...gitArgs], {
+        cwd: largeRepoDir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(proc.exitCode).toBe(0);
+    }
+
+    const largeGitRes = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/sources`,
+      {
+        method: "POST",
+        cookie: workerCookie,
+        origin: workerBaseUrl,
+        body: {
+          type: "git",
+          name: "large-synthetic-repo",
+          uri: largeRepoDir,
+        },
+      },
+    );
+    expect(largeGitRes.status).toBe(201);
+    const largeSource = asRecord(largeGitRes.json?.source);
+    const largeSourceId = String(largeSource.id);
+    const largeMeta = asRecord(largeSource.metadata);
+    expect(Number(largeMeta.fileCount)).toBe(120);
+    expect(asArray(largeMeta.files)).toHaveLength(120);
+    expect(largeMeta.repoRoot).toBe(realpathSync(largeRepoDir));
+    expect(Number(largeMeta.indexedOnlyFileCount)).toBeGreaterThan(0);
+
+    const chunksRes = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/sources/${largeSourceId}/chunks?pageSize=100`,
+      { cookie: workerCookie },
+    );
+    expect(chunksRes.status).toBe(200);
+    const allChunkText = asArray(chunksRes.json?.chunks)
+      .map((entry) => String(asRecord(entry).content ?? ""))
+      .join("\n");
+    expect(allChunkText).toContain("## Repository File Index");
+
+    const srcARes = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/sources`,
+      {
+        method: "POST",
+        cookie: workerCookie,
+        origin: workerBaseUrl,
+        body: {
+          type: "upload",
+          name: "done-source.md",
+          filename: "done-source.md",
+          mimeType: "text/markdown",
+          content: "# Done Source\n\nAlready compiled content.\n",
+        },
+      },
+    );
+    expect(srcARes.status).toBe(201);
+    const srcAId = String(asRecord(srcARes.json?.source).id);
+
+    const srcBRes = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/sources`,
+      {
+        method: "POST",
+        cookie: workerCookie,
+        origin: workerBaseUrl,
+        body: {
+          type: "upload",
+          name: "remaining-source.md",
+          filename: "remaining-source.md",
+          mimeType: "text/markdown",
+          content:
+            "# Remaining Source\n\n## Rate Limiter\n\nSliding window token bucket enforces per-tenant burst quotas.\n",
+        },
+      },
+    );
+    expect(srcBRes.status).toBe(201);
+    const srcBId = String(asRecord(srcBRes.json?.source).id);
+
+    const sentinelPath = "topics/checkpoint-done.md";
+    const remainingPath = "topics/resumed-next.md";
+    const sentinelRes = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: workerCookie,
+        origin: workerBaseUrl,
+        body: {
+          path: sentinelPath,
+          markdown: `---
+type: 业务概念
+title: Checkpoint Done Page
+description: Already compiled prior to interruption.
+status: draft
+---
+
+# Checkpoint Done Page
+
+## Sentinel
+
+CHECKPOINT_SENTINEL_UNTOUCHED
+`,
+          message: "Seed checkpointed page",
+        },
+      },
+    );
+    expect(sentinelRes.status).toBe(200);
+
+    const priorJobId = "job_prior_checkpoint_e2e";
+    const nowIso = new Date().toISOString();
+    await workerRuntime.db.upsertCompileJob({
+      id: priorJobId,
+      kbId: workerKbId,
+      workspaceId: "ws-default",
+      type: "compile",
+      status: "failed",
+      progress: 50,
+      currentStep: "generating",
+      message: "Interrupted mid-compile",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await workerRuntime.db.saveCompileJobOptions(priorJobId, {
+      mode: "full",
+      checkpoint: {
+        plan: {
+          summary: "Checkpointed two-page compile plan",
+          pages: [
+            {
+              path: sentinelPath,
+              title: "Checkpoint Done Page",
+              type: "concept",
+              purpose: "Already completed before interruption",
+              seedSourceIds: [srcAId],
+            },
+            {
+              path: remainingPath,
+              title: "Resumed Next Page",
+              type: "concept",
+              purpose: "Compile remaining source on resume",
+              seedSourceIds: [srcBId],
+            },
+          ],
+        },
+        completedPages: [sentinelPath],
+      },
+    });
+
+    const missingResumeRes = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/compile`,
+      {
+        method: "POST",
+        cookie: workerCookie,
+        origin: workerBaseUrl,
+        body: {
+          mode: "full",
+          resumeJobId: "job_does_not_exist",
+        },
+      },
+    );
+    expect(missingResumeRes.status).toBe(404);
+
+    const resumeRes = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/compile`,
+      {
+        method: "POST",
+        cookie: workerCookie,
+        origin: workerBaseUrl,
+        body: {
+          mode: "full",
+          resumeJobId: priorJobId,
+        },
+      },
+    );
+    expect(resumeRes.status).toBe(202);
+    const resumedJobId = String(asRecord(resumeRes.json?.job).id);
+
+    let finalJobStatus = "";
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const pollRes = await httpRequest(
+        workerBaseUrl,
+        `/api/v1/jobs/${resumedJobId}`,
+        { cookie: workerCookie },
+      );
+      expect(pollRes.status).toBe(200);
+      finalJobStatus = String(asRecord(pollRes.json?.job).status);
+      if (finalJobStatus === "complete" || finalJobStatus === "failed") {
+        break;
+      }
+      await Bun.sleep(100);
+    }
+    expect(finalJobStatus).toBe("complete");
+
+    const sentinelAfter = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/pages/content?path=${encodeURIComponent(sentinelPath)}`,
+      { cookie: workerCookie },
+    );
+    expect(sentinelAfter.status).toBe(200);
+    expect(String(asRecord(sentinelAfter.json?.page).markdown)).toContain(
+      "CHECKPOINT_SENTINEL_UNTOUCHED",
+    );
+
+    const remainingAfter = await httpRequest(
+      workerBaseUrl,
+      `/api/v1/kbs/${workerKbId}/pages/content?path=${encodeURIComponent(remainingPath)}`,
+      { cookie: workerCookie },
+    );
+    expect(remainingAfter.status).toBe(200);
+    expect(String(asRecord(remainingAfter.json?.page).markdown)).toContain(
+      "Sliding window token bucket",
+    );
+  }, 30_000);
+
+  test("Signed sync webhooks (GitHub HMAC-SHA256 & GitLab secret token)", async () => {
+    const githubSecret = "gh-webhook-super-secret-e2e-98765";
+    const ghCreateRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbAId}/sync-connections`,
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "GitHub Webhook Test Repo",
+          type: "github",
+          config: {
+            owner: "acme",
+            repo: "okf-docs",
+            branch: "main",
+            webhookSecret: githubSecret,
+          },
+        },
+      },
+    );
+    expect(ghCreateRes.status).toBe(201);
+    expect(ghCreateRes.text).not.toContain(githubSecret);
+    const ghConn = asRecord(ghCreateRes.json?.connection);
+    const ghConnId = String(ghConn.id);
+    expect(asRecord(ghConn.configSummary).hasWebhookSecret).toBe(true);
+
+    const pingPayload = JSON.stringify({
+      zen: "Design for failure.",
+      hook_id: 42,
+    });
+
+    const missingSigRes = await fetch(
+      `${baseUrl}/api/v1/webhooks/sync/${ghConnId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Event": "ping",
+        },
+        body: pingPayload,
+      },
+    );
+    expect(missingSigRes.status).toBe(401);
+
+    const invalidSigRes = await fetch(
+      `${baseUrl}/api/v1/webhooks/sync/${ghConnId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Event": "ping",
+          "X-Hub-Signature-256":
+            "sha256=0000000000000000000000000000000000000000000000000000000000000000",
+        },
+        body: pingPayload,
+      },
+    );
+    expect(invalidSigRes.status).toBe(401);
+
+    const validSig = `sha256=${createHmac("sha256", githubSecret).update(pingPayload).digest("hex")}`;
+    const validPingRes = await fetch(
+      `${baseUrl}/api/v1/webhooks/sync/${ghConnId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Event": "ping",
+          "X-Hub-Signature-256": validSig,
+        },
+        body: pingPayload,
+      },
+    );
+    expect(validPingRes.status).toBe(200);
+    const validPingJson = (await validPingRes.json()) as Record<
+      string,
+      unknown
+    >;
+    expect(validPingJson).toEqual({ ok: true, event: "ping" });
+
+    const gitlabSecret = "gl-webhook-super-secret-e2e-54321";
+    const glCreateRes = await httpRequest(
+      baseUrl,
+      `/api/v1/kbs/${kbAId}/sync-connections`,
+      {
+        method: "POST",
+        cookie: ownerCookie,
+        origin: baseUrl,
+        body: {
+          name: "GitLab Webhook Test Project",
+          type: "gitlab",
+          config: {
+            projectId: "acme/okf-docs",
+            branch: "main",
+            webhookSecret: gitlabSecret,
+          },
+        },
+      },
+    );
+    expect(glCreateRes.status).toBe(201);
+    expect(glCreateRes.text).not.toContain(gitlabSecret);
+    const glConn = asRecord(glCreateRes.json?.connection);
+    const glConnId = String(glConn.id);
+    expect(asRecord(glConn.configSummary).hasWebhookSecret).toBe(true);
+
+    const wrongGlTokenRes = await fetch(
+      `${baseUrl}/api/v1/webhooks/sync/${glConnId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Gitlab-Token": "wrong-gitlab-token",
+          "X-Gitlab-Event": "Push Hook",
+        },
+        body: JSON.stringify({ object_kind: "push" }),
+      },
+    );
+    expect(wrongGlTokenRes.status).toBe(401);
+
+    const validGlIgnoredRes = await fetch(
+      `${baseUrl}/api/v1/webhooks/sync/${glConnId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Gitlab-Token": gitlabSecret,
+          "X-Gitlab-Event": "Issue Hook",
+        },
+        body: JSON.stringify({ object_kind: "issue" }),
+      },
+    );
+    expect(validGlIgnoredRes.status).toBe(200);
+    const validGlIgnoredJson = (await validGlIgnoredRes.json()) as Record<
+      string,
+      unknown
+    >;
+    expect(validGlIgnoredJson).toEqual({
+      ok: true,
+      ignored: true,
+      event: "issue hook",
+    });
+  });
+
+  test("CLI offline --local search & context plus init --ci github --profile agent", async () => {
+    const bundleDir = createTempDir("okfkb-local-bundle-");
+    mkdirSync(path.join(bundleDir, "architecture"), { recursive: true });
+    mkdirSync(path.join(bundleDir, "runbooks"), { recursive: true });
+    writeFileSync(
+      path.join(bundleDir, "architecture", "auth-flow.md"),
+      buildAuthPageMarkdown({ status: "stable" }),
+    );
+    writeFileSync(
+      path.join(bundleDir, "runbooks", "key-rollover.md"),
+      buildRolloverRunbookMarkdown(),
+    );
+
+    const offlineConfigDir = createTempDir("okfkb-offline-config-");
+    const offlineEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && !k.startsWith("OKFKB_")) {
+        offlineEnv[k] = v;
+      }
+    }
+    offlineEnv.OKFKB_CONFIG_DIR = offlineConfigDir;
+
+    const runOfflineCli = async (args: string[], cwd: string) => {
+      const proc = Bun.spawn(["node", CLI_DIST_ENTRY, ...args], {
+        cwd,
+        env: offlineEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      return { exitCode, stdout, stderr };
+    };
+
+    const localSearch = await runOfflineCli(
+      ["search", "HMAC-SHA256", "--local", bundleDir, "--json"],
+      bundleDir,
+    );
+    expect(localSearch.exitCode).toBe(0);
+    const localSearchJson = JSON.parse(localSearch.stdout) as Record<
+      string,
+      unknown
+    >;
+    const localHits = asArray(localSearchJson.results).map(asRecord);
+    expect(localHits.length).toBeGreaterThanOrEqual(1);
+    expect(
+      localHits.some((hit) => hit.page === "architecture/auth-flow.md"),
+    ).toBe(true);
+
+    const localContext = await runOfflineCli(
+      [
+        "context",
+        "HMAC-SHA256",
+        "--files",
+        "src/auth.ts",
+        "--local",
+        bundleDir,
+        "--format",
+        "json",
+      ],
+      bundleDir,
+    );
+    expect(localContext.exitCode).toBe(0);
+    const localContextJson = JSON.parse(localContext.stdout) as Record<
+      string,
+      unknown
+    >;
+    expect(String(localContextJson.packedMarkdown)).toContain(
+      "Authentication Flow",
+    );
+    const localMatched = asArray(localContextJson.matchedPages).map(asRecord);
+    expect(localMatched[0]?.page).toBe("architecture/auth-flow.md");
+    expect(localMatched[0]?.reason).toBe("file_match");
+    const localNeighbors = asArray(localContextJson.neighborPages).map(
+      asRecord,
+    );
+    expect(
+      localNeighbors.some((entry) => entry.page === "runbooks/key-rollover.md"),
+    ).toBe(true);
+
+    const ciRepoDir = createTempDir("okfkb-cli-ci-smoke-");
+    const ciConfigDir = createTempDir("okfkb-cli-ci-config-");
+    const ciEnv: Record<string, string> = {
+      ...offlineEnv,
+      OKFKB_CONFIG_DIR: ciConfigDir,
+      OKFKB_API_URL: baseUrl,
+      OKFKB_API_KEY: kbAOnlyKey,
+    };
+    const ciProc = Bun.spawn(
+      [
+        "node",
+        CLI_DIST_ENTRY,
+        "init",
+        "--kb",
+        kbAId,
+        "--ci",
+        "github",
+        "--profile",
+        "agent",
+        "--dry-run",
+        "--json",
+      ],
+      {
+        cwd: ciRepoDir,
+        env: ciEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [ciExit, ciStdout] = await Promise.all([
+      ciProc.exited,
+      new Response(ciProc.stdout).text(),
+    ]);
+    expect(ciExit).toBe(0);
+    const ciJson = JSON.parse(ciStdout) as Record<string, unknown>;
+    expect(ciJson.dryRun).toBe(true);
+    expect(ciJson.mcpProfile).toBe("agent");
+    const ciEntries = asArray(ciJson.ci).map(asRecord);
+    expect(
+      ciEntries.some(
+        (entry) =>
+          entry.provider === "github" &&
+          String(entry.path).endsWith(
+            path.join(".github", "workflows", "okf-kb-drift.yml"),
+          ),
+      ),
+    ).toBe(true);
+    const mcpEntries = asArray(ciJson.mcp).map(asRecord);
+    expect(mcpEntries.length).toBeGreaterThan(0);
+    for (const entry of mcpEntries) {
+      expect(entry.profile).toBe("agent");
+      expect(String(entry.endpointUrl)).toContain("profile=agent");
+    }
   });
 });

@@ -8,8 +8,56 @@ const MARKDOWN_LINK = /(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu;
 const EXTERNAL_SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
 const ISO_FULL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 
+const MERMAID_DIAGRAM_HEADERS = new Set([
+  "graph",
+  "flowchart",
+  "sequenceDiagram",
+  "classDiagram",
+  "stateDiagram",
+  "stateDiagram-v2",
+  "erDiagram",
+  "gantt",
+  "pie",
+  "journey",
+  "gitGraph",
+  "mindmap",
+  "timeline",
+  "quadrantChart",
+  "requirementDiagram",
+  "C4Context",
+  "C4Container",
+  "C4Component",
+  "C4Dynamic",
+  "C4Deployment",
+  "sankey-beta",
+  "xychart-beta",
+  "block-beta",
+  "packet-beta",
+  "architecture-beta",
+  "kanban",
+  "radar-beta",
+]);
+
+const MERMAID_FLOWCHART_DIRECTIVE_PREFIX =
+  /^(?:subgraph|end|direction|style|linkStyle|classDef|class|click|accTitle|accDescr)(?:\s|:|$)/u;
+const MERMAID_SEQUENCE_BLOCK_OPEN =
+  /^(?:loop|alt|opt|par|critical|break|rect|box)(?:\s|$)/u;
+const MERMAID_MULTILINE_BRACE_HEADERS = new Set([
+  "classDiagram",
+  "stateDiagram",
+  "stateDiagram-v2",
+  "requirementDiagram",
+  "C4Context",
+  "C4Container",
+  "C4Component",
+  "C4Dynamic",
+  "C4Deployment",
+  "architecture-beta",
+  "block-beta",
+]);
+
 export type OkfLintWarningCode =
-  "broken_link" | "orphan_page" | "expired_stale_after";
+  "broken_link" | "orphan_page" | "expired_stale_after" | "invalid_mermaid";
 
 export interface OkfLintWarning {
   code: OkfLintWarningCode;
@@ -86,6 +134,325 @@ function parseStaleAfterTimestamp(value: unknown): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
+function hasUnbalancedDoubleQuotes(line: string): boolean {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\" && inQuotes) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    }
+  }
+  return inQuotes;
+}
+
+function stripDoubleQuotedSegments(line: string): string {
+  let out = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\" && inQuotes) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function findBracketMismatch(line: string): string | null {
+  const cleaned = stripDoubleQuotedSegments(line)
+    .replace(/\|[^|]*\|/gu, "")
+    .replace(/(?<=[A-Za-z0-9_])>[^\]\n]+\]/gu, "");
+
+  const stack: string[] = [];
+  const expectedClose: Record<string, string> = {
+    "(": ")",
+    "[": "]",
+    "{": "}",
+  };
+
+  for (const ch of cleaned) {
+    if (ch === "(" || ch === "[" || ch === "{") {
+      stack.push(ch);
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      const top = stack.pop();
+      if (!top || expectedClose[top] !== ch) {
+        return `unexpected closing "${ch}"`;
+      }
+    }
+  }
+
+  if (stack.length > 0) {
+    const unclosed = stack[stack.length - 1]!;
+    return `unclosed "${unclosed}"`;
+  }
+  return null;
+}
+
+function validateMermaidBlock(
+  page: string,
+  blockIndex: number,
+  lines: readonly string[],
+): OkfLintWarning[] {
+  const warnings: OkfLintWarning[] = [];
+  const target = `mermaid#${blockIndex}`;
+  const meaningful: Array<{ lineNo: number; trimmed: string }> = [];
+  let inDirective = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) continue;
+    if (inDirective) {
+      if (trimmed.includes("}%%")) {
+        inDirective = false;
+      }
+      continue;
+    }
+    if (trimmed.startsWith("%%{")) {
+      if (!trimmed.includes("}%%")) {
+        inDirective = true;
+      }
+      continue;
+    }
+    if (trimmed.startsWith("%%")) {
+      continue;
+    }
+    meaningful.push({ lineNo: i + 1, trimmed });
+  }
+
+  let startIndex = 0;
+  if (meaningful[0]?.trimmed === "---") {
+    const closingIdx = meaningful.findIndex(
+      (entry, idx) => idx > 0 && entry.trimmed === "---",
+    );
+    if (closingIdx > 0) {
+      startIndex = closingIdx + 1;
+    }
+  }
+
+  const contentLines = meaningful.slice(startIndex);
+  if (contentLines.length === 0) {
+    warnings.push({
+      code: "invalid_mermaid",
+      page,
+      target,
+      message: `Mermaid block #${blockIndex} in "${page}" is empty.`,
+    });
+    return warnings;
+  }
+
+  const headerLine = contentLines[0]!;
+  const headerMatch = /^([A-Za-z0-9_-]+)(?=$|[\s:{])/u.exec(headerLine.trimmed);
+  const diagramType = headerMatch?.[1] ?? "";
+  if (!MERMAID_DIAGRAM_HEADERS.has(diagramType)) {
+    warnings.push({
+      code: "invalid_mermaid",
+      page,
+      target,
+      message: `Mermaid block #${blockIndex} in "${page}" starts with unknown diagram header "${headerLine.trimmed}".`,
+    });
+    return warnings;
+  }
+
+  const isFlowchart = diagramType === "graph" || diagramType === "flowchart";
+  const isSequence = diagramType === "sequenceDiagram";
+  const tracksBraces = MERMAID_MULTILINE_BRACE_HEADERS.has(diagramType);
+
+  let blockDepth = 0;
+  let braceDepth = 0;
+
+  for (let i = 0; i < contentLines.length; i += 1) {
+    const { lineNo, trimmed } = contentLines[i]!;
+
+    const unbalancedQuote = hasUnbalancedDoubleQuotes(trimmed);
+    if (unbalancedQuote) {
+      warnings.push({
+        code: "invalid_mermaid",
+        page,
+        target,
+        message: `Mermaid block #${blockIndex} in "${page}" has unbalanced double quotes on line ${lineNo}.`,
+      });
+    }
+
+    if (i === 0) {
+      continue;
+    }
+
+    if (isFlowchart) {
+      if (/^subgraph(?:\s|$)/iu.test(trimmed)) {
+        blockDepth += 1;
+      } else if (/^end(?:\s*;)?$/iu.test(trimmed)) {
+        if (blockDepth === 0) {
+          warnings.push({
+            code: "invalid_mermaid",
+            page,
+            target,
+            message: `Mermaid block #${blockIndex} in "${page}" has unmatched "end" on line ${lineNo}.`,
+          });
+        } else {
+          blockDepth -= 1;
+        }
+      } else if (
+        !unbalancedQuote &&
+        !MERMAID_FLOWCHART_DIRECTIVE_PREFIX.test(trimmed)
+      ) {
+        const bracketIssue = findBracketMismatch(trimmed);
+        if (bracketIssue) {
+          warnings.push({
+            code: "invalid_mermaid",
+            page,
+            target,
+            message: `Mermaid block #${blockIndex} in "${page}" has mismatched brackets (${bracketIssue}) on line ${lineNo}.`,
+          });
+        }
+      }
+    } else if (isSequence) {
+      if (MERMAID_SEQUENCE_BLOCK_OPEN.test(trimmed)) {
+        blockDepth += 1;
+      } else if (/^end$/u.test(trimmed)) {
+        if (blockDepth === 0) {
+          warnings.push({
+            code: "invalid_mermaid",
+            page,
+            target,
+            message: `Mermaid block #${blockIndex} in "${page}" has unmatched "end" on line ${lineNo}.`,
+          });
+        } else {
+          blockDepth -= 1;
+        }
+      }
+    } else if (tracksBraces && !unbalancedQuote) {
+      const stripped = stripDoubleQuotedSegments(trimmed);
+      for (const ch of stripped) {
+        if (ch === "{") {
+          braceDepth += 1;
+        } else if (ch === "}") {
+          if (braceDepth === 0) {
+            warnings.push({
+              code: "invalid_mermaid",
+              page,
+              target,
+              message: `Mermaid block #${blockIndex} in "${page}" has unexpected closing "}" on line ${lineNo}.`,
+            });
+          } else {
+            braceDepth -= 1;
+          }
+        }
+      }
+    }
+  }
+
+  if (blockDepth > 0) {
+    const blockKind = isFlowchart ? "subgraph" : "sequence";
+    warnings.push({
+      code: "invalid_mermaid",
+      page,
+      target,
+      message: `Mermaid block #${blockIndex} in "${page}" has ${blockDepth} unclosed ${blockKind} block(s) missing "end".`,
+    });
+  }
+
+  if (tracksBraces && braceDepth > 0) {
+    warnings.push({
+      code: "invalid_mermaid",
+      page,
+      target,
+      message: `Mermaid block #${blockIndex} in "${page}" has ${braceDepth} unclosed "{" block(s).`,
+    });
+  }
+
+  return warnings;
+}
+
+export function lintMermaidBlocks(
+  pagePath: string,
+  markdown: string,
+): OkfLintWarning[] {
+  const page = normalizeRelativePage(pagePath);
+  const { body } = splitFrontmatter(markdown);
+  const lines = body.split(/\r?\n/u);
+  const warnings: OkfLintWarning[] = [];
+
+  let activeFence: {
+    char: string;
+    length: number;
+    isMermaid: boolean;
+    blockIndex: number;
+    lines: string[];
+  } | null = null;
+  let mermaidBlockCount = 0;
+
+  for (const line of lines) {
+    if (!activeFence) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (openMatch) {
+        const fence = openMatch[1]!;
+        const info = (openMatch[2] ?? "").trim();
+        const fenceChar = fence[0]!;
+        const lang = info.split(/\s+/u)[0]?.toLowerCase() ?? "";
+        const isMermaid = fenceChar === "`" && lang === "mermaid";
+        if (isMermaid) {
+          mermaidBlockCount += 1;
+        }
+        activeFence = {
+          char: fenceChar,
+          length: fence.length,
+          isMermaid,
+          blockIndex: mermaidBlockCount,
+          lines: [],
+        };
+      }
+      continue;
+    }
+
+    const closeMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u.exec(line);
+    if (
+      closeMatch &&
+      closeMatch[1]![0] === activeFence.char &&
+      closeMatch[1]!.length >= activeFence.length
+    ) {
+      if (activeFence.isMermaid) {
+        warnings.push(
+          ...validateMermaidBlock(
+            page,
+            activeFence.blockIndex,
+            activeFence.lines,
+          ),
+        );
+      }
+      activeFence = null;
+      continue;
+    }
+
+    if (activeFence.isMermaid) {
+      activeFence.lines.push(line);
+    }
+  }
+
+  if (activeFence?.isMermaid) {
+    warnings.push({
+      code: "invalid_mermaid",
+      page,
+      target: `mermaid#${activeFence.blockIndex}`,
+      message: `Mermaid block #${activeFence.blockIndex} in "${page}" is missing a closing code fence.`,
+    });
+  }
+
+  return warnings;
+}
+
 export function lintOkfPage(
   pagePath: string,
   markdown: string,
@@ -107,6 +474,8 @@ export function lintOkfPage(
       });
     }
   }
+
+  warnings.push(...lintMermaidBlocks(page, markdown));
 
   if (options.existingPages) {
     const { body } = splitFrontmatter(markdown);

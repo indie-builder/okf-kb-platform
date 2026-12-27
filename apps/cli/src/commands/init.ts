@@ -5,22 +5,29 @@ import { loadConfig } from "../config.js";
 import {
   installMcpConfig,
   isMcpInstallTarget,
+  isMcpProfile,
   MCP_INSTALL_TARGETS,
+  MCP_PROFILES,
   type McpInstallResult,
   type McpInstallTarget,
+  type McpProfile,
 } from "../mcp-install.js";
 
 const MARKER_BEGIN = "<!-- okf-kb:begin -->";
 const MARKER_END = "<!-- okf-kb:end -->";
+const CI_PROVIDERS = ["github", "gitlab"] as const;
+type CiProvider = (typeof CI_PROVIDERS)[number];
 
-const INIT_USAGE = `Usage: okfkb init [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
+const INIT_USAGE = `Usage: okfkb init [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--profile <agent|read|full>] [--ci <github|gitlab>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
 
-Bootstraps coding-agent harness instructions, skills, and project-scoped MCP configs idempotently.
+Bootstraps coding-agent harness instructions, skills, project-scoped MCP configs, and optional CI drift gates idempotently.
 
 Options:
   --kb <kbId>          Default knowledge base ID to bind in instructions and MCP configs
   --workspace <wsId>   Workspace ID to record in harness instructions (defaults to config workspaceId)
   --targets <csv>      Comma-separated targets: ${MCP_INSTALL_TARGETS.join(",")} (default: all)
+  --profile <profile>  MCP toolset profile: ${MCP_PROFILES.join(" | ")} (default: agent)
+  --ci <provider>      Generate CI drift gate workflow: github | gitlab (repeatable or comma-separated)
   --dir <path>         Target repository directory (default: .)
   --no-mcp             Skip generating/updating MCP client configuration files
   --dry-run            Preview changes without writing files
@@ -31,6 +38,11 @@ interface ManagedFileResult {
   existed: boolean;
   changed: boolean;
   written: boolean;
+}
+
+interface CiWorkflowResult extends ManagedFileResult {
+  provider: CiProvider;
+  note?: string;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -111,6 +123,123 @@ function parseTargets(
     }
   }
   return targets;
+}
+
+function isCiProvider(value: string): value is CiProvider {
+  return (CI_PROVIDERS as readonly string[]).includes(value);
+}
+
+function parseCiProviders(
+  rawValues: readonly string[] | undefined,
+): CiProvider[] {
+  if (!rawValues || rawValues.length === 0) return [];
+
+  const tokens = rawValues.flatMap((value) =>
+    value
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item.length > 0),
+  );
+
+  const providers: CiProvider[] = [];
+  for (const token of tokens) {
+    if (!isCiProvider(token)) {
+      throw new CliError(
+        `Invalid --ci value "${token}". Allowed providers: ${CI_PROVIDERS.join(", ")}.`,
+      );
+    }
+    if (!providers.includes(token)) {
+      providers.push(token);
+    }
+  }
+  return providers;
+}
+
+function parseProfileOption(raw?: string): McpProfile {
+  if (raw === undefined) return "agent";
+  const normalized = raw.trim().toLowerCase();
+  if (!isMcpProfile(normalized)) {
+    throw new CliError(
+      `Invalid --profile "${raw}". Allowed profiles: ${MCP_PROFILES.join(", ")}.`,
+    );
+  }
+  return normalized;
+}
+
+function buildGithubDriftWorkflow(): string {
+  return `${[
+    "name: OKF-KB Drift Gate",
+    "",
+    "on:",
+    "  pull_request:",
+    "    types: [opened, synchronize, reopened]",
+    "",
+    "jobs:",
+    "  okf-kb-drift:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - name: Checkout repository",
+    "        uses: actions/checkout@v4",
+    "        with:",
+    "          fetch-depth: 0",
+    "",
+    "      - name: Setup Node.js",
+    "        uses: actions/setup-node@v4",
+    "        with:",
+    '          node-version: "24"',
+    "",
+    "      - name: Install OKF-KB CLI",
+    "        run: npm install -g @okf-kb/cli",
+    "",
+    "      - name: Verify OKF-KB drift",
+    "        env:",
+    "          OKFKB_SERVER_URL: ${{ secrets.OKF_SERVER_URL }}",
+    "          OKFKB_API_KEY: ${{ secrets.OKF_API_KEY }}",
+    "          OKFKB_KB_ID: ${{ secrets.OKF_KB_ID }}",
+    "        run: okfkb verify --diff origin/${{ github.base_ref }}...HEAD --fail-on-drift",
+  ].join("\n")}\n`;
+}
+
+function buildGitlabDriftTemplate(): string {
+  return `${[
+    "okf-kb-drift:",
+    "  stage: test",
+    "  image: node:24-alpine",
+    "  rules:",
+    "    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'",
+    "  variables:",
+    '    GIT_DEPTH: "0"',
+    "    OKFKB_SERVER_URL: $OKF_SERVER_URL",
+    "    OKFKB_API_KEY: $OKF_API_KEY",
+    "    OKFKB_KB_ID: $OKF_KB_ID",
+    "  before_script:",
+    "    - apk add --no-cache git",
+    "    - npm install -g @okf-kb/cli",
+    "  script:",
+    "    - okfkb verify --diff $CI_MERGE_REQUEST_DIFF_BASE_SHA..HEAD --fail-on-drift",
+  ].join("\n")}\n`;
+}
+
+async function upsertExactFile(
+  filePath: string,
+  nextContent: string,
+  dryRun: boolean,
+): Promise<ManagedFileResult> {
+  const existing = await readOptionalFile(filePath);
+  const changed = existing !== nextContent;
+  const written = !dryRun && changed;
+
+  if (written) {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, nextContent, "utf8");
+  }
+
+  return {
+    path: filePath,
+    existed: existing !== null,
+    changed,
+    written,
+  };
 }
 
 function buildHarnessInstructions(options: {
@@ -234,6 +363,8 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
     kb: { type: "string" },
     workspace: { type: "string", short: "w" },
     targets: { type: "string", multiple: true, short: "t" },
+    profile: { type: "string" },
+    ci: { type: "string", multiple: true },
     dir: { type: "string", short: "d" },
     "no-mcp": { type: "boolean" },
     "dry-run": { type: "boolean" },
@@ -251,6 +382,8 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
   const kbId = parsed.strings.kb?.trim() || config.defaultKbId || undefined;
   const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
   const targets = parseTargets(parsed.multiStrings.targets);
+  const profile = parseProfileOption(parsed.strings.profile);
+  const ciProviders = parseCiProviders(parsed.multiStrings.ci);
   const noMcp = Boolean(parsed.booleans["no-mcp"]);
   const dryRun = Boolean(parsed.booleans["dry-run"]);
 
@@ -327,9 +460,40 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
             dryRun,
             project: targetDir,
             ...(kbId ? { kbId } : {}),
+            profile,
           },
         ),
       );
+    }
+  }
+
+  const ciResults: CiWorkflowResult[] = [];
+  for (const provider of ciProviders) {
+    if (provider === "github") {
+      const filePath = path.join(
+        targetDir,
+        ".github",
+        "workflows",
+        "okf-kb-drift.yml",
+      );
+      const res = await upsertExactFile(
+        filePath,
+        buildGithubDriftWorkflow(),
+        dryRun,
+      );
+      ciResults.push({ ...res, provider });
+    } else {
+      const filePath = path.join(targetDir, ".okf-kb-gitlab-ci.yml");
+      const res = await upsertExactFile(
+        filePath,
+        buildGitlabDriftTemplate(),
+        dryRun,
+      );
+      ciResults.push({
+        ...res,
+        provider,
+        note: 'Add `include: [{ local: ".okf-kb-gitlab-ci.yml" }]` to .gitlab-ci.yml and configure OKF_SERVER_URL, OKF_API_KEY, OKF_KB_ID CI/CD variables.',
+      });
     }
   }
 
@@ -341,6 +505,7 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
       workspaceId,
       targets,
       mcpEnabled: !noMcp,
+      ...(!noMcp ? { mcpProfile: profile } : {}),
       files: fileResults,
       mcp: mcpResults.map((item) => ({
         target: item.target,
@@ -350,10 +515,12 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
         endpointUrl: item.endpointUrl,
         serverName: item.serverName,
         ...(item.kbId ? { kbId: item.kbId } : {}),
+        ...(item.profile ? { profile: item.profile } : {}),
         existed: item.existed,
         changed: item.changed,
         written: item.written,
       })),
+      ...(ciResults.length > 0 ? { ci: ciResults } : {}),
     });
     return;
   }
@@ -364,9 +531,10 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
 
   const lines = [
     header,
-    ...(kbId ? [`  KB Scope:  ${kbId}`] : []),
-    `  Workspace: ${workspaceId}`,
-    `  Targets:   ${targets.join(", ")}`,
+    ...(kbId ? [`  KB Scope:    ${kbId}`] : []),
+    `  Workspace:   ${workspaceId}`,
+    `  Targets:     ${targets.join(", ")}`,
+    ...(!noMcp ? [`  MCP Profile: ${profile}`] : []),
     "",
     "Harness files:",
     ...fileResults.map(
@@ -384,6 +552,17 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
         (item) =>
           `  - [${formatMcpStatus(item, dryRun)}] ${item.displayName}: ${item.configPath}`,
       ),
+    );
+  }
+
+  if (ciResults.length > 0) {
+    lines.push(
+      "",
+      "CI/CD drift gate:",
+      ...ciResults.flatMap((item) => [
+        `  - [${formatFileStatus(item, dryRun)}] (${item.provider}) ${item.path}`,
+        ...(item.note ? [`    ${item.note}`] : []),
+      ]),
     );
   }
 

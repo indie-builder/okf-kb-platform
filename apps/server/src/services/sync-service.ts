@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   type BrowseSyncResourcesInput,
   type CompileJob,
@@ -39,7 +39,7 @@ import {
   type ResolvedWorkspacePermissions,
 } from "./auth.js";
 import type { ClaimsService } from "./claims-service.js";
-import { badRequest, errorMessage, notFound } from "./errors.js";
+import { badRequest, errorMessage, notFound, unauthorized } from "./errors.js";
 import type { AuthActor, KbService } from "./kb-service.js";
 import type { StorageManager } from "./storage-manager.js";
 
@@ -51,6 +51,13 @@ function toPrincipal(actor: AuthActor): AuthPrincipal {
 }
 
 const INTERVAL_SCHEDULE_REGEX = /^every:(\d+)(m|h|d)$/iu;
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
 
 function mapConnectorToDataSourceType(connectorType: string): DataSourceType {
   if (connectorType === "github" || connectorType === "gitlab") return "git";
@@ -219,6 +226,9 @@ export class SyncService {
             typeof decrypted.token === "string" ||
             typeof decrypted.accessToken === "string",
           hasAppSecret: typeof decrypted.appSecret === "string",
+          hasWebhookSecret:
+            typeof decrypted.webhookSecret === "string" &&
+            decrypted.webhookSecret.trim().length > 0,
         };
       }
     } catch {
@@ -869,6 +879,97 @@ export class SyncService {
         }
       },
     );
+  }
+
+  async handleWebhook(
+    connId: string,
+    input: { rawBody: Uint8Array; headers: Headers },
+  ): Promise<
+    | { status: 200; body: { ok: true; event: string; ignored?: boolean } }
+    | {
+        status: 202;
+        body: {
+          accepted: true;
+          syncRun: SyncRunLog;
+          compileJob: CompileJob | null;
+        };
+      }
+  > {
+    const record = await this.db.getExternalSyncConnectionById(connId);
+    if (!record || record.status === "paused") {
+      throw notFound(`Sync connection "${connId}" not found.`);
+    }
+    if (record.type !== "github" && record.type !== "gitlab") {
+      throw badRequest(
+        `Webhooks are not supported for connector type "${record.type}".`,
+      );
+    }
+
+    const decrypted = this.decryptConfig(record.encryptedConfig);
+    const webhookSecret =
+      typeof decrypted.webhookSecret === "string"
+        ? decrypted.webhookSecret.trim()
+        : "";
+    if (!webhookSecret) {
+      throw badRequest(
+        `Sync connection "${connId}" does not have a webhookSecret configured.`,
+      );
+    }
+
+    if (record.type === "github") {
+      const signature = input.headers.get("x-hub-signature-256")?.trim() ?? "";
+      const expected = `sha256=${createHmac("sha256", webhookSecret).update(input.rawBody).digest("hex")}`;
+      if (
+        !signature ||
+        !constantTimeEqual(signature.toLowerCase(), expected.toLowerCase())
+      ) {
+        throw unauthorized("Invalid or missing GitHub webhook signature.");
+      }
+      const event =
+        input.headers.get("x-github-event")?.trim().toLowerCase() || "push";
+      if (event === "ping") {
+        return { status: 200, body: { ok: true, event: "ping" } };
+      }
+      if (event !== "push") {
+        return { status: 200, body: { ok: true, ignored: true, event } };
+      }
+    } else {
+      const token = input.headers.get("x-gitlab-token")?.trim() ?? "";
+      if (!token || !constantTimeEqual(token, webhookSecret)) {
+        throw unauthorized("Invalid or missing GitLab webhook token.");
+      }
+      const event =
+        input.headers.get("x-gitlab-event")?.trim().toLowerCase() ?? "";
+      if (event && !event.includes("push")) {
+        return { status: 200, body: { ok: true, ignored: true, event } };
+      }
+    }
+
+    const webhookPrincipal: AuthPrincipal = {
+      kind: "system",
+      authenticated: true,
+      actorName: `okf-kb/webhook/${record.type}`,
+      systemRole: "platform_admin",
+      scopedWorkspaceId: record.workspaceId,
+      scopedRole: "owner",
+      isGlobalDev: true,
+    };
+
+    const { syncRun, compileJob } = await this.runSync(
+      webhookPrincipal,
+      record.kbId,
+      record.id,
+      { syncMode: "incremental", trigger: "webhook" },
+    );
+
+    return {
+      status: 202,
+      body: {
+        accepted: true,
+        syncRun,
+        compileJob,
+      },
+    };
   }
 
   async tickScheduledSyncs(now: Date = new Date()): Promise<number> {

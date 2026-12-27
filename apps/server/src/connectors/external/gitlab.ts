@@ -109,7 +109,13 @@ function normalizeGitLabRawConfig(
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
   const normalized: Record<string, unknown> = { ...raw };
-  for (const key of ["baseUrl", "branch", "repoUrl", "token"]) {
+  for (const key of [
+    "baseUrl",
+    "branch",
+    "repoUrl",
+    "token",
+    "webhookSecret",
+  ]) {
     if (typeof normalized[key] === "string") {
       const trimmed = normalized[key].trim();
       if (trimmed) {
@@ -193,7 +199,7 @@ const GITLAB_MANIFEST: ConnectorPluginManifest = {
     incremental: true,
     browse: true,
     deletions: true,
-    webhook: false,
+    webhook: true,
   },
   configFields: [
     {
@@ -254,6 +260,16 @@ const GITLAB_MANIFEST: ConnectorPluginManifest = {
       required: false,
       group: "advanced",
       placeholder: ".md, .mdx, .go, .ts",
+    },
+    {
+      key: "webhookSecret",
+      label: "Webhook Secret Token",
+      type: "secret",
+      required: false,
+      group: "advanced",
+      placeholder: "glwh_...",
+      helpText:
+        "Secret token verified against X-Gitlab-Token on push webhooks.",
     },
   ],
 };
@@ -488,6 +504,7 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
         : {}),
       hasToken: Boolean(config.token?.trim()),
       hasAppSecret: false,
+      hasWebhookSecret: Boolean(config.webhookSecret?.trim()),
     };
   },
 

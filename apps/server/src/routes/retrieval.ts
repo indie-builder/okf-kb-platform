@@ -14,6 +14,7 @@ import {
   type KbAskStreamEvent,
   type KbCitation,
   KbReadRequestSchema,
+  KbSearchModeSchema,
   RETRIEVAL_LIMITS,
 } from "@okf-kb/shared";
 import {
@@ -94,7 +95,7 @@ const HttpSearchBodySchema = z.object({
     .max(RETRIEVAL_LIMITS.sourcePathHints)
     .optional(),
   limit: z.number().int().min(1).max(RETRIEVAL_LIMITS.searchResults).optional(),
-  mode: z.enum(["bm25", "exact"]).optional(),
+  mode: KbSearchModeSchema.optional(),
 });
 
 const HttpAskBodySchema = z.object({

@@ -274,6 +274,7 @@ describe("OKF-KB platform system E2E", () => {
       "0007_users_auth_rbac",
       "0008_chat_and_qa_profile",
       "0009_kb_proposals",
+      "0010_hybrid_embeddings",
     ]);
     expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
 
@@ -302,6 +303,7 @@ describe("OKF-KB platform system E2E", () => {
       "0007_users_auth_rbac",
       "0008_chat_and_qa_profile",
       "0009_kb_proposals",
+      "0010_hybrid_embeddings",
     ]);
 
     const port = reservePort();

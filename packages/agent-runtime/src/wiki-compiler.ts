@@ -94,6 +94,7 @@ function buildPlannerSystemPrompt(
   return [
     "You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.",
     "Inspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.",
+    "For Git repository sources (especially large repositories), use list_repo_files to discover the directory structure and read_repo_file (with line ranges) to inspect key files on demand instead of reading huge concatenated source blobs.",
     isIncremental
       ? `This is an INCREMENTAL compilation run (at most ${maxPages} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.`
       : "Design a clean, non-overlapping concept graph of Markdown pages (at most " +
@@ -130,7 +131,7 @@ function buildWorkerSystemPrompt(
     `Your ONLY writable page path is: ${page.path}`,
     "Workflow:",
     "1. Call inspect_claims for your assigned page to review any existing claims.",
-    "2. Read relevant ingested sources with read_source (and any related wiki pages with read_page).",
+    "2. Read relevant ingested sources with read_source (and any related wiki pages with read_page). For Git repositories, use list_repo_files and read_repo_file with line ranges on demand instead of reading huge concatenated repository blobs.",
     "3. Author complete OKF v0.3 Markdown and save it via write_page with path strictly equal to your assigned path.",
     "4. Submit grounded claims via submit_page.",
     "",
@@ -181,6 +182,149 @@ function ensureQuickstartInPlan(
   };
 }
 
+class AdaptiveConcurrencyGate {
+  private readonly maxConcurrency: number;
+  private currentConcurrency: number;
+  private activeCount = 0;
+  private consecutiveSuccesses = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(maxConcurrency: number) {
+    this.maxConcurrency = Math.max(1, maxConcurrency);
+    this.currentConcurrency = this.maxConcurrency;
+  }
+
+  async acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new Error("Compilation aborted");
+    }
+    if (this.activeCount < this.currentConcurrency) {
+      this.activeCount += 1;
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(wake);
+        if (idx >= 0) {
+          this.waiters.splice(idx, 1);
+        }
+        reject(new Error("Compilation aborted"));
+      };
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.waiters.push(wake);
+    });
+  }
+
+  release(): void {
+    this.activeCount = Math.max(0, this.activeCount - 1);
+    this.drainWaiters();
+  }
+
+  recordRateLimit(): void {
+    this.consecutiveSuccesses = 0;
+    this.currentConcurrency = 1;
+  }
+
+  recordSuccess(): void {
+    this.consecutiveSuccesses += 1;
+    if (
+      this.currentConcurrency < this.maxConcurrency &&
+      this.consecutiveSuccesses >= 2
+    ) {
+      this.currentConcurrency += 1;
+      this.consecutiveSuccesses = 0;
+      this.drainWaiters();
+    }
+  }
+
+  private drainWaiters(): void {
+    while (
+      this.activeCount < this.currentConcurrency &&
+      this.waiters.length > 0
+    ) {
+      const next = this.waiters.shift();
+      if (next) {
+        this.activeCount += 1;
+        next();
+      }
+    }
+  }
+}
+
+function getErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isRateLimitOrOverloadError(error: unknown): boolean {
+  const msg = getErrorText(error).toLowerCase();
+  return (
+    /\b429\b/u.test(msg) ||
+    /rate[_ -]?limit/u.test(msg) ||
+    msg.includes("too many requests") ||
+    msg.includes("overloaded") ||
+    /\b529\b/u.test(msg)
+  );
+}
+
+function isTransientSdkError(error: unknown): boolean {
+  const msg = getErrorText(error).toLowerCase();
+  return (
+    /\b50[234]\b/u.test(msg) ||
+    msg.includes("service unavailable") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("epipe") ||
+    msg.includes("socket hang up") ||
+    msg.includes("stream reset") ||
+    msg.includes("connection reset") ||
+    msg.includes("network error") ||
+    msg.includes("fetch failed")
+  );
+}
+
+function extractRetryAfterMs(error: unknown): number | null {
+  const msg = getErrorText(error);
+  const match =
+    /retry[-_ ]after\s*[:=]\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?/iu.exec(
+      msg,
+    );
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const unit = (match[2] ?? "s").toLowerCase();
+  const rawMs = unit === "ms" ? Math.ceil(value) : Math.ceil(value * 1000);
+  return Math.min(120_000, rawMs);
+}
+
+async function sleepAbortable(
+  delayMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (delayMs <= 0) return;
+  if (signal?.aborted) {
+    throw new Error("Compilation aborted");
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Compilation aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
 async function consumeSdkQuery(
   prompt: string,
   sdkOptions: Parameters<typeof query>[0]["options"],
@@ -206,6 +350,62 @@ async function consumeSdkQuery(
   return finalText;
 }
 
+async function consumeSdkQueryWithRetry(
+  prompt: string,
+  sdkOptions: Parameters<typeof query>[0]["options"],
+  retryConfig: {
+    maxRetries: number;
+    baseRetryDelayMs: number;
+    signal?: AbortSignal;
+  },
+  gate: AdaptiveConcurrencyGate,
+): Promise<string> {
+  let attempt = 0;
+  for (;;) {
+    await gate.acquire(retryConfig.signal);
+    try {
+      const result = await consumeSdkQuery(prompt, sdkOptions);
+      gate.recordSuccess();
+      gate.release();
+      return result;
+    } catch (error) {
+      const rateLimited = isRateLimitOrOverloadError(error);
+      if (rateLimited) {
+        gate.recordRateLimit();
+      }
+      gate.release();
+
+      const canRetry =
+        attempt < retryConfig.maxRetries &&
+        !retryConfig.signal?.aborted &&
+        (rateLimited || isTransientSdkError(error));
+      if (!canRetry) {
+        throw error;
+      }
+
+      const retryAfterMs = extractRetryAfterMs(error);
+      const expDelay = retryConfig.baseRetryDelayMs * 2 ** attempt;
+      const baseDelay = retryAfterMs !== null ? retryAfterMs : expDelay;
+      const jitter = Math.floor(
+        Math.random() * Math.max(50, Math.floor(baseDelay * 0.25)),
+      );
+      attempt += 1;
+      await sleepAbortable(baseDelay + jitter, retryConfig.signal);
+    }
+  }
+}
+
+function normalizeInitialPlan(initialPlan: WikiPlan): WikiPlan {
+  return {
+    summary: initialPlan.summary,
+    pages: initialPlan.pages.map((page) => ({
+      ...page,
+      path: normalizeWikiPagePath(page.path),
+      relatedPages: page.relatedPages?.map(normalizeWikiPagePath),
+    })),
+  };
+}
+
 async function compileWithClaudeSdk(
   options: WikiCompilerRunOptions,
 ): Promise<CompileKnowledgeBaseResult> {
@@ -213,111 +413,137 @@ async function compileWithClaudeSdk(
   const env = options.anthropicApiKey
     ? { ...process.env, ANTHROPIC_API_KEY: options.anthropicApiKey }
     : undefined;
-
-  await emitProgress(options, {
-    phase: "planning",
-    mode,
-    message: `Planning OKF wiki structure for ${options.kbName}`,
-  });
-
-  const sources = await options.ports.listSources();
-  const existingPages = (await options.ports.listExistingPages()).map(
-    normalizeWikiPagePath,
-  );
-  const existingSet = new Set(existingPages);
-  const isIncremental =
-    options.compileMode === "incremental" && existingPages.length > 0;
-  const protectedPages = options.force
-    ? new Set<string>()
-    : new Set(
-        (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
-      );
-
-  let submittedPlan: WikiPlan | null = null;
-
-  const plannerServer = createWikiPlannerMcpServer(options.ports, {
-    onPlanSubmitted: (plan) => {
-      submittedPlan = plan;
-    },
-  });
-
-  const plannerPrompt = [
-    `Knowledge base name: ${options.kbName}`,
-    ...(options.kbDescription ? [`Description: ${options.kbDescription}`] : []),
-    ...(options.kbMode ? [`Knowledge base mode: ${options.kbMode}`] : []),
-    `Compile mode: ${isIncremental ? "incremental" : "full"}`,
-    `Ingested source count: ${sources.length}`,
-    `Existing page count: ${existingPages.length}`,
-    ...(options.targetSourceIds && options.targetSourceIds.length > 0
-      ? [`Target source IDs: ${options.targetSourceIds.join(", ")}`]
-      : []),
-    ...(options.changedSourceIds && options.changedSourceIds.length > 0
-      ? [`Changed/new source IDs: ${options.changedSourceIds.join(", ")}`]
-      : []),
-    ...(options.driftPages && options.driftPages.length > 0
-      ? [`Pages with claim drift: ${options.driftPages.join(", ")}`]
-      : []),
-    ...(options.driftSummary && options.driftSummary.length > 0
-      ? [
-          `Drift issues:\n${options.driftSummary
-            .slice(0, 20)
-            .map((line) => `- ${line}`)
-            .join("\n")}`,
-        ]
-      : []),
-    ...(protectedPages.size > 0
-      ? [
-          `Protected human-verified pages (do not overwrite): ${[...protectedPages].join(", ")}`,
-        ]
-      : []),
-    "Inspect the sources and existing pages, then call submit_plan with the finalized wiki plan.",
-  ].join("\n");
-
-  await consumeSdkQuery(plannerPrompt, {
-    mcpServers: {
-      "okf-wiki-planner": plannerServer,
-    },
-    tools: [],
-    allowedTools: [...WIKI_PLANNER_ALLOWED_TOOLS],
-    permissionMode: "bypassPermissions",
-    allowDangerouslySkipPermissions: true,
-    strictMcpConfig: true,
-    persistSession: false,
-    settingSources: [],
-    maxTurns: options.plannerMaxTurns ?? 12,
-    systemPrompt: buildPlannerSystemPrompt(options, protectedPages),
-    ...(options.model ? { model: options.model } : {}),
-    ...(options.cwd ? { cwd: options.cwd } : {}),
-    ...(options.abortController
-      ? { abortController: options.abortController }
-      : {}),
-    ...(env ? { env } : {}),
-  });
-
-  if (!submittedPlan) {
-    throw new Error("Wiki planner agent finished without calling submit_plan");
-  }
-
-  const rawPlan = submittedPlan as WikiPlan;
-  const filteredPages = rawPlan.pages.filter(
-    (page) => !protectedPages.has(normalizeWikiPagePath(page.path)),
-  );
-  const basePlan: WikiPlan = {
-    summary: rawPlan.summary,
-    pages: filteredPages,
+  const maxConcurrency = Math.max(1, options.concurrency ?? 3);
+  const gate = new AdaptiveConcurrencyGate(maxConcurrency);
+  const retryConfig = {
+    maxRetries: Math.max(0, options.maxRetries ?? 3),
+    baseRetryDelayMs: Math.max(100, options.baseRetryDelayMs ?? 1500),
+    signal: options.abortController?.signal,
   };
-  const shouldEnsureQuickstart =
-    (!isIncremental || !existingSet.has("quickstart.md")) &&
-    !protectedPages.has("quickstart.md");
-  const ensured = shouldEnsureQuickstart
-    ? ensureQuickstartInPlan(basePlan, options, sources)
-    : {
-        plan: basePlan,
-        changed: filteredPages.length !== rawPlan.pages.length,
-      };
-  const plan = ensured.plan;
-  if (ensured.changed || filteredPages.length !== rawPlan.pages.length) {
-    await options.ports.submitPlan(plan);
+  const preCompletedSet = new Set(
+    (options.completedPagePaths ?? []).map(normalizeWikiPagePath),
+  );
+
+  let plan: WikiPlan;
+
+  if (options.initialPlan) {
+    plan = normalizeInitialPlan(options.initialPlan);
+  } else {
+    await emitProgress(options, {
+      phase: "planning",
+      mode,
+      message: `Planning OKF wiki structure for ${options.kbName}`,
+    });
+
+    const sources = await options.ports.listSources();
+    const existingPages = (await options.ports.listExistingPages()).map(
+      normalizeWikiPagePath,
+    );
+    const existingSet = new Set(existingPages);
+    const isIncremental =
+      options.compileMode === "incremental" && existingPages.length > 0;
+    const protectedPages = options.force
+      ? new Set<string>()
+      : new Set(
+          (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
+        );
+
+    let submittedPlan: WikiPlan | null = null;
+
+    const plannerServer = createWikiPlannerMcpServer(options.ports, {
+      onPlanSubmitted: (planned) => {
+        submittedPlan = planned;
+      },
+    });
+
+    const plannerPrompt = [
+      `Knowledge base name: ${options.kbName}`,
+      ...(options.kbDescription
+        ? [`Description: ${options.kbDescription}`]
+        : []),
+      ...(options.kbMode ? [`Knowledge base mode: ${options.kbMode}`] : []),
+      `Compile mode: ${isIncremental ? "incremental" : "full"}`,
+      `Ingested source count: ${sources.length}`,
+      `Existing page count: ${existingPages.length}`,
+      ...(options.targetSourceIds && options.targetSourceIds.length > 0
+        ? [`Target source IDs: ${options.targetSourceIds.join(", ")}`]
+        : []),
+      ...(options.changedSourceIds && options.changedSourceIds.length > 0
+        ? [`Changed/new source IDs: ${options.changedSourceIds.join(", ")}`]
+        : []),
+      ...(options.driftPages && options.driftPages.length > 0
+        ? [`Pages with claim drift: ${options.driftPages.join(", ")}`]
+        : []),
+      ...(options.driftSummary && options.driftSummary.length > 0
+        ? [
+            `Drift issues:\n${options.driftSummary
+              .slice(0, 20)
+              .map((line) => `- ${line}`)
+              .join("\n")}`,
+          ]
+        : []),
+      ...(protectedPages.size > 0
+        ? [
+            `Protected human-verified pages (do not overwrite): ${[...protectedPages].join(", ")}`,
+          ]
+        : []),
+      "Inspect the sources and existing pages, then call submit_plan with the finalized wiki plan.",
+    ].join("\n");
+
+    await consumeSdkQueryWithRetry(
+      plannerPrompt,
+      {
+        mcpServers: {
+          "okf-wiki-planner": plannerServer,
+        },
+        tools: [],
+        allowedTools: [...WIKI_PLANNER_ALLOWED_TOOLS],
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        strictMcpConfig: true,
+        persistSession: false,
+        settingSources: [],
+        maxTurns: options.plannerMaxTurns ?? 12,
+        systemPrompt: buildPlannerSystemPrompt(options, protectedPages),
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.abortController
+          ? { abortController: options.abortController }
+          : {}),
+        ...(env ? { env } : {}),
+      },
+      retryConfig,
+      gate,
+    );
+
+    if (!submittedPlan) {
+      throw new Error(
+        "Wiki planner agent finished without calling submit_plan",
+      );
+    }
+
+    const rawPlan = submittedPlan as WikiPlan;
+    const filteredPages = rawPlan.pages.filter(
+      (page) => !protectedPages.has(normalizeWikiPagePath(page.path)),
+    );
+    const basePlan: WikiPlan = {
+      summary: rawPlan.summary,
+      pages: filteredPages,
+    };
+    const shouldEnsureQuickstart =
+      (!isIncremental || !existingSet.has("quickstart.md")) &&
+      !protectedPages.has("quickstart.md");
+    const ensured = shouldEnsureQuickstart
+      ? ensureQuickstartInPlan(basePlan, options, sources)
+      : {
+          plan: basePlan,
+          changed: filteredPages.length !== rawPlan.pages.length,
+        };
+    plan = ensured.plan;
+    if (ensured.changed || filteredPages.length !== rawPlan.pages.length) {
+      await options.ports.submitPlan(plan);
+    }
+    await options.onPlanCreated?.(plan);
   }
 
   if (plan.pages.length === 0) {
@@ -338,14 +564,25 @@ async function compileWithClaudeSdk(
   }
 
   const totalPages = plan.pages.length;
-  let completedPages = 0;
+  const preCompletedOutcomes: CompiledPageOutcome[] = plan.pages
+    .filter((page) => preCompletedSet.has(page.path))
+    .map((page) => ({
+      path: page.path,
+      title: page.title,
+      status: "completed" as const,
+      claimsSubmitted: 0,
+    }));
+  let completedPages = preCompletedOutcomes.length;
 
   await emitProgress(options, {
     phase: "generating",
     mode,
     totalPages,
     completedPages,
-    message: `Generating ${totalPages} OKF page(s) with bounded concurrency`,
+    message:
+      completedPages > 0
+        ? `Resuming compilation (${completedPages}/${totalPages} already completed)`
+        : `Generating ${totalPages} OKF page(s) with bounded concurrency`,
   });
 
   const executeWorker = async (
@@ -390,27 +627,33 @@ async function compileWithClaudeSdk(
       "Read the relevant sources, inspect existing claims, write the OKF v0.3 page via write_page, and finalize via submit_page.",
     ].join("\n");
 
+    let outcome: CompiledPageOutcome;
     try {
-      await consumeSdkQuery(workerPrompt, {
-        mcpServers: {
-          "okf-wiki-worker": workerServer,
+      await consumeSdkQueryWithRetry(
+        workerPrompt,
+        {
+          mcpServers: {
+            "okf-wiki-worker": workerServer,
+          },
+          tools: [],
+          allowedTools: [...WIKI_WORKER_ALLOWED_TOOLS],
+          permissionMode: "bypassPermissions",
+          allowDangerouslySkipPermissions: true,
+          strictMcpConfig: true,
+          persistSession: false,
+          settingSources: [],
+          maxTurns: options.workerMaxTurns ?? 15,
+          systemPrompt: buildWorkerSystemPrompt(options, page, plan.pages),
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.cwd ? { cwd: options.cwd } : {}),
+          ...(options.abortController
+            ? { abortController: options.abortController }
+            : {}),
+          ...(env ? { env } : {}),
         },
-        tools: [],
-        allowedTools: [...WIKI_WORKER_ALLOWED_TOOLS],
-        permissionMode: "bypassPermissions",
-        allowDangerouslySkipPermissions: true,
-        strictMcpConfig: true,
-        persistSession: false,
-        settingSources: [],
-        maxTurns: options.workerMaxTurns ?? 15,
-        systemPrompt: buildWorkerSystemPrompt(options, page, plan.pages),
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.cwd ? { cwd: options.cwd } : {}),
-        ...(options.abortController
-          ? { abortController: options.abortController }
-          : {}),
-        ...(env ? { env } : {}),
-      });
+        retryConfig,
+        gate,
+      );
 
       if (!pageWritten) {
         throw new Error(`Worker finished without writing ${page.path}`);
@@ -434,15 +677,14 @@ async function compileWithClaudeSdk(
         message: `Completed ${page.path} (${completedPages}/${totalPages})`,
       });
 
-      return {
+      outcome = {
         path: page.path,
         title: page.title,
         status: "completed",
         claimsSubmitted,
       };
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
+      const errorMessage = getErrorText(error);
       completedPages += 1;
       await emitProgress(options, {
         phase: "generating",
@@ -452,7 +694,7 @@ async function compileWithClaudeSdk(
         currentPage: page.path,
         message: `Failed ${page.path}: ${errorMessage}`,
       });
-      return {
+      outcome = {
         path: page.path,
         title: page.title,
         status: "failed",
@@ -460,16 +702,21 @@ async function compileWithClaudeSdk(
         error: errorMessage,
       };
     }
+
+    await options.onPageCompleted?.(outcome);
+    return outcome;
   };
 
-  const topicPages = plan.pages.filter((page) => page.path !== "quickstart.md");
+  const topicPages = plan.pages.filter(
+    (page) => page.path !== "quickstart.md" && !preCompletedSet.has(page.path),
+  );
   const quickstartPages = plan.pages.filter(
-    (page) => page.path === "quickstart.md",
+    (page) => page.path === "quickstart.md" && !preCompletedSet.has(page.path),
   );
 
   const topicOutcomes = await runWithConcurrency(
     topicPages,
-    options.concurrency ?? 3,
+    maxConcurrency,
     executeWorker,
   );
 
@@ -479,10 +726,9 @@ async function compileWithClaudeSdk(
   }
 
   const outcomeByPath = new Map(
-    [...topicOutcomes, ...quickstartOutcomes].map((outcome) => [
-      outcome.path,
-      outcome,
-    ]),
+    [...preCompletedOutcomes, ...topicOutcomes, ...quickstartOutcomes].map(
+      (outcome) => [outcome.path, outcome],
+    ),
   );
   const orderedOutcomes = plan.pages.map(
     (page) =>
@@ -707,123 +953,155 @@ async function compileWithTemplateFallback(
   options: WikiCompilerRunOptions,
 ): Promise<CompileKnowledgeBaseResult> {
   const mode: WikiCompilerMode = "template-fallback";
-
-  await emitProgress(options, {
-    phase: "planning",
-    mode,
-    message: `Building deterministic OKF plan for ${options.kbName}`,
-  });
+  const preCompletedSet = new Set(
+    (options.completedPagePaths ?? []).map(normalizeWikiPagePath),
+  );
 
   const sources = await options.ports.listSources();
+  const sourceById = new Map(sources.map((source) => [source.id, source]));
   const existingPages = (await options.ports.listExistingPages()).map(
     normalizeWikiPagePath,
   );
   const existingSet = new Set(existingPages);
   const isIncremental =
     options.compileMode === "incremental" && existingPages.length > 0;
-  const protectedPages = options.force
-    ? new Set<string>()
-    : new Set(
-        (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
-      );
-  const targetSourceSet = new Set(options.targetSourceIds ?? []);
-  const changedSourceSet = new Set(options.changedSourceIds ?? []);
-  const driftPageSet = new Set(
-    (options.driftPages ?? []).map(normalizeWikiPagePath),
-  );
-
   const maxTopicPages = Math.max(0, (options.maxPages ?? 25) - 1);
   const candidateSources = sources.slice(0, maxTopicPages);
-  const usedPaths = new Set<string>(["quickstart.md"]);
 
-  const allTopicEntries = candidateSources.map((source, index) => {
-    const folder = source.kind === "git" ? "code" : "topics";
-    const baseSlug = slugifySegment(
-      source.title || source.path || source.id,
-      `source-${index + 1}`,
+  let plan: WikiPlan;
+  let topicEntries: Array<{ source: SourceDescriptor; planned: PlannedPage }>;
+  let allTopicEntries: Array<{
+    source: SourceDescriptor;
+    planned: PlannedPage;
+  }>;
+  let quickstartPlan: PlannedPage | undefined;
+
+  if (options.initialPlan) {
+    plan = normalizeInitialPlan(options.initialPlan);
+    quickstartPlan = plan.pages.find((page) => page.path === "quickstart.md");
+    const resolvedEntries = plan.pages
+      .filter((page) => page.path !== "quickstart.md")
+      .flatMap((planned) => {
+        const matchedSource =
+          planned.seedSourceIds
+            ?.map((id) => sourceById.get(id))
+            .find((item): item is SourceDescriptor => item !== undefined) ??
+          sources[0];
+        return matchedSource ? [{ source: matchedSource, planned }] : [];
+      });
+    allTopicEntries = resolvedEntries;
+    topicEntries = resolvedEntries;
+  } else {
+    await emitProgress(options, {
+      phase: "planning",
+      mode,
+      message: `Building deterministic OKF plan for ${options.kbName}`,
+    });
+
+    const protectedPages = options.force
+      ? new Set<string>()
+      : new Set(
+          (options.protectedVerifiedPages ?? []).map(normalizeWikiPagePath),
+        );
+    const targetSourceSet = new Set(options.targetSourceIds ?? []);
+    const changedSourceSet = new Set(options.changedSourceIds ?? []);
+    const driftPageSet = new Set(
+      (options.driftPages ?? []).map(normalizeWikiPagePath),
     );
-    let candidate = `${folder}/${baseSlug}.md`;
-    let suffix = 2;
-    while (usedPaths.has(candidate)) {
-      candidate = `${folder}/${baseSlug}-${suffix}.md`;
-      suffix += 1;
-    }
-    usedPaths.add(candidate);
+    const usedPaths = new Set<string>(["quickstart.md"]);
 
-    const planned: PlannedPage = {
-      path: candidate,
-      title: source.title || baseSlug,
-      type: source.kind === "git" ? "reference" : "concept",
-      purpose: `Synthesize grounded OKF documentation from source ${source.title || source.id}.`,
-      seedSourceIds: [source.id],
-      relatedPages: ["quickstart.md"],
+    allTopicEntries = candidateSources.map((source, index) => {
+      const folder = source.kind === "git" ? "code" : "topics";
+      const baseSlug = slugifySegment(
+        source.title || source.path || source.id,
+        `source-${index + 1}`,
+      );
+      let candidate = `${folder}/${baseSlug}.md`;
+      let suffix = 2;
+      while (usedPaths.has(candidate)) {
+        candidate = `${folder}/${baseSlug}-${suffix}.md`;
+        suffix += 1;
+      }
+      usedPaths.add(candidate);
+
+      const planned: PlannedPage = {
+        path: candidate,
+        title: source.title || baseSlug,
+        type: source.kind === "git" ? "reference" : "concept",
+        purpose: `Synthesize grounded OKF documentation from source ${source.title || source.id}.`,
+        seedSourceIds: [source.id],
+        relatedPages: ["quickstart.md"],
+      };
+      return { source, planned };
+    });
+
+    const allTopicPaths = allTopicEntries.map((entry) => entry.planned.path);
+    allTopicEntries.forEach((entry, index) => {
+      const peerPaths = allTopicPaths
+        .filter((candidate, candidateIndex) => candidateIndex !== index)
+        .slice(0, 4);
+      entry.planned.relatedPages = ["quickstart.md", ...peerPaths];
+    });
+
+    topicEntries = allTopicEntries.filter(({ source, planned }) => {
+      if (protectedPages.has(planned.path)) return false;
+      if (targetSourceSet.size > 0) {
+        return (
+          matchesSourceIdSet(source.id, targetSourceSet) ||
+          driftPageSet.has(planned.path)
+        );
+      }
+      if (isIncremental) {
+        return (
+          matchesSourceIdSet(source.id, changedSourceSet) ||
+          driftPageSet.has(planned.path) ||
+          !existingSet.has(planned.path)
+        );
+      }
+      return true;
+    });
+
+    const selectedSources = topicEntries.map((entry) => entry.source);
+    const includeQuickstart =
+      !protectedPages.has("quickstart.md") &&
+      (!isIncremental ||
+        topicEntries.length > 0 ||
+        driftPageSet.has("quickstart.md") ||
+        !existingSet.has("quickstart.md"));
+
+    quickstartPlan = includeQuickstart
+      ? {
+          path: "quickstart.md",
+          title: `${options.kbName} Quickstart`,
+          type: "orientation-guide",
+          purpose: `Orientation guide and knowledge map for ${options.kbName}.`,
+          seedSourceIds: candidateSources.map((source) => source.id),
+          relatedPages: Array.from(
+            new Set([
+              ...allTopicPaths,
+              ...existingPages.filter((p) => p !== "quickstart.md"),
+            ]),
+          ),
+        }
+      : undefined;
+
+    const plannedPages = [
+      ...(quickstartPlan ? [quickstartPlan] : []),
+      ...topicEntries.map((entry) => entry.planned),
+    ];
+
+    plan = {
+      summary: isIncremental
+        ? `Deterministic incremental OKF v0.3 wiki plan updating ${plannedPages.length} affected page(s).`
+        : `Deterministic OKF v0.3 wiki plan covering ${selectedSources.length} source(s) across ${plannedPages.length} page(s).`,
+      pages: plannedPages,
     };
-    return { source, planned };
-  });
 
-  const allTopicPaths = allTopicEntries.map((entry) => entry.planned.path);
-  allTopicEntries.forEach((entry, index) => {
-    const peerPaths = allTopicPaths
-      .filter((candidate, candidateIndex) => candidateIndex !== index)
-      .slice(0, 4);
-    entry.planned.relatedPages = ["quickstart.md", ...peerPaths];
-  });
+    await options.ports.submitPlan(plan);
+    await options.onPlanCreated?.(plan);
+  }
 
-  const topicEntries = allTopicEntries.filter(({ source, planned }) => {
-    if (protectedPages.has(planned.path)) return false;
-    if (targetSourceSet.size > 0) {
-      return (
-        matchesSourceIdSet(source.id, targetSourceSet) ||
-        driftPageSet.has(planned.path)
-      );
-    }
-    if (isIncremental) {
-      return (
-        matchesSourceIdSet(source.id, changedSourceSet) ||
-        driftPageSet.has(planned.path) ||
-        !existingSet.has(planned.path)
-      );
-    }
-    return true;
-  });
-
-  const selectedSources = topicEntries.map((entry) => entry.source);
-  const includeQuickstart =
-    !protectedPages.has("quickstart.md") &&
-    (!isIncremental ||
-      topicEntries.length > 0 ||
-      driftPageSet.has("quickstart.md") ||
-      !existingSet.has("quickstart.md"));
-
-  const quickstartPlan: PlannedPage = {
-    path: "quickstart.md",
-    title: `${options.kbName} Quickstart`,
-    type: "orientation-guide",
-    purpose: `Orientation guide and knowledge map for ${options.kbName}.`,
-    seedSourceIds: candidateSources.map((source) => source.id),
-    relatedPages: Array.from(
-      new Set([
-        ...allTopicPaths,
-        ...existingPages.filter((p) => p !== "quickstart.md"),
-      ]),
-    ),
-  };
-
-  const plannedPages = [
-    ...(includeQuickstart ? [quickstartPlan] : []),
-    ...topicEntries.map((entry) => entry.planned),
-  ];
-
-  const plan: WikiPlan = {
-    summary: isIncremental
-      ? `Deterministic incremental OKF v0.3 wiki plan updating ${plannedPages.length} affected page(s).`
-      : `Deterministic OKF v0.3 wiki plan covering ${selectedSources.length} source(s) across ${plannedPages.length} page(s).`,
-    pages: plannedPages,
-  };
-
-  await options.ports.submitPlan(plan);
-
-  if (plannedPages.length === 0) {
+  if (plan.pages.length === 0) {
     await emitProgress(options, {
       phase: "complete",
       mode,
@@ -841,14 +1119,25 @@ async function compileWithTemplateFallback(
   }
 
   const totalPages = plan.pages.length;
-  let completedPages = 0;
+  const preCompletedOutcomes: CompiledPageOutcome[] = plan.pages
+    .filter((page) => preCompletedSet.has(page.path))
+    .map((page) => ({
+      path: page.path,
+      title: page.title,
+      status: "completed" as const,
+      claimsSubmitted: 0,
+    }));
+  let completedPages = preCompletedOutcomes.length;
 
   await emitProgress(options, {
     phase: "generating",
     mode,
     totalPages,
     completedPages,
-    message: `Compiling ${totalPages} deterministic OKF v0.3 page(s)`,
+    message:
+      completedPages > 0
+        ? `Resuming deterministic compilation (${completedPages}/${totalPages} already completed)`
+        : `Compiling ${totalPages} deterministic OKF v0.3 page(s)`,
   });
 
   const topicSummaries = new Map<
@@ -856,10 +1145,15 @@ async function compileWithTemplateFallback(
     { description: string; evidenceUri: string }
   >();
 
+  const pendingTopicEntries = topicEntries.filter(
+    ({ planned }) => !preCompletedSet.has(planned.path),
+  );
+
   const topicOutcomes = await runWithConcurrency(
-    topicEntries,
+    pendingTopicEntries,
     options.concurrency ?? 3,
     async ({ source, planned }): Promise<CompiledPageOutcome> => {
+      let outcome: CompiledPageOutcome;
       try {
         await options.ports.inspectClaims(planned.path);
         const rawSource = await options.ports.readSource(source.id);
@@ -953,14 +1247,14 @@ async function compileWithTemplateFallback(
           message: `Compiled ${planned.path} (${completedPages}/${totalPages})`,
         });
 
-        return {
+        outcome = {
           path: planned.path,
           title: planned.title,
           status: "completed",
           claimsSubmitted: claims.length,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = getErrorText(error);
         completedPages += 1;
         await emitProgress(options, {
           phase: "generating",
@@ -970,7 +1264,7 @@ async function compileWithTemplateFallback(
           currentPage: planned.path,
           message: `Failed ${planned.path}: ${message}`,
         });
-        return {
+        outcome = {
           path: planned.path,
           title: planned.title,
           status: "failed",
@@ -978,11 +1272,13 @@ async function compileWithTemplateFallback(
           error: message,
         };
       }
+      await options.onPageCompleted?.(outcome);
+      return outcome;
     },
   );
 
   let quickstartOutcome: CompiledPageOutcome | null = null;
-  if (includeQuickstart) {
+  if (quickstartPlan && !preCompletedSet.has("quickstart.md")) {
     try {
       await options.ports.inspectClaims("quickstart.md");
       const description =
@@ -1098,7 +1394,7 @@ async function compileWithTemplateFallback(
         claimsSubmitted: quickstartClaims.length,
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = getErrorText(error);
       completedPages += 1;
       quickstartOutcome = {
         path: "quickstart.md",
@@ -1108,12 +1404,26 @@ async function compileWithTemplateFallback(
         error: message,
       };
     }
+    await options.onPageCompleted?.(quickstartOutcome);
   }
 
-  const orderedOutcomes = [
-    ...(quickstartOutcome ? [quickstartOutcome] : []),
-    ...topicOutcomes,
-  ];
+  const outcomeByPath = new Map(
+    [
+      ...preCompletedOutcomes,
+      ...(quickstartOutcome ? [quickstartOutcome] : []),
+      ...topicOutcomes,
+    ].map((outcome) => [outcome.path, outcome]),
+  );
+  const orderedOutcomes = plan.pages.map(
+    (page) =>
+      outcomeByPath.get(page.path) ?? {
+        path: page.path,
+        title: page.title,
+        status: "failed" as const,
+        claimsSubmitted: 0,
+        error: "Page was not executed",
+      },
+  );
   const completedCount = orderedOutcomes.filter(
     (item) => item.status === "completed",
   ).length;

@@ -15,6 +15,7 @@ export const OKF_LINT_WARNING_CODES = [
   "broken_link",
   "orphan_page",
   "expired_stale_after",
+  "invalid_mermaid",
 ] as const;
 export const OkfLintWarningCodeSchema = z.enum(OKF_LINT_WARNING_CODES);
 export type OkfLintWarningCode = z.infer<typeof OkfLintWarningCodeSchema>;

@@ -46,6 +46,7 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNotNull,
   isNull,
   like,
@@ -69,6 +70,7 @@ import {
   compileJobs,
   dataSources,
   externalSyncConnections,
+  kbEmbeddings,
   kbProposals,
   kbRuns,
   knowledgeBases,
@@ -90,6 +92,8 @@ import type {
   DbPingResult,
   IndexedSectionHit,
   IndexedSourceChunkHit,
+  KbEmbeddingRecord,
+  KbEmbeddingTargetKind,
   KbRunPlan,
   KbRunRecord,
   SectionIndexEntry,
@@ -3426,6 +3430,122 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return Number(row?.count ?? 0);
   }
 
+  async upsertKbEmbeddingsBatch(
+    records: readonly KbEmbeddingRecord[],
+  ): Promise<void> {
+    if (records.length === 0) return;
+    const deduped = Array.from(
+      new Map(records.map((record) => [record.id, record])).values(),
+    );
+    const BATCH_SIZE = 100;
+    this.db().transaction((tx) => {
+      for (let i = 0; i < deduped.length; i += BATCH_SIZE) {
+        const batch = deduped.slice(i, i + BATCH_SIZE);
+        tx.insert(kbEmbeddings)
+          .values(
+            batch.map((record) => ({
+              id: record.id,
+              kbId: record.kbId,
+              targetKind: record.targetKind,
+              targetId: record.targetId,
+              pagePath: record.pagePath,
+              sectionAnchor: record.sectionAnchor,
+              model: record.model,
+              dimensions: record.dimensions,
+              contentHash: record.contentHash,
+              vectorBlob: Buffer.from(
+                record.vectorBlob.buffer,
+                record.vectorBlob.byteOffset,
+                record.vectorBlob.byteLength,
+              ),
+              updatedAt: record.updatedAt,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: kbEmbeddings.id,
+            set: {
+              kbId: sql`excluded.kb_id`,
+              targetKind: sql`excluded.target_kind`,
+              targetId: sql`excluded.target_id`,
+              pagePath: sql`excluded.page_path`,
+              sectionAnchor: sql`excluded.section_anchor`,
+              model: sql`excluded.model`,
+              dimensions: sql`excluded.dimensions`,
+              contentHash: sql`excluded.content_hash`,
+              vectorBlob: sql`excluded.vector_blob`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          })
+          .run();
+      }
+    });
+  }
+
+  async deleteKbEmbeddingsByPage(
+    kbId: string,
+    pagePath: string,
+  ): Promise<void> {
+    this.db()
+      .delete(kbEmbeddings)
+      .where(
+        and(eq(kbEmbeddings.kbId, kbId), eq(kbEmbeddings.pagePath, pagePath)),
+      )
+      .run();
+  }
+
+  async deleteKbEmbeddingsBySource(
+    kbId: string,
+    sourceId: string,
+  ): Promise<void> {
+    const sourcePage = `sources/${sourceId}`;
+    const targetPrefix = `${escapeSqliteLike(sourceId)}:%`;
+    this.db()
+      .delete(kbEmbeddings)
+      .where(
+        and(
+          eq(kbEmbeddings.kbId, kbId),
+          eq(kbEmbeddings.targetKind, "source_chunk"),
+          sql`(${kbEmbeddings.pagePath} = ${sourcePage} OR ${kbEmbeddings.targetId} = ${sourceId} OR ${kbEmbeddings.targetId} LIKE ${targetPrefix} ESCAPE '\\' OR ${kbEmbeddings.targetId} IN (SELECT id FROM source_chunks WHERE kb_id = ${kbId} AND source_id = ${sourceId}))`,
+        ),
+      )
+      .run();
+  }
+
+  async listKbEmbeddings(params: {
+    kbIds: readonly string[];
+    model: string;
+    targetKind?: KbEmbeddingTargetKind;
+  }): Promise<KbEmbeddingRecord[]> {
+    if (params.kbIds.length === 0) return [];
+    const conditions: DrizzleSql[] = [
+      inArray(kbEmbeddings.kbId, [...params.kbIds]),
+      eq(kbEmbeddings.model, params.model),
+    ];
+    if (params.targetKind) {
+      conditions.push(eq(kbEmbeddings.targetKind, params.targetKind));
+    }
+    const rows = this.db()
+      .select()
+      .from(kbEmbeddings)
+      .where(and(...conditions))
+      .orderBy(asc(kbEmbeddings.kbId), asc(kbEmbeddings.id))
+      .all();
+    return rows.map(mapKbEmbedding);
+  }
+
+  async countKbEmbeddings(kbId: string, model?: string): Promise<number> {
+    const conditions: DrizzleSql[] = [eq(kbEmbeddings.kbId, kbId)];
+    if (model) {
+      conditions.push(eq(kbEmbeddings.model, model));
+    }
+    const row = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(kbEmbeddings)
+      .where(and(...conditions))
+      .get();
+    return Number(row?.count ?? 0);
+  }
+
   async deleteKbSections(kbId: string): Promise<void> {
     const raw = this.rawDb();
     this.db().transaction((tx) => {
@@ -3532,6 +3652,46 @@ export class SqliteDatabaseStore implements DatabaseStore {
         )
         .run();
     }
+  }
+
+  async getSectionsByRefs(
+    refs: ReadonlyArray<{ kbId: string; page: string; section: string }>,
+  ): Promise<IndexedSectionHit[]> {
+    if (refs.length === 0) return [];
+    const results: IndexedSectionHit[] = [];
+    const BATCH_SIZE = 50;
+    for (let i = 0; i < refs.length; i += BATCH_SIZE) {
+      const batch = refs.slice(i, i + BATCH_SIZE);
+      const clauses = batch.map((ref) =>
+        and(
+          eq(wikiSections.kbId, ref.kbId),
+          eq(wikiSections.page, ref.page),
+          eq(wikiSections.section, ref.section),
+        ),
+      );
+      const rows = this.db()
+        .select()
+        .from(wikiSections)
+        .where(or(...clauses))
+        .all();
+      for (const row of rows) {
+        results.push({
+          kbId: row.kbId,
+          workspaceId: row.workspaceId,
+          page: row.page,
+          section: row.section,
+          ref: row.ref,
+          title: row.title,
+          heading: row.heading,
+          description: row.description,
+          excerpt: row.excerpt,
+          prose: row.prose,
+          sourcePaths: safeJsonParse<string[]>(row.sourcePathsJson, []),
+          score: 0,
+        });
+      }
+    }
+    return results;
   }
 
   async searchSections(
@@ -4413,5 +4573,28 @@ function mapKbRun(row: typeof kbRuns.$inferSelect): KbRunRecord {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     ...(row.finishedAt ? { finishedAt: row.finishedAt } : {}),
+  };
+}
+
+function mapKbEmbedding(
+  row: typeof kbEmbeddings.$inferSelect,
+): KbEmbeddingRecord {
+  const blobBytes = row.vectorBlob;
+  return {
+    id: row.id,
+    kbId: row.kbId,
+    targetKind: row.targetKind === "source_chunk" ? "source_chunk" : "section",
+    targetId: row.targetId,
+    pagePath: row.pagePath,
+    sectionAnchor: row.sectionAnchor,
+    model: row.model,
+    dimensions: row.dimensions,
+    contentHash: row.contentHash,
+    vectorBlob: new Uint8Array(
+      blobBytes.buffer,
+      blobBytes.byteOffset,
+      blobBytes.byteLength,
+    ),
+    updatedAt: row.updatedAt,
   };
 }

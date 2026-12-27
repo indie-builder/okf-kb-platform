@@ -1,4 +1,5 @@
 import {
+  blob,
   index,
   integer,
   primaryKey,
@@ -525,6 +526,29 @@ export const kbProposals = sqliteTable(
   ],
 );
 
+export const kbEmbeddings = sqliteTable(
+  "kb_embeddings",
+  {
+    id: text("id").primaryKey(),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    targetKind: text("target_kind").notNull(),
+    targetId: text("target_id").notNull(),
+    pagePath: text("page_path").notNull(),
+    sectionAnchor: text("section_anchor").notNull(),
+    model: text("model").notNull(),
+    dimensions: integer("dimensions").notNull(),
+    contentHash: text("content_hash").notNull(),
+    vectorBlob: blob("vector_blob", { mode: "buffer" }).notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_kb_embeddings_kb_model").on(table.kbId, table.model),
+    index("idx_kb_embeddings_kb_page").on(table.kbId, table.pagePath),
+  ],
+);
+
 export const sqliteSchema = {
   workspaces,
   users,
@@ -547,4 +571,5 @@ export const sqliteSchema = {
   chatMessages,
   chatFeedback,
   kbProposals,
+  kbEmbeddings,
 };

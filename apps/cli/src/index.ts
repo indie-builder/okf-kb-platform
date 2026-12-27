@@ -61,10 +61,10 @@ Commands:
              Upload file(s) or a directory as KB sources (optionally compile & wait)
   compile    [status <jobId> | jobs] [--kb <kbId>] [--mode init|update] [--compiler-mode ...] [--wait]
              Trigger OKF wiki compilation or inspect compile jobs
-  search     <query> [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
+  search     <query> [--local <dir>] [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
   read       <page> [--section <anchor>] [--kb <kbId>] [--provenance] [--json]
              Read a full page or exact H2 sections (also supports <page>#<anchor>)
-  context    [query] [--kb <kbId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--json]
+  context    [query] [--local <dir>] [--kb <kbId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]
              Pack token-budgeted OKF context Markdown for coding agents and local harnesses
   ask        [<question>] [--stdin] [--kb <kbId>] [--max-turns <n>] [--no-stream]
              Stream agent tool calls, answer tokens, and citations from /api/v1/ask
@@ -72,10 +72,10 @@ Commands:
              Export and validate a full OKF v0.3 directory tree via @okf-kb/okf-core
   sync       plugins | list | add <type> | update <connId> | pause | resume | browse | test | run | logs | delete
              Manage external connector sync pipelines (GitHub, GitLab, Feishu/Lark, custom plugins)
-  mcp        install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--dry-run] [--project <path>]
-             serve [--kb <kbId>] (local stdio-to-Remote-HTTP MCP bridge to <serverUrl>/mcp)
-  init       [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
-             Bootstrap AGENTS.md, CLAUDE.md, Cursor rules, okf-kb skill, and project MCP configs
+  mcp        install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--profile <agent|read|full>] [--dry-run] [--project <path>]
+             serve [--kb <kbId>] [--profile <agent|read|full>] (local stdio-to-Remote-HTTP MCP bridge to <serverUrl>/mcp)
+  init       [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--profile <agent|read|full>] [--ci <github|gitlab>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
+             Bootstrap AGENTS.md, CLAUDE.md, Cursor rules, okf-kb skill, project MCP configs, and CI drift gates
 
 Global Options:
   --timeout <ms>     Network request timeout in milliseconds

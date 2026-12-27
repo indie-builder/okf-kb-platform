@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   compileKnowledgeBaseWithAgent,
@@ -129,6 +130,7 @@ import {
   paginateItems,
   type ParsedPaginationQuery,
 } from "../lib/pagination.js";
+import { EmbeddingService } from "../rag/embeddings.js";
 import type { SectionIndexer } from "../rag/indexer.js";
 import { splitSourceText } from "../rag/splitter.js";
 import {
@@ -198,6 +200,7 @@ export interface TriggerCompileParams {
   instructions?: string;
   maxPages?: number;
   sourceIds?: string[];
+  resumeJobId?: string;
 }
 
 export class PageVersionConflictError extends Error {
@@ -281,6 +284,7 @@ export class KbService {
   readonly authService: AuthService;
   readonly storageManager: StorageManager;
   readonly indexer: SectionIndexer;
+  readonly embeddingService: EmbeddingService;
   readonly claimsService: ClaimsService;
   readonly jobQueue: JobQueue;
   readonly cache: TieredCache;
@@ -296,6 +300,7 @@ export class KbService {
     authService: AuthService;
     storageManager: StorageManager;
     indexer: SectionIndexer;
+    embeddingService?: EmbeddingService;
     claimsService: ClaimsService;
     jobQueue: JobQueue;
     cache?: TieredCache;
@@ -307,6 +312,18 @@ export class KbService {
     this.authService = deps.authService;
     this.storageManager = deps.storageManager;
     this.indexer = deps.indexer;
+    this.embeddingService =
+      deps.embeddingService ??
+      new EmbeddingService({
+        embeddingProvider: deps.config.embeddingProvider,
+        embeddingApiUrl: deps.config.embeddingApiUrl,
+        embeddingApiKey: deps.config.embeddingApiKey,
+        embeddingModel: deps.config.embeddingModel,
+        embeddingDimensions: deps.config.embeddingDimensions,
+        rerankApiUrl: deps.config.rerankApiUrl,
+        rerankApiKey: deps.config.rerankApiKey,
+        rerankModel: deps.config.rerankModel,
+      });
     this.claimsService = deps.claimsService;
     this.jobQueue = deps.jobQueue;
     this.cache =
@@ -317,6 +334,7 @@ export class KbService {
       });
     this.logger = deps.logger ?? createLogger(deps.config.logLevel);
     this.metrics = deps.metrics;
+    this.indexer.setEmbeddingService(this.embeddingService, this.logger);
   }
 
   async getKbVersionTag(kb: KnowledgeBase): Promise<string> {
@@ -3091,6 +3109,17 @@ export class KbService {
   ): Promise<CompileJob> {
     const resolved = await this.requireKbPermission(auth, kbId, "compile:run");
     const { kb } = resolved;
+    if (params.resumeJobId) {
+      const priorJob = await this.db.getCompileJob(params.resumeJobId);
+      if (!priorJob) {
+        throw notFound(`Compile job "${params.resumeJobId}" not found.`);
+      }
+      if (priorJob.kbId !== kb.id) {
+        throw badRequest(
+          `Compile job "${params.resumeJobId}" does not belong to knowledge base "${kb.id}".`,
+        );
+      }
+    }
     const now = new Date().toISOString();
     const job: CompileJob = {
       id: `job_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
@@ -3382,9 +3411,53 @@ export class KbService {
 
       const { descriptors, contentReaders } =
         await this.buildCompilerSourceCatalog(kb.id, sources);
+      const repoExplorer = await this.buildCompilerRepoExplorer(kb.id, sources);
 
-      let plannedPaths: string[] = [];
-      const completedPaths = new Set<string>();
+      const persistedOptions: Record<string, unknown> = {
+        ...(await this.db.getCompileJobOptions(job.id)),
+        ...params,
+      };
+      let resumedCheckpoint: CompileCheckpoint | null = null;
+      if (params.resumeJobId) {
+        const priorJob = await this.db.getCompileJob(params.resumeJobId);
+        if (!priorJob) {
+          throw new Error(
+            `Resume compile job "${params.resumeJobId}" not found.`,
+          );
+        }
+        if (priorJob.kbId !== kb.id) {
+          throw new Error(
+            `Resume compile job "${params.resumeJobId}" does not belong to knowledge base "${kb.id}".`,
+          );
+        }
+        const priorOptions = await this.db.getCompileJobOptions(
+          params.resumeJobId,
+        );
+        resumedCheckpoint = extractCompileCheckpoint(priorOptions);
+      }
+
+      let checkpointPlan: WikiPlan | undefined = resumedCheckpoint?.plan;
+      const checkpointCompletedPages = new Set<string>(
+        (resumedCheckpoint?.completedPages ?? []).map(normalizePagePath),
+      );
+      const saveCheckpoint = async (): Promise<void> => {
+        const checkpoint: CompileCheckpoint = {
+          ...(checkpointPlan ? { plan: checkpointPlan } : {}),
+          completedPages: Array.from(checkpointCompletedPages),
+        };
+        await this.db.saveCompileJobOptions(job.id, {
+          ...persistedOptions,
+          checkpoint,
+        });
+      };
+      if (checkpointPlan || checkpointCompletedPages.size > 0) {
+        await saveCheckpoint();
+      }
+
+      let plannedPaths: string[] = checkpointPlan
+        ? checkpointPlan.pages.map((p) => normalizePagePath(p.path))
+        : [];
+      const completedPaths = new Set<string>(checkpointCompletedPages);
       const producerActor = "okf-kb/compiler";
 
       const ports: WikiCompilerPorts = {
@@ -3397,6 +3470,8 @@ export class KbService {
           const fullText = await reader();
           return sliceSourceText(fullText, range);
         },
+        listRepoFiles: (input) => repoExplorer.listRepoFiles(input),
+        readRepoFile: (input) => repoExplorer.readRepoFile(input),
         listExistingPages: async () => {
           const paths = await listWikiConceptPaths(fsBackend, "/");
           return paths.map((p) => p.replace(/^\/+/u, ""));
@@ -3532,6 +3607,20 @@ export class KbService {
         maxPages: params.maxPages,
         ...(mergedInstructions ? { instructions: mergedInstructions } : {}),
         anthropicApiKey: this.config.anthropicApiKey,
+        ...(checkpointPlan ? { initialPlan: checkpointPlan } : {}),
+        ...(checkpointCompletedPages.size > 0
+          ? { completedPagePaths: Array.from(checkpointCompletedPages) }
+          : {}),
+        onPlanCreated: async (plan) => {
+          checkpointPlan = plan;
+          await saveCheckpoint();
+        },
+        onPageCompleted: async (outcome) => {
+          if (outcome.status === "completed") {
+            checkpointCompletedPages.add(normalizePagePath(outcome.path));
+            await saveCheckpoint();
+          }
+        },
         onProgress: async (progress) => {
           const pct =
             progress.phase === "planning"
@@ -3751,6 +3840,227 @@ export class KbService {
     };
   }
 
+  private async buildCompilerRepoExplorer(
+    kbId: string,
+    sources: readonly DataSource[],
+  ): Promise<{
+    listRepoFiles: NonNullable<WikiCompilerPorts["listRepoFiles"]>;
+    readRepoFile: NonNullable<WikiCompilerPorts["readRepoFile"]>;
+  }> {
+    interface ResolvedGitRepo {
+      sourceId: string;
+      canonicalRoot: string;
+      files: Array<{ path: string; bytes?: number }>;
+    }
+
+    const repos: ResolvedGitRepo[] = [];
+    for (const source of sources) {
+      if (source.status !== "ready" || source.type !== "git") continue;
+      let rawRoot =
+        typeof source.metadata.repoRoot === "string"
+          ? source.metadata.repoRoot
+          : undefined;
+      if (!rawRoot) {
+        const stored = await this.storageManager.readSourceDocument(
+          kbId,
+          source.id,
+        );
+        rawRoot = stored?.repoRoot;
+      }
+      if (!rawRoot) continue;
+      const canonicalRoot = await realpath(rawRoot).catch(() => null);
+      if (!canonicalRoot) continue;
+
+      let files: Array<{ path: string; bytes?: number }> = [];
+      if (Array.isArray(source.metadata.fileManifest)) {
+        for (const item of source.metadata.fileManifest) {
+          if (typeof item !== "object" || item === null) continue;
+          const record = item as Record<string, unknown>;
+          if (typeof record.path !== "string") continue;
+          const clean = sanitizeRepoRelativePath(record.path);
+          if (!clean) continue;
+          files.push({
+            path: clean,
+            ...(typeof record.bytes === "number"
+              ? { bytes: record.bytes }
+              : {}),
+          });
+        }
+      } else if (Array.isArray(source.metadata.files)) {
+        for (const item of source.metadata.files) {
+          if (typeof item !== "string") continue;
+          const clean = sanitizeRepoRelativePath(item);
+          if (clean) files.push({ path: clean });
+        }
+      } else {
+        files = await walkRepoFilesSafe(canonicalRoot, this.config.maxGitFiles);
+      }
+
+      repos.push({ sourceId: source.id, canonicalRoot, files });
+    }
+
+    const selectRepos = (sourceId?: string): ResolvedGitRepo[] => {
+      if (!sourceId) return repos;
+      const cleanId = sourceId.trim();
+      const matched = repos.filter(
+        (repo) =>
+          repo.sourceId === cleanId || cleanId.startsWith(`${repo.sourceId}::`),
+      );
+      if (matched.length === 0) {
+        throw new Error(`Git repository source not found: ${sourceId}`);
+      }
+      return matched;
+    };
+
+    return {
+      listRepoFiles: async (input = {}) => {
+        const targetRepos = selectRepos(input.sourceId);
+        const dirFilter =
+          input.dir !== undefined && input.dir.trim().length > 0
+            ? assertSafeRepoDir(input.dir)
+            : undefined;
+        const patternMatcher =
+          input.pattern !== undefined && input.pattern.trim().length > 0
+            ? buildRepoPatternMatcher(input.pattern.trim())
+            : undefined;
+        const limit = Math.min(
+          500,
+          Math.max(1, Math.floor(input.limit ?? 200)),
+        );
+
+        const matched: Array<{
+          sourceId: string;
+          path: string;
+          bytes?: number;
+        }> = [];
+        for (const repo of targetRepos) {
+          for (const entry of repo.files) {
+            if (
+              dirFilter &&
+              entry.path !== dirFilter &&
+              !entry.path.startsWith(`${dirFilter}/`)
+            ) {
+              continue;
+            }
+            if (patternMatcher && !patternMatcher(entry.path)) {
+              continue;
+            }
+            matched.push({
+              sourceId: repo.sourceId,
+              path: entry.path,
+              ...(entry.bytes !== undefined ? { bytes: entry.bytes } : {}),
+            });
+          }
+        }
+
+        const total = matched.length;
+        return {
+          files: matched.slice(0, limit),
+          total,
+          truncated: total > limit,
+        };
+      },
+
+      readRepoFile: async (input) => {
+        const cleanPath = assertSafeRepoRelativePath(input.path);
+        const targetRepos = selectRepos(input.sourceId);
+        if (targetRepos.length === 0) {
+          throw new Error("No ingested Git repositories available for KB.");
+        }
+
+        let resolvedTarget: {
+          sourceId: string;
+          realPath: string;
+        } | null = null;
+        let lastSecurityError: Error | null = null;
+
+        for (const repo of targetRepos) {
+          const candidateAbs = path.resolve(repo.canonicalRoot, cleanPath);
+          if (
+            candidateAbs !== repo.canonicalRoot &&
+            !candidateAbs.startsWith(`${repo.canonicalRoot}${path.sep}`)
+          ) {
+            lastSecurityError = new Error(
+              `Path traversal rejected: ${input.path}`,
+            );
+            continue;
+          }
+          const realTarget = await realpath(candidateAbs).catch(() => null);
+          if (!realTarget) continue;
+          if (!realTarget.startsWith(`${repo.canonicalRoot}${path.sep}`)) {
+            lastSecurityError = new Error(
+              `Symlink escapes repository root: ${input.path}`,
+            );
+            continue;
+          }
+          const relativeReal = path
+            .relative(repo.canonicalRoot, realTarget)
+            .replaceAll("\\", "/");
+          if (!sanitizeRepoRelativePath(relativeReal)) {
+            lastSecurityError = new Error(
+              `Forbidden repository path rejected: ${input.path}`,
+            );
+            continue;
+          }
+          const info = await stat(realTarget).catch(() => null);
+          if (!info?.isFile()) continue;
+          resolvedTarget = { sourceId: repo.sourceId, realPath: realTarget };
+          break;
+        }
+
+        if (!resolvedTarget) {
+          if (lastSecurityError) throw lastSecurityError;
+          throw new Error(`Repository file not found: ${cleanPath}`);
+        }
+
+        const text = await Bun.file(resolvedTarget.realPath).text();
+        const lines = text.length === 0 ? [] : text.split(/\r?\n/u);
+        const totalLines = lines.length;
+        if (totalLines === 0) {
+          return {
+            sourceId: resolvedTarget.sourceId,
+            path: cleanPath,
+            content: "",
+            totalLines: 0,
+            startLine: 1,
+            endLine: 0,
+          };
+        }
+
+        const startLine = Math.max(1, Math.floor(input.startLine ?? 1));
+        if (startLine > totalLines) {
+          return {
+            sourceId: resolvedTarget.sourceId,
+            path: cleanPath,
+            content: "",
+            totalLines,
+            startLine,
+            endLine: totalLines,
+          };
+        }
+
+        const requestedEnd =
+          input.endLine !== undefined
+            ? Math.floor(input.endLine)
+            : startLine + 199;
+        const endLine = Math.min(
+          totalLines,
+          startLine + 399,
+          Math.max(startLine, requestedEnd),
+        );
+
+        return {
+          sourceId: resolvedTarget.sourceId,
+          path: cleanPath,
+          content: lines.slice(startLine - 1, endLine).join("\n"),
+          totalLines,
+          startLine,
+          endLine,
+        };
+      },
+    };
+  }
+
   private async buildCompilerSourceCatalog(
     kbId: string,
     sources: readonly DataSource[],
@@ -3911,6 +4221,10 @@ export class KbService {
           p: params.paths ?? [],
           l: params.limit ?? null,
           m: mode,
+          e:
+            mode === "hybrid" && this.embeddingService.isEnabled()
+              ? `${this.embeddingService.getModelId()}:${this.embeddingService.isRerankEnabled()}`
+              : "off",
         }),
       )
       .digest("hex")
@@ -4522,7 +4836,7 @@ export class KbService {
             ? extractedPaths.slice(0, RETRIEVAL_LIMITS.sourcePathHints)
             : undefined,
         limit: RETRIEVAL_LIMITS.searchResults,
-        mode: "bm25",
+        mode: this.embeddingService.isEnabled() ? "hybrid" : "bm25",
         kbNameById,
       });
 
@@ -5660,7 +5974,8 @@ export function normalizePagePath(rawPath: string): string {
 }
 
 function normalizeSearchMode(mode: SearchParams["mode"]): KbSearchMode {
-  return mode === "exact" ? "exact" : "bm25";
+  if (mode === "exact" || mode === "hybrid") return mode;
+  return "bm25";
 }
 
 function slugify(value: string, fallback: string): string {
@@ -5818,6 +6133,187 @@ async function appendKbLogEntry(
   const prefix = existing.endsWith("\n") ? existing : `${existing}\n`;
   const line = `- **${entry.at}** \`[${entry.action}]\` ${entry.summary}\n`;
   await fsBackend.write(logPath, `${prefix}${line}`);
+}
+
+interface CompileCheckpoint {
+  plan?: WikiPlan;
+  completedPages?: string[];
+}
+
+function extractCompileCheckpoint(
+  options: Record<string, unknown>,
+): CompileCheckpoint | null {
+  const raw = options.checkpoint;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const record = raw as Record<string, unknown>;
+  let plan: WikiPlan | undefined;
+  if (
+    typeof record.plan === "object" &&
+    record.plan !== null &&
+    !Array.isArray(record.plan)
+  ) {
+    const planRecord = record.plan as Record<string, unknown>;
+    if (Array.isArray(planRecord.pages)) {
+      const pages = planRecord.pages.flatMap((entry) => {
+        if (
+          typeof entry !== "object" ||
+          entry === null ||
+          Array.isArray(entry)
+        ) {
+          return [];
+        }
+        const item = entry as Record<string, unknown>;
+        if (typeof item.path !== "string" || typeof item.title !== "string") {
+          return [];
+        }
+        return [
+          {
+            path: item.path,
+            title: item.title,
+            ...(typeof item.type === "string" ? { type: item.type } : {}),
+            purpose: typeof item.purpose === "string" ? item.purpose : "",
+            ...(Array.isArray(item.seedSourceIds)
+              ? {
+                  seedSourceIds: item.seedSourceIds.filter(
+                    (id): id is string => typeof id === "string",
+                  ),
+                }
+              : {}),
+            ...(Array.isArray(item.relatedPages)
+              ? {
+                  relatedPages: item.relatedPages.filter(
+                    (p): p is string => typeof p === "string",
+                  ),
+                }
+              : {}),
+            ...(Array.isArray(item.instructions)
+              ? {
+                  instructions: item.instructions.filter(
+                    (line): line is string => typeof line === "string",
+                  ),
+                }
+              : {}),
+          },
+        ];
+      });
+      plan = {
+        ...(typeof planRecord.summary === "string"
+          ? { summary: planRecord.summary }
+          : {}),
+        pages,
+      };
+    }
+  }
+  const completedPages = Array.isArray(record.completedPages)
+    ? record.completedPages.filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0,
+      )
+    : undefined;
+  if (!plan && (!completedPages || completedPages.length === 0)) {
+    return null;
+  }
+  return {
+    ...(plan ? { plan } : {}),
+    ...(completedPages ? { completedPages } : {}),
+  };
+}
+
+const FORBIDDEN_REPO_SEGMENTS = new Set([".git", "node_modules", "..", "."]);
+
+function sanitizeRepoRelativePath(rawPath: string): string | null {
+  if (!rawPath || rawPath.includes("\0")) return null;
+  const normalized = rawPath.trim().replaceAll("\\", "/");
+  if (
+    !normalized ||
+    normalized.startsWith("/") ||
+    /^[a-zA-Z]:/u.test(normalized)
+  ) {
+    return null;
+  }
+  const stripped = normalized.replace(/^(?:\.\/)+/u, "").replace(/\/+$/u, "");
+  if (!stripped) return null;
+  const segments = stripped.split("/");
+  if (segments.some((seg) => !seg || FORBIDDEN_REPO_SEGMENTS.has(seg))) {
+    return null;
+  }
+  return segments.join("/");
+}
+
+function assertSafeRepoRelativePath(rawPath: string): string {
+  const clean = sanitizeRepoRelativePath(rawPath);
+  if (!clean) {
+    throw new Error(`Invalid or forbidden repository path: ${rawPath}`);
+  }
+  return clean;
+}
+
+function assertSafeRepoDir(rawDir: string): string {
+  const trimmed = rawDir
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/^\/+/u, "")
+    .replace(/\/+$/u, "");
+  if (!trimmed || trimmed === ".") return "";
+  return assertSafeRepoRelativePath(trimmed);
+}
+
+function buildRepoPatternMatcher(
+  pattern: string,
+): (filePath: string) => boolean {
+  const hasGlob = pattern.includes("*") || pattern.includes("?");
+  if (!hasGlob) {
+    const needle = pattern.toLowerCase();
+    return (filePath) => filePath.toLowerCase().includes(needle);
+  }
+  const regexSource = pattern
+    .replaceAll("\\", "/")
+    .replace(/[.+^${}()|[\]\\]/gu, "\\$&")
+    .replace(/\*\*/gu, "\0")
+    .replace(/\*/gu, "[^/]*")
+    .replace(/\?/gu, "[^/]")
+    .replaceAll("\0", ".*");
+  const regex = new RegExp(`^${regexSource}$`, "iu");
+  const matchBasename = !pattern.includes("/");
+  return (filePath) =>
+    regex.test(filePath) ||
+    (matchBasename && regex.test(path.posix.basename(filePath)));
+}
+
+async function walkRepoFilesSafe(
+  canonicalRoot: string,
+  maxFiles: number,
+): Promise<Array<{ path: string; bytes: number }>> {
+  const results: Array<{ path: string; bytes: number }> = [];
+
+  async function walk(currentDir: string, prefix: string): Promise<void> {
+    if (results.length >= maxFiles) return;
+    const entries = await readdir(currentDir, { withFileTypes: true }).catch(
+      () => [],
+    );
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (results.length >= maxFiles) break;
+      if (entry.isSymbolicLink()) continue;
+      if (FORBIDDEN_REPO_SEGMENTS.has(entry.name)) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const abs = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith(".")) continue;
+        await walk(abs, rel);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const info = await stat(abs).catch(() => null);
+      if (!info || info.size === 0 || info.size > 512 * 1024) continue;
+      results.push({ path: rel, bytes: info.size });
+    }
+  }
+
+  await walk(canonicalRoot, "");
+  return results;
 }
 
 function sliceSourceText(content: string, range?: SourceReadRange): string {
