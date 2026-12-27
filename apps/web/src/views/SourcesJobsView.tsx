@@ -595,14 +595,12 @@ export function SourcesJobsView({
 
   const sourceStats = useMemo(() => {
     let readyCount = 0;
-    let totalChunks = 0;
     let totalChars = 0;
     for (const src of sources) {
       if (src.status === "ready") readyCount += 1;
-      totalChunks += getNumericMeta(src, "chunkCount");
       totalChars += getNumericMeta(src, "char_count");
     }
-    return { readyCount, totalChunks, totalChars };
+    return { readyCount, totalChars };
   }, [sources]);
 
   const sourceMap = useMemo(() => buildSourceDisplayMap(sources), [sources]);
@@ -1014,11 +1012,11 @@ export function SourcesJobsView({
         {uploadProgress
           ? `正在上传 (${uploadProgress.current}/${uploadProgress.total})：${uploadProgress.filename}`
           : submitting
-            ? "正在上传并自动解析文档切片..."
+            ? "正在上传并自动解析文档内容..."
             : "拖拽 PDF、Word、Excel、PPT、Markdown 或源码文件到此处"}
       </div>
       <span className="text-[12px] text-[#6B7280]">
-        支持 .pdf / .docx / .xlsx / .pptx / .md / 常见源码，自动结构化分块
+        支持 .pdf / .docx / .xlsx / .pptx / .md / 常见源码，自动解析原文结构
       </span>
       <Button
         variant="outline"
@@ -1958,7 +1956,7 @@ export function SourcesJobsView({
           count={sources.length}
           meta={
             <span className="text-[12px] text-[#6B7280]">
-              {kb.name} · 支持拖拽上传、分块预览与多渠道解析
+              {kb.name} · 支持拖拽上传、原文预览与多渠道解析
             </span>
           }
           actions={
@@ -2129,11 +2127,10 @@ export function SourcesJobsView({
                         )}
                         aria-hidden="true"
                       />
-                      就绪 {sourceStats.readyCount}/{sources.length}
+                      已就绪资料 {sourceStats.readyCount}/{sources.length}
                     </span>
-                    {sourceStats.totalChunks > 0 && (
+                    {sourceStats.totalChars > 0 && (
                       <span className="max-[1080px]:hidden">
-                        {sourceStats.totalChunks} 分块 ·{" "}
                         {formatCompactCharCount(sourceStats.totalChars)}
                       </span>
                     )}
@@ -2243,7 +2240,7 @@ export function SourcesJobsView({
                   </TableHead>
                   <TableHead>资料名称</TableHead>
                   <TableHead className="w-[104px]">来源渠道</TableHead>
-                  <TableHead className="w-[152px]">切片与规模</TableHead>
+                  <TableHead className="w-[152px]">原文规模</TableHead>
                   <TableHead className="w-[96px]">解析状态</TableHead>
                   <TableHead className="w-[112px]">最近更新</TableHead>
                   <TableHead className="w-[56px] pr-6 text-right">
@@ -2336,11 +2333,13 @@ export function SourcesJobsView({
                             <strong className="font-medium text-[#0F0F10]">
                               {chunkCount}
                             </strong>{" "}
-                            分块
+                            段原文
                             {charCount > 0
                               ? ` · ${formatCompactCharCount(charCount)}`
                               : ""}
                           </span>
+                        ) : charCount > 0 ? (
+                          <span>{formatCompactCharCount(charCount)}</span>
                         ) : (
                           <span className="text-[#9CA3AF]">—</span>
                         )}
@@ -2393,7 +2392,7 @@ export function SourcesJobsView({
                                 onSelect={() => openChunkDrawer(src)}
                               >
                                 <FileSearch size={13} aria-hidden="true" />
-                                查看切片详情
+                                查看原文
                               </DropdownMenuItem>
                               {canWriteSource && (
                                 <>
@@ -2615,7 +2614,7 @@ export function SourcesJobsView({
             确认移除资料「{pendingDeleteSource?.name ?? ""}」？
           </AlertDialogTitle>
           <AlertDialogDescription>
-            将从「{kb.name}」中永久移除该原始资料及其全部解析分块。
+            将从「{kb.name}」中永久移除该原始资料及其全部解析原文。
           </AlertDialogDescription>
           <div className="flex justify-end gap-2">
             <AlertDialogClose>取消</AlertDialogClose>
@@ -2643,7 +2642,7 @@ export function SourcesJobsView({
           </AlertDialogTitle>
           <AlertDialogDescription>
             将从「{kb.name}」中永久移除所选的 {selectedSourceIds.size}{" "}
-            份原始资料及其全部解析分块，该操作不可恢复。
+            份原始资料及其全部解析原文，该操作不可恢复。
           </AlertDialogDescription>
           <div className="flex justify-end gap-2">
             <AlertDialogClose>取消</AlertDialogClose>

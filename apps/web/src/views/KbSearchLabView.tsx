@@ -999,7 +999,7 @@ export function KbSearchLabView({
                                           onClick={() =>
                                             openEvidenceSource(ev.resource)
                                           }
-                                          title={`点击预览原始切片：${ev.resource}`}
+                                          title={`点击查看原文：${ev.resource}`}
                                           className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#b8d4ff] bg-[#E6F0FF]/45 px-2 py-0.5 text-[11.5px] text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
                                         >
                                           <FileText

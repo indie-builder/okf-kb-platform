@@ -637,7 +637,7 @@ export function KnowledgeBaseDetailView({
 
             <PageSettingRow
               label="知识库类型"
-              description="决定默认编译偏好；混合库同时支持文档切片与源码符号溯源。"
+              description="决定默认编译偏好；混合库同时支持文档原文与源码符号溯源。"
             >
               <Select
                 items={MODE_ITEMS}

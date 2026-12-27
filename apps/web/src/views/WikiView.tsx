@@ -1674,7 +1674,7 @@ export function WikiView({
                               key={ref}
                               type="button"
                               onClick={() => openEvidenceSource(ref)}
-                              title={`点击预览原始切片：${ref}`}
+                              title={`点击查看原文：${ref}`}
                               className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-[#b8d4ff] bg-[#E6F0FF]/45 px-1.5 py-0.5 text-[11px] text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
                             >
                               <FileText

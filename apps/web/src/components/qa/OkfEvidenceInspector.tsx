@@ -306,7 +306,7 @@ export function OkfEvidenceInspector({
         ) : !activeCitation ? (
           <div className="px-6 py-12 text-center text-xs leading-relaxed text-[#9CA3AF]">
             点击回答中的上标引用（如 [1]）或底部引用来源，即可在此核验完整 OKF
-            章节、Grounded Claims 与原始资料切片。
+            章节、Grounded Claims 与原始资料。
           </div>
         ) : (
           <div className="flex flex-col">

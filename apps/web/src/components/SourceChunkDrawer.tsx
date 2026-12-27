@@ -157,8 +157,8 @@ function formatChunkLocation(chunk: SourceChunkItem): string | null {
   const lines = chunk.metadata?.loc?.lines;
   if (lines && typeof lines.from === "number" && typeof lines.to === "number") {
     return lines.from === lines.to
-      ? `第 ${lines.from} 行`
-      : `第 ${lines.from}–${lines.to} 行`;
+      ? `L${lines.from}`
+      : `L${lines.from}–L${lines.to}`;
   }
   const pageNum = chunk.metadata?.pageNumber ?? chunk.metadata?.loc?.pageNumber;
   if (typeof pageNum === "number" && pageNum > 0) {
@@ -359,7 +359,7 @@ export function SourceChunkDrawer({
         }
       } catch (err) {
         if (isStale()) return;
-        setError(err instanceof Error ? err.message : "加载原始资料切片失败");
+        setError(err instanceof Error ? err.message : "加载原文失败");
         setChunks([]);
         setPagination(null);
       } finally {
@@ -474,7 +474,7 @@ export function SourceChunkDrawer({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <DrawerTitle className="truncate text-[14.5px] font-semibold text-[#0F0F10]">
-                  {source?.name ?? sourceId ?? "原始资料切片"}
+                  {source?.name ?? sourceId ?? "原文预览"}
                 </DrawerTitle>
                 {source && source.status !== "ready" && (
                   <Badge
@@ -501,7 +501,7 @@ export function SourceChunkDrawer({
                     {getNumericMeta(source, "chunkCount") ||
                       pagination?.total ||
                       0}{" "}
-                    分块
+                    段原文
                     {getNumericMeta(source, "char_count") > 0
                       ? ` · ${formatCompactCharCount(getNumericMeta(source, "char_count"))}`
                       : ""}
@@ -537,7 +537,7 @@ export function SourceChunkDrawer({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="关闭资料切片预览抽屉"
+                  aria-label="关闭原文预览抽屉"
                   className="text-[#6B7280] hover:text-[#0F0F10]"
                 />
               }
@@ -570,13 +570,13 @@ export function SourceChunkDrawer({
                 aria-hidden="true"
               />
               <Input
-                aria-label="搜索切片正文内容"
+                aria-label="搜索原文内容"
                 className="h-7 text-[12.5px]"
                 value={queryInput}
                 onValueChange={scheduleSearch}
-                placeholder="输入关键词即时检索分块..."
+                placeholder="搜索原文内容..."
               />
-              <InputClear aria-label="清空切片搜索">
+              <InputClear aria-label="清空原文搜索">
                 <X size={11} aria-hidden="true" />
               </InputClear>
             </InputGroup>
@@ -585,15 +585,15 @@ export function SourceChunkDrawer({
           <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-[#6B7280]">
             {pagination
               ? appliedQuery
-                ? `命中 ${pagination.total} 个分块`
-                : `共 ${pagination.total} 个分块`
+                ? `命中 ${pagination.total} 段原文`
+                : `共 ${pagination.total} 段原文`
               : ""}
           </span>
         </div>
 
         {highlightMissed && highlightLines && !loading && !error && (
           <div className="shrink-0 border-b border-[#FCD99B]/60 bg-[#FFF7E6] px-5 py-2 text-[12px] text-[#9A4A00]">
-            未在前 400 个分块内定位到第 L{highlightLines.from}
+            未在前 400 段原文内定位到第 L{highlightLines.from}
             {highlightLines.to !== highlightLines.from
               ? `-L${highlightLines.to}`
               : ""}{" "}
@@ -648,8 +648,8 @@ export function SourceChunkDrawer({
               <Layers size={22} className="text-[#9CA3AF]" aria-hidden="true" />
               <div className="text-[13.5px] font-medium text-[#0F0F10]">
                 {appliedQuery
-                  ? `未找到包含「${appliedQuery}」的切片`
-                  : "该资料暂无已解析切片"}
+                  ? `未找到包含「${appliedQuery}」的原文段落`
+                  : "暂无原文内容"}
               </div>
               {appliedQuery && sourceId && (
                 <Button
@@ -686,14 +686,16 @@ export function SourceChunkDrawer({
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
                         <span className="font-mono font-semibold tabular-nums text-[#1B5FD6]">
-                          #{chunk.chunkIndex + 1}
+                          段落 #{chunk.chunkIndex + 1}
                         </span>
                         {locLabel && (
-                          <span className="text-[#6B7280]">{locLabel}</span>
+                          <span className="tabular-nums text-[#6B7280]">
+                            {locLabel}
+                          </span>
                         )}
                         {highlighted && (
                           <span className="rounded-md bg-[#E6F0FF] px-1.5 py-0.5 text-[11px] font-medium text-[#1B5FD6]">
-                            引用定位
+                            命中引用行范围
                           </span>
                         )}
                       </div>
@@ -704,7 +706,7 @@ export function SourceChunkDrawer({
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`复制分块 #${chunk.chunkIndex + 1}`}
+                          aria-label={`复制段落 #${chunk.chunkIndex + 1}`}
                           className={cn(
                             "size-6 text-[#6B7280] transition-opacity duration-150 hover:text-[#0F0F10]",
                             isCopied
@@ -742,10 +744,10 @@ export function SourceChunkDrawer({
           <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#EAECEF] bg-[#FAFAFB] px-5 py-2.5">
             <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
               第 {page} / {pagination.totalPages} 页 · 共 {pagination.total}{" "}
-              个分块
+              段原文
             </span>
             <Pagination
-              aria-label="切片分页导航"
+              aria-label="原文分页导航"
               page={pagination.page}
               pageCount={pagination.totalPages}
               onPageChange={(next) => {
