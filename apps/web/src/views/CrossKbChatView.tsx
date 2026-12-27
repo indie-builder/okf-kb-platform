@@ -41,10 +41,10 @@ import {
   Suggestions,
   Tool,
   ToolContent,
-  type ToolExecutionState,
   ToolHeader,
   ToolInput,
   ToolOutput,
+  type ToolPart,
 } from "@/components/ai-elements";
 import { PageHeader, PageShell } from "@/components/layout/PageShell";
 import { ProvenanceDrawer } from "@/components/ProvenanceDrawer";
@@ -160,7 +160,7 @@ function extractMode(
   return null;
 }
 
-function normalizeToolState(state: string): ToolExecutionState {
+function normalizeToolState(state: string): ToolPart["state"] {
   if (state === "output-available") return "output-available";
   if (state === "output-error") return "output-error";
   if (state === "input-available") return "input-available";
@@ -233,6 +233,7 @@ export function CrossKbChatView({
     () =>
       new DefaultChatTransport<OkfChatUIMessage>({
         api: chatApiUrl,
+        credentials: "include",
         headers: () => getChatEndpointConfig(configRef.current).headers,
         body: () => requestBodyRef.current,
       }),
@@ -581,7 +582,7 @@ export function CrossKbChatView({
                   if (msg.role === "user") {
                     return (
                       <Message key={msg.id} from="user">
-                        <MessageContent from="user">
+                        <MessageContent>
                           <p className="m-0 whitespace-pre-wrap text-[14px]">
                             {textContent}
                           </p>
@@ -592,7 +593,7 @@ export function CrossKbChatView({
 
                   return (
                     <Message key={msg.id} from="assistant">
-                      <MessageContent from="assistant">
+                      <MessageContent>
                         <div className="flex items-center gap-2">
                           <span className="inline-flex size-5 items-center justify-center rounded-md bg-[#E6F0FF] text-[#256FE8]">
                             <Bot size={13} aria-hidden="true" />
@@ -627,47 +628,48 @@ export function CrossKbChatView({
 
                         {toolParts.length > 0 && (
                           <div className="flex flex-col gap-1.5">
-                            {toolParts.map((part) => (
-                              <Tool key={part.toolCallId}>
-                                <ToolHeader
-                                  toolName={part.toolName}
-                                  state={normalizeToolState(part.state)}
-                                  summary={extractToolSummary(
-                                    part.state === "output-available"
-                                      ? part.output
-                                      : undefined,
-                                    part.input,
-                                  )}
-                                />
-                                <ToolContent>
-                                  <ToolInput input={part.input} />
-                                  <ToolOutput
-                                    output={
-                                      part.state === "output-available"
-                                        ? part.output
-                                        : undefined
-                                    }
-                                    errorText={
-                                      part.state === "output-error"
-                                        ? part.errorText
-                                        : undefined
+                            {toolParts.map((part) => {
+                              const summary = extractToolSummary(
+                                part.state === "output-available"
+                                  ? part.output
+                                  : undefined,
+                                part.input,
+                              );
+                              return (
+                                <Tool key={part.toolCallId}>
+                                  <ToolHeader
+                                    type="dynamic-tool"
+                                    toolName={part.toolName}
+                                    state={normalizeToolState(part.state)}
+                                    title={
+                                      summary
+                                        ? `${part.toolName} · ${summary}`
+                                        : part.toolName
                                     }
                                   />
-                                </ToolContent>
-                              </Tool>
-                            ))}
+                                  <ToolContent>
+                                    <ToolInput input={part.input} />
+                                    <ToolOutput
+                                      output={
+                                        part.state === "output-available"
+                                          ? part.output
+                                          : undefined
+                                      }
+                                      errorText={
+                                        part.state === "output-error"
+                                          ? part.errorText
+                                          : undefined
+                                      }
+                                    />
+                                  </ToolContent>
+                                </Tool>
+                              );
+                            })}
                           </div>
                         )}
 
                         {textContent ? (
-                          <MessageResponse
-                            onNavigateWiki={(page, section) => {
-                              const fallbackKb = selectedKbIds[0] ?? kbs[0]?.id;
-                              if (fallbackKb) {
-                                onJumpToCitation(fallbackKb, page, section);
-                              }
-                            }}
-                          >
+                          <MessageResponse isAnimating={isStreamingMsg}>
                             {textContent}
                           </MessageResponse>
                         ) : isStreamingMsg ? (
@@ -683,13 +685,18 @@ export function CrossKbChatView({
                               {citations.map((cit) => (
                                 <Source
                                   key={cit.ref}
+                                  href={`#${cit.ref}`}
                                   title={cit.title ?? cit.page}
-                                  section={cit.section}
-                                  excerpt={cit.excerpt}
-                                  onClick={() =>
-                                    void openCitationProvenance(cit)
-                                  }
-                                />
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    void openCitationProvenance(cit);
+                                  }}
+                                >
+                                  <span className="truncate font-medium">
+                                    {cit.title ?? cit.page}
+                                    {cit.section ? ` § ${cit.section}` : ""}
+                                  </span>
+                                </Source>
                               ))}
                             </SourcesContent>
                           </Sources>
@@ -740,12 +747,11 @@ export function CrossKbChatView({
           </Conversation>
 
           <div className="px-6 pt-2 pb-5 max-[860px]:px-4">
-            <PromptInput onSubmit={() => handleSubmitText(input)}>
+            <PromptInput onSubmit={(msg) => handleSubmitText(msg.text)}>
               <PromptInputTextarea
                 value={input}
-                onValueChange={setInput}
-                onSubmit={() => handleSubmitText(input)}
-                ariaLabel="向跨库智能问答 Agent 提问"
+                onChange={(event) => setInput(event.target.value)}
+                aria-label="向跨库智能问答 Agent 提问"
                 disabled={isBusy}
               />
               <PromptInputFooter>

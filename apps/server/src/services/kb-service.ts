@@ -54,6 +54,7 @@ import type {
   CreateApiKeyInput,
   CreateKnowledgeBaseInput,
   CreateWorkspaceInput,
+  CreateWorkspaceInvitationInput,
   DataSource,
   DataSourceType,
   GroundingIssue,
@@ -73,9 +74,13 @@ import type {
   PageClaims,
   PageDiff,
   PageRevision,
+  Permission,
   RbacRole,
+  TransferOwnershipInput,
   UpdateKnowledgeBaseInput,
+  UpdateWorkspaceInput,
   Workspace,
+  WorkspaceInvitation,
   WorkspaceMember,
 } from "@okf-kb/shared";
 import type { ServerConfig } from "../config.js";
@@ -99,17 +104,50 @@ import {
 import type { SectionIndexer } from "../rag/indexer.js";
 import { splitSourceText } from "../rag/splitter.js";
 import {
-  assertRole,
-  assertWorkspaceAccess,
   type AuthContext,
+  type AuthPrincipal,
   type AuthService,
+  authContextToPrincipal,
+  DEFAULT_OWNER_USER_ID,
+  type ResolvedKbPermissions,
+  type ResolvedWorkspacePermissions,
 } from "./auth.js";
 import type {
   ClaimsService,
   InspectedPageClaimsEntry,
 } from "./claims-service.js";
-import { badRequest, conflict, errorMessage, notFound } from "./errors.js";
+import {
+  badRequest,
+  conflict,
+  errorMessage,
+  forbidden,
+  notFound,
+} from "./errors.js";
+import {
+  canGrantPermissions,
+  canManageRole,
+  computeEffectivePermissions,
+  isRoleAtMost,
+} from "./permissions.js";
 import type { StorageManager } from "./storage-manager.js";
+
+export type AuthActor = AuthPrincipal | AuthContext;
+
+function toPrincipal(actor: AuthActor): AuthPrincipal {
+  if ("kind" in actor && typeof actor.kind === "string" && !("role" in actor)) {
+    return actor;
+  }
+  return authContextToPrincipal(actor);
+}
+
+const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const ROLE_TO_KB_PERMISSION: Record<RbacRole, Permission> = {
+  viewer: "kb:read",
+  editor: "kb:update",
+  admin: "kb:delete",
+  owner: "workspace:delete",
+};
 
 export interface IngestSourceParams {
   type: DataSourceType;
@@ -244,11 +282,11 @@ export class KbService {
   }
 
   async computeKbEtag(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     ...qualifiers: readonly string[]
   ): Promise<{ kb: KnowledgeBase; versionTag: string; etag: string }> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
     const versionTag = await this.getKbVersionTag(kb);
     const etag = makeStrongEtag(kb.id, versionTag, ...qualifiers);
     return { kb, versionTag, etag };
@@ -259,47 +297,59 @@ export class KbService {
   }
 
   private async recordAudit(
-    auth: AuthContext,
+    auth: AuthActor,
     workspaceId: string,
     action: string,
     resourceType: string,
     resourceId: string | null,
     metadata: Record<string, unknown> = {},
+    resolved?: ResolvedWorkspacePermissions,
   ): Promise<void> {
+    const principal = toPrincipal(auth);
     const traceCtx = getRequestContext();
+    const actorRole: RbacRole =
+      resolved?.role ??
+      principal.scopedRole ??
+      (principal.systemRole === "platform_admin" ? "owner" : "viewer");
+    const finalMetadata = resolved?.platformAdminOverride
+      ? { ...metadata, platformAdminOverride: true }
+      : metadata;
     const entry: AuditLogRecord = {
       id: `aud_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
       workspaceId,
-      actorKeyId: auth.apiKeyId ?? null,
-      actorRole: auth.role,
+      actorKeyId: principal.apiKeyId ?? null,
+      actorUserId: principal.userId ?? null,
+      actorEmail: principal.email ?? null,
+      authType: principal.kind,
+      actorRole,
       action,
       resourceType,
       resourceId,
-      requestId: auth.requestId ?? traceCtx?.requestId ?? null,
-      traceId: auth.traceId ?? traceCtx?.traceId ?? null,
-      metadata,
+      requestId: principal.requestId ?? traceCtx?.requestId ?? null,
+      traceId: principal.traceId ?? traceCtx?.traceId ?? null,
+      metadata: finalMetadata,
       createdAt: new Date().toISOString(),
     };
     await this.db.createAuditLog(entry);
   }
 
   async listAuditLogs(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     limit = 50,
   ): Promise<AuditLogRecord[]> {
-    assertWorkspaceAccess(auth, wsId, "admin");
+    await this.authService.assertWorkspacePermission(auth, wsId, "audit:read");
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
     return this.db.listAuditLogs(wsId, limit);
   }
 
   async listAuditLogsPaginated(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     query: ParsedPaginationQuery,
   ): Promise<{ logs: AuditLogRecord[]; pagination: PaginationMeta }> {
-    assertWorkspaceAccess(auth, wsId, "admin");
+    await this.authService.assertWorkspacePermission(auth, wsId, "audit:read");
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
 
@@ -327,6 +377,8 @@ export class KbService {
           entry.resourceType,
           entry.resourceId ?? "",
           entry.actorRole,
+          entry.actorEmail ?? "",
+          entry.authType ?? "",
           entry.requestId ?? "",
           entry.traceId ?? "",
         ].join(" "),
@@ -340,19 +392,47 @@ export class KbService {
     return { logs: items, pagination };
   }
 
-  // --- Workspaces & RBAC ---
-
-  async listWorkspaces(auth: AuthContext): Promise<Workspace[]> {
-    const all = await this.db.listWorkspaces();
-    if (auth.isGlobalDev) return all;
-    return all.filter((ws) => ws.id === auth.workspaceId);
+  async listWorkspaces(auth: AuthActor): Promise<Workspace[]> {
+    const principal = toPrincipal(auth);
+    if (
+      principal.kind === "dev_fallback" ||
+      principal.kind === "system" ||
+      principal.isGlobalDev ||
+      (principal.kind === "session" &&
+        principal.systemRole === "platform_admin")
+    ) {
+      return this.db.listWorkspaces();
+    }
+    if (principal.kind === "session") {
+      if (!principal.userId) return [];
+      const memberships = await this.db.listUserWorkspaces(principal.userId);
+      return memberships.map((item) => item.workspace);
+    }
+    if (!principal.scopedWorkspaceId) return [];
+    const workspace = await this.db.getWorkspace(principal.scopedWorkspaceId);
+    return workspace ? [workspace] : [];
   }
 
   async createWorkspace(
-    auth: AuthContext,
+    auth: AuthActor,
     input: CreateWorkspaceInput,
   ): Promise<Workspace> {
-    assertRole(auth, "admin");
+    const principal = toPrincipal(auth);
+    const allowed =
+      principal.kind === "dev_fallback" ||
+      principal.kind === "system" ||
+      principal.isGlobalDev ||
+      (principal.kind === "session" &&
+        (principal.systemRole === "platform_admin" ||
+          this.config.allowUserWorkspaceCreate));
+    if (!allowed) {
+      throw forbidden(
+        principal.kind === "api_key"
+          ? "Workspace-scoped API keys cannot create new workspaces."
+          : "Workspace creation is restricted to platform administrators.",
+      );
+    }
+
     const slug = input.slug ?? slugify(input.name, "workspace");
     const existing = await this.db.getWorkspaceBySlug(slug);
     if (existing) {
@@ -367,33 +447,157 @@ export class KbService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.db.createWorkspace(workspace);
-    await this.db.createWorkspaceMember({
+    const ownerMember: WorkspaceMember = {
       id: `mem_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
       workspaceId: workspace.id,
-      userId: `user_${auth.apiKeyId ?? "owner"}`,
-      email: "owner@okf-kb.local",
-      name: auth.actorName,
+      userId: principal.userId ?? DEFAULT_OWNER_USER_ID,
+      email: principal.email ?? "owner@okf-kb.local",
+      name: principal.actorName,
       role: "owner",
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    await this.db.createWorkspaceWithOwner(workspace, ownerMember);
     await this.recordAudit(
-      auth,
+      principal,
       workspace.id,
       "workspace.create",
       "workspace",
       workspace.id,
       { slug: workspace.slug, name: workspace.name },
+      {
+        role: "owner",
+        permissions: computeEffectivePermissions("owner", null),
+        platformAdminOverride: false,
+      },
     );
     return workspace;
   }
 
+  async updateWorkspace(
+    auth: AuthActor,
+    wsId: string,
+    input: UpdateWorkspaceInput,
+  ): Promise<Workspace> {
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "workspace:update",
+    );
+    const updated = await this.db.updateWorkspace(wsId, {
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.description !== undefined
+        ? { description: input.description }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    if (!updated) throw notFound(`Workspace "${wsId}" not found.`);
+    await this.recordAudit(
+      auth,
+      wsId,
+      "workspace.update",
+      "workspace",
+      wsId,
+      { fields: Object.keys(input) },
+      resolved,
+    );
+    return updated;
+  }
+
+  async deleteWorkspace(auth: AuthActor, wsId: string): Promise<void> {
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "workspace:delete",
+    );
+    const workspace = await this.db.getWorkspace(wsId);
+    if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+
+    const kbs = await this.db.listKnowledgeBases(wsId);
+    for (const kb of kbs) {
+      await this.db.deleteKbSections(kb.id);
+      await this.storageManager.removeKbStorage(kb.id);
+    }
+
+    const deleted = await this.db.deleteWorkspace(wsId);
+    if (!deleted) throw notFound(`Workspace "${wsId}" not found.`);
+
+    const principal = toPrincipal(auth);
+    this.logger.info("workspace.delete", {
+      workspaceId: wsId,
+      slug: workspace.slug,
+      kbCount: kbs.length,
+      actorUserId: principal.userId ?? null,
+      actorEmail: principal.email ?? null,
+      actorKeyId: principal.apiKeyId ?? null,
+      authType: principal.kind,
+      platformAdminOverride: resolved.platformAdminOverride,
+    });
+  }
+
+  async transferWorkspaceOwnership(
+    auth: AuthActor,
+    wsId: string,
+    input: TransferOwnershipInput,
+  ): Promise<WorkspaceMember[]> {
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "workspace:transfer",
+    );
+    const workspace = await this.db.getWorkspace(wsId);
+    if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+
+    const principal = toPrincipal(auth);
+    let callerMember = principal.userId
+      ? await this.db.getWorkspaceMemberByUserId(wsId, principal.userId)
+      : null;
+    if (!callerMember && principal.isGlobalDev) {
+      callerMember = await this.db.getWorkspaceMemberByUserId(
+        wsId,
+        DEFAULT_OWNER_USER_ID,
+      );
+    }
+    if (!callerMember || callerMember.role !== "owner") {
+      throw forbidden(
+        "Only an existing workspace owner member can transfer ownership.",
+      );
+    }
+
+    const demoteSelfTo = input.demoteSelfTo ?? "admin";
+    const members = await this.db.transferWorkspaceOwnership(
+      wsId,
+      callerMember.id,
+      input.targetMemberId,
+      demoteSelfTo,
+      new Date().toISOString(),
+    );
+
+    await this.recordAudit(
+      auth,
+      wsId,
+      "workspace.transfer_ownership",
+      "workspace",
+      wsId,
+      {
+        fromMemberId: callerMember.id,
+        targetMemberId: input.targetMemberId,
+        demoteSelfTo,
+      },
+      resolved,
+    );
+    return members;
+  }
+
   async getWorkspaceWithMembers(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
   ): Promise<{ workspace: Workspace; members: WorkspaceMember[] }> {
-    assertWorkspaceAccess(auth, wsId, "viewer");
+    await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "workspace:read",
+    );
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
     const members = await this.db.listWorkspaceMembers(wsId);
@@ -453,19 +657,27 @@ export class KbService {
   }
 
   async getWorkspaceOverview(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
   ): Promise<WorkspaceOverview> {
-    assertWorkspaceAccess(auth, wsId, "viewer");
+    await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "workspace:read",
+    );
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
 
-    const [kbs, members, apiKeys, aggregates] = await Promise.all([
+    const principal = toPrincipal(auth);
+    const [allKbs, members, apiKeys, aggregates] = await Promise.all([
       this.db.listKnowledgeBases(wsId),
       this.db.listWorkspaceMembers(wsId),
       this.db.listApiKeys(wsId),
       this.db.getWorkspaceKbAggregates(wsId),
     ]);
+    const allowSet =
+      principal.allowedKbIds != null ? new Set(principal.allowedKbIds) : null;
+    const kbs = allowSet ? allKbs.filter((kb) => allowSet.has(kb.id)) : allKbs;
 
     const kbItems: WorkspaceKbOverviewItem[] = await Promise.all(
       kbs.map(async (kb) => {
@@ -521,21 +733,160 @@ export class KbService {
     };
   }
 
+  async listWorkspaceInvitations(
+    auth: AuthActor,
+    wsId: string,
+  ): Promise<WorkspaceInvitation[]> {
+    await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "member:manage",
+    );
+    const workspace = await this.db.getWorkspace(wsId);
+    if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+    return this.db.listWorkspaceInvitations(wsId);
+  }
+
+  async createWorkspaceInvitation(
+    auth: AuthActor,
+    wsId: string,
+    input: CreateWorkspaceInvitationInput,
+  ): Promise<{ invitation: WorkspaceInvitation; inviteUrl: string }> {
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "member:manage",
+    );
+    const workspace = await this.db.getWorkspace(wsId);
+    if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+
+    if (!isRoleAtMost(input.role, resolved.role)) {
+      throw forbidden(
+        `Cannot invite a member with role "${input.role}" exceeding your own role "${resolved.role}".`,
+      );
+    }
+
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const existingMembers = await this.db.listWorkspaceMembers(wsId);
+    if (
+      existingMembers.some(
+        (member) => member.email.trim().toLowerCase() === normalizedEmail,
+      )
+    ) {
+      throw conflict("User is already a member of this workspace.");
+    }
+
+    const principal = toPrincipal(auth);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + INVITATION_TTL_MS).toISOString();
+    const { rawToken, tokenHash } = this.authService.createInvitationToken();
+
+    const invitation: WorkspaceInvitation = {
+      id: `inv_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+      workspaceId: wsId,
+      email: normalizedEmail,
+      role: input.role,
+      invitedByUserId: principal.userId ?? null,
+      expiresAt,
+      acceptedAt: null,
+      revokedAt: null,
+      createdAt: nowIso,
+    };
+
+    const created = await this.db.createWorkspaceInvitation({
+      invitation,
+      tokenHash,
+    });
+    const inviteUrl = `/invite/${rawToken}`;
+
+    await this.recordAudit(
+      auth,
+      wsId,
+      "member.invite_create",
+      "workspace_invitation",
+      created.id,
+      {
+        email: created.email,
+        role: created.role,
+        expiresAt: created.expiresAt,
+      },
+      resolved,
+    );
+    return { invitation: created, inviteUrl };
+  }
+
+  async revokeWorkspaceInvitation(
+    auth: AuthActor,
+    wsId: string,
+    inviteId: string,
+  ): Promise<void> {
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "member:manage",
+    );
+    const existing = await this.db.getWorkspaceInvitationById(wsId, inviteId);
+    if (!existing) throw notFound(`Invitation "${inviteId}" not found.`);
+    if (!isRoleAtMost(existing.role, resolved.role)) {
+      throw forbidden(
+        `Cannot revoke invitation with role "${existing.role}" exceeding your own role "${resolved.role}".`,
+      );
+    }
+    const revoked = await this.db.revokeWorkspaceInvitation(
+      wsId,
+      inviteId,
+      new Date().toISOString(),
+    );
+    if (!revoked) {
+      throw conflict("Invitation is already accepted or revoked.");
+    }
+    await this.recordAudit(
+      auth,
+      wsId,
+      "member.invite_revoke",
+      "workspace_invitation",
+      inviteId,
+      { email: existing.email, role: existing.role },
+      resolved,
+    );
+  }
+
   async addWorkspaceMember(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     input: AddWorkspaceMemberInput,
   ): Promise<WorkspaceMember> {
-    assertWorkspaceAccess(auth, wsId, "admin");
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "member:manage",
+    );
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
+    if (!isRoleAtMost(input.role, resolved.role)) {
+      throw forbidden(
+        `Cannot assign role "${input.role}" exceeding your own role "${resolved.role}".`,
+      );
+    }
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const existingMembers = await this.db.listWorkspaceMembers(wsId);
+    if (
+      existingMembers.some(
+        (member) =>
+          member.email.trim().toLowerCase() === normalizedEmail ||
+          (input.userId !== undefined && member.userId === input.userId),
+      )
+    ) {
+      throw conflict("User is already a member of this workspace.");
+    }
     const now = new Date().toISOString();
     const member: WorkspaceMember = {
       id: `mem_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
       workspaceId: wsId,
       userId:
         input.userId ?? `user_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
-      email: input.email,
+      email: normalizedEmail,
       ...(input.name ? { name: input.name } : {}),
       role: input.role,
       createdAt: now,
@@ -549,18 +900,30 @@ export class KbService {
       "workspace_member",
       created.id,
       { email: created.email, role: created.role },
+      resolved,
     );
     return created;
   }
 
   async updateWorkspaceMemberRole(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     memberId: string,
     role: RbacRole,
   ): Promise<WorkspaceMember> {
-    assertWorkspaceAccess(auth, wsId, "admin");
-    const updated = await this.db.updateWorkspaceMemberRole(
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "member:manage",
+    );
+    const target = await this.db.getWorkspaceMember(wsId, memberId);
+    if (!target) throw notFound(`Member "${memberId}" not found.`);
+    if (!canManageRole(resolved.role, target.role, role)) {
+      throw forbidden(
+        `Cannot change role from "${target.role}" to "${role}" with your role "${resolved.role}".`,
+      );
+    }
+    const updated = await this.db.updateWorkspaceMemberRoleSafe(
       wsId,
       memberId,
       role,
@@ -573,33 +936,33 @@ export class KbService {
       "member.role_update",
       "workspace_member",
       updated.id,
-      { role: updated.role },
+      { email: updated.email, previousRole: target.role, role: updated.role },
+      resolved,
     );
     return updated;
   }
 
   async removeWorkspaceMember(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     memberId: string,
   ): Promise<void> {
-    assertWorkspaceAccess(auth, wsId, "admin");
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "member:manage",
+    );
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
-    const members = await this.db.listWorkspaceMembers(wsId);
-    const target = members.find((member) => member.id === memberId);
+    const target = await this.db.getWorkspaceMember(wsId, memberId);
     if (!target) throw notFound(`Member "${memberId}" not found.`);
-
-    if (target.role === "owner") {
-      const ownerCount = members.filter(
-        (member) => member.role === "owner",
-      ).length;
-      if (ownerCount <= 1) {
-        throw conflict("Cannot remove the last owner of a workspace.");
-      }
+    if (!canManageRole(resolved.role, target.role)) {
+      throw forbidden(
+        `Cannot remove member with role "${target.role}" exceeding your own role "${resolved.role}".`,
+      );
     }
 
-    const deleted = await this.db.deleteWorkspaceMember(wsId, memberId);
+    const deleted = await this.db.deleteWorkspaceMemberSafe(wsId, memberId);
     if (!deleted) throw notFound(`Member "${memberId}" not found.`);
 
     await this.recordAudit(
@@ -609,73 +972,220 @@ export class KbService {
       "workspace_member",
       target.id,
       { email: target.email, role: target.role },
+      resolved,
     );
   }
 
-  async listApiKeys(auth: AuthContext, wsId: string): Promise<ApiKey[]> {
-    assertWorkspaceAccess(auth, wsId, "admin");
+  async listApiKeys(auth: AuthActor, wsId: string): Promise<ApiKey[]> {
+    await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "apikey:manage",
+    );
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
     return this.db.listApiKeys(wsId);
   }
 
   async createApiKey(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     input: CreateApiKeyInput,
   ): Promise<{ apiKey: ApiKey; secretKey: string }> {
-    assertWorkspaceAccess(auth, wsId, "admin");
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "apikey:manage",
+    );
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
-    const created = await this.authService.createWorkspaceApiKey(wsId, input);
+
+    const principal = toPrincipal(auth);
+    const targetRole = input.role ?? "editor";
+    if (!isRoleAtMost(targetRole, resolved.role)) {
+      throw forbidden(
+        `Cannot create API key with role "${targetRole}" exceeding your own role "${resolved.role}".`,
+      );
+    }
+
+    const normalizedScopes = input.scopes
+      ? Array.from(new Set(input.scopes))
+      : undefined;
+    const targetPermissions = computeEffectivePermissions(
+      targetRole,
+      normalizedScopes ?? null,
+    );
+    if (!canGrantPermissions(resolved.permissions, targetPermissions)) {
+      throw forbidden(
+        "Cannot create API key with permissions exceeding your own effective permissions.",
+      );
+    }
+
+    let normalizedAllowedKbIds: string[] | undefined;
+    if (input.allowedKbIds !== undefined) {
+      normalizedAllowedKbIds = Array.from(new Set(input.allowedKbIds));
+      if (principal.allowedKbIds != null) {
+        const callerKbSet = new Set(principal.allowedKbIds);
+        for (const kbId of normalizedAllowedKbIds) {
+          if (!callerKbSet.has(kbId)) {
+            throw forbidden(
+              `Cannot grant access to knowledge base "${kbId}" outside your own allowlist.`,
+            );
+          }
+        }
+      }
+      if (normalizedAllowedKbIds.length > 0) {
+        const workspaceKbs = await this.db.listKnowledgeBases(wsId);
+        const workspaceKbIds = new Set(workspaceKbs.map((kb) => kb.id));
+        for (const kbId of normalizedAllowedKbIds) {
+          if (!workspaceKbIds.has(kbId)) {
+            throw badRequest(
+              `Knowledge base "${kbId}" does not belong to workspace "${wsId}".`,
+            );
+          }
+        }
+      }
+    } else if (principal.allowedKbIds != null) {
+      throw forbidden(
+        "KB-restricted API key cannot create an unrestricted API key; specify allowedKbIds within your allowlist.",
+      );
+    }
+
+    if (input.expiresAt !== undefined) {
+      const parsedTs = Date.parse(input.expiresAt);
+      if (Number.isNaN(parsedTs) || parsedTs <= Date.now()) {
+        throw badRequest("expiresAt must be a valid future ISO-8601 date.");
+      }
+    }
+
+    const created = await this.authService.createWorkspaceApiKey(
+      wsId,
+      {
+        ...input,
+        role: targetRole,
+        ...(normalizedScopes !== undefined ? { scopes: normalizedScopes } : {}),
+        ...(normalizedAllowedKbIds !== undefined
+          ? { allowedKbIds: normalizedAllowedKbIds }
+          : {}),
+      },
+      principal.userId,
+    );
     await this.recordAudit(
       auth,
       wsId,
       "api_key.create",
       "api_key",
       created.apiKey.id,
-      { name: created.apiKey.name, role: created.apiKey.role },
+      {
+        name: created.apiKey.name,
+        role: created.apiKey.role,
+        ...(created.apiKey.scopes ? { scopes: created.apiKey.scopes } : {}),
+        ...(created.apiKey.allowedKbIds
+          ? { allowedKbIds: created.apiKey.allowedKbIds }
+          : {}),
+        ...(created.apiKey.expiresAt
+          ? { expiresAt: created.apiKey.expiresAt }
+          : {}),
+      },
+      resolved,
     );
     return created;
   }
 
   async revokeApiKey(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     keyId: string,
   ): Promise<void> {
-    assertWorkspaceAccess(auth, wsId, "admin");
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "apikey:manage",
+    );
+    const existingKeys = await this.db.listApiKeys(wsId);
+    const target = existingKeys.find((key) => key.id === keyId);
+    if (target && !isRoleAtMost(target.role, resolved.role)) {
+      throw forbidden(
+        `Cannot revoke API key with role "${target.role}" exceeding your own role "${resolved.role}".`,
+      );
+    }
     const revoked = await this.db.revokeApiKey(
       wsId,
       keyId,
       new Date().toISOString(),
     );
     if (!revoked) throw notFound(`API key "${keyId}" not found.`);
-    await this.recordAudit(auth, wsId, "api_key.revoke", "api_key", keyId);
+    await this.recordAudit(
+      auth,
+      wsId,
+      "api_key.revoke",
+      "api_key",
+      keyId,
+      {},
+      resolved,
+    );
   }
 
-  // --- Knowledge Bases ---
-
   async listKnowledgeBases(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId?: string,
   ): Promise<KnowledgeBase[]> {
+    const principal = toPrincipal(auth);
+    let kbs: KnowledgeBase[];
+
     if (wsId) {
-      assertWorkspaceAccess(auth, wsId, "viewer");
-      return this.db.listKnowledgeBases(wsId);
+      await this.authService.assertWorkspacePermission(auth, wsId, "kb:read");
+      kbs = await this.db.listKnowledgeBases(wsId);
+    } else if (
+      principal.kind === "dev_fallback" ||
+      principal.kind === "system" ||
+      (principal.kind === "session" &&
+        principal.systemRole === "platform_admin")
+    ) {
+      kbs = await this.db.listKnowledgeBases();
+    } else if (principal.kind === "session") {
+      if (!principal.userId) return [];
+      const memberships = await this.db.listUserWorkspaces(principal.userId);
+      const lists = await Promise.all(
+        memberships.map((m) => this.db.listKnowledgeBases(m.workspace.id)),
+      );
+      kbs = lists.flat();
+    } else if (principal.isGlobalDev) {
+      const perms = computeEffectivePermissions(
+        principal.scopedRole ?? "owner",
+        principal.allowedScopes ?? null,
+      );
+      if (!perms.has("kb:read")) {
+        throw forbidden('Action requires permission "kb:read".');
+      }
+      kbs = await this.db.listKnowledgeBases();
+    } else {
+      if (!principal.scopedWorkspaceId) return [];
+      await this.authService.assertWorkspacePermission(
+        principal,
+        principal.scopedWorkspaceId,
+        "kb:read",
+      );
+      kbs = await this.db.listKnowledgeBases(principal.scopedWorkspaceId);
     }
-    if (auth.isGlobalDev) {
-      return this.db.listKnowledgeBases();
+
+    if (principal.allowedKbIds != null) {
+      const allowSet = new Set(principal.allowedKbIds);
+      return kbs.filter((kb) => allowSet.has(kb.id));
     }
-    return this.db.listKnowledgeBases(auth.workspaceId);
+    return kbs;
   }
 
   async createKnowledgeBase(
-    auth: AuthContext,
+    auth: AuthActor,
     wsId: string,
     input: CreateKnowledgeBaseInput,
   ): Promise<KnowledgeBase> {
-    assertWorkspaceAccess(auth, wsId, "editor");
+    const resolved = await this.authService.assertWorkspacePermission(
+      auth,
+      wsId,
+      "kb:create",
+    );
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
 
@@ -708,31 +1218,49 @@ export class KbService {
 
     await this.storageManager.initializeKbStorage(id);
     await this.db.createKnowledgeBase(kb);
-    await this.recordAudit(auth, wsId, "kb.create", "knowledge_base", kb.id, {
-      slug: kb.slug,
-      name: kb.name,
-      mode: kb.mode,
-    });
+    await this.recordAudit(
+      auth,
+      wsId,
+      "kb.create",
+      "knowledge_base",
+      kb.id,
+      {
+        slug: kb.slug,
+        name: kb.name,
+        mode: kb.mode,
+      },
+      resolved,
+    );
     return kb;
   }
 
+  async requireKbPermission(
+    auth: AuthActor,
+    kbId: string,
+    permission: Permission,
+  ): Promise<ResolvedKbPermissions> {
+    return this.authService.assertKbPermission(auth, kbId, permission);
+  }
+
   async requireKnowledgeBase(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     minRole: RbacRole,
   ): Promise<KnowledgeBase> {
-    const kb = await this.db.getKnowledgeBase(kbId);
-    if (!kb) throw notFound(`Knowledge base "${kbId}" not found.`);
-    assertWorkspaceAccess(auth, kb.workspaceId, minRole);
+    const { kb } = await this.authService.assertKbPermission(
+      auth,
+      kbId,
+      ROLE_TO_KB_PERMISSION[minRole],
+    );
     return kb;
   }
 
   async updateKnowledgeBase(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: UpdateKnowledgeBaseInput,
   ): Promise<KnowledgeBase> {
-    const existing = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "kb:update");
     const updated = await this.db.updateKnowledgeBase(kbId, {
       ...input,
       updatedAt: new Date().toISOString(),
@@ -740,34 +1268,34 @@ export class KbService {
     if (!updated) throw notFound(`Knowledge base "${kbId}" not found.`);
     await this.recordAudit(
       auth,
-      existing.workspaceId,
+      resolved.kb.workspaceId,
       "kb.update",
       "knowledge_base",
       kbId,
       { fields: Object.keys(input) },
+      resolved,
     );
     return updated;
   }
 
-  async deleteKnowledgeBase(auth: AuthContext, kbId: string): Promise<void> {
-    const existing = await this.requireKnowledgeBase(auth, kbId, "admin");
+  async deleteKnowledgeBase(auth: AuthActor, kbId: string): Promise<void> {
+    const resolved = await this.requireKbPermission(auth, kbId, "kb:delete");
     await this.db.deleteKbSections(kbId);
     await this.db.deleteKnowledgeBase(kbId);
     await this.storageManager.removeKbStorage(kbId);
     await this.recordAudit(
       auth,
-      existing.workspaceId,
+      resolved.kb.workspaceId,
       "kb.delete",
       "knowledge_base",
       kbId,
-      { name: existing.name },
+      { name: resolved.kb.name },
+      resolved,
     );
   }
 
-  // --- OKF Pages, History, Diff, Rollback, Graph, Export, Claims ---
-
-  async listPages(auth: AuthContext, kbId: string): Promise<OkfPageSummary[]> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+  async listPages(auth: AuthActor, kbId: string): Promise<OkfPageSummary[]> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
     return this.getCachedPagesForKb(kb);
   }
 
@@ -816,7 +1344,7 @@ export class KbService {
   }
 
   async getPageContent(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     rawPath: string,
   ): Promise<{
@@ -825,7 +1353,7 @@ export class KbService {
     validation: FrontmatterValidation;
     lintWarnings: OkfLintWarning[];
   }> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
     const relative = normalizePagePath(rawPath);
     const [{ page, validation }, allPages] = await Promise.all([
       this.getCachedPageRecord(kb, relative),
@@ -844,7 +1372,7 @@ export class KbService {
   }
 
   async upsertPageContent(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: {
       path: string;
@@ -860,7 +1388,8 @@ export class KbService {
     validation: FrontmatterValidation;
     repaired: boolean;
   }> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
     const relative = normalizePagePath(input.path);
     const storage = await this.storageManager.initializeKbStorage(kbId);
 
@@ -947,6 +1476,7 @@ export class KbService {
       "okf_page",
       `${kbId}:${relative}`,
       { kbId, path: relative, repaired: repairResult.changed },
+      resolved,
     );
 
     return {
@@ -957,7 +1487,7 @@ export class KbService {
   }
 
   async verifyPage(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: { path: string; note?: string },
   ): Promise<{
@@ -965,7 +1495,8 @@ export class KbService {
     validation: FrontmatterValidation;
     verified: OkfActorEvent;
   }> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
     const relative = normalizePagePath(input.path);
     const storage = await this.storageManager.initializeKbStorage(kbId);
     if (!(await storage.exists(relative))) {
@@ -1043,6 +1574,7 @@ export class KbService {
         by: actor,
         ...(trimmedNote ? { note: trimmedNote } : {}),
       },
+      resolved,
     );
 
     return {
@@ -1053,7 +1585,7 @@ export class KbService {
   }
 
   async applyPageClaims(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: { path: string; operations: ClaimOperation[] },
   ): Promise<{
@@ -1062,7 +1594,8 @@ export class KbService {
     issues: GroundingIssue[];
     record: PageClaims;
   }> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
     const relative = normalizePagePath(input.path);
     const storage = await this.storageManager.initializeKbStorage(kbId);
     if (!(await storage.exists(relative))) {
@@ -1151,6 +1684,7 @@ export class KbService {
         claimsCount: record.claims.length,
         issueCount: inspected.issues.length,
       },
+      resolved,
     );
 
     return {
@@ -1162,11 +1696,12 @@ export class KbService {
   }
 
   async deletePageContent(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     rawPath: string,
   ): Promise<void> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
     const relative = normalizePagePath(rawPath);
     const storage = this.storageManager.getKbStorage(kbId);
     if (!(await storage.exists(relative))) {
@@ -1200,29 +1735,30 @@ export class KbService {
       "okf_page",
       `${kbId}:${relative}`,
       { kbId, path: relative },
+      resolved,
     );
   }
 
   async getPageHistory(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     rawPath?: string,
     limit = 50,
   ): Promise<PageRevision[]> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.requireKbPermission(auth, kbId, "kb:read");
     const storage = this.storageManager.getKbStorage(kbId);
     const relative = rawPath ? normalizePagePath(rawPath) : undefined;
     return storage.log(relative, limit);
   }
 
   async getPageDiff(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     rawPath: string,
     fromSha: string,
     toSha = "HEAD",
   ): Promise<PageDiff> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.requireKbPermission(auth, kbId, "kb:read");
     const relative = normalizePagePath(rawPath);
     const storage = this.storageManager.getKbStorage(kbId);
     try {
@@ -1233,7 +1769,7 @@ export class KbService {
   }
 
   async rollbackPage(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: {
       path: string;
@@ -1243,7 +1779,8 @@ export class KbService {
       authorEmail?: string;
     },
   ): Promise<OkfPage> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
     const relative = normalizePagePath(input.path);
     const storage = this.storageManager.getKbStorage(kbId);
 
@@ -1273,12 +1810,13 @@ export class KbService {
       "okf_page",
       `${kbId}:${relative}`,
       { kbId, path: relative, revisionSha: input.revisionSha },
+      resolved,
     );
     return buildOkfPage(relative, markdown);
   }
 
-  async getGraph(auth: AuthContext, kbId: string): Promise<WikiGraph> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+  async getGraph(auth: AuthActor, kbId: string): Promise<WikiGraph> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
     const versionTag = await this.getKbVersionTag(kb);
     const cacheKey = `graph:${kbId}:${versionTag}`;
     return this.cache.getOrSet(cacheKey, async () => {
@@ -1291,14 +1829,14 @@ export class KbService {
   }
 
   async exportOkfBundle(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
   ): Promise<{
     okfVersion: string;
     kbId: string;
     files: Array<{ path: string; content: string }>;
   }> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "viewer");
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
     const versionTag = await this.getKbVersionTag(kb);
     const cacheKey = `export:${kbId}:${versionTag}`;
     return this.cache.getOrSet(cacheKey, async () => {
@@ -1334,29 +1872,27 @@ export class KbService {
   }
 
   async getClaims(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
   ): Promise<{
     pages: InspectedPageClaimsEntry[];
     issues: GroundingIssue[];
   }> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.requireKbPermission(auth, kbId, "kb:read");
     return this.claimsService.inspectKbClaims(kbId);
   }
 
-  // --- Data Sources ---
-
-  async listSources(auth: AuthContext, kbId: string): Promise<DataSource[]> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+  async listSources(auth: AuthActor, kbId: string): Promise<DataSource[]> {
+    await this.requireKbPermission(auth, kbId, "kb:read");
     return this.db.listDataSources(kbId);
   }
 
   async listSourcesPaginated(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     query: ParsedPaginationQuery,
   ): Promise<{ sources: DataSource[]; pagination: PaginationMeta }> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.requireKbPermission(auth, kbId, "kb:read");
     const { items, total } = await this.db.listDataSourcesPaginated(kbId, {
       limit: query.pageSize,
       offset: query.offset,
@@ -1371,7 +1907,7 @@ export class KbService {
   }
 
   async listSourceChunks(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     sourceId: string,
   ): Promise<{
@@ -1386,7 +1922,7 @@ export class KbService {
       metadata: Record<string, unknown>;
     }>;
   }> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.requireKbPermission(auth, kbId, "kb:read");
     const source = await this.db.getDataSource(kbId, sourceId);
     if (!source) throw notFound(`Data source "${sourceId}" not found.`);
     const rawChunks = await this.db.listSourceChunks(kbId, sourceId);
@@ -1408,7 +1944,7 @@ export class KbService {
   }
 
   async listSourceChunksPaginated(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     sourceId: string,
     query: ParsedPaginationQuery,
@@ -1425,7 +1961,7 @@ export class KbService {
     }>;
     pagination: PaginationMeta;
   }> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.requireKbPermission(auth, kbId, "kb:read");
     const source = await this.db.getDataSource(kbId, sourceId);
     if (!source) throw notFound(`Data source "${sourceId}" not found.`);
     const { items, total } = await this.db.listSourceChunksPaginated(
@@ -1461,11 +1997,12 @@ export class KbService {
   }
 
   async ingestSource(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: IngestSourceParams,
   ): Promise<DataSource> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "source:write");
+    const { kb } = resolved;
     const sourceId = `src_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const now = new Date().toISOString();
     const config = {
@@ -1626,17 +2163,19 @@ export class KbService {
       "data_source",
       source.id,
       { kbId, type: source.type, name: source.name },
+      resolved,
     );
 
     return source;
   }
 
   async syncSource(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     sourceId: string,
   ): Promise<{ source: DataSource; driftIssues: GroundingIssue[] }> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "source:write");
+    const { kb } = resolved;
     const existing = await this.db.getDataSource(kbId, sourceId);
     if (!existing) throw notFound(`Data source "${sourceId}" not found.`);
 
@@ -1745,16 +2284,18 @@ export class KbService {
       "data_source",
       sourceId,
       { kbId, driftIssueCount: issues.length },
+      resolved,
     );
     return { source: updatedSource, driftIssues: issues };
   }
 
   async deleteSource(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     sourceId: string,
   ): Promise<void> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "source:write");
+    const { kb } = resolved;
     const deleted = await this.db.deleteDataSource(kbId, sourceId);
     if (!deleted) throw notFound(`Data source "${sourceId}" not found.`);
     await this.storageManager.deleteSourceDocument(kbId, sourceId);
@@ -1766,17 +2307,17 @@ export class KbService {
       "data_source",
       sourceId,
       { kbId },
+      resolved,
     );
   }
 
-  // --- Compile Jobs ---
-
   async triggerCompile(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     params: TriggerCompileParams = {},
   ): Promise<CompileJob> {
-    const kb = await this.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.requireKbPermission(auth, kbId, "compile:run");
+    const { kb } = resolved;
     const now = new Date().toISOString();
     const job: CompileJob = {
       id: `job_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
@@ -1801,6 +2342,7 @@ export class KbService {
       "compile_job",
       job.id,
       { kbId: kb.id, mode: params.mode ?? "full" },
+      resolved,
     );
     await this.jobQueue.publishEvent({
       jobId: job.id,
@@ -1855,20 +2397,17 @@ export class KbService {
     await this.executeCompileJob(job, kb, params);
   }
 
-  async listCompileJobs(
-    auth: AuthContext,
-    kbId: string,
-  ): Promise<CompileJob[]> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+  async listCompileJobs(auth: AuthActor, kbId: string): Promise<CompileJob[]> {
+    await this.requireKbPermission(auth, kbId, "kb:read");
     return this.db.listCompileJobs(kbId);
   }
 
   async listCompileJobsPaginated(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     query: ParsedPaginationQuery,
   ): Promise<{ jobs: CompileJob[]; pagination: PaginationMeta }> {
-    await this.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.requireKbPermission(auth, kbId, "kb:read");
     const { items, total } = await this.db.listCompileJobsPaginated(kbId, {
       limit: query.pageSize,
       offset: query.offset,
@@ -1882,10 +2421,28 @@ export class KbService {
     };
   }
 
-  async getCompileJob(auth: AuthContext, jobId: string): Promise<CompileJob> {
+  async getCompileJob(auth: AuthActor, jobId: string): Promise<CompileJob> {
     const job = await this.db.getCompileJob(jobId);
     if (!job) throw notFound(`Compile job "${jobId}" not found.`);
-    assertWorkspaceAccess(auth, job.workspaceId, "viewer");
+    const kb = await this.db.getKnowledgeBase(job.kbId);
+    if (kb) {
+      await this.authService.assertKbPermission(auth, job.kbId, "kb:read");
+    } else {
+      await this.authService.assertWorkspacePermission(
+        auth,
+        job.workspaceId,
+        "kb:read",
+      );
+      const principal = toPrincipal(auth);
+      if (
+        principal.allowedKbIds != null &&
+        !principal.allowedKbIds.includes(job.kbId)
+      ) {
+        throw forbidden(
+          `API key is not authorized for knowledge base "${job.kbId}".`,
+        );
+      }
+    }
     return job;
   }
 
@@ -2484,10 +3041,48 @@ export class KbService {
     return { descriptors, contentReaders };
   }
 
-  // --- Retrieval & Claude Agent SDK Q&A ---
+  async validateRetrievalScope(
+    auth: AuthActor,
+    scope: { workspaceId?: string; kbId?: string; kbIds?: string[] },
+  ): Promise<{ accessibleKbs: KnowledgeBase[]; scopedKbIds: string[] }> {
+    const requestedKbIds = Array.from(
+      new Set([...(scope.kbId ? [scope.kbId] : []), ...(scope.kbIds ?? [])]),
+    );
+
+    if (scope.workspaceId) {
+      await this.authService.assertWorkspacePermission(
+        auth,
+        scope.workspaceId,
+        "kb:read",
+      );
+    }
+
+    if (requestedKbIds.length > 0) {
+      const kbs: KnowledgeBase[] = [];
+      for (const id of requestedKbIds) {
+        const { kb } = await this.requireKbPermission(auth, id, "kb:read");
+        if (scope.workspaceId && kb.workspaceId !== scope.workspaceId) {
+          throw forbidden(
+            `Knowledge base "${id}" does not belong to workspace "${scope.workspaceId}".`,
+          );
+        }
+        kbs.push(kb);
+      }
+      return { accessibleKbs: kbs, scopedKbIds: requestedKbIds };
+    }
+
+    const accessibleKbs = await this.listKnowledgeBases(
+      auth,
+      scope.workspaceId,
+    );
+    return {
+      accessibleKbs,
+      scopedKbIds: accessibleKbs.map((kb) => kb.id),
+    };
+  }
 
   async search(
-    auth: AuthContext,
+    auth: AuthActor,
     params: SearchParams,
   ): Promise<KbSearchResponse> {
     return withSpan(
@@ -2503,51 +3098,33 @@ export class KbService {
   }
 
   private async searchInner(
-    auth: AuthContext,
+    auth: AuthActor,
     params: SearchParams,
   ): Promise<KbSearchResponse> {
-    const requestedKbIds = Array.from(
-      new Set([...(params.kbId ? [params.kbId] : []), ...(params.kbIds ?? [])]),
+    const { accessibleKbs, scopedKbIds } = await this.validateRetrievalScope(
+      auth,
+      {
+        workspaceId: params.workspaceId,
+        kbId: params.kbId,
+        kbIds: params.kbIds,
+      },
     );
-
-    const scopeWorkspaceId = auth.isGlobalDev
-      ? params.workspaceId
-      : auth.workspaceId;
-
-    if (params.workspaceId && !auth.isGlobalDev) {
-      assertWorkspaceAccess(auth, params.workspaceId, "viewer");
+    if (scopedKbIds.length === 0) {
+      return { results: [], total: 0 };
     }
 
-    const accessibleKbs = await this.db.listKnowledgeBases(scopeWorkspaceId);
-    const accessibleById = new Map(accessibleKbs.map((kb) => [kb.id, kb]));
-
-    let kbIds: string[] | undefined;
-    if (requestedKbIds.length > 0) {
-      for (const id of requestedKbIds) {
-        const kb = await this.requireKnowledgeBase(auth, id, "viewer");
-        accessibleById.set(kb.id, kb);
-      }
-      kbIds = requestedKbIds;
-    }
-
-    const kbNameById = new Map(
-      [...accessibleById.values()].map((kb) => [kb.id, kb.name]),
+    const kbNameById = new Map(accessibleKbs.map((kb) => [kb.id, kb.name]));
+    const sortedKbs = [...accessibleKbs].sort((a, b) =>
+      a.id.localeCompare(b.id),
     );
-    const scopedKbs = kbIds
-      ? kbIds
-          .map((id) => accessibleById.get(id))
-          .filter((kb): kb is KnowledgeBase => kb !== undefined)
-      : [...accessibleById.values()];
     const versionParts = await Promise.all(
-      scopedKbs
-        .sort((a, b) => a.id.localeCompare(b.id))
-        .map(async (kb) => {
-          const [versionTag, sourcesDigest] = await Promise.all([
-            this.getKbVersionTag(kb),
-            this.db.getKbSourcesDigest(kb.id),
-          ]);
-          return `${kb.id}:${versionTag}:${sourcesDigest}`;
-        }),
+      sortedKbs.map(async (kb) => {
+        const [versionTag, sourcesDigest] = await Promise.all([
+          this.getKbVersionTag(kb),
+          this.db.getKbSourcesDigest(kb.id),
+        ]);
+        return `${kb.id}:${versionTag}:${sourcesDigest}`;
+      }),
     );
     const headShasHash = new Bun.CryptoHasher("sha256")
       .update(versionParts.join("|"))
@@ -2565,15 +3142,12 @@ export class KbService {
       )
       .digest("hex")
       .slice(0, 24);
-    const scopeKey = kbIds
-      ? `kbs:${[...kbIds].sort().join(",")}`
-      : `ws:${scopeWorkspaceId ?? "all"}`;
+    const scopeKey = `kbs:${[...scopedKbIds].sort().join(",")}`;
     const cacheKey = `search:${scopeKey}:${headShasHash}:${queryHash}`;
 
     return this.cache.getOrSet(cacheKey, () =>
       this.indexer.search({
-        workspaceId: kbIds ? undefined : scopeWorkspaceId,
-        kbIds,
+        kbIds: scopedKbIds,
         query: params.query,
         paths: params.paths,
         limit: params.limit,
@@ -2600,7 +3174,7 @@ export class KbService {
   }
 
   async readSections(
-    auth: AuthContext,
+    auth: AuthActor,
     input: {
       kbId: string;
       page: string;
@@ -2621,7 +3195,7 @@ export class KbService {
   }
 
   private async readSectionsInner(
-    auth: AuthContext,
+    auth: AuthActor,
     input: {
       kbId: string;
       page: string;
@@ -2629,7 +3203,7 @@ export class KbService {
       includeProvenance?: boolean;
     },
   ): Promise<KbReadResponse> {
-    const kb = await this.requireKnowledgeBase(auth, input.kbId, "viewer");
+    const { kb } = await this.requireKbPermission(auth, input.kbId, "kb:read");
     const sourceChunkId = extractSourceChunkPageId(input.page);
     if (sourceChunkId) {
       const source = await this.db.getDataSource(input.kbId, sourceChunkId);
@@ -2743,7 +3317,7 @@ export class KbService {
   }
 
   buildQaSearchPort(
-    auth: AuthContext,
+    auth: AuthActor,
     scope: { workspaceId?: string; kbId?: string; kbIds?: string[] },
   ): KbSearchPort {
     return {
@@ -2770,7 +3344,11 @@ export class KbService {
         }));
       },
       read: async (input) => {
-        const kb = await this.requireKnowledgeBase(auth, input.kbId, "viewer");
+        const { kb } = await this.requireKbPermission(
+          auth,
+          input.kbId,
+          "kb:read",
+        );
         const sourceChunkId = extractSourceChunkPageId(input.pagePath);
         if (sourceChunkId) {
           const source = await this.db.getDataSource(input.kbId, sourceChunkId);
@@ -2889,17 +3467,14 @@ export class KbService {
   }
 
   async *streamAsk(
-    auth: AuthContext,
+    auth: AuthActor,
     params: AskParams,
   ): AsyncGenerator<KbAskStreamEvent, void, void> {
-    if (params.kbId) {
-      await this.requireKnowledgeBase(auth, params.kbId, "viewer");
-    }
-    if (params.kbIds) {
-      for (const id of params.kbIds) {
-        await this.requireKnowledgeBase(auth, id, "viewer");
-      }
-    }
+    await this.validateRetrievalScope(auth, {
+      workspaceId: params.workspaceId,
+      kbId: params.kbId,
+      kbIds: params.kbIds,
+    });
     const ports = this.buildQaSearchPort(auth, {
       workspaceId: params.workspaceId,
       kbId: params.kbId,
@@ -2925,7 +3500,7 @@ export class KbService {
   }
 
   async runAsk(
-    auth: AuthContext,
+    auth: AuthActor,
     params: AskParams,
   ): Promise<{
     answer: string;
@@ -2937,14 +3512,11 @@ export class KbService {
     }>;
     mode: "claude-agent-sdk" | "extractive-fallback";
   }> {
-    if (params.kbId) {
-      await this.requireKnowledgeBase(auth, params.kbId, "viewer");
-    }
-    if (params.kbIds) {
-      for (const id of params.kbIds) {
-        await this.requireKnowledgeBase(auth, id, "viewer");
-      }
-    }
+    await this.validateRetrievalScope(auth, {
+      workspaceId: params.workspaceId,
+      kbId: params.kbId,
+      kbIds: params.kbIds,
+    });
     const ports = this.buildQaSearchPort(auth, {
       workspaceId: params.workspaceId,
       kbId: params.kbId,
@@ -2974,10 +3546,8 @@ export class KbService {
     };
   }
 
-  // --- Collaborative MCP Authoring Lifecycle (kb_begin .. kb_finish) ---
-
   async mcpBeginRun(
-    auth: AuthContext,
+    auth: AuthActor,
     input: { kbId: string; mode?: "full" | "incremental"; language?: string },
   ): Promise<{
     sessionId: string;
@@ -2988,7 +3558,11 @@ export class KbService {
     existingPages: string[];
     claimsIssues: GroundingIssue[];
   }> {
-    const kb = await this.requireKnowledgeBase(auth, input.kbId, "editor");
+    const { kb } = await this.requireKbPermission(
+      auth,
+      input.kbId,
+      "page:write",
+    );
     const storage = await this.storageManager.initializeKbStorage(kb.id);
     const snapshot = await snapshotGeneratedProvenance(storage, "/");
     const existingPages = (await listWikiConceptPaths(storage, "/")).map((p) =>
@@ -3030,7 +3604,7 @@ export class KbService {
   }
 
   async mcpSubmitPlan(
-    auth: AuthContext,
+    auth: AuthActor,
     input: {
       sessionId: string;
       pages: KbPlanPageEntry[];
@@ -3077,7 +3651,7 @@ export class KbService {
   }
 
   async mcpNextPage(
-    auth: AuthContext,
+    auth: AuthActor,
     sessionId: string,
   ): Promise<{
     sessionId: string;
@@ -3122,7 +3696,7 @@ export class KbService {
   }
 
   async mcpInspectPageClaims(
-    auth: AuthContext,
+    auth: AuthActor,
     input: { kbId: string; page: string; sessionId?: string },
   ): Promise<{
     kbId: string;
@@ -3130,7 +3704,7 @@ export class KbService {
     claims: InspectedClaim[];
     issues: GroundingIssue[];
   }> {
-    await this.requireKnowledgeBase(auth, input.kbId, "viewer");
+    await this.requireKbPermission(auth, input.kbId, "kb:read");
     const normalized = normalizePagePath(input.page);
     const { claims, issues } = await this.claimsService.inspectPageClaims(
       input.kbId,
@@ -3140,7 +3714,7 @@ export class KbService {
   }
 
   async mcpSubmitPage(
-    auth: AuthContext,
+    auth: AuthActor,
     input: {
       sessionId: string;
       page: string;
@@ -3209,7 +3783,7 @@ export class KbService {
   }
 
   async mcpFinishRun(
-    auth: AuthContext,
+    auth: AuthActor,
     input: { sessionId: string; summary?: string },
   ): Promise<{
     sessionId: string;
@@ -3222,7 +3796,7 @@ export class KbService {
     summary?: string;
   }> {
     const run = await this.requireActiveRun(auth, input.sessionId);
-    const kb = await this.requireKnowledgeBase(auth, run.kbId, "editor");
+    const { kb } = await this.requireKbPermission(auth, run.kbId, "page:write");
     const initialProvenance = deserializeGeneratedProvenance(
       run.initialProvenance,
     );
@@ -3259,12 +3833,12 @@ export class KbService {
   }
 
   private async requireActiveRun(
-    auth: AuthContext,
+    auth: AuthActor,
     sessionId: string,
   ): Promise<KbRunRecord> {
     const run = await this.db.getKbRun(sessionId);
     if (!run) throw notFound(`Run session "${sessionId}" not found.`);
-    assertWorkspaceAccess(auth, run.workspaceId, "editor");
+    await this.authService.assertKbPermission(auth, run.kbId, "page:write");
     if (run.status !== "active") {
       throw badRequest(`Run session "${sessionId}" is already ${run.status}.`);
     }

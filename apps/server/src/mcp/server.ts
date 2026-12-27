@@ -4,9 +4,9 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { MCP_TOOL_SCHEMAS } from "@okf-kb/shared";
 import type { Context } from "hono";
 import { z } from "zod";
-import type { AppVariables, AuthContext } from "../services/auth.js";
+import type { AppVariables } from "../services/auth.js";
 import { badRequest, errorMessage, HttpError } from "../services/errors.js";
-import type { KbService } from "../services/kb-service.js";
+import type { AuthActor, KbService } from "../services/kb-service.js";
 
 function okToolResult(payload: unknown): CallToolResult {
   return {
@@ -46,7 +46,7 @@ const SCOPED_TOOL_SCHEMAS = {
 
 export function createScopedMcpServer(
   kbService: KbService,
-  auth: AuthContext,
+  auth: AuthActor,
   defaultKbId?: string,
 ): McpServer {
   const server = new McpServer({
@@ -323,12 +323,15 @@ export function createScopedMcpServer(
 
 export function createMcpRequestHandler(kbService: KbService) {
   return async (c: Context<{ Variables: AppVariables }>): Promise<Response> => {
-    const auth = c.get("auth");
+    const actor = c.get("principal") ?? c.get("auth");
     const defaultKbId =
       c.req.query("kbId")?.trim() ||
       c.req.header("x-okf-kb-id")?.trim() ||
       undefined;
-    const mcpServer = createScopedMcpServer(kbService, auth, defaultKbId);
+    if (defaultKbId) {
+      await kbService.requireKbPermission(actor, defaultKbId, "kb:read");
+    }
+    const mcpServer = createScopedMcpServer(kbService, actor, defaultKbId);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

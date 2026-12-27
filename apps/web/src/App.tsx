@@ -12,6 +12,7 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  LogOut,
   Menu,
   MessageSquareText,
   Network,
@@ -23,6 +24,7 @@ import {
   Search,
   Settings,
   Shield,
+  User as UserIcon,
   Users,
   Workflow,
   X,
@@ -49,6 +51,7 @@ import {
 } from "@/api";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -80,12 +83,16 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { AuthProvider, useAuth, usePermissions } from "@/lib/auth-context";
 import {
   type AppRoute,
   buildAppUrl,
   type GovernanceSubView,
+  getRouteWsId,
+  isStandaloneAuthRoute,
   type KbSubView,
   parseAppRoute,
+  sanitizeRedirectPath,
 } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
@@ -98,9 +105,20 @@ import type {
   KnowledgeBase,
   KnowledgeBaseMode,
   OkfPageSummary,
+  RbacRole,
   SyncConnectionListResponse,
   Workspace,
 } from "@/types";
+import {
+  InviteAcceptView,
+  LoginView,
+  RegisterView,
+  SetupView,
+} from "@/views/AuthViews";
+
+const AccountView = lazy(() =>
+  import("@/views/AccountView").then((m) => ({ default: m.AccountView })),
+);
 const CrossKbChatView = lazy(() =>
   import("@/views/CrossKbChatView").then((m) => ({
     default: m.CrossKbChatView,
@@ -140,9 +158,16 @@ function ViewLoadingFallback() {
   );
 }
 
-const STORAGE_CONFIG_KEY = "okf_kb_api_config_v1";
+const STORAGE_CONFIG_KEY = "okf_kb_api_config_v2";
 const STORAGE_WS_KEY = "okf_kb_active_workspace_v1";
 const STORAGE_SIDEBAR_KEY = "okf_kb_sidebar_collapsed_v1";
+
+const ROLE_LABELS: Record<RbacRole, string> = {
+  owner: "所有者",
+  admin: "管理员",
+  editor: "编辑者",
+  viewer: "只读成员",
+};
 
 const KB_MODE_ITEMS = [
   { value: "hybrid", label: "混合库" },
@@ -255,9 +280,19 @@ function SidebarKbModeIcon({ mode }: { mode: KnowledgeBaseMode }) {
   );
 }
 
+function getUserInitials(name?: string | null, email?: string | null): string {
+  const source = (name || email || "OK").trim();
+  if (!source) return "OK";
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 function loadInitialConfig(): ApiConfig {
   const fallback: ApiConfig = {
-    apiKey: "okf_dev_local_key",
+    apiKey: "",
     serverUrl: "",
   };
   try {
@@ -265,8 +300,7 @@ function loadInitialConfig(): ApiConfig {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<ApiConfig>;
     return {
-      apiKey:
-        typeof parsed.apiKey === "string" ? parsed.apiKey : fallback.apiKey,
+      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
       serverUrl: typeof parsed.serverUrl === "string" ? parsed.serverUrl : "",
     };
   } catch {
@@ -282,19 +316,49 @@ function loadInitialSidebarCollapsed(): boolean {
   }
 }
 
-export function App() {
-  const [config, setConfig] = useState<ApiConfig>(() => loadInitialConfig());
+interface AppContentProps {
+  config: ApiConfig;
+  route: AppRoute;
+  navigate: (next: AppRoute, replace?: boolean) => void;
+  onSaveConfig: (next: ApiConfig) => void;
+}
+
+function AppContent({
+  config,
+  route,
+  navigate,
+  onSaveConfig,
+}: AppContentProps) {
+  const auth = useAuth();
+
+  const fallbackWsId =
+    auth.workspaces[0]?.id ??
+    window.localStorage.getItem(STORAGE_WS_KEY) ??
+    "ws-default";
+  const activeWsId = getRouteWsId(route, fallbackWsId);
+
+  const { hasPermission, hasAnyPermission, canCreateWorkspace } =
+    usePermissions(activeWsId);
+
+  const canAccessGovernance = hasAnyPermission([
+    "member:manage",
+    "apikey:manage",
+    "audit:read",
+    "workspace:update",
+    "workspace:delete",
+  ]);
+  const canCreateKb = hasPermission("kb:create");
+
+  const firstPermittedGovView = useMemo<GovernanceSubView>(() => {
+    if (hasPermission("member:manage")) return "members";
+    if (hasPermission("apikey:manage")) return "api-keys";
+    if (hasPermission("audit:read")) return "audit";
+    return "settings";
+  }, [hasPermission]);
+
   const [health, setHealth] = useState<HealthReadyResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
-
-  const [route, setRoute] = useState<AppRoute>(() =>
-    parseAppRoute(
-      window.location.pathname,
-      window.location.search,
-      window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
-    ),
-  );
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
@@ -323,43 +387,55 @@ export function App() {
   const [showKbDesc, setShowKbDesc] = useState(false);
   const [creatingKb, setCreatingKb] = useState(false);
 
-  const navigate = useCallback((next: AppRoute, replace = false) => {
-    const nextUrl = buildAppUrl(next);
-    const currentUrl = `${window.location.pathname}${window.location.search}`;
-    if (nextUrl !== currentUrl) {
-      if (replace) {
-        window.history.replaceState(null, "", nextUrl);
-      } else {
-        window.history.pushState(null, "", nextUrl);
-      }
-    }
-    if (next.section !== "kb" || next.kbView !== "wiki") {
-      setImmersiveReader(false);
-    }
-    setRoute(next);
-  }, []);
+  const consoleReady =
+    !auth.loading &&
+    !auth.status?.setupRequired &&
+    (!auth.status?.authRequired || auth.authenticated);
 
   useEffect(() => {
-    const canonical = buildAppUrl(route);
-    const current = `${window.location.pathname}${window.location.search}`;
-    if (current !== canonical) {
-      window.history.replaceState(null, "", canonical);
+    if (route.section !== "kb" || route.kbView !== "wiki") {
+      setImmersiveReader(false);
     }
   }, [route]);
 
   useEffect(() => {
-    const onPopState = () => {
-      setRoute(
-        parseAppRoute(
-          window.location.pathname,
-          window.location.search,
-          window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
-        ),
-      );
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+    if (auth.loading) return;
+    if (auth.status?.setupRequired) {
+      if (route.section !== "setup") {
+        navigate({ section: "setup" }, true);
+      }
+      return;
+    }
+    if (route.section === "invite") {
+      return;
+    }
+    if (auth.status?.authRequired && !auth.authenticated) {
+      if (route.section !== "login" && route.section !== "register") {
+        const currentUrl = sanitizeRedirectPath(
+          `${window.location.pathname}${window.location.search}`,
+        );
+        navigate({ section: "login", redirect: currentUrl }, true);
+      }
+      return;
+    }
+    if (
+      route.section === "setup" ||
+      route.section === "login" ||
+      route.section === "register"
+    ) {
+      const targetWsId = auth.workspaces[0]?.id ?? fallbackWsId;
+      navigate({ section: "kbs", wsId: targetWsId }, true);
+    }
+  }, [
+    auth.loading,
+    auth.status?.setupRequired,
+    auth.status?.authRequired,
+    auth.authenticated,
+    auth.workspaces,
+    route.section,
+    fallbackWsId,
+    navigate,
+  ]);
 
   useEffect(() => {
     try {
@@ -394,25 +470,31 @@ export function App() {
   }, [config]);
 
   const reloadWorkspaces = useCallback(async () => {
+    if (!consoleReady) return;
     try {
       const list = await listWorkspaces(config);
       setWorkspaces(list);
-      if (list.length > 0 && !list.some((w) => w.id === route.wsId)) {
+      if (
+        list.length > 0 &&
+        !isStandaloneAuthRoute(route) &&
+        route.section !== "account" &&
+        !list.some((w) => w.id === activeWsId)
+      ) {
         const fallback = list.find((w) => w.id === "ws-default") ?? list[0];
         navigate({ section: "kbs", wsId: fallback.id }, true);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : "加载项目列表失败", "error");
     }
-  }, [config, notify, route.wsId, navigate]);
+  }, [consoleReady, config, notify, route, activeWsId, navigate]);
 
   const reloadKbs = useCallback(async () => {
-    if (!route.wsId) {
+    if (!consoleReady || !activeWsId) {
       setKbs([]);
       return;
     }
     try {
-      const list = await listKbs(config, route.wsId);
+      const list = await listKbs(config, activeWsId);
       setKbs(list);
       setOverviewTick((n) => n + 1);
     } catch (err) {
@@ -421,12 +503,12 @@ export function App() {
         "error",
       );
     }
-  }, [config, route.wsId, notify]);
+  }, [consoleReady, config, activeWsId, notify]);
 
   const activeKbId = route.section === "kb" ? route.kbId : null;
 
   useEffect(() => {
-    if (!activeKbId) {
+    if (!consoleReady || !activeKbId) {
       setKbMeta(EMPTY_KB_META);
       return;
     }
@@ -457,10 +539,10 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeKbId, config, kbBadgeTick]);
+  }, [consoleReady, activeKbId, config, kbBadgeTick]);
 
   useEffect(() => {
-    if (!activeKbId || !kbMeta.hasActiveJob) return undefined;
+    if (!consoleReady || !activeKbId || !kbMeta.hasActiveJob) return undefined;
     let cancelled = false;
     let polling = false;
     const checkActiveJobs = async () => {
@@ -492,31 +574,46 @@ export function App() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeKbId, kbMeta.hasActiveJob, config]);
+  }, [consoleReady, activeKbId, kbMeta.hasActiveJob, config]);
 
   useEffect(() => {
+    if (!consoleReady) return;
     void runHealthCheck();
     void reloadWorkspaces();
-  }, [runHealthCheck, reloadWorkspaces]);
+  }, [consoleReady, runHealthCheck, reloadWorkspaces]);
 
   useEffect(() => {
-    if (route.wsId) {
-      window.localStorage.setItem(STORAGE_WS_KEY, route.wsId);
-      void reloadKbs();
-    }
-  }, [route.wsId, reloadKbs]);
+    if (!consoleReady || !activeWsId) return;
+    window.localStorage.setItem(STORAGE_WS_KEY, activeWsId);
+    void reloadKbs();
+  }, [consoleReady, activeWsId, reloadKbs]);
+
+  const workspaceRoleMap = useMemo(
+    () => new Map(auth.workspaces.map((ws) => [ws.id, ws.role])),
+    [auth.workspaces],
+  );
 
   const activeWorkspace = useMemo(
-    () => workspaces.find((w) => w.id === route.wsId) ?? workspaces[0] ?? null,
-    [workspaces, route.wsId],
+    () => workspaces.find((w) => w.id === activeWsId) ?? workspaces[0] ?? null,
+    [workspaces, activeWsId],
   );
 
   const workspaceItems = useMemo(
     () =>
       workspaces.length > 0
-        ? workspaces.map((ws) => ({ value: ws.id, label: ws.name }))
-        : [{ value: route.wsId || "ws-default", label: "默认项目" }],
-    [workspaces, route.wsId],
+        ? workspaces.map((ws) => ({
+            value: ws.id,
+            label: ws.name,
+            role: workspaceRoleMap.get(ws.id),
+          }))
+        : [
+            {
+              value: activeWsId || "ws-default",
+              label: "默认项目",
+              role: undefined,
+            },
+          ],
+    [workspaces, activeWsId, workspaceRoleMap],
   );
 
   const activeDetailKb = useMemo(() => {
@@ -529,15 +626,42 @@ export function App() {
   }, []);
 
   const openSystemMonitor = useCallback(() => {
-    navigate({ section: "system", wsId: route.wsId });
+    navigate({ section: "system", wsId: activeWsId });
     setSidebarOpen(false);
-  }, [navigate, route.wsId]);
+  }, [navigate, activeWsId]);
 
-  const handleSaveConfig = (next: ApiConfig) => {
-    setConfig(next);
-    window.localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(next));
-    notify("已更新 API 连接配置", "success");
-  };
+  const handleAuthSuccess = useCallback(
+    async (target?: string) => {
+      const me = await auth.refreshAuth();
+      const safeRedirect = sanitizeRedirectPath(target);
+      if (safeRedirect) {
+        const parsed = parseAppRoute(
+          safeRedirect.split("?")[0] ?? "/",
+          safeRedirect.includes("?")
+            ? `?${safeRedirect.split("?").slice(1).join("?")}`
+            : "",
+          me?.workspaces[0]?.id ?? "ws-default",
+        );
+        navigate(parsed, true);
+        return;
+      }
+      const wsId =
+        target && !target.startsWith("/")
+          ? target
+          : (me?.workspaces[0]?.id ?? "ws-default");
+      navigate({ section: "kbs", wsId }, true);
+    },
+    [auth, navigate],
+  );
+
+  const handleLogout = useCallback(async () => {
+    await auth.logout();
+    setSidebarOpen(false);
+    notify("已退出当前账号", "info");
+    if (auth.status?.authRequired) {
+      navigate({ section: "login" }, true);
+    }
+  }, [auth, navigate, notify]);
 
   const handleCreateProject = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -552,6 +676,7 @@ export function App() {
       setNewProjectDesc("");
       setShowProjectDesc(false);
       setCreateProjectOpen(false);
+      await auth.refreshAuth();
       await reloadWorkspaces();
       navigate({ section: "kbs", wsId: ws.id });
       notify(`已新建项目「${ws.name}」`, "success");
@@ -604,7 +729,7 @@ export function App() {
   ) => {
     navigate({
       section: "kb",
-      wsId: route.wsId,
+      wsId: activeWsId,
       kbId,
       kbView: "wiki",
       page,
@@ -628,11 +753,167 @@ export function App() {
   const navigateGovView = (govView: GovernanceSubView) => {
     navigate({
       section: "governance",
-      wsId: route.wsId,
+      wsId: activeWsId,
       govView,
     });
     setSidebarOpen(false);
   };
+
+  if (auth.loading) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#F5F7FA] text-[13px] text-[#6B7280]">
+        <Loader2
+          size={20}
+          className="animate-spin text-[#3782FF]"
+          aria-hidden="true"
+        />
+        <span>正在初始化控制台会话...</span>
+        <Toaster />
+      </div>
+    );
+  }
+
+  if (auth.status?.setupRequired || route.section === "setup") {
+    return (
+      <>
+        <SetupView
+          config={config}
+          onSuccess={(wsId) => handleAuthSuccess(wsId)}
+        />
+        <Toaster />
+      </>
+    );
+  }
+
+  if (route.section === "invite") {
+    return (
+      <>
+        <InviteAcceptView
+          config={config}
+          token={route.token}
+          onSuccess={(wsId) => handleAuthSuccess(wsId)}
+          onNavigateLogin={() => navigate({ section: "login" })}
+        />
+        <Toaster />
+      </>
+    );
+  }
+
+  if (auth.status?.authRequired && !auth.authenticated) {
+    if (route.section === "register") {
+      return (
+        <>
+          <RegisterView
+            config={config}
+            status={auth.status}
+            onSuccess={(wsId) => handleAuthSuccess(wsId)}
+            onNavigateLogin={() => navigate({ section: "login" })}
+          />
+          <Toaster />
+        </>
+      );
+    }
+    return (
+      <>
+        <LoginView
+          config={config}
+          status={auth.status}
+          redirect={route.section === "login" ? route.redirect : undefined}
+          onSuccess={(redirectTarget) => handleAuthSuccess(redirectTarget)}
+          onNavigateRegister={() => navigate({ section: "register" })}
+          onNavigateSetup={() => navigate({ section: "setup" })}
+        />
+        <Toaster />
+      </>
+    );
+  }
+
+  const isDevMode =
+    auth.status?.authRequired === false ||
+    auth.principal?.kind === "dev_fallback";
+
+  const userDisplayName =
+    auth.user?.name ||
+    (auth.principal?.kind === "api_key" ? "API Key 凭据" : "本地开发用户");
+  const userDisplayEmail =
+    auth.user?.email ||
+    (auth.principal?.kind === "api_key"
+      ? (auth.principal.apiKeyId ?? "API Key Override")
+      : "local@dev");
+  const userInitials = getUserInitials(auth.user?.name, auth.user?.email);
+
+  const renderSidebarUserMenu = (compact = false) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label="账号与会话菜单"
+        className={cn(
+          "inline-flex cursor-pointer items-center rounded-[8px] border border-[#303032] bg-[#161617] text-white/90 outline-none transition-[border-color,background-color,color,box-shadow] duration-150 hover:border-[#4A4A4D] hover:bg-[#1C1C1D] hover:text-white focus-visible:border-[#3782FF] focus-visible:shadow-[inset_0_0_0_1px_#3782FF] data-open:border-[#3782FF] data-open:shadow-[inset_0_0_0_1px_#3782FF]",
+          compact
+            ? "size-8 justify-center"
+            : "h-10 w-full justify-between gap-2 px-2",
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <span
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-[#3782FF]/20 font-mono text-[10.5px] font-semibold text-[#93C5FD]"
+            aria-hidden="true"
+          >
+            {userInitials}
+          </span>
+          {!compact && (
+            <span className="flex min-w-0 flex-col text-left leading-tight">
+              <span className="truncate text-[12.5px] font-medium text-white">
+                {userDisplayName}
+              </span>
+              <span className="truncate font-mono text-[10.5px] text-white/50">
+                {userDisplayEmail}
+              </span>
+            </span>
+          )}
+        </span>
+        {!compact && (
+          <ChevronsUpDown
+            size={13}
+            className="shrink-0 text-white/45"
+            aria-hidden="true"
+          />
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align={compact ? "end" : "start"}
+        side={compact ? "right" : "top"}
+        className="w-[212px]"
+      >
+        <div className="px-2.5 py-1.5">
+          <div className="truncate text-[12.5px] font-semibold text-[#0F0F10]">
+            {userDisplayName}
+          </div>
+          <div className="truncate font-mono text-[11px] text-[#6B7280]">
+            {userDisplayEmail}
+          </div>
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            navigate({ section: "account", wsId: activeWsId });
+            setSidebarOpen(false);
+          }}
+        >
+          <UserIcon size={13} aria-hidden="true" />
+          账号与会话
+        </DropdownMenuItem>
+        {(auth.principal?.kind === "session" || auth.status?.authRequired) && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem destructive onSelect={() => void handleLogout()}>
+              <LogOut size={13} aria-hidden="true" />
+              退出登录
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   const primaryNavGroups: Array<{
     label: string;
@@ -654,7 +935,7 @@ export function App() {
           icon: <FolderKanban size={17} aria-hidden="true" />,
           active: route.section === "kbs",
           onClick: () => {
-            navigate({ section: "kbs", wsId: route.wsId });
+            navigate({ section: "kbs", wsId: activeWsId });
             setSidebarOpen(false);
           },
         },
@@ -664,7 +945,7 @@ export function App() {
           icon: <MessageSquareText size={17} aria-hidden="true" />,
           active: route.section === "chat",
           onClick: () => {
-            navigate({ section: "chat", wsId: route.wsId });
+            navigate({ section: "chat", wsId: activeWsId });
             setSidebarOpen(false);
           },
         },
@@ -673,21 +954,25 @@ export function App() {
     {
       label: "项目与系统",
       items: [
-        {
-          key: "governance",
-          label: "项目治理",
-          icon: <Shield size={17} aria-hidden="true" />,
-          active: route.section === "governance",
-          drillDown: true,
-          onClick: () => navigateGovView("members"),
-        },
+        ...(canAccessGovernance
+          ? [
+              {
+                key: "governance" as const,
+                label: "项目治理",
+                icon: <Shield size={17} aria-hidden="true" />,
+                active: route.section === "governance",
+                drillDown: true,
+                onClick: () => navigateGovView(firstPermittedGovView),
+              },
+            ]
+          : []),
         {
           key: "system",
           label: "系统与监控",
           icon: <Activity size={17} aria-hidden="true" />,
           active: route.section === "system",
           onClick: () => {
-            navigate({ section: "system", wsId: route.wsId });
+            navigate({ section: "system", wsId: activeWsId });
             setSidebarOpen(false);
           },
         },
@@ -790,40 +1075,55 @@ export function App() {
     },
   ];
 
-  const govNavGroups: Array<{
-    label: string;
-    items: Array<{
-      key: GovernanceSubView;
-      label: string;
-      icon: React.ReactNode;
-    }>;
-  }> = [
+  const govNavGroups = [
     {
       label: "访问控制",
       items: [
-        {
-          key: "members",
-          label: "成员与权限 (RBAC)",
-          icon: <Users size={16} aria-hidden="true" />,
-        },
-        {
-          key: "api-keys",
-          label: "API 密钥",
-          icon: <KeyRound size={16} aria-hidden="true" />,
-        },
+        ...(hasPermission("member:manage")
+          ? [
+              {
+                key: "members" as GovernanceSubView,
+                label: "成员与权限 (RBAC)",
+                icon: <Users size={16} aria-hidden="true" />,
+              },
+            ]
+          : []),
+        ...(hasPermission("apikey:manage")
+          ? [
+              {
+                key: "api-keys" as GovernanceSubView,
+                label: "API 密钥",
+                icon: <KeyRound size={16} aria-hidden="true" />,
+              },
+            ]
+          : []),
       ],
     },
     {
-      label: "安全合规",
+      label: "安全与项目",
       items: [
-        {
-          key: "audit",
-          label: "审计日志",
-          icon: <ScrollText size={16} aria-hidden="true" />,
-        },
+        ...(hasPermission("audit:read")
+          ? [
+              {
+                key: "audit" as GovernanceSubView,
+                label: "审计日志",
+                icon: <ScrollText size={16} aria-hidden="true" />,
+              },
+            ]
+          : []),
+        ...(hasPermission("workspace:update") ||
+        hasPermission("workspace:delete")
+          ? [
+              {
+                key: "settings" as GovernanceSubView,
+                label: "项目设置",
+                icon: <Settings size={16} aria-hidden="true" />,
+              },
+            ]
+          : []),
       ],
     },
-  ];
+  ].filter((group) => group.items.length > 0);
 
   const sidebarMode: "primary" | "kb" | "governance" =
     route.section === "kb"
@@ -843,7 +1143,9 @@ export function App() {
       ? (activeDetailKb?.name ?? "知识库")
       : route.section === "governance"
         ? "项目治理"
-        : (activeWorkspace?.name ?? "OKF-KB");
+        : route.section === "account"
+          ? "账号与会话"
+          : (activeWorkspace?.name ?? "OKF-KB");
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-white">
@@ -873,7 +1175,7 @@ export function App() {
                         size="icon"
                         className="size-9 rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white"
                         onClick={() =>
-                          navigate({ section: "kbs", wsId: route.wsId })
+                          navigate({ section: "kbs", wsId: activeWsId })
                         }
                         aria-label={
                           sidebarMode === "kb" ? "返回知识库体系" : "返回工作台"
@@ -1028,7 +1330,8 @@ export function App() {
                 </nav>
               )}
 
-              <div className="flex flex-col items-center gap-1.5 border-t border-[#262626] pt-3">
+              <div className="flex flex-col items-center gap-2 border-t border-[#262626] pt-3">
+                {renderSidebarUserMenu(true)}
                 <ConnectionPopover
                   tone="sidebar"
                   compact
@@ -1094,8 +1397,15 @@ export function App() {
                 </div>
 
                 <div className="border-b border-sidebar-border px-3.5 py-3.5">
-                  <div className="mb-1.5 px-0.5 text-[11px] font-medium text-white/45">
-                    当前项目
+                  <div className="mb-1.5 flex items-center justify-between px-0.5">
+                    <span className="text-[11px] font-medium text-white/45">
+                      当前项目
+                    </span>
+                    {isDevMode && (
+                      <span className="rounded bg-[#3782FF]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#93C5FD]">
+                        本地开发模式
+                      </span>
+                    )}
                   </div>
                   <DropdownMenu>
                     <DropdownMenuTrigger
@@ -1111,38 +1421,52 @@ export function App() {
                         aria-hidden="true"
                       />
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-[212px]">
+                    <DropdownMenuContent align="start" className="w-[224px]">
                       {workspaceItems.map((ws) => {
                         const isActive =
-                          ws.value === (activeWorkspace?.id ?? route.wsId);
+                          ws.value === (activeWorkspace?.id ?? activeWsId);
                         return (
                           <DropdownMenuItem
                             key={ws.value}
                             onSelect={() => switchWorkspace(ws.value)}
                             className={cn(
-                              "justify-between",
+                              "justify-between gap-2",
                               isActive &&
                                 "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]",
                             )}
                           >
                             <span className="min-w-0 truncate">{ws.label}</span>
-                            {isActive && (
-                              <Check
-                                size={13}
-                                className="shrink-0 text-[#3782FF]"
-                                aria-hidden="true"
-                              />
-                            )}
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {ws.role && (
+                                <Badge
+                                  variant={isActive ? "accent" : "secondary"}
+                                  className="px-1.5 py-0 text-[10.5px]"
+                                >
+                                  {ROLE_LABELS[ws.role]}
+                                </Badge>
+                              )}
+                              {isActive && (
+                                <Check
+                                  size={13}
+                                  className="shrink-0 text-[#3782FF]"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </span>
                           </DropdownMenuItem>
                         );
                       })}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={() => setCreateProjectOpen(true)}
-                      >
-                        <Plus size={13} aria-hidden="true" />
-                        新建项目
-                      </DropdownMenuItem>
+                      {canCreateWorkspace && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onSelect={() => setCreateProjectOpen(true)}
+                          >
+                            <Plus size={13} aria-hidden="true" />
+                            新建项目
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
@@ -1182,7 +1506,8 @@ export function App() {
                   ))}
                 </nav>
 
-                <div className="border-t border-sidebar-border p-3.5">
+                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
+                  {renderSidebarUserMenu(false)}
                   <ConnectionPopover
                     tone="sidebar"
                     health={health}
@@ -1201,7 +1526,7 @@ export function App() {
                     size="sm"
                     className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
                     onClick={() => {
-                      navigate({ section: "kbs", wsId: route.wsId });
+                      navigate({ section: "kbs", wsId: activeWsId });
                       setSidebarOpen(false);
                     }}
                   >
@@ -1292,7 +1617,8 @@ export function App() {
                   ))}
                 </nav>
 
-                <div className="border-t border-sidebar-border p-3.5">
+                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
+                  {renderSidebarUserMenu(false)}
                   <ConnectionPopover
                     tone="sidebar"
                     health={health}
@@ -1311,7 +1637,7 @@ export function App() {
                     size="sm"
                     className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
                     onClick={() => {
-                      navigate({ section: "kbs", wsId: route.wsId });
+                      navigate({ section: "kbs", wsId: activeWsId });
                       setSidebarOpen(false);
                     }}
                   >
@@ -1398,7 +1724,8 @@ export function App() {
                   ))}
                 </nav>
 
-                <div className="border-t border-sidebar-border p-3.5">
+                <div className="flex flex-col gap-2 border-t border-sidebar-border p-3.5">
+                  {renderSidebarUserMenu(false)}
                   <ConnectionPopover
                     tone="sidebar"
                     health={health}
@@ -1434,19 +1761,38 @@ export function App() {
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
           <ErrorBoundary
-            resetKey={`${route.section}:${route.wsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
+            resetKey={`${route.section}:${activeWsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
           >
             <Suspense fallback={<ViewLoadingFallback />}>
-              {route.section === "kbs" ? (
+              {route.section === "account" ? (
+                <AccountView
+                  config={config}
+                  onBackToWorkspace={() =>
+                    navigate({ section: "kbs", wsId: activeWsId })
+                  }
+                  onSignedOut={() => {
+                    if (auth.status?.authRequired) {
+                      navigate({ section: "login" }, true);
+                    }
+                  }}
+                  onNotify={notify}
+                />
+              ) : route.section === "kbs" ? (
                 <KnowledgeBaseListView
                   config={config}
                   workspace={activeWorkspace}
                   refreshTick={overviewTick}
-                  onOpenCreateKb={() => setCreateKbOpen(true)}
+                  onOpenCreateKb={() => {
+                    if (!canCreateKb) {
+                      notify("当前角色没有创建知识库的权限", "error");
+                      return;
+                    }
+                    setCreateKbOpen(true);
+                  }}
                   onEnterKb={(kbId, view) =>
                     navigate({
                       section: "kb",
-                      wsId: route.wsId,
+                      wsId: activeWsId,
                       kbId,
                       kbView: view ?? "wiki",
                     })
@@ -1475,14 +1821,14 @@ export function App() {
                     onOpenGovernanceApiKeys={() =>
                       navigate({
                         section: "governance",
-                        wsId: route.wsId,
+                        wsId: activeWsId,
                         govView: "api-keys",
                       })
                     }
                     onOpenWikiPage={(page, section) =>
                       navigate({
                         section: "kb",
-                        wsId: route.wsId,
+                        wsId: activeWsId,
                         kbId: activeDetailKb.id,
                         kbView: "wiki",
                         page,
@@ -1494,7 +1840,7 @@ export function App() {
                       navigate(
                         {
                           section: "kb",
-                          wsId: route.wsId,
+                          wsId: activeWsId,
                           kbId: activeDetailKb.id,
                           kbView: "wiki",
                           page: pagePath,
@@ -1508,7 +1854,7 @@ export function App() {
                     }}
                     onKbDeleted={async () => {
                       await reloadKbs();
-                      navigate({ section: "kbs", wsId: route.wsId });
+                      navigate({ section: "kbs", wsId: activeWsId });
                     }}
                     onBadgesChanged={refreshKbBadges}
                     onNotify={notify}
@@ -1522,7 +1868,7 @@ export function App() {
                       variant="outline"
                       size="sm"
                       onClick={() =>
-                        navigate({ section: "kbs", wsId: route.wsId })
+                        navigate({ section: "kbs", wsId: activeWsId })
                       }
                     >
                       返回知识库列表
@@ -1538,19 +1884,51 @@ export function App() {
                   onNotify={notify}
                 />
               ) : route.section === "governance" ? (
-                <ProjectGovernanceView
-                  config={config}
-                  workspace={activeWorkspace}
-                  activeView={route.govView}
-                  onNotify={notify}
-                />
+                canAccessGovernance ? (
+                  <ProjectGovernanceView
+                    config={config}
+                    workspace={activeWorkspace}
+                    kbs={kbs}
+                    activeView={route.govView}
+                    onWorkspaceUpdated={reloadWorkspaces}
+                    onWorkspaceDeleted={async () => {
+                      await reloadWorkspaces();
+                      const remaining = workspaces.filter(
+                        (w) => w.id !== activeWorkspace?.id,
+                      );
+                      navigate(
+                        {
+                          section: "kbs",
+                          wsId: remaining[0]?.id ?? "ws-default",
+                        },
+                        true,
+                      );
+                    }}
+                    onNotify={notify}
+                  />
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
+                    <p className="m-0 text-sm text-[#6B7280]">
+                      当前角色没有项目治理权限，请联系项目管理员。
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        navigate({ section: "kbs", wsId: activeWsId })
+                      }
+                    >
+                      返回知识库体系
+                    </Button>
+                  </div>
+                )
               ) : (
                 <SystemMonitorView
                   config={config}
                   health={health}
                   healthError={healthError}
                   checkingHealth={checkingHealth}
-                  onSaveConfig={handleSaveConfig}
+                  onSaveConfig={onSaveConfig}
                   onRecheckHealth={() => void runHealthCheck()}
                 />
               )}
@@ -1773,5 +2151,75 @@ export function App() {
 
       <Toaster />
     </div>
+  );
+}
+
+export function App() {
+  const [config, setConfig] = useState<ApiConfig>(() => loadInitialConfig());
+  const [route, setRoute] = useState<AppRoute>(() =>
+    parseAppRoute(
+      window.location.pathname,
+      window.location.search,
+      window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
+    ),
+  );
+
+  const navigate = useCallback((next: AppRoute, replace = false) => {
+    const nextUrl = buildAppUrl(next);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      if (replace) {
+        window.history.replaceState(null, "", nextUrl);
+      } else {
+        window.history.pushState(null, "", nextUrl);
+      }
+    }
+    setRoute(next);
+  }, []);
+
+  useEffect(() => {
+    const canonical = buildAppUrl(route);
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (current !== canonical) {
+      window.history.replaceState(null, "", canonical);
+    }
+  }, [route]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(
+        parseAppRoute(
+          window.location.pathname,
+          window.location.search,
+          window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
+        ),
+      );
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    const currentUrl = sanitizeRedirectPath(
+      `${window.location.pathname}${window.location.search}`,
+    );
+    navigate({ section: "login", redirect: currentUrl }, true);
+  }, [navigate]);
+
+  const handleSaveConfig = useCallback((next: ApiConfig) => {
+    setConfig(next);
+    window.localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(next));
+    notifyToast("已更新 API 连接配置", "success");
+  }, []);
+
+  return (
+    <AuthProvider config={config} onUnauthorized={handleUnauthorized}>
+      <AppContent
+        config={config}
+        route={route}
+        navigate={navigate}
+        onSaveConfig={handleSaveConfig}
+      />
+    </AuthProvider>
   );
 }

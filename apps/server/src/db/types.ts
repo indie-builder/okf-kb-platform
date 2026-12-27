@@ -1,5 +1,6 @@
 import type {
   ApiKey,
+  AuthType,
   CompileJob,
   DataSource,
   KbPlanPageEntry,
@@ -7,11 +8,16 @@ import type {
   KnowledgeBase,
   PageClaims,
   RbacRole,
+  SessionClientType,
   SyncConnectionStatus,
   SyncMode,
   SyncRunLog,
   SyncRunStatus,
+  SystemRole,
+  User,
+  UserStatus,
   Workspace,
+  WorkspaceInvitation,
   WorkspaceMember,
 } from "@okf-kb/shared";
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
@@ -21,6 +27,9 @@ export interface AuditLogRecord {
   id: string;
   workspaceId: string;
   actorKeyId: string | null;
+  actorUserId?: string | null;
+  actorEmail?: string | null;
+  authType?: AuthType;
   actorRole: RbacRole;
   action: string;
   resourceType: string;
@@ -29,6 +38,52 @@ export interface AuditLogRecord {
   traceId?: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
+}
+
+export interface StoredUserRecord {
+  user: User;
+  passwordHash: string | null;
+}
+
+export interface StoredSessionRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  clientType: SessionClientType;
+  userAgent: string | null;
+  ipAddress: string | null;
+  expiresAt: string;
+  lastSeenAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface StoredWorkspaceInvitationRecord {
+  invitation: WorkspaceInvitation;
+  tokenHash: string;
+}
+
+export interface WorkspaceMembershipWithWorkspace {
+  workspace: Workspace;
+  member: WorkspaceMember;
+}
+
+export interface SetupBootstrapInput {
+  user: User;
+  passwordHash: string;
+  workspace: Workspace;
+  member: WorkspaceMember;
+  replacePlaceholderUserId?: string;
+}
+
+export interface AcceptInvitationTransactionInput {
+  invitationId: string;
+  user: User;
+  passwordHash?: string | null;
+  isNewUser: boolean;
+  activateExistingUser?: boolean;
+  member: WorkspaceMember;
+  acceptedAt: string;
 }
 
 export interface DbPingResult {
@@ -187,14 +242,119 @@ export interface DatabaseStore {
     id: string,
     patch: Partial<Pick<Workspace, "name" | "description" | "updatedAt">>,
   ): Promise<Workspace | null>;
+  deleteWorkspace(id: string): Promise<boolean>;
+  createWorkspaceWithOwner(
+    workspace: Workspace,
+    ownerMember: WorkspaceMember,
+  ): Promise<{ workspace: Workspace; member: WorkspaceMember }>;
+
+  getUserById(id: string): Promise<StoredUserRecord | null>;
+  getUserByEmail(email: string): Promise<StoredUserRecord | null>;
+  listUsers(
+    options?: SqlPaginationOptions,
+  ): Promise<{ items: User[]; total: number }>;
+  countPasswordUsers(): Promise<number>;
+  countActivePlatformAdmins(withPasswordOnly?: boolean): Promise<number>;
+  createUser(
+    user: User,
+    passwordHash: string | null,
+  ): Promise<StoredUserRecord>;
+  updateUser(
+    id: string,
+    patch: {
+      name?: string;
+      avatarUrl?: string | null;
+      passwordHash?: string | null;
+      systemRole?: SystemRole;
+      status?: UserStatus;
+      lastLoginAt?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<StoredUserRecord | null>;
+  updateUserAdminSafe(
+    id: string,
+    patch: {
+      status?: UserStatus;
+      systemRole?: SystemRole;
+      updatedAt: string;
+    },
+  ): Promise<User | null>;
+  completeFirstRunSetup(
+    input: SetupBootstrapInput,
+  ): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }>;
+  registerUserWithWorkspace(input: {
+    user: User;
+    passwordHash: string;
+    workspace: Workspace;
+    member: WorkspaceMember;
+  }): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }>;
+
+  createSession(session: StoredSessionRecord): Promise<StoredSessionRecord>;
+  getSessionById(id: string): Promise<StoredSessionRecord | null>;
+  getSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<{ session: StoredSessionRecord; user: User } | null>;
+  listUserSessions(userId: string): Promise<StoredSessionRecord[]>;
+  touchSession(
+    id: string,
+    patch: { lastSeenAt: string; expiresAt?: string },
+  ): Promise<void>;
+  revokeSession(
+    id: string,
+    revokedAt: string,
+    userId?: string,
+  ): Promise<boolean>;
+  revokeAllUserSessions(
+    userId: string,
+    revokedAt: string,
+    exceptSessionId?: string,
+  ): Promise<number>;
+  pruneExpiredSessions(nowIso: string): Promise<number>;
+
+  createWorkspaceInvitation(
+    record: StoredWorkspaceInvitationRecord,
+  ): Promise<WorkspaceInvitation>;
+  listWorkspaceInvitations(
+    workspaceId: string,
+    includeClosed?: boolean,
+  ): Promise<WorkspaceInvitation[]>;
+  getWorkspaceInvitationById(
+    workspaceId: string,
+    inviteId: string,
+  ): Promise<WorkspaceInvitation | null>;
+  getWorkspaceInvitationByTokenHash(
+    tokenHash: string,
+  ): Promise<StoredWorkspaceInvitationRecord | null>;
+  revokeWorkspaceInvitation(
+    workspaceId: string,
+    inviteId: string,
+    revokedAt: string,
+  ): Promise<boolean>;
+  acceptWorkspaceInvitation(
+    input: AcceptInvitationTransactionInput,
+  ): Promise<{ user: User; member: WorkspaceMember }>;
 
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]>;
   getWorkspaceMember(
     workspaceId: string,
     memberId: string,
   ): Promise<WorkspaceMember | null>;
+  getWorkspaceMemberByUserId(
+    workspaceId: string,
+    userId: string,
+  ): Promise<WorkspaceMember | null>;
+  listUserWorkspaces(
+    userId: string,
+  ): Promise<WorkspaceMembershipWithWorkspace[]>;
+  countWorkspaceOwners(workspaceId: string): Promise<number>;
   createWorkspaceMember(member: WorkspaceMember): Promise<WorkspaceMember>;
   updateWorkspaceMemberRole(
+    workspaceId: string,
+    memberId: string,
+    role: RbacRole,
+    updatedAt: string,
+  ): Promise<WorkspaceMember | null>;
+  updateWorkspaceMemberRoleSafe(
     workspaceId: string,
     memberId: string,
     role: RbacRole,
@@ -204,6 +364,17 @@ export interface DatabaseStore {
     workspaceId: string,
     memberId: string,
   ): Promise<boolean>;
+  deleteWorkspaceMemberSafe(
+    workspaceId: string,
+    memberId: string,
+  ): Promise<boolean>;
+  transferWorkspaceOwnership(
+    workspaceId: string,
+    fromMemberId: string,
+    targetMemberId: string,
+    demoteSelfTo: "admin" | "editor",
+    updatedAt: string,
+  ): Promise<WorkspaceMember[]>;
 
   listApiKeys(workspaceId: string): Promise<ApiKey[]>;
   getApiKeyByHash(keyHash: string): Promise<StoredApiKeyRecord | null>;

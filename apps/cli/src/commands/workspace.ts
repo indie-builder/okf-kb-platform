@@ -1,4 +1,9 @@
-import { RbacRoleSchema } from "@okf-kb/shared";
+import {
+  API_KEY_SCOPES,
+  ApiKeyScopeSchema,
+  RbacRoleSchema,
+  type ApiKeyScope,
+} from "@okf-kb/shared";
 import {
   CliError,
   formatPaginationFooter,
@@ -35,10 +40,13 @@ const API_KEY_USAGE = `Usage: okfkb api-key <subcommand> [options]
 Subcommands:
   list [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
       List API keys in the workspace
-  create <name> [--workspace <wsId>] [--role owner|admin|editor|viewer] [--scope <scope>...] [--expires-at <iso>] [--json]
+  create <name> [--workspace <wsId>] [--role owner|admin|editor|viewer] [--scopes <csv>] [--allowed-kbs <csv>] [--expires-at <iso>] [--json]
       Create a new workspace API key (prints secret once)
   revoke <keyId> [--workspace <wsId>] [--json]
-      Revoke an existing workspace API key`;
+      Revoke an existing workspace API key
+
+Valid Scopes:
+  ${API_KEY_SCOPES.join(", ")}`;
 
 export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
   const sub = argv[0];
@@ -106,12 +114,16 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
       key.name,
       key.prefix,
       key.role,
+      key.scopes && key.scopes.length > 0 ? key.scopes.join(",") : "all",
+      key.allowedKbIds && key.allowedKbIds.length > 0
+        ? key.allowedKbIds.join(",")
+        : "all",
       key.revokedAt ? "revoked" : "active",
       key.lastUsedAt ?? "-",
       key.expiresAt ?? "-",
     ]);
     process.stdout.write(
-      `${formatTable(["ID", "NAME", "PREFIX", "ROLE", "STATUS", "LAST USED", "EXPIRES"], rows)}\n`,
+      `${formatTable(["ID", "NAME", "PREFIX", "ROLE", "SCOPES", "ALLOWED KBS", "STATUS", "LAST USED", "EXPIRES"], rows)}\n`,
     );
     if (pagination) {
       process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
@@ -124,6 +136,8 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
       workspace: { type: "string", short: "w" },
       role: { type: "string", short: "r" },
       scope: { type: "string", multiple: true },
+      scopes: { type: "string", multiple: true },
+      "allowed-kbs": { type: "string", multiple: true },
       "expires-at": { type: "string" },
       json: { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -146,9 +160,39 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
       );
     }
 
-    const scopes = parsed.multiStrings.scope?.filter(
-      (s) => s.trim().length > 0,
-    );
+    const rawScopes = [
+      ...(parsed.multiStrings.scope ?? []),
+      ...(parsed.multiStrings.scopes ?? []),
+    ]
+      .flatMap((entry) => entry.split(","))
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    const uniqueRawScopes = [...new Set(rawScopes)];
+    const scopes: ApiKeyScope[] = uniqueRawScopes.map((scope) => {
+      const result = ApiKeyScopeSchema.safeParse(scope);
+      if (!result.success) {
+        throw new CliError(
+          `Invalid scope "${scope}". Expected one of: ${API_KEY_SCOPES.join(", ")}.`,
+        );
+      }
+      return result.data;
+    });
+
+    const allowedKbIds = [
+      ...new Set(
+        (parsed.multiStrings["allowed-kbs"] ?? [])
+          .flatMap((entry) => entry.split(","))
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0),
+      ),
+    ];
+
+    const expiresAt = parsed.strings["expires-at"]?.trim() || undefined;
+    if (expiresAt && Number.isNaN(Date.parse(expiresAt))) {
+      throw new CliError(
+        `Invalid --expires-at "${expiresAt}". Expected an ISO-8601 timestamp.`,
+      );
+    }
 
     const config = await loadConfig();
     const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
@@ -156,10 +200,9 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
     const created = await client.createApiKey(workspaceId, {
       name,
       ...(roleParsed?.success ? { role: roleParsed.data } : {}),
-      ...(scopes && scopes.length > 0 ? { scopes } : {}),
-      ...(parsed.strings["expires-at"]?.trim()
-        ? { expiresAt: parsed.strings["expires-at"].trim() }
-        : {}),
+      ...(scopes.length > 0 ? { scopes } : {}),
+      ...(allowedKbIds.length > 0 ? { allowedKbIds } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
     });
 
     if (parsed.booleans.json) {
@@ -170,11 +213,16 @@ export async function apiKeyCommand(argv: readonly string[]): Promise<void> {
     process.stdout.write(
       [
         `Created API key ${created.apiKey.name} (${created.apiKey.id})`,
-        `  Workspace: ${created.apiKey.workspaceId}`,
-        `  Role:      ${created.apiKey.role}`,
-        `  Prefix:    ${created.apiKey.prefix}`,
-        `  Secret:    ${created.secretKey}`,
-        `  Note:      Save this secret now; it will not be shown again.`,
+        `  Workspace:   ${created.apiKey.workspaceId}`,
+        `  Role:        ${created.apiKey.role}`,
+        `  Scopes:      ${created.apiKey.scopes && created.apiKey.scopes.length > 0 ? created.apiKey.scopes.join(", ") : "all (role default)"}`,
+        `  Allowed KBs: ${created.apiKey.allowedKbIds && created.apiKey.allowedKbIds.length > 0 ? created.apiKey.allowedKbIds.join(", ") : "all"}`,
+        ...(created.apiKey.expiresAt
+          ? [`  Expires:     ${created.apiKey.expiresAt}`]
+          : []),
+        `  Prefix:      ${created.apiKey.prefix}`,
+        `  Secret:      ${created.secretKey}`,
+        `  Note:        Save this secret now; it will not be shown again.`,
       ].join("\n") + "\n",
     );
     return;
@@ -370,11 +418,19 @@ export async function workspaceCommand(argv: readonly string[]): Promise<void> {
     });
 
     if (parsed.booleans.json) {
+      const authType = updated.config.authType ?? "api_key";
       printJson({
         workspace: match,
         config: {
-          ...updated.config,
-          apiKey: maskSecret(updated.config.apiKey),
+          serverUrl: updated.config.serverUrl,
+          authType,
+          ...(authType === "session"
+            ? { token: maskSecret(updated.config.apiKey) }
+            : { apiKey: maskSecret(updated.config.apiKey) }),
+          workspaceId: updated.config.workspaceId,
+          ...(updated.config.defaultKbId
+            ? { defaultKbId: updated.config.defaultKbId }
+            : {}),
         },
       });
       return;

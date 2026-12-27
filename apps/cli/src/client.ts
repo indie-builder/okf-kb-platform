@@ -1,5 +1,7 @@
 import {
   ApiKeySchema,
+  AuthMeResponseSchema,
+  AuthStatusSchema,
   BrowseSyncResourcesResponseSchema,
   ClaimSchema,
   CompileJobSchema,
@@ -16,13 +18,17 @@ import {
   PageClaimsSchema,
   PageDiffSchema,
   PageRevisionSchema,
+  PermissionSchema,
   RbacRoleSchema,
   SyncConnectionListResponseSchema,
   SyncRunLogListResponseSchema,
   SyncRunLogSchema,
   TestSyncConnectionResponseSchema,
+  UserSchema,
   WorkspaceSchema,
   type ApiKey,
+  type AuthMeResponse,
+  type AuthStatus,
   type BrowseSyncResourcesInput,
   type Claim,
   type CompileJob,
@@ -188,6 +194,23 @@ export interface HealthReadyProbeResult {
 const WorkspacesEnvelopeSchema = z.object({
   workspaces: z.array(WorkspaceSchema),
   pagination: PaginationMetaSchema.optional(),
+});
+
+const LoginWorkspaceSchema = WorkspaceSchema.extend({
+  role: RbacRoleSchema.optional(),
+  permissions: z.array(PermissionSchema).optional(),
+});
+
+const LoginResponseSchema = z.object({
+  user: UserSchema,
+  workspaces: z.array(LoginWorkspaceSchema),
+  token: z.string().min(1),
+});
+
+export type LoginResponse = z.infer<typeof LoginResponseSchema>;
+
+const LogoutResponseSchema = z.object({
+  ok: z.boolean(),
 });
 
 const WorkspaceEnvelopeSchema = z.object({
@@ -649,15 +672,18 @@ function isTimeoutError(error: unknown): boolean {
 
 export class OkfKbClient {
   private readonly serverUrl: string;
-  private readonly apiKey: string;
+  private readonly token: string;
   private readonly timeoutMs?: number;
 
   constructor(
-    config: Pick<CliConfig, "serverUrl" | "apiKey">,
+    config: Pick<CliConfig, "serverUrl"> & {
+      apiKey?: string;
+      token?: string;
+    },
     options?: { timeoutMs?: number },
   ) {
     this.serverUrl = config.serverUrl.replace(/\/+$/u, "");
-    this.apiKey = config.apiKey;
+    this.token = (config.token ?? config.apiKey ?? "").trim();
     this.timeoutMs = options?.timeoutMs;
   }
 
@@ -667,7 +693,7 @@ export class OkfKbClient {
 
   private headers(extra?: Record<string, string>): Record<string, string> {
     return {
-      ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
       ...extra,
     };
   }
@@ -781,6 +807,37 @@ export class OkfKbClient {
 
   async health(): Promise<HealthResponse> {
     return this.requestJson("/health", HealthResponseSchema, { method: "GET" });
+  }
+
+  async getAuthStatus(): Promise<AuthStatus> {
+    return this.requestJson("/api/v1/auth/status", AuthStatusSchema, {
+      method: "GET",
+    });
+  }
+
+  async loginWithPassword(
+    email: string,
+    password: string,
+  ): Promise<LoginResponse> {
+    return this.requestJson("/api/v1/auth/login", LoginResponseSchema, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password, clientType: "cli" }),
+    });
+  }
+
+  async logout(): Promise<{ ok: boolean }> {
+    return this.requestJson("/api/v1/auth/logout", LogoutResponseSchema, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+  }
+
+  async getAuthMe(): Promise<AuthMeResponse> {
+    return this.requestJson("/api/v1/auth/me", AuthMeResponseSchema, {
+      method: "GET",
+    });
   }
 
   async healthReady(): Promise<HealthReadyProbeResult> {
@@ -1655,4 +1712,4 @@ export class OkfKbClient {
   }
 }
 
-export type { KbCitation, SyncRunLog };
+export type { AuthMeResponse, AuthStatus, KbCitation, SyncRunLog };

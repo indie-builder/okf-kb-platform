@@ -97,6 +97,7 @@ import {
   TreeItemIndicator,
   TreeItemLabel,
 } from "@/components/ui/tree";
+import { usePermissions } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -311,6 +312,9 @@ export function WikiView({
   onPathChange,
   onNotify,
 }: WikiViewProps) {
+  const { hasPermission } = usePermissions(kb.workspaceId);
+  const canWritePage = hasPermission("page:write");
+
   const [pages, setPages] = useState<OkfPageSummary[]>([]);
   const [sources, setSources] = useState<DataSource[]>([]);
   const [graphNodes, setGraphNodes] = useState<Map<string, WikiNode>>(
@@ -1107,7 +1111,7 @@ export function WikiView({
             </>
           ) : (
             <>
-              {currentPage && (
+              {canWritePage && currentPage && (
                 <Button
                   variant="outline"
                   size="xs"
@@ -1122,7 +1126,7 @@ export function WikiView({
                       : "标记已校验"}
                 </Button>
               )}
-              {currentPage && (
+              {canWritePage && currentPage && (
                 <Button
                   variant="outline"
                   size="xs"
@@ -1243,15 +1247,17 @@ export function WikiView({
                     <MoreHorizontal size={15} aria-hidden="true" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent>
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        setTreeOpen(true);
-                        setCreatingPage((prev) => !prev);
-                      }}
-                    >
-                      <FilePlus2 size={13} aria-hidden="true" />
-                      新建文档
-                    </DropdownMenuItem>
+                    {canWritePage && (
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          setTreeOpen(true);
+                          setCreatingPage((prev) => !prev);
+                        }}
+                      >
+                        <FilePlus2 size={13} aria-hidden="true" />
+                        新建文档
+                      </DropdownMenuItem>
+                    )}
                     {displayClaims.length > 0 && (
                       <DropdownMenuItem
                         onSelect={() => scrollToHeading("okf-grounded-claims")}
@@ -1268,14 +1274,18 @@ export function WikiView({
                       <Download size={13} aria-hidden="true" />
                       导出 OKF 包
                     </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      destructive
-                      onSelect={() => setConfirmDeletePageOpen(true)}
-                    >
-                      <Trash2 size={13} aria-hidden="true" />
-                      删除文档
-                    </DropdownMenuItem>
+                    {canWritePage && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          destructive
+                          onSelect={() => setConfirmDeletePageOpen(true)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                          删除文档
+                        </DropdownMenuItem>
+                      </>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
@@ -1292,16 +1302,18 @@ export function WikiView({
                 <span className="text-[12px] font-semibold text-[#4B5563]">
                   全部文档 ({pages.length})
                 </span>
-                <Button
-                  variant={creatingPage ? "secondary" : "ghost"}
-                  size="xs"
-                  className="h-6 gap-1 px-2 text-[11.5px] text-[#1B5FD6] hover:bg-[#E6F0FF]"
-                  onClick={() => setCreatingPage((prev) => !prev)}
-                  aria-label="新建知识文档"
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  新建
-                </Button>
+                {canWritePage && (
+                  <Button
+                    variant={creatingPage ? "secondary" : "ghost"}
+                    size="xs"
+                    className="h-6 gap-1 px-2 text-[11.5px] text-[#1B5FD6] hover:bg-[#E6F0FF]"
+                    onClick={() => setCreatingPage((prev) => !prev)}
+                    aria-label="新建知识文档"
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                    新建
+                  </Button>
+                )}
               </div>
               <InputGroup className="h-8 bg-white">
                 <Search
@@ -1321,7 +1333,7 @@ export function WikiView({
               </InputGroup>
             </div>
 
-            {creatingPage && (
+            {canWritePage && creatingPage && (
               <form
                 className="flex flex-col gap-2.5 border-b border-[#EAECEF] bg-white p-3"
                 onSubmit={handleCreatePage}
@@ -1737,28 +1749,30 @@ export function WikiView({
                           </Badge>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => setAddingClaimOpen((prev) => !prev)}
-                        >
-                          <Plus size={12} aria-hidden="true" />
-                          新增声明
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          disabled={verifyingPage}
-                          onClick={() => void handleVerifyCurrentPage()}
-                        >
-                          <ShieldCheck size={12} aria-hidden="true" />
-                          {verifyingPage ? "校验中..." : "标记页面已校验"}
-                        </Button>
-                      </div>
+                      {canWritePage && (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setAddingClaimOpen((prev) => !prev)}
+                          >
+                            <Plus size={12} aria-hidden="true" />
+                            新增声明
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={verifyingPage}
+                            onClick={() => void handleVerifyCurrentPage()}
+                          >
+                            <ShieldCheck size={12} aria-hidden="true" />
+                            {verifyingPage ? "校验中..." : "标记页面已校验"}
+                          </Button>
+                        </div>
+                      )}
                     </div>
 
-                    {addingClaimOpen && (
+                    {canWritePage && addingClaimOpen && (
                       <form
                         className="mb-4 flex flex-col gap-2.5 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] p-3.5"
                         onSubmit={handleAddClaim}
@@ -1838,29 +1852,33 @@ export function WikiView({
                                 ) : (
                                   <Badge variant="success">证据一致</Badge>
                                 )}
-                                <Button
-                                  variant="ghost"
-                                  size="xs"
-                                  className="h-6 px-1.5 text-[11.5px] text-[#007A33] hover:bg-[#E6F9EE]"
-                                  disabled={claimBusyId === claim.id}
-                                  onClick={() =>
-                                    void handleConfirmClaim(claim.id)
-                                  }
-                                >
-                                  <Check size={11} aria-hidden="true" />
-                                  确认
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="xs"
-                                  className="h-6 px-1.5 text-[11.5px] text-[#B42318] hover:bg-[#FEF3F2]"
-                                  disabled={claimBusyId === claim.id}
-                                  onClick={() =>
-                                    void handleRetractClaim(claim.id)
-                                  }
-                                >
-                                  撤回
-                                </Button>
+                                {canWritePage && (
+                                  <>
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      className="h-6 px-1.5 text-[11.5px] text-[#007A33] hover:bg-[#E6F9EE]"
+                                      disabled={claimBusyId === claim.id}
+                                      onClick={() =>
+                                        void handleConfirmClaim(claim.id)
+                                      }
+                                    >
+                                      <Check size={11} aria-hidden="true" />
+                                      确认
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      className="h-6 px-1.5 text-[11.5px] text-[#B42318] hover:bg-[#FEF3F2]"
+                                      disabled={claimBusyId === claim.id}
+                                      onClick={() =>
+                                        void handleRetractClaim(claim.id)
+                                      }
+                                    >
+                                      撤回
+                                    </Button>
+                                  </>
+                                )}
                               </div>
                             </div>
                             <div className="flex flex-wrap gap-1.5 pl-6">
@@ -2265,11 +2283,13 @@ export function WikiView({
           toSha={toSha}
           diff={diff}
           loadingDiff={loadingDiff}
-          rollingBack={rollingBack}
+          rollingBack={rollingBack || !canWritePage}
           onOpenChange={setHistoryOpen}
           onSelectFromSha={setFromSha}
           onSelectToSha={setToSha}
-          onRequestRollback={setPendingRollbackRev}
+          onRequestRollback={(rev) => {
+            if (canWritePage) setPendingRollbackRev(rev);
+          }}
         />
 
         <SourceChunkDrawer

@@ -1,119 +1,77 @@
-import { BookOpen, ChevronDown } from "lucide-react";
-import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
+"use client";
+
 import {
   Collapsible,
-  CollapsiblePanel,
+  CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+import { BookIcon, ChevronDownIcon } from "lucide-react";
+import type { ComponentProps } from "react";
 
-interface SourcesProps {
-  defaultOpen?: boolean;
-  className?: string;
-  children: ReactNode;
-}
+export type SourcesProps = ComponentProps<typeof Collapsible>;
 
-export function Sources({
-  defaultOpen = true,
-  className,
-  children,
-}: SourcesProps) {
-  return (
-    <Collapsible
-      defaultOpen={defaultOpen}
-      className={cn(
-        "overflow-hidden rounded-[10px] border border-[#EAECEF] bg-[#FAFAFB]",
-        className,
-      )}
-    >
-      {children}
-    </Collapsible>
-  );
-}
+export const Sources = ({ className, ...props }: SourcesProps) => (
+  <Collapsible
+    className={cn("not-prose mb-4 text-primary text-xs", className)}
+    {...props}
+  />
+);
 
-interface SourcesTriggerProps {
+export type SourcesTriggerProps = ComponentProps<typeof CollapsibleTrigger> & {
   count: number;
-  label?: string;
-  className?: string;
-}
+};
 
-export function SourcesTrigger({
+export const SourcesTrigger = ({
+  className,
   count,
-  label,
+  children,
+  ...props
+}: SourcesTriggerProps) => (
+  <CollapsibleTrigger
+    className={cn("flex items-center gap-2", className)}
+    {...props}
+  >
+    {children ?? (
+      <>
+        <p className="font-medium">Used {count} sources</p>
+        <ChevronDownIcon className="h-4 w-4" />
+      </>
+    )}
+  </CollapsibleTrigger>
+);
+
+export type SourcesContentProps = ComponentProps<typeof CollapsibleContent>;
+
+export const SourcesContent = ({
   className,
-}: SourcesTriggerProps) {
-  return (
-    <CollapsibleTrigger
-      className={cn(
-        "group flex w-full items-center gap-2 px-3 py-2 text-xs font-medium text-[#374151] hover:bg-[#F3F4F6]",
-        className,
-      )}
-    >
-      <BookOpen
-        size={13}
-        className="shrink-0 text-[#3782FF]"
-        aria-hidden="true"
-      />
-      <span>{label ?? `引用了 ${count} 处 OKF 知识章节`}</span>
-      <ChevronDown
-        size={13}
-        className="ml-auto shrink-0 text-[#6B7280] transition-transform duration-150 group-data-open:rotate-180"
-        aria-hidden="true"
-      />
-    </CollapsibleTrigger>
-  );
-}
+  ...props
+}: SourcesContentProps) => (
+  <CollapsibleContent
+    className={cn(
+      "mt-3 flex w-fit flex-col gap-2",
+      "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
+      className,
+    )}
+    {...props}
+  />
+);
 
-interface SourcesContentProps {
-  className?: string;
-  children: ReactNode;
-}
+export type SourceProps = ComponentProps<"a">;
 
-export function SourcesContent({ className, children }: SourcesContentProps) {
-  return (
-    <CollapsiblePanel
-      className={cn(
-        "flex flex-wrap gap-1.5 border-t border-[#EAECEF] bg-white px-3 py-2.5",
-        className,
-      )}
-    >
-      {children}
-    </CollapsiblePanel>
-  );
-}
-
-interface SourceProps {
-  title: string;
-  section?: string;
-  excerpt?: string;
-  onClick?: () => void;
-  className?: string;
-}
-
-export function Source({
-  title,
-  section,
-  excerpt,
-  onClick,
-  className,
-}: SourceProps) {
-  return (
-    <Button
-      variant="outline"
-      size="xs"
-      className={cn(
-        "h-7 border-[#C7DCFF] bg-[#E6F0FF]/70 text-[#1B5FD6] hover:border-[#3782FF] hover:bg-[#E6F0FF]",
-        className,
-      )}
-      title={excerpt ?? title}
-      onClick={onClick}
-    >
-      <BookOpen size={12} aria-hidden="true" />
-      <span className="max-w-[200px] truncate">{title}</span>
-      {section && (
-        <code className="font-mono text-[11px] opacity-85">#{section}</code>
-      )}
-    </Button>
-  );
-}
+export const Source = ({ href, title, children, ...props }: SourceProps) => (
+  <a
+    className="flex items-center gap-2"
+    href={href}
+    rel="noreferrer"
+    target="_blank"
+    {...props}
+  >
+    {children ?? (
+      <>
+        <BookIcon className="h-4 w-4" />
+        <span className="block font-medium">{title}</span>
+      </>
+    )}
+  </a>
+);

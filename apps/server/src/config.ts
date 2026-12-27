@@ -1,9 +1,12 @@
 import path from "node:path";
+import type { AuthRegistrationMode } from "@okf-kb/shared";
 import { z } from "zod";
 import type { LogFormat, LogLevel } from "./lib/logger.js";
 
 export type StorageMode = "sqlite" | "postgres";
 export type ServerRole = "all" | "api" | "worker";
+export type CookieSecureMode = "auto" | "true" | "false";
+export type CookieSameSiteMode = "Lax" | "Strict" | "None";
 
 const DEFAULT_DEV_API_KEY_SECRET = "okf-kb-local-dev-secret";
 const INSECURE_PLACEHOLDER_SECRETS = new Set([
@@ -49,6 +52,14 @@ export interface ServerConfig {
   connectorPluginModules: string[];
   authRequired: boolean;
   devApiKey: string;
+  authRegistrationMode: AuthRegistrationMode;
+  allowUserWorkspaceCreate: boolean;
+  sessionTtlSec: number;
+  cliSessionTtlSec: number;
+  cookieSecure: CookieSecureMode;
+  cookieSameSite: CookieSameSiteMode;
+  bootstrapAdminEmail?: string;
+  bootstrapAdminPassword?: string;
 }
 
 const optionalNonEmpty = z.preprocess((value) => {
@@ -169,6 +180,38 @@ const EnvSchema = z
         typeof v === "string" && v.trim() ? v.trim() : "okf_dev_local_key",
       z.string().min(1),
     ),
+    AUTH_REGISTRATION_MODE: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim()
+          ? v.trim().toLowerCase()
+          : "invite_only",
+      z.enum(["invite_only", "open", "disabled"]),
+    ),
+    ALLOW_USER_WORKSPACE_CREATE: booleanFlag(true),
+    SESSION_TTL_SEC: intInRange(604_800, 60, 31_536_000),
+    CLI_SESSION_TTL_SEC: intInRange(2_592_000, 60, 31_536_000),
+    COOKIE_SECURE: z.preprocess(
+      (v) =>
+        typeof v === "string" && v.trim() ? v.trim().toLowerCase() : "auto",
+      z.enum(["auto", "true", "false"]),
+    ),
+    COOKIE_SAME_SITE: z.preprocess(
+      (v) => {
+        if (typeof v !== "string" || !v.trim()) return "Lax";
+        const normalized = v.trim().toLowerCase();
+        if (normalized === "lax") return "Lax";
+        if (normalized === "strict") return "Strict";
+        if (normalized === "none") return "None";
+        return v.trim();
+      },
+      z.enum(["Lax", "Strict", "None"]),
+    ),
+    BOOTSTRAP_ADMIN_EMAIL: z.preprocess((value) => {
+      if (typeof value !== "string") return undefined;
+      const trimmed = value.trim().toLowerCase();
+      return trimmed.length > 0 ? trimmed : undefined;
+    }, z.string().email().optional()),
+    BOOTSTRAP_ADMIN_PASSWORD: optionalNonEmpty,
   })
   .superRefine((env, ctx) => {
     if (env.STORAGE_MODE === "postgres" && !env.DATABASE_URL) {
@@ -196,6 +239,37 @@ const EnvSchema = z
         path: ["API_KEY_SECRET"],
         message:
           "API_KEY_SECRET must be set to a strong non-default secret when NODE_ENV=production and AUTH_REQUIRED=true.",
+      });
+    }
+    if (
+      Boolean(env.BOOTSTRAP_ADMIN_EMAIL) !==
+      Boolean(env.BOOTSTRAP_ADMIN_PASSWORD)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["BOOTSTRAP_ADMIN_EMAIL"],
+        message:
+          "BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD must both be set together.",
+      });
+    }
+    if (
+      env.BOOTSTRAP_ADMIN_PASSWORD &&
+      (env.BOOTSTRAP_ADMIN_PASSWORD.length < 10 ||
+        env.BOOTSTRAP_ADMIN_PASSWORD.length > 128)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["BOOTSTRAP_ADMIN_PASSWORD"],
+        message:
+          "BOOTSTRAP_ADMIN_PASSWORD must be between 10 and 128 characters.",
+      });
+    }
+    if (env.COOKIE_SAME_SITE === "None" && env.COOKIE_SECURE === "false") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["COOKIE_SAME_SITE"],
+        message:
+          "COOKIE_SAME_SITE=None requires COOKIE_SECURE=true or COOKIE_SECURE=auto.",
       });
     }
   });
@@ -257,5 +331,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       : [],
     authRequired: data.AUTH_REQUIRED,
     devApiKey: data.DEV_API_KEY,
+    authRegistrationMode: data.AUTH_REGISTRATION_MODE,
+    allowUserWorkspaceCreate: data.ALLOW_USER_WORKSPACE_CREATE,
+    sessionTtlSec: data.SESSION_TTL_SEC,
+    cliSessionTtlSec: data.CLI_SESSION_TTL_SEC,
+    cookieSecure: data.COOKIE_SECURE,
+    cookieSameSite: data.COOKIE_SAME_SITE,
+    bootstrapAdminEmail: data.BOOTSTRAP_ADMIN_EMAIL,
+    bootstrapAdminPassword: data.BOOTSTRAP_ADMIN_PASSWORD,
   };
 }

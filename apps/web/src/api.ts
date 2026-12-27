@@ -1,29 +1,39 @@
 import type {
+  AcceptInvitationInput,
+  AcceptInvitationResponse,
   AddWorkspaceMemberInput,
   ApiConfig,
   ApiKey,
   AuditLog,
   AuditLogListResponse,
+  AuthMeResponse,
+  AuthStatus,
   BrowseSyncResourcesInput,
   BrowseSyncResourcesResponse,
+  ChangePasswordInput,
   ClaimOperation,
   CompileJob,
   ConnectorPluginManifest,
   CreateApiKeyInput,
+  CreateInvitationResponse,
   CreateKnowledgeBaseInput,
   CreateSyncConnectionInput,
   CreateWorkspaceInput,
+  CreateWorkspaceInvitationInput,
   DataSource,
   DataSourceType,
   ExternalSyncConnection,
   GroundingIssue,
   HealthReadyResponse,
   HealthResponse,
+  InvitationPreviewResponse,
   KbClaimsResponse,
   KbReadResponse,
   KbSearchMode,
   KbSearchResponse,
   KnowledgeBase,
+  LoginInput,
+  LoginResponse,
   OkfExportResponse,
   OkfPage,
   OkfPageSummary,
@@ -33,21 +43,31 @@ import type {
   PaginationMeta,
   RbacRole,
   ReconcilePageClaimsResponse,
+  RegisterInput,
+  RegisterResponse,
+  SessionInfo,
+  SetupInput,
+  SetupResponse,
   SourceChunkListResponse,
   SyncConnectionListResponse,
   SyncMode,
   SyncRunLogListResponse,
   TestSyncConnectionInput,
   TestSyncConnectionResponse,
+  TransferOwnershipInput,
   TriggerCompileOptions,
   TriggerSyncRunResponse,
   UpdateKnowledgeBaseInput,
+  UpdateProfileInput,
   UpdateSyncConnectionInput,
+  UpdateWorkspaceInput,
   UpsertPageResponse,
+  User,
   VerifyPageResponse,
   WikiGraph,
   Workspace,
   WorkspaceDetailResponse,
+  WorkspaceInvitation,
   WorkspaceMember,
   WorkspaceOverview,
 } from "./types";
@@ -205,6 +225,33 @@ const etagCache = new Map<string, { etag: string; data: unknown }>();
 const inflightGets = new Map<string, Promise<unknown>>();
 const recentGets = new Map<string, { expiresAt: number; data: unknown }>();
 
+type UnauthorizedHandler = () => void;
+const unauthorizedHandlers = new Set<UnauthorizedHandler>();
+
+export function onApiUnauthorized(handler: UnauthorizedHandler): () => void {
+  unauthorizedHandlers.add(handler);
+  return () => {
+    unauthorizedHandlers.delete(handler);
+  };
+}
+
+export function clearApiCaches(): void {
+  etagCache.clear();
+  recentGets.clear();
+  inflightGets.clear();
+}
+
+function isSelfHandledAuthPath(path: string): boolean {
+  return (
+    path === "/api/v1/auth/status" ||
+    path === "/api/v1/auth/me" ||
+    path === "/api/v1/auth/login" ||
+    path === "/api/v1/auth/register" ||
+    path === "/api/v1/auth/setup" ||
+    path.startsWith("/api/v1/auth/invitations/")
+  );
+}
+
 function generateIdempotencyKey(): string {
   if (
     typeof crypto !== "undefined" &&
@@ -225,7 +272,12 @@ function setEtagCache(key: string, etag: string, data: unknown): void {
 }
 
 function shouldUseShortCache(path: string): boolean {
-  return !path.startsWith("/api/v1/jobs/") && !path.startsWith("/health");
+  return (
+    !path.startsWith("/api/v1/jobs/") &&
+    !path.startsWith("/health") &&
+    !path.startsWith("/api/v1/auth/") &&
+    !path.startsWith("/api/v1/users/me")
+  );
 }
 
 async function requestJson<T>(
@@ -275,6 +327,7 @@ async function requestJson<T>(
 
     const response = await fetch(url, {
       ...init,
+      credentials: "include",
       headers: mergedHeaders,
     });
 
@@ -304,6 +357,11 @@ async function requestJson<T>(
     }
 
     if (!response.ok) {
+      if (response.status === 401 && !isSelfHandledAuthPath(path)) {
+        for (const handler of unauthorizedHandlers) {
+          handler();
+        }
+      }
       const info = extractErrorInfo(
         parsed,
         `Request failed (${response.status})`,
@@ -386,7 +444,10 @@ export async function getHealthReady(
   config: ApiConfig,
 ): Promise<HealthReadyResponse> {
   const url = `${resolveBaseUrl(config)}/health/ready`;
-  const response = await fetch(url, { headers: buildHeaders(config) });
+  const response = await fetch(url, {
+    credentials: "include",
+    headers: buildHeaders(config),
+  });
   const text = await response.text();
   let parsed: unknown = undefined;
   if (
@@ -432,6 +493,235 @@ export async function getHealthReady(
     traceId: info.traceId,
     details: info.details,
   });
+}
+
+export async function getAuthStatus(config: ApiConfig): Promise<AuthStatus> {
+  return requestJson<AuthStatus>(config, "/api/v1/auth/status");
+}
+
+export async function setupAdmin(
+  config: ApiConfig,
+  input: SetupInput,
+): Promise<SetupResponse> {
+  const data = await requestJson<SetupResponse>(config, "/api/v1/auth/setup", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  clearApiCaches();
+  return data;
+}
+
+export async function login(
+  config: ApiConfig,
+  input: LoginInput,
+): Promise<LoginResponse> {
+  const data = await requestJson<LoginResponse>(config, "/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  clearApiCaches();
+  return data;
+}
+
+export async function register(
+  config: ApiConfig,
+  input: RegisterInput,
+): Promise<RegisterResponse> {
+  const data = await requestJson<RegisterResponse>(
+    config,
+    "/api/v1/auth/register",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function logout(config: ApiConfig): Promise<{ ok: boolean }> {
+  const data = await requestJson<{ ok: boolean }>(
+    config,
+    "/api/v1/auth/logout",
+    {
+      method: "POST",
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function logoutAll(
+  config: ApiConfig,
+): Promise<{ revokedCount: number }> {
+  const data = await requestJson<{ revokedCount: number }>(
+    config,
+    "/api/v1/auth/logout-all",
+    {
+      method: "POST",
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function getAuthMe(config: ApiConfig): Promise<AuthMeResponse> {
+  return requestJson<AuthMeResponse>(config, "/api/v1/auth/me");
+}
+
+export async function listSessions(config: ApiConfig): Promise<SessionInfo[]> {
+  const data = await requestJson<{ sessions?: SessionInfo[] } | SessionInfo[]>(
+    config,
+    "/api/v1/auth/sessions",
+  );
+  return Array.isArray(data) ? data : (data.sessions ?? []);
+}
+
+export async function revokeSession(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<void> {
+  await requestJson<{ revoked?: boolean }>(
+    config,
+    `/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function getInvitation(
+  config: ApiConfig,
+  token: string,
+): Promise<InvitationPreviewResponse> {
+  return requestJson<InvitationPreviewResponse>(
+    config,
+    `/api/v1/auth/invitations/${encodeURIComponent(token)}`,
+  );
+}
+
+export async function acceptInvitation(
+  config: ApiConfig,
+  token: string,
+  input: AcceptInvitationInput,
+): Promise<AcceptInvitationResponse> {
+  const data = await requestJson<AcceptInvitationResponse>(
+    config,
+    `/api/v1/auth/invitations/${encodeURIComponent(token)}/accept`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function updateMyProfile(
+  config: ApiConfig,
+  input: UpdateProfileInput,
+): Promise<User> {
+  const data = await requestJson<{ user?: User } & Partial<User>>(
+    config,
+    "/api/v1/users/me",
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.user ?? (data as User);
+}
+
+export async function changeMyPassword(
+  config: ApiConfig,
+  input: ChangePasswordInput,
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(config, "/api/v1/users/me/password", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateWorkspace(
+  config: ApiConfig,
+  workspaceId: string,
+  input: UpdateWorkspaceInput,
+): Promise<Workspace> {
+  const data = await requestJson<
+    { workspace?: Workspace } & Partial<Workspace>
+  >(config, `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+  return data.workspace ?? (data as Workspace);
+}
+
+export async function deleteWorkspace(
+  config: ApiConfig,
+  workspaceId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+    { method: "DELETE" },
+  );
+  clearApiCaches();
+}
+
+export async function transferWorkspaceOwnership(
+  config: ApiConfig,
+  workspaceId: string,
+  input: TransferOwnershipInput,
+): Promise<WorkspaceMember[]> {
+  const data = await requestJson<
+    { members?: WorkspaceMember[] } | WorkspaceMember[]
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/transfer-ownership`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return Array.isArray(data) ? data : (data.members ?? []);
+}
+
+export async function listInvitations(
+  config: ApiConfig,
+  workspaceId: string,
+): Promise<WorkspaceInvitation[]> {
+  const data = await requestJson<
+    { invitations?: WorkspaceInvitation[] } | WorkspaceInvitation[]
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
+  );
+  return Array.isArray(data) ? data : (data.invitations ?? []);
+}
+
+export async function createInvitation(
+  config: ApiConfig,
+  workspaceId: string,
+  input: CreateWorkspaceInvitationInput,
+): Promise<CreateInvitationResponse> {
+  return requestJson<CreateInvitationResponse>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function revokeInvitation(
+  config: ApiConfig,
+  workspaceId: string,
+  inviteId: string,
+): Promise<void> {
+  await requestJson<{ revoked?: boolean }>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(inviteId)}`,
+    { method: "DELETE" },
+  );
 }
 
 export async function listAuditLogs(

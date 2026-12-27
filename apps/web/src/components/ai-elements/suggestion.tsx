@@ -1,60 +1,54 @@
-import { ArrowUpRight } from "lucide-react";
-import type { ReactNode } from "react";
+"use client";
+
 import { Button } from "@/components/ui/button";
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import type { ComponentProps } from "react";
+import { useCallback } from "react";
 
-interface SuggestionsProps {
-  className?: string;
-  children: ReactNode;
-}
+export type SuggestionsProps = ComponentProps<typeof ScrollArea>;
 
-export function Suggestions({ className, children }: SuggestionsProps) {
-  return (
-    <div
-      className={cn(
-        "grid w-full grid-cols-3 gap-3 text-left max-[920px]:grid-cols-1",
-        className,
-      )}
-    >
+export const Suggestions = ({
+  className,
+  children,
+  ...props
+}: SuggestionsProps) => (
+  <ScrollArea className="w-full overflow-x-auto whitespace-nowrap" {...props}>
+    <div className={cn("flex w-max flex-nowrap items-center gap-2", className)}>
       {children}
     </div>
-  );
-}
+    <ScrollBar className="hidden" orientation="horizontal" />
+  </ScrollArea>
+);
 
-interface SuggestionProps {
-  title: string;
+export type SuggestionProps = Omit<ComponentProps<typeof Button>, "onClick"> & {
   suggestion: string;
-  onClick: (suggestion: string) => void;
-  disabled?: boolean;
-  className?: string;
-}
+  onClick?: (suggestion: string) => void;
+};
 
-export function Suggestion({
-  title,
+export const Suggestion = ({
   suggestion,
   onClick,
-  disabled = false,
   className,
-}: SuggestionProps) {
+  variant = "outline",
+  size = "sm",
+  children,
+  ...props
+}: SuggestionProps) => {
+  const handleClick = useCallback(() => {
+    onClick?.(suggestion);
+  }, [onClick, suggestion]);
+
   return (
     <Button
-      variant="ghost"
-      disabled={disabled}
-      className={cn(
-        "flex h-auto flex-col items-start justify-between gap-2.5 rounded-2xl border border-[#EAECEF] bg-white p-4 text-left whitespace-normal hover:border-[#B8D4FF] hover:bg-[#FAFAFB]",
-        className,
-      )}
-      onClick={() => onClick(suggestion)}
+      className={cn("cursor-pointer rounded-full px-4", className)}
+      onClick={handleClick}
+      size={size}
+      type="button"
+      variant={variant}
+      {...props}
     >
-      <span className="text-[13px] font-semibold text-[#0F0F10]">{title}</span>
-      <span className="inline-flex w-full items-center justify-between gap-2 text-xs font-normal text-[#6B7280]">
-        <span className="line-clamp-2">{suggestion}</span>
-        <ArrowUpRight
-          size={14}
-          className="shrink-0 text-[#3782FF]"
-          aria-hidden="true"
-        />
-      </span>
+      {children || suggestion}
     </Button>
   );
-}
+};

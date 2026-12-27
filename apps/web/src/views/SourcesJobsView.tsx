@@ -95,6 +95,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { usePermissions } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
@@ -347,6 +348,11 @@ export function SourcesJobsView({
   onBadgesChanged,
   onNotify,
 }: SourcesJobsViewProps) {
+  const { hasPermission } = usePermissions(kb.workspaceId);
+  const canWriteSource = hasPermission("source:write");
+  const canRunCompile = hasPermission("compile:run");
+  const canManageSync = hasPermission("sync:manage");
+
   const [sources, setSources] = useState<DataSource[]>([]);
   const [pages, setPages] = useState<OkfPageSummary[]>([]);
   const [jobs, setJobs] = useState<CompileJob[]>([]);
@@ -929,9 +935,12 @@ export function SourcesJobsView({
           title="外部同步"
           count={externalConnCount}
           meta={
-            <span className="text-[12px] text-[#6B7280]">
-              {kb.name} · 连接代码仓与协作文档空间，定时增量更新
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[12px] text-[#6B7280]">
+                {kb.name} · 连接代码仓与协作文档空间，定时增量更新
+              </span>
+              {!canManageSync && <Badge variant="secondary">只读视图</Badge>}
+            </div>
           }
           actions={
             <Button
@@ -1016,32 +1025,36 @@ export function SourcesJobsView({
                 />
                 刷新
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setCompileModeDraft("incremental");
-                  setCompileOptionsOpen(true);
-                }}
-              >
-                高级选项
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={compilingMode !== null}
-                onClick={() => void handleCompile("full")}
-              >
-                {compilingMode === "full" ? "排队中..." : "全量重编"}
-              </Button>
-              <Button
-                size="sm"
-                disabled={compilingMode !== null}
-                onClick={() => void handleCompile("incremental")}
-              >
-                <Play size={12} aria-hidden="true" />
-                {compilingMode === "incremental" ? "排队中..." : "增量编译"}
-              </Button>
+              {canRunCompile && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setCompileModeDraft("incremental");
+                      setCompileOptionsOpen(true);
+                    }}
+                  >
+                    高级选项
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={compilingMode !== null}
+                    onClick={() => void handleCompile("full")}
+                  >
+                    {compilingMode === "full" ? "排队中..." : "全量重编"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={compilingMode !== null}
+                    onClick={() => void handleCompile("incremental")}
+                  >
+                    <Play size={12} aria-hidden="true" />
+                    {compilingMode === "incremental" ? "排队中..." : "增量编译"}
+                  </Button>
+                </>
+              )}
             </>
           }
         />
@@ -1102,14 +1115,16 @@ export function SourcesJobsView({
                       点击右上角「增量编译」即可将原始资料自动整理为结构化知识文档与知识图谱。
                     </p>
                   </div>
-                  <Button
-                    size="xs"
-                    disabled={compilingMode !== null}
-                    onClick={() => void handleCompile("incremental")}
-                  >
-                    <Play size={12} aria-hidden="true" />
-                    立即编译
-                  </Button>
+                  {canRunCompile && (
+                    <Button
+                      size="xs"
+                      disabled={compilingMode !== null}
+                      onClick={() => void handleCompile("incremental")}
+                    >
+                      <Play size={12} aria-hidden="true" />
+                      立即编译
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-col gap-5 rounded-xl border border-[#EAECEF] bg-white p-5">
@@ -1310,7 +1325,7 @@ export function SourcesJobsView({
                     实时比对每篇知识文档的溯源声明与原始资料版本，确保内容持续准确可信。
                   </p>
                 </div>
-                {issues.length > 0 && (
+                {canRunCompile && issues.length > 0 && (
                   <Button
                     size="xs"
                     disabled={compilingMode !== null}
@@ -1628,23 +1643,28 @@ export function SourcesJobsView({
       <div
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
         onDragEnter={(e) => {
-          if (e.dataTransfer.types.includes("Files")) {
+          if (canWriteSource && e.dataTransfer.types.includes("Files")) {
             e.preventDefault();
             dragDepthRef.current += 1;
             setPageDropActive(true);
           }
         }}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes("Files")) {
+          if (canWriteSource && e.dataTransfer.types.includes("Files")) {
             e.preventDefault();
           }
         }}
         onDragLeave={() => {
+          if (!canWriteSource) return;
           dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
           if (dragDepthRef.current === 0) setPageDropActive(false);
         }}
         onDrop={(e) => {
-          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          if (
+            canWriteSource &&
+            e.dataTransfer.files &&
+            e.dataTransfer.files.length > 0
+          ) {
             e.preventDefault();
             dragDepthRef.current = 0;
             setPageDropActive(false);
@@ -1676,19 +1696,23 @@ export function SourcesJobsView({
                 />
                 刷新
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={compilingMode !== null || sources.length === 0}
-                onClick={() => void handleCompile("incremental")}
-              >
-                <Play size={12} aria-hidden="true" />
-                {compilingMode !== null ? "排队编译中..." : "触发编译"}
-              </Button>
-              <Button size="sm" onClick={() => setAddDialogOpen(true)}>
-                <Plus size={14} aria-hidden="true" />
-                添加资料
-              </Button>
+              {canRunCompile && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={compilingMode !== null || sources.length === 0}
+                  onClick={() => void handleCompile("incremental")}
+                >
+                  <Play size={12} aria-hidden="true" />
+                  {compilingMode !== null ? "排队编译中..." : "触发编译"}
+                </Button>
+              )}
+              {canWriteSource && (
+                <Button size="sm" onClick={() => setAddDialogOpen(true)}>
+                  <Plus size={14} aria-hidden="true" />
+                  添加资料
+                </Button>
+              )}
             </>
           }
         />
@@ -1793,7 +1817,7 @@ export function SourcesJobsView({
             </>
           }
           right={
-            selectedSourceIds.size > 0 ? (
+            canWriteSource && selectedSourceIds.size > 0 ? (
               <div className="flex items-center gap-2">
                 <span className="rounded-md bg-[#E6F0FF] px-2 py-0.5 text-[12px] font-medium text-[#1B5FD6]">
                   已选 {selectedSourceIds.size} 项
@@ -1840,28 +1864,36 @@ export function SourcesJobsView({
 
         <div className="min-h-0 flex-1 overflow-y-auto bg-white">
           {sources.length === 0 && !loading ? (
-            <div className="mx-auto flex max-w-2xl flex-col gap-5 px-6 py-10">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
-                    为「{kb.name}」导入原始资料
-                  </h2>
-                  <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                    支持 PDF / Word / Excel / PPT / Markdown
-                    上传、文本粘贴、网页抓取，或前往「外部同步」连接代码仓与飞书空间。
-                  </p>
+            canWriteSource ? (
+              <div className="mx-auto flex max-w-2xl flex-col gap-5 px-6 py-10">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
+                      为「{kb.name}」导入原始资料
+                    </h2>
+                    <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
+                      支持 PDF / Word / Excel / PPT / Markdown
+                      上传、文本粘贴、网页抓取，或前往「外部同步」连接代码仓与飞书空间。
+                    </p>
+                  </div>
+                  {canManageSync && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => onNavigateSection("sync")}
+                    >
+                      <Plug size={12} aria-hidden="true" />
+                      配置外部同步
+                    </Button>
+                  )}
                 </div>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => onNavigateSection("sync")}
-                >
-                  <Plug size={12} aria-hidden="true" />
-                  配置外部同步
-                </Button>
+                {uploadDropZone}
               </div>
-              {uploadDropZone}
-            </div>
+            ) : (
+              <div className="py-14 text-center text-[13px] text-[#6B7280]">
+                当前知识库暂无原始资料（只读权限）。
+              </div>
+            )
           ) : filteredSources.length === 0 ? (
             <div className="py-14 text-center text-[13px] text-[#6B7280]">
               未找到匹配的原始资料。
@@ -1869,13 +1901,17 @@ export function SourcesJobsView({
           ) : (
             <div className="flex flex-col">
               <div className="grid grid-cols-[32px_minmax(240px,1.8fr)_104px_150px_100px_112px_56px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[920px]:hidden">
-                <Checkbox
-                  aria-label="全选当前筛选资料"
-                  checked={allFilteredSelected}
-                  onCheckedChange={(checked) =>
-                    toggleSelectAllFiltered(Boolean(checked))
-                  }
-                />
+                {canWriteSource ? (
+                  <Checkbox
+                    aria-label="全选当前筛选资料"
+                    checked={allFilteredSelected}
+                    onCheckedChange={(checked) =>
+                      toggleSelectAllFiltered(Boolean(checked))
+                    }
+                  />
+                ) : (
+                  <span aria-hidden="true" />
+                )}
                 <span>资料名称</span>
                 <span>来源渠道</span>
                 <span>切片与规模</span>
@@ -1904,13 +1940,15 @@ export function SourcesJobsView({
                         className="flex items-center"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <Checkbox
-                          aria-label={`选择资料 ${src.name}`}
-                          checked={isChecked}
-                          onCheckedChange={(checked) =>
-                            toggleSelectSource(src.id, Boolean(checked))
-                          }
-                        />
+                        {canWriteSource && (
+                          <Checkbox
+                            aria-label={`选择资料 ${src.name}`}
+                            checked={isChecked}
+                            onCheckedChange={(checked) =>
+                              toggleSelectSource(src.id, Boolean(checked))
+                            }
+                          />
+                        )}
                       </div>
 
                       <div className="flex min-w-0 items-center gap-3">
@@ -2014,27 +2052,31 @@ export function SourcesJobsView({
                               <FileSearch size={13} aria-hidden="true" />
                               查看切片详情
                             </DropdownMenuItem>
-                            <DropdownMenuItem
-                              disabled={syncingId === src.id}
-                              onSelect={() => void handleSyncSource(src)}
-                            >
-                              <RefreshCw
-                                size={13}
-                                className={
-                                  syncingId === src.id ? "animate-spin" : ""
-                                }
-                                aria-hidden="true"
-                              />
-                              重新同步
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              destructive
-                              onSelect={() => setPendingDeleteSource(src)}
-                            >
-                              <Trash2 size={13} aria-hidden="true" />
-                              移除资料
-                            </DropdownMenuItem>
+                            {canWriteSource && (
+                              <>
+                                <DropdownMenuItem
+                                  disabled={syncingId === src.id}
+                                  onSelect={() => void handleSyncSource(src)}
+                                >
+                                  <RefreshCw
+                                    size={13}
+                                    className={
+                                      syncingId === src.id ? "animate-spin" : ""
+                                    }
+                                    aria-hidden="true"
+                                  />
+                                  重新同步
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  destructive
+                                  onSelect={() => setPendingDeleteSource(src)}
+                                >
+                                  <Trash2 size={13} aria-hidden="true" />
+                                  移除资料
+                                </DropdownMenuItem>
+                              </>
+                            )}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
@@ -2070,7 +2112,9 @@ export function SourcesJobsView({
         syncing={
           chunkDrawerSource !== null && syncingId === chunkDrawerSource.id
         }
-        onSyncSource={(src) => void handleSyncSource(src)}
+        onSyncSource={
+          canWriteSource ? (src) => void handleSyncSource(src) : undefined
+        }
         onClose={() => setChunkDrawerSource(null)}
       />
 

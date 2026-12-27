@@ -22,6 +22,7 @@ import {
 } from "./middleware/security.js";
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
 import { SectionIndexer } from "./rag/indexer.js";
+import { createAuthRoutes } from "./routes/auth.js";
 import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
 import { createSyncRoutes } from "./routes/sync.js";
@@ -92,6 +93,7 @@ export async function createServerRuntime(
   const storageManager = new StorageManager(config.dataDir, objectStore);
   const jobQueue = new JobQueue(config.redisUrl);
   await jobQueue.init();
+  authService.setRedisProvider(() => jobQueue.getRedisClient());
   const cache = new TieredCache({
     maxEntries: config.cacheMaxEntries,
     defaultTtlSec: config.cacheTtlSec,
@@ -150,12 +152,25 @@ export async function createServerRuntime(
 
   const allowAllOrigins = config.corsOrigins.includes("*");
   const allowedOriginSet = new Set(config.corsOrigins);
+  const isProduction = config.nodeEnv.toLowerCase() === "production";
+  if (isProduction && config.authRequired && allowAllOrigins) {
+    logger.warn("cors_wildcard_with_prod_auth", {
+      message:
+        "CORS_ORIGINS='*' with AUTH_REQUIRED=true in production disables credentialed cross-origin cookies. Configure explicit CORS_ORIGINS.",
+    });
+  }
+  const isLocalDevOrigin = (origin: string) =>
+    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu.test(origin);
+
   app.use(
     "*",
     cors({
       origin: allowAllOrigins
-        ? "*"
+        ? isProduction
+          ? "*"
+          : (origin) => (origin && isLocalDevOrigin(origin) ? origin : "")
         : (origin) => (allowedOriginSet.has(origin) ? origin : ""),
+      credentials: !allowAllOrigins || !isProduction,
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowHeaders: [
         "Content-Type",
@@ -330,6 +345,7 @@ export async function createServerRuntime(
   apiV1.use("*", bodySizeMiddleware);
   apiV1.use("*", timeoutMiddleware);
   apiV1.use("*", rateLimitMiddleware);
+  apiV1.route("/", createAuthRoutes({ db, config, authService, logger }));
   apiV1.use("*", authMiddleware);
   apiV1.use("*", idempotencyMiddleware);
   apiV1.route("/", createWorkspaceRoutes(kbService));

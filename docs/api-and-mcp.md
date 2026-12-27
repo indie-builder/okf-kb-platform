@@ -2,12 +2,19 @@
 
 ## Authentication, Request Tracing, and Error Envelope
 
-Every API and MCP endpoint accepts workspace-scoped API keys via either header:
+API and Remote MCP endpoints support three authentication mechanisms (evaluated in strict precedence order):
 
-- `Authorization: Bearer <api-key>`
-- `X-API-Key: <api-key>`
+1. **Bearer / API Key Header** (`Authorization: Bearer <token>` or `X-API-Key: <token>`):
+   - Tokens starting with `okf_ses_` authenticate as a CLI/API **human session** (`kind: "session"`).
+   - Other tokens (`okf_*`) authenticate as a **workspace-scoped API key** (`kind: "api_key"`) with role, optional `scopes` intersection (`role ∩ scopes`), and optional `allowedKbIds` allowlist.
+2. **HttpOnly Session Cookie** (`okf_session`):
+   - Issued by `POST /api/v1/auth/setup`, `POST /api/v1/auth/login` (`clientType: "web"`), `POST /api/v1/auth/register`, and `POST /api/v1/auth/invitations/:token/accept` with `HttpOnly`, `SameSite=Lax` (configurable via `COOKIE_SAME_SITE`), and sliding renewal.
+   - Mutating cookie-authenticated requests (`POST`/`PUT`/`PATCH`/`DELETE`) enforce stateless CSRF checks (`Sec-Fetch-Site` + `Origin`/`Referer` allowlist).
+3. **Local Development Fallback (`AUTH_REQUIRED=false`)**:
+   - Unauthenticated requests default to `kind: "dev_fallback"` (`user-default-owner`, `platform_admin`, `ws-default` `owner`), and `DEV_API_KEY` (default `okf_dev_local_key`) is seeded for local tools.
+   - When `AUTH_REQUIRED=true` and `NODE_ENV=production`, `DEV_API_KEY` is never seeded and is rejected if presented. Bootstrap either via `BOOTSTRAP_ADMIN_EMAIL` + `BOOTSTRAP_ADMIN_PASSWORD` or the one-time `POST /api/v1/auth/setup` flow.
 
-When `AUTH_REQUIRED=false` (local development default), unauthenticated requests default to the seeded `ws-default` workspace with `owner` privileges (`DEV_API_KEY`, default `okf_dev_local_key`). Set `AUTH_REQUIRED=true` in production to require valid API keys on all `/api/v1/*` and `/mcp` calls.
+Login, setup, register, and invitation acceptance endpoints are protected by a dedicated per-IP rate limiter (`10 req / 5 min`) and per-email login lockout (`5 failures / 15 min` -> `429 rate_limited` + `Retry-After`). General rate limiting hashes the `Authorization`/`X-API-Key` header or `okf_session` cookie before falling back to client IP. Idempotency keys are scoped by authenticated actor (`userId` / `apiKeyId`).
 
 ### Request Tracing, Error Taxonomy & Universal Guards
 
@@ -56,15 +63,28 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 
 ## RBAC Permission Matrix
 
-| Capability                                                                                                               | `viewer` | `editor` | `admin` | `owner` |
-| ------------------------------------------------------------------------------------------------------------------------ | :------: | :------: | :-----: | :-----: |
-| Health probes, OpenAPI `/openapi.json`, `/docs`                                                                          |   Yes    |   Yes    |   Yes   |   Yes   |
-| List/read workspaces, KBs, pages, history, diff, graph, claims, sources, jobs                                            |   Yes    |   Yes    |   Yes   |   Yes   |
-| OKF section search (`POST /api/v1/search`), section read (`POST /api/v1/read`), Q&A (`POST /api/v1/ask`, `/api/v1/chat`) |   Yes    |   Yes    |   Yes   |   Yes   |
-| Edit/delete/rollback OKF pages, ingest/sync/delete sources, trigger compiles, MCP authoring                              |    No    |   Yes    |   Yes   |   Yes   |
-| Create/update/delete Knowledge Bases                                                                                     |    No    |   Yes    |   Yes   |   Yes   |
-| Manage workspace members, API keys, and view Audit Logs                                                                  |    No    |    No    |   Yes   |   Yes   |
-| Create/modify/delete Workspaces and transfer ownership                                                                   |    No    |    No    |   No    |   Yes   |
+All routes and all 13 MCP tools enforce 16 atomic `resource:action` permissions. Workspace API keys further intersect role permissions with optional `scopes` (`kb:read`, `kb:write`, `kb:compile`, `kb:admin`, `sync:manage`, `audit:read`, `workspace:admin`, `workspace:owner`) and optional `allowedKbIds`.
+
+| Capability                                                                                            | Atomic Permission                        | `viewer` | `editor` | `admin` | `owner` |
+| ----------------------------------------------------------------------------------------------------- | ---------------------------------------- | :------: | :------: | :-----: | :-----: |
+| Health probes, OpenAPI `/openapi.json`, `/docs`, public `/api/v1/auth/*`                              | Public                                   |   Yes    |   Yes    |   Yes   |   Yes   |
+| View workspace, overview, member list                                                                 | `workspace:read`                         |   Yes    |   Yes    |   Yes   |   Yes   |
+| Read KBs, pages, history, diff, graph, claims, export, sources, chunks, jobs, search, read, ask, chat | `kb:read`                                |   Yes    |   Yes    |   Yes   |   Yes   |
+| List sync connections & run logs                                                                      | `sync:read`                              |   Yes    |   Yes    |   Yes   |   Yes   |
+| Create or update Knowledge Bases                                                                      | `kb:create`, `kb:update`                 |    No    |   Yes    |   Yes   |   Yes   |
+| Upsert/delete/rollback/verify/claims on OKF pages & MCP authoring (`kb_begin..kb_finish`)             | `page:write`                             |    No    |   Yes    |   Yes   |   Yes   |
+| Ingest/sync/delete data sources (`kb_ingest_source`)                                                  | `source:write`                           |    No    |   Yes    |   Yes   |   Yes   |
+| Trigger KB compile jobs                                                                               | `compile:run`                            |    No    |   Yes    |   Yes   |   Yes   |
+| Create/update/delete/test/browse/run external sync connections                                        | `sync:manage`                            |    No    |   Yes    |   Yes   |   Yes   |
+| Delete Knowledge Bases & storage (`DELETE /kbs/:kbId`)                                                | `kb:delete`                              |    No    |    No    |   Yes   |   Yes   |
+| Update workspace metadata (`PATCH /workspaces/:wsId`)                                                 | `workspace:update`                       |    No    |    No    |   Yes   |   Yes   |
+| Manage workspace members & invitations (anti-escalation + atomic last-owner protection)               | `member:manage`                          |    No    |    No    |   Yes   |   Yes   |
+| Manage workspace API keys (anti-escalation on role, scopes & `allowedKbIds`)                          | `apikey:manage`                          |    No    |    No    |   Yes   |   Yes   |
+| View workspace Audit Logs                                                                             | `audit:read`                             |    No    |    No    |   Yes   |   Yes   |
+| Delete workspace (`DELETE /workspaces/:wsId`) & transfer ownership                                    | `workspace:delete`, `workspace:transfer` |    No    |    No    |   No    |   Yes   |
+
+- **Workspace creation (`POST /api/v1/workspaces`)**: Allowed for authenticated human `session` users (gated by `ALLOW_USER_WORKSPACE_CREATE`, always allowed for `platform_admin`) and local dev fallback; forbidden for workspace-scoped API keys.
+- **Platform Admin (`systemRole === "platform_admin"`)**: Manages instance users via `/api/v1/admin/users*` and has break-glass `owner`-equivalent workspace access (recorded with `metadata.platformAdminOverride = true` in `audit_logs`).
 
 ## Health Probes & OpenAPI Discovery
 
@@ -78,21 +98,47 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 
 ## REST API (`/api/v1`)
 
-### Workspaces, Members, API Keys, and Audit Logs
+### Authentication, Sessions, Profile & Platform Admin
 
-| Method & Path                                       | Description                                                                   |
-| --------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `GET /api/v1/workspaces`                            | List workspaces accessible to caller.                                         |
-| `POST /api/v1/workspaces`                           | Create workspace (`{ name, slug?, description? }`).                           |
-| `GET /api/v1/workspaces/:wsId`                      | Get workspace metadata and member list.                                       |
-| `GET /api/v1/workspaces/:wsId/overview`             | Project console overview: summary KPIs and per-KB stats (`viewer`+).          |
-| `POST /api/v1/workspaces/:wsId/members`             | Add workspace member (`{ email, role, name?, userId? }`).                     |
-| `PATCH /api/v1/workspaces/:wsId/members/:memberId`  | Update member RBAC role (`{ role }`).                                         |
-| `DELETE /api/v1/workspaces/:wsId/members/:memberId` | Remove workspace member (`admin`+, prevents removing last `owner`).           |
-| `GET /api/v1/workspaces/:wsId/api-keys`             | List workspace API keys (masked prefixes).                                    |
-| `POST /api/v1/workspaces/:wsId/api-keys`            | Issue API key (`{ name, role?, scopes?, expiresAt? }`); secret returned once. |
-| `DELETE /api/v1/workspaces/:wsId/api-keys/:keyId`   | Revoke API key.                                                               |
-| `GET /api/v1/workspaces/:wsId/audit-logs?limit=50`  | List workspace governance audit events (`admin`/`owner`).                     |
+| Method & Path                                 | Description                                                                                                        |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/v1/auth/status`                     | Public auth configuration (`{ authRequired, setupRequired, registrationMode, allowWorkspaceCreate, providers }`).  |
+| `POST /api/v1/auth/setup`                     | One-time first-run `platform_admin` bootstrap (`{ email, name, password, workspaceName? }`) + `Set-Cookie`.        |
+| `POST /api/v1/auth/login`                     | Email/password login (`{ email, password, clientType?: "web"\|"cli" }`); sets cookie for `web` or returns `token`. |
+| `POST /api/v1/auth/register`                  | Public registration (`{ email, name, password }`, requires `AUTH_REGISTRATION_MODE=open`).                         |
+| `GET /api/v1/auth/invitations/:token`         | Inspect pending invitation (`{ workspaceName, role, emailMasked, expiresAt, userExists }`).                        |
+| `POST /api/v1/auth/invitations/:token/accept` | Accept invitation (`{ name?, password? }`), join workspace, and set session cookie.                                |
+| `GET /api/v1/auth/me`                         | Active `{ principal, user, workspaces }` (with each workspace's `{ role, permissions }`) for session or API key.   |
+| `POST /api/v1/auth/logout`                    | Revoke current session and clear `okf_session` cookie.                                                             |
+| `POST /api/v1/auth/logout-all`                | Revoke all active sessions for the current user (`{ revokedCount }`).                                              |
+| `GET /api/v1/auth/sessions`                   | List active sessions for the current user (`current: boolean`).                                                    |
+| `DELETE /api/v1/auth/sessions/:sessionId`     | Revoke a specific user session.                                                                                    |
+| `PATCH /api/v1/users/me`                      | Update current user `{ name?, avatarUrl? }`.                                                                       |
+| `POST /api/v1/users/me/password`              | Verify `currentPassword`, update to `newPassword`, and revoke all other sessions.                                  |
+| `GET /api/v1/admin/users`                     | Paginated user directory (`platform_admin` only).                                                                  |
+| `PATCH /api/v1/admin/users/:userId`           | Update user `{ status?, systemRole? }` (`platform_admin`; protects sole admin & sole workspace owner).             |
+
+### Workspaces, Invitations, Members, API Keys, and Audit Logs
+
+| Method & Path                                           | Description                                                                                          |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/workspaces`                                | List workspaces accessible to caller.                                                                |
+| `POST /api/v1/workspaces`                               | Create workspace (`{ name, slug?, description? }`; human session / `platform_admin`, creator=owner). |
+| `GET /api/v1/workspaces/:wsId`                          | Get workspace metadata and member list (`workspace:read`).                                           |
+| `PATCH /api/v1/workspaces/:wsId`                        | Update workspace `{ name?, description? }` (`workspace:update`, `admin`+).                           |
+| `DELETE /api/v1/workspaces/:wsId`                       | Delete workspace, KBs, and storage (`workspace:delete`, `owner` only).                               |
+| `POST /api/v1/workspaces/:wsId/transfer-ownership`      | Atomically transfer ownership (`{ targetMemberId, demoteSelfTo?: "admin"\|"editor" }`, `owner`).     |
+| `GET /api/v1/workspaces/:wsId/overview`                 | Project console overview: summary KPIs and per-KB stats (`workspace:read`).                          |
+| `GET /api/v1/workspaces/:wsId/invitations`              | List pending workspace invitations (`member:manage`, `admin`+).                                      |
+| `POST /api/v1/workspaces/:wsId/invitations`             | Create 7-day invitation (`{ email, role }`, returns `{ invitation, inviteUrl }`, `member:manage`).   |
+| `DELETE /api/v1/workspaces/:wsId/invitations/:inviteId` | Revoke pending invitation (`member:manage`).                                                         |
+| `POST /api/v1/workspaces/:wsId/members`                 | Add workspace member (`{ email, role, name?, userId? }`, `member:manage`, anti-escalation).          |
+| `PATCH /api/v1/workspaces/:wsId/members/:memberId`      | Update member RBAC role (`{ role }`, `member:manage`, anti-escalation & atomic last-owner guard).    |
+| `DELETE /api/v1/workspaces/:wsId/members/:memberId`     | Remove workspace member (`member:manage`, anti-escalation & atomic last-owner guard).                |
+| `GET /api/v1/workspaces/:wsId/api-keys`                 | List workspace API keys (masked prefixes, `apikey:manage`).                                          |
+| `POST /api/v1/workspaces/:wsId/api-keys`                | Issue scoped API key (`{ name, role?, scopes?, allowedKbIds?, expiresAt? }`, `apikey:manage`).       |
+| `DELETE /api/v1/workspaces/:wsId/api-keys/:keyId`       | Revoke API key (`apikey:manage`, anti-escalation).                                                   |
+| `GET /api/v1/workspaces/:wsId/audit-logs?limit=50`      | List workspace governance audit events with human & key actor attribution (`audit:read`).            |
 
 ### Knowledge Bases
 
@@ -102,7 +148,7 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 | `POST /api/v1/workspaces/:wsId/kbs` | Create KB (`{ name, slug?, description?, mode?: "docs"\|"code"\|"hybrid", language? }`). |
 | `GET /api/v1/kbs/:kbId`             | Get KB metadata.                                                                         |
 | `PATCH /api/v1/kbs/:kbId`           | Update KB metadata.                                                                      |
-| `DELETE /api/v1/kbs/:kbId`          | Delete KB and associated metadata.                                                       |
+| `DELETE /api/v1/kbs/:kbId`          | Delete KB, section index, and Git storage (`kb:delete`, `admin`+).                       |
 
 ### OKF Pages, Git History, Diff, Rollback, Graph, Claims, and Export
 
@@ -114,6 +160,8 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 | `DELETE /api/v1/kbs/:kbId/pages/content?path=<path>`               | Delete page and commit deletion to Git.                                                                                               |
 | `GET /api/v1/kbs/:kbId/pages/history?path=<path>`                  | List Git commit revisions for a page.                                                                                                 |
 | `GET /api/v1/kbs/:kbId/pages/diff?path=<path>&from=<sha>&to=<sha>` | Return unified diff, additions/deletions, and before/after snapshots.                                                                 |
+| `POST /api/v1/kbs/:kbId/pages/verify`                              | Record human verification event on a page (`{ path, note? }`, `page:write`, `editor`+).                                               |
+| `POST /api/v1/kbs/:kbId/pages/claims`                              | Apply grounded claim mutations (`{ path, operations }`, `page:write`, `editor`+).                                                     |
 | `POST /api/v1/kbs/:kbId/pages/rollback`                            | Restore a page to `{ path, targetSha }` (alias `revisionSha`) and create a rollback Git commit.                                       |
 | `GET /api/v1/kbs/:kbId/graph`                                      | Return `WikiGraph` (`root`, `generatedAt`, `types`, `nodes` with `links`/`backlinks`, `edges`).                                       |
 | `GET /api/v1/kbs/:kbId/claims`                                     | Return all page Claims and deterministic drift issues (`stale` / `unresolved`).                                                       |
@@ -189,7 +237,10 @@ Config is stored in `~/.okfkb/config.json` (override with `OKFKB_CONFIG_DIR`). A
 
 ```bash
 # Auth & diagnostics
+okfkb login --server http://localhost:3100 [--email user@example.com]
 okfkb login --server http://localhost:3100 --api-key okf_dev_local_key [--workspace ws-default]
+okfkb whoami [--json]
+okfkb logout
 okfkb status [--json]
 okfkb doctor [--json]
 okfkb audit [--workspace <wsId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--limit 50] [--json]

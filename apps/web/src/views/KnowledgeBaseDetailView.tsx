@@ -38,6 +38,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { usePermissions } from "@/lib/auth-context";
 import type { KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
@@ -141,6 +142,10 @@ export function KnowledgeBaseDetailView({
   onBadgesChanged,
   onNotify,
 }: KnowledgeBaseDetailViewProps) {
+  const { hasPermission } = usePermissions(kb.workspaceId);
+  const canUpdateKb = hasPermission("kb:update");
+  const canDeleteKb = hasPermission("kb:delete");
+
   const [editName, setEditName] = useState(kb.name);
   const [editDesc, setEditDesc] = useState(kb.description ?? "");
   const [editMode, setEditMode] = useState<KnowledgeBaseMode>(kb.mode);
@@ -332,18 +337,22 @@ export function KnowledgeBaseDetailView({
         title="知识库设置"
         meta={<span className="text-[12px] text-[#6B7280]">{kb.name}</span>}
         actions={
-          <>
-            {isDirty && <Badge variant="warning">有未保存修改</Badge>}
-            <Button
-              type="submit"
-              form="kb-settings-form"
-              size="sm"
-              disabled={savingSettings || !isDirty || !editName.trim()}
-            >
-              <Save size={13} aria-hidden="true" />
-              {savingSettings ? "保存中..." : "保存修改"}
-            </Button>
-          </>
+          canUpdateKb ? (
+            <>
+              {isDirty && <Badge variant="warning">有未保存修改</Badge>}
+              <Button
+                type="submit"
+                form="kb-settings-form"
+                size="sm"
+                disabled={savingSettings || !isDirty || !editName.trim()}
+              >
+                <Save size={13} aria-hidden="true" />
+                {savingSettings ? "保存中..." : "保存修改"}
+              </Button>
+            </>
+          ) : (
+            <Badge variant="secondary">只读视图</Badge>
+          )
         }
       />
 
@@ -365,6 +374,7 @@ export function KnowledgeBaseDetailView({
                 aria-label="知识库名称"
                 value={editName}
                 onValueChange={setEditName}
+                disabled={!canUpdateKb}
                 required
               />
             </PageSettingRow>
@@ -376,6 +386,7 @@ export function KnowledgeBaseDetailView({
               <Select
                 items={MODE_ITEMS}
                 value={editMode}
+                disabled={!canUpdateKb}
                 onValueChange={(val) => {
                   if (val === "hybrid" || val === "docs" || val === "code") {
                     setEditMode(val);
@@ -405,6 +416,7 @@ export function KnowledgeBaseDetailView({
               <Select
                 items={LANGUAGE_ITEMS}
                 value={editLang}
+                disabled={!canUpdateKb}
                 onValueChange={(val) => {
                   if (typeof val === "string" && val) setEditLang(val);
                 }}
@@ -432,6 +444,7 @@ export function KnowledgeBaseDetailView({
                 rows={3}
                 value={editDesc}
                 onValueChange={setEditDesc}
+                disabled={!canUpdateKb}
                 placeholder="描述该知识库覆盖的业务范围与资料类型..."
               />
             </PageSettingRow>
@@ -540,54 +553,56 @@ export function KnowledgeBaseDetailView({
           </PageSettingRow>
         </PageSettingSection>
 
-        <PageSettingSection
-          title="危险操作"
-          description="以下操作不可撤销，请确认不再需要当前知识库内的文档与历史记录。"
-        >
-          <div className="mt-4 rounded-xl border border-[#FECDCA] bg-[#FEF3F2]/40 px-5">
-            <PageSettingRow
-              label="删除当前知识库"
-              description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与检索索引。`}
-            >
-              <div className="flex justify-end">
-                <AlertDialog>
-                  <AlertDialogTrigger
-                    className={cn(
-                      buttonVariants({
-                        variant: "destructive",
-                        size: "sm",
-                      }),
-                    )}
-                  >
-                    <Trash2 size={13} aria-hidden="true" />
-                    删除知识库
-                  </AlertDialogTrigger>
-                  <AlertDialogBackdrop />
-                  <AlertDialogContent>
-                    <AlertDialogTitle>
-                      确认删除知识库「{kb.name}」？
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      该操作将永久删除「{kb.name}」及其所有知识文档、Git
-                      历史与原始资料，并返回项目知识库列表。
-                    </AlertDialogDescription>
-                    <div className="flex justify-end gap-2">
-                      <AlertDialogClose>取消</AlertDialogClose>
-                      <AlertDialogClose
-                        value="confirm"
-                        destructive
-                        data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
-                        onClick={() => void handleDeleteKb()}
-                      >
-                        确认永久删除
-                      </AlertDialogClose>
-                    </div>
-                  </AlertDialogContent>
-                </AlertDialog>
-              </div>
-            </PageSettingRow>
-          </div>
-        </PageSettingSection>
+        {canDeleteKb && (
+          <PageSettingSection
+            title="危险操作"
+            description="以下操作不可撤销，请确认不再需要当前知识库内的文档与历史记录。"
+          >
+            <div className="mt-4 rounded-xl border border-[#FECDCA] bg-[#FEF3F2]/40 px-5">
+              <PageSettingRow
+                label="删除当前知识库"
+                description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与检索索引。`}
+              >
+                <div className="flex justify-end">
+                  <AlertDialog>
+                    <AlertDialogTrigger
+                      className={cn(
+                        buttonVariants({
+                          variant: "destructive",
+                          size: "sm",
+                        }),
+                      )}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      删除知识库
+                    </AlertDialogTrigger>
+                    <AlertDialogBackdrop />
+                    <AlertDialogContent>
+                      <AlertDialogTitle>
+                        确认删除知识库「{kb.name}」？
+                      </AlertDialogTitle>
+                      <AlertDialogDescription>
+                        该操作将永久删除「{kb.name}」及其所有知识文档、Git
+                        历史与原始资料，并返回项目知识库列表。
+                      </AlertDialogDescription>
+                      <div className="flex justify-end gap-2">
+                        <AlertDialogClose>取消</AlertDialogClose>
+                        <AlertDialogClose
+                          value="confirm"
+                          destructive
+                          data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
+                          onClick={() => void handleDeleteKb()}
+                        >
+                          确认永久删除
+                        </AlertDialogClose>
+                      </div>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                </div>
+              </PageSettingRow>
+            </div>
+          </PageSettingSection>
+        )}
       </PageSettingBody>
     </PageShell>
   );

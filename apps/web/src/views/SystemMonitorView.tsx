@@ -1,4 +1,11 @@
-import { Activity, Check, ExternalLink, RefreshCw } from "lucide-react";
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   PageHeader,
@@ -9,6 +16,11 @@ import {
 } from "@/components/layout/PageShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -17,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useAuth } from "@/lib/auth-context";
 import type {
   ApiConfig,
   HealthCheckStatus,
@@ -72,7 +85,11 @@ export function SystemMonitorView({
   onSaveConfig,
   onRecheckHealth,
 }: SystemMonitorViewProps) {
+  const { status, principal, user } = useAuth();
   const [apiKey, setApiKey] = useState(config.apiKey);
+  const [advancedAuthOpen, setAdvancedAuthOpen] = useState(() =>
+    Boolean(config.apiKey.trim()),
+  );
   const [endpointPreset, setEndpointPreset] = useState<ServerEndpointPreset>(
     () => inferEndpointPreset(config.serverUrl),
   );
@@ -99,6 +116,40 @@ export function SystemMonitorView({
       : endpointPreset === "local-gateway"
         ? LOCAL_GATEWAY_URL
         : customUrl.trim();
+
+  const hasApiKeyOverride = Boolean(config.apiKey.trim());
+  const activeAuthMode = hasApiKeyOverride
+    ? {
+        label: "API Key Override",
+        variant: "warning" as const,
+        detail: "已启用手动 API Key 覆盖，优先于浏览器 Cookie 会话。",
+      }
+    : principal?.kind === "session"
+      ? {
+          label: "Session Cookie",
+          variant: "success" as const,
+          detail: user
+            ? `当前通过 HttpOnly 会话 Cookie 认证（${user.email}）。`
+            : "当前通过 HttpOnly 会话 Cookie 认证。",
+        }
+      : principal?.kind === "dev_fallback"
+        ? {
+            label: "Dev Fallback",
+            variant: "accent" as const,
+            detail:
+              "服务端未开启强制鉴权（AUTH_REQUIRED=false），自动以本地开发身份访问。",
+          }
+        : principal?.kind === "api_key"
+          ? {
+              label: "API Key Override",
+              variant: "warning" as const,
+              detail: "当前通过 API Key 凭据认证。",
+            }
+          : {
+              label: "未认证",
+              variant: "secondary" as const,
+              detail: "尚未建立有效认证凭据。",
+            };
 
   const handleSave = (event: React.FormEvent) => {
     event.preventDefault();
@@ -255,15 +306,15 @@ export function SystemMonitorView({
 
         <form onSubmit={handleSave}>
           <PageSettingSection
-            title="控制台连接配置"
-            description="配置当前浏览器控制台连接 OKF-KB 服务端时使用的 API 密钥与接入方式。"
+            title="认证状态与控制台连接"
+            description="控制台默认使用安全会话 Cookie 通信；仅在本地联调或排查特定密钥权限时需手动覆盖 API Key。"
             actions={
               <>
                 <Button
                   variant="ghost"
                   size="xs"
                   onClick={() => {
-                    setApiKey("okf_dev_local_key");
+                    setApiKey("");
                     setEndpointPreset("same-origin");
                     setCustomUrl("");
                   }}
@@ -278,17 +329,22 @@ export function SystemMonitorView({
             }
           >
             <PageSettingRow
-              label="当前控制台 API Key"
-              description="通过 Authorization Bearer 传递，可在「项目治理 → API 密钥」中签发。"
+              label="当前认证模式"
+              description={activeAuthMode.detail}
             >
-              <Input
-                aria-label="当前控制台 API Key"
-                type="password"
-                data-agent-secret
-                value={apiKey}
-                onValueChange={setApiKey}
-                placeholder="okf_dev_local_key"
-              />
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {status && (
+                  <span className="font-mono text-[11.5px] text-[#6B7280]">
+                    {status.authRequired
+                      ? "AUTH_REQUIRED=true"
+                      : "AUTH_REQUIRED=false"}
+                  </span>
+                )}
+                <Badge variant={activeAuthMode.variant}>
+                  <ShieldCheck size={11} aria-hidden="true" />
+                  {activeAuthMode.label}
+                </Badge>
+              </div>
             </PageSettingRow>
 
             <PageSettingRow
@@ -336,6 +392,64 @@ export function SystemMonitorView({
                   />
                 )}
               </div>
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="高级开发调试"
+              description="仅用于验证指定 API Key 权限或跨环境联调；留空时自动使用 Cookie 会话。"
+              align="start"
+            >
+              <Collapsible
+                open={advancedAuthOpen}
+                onOpenChange={setAdvancedAuthOpen}
+              >
+                <CollapsibleTrigger className="justify-between py-2 text-[12.5px] font-medium text-[#0F0F10]">
+                  <span>
+                    手动 API Key 覆盖
+                    {hasApiKeyOverride ? "（已启用）" : "（未启用）"}
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    className={
+                      advancedAuthOpen
+                        ? "rotate-180 transition-transform"
+                        : "transition-transform"
+                    }
+                    aria-hidden="true"
+                  />
+                </CollapsibleTrigger>
+                <CollapsiblePanel className="flex flex-col gap-2.5 py-3">
+                  <Input
+                    aria-label="手动 API Key 覆盖"
+                    type="password"
+                    data-agent-secret
+                    value={apiKey}
+                    onValueChange={setApiKey}
+                    placeholder="留空则使用默认 Cookie 会话认证"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#6B7280]">
+                    <span>
+                      填入后会附加 Authorization Bearer 请求头并覆盖当前会话。
+                    </span>
+                    {apiKey.trim() && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="h-6 shrink-0 px-2 text-[#1B5FD6]"
+                        onClick={() => {
+                          setApiKey("");
+                          onSaveConfig({
+                            apiKey: "",
+                            serverUrl: resolvedServerUrl,
+                          });
+                        }}
+                      >
+                        清除覆盖
+                      </Button>
+                    )}
+                  </div>
+                </CollapsiblePanel>
+              </Collapsible>
             </PageSettingRow>
           </PageSettingSection>
         </form>

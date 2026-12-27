@@ -17,18 +17,90 @@ export const workspaces = sqliteTable("workspaces", {
   updatedAt: text("updated_at").notNull(),
 });
 
-export const workspaceMembers = sqliteTable("workspace_members", {
+export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
-  workspaceId: text("workspace_id")
-    .notNull()
-    .references(() => workspaces.id, { onDelete: "cascade" }),
-  userId: text("user_id").notNull(),
-  email: text("email").notNull(),
-  name: text("name"),
-  role: text("role").notNull(),
+  email: text("email").notNull().unique(),
+  name: text("name").notNull(),
+  avatarUrl: text("avatar_url"),
+  passwordHash: text("password_hash"),
+  systemRole: text("system_role").notNull().default("user"),
+  status: text("status").notNull().default("active"),
+  lastLoginAt: text("last_login_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    clientType: text("client_type").notNull().default("web"),
+    userAgent: text("user_agent"),
+    ipAddress: text("ip_address"),
+    expiresAt: text("expires_at").notNull(),
+    lastSeenAt: text("last_seen_at").notNull(),
+    revokedAt: text("revoked_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_sessions_user_revoked").on(table.userId, table.revokedAt),
+    index("idx_sessions_expires_at").on(table.expiresAt),
+  ],
+);
+
+export const workspaceInvitations = sqliteTable(
+  "workspace_invitations",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    role: text("role").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    invitedByUserId: text("invited_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    expiresAt: text("expires_at").notNull(),
+    acceptedAt: text("accepted_at"),
+    revokedAt: text("revoked_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_workspace_invitations_ws_email").on(
+      table.workspaceId,
+      table.email,
+    ),
+    index("idx_workspace_invitations_expires_at").on(table.expiresAt),
+  ],
+);
+
+export const workspaceMembers = sqliteTable(
+  "workspace_members",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    email: text("email").notNull(),
+    name: text("name"),
+    role: text("role").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_workspace_members_ws_user").on(
+      table.workspaceId,
+      table.userId,
+    ),
+    index("idx_workspace_members_user").on(table.userId),
+  ],
+);
 
 export const apiKeys = sqliteTable("api_keys", {
   id: text("id").primaryKey(),
@@ -39,7 +111,9 @@ export const apiKeys = sqliteTable("api_keys", {
   prefix: text("prefix").notNull(),
   keyHash: text("key_hash").notNull().unique(),
   role: text("role").notNull(),
+  createdByUserId: text("created_by_user_id"),
   scopesJson: text("scopes_json"),
+  allowedKbIdsJson: text("allowed_kb_ids_json"),
   isGlobalDevKey: integer("is_global_dev_key").notNull().default(0),
   lastUsedAt: text("last_used_at"),
   expiresAt: text("expires_at"),
@@ -218,6 +292,9 @@ export const auditLogs = sqliteTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     actorKeyId: text("actor_key_id"),
+    actorUserId: text("actor_user_id"),
+    actorEmail: text("actor_email"),
+    authType: text("auth_type").notNull().default("api_key"),
     actorRole: text("actor_role").notNull(),
     action: text("action").notNull(),
     resourceType: text("resource_type").notNull(),
@@ -230,6 +307,10 @@ export const auditLogs = sqliteTable(
   (table) => [
     index("idx_audit_logs_ws_created").on(table.workspaceId, table.createdAt),
     index("idx_audit_logs_trace_id").on(table.traceId),
+    index("idx_audit_logs_ws_actor_user").on(
+      table.workspaceId,
+      table.actorUserId,
+    ),
   ],
 );
 
@@ -302,6 +383,9 @@ export const syncRunLogs = sqliteTable(
 
 export const sqliteSchema = {
   workspaces,
+  users,
+  sessions,
+  workspaceInvitations,
   workspaceMembers,
   apiKeys,
   knowledgeBases,

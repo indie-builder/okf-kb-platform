@@ -68,10 +68,10 @@ export function createKbRoutes(kbService: KbService) {
   const routes = new Hono<{ Variables: AppVariables }>();
 
   routes.get("/kbs/:kbId", async (c) => {
-    const kb = await kbService.requireKnowledgeBase(
-      c.get("auth"),
+    const { kb } = await kbService.requireKbPermission(
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
-      "viewer",
+      "kb:read",
     );
     return c.json({ kb });
   });
@@ -80,7 +80,7 @@ export function createKbRoutes(kbService: KbService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = UpdateKnowledgeBaseInputSchema.parse(body);
     const kb = await kbService.updateKnowledgeBase(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       parsed,
     );
@@ -88,21 +88,23 @@ export function createKbRoutes(kbService: KbService) {
   });
 
   routes.delete("/kbs/:kbId", async (c) => {
-    await kbService.deleteKnowledgeBase(c.get("auth"), c.req.param("kbId"));
+    await kbService.deleteKnowledgeBase(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+    );
     return c.json({ deleted: true });
   });
 
-  // --- OKF Pages ---
-
   routes.get("/kbs/:kbId/pages", async (c) => {
     const kbId = c.req.param("kbId");
+    const actor = c.get("principal") ?? c.get("auth");
     const query = parsePaginationQuery(c.req.url, {
       pageSize: 20,
       sortBy: "path",
       sortOrder: "asc",
     });
     const { etag } = await kbService.computeKbEtag(
-      c.get("auth"),
+      actor,
       kbId,
       "pages",
       new URL(c.req.url).search,
@@ -113,7 +115,7 @@ export function createKbRoutes(kbService: KbService) {
       return c.body(null, 304);
     }
 
-    const all = await kbService.listPages(c.get("auth"), kbId);
+    const all = await kbService.listPages(actor, kbId);
     const { items: pages, pagination } = paginateItems(all, query, {
       filterText: (page) =>
         `${page.path} ${page.title} ${page.type} ${page.description ?? ""} ${page.tags.join(" ")}`,
@@ -133,8 +135,9 @@ export function createKbRoutes(kbService: KbService) {
       throw badRequest("Query parameter 'path' is required.");
     }
     const kbId = c.req.param("kbId");
+    const actor = c.get("principal") ?? c.get("auth");
     const { etag } = await kbService.computeKbEtag(
-      c.get("auth"),
+      actor,
       kbId,
       "page",
       pagePath,
@@ -145,11 +148,7 @@ export function createKbRoutes(kbService: KbService) {
       return c.body(null, 304);
     }
 
-    const result = await kbService.getPageContent(
-      c.get("auth"),
-      kbId,
-      pagePath,
-    );
+    const result = await kbService.getPageContent(actor, kbId, pagePath);
     return c.json(result);
   });
 
@@ -157,14 +156,15 @@ export function createKbRoutes(kbService: KbService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = UpsertOkfPageInputSchema.parse(body);
     const kbId = c.req.param("kbId");
+    const actor = c.get("principal") ?? c.get("auth");
     const ifMatch = c.req.header("if-match");
     try {
-      const result = await kbService.upsertPageContent(c.get("auth"), kbId, {
+      const result = await kbService.upsertPageContent(actor, kbId, {
         ...parsed,
         ...(ifMatch !== undefined ? { ifMatch } : {}),
       });
       const { etag } = await kbService.computeKbEtag(
-        c.get("auth"),
+        actor,
         kbId,
         "page",
         result.page.path,
@@ -196,7 +196,7 @@ export function createKbRoutes(kbService: KbService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = VerifyPageBodySchema.parse(body);
     const result = await kbService.verifyPage(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       parsed,
     );
@@ -207,7 +207,7 @@ export function createKbRoutes(kbService: KbService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = PageClaimsBodySchema.parse(body);
     const result = await kbService.applyPageClaims(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       parsed,
     );
@@ -220,7 +220,7 @@ export function createKbRoutes(kbService: KbService) {
       throw badRequest("Query parameter 'path' is required.");
     }
     await kbService.deletePageContent(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       pagePath,
     );
@@ -235,7 +235,7 @@ export function createKbRoutes(kbService: KbService) {
       sortOrder: "desc",
     });
     const all = await kbService.getPageHistory(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       pagePath || undefined,
       500,
@@ -260,7 +260,7 @@ export function createKbRoutes(kbService: KbService) {
       throw badRequest("Query parameters 'path' and 'from' are required.");
     }
     const diff = await kbService.getPageDiff(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       pagePath,
       fromSha,
@@ -274,7 +274,7 @@ export function createKbRoutes(kbService: KbService) {
     const parsed = RollbackBodySchema.parse(body);
     const sha = parsed.revisionSha ?? parsed.targetSha ?? "";
     const page = await kbService.rollbackPage(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       {
         path: parsed.path,
@@ -289,45 +289,37 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.get("/kbs/:kbId/graph", async (c) => {
     const kbId = c.req.param("kbId");
-    const { etag } = await kbService.computeKbEtag(
-      c.get("auth"),
-      kbId,
-      "graph",
-    );
+    const actor = c.get("principal") ?? c.get("auth");
+    const { etag } = await kbService.computeKbEtag(actor, kbId, "graph");
     c.header("ETag", etag);
     c.header("Cache-Control", "private, no-cache");
     if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
       return c.body(null, 304);
     }
-    const graph = await kbService.getGraph(c.get("auth"), kbId);
+    const graph = await kbService.getGraph(actor, kbId);
     return c.json(graph);
   });
 
   routes.get("/kbs/:kbId/export/okf", async (c) => {
     const kbId = c.req.param("kbId");
-    const { etag } = await kbService.computeKbEtag(
-      c.get("auth"),
-      kbId,
-      "export",
-    );
+    const actor = c.get("principal") ?? c.get("auth");
+    const { etag } = await kbService.computeKbEtag(actor, kbId, "export");
     c.header("ETag", etag);
     c.header("Cache-Control", "private, no-cache");
     if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
       return c.body(null, 304);
     }
-    const bundle = await kbService.exportOkfBundle(c.get("auth"), kbId);
+    const bundle = await kbService.exportOkfBundle(actor, kbId);
     return c.json(bundle);
   });
 
   routes.get("/kbs/:kbId/claims", async (c) => {
     const claims = await kbService.getClaims(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
     );
     return c.json(claims);
   });
-
-  // --- Data Sources & Compile Jobs ---
 
   routes.get("/kbs/:kbId/sources", async (c) => {
     const query = parsePaginationQuery(c.req.url, {
@@ -336,7 +328,7 @@ export function createKbRoutes(kbService: KbService) {
       sortOrder: "desc",
     });
     const result = await kbService.listSourcesPaginated(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       query,
     );
@@ -345,6 +337,7 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.post("/kbs/:kbId/sources", async (c) => {
     const kbId = c.req.param("kbId");
+    const actor = c.get("principal") ?? c.get("auth");
     const contentType = (c.req.header("content-type") ?? "").toLowerCase();
 
     if (contentType.includes("multipart/form-data")) {
@@ -359,7 +352,7 @@ export function createKbRoutes(kbService: KbService) {
           ? nameField.trim()
           : fileEntry.name || "uploaded-document.txt";
       const rawBytes = new Uint8Array(await fileEntry.arrayBuffer());
-      const source = await kbService.ingestSource(c.get("auth"), kbId, {
+      const source = await kbService.ingestSource(actor, kbId, {
         type: "upload",
         name,
         filename: fileEntry.name || name,
@@ -375,7 +368,7 @@ export function createKbRoutes(kbService: KbService) {
     const name =
       parsed.name ?? parsed.filename ?? uri ?? `source-${Date.now()}`;
 
-    const source = await kbService.ingestSource(c.get("auth"), kbId, {
+    const source = await kbService.ingestSource(actor, kbId, {
       type: parsed.type,
       name,
       uri,
@@ -395,7 +388,7 @@ export function createKbRoutes(kbService: KbService) {
       sortOrder: "asc",
     });
     const result = await kbService.listSourceChunksPaginated(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("sourceId"),
       query,
@@ -405,7 +398,7 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.post("/kbs/:kbId/sources/:sourceId/sync", async (c) => {
     const result = await kbService.syncSource(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("sourceId"),
     );
@@ -414,7 +407,7 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.delete("/kbs/:kbId/sources/:sourceId", async (c) => {
     await kbService.deleteSource(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("sourceId"),
     );
@@ -425,7 +418,7 @@ export function createKbRoutes(kbService: KbService) {
     const body = await parseOptionalJsonBody(c.req.raw);
     const parsed = CompileBodySchema.parse(body ?? {});
     const job = await kbService.triggerCompile(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       parsed,
     );
@@ -439,7 +432,7 @@ export function createKbRoutes(kbService: KbService) {
       sortOrder: "desc",
     });
     const result = await kbService.listCompileJobsPaginated(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       query,
     );

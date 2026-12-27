@@ -96,7 +96,7 @@ export function createRetrievalRoutes(kbService: KbService) {
 
   routes.get("/jobs/:jobId", async (c) => {
     const job = await kbService.getCompileJob(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("jobId"),
     );
     return c.json({ job });
@@ -105,14 +105,20 @@ export function createRetrievalRoutes(kbService: KbService) {
   routes.post("/search", async (c) => {
     const body = await parseJsonBody(c.req.raw);
     const parsed = HttpSearchBodySchema.parse(body);
-    const response = await kbService.search(c.get("auth"), parsed);
+    const response = await kbService.search(
+      c.get("principal") ?? c.get("auth"),
+      parsed,
+    );
     return c.json(response);
   });
 
   routes.post("/read", async (c) => {
     const body = await parseJsonBody(c.req.raw);
     const parsed = KbReadRequestSchema.parse(body);
-    const response = await kbService.readSections(c.get("auth"), parsed);
+    const response = await kbService.readSections(
+      c.get("principal") ?? c.get("auth"),
+      parsed,
+    );
     return c.json(response);
   });
 
@@ -120,7 +126,7 @@ export function createRetrievalRoutes(kbService: KbService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = HttpAskBodySchema.parse(body);
 
-    const auth = c.get("auth");
+    const actor = c.get("principal") ?? c.get("auth");
     const acceptHeader = (c.req.header("accept") ?? "").toLowerCase();
     const wantsStream =
       parsed.stream === true ||
@@ -137,21 +143,17 @@ export function createRetrievalRoutes(kbService: KbService) {
     };
 
     if (!wantsStream) {
-      const result = await kbService.runAsk(auth, askParams);
+      const result = await kbService.runAsk(actor, askParams);
       return c.json(result);
     }
 
-    // Validate target KB permissions before opening the SSE stream
-    if (askParams.kbId) {
-      await kbService.requireKnowledgeBase(auth, askParams.kbId, "viewer");
-    }
-    if (askParams.kbIds) {
-      for (const id of askParams.kbIds) {
-        await kbService.requireKnowledgeBase(auth, id, "viewer");
-      }
-    }
+    await kbService.validateRetrievalScope(actor, {
+      workspaceId: askParams.workspaceId,
+      kbId: askParams.kbId,
+      kbIds: askParams.kbIds,
+    });
 
-    const ports = kbService.buildQaSearchPort(auth, {
+    const ports = kbService.buildQaSearchPort(actor, {
       workspaceId: askParams.workspaceId,
       kbId: askParams.kbId,
       kbIds: askParams.kbIds,
@@ -250,15 +252,12 @@ export function createRetrievalRoutes(kbService: KbService) {
       }
     }
 
-    const auth = c.get("auth");
-    if (parsed.kbId) {
-      await kbService.requireKnowledgeBase(auth, parsed.kbId, "viewer");
-    }
-    if (parsed.kbIds) {
-      for (const id of parsed.kbIds) {
-        await kbService.requireKnowledgeBase(auth, id, "viewer");
-      }
-    }
+    const actor = c.get("principal") ?? c.get("auth");
+    await kbService.validateRetrievalScope(actor, {
+      workspaceId: parsed.workspaceId,
+      kbId: parsed.kbId,
+      kbIds: parsed.kbIds,
+    });
 
     const askParams = {
       workspaceId: parsed.workspaceId,
@@ -270,7 +269,7 @@ export function createRetrievalRoutes(kbService: KbService) {
       history,
     };
 
-    const ports = kbService.buildQaSearchPort(auth, {
+    const ports = kbService.buildQaSearchPort(actor, {
       workspaceId: askParams.workspaceId,
       kbId: askParams.kbId,
       kbIds: askParams.kbIds,

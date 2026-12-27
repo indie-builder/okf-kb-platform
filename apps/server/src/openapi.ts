@@ -17,12 +17,22 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
         "Enterprise Open Knowledge Format (OKF v0.3) Knowledge Base Platform HTTP REST & Remote Streamable HTTP MCP API.",
     },
     servers: [{ url: serverUrl }],
-    security: [{ bearerAuth: [] }, { apiKeyAuth: [] }],
+    security: [{ cookieAuth: [] }, { bearerAuth: [] }, { apiKeyAuth: [] }],
     tags: [
       { name: "Health", description: "Liveness, readiness, and API docs" },
       {
+        name: "Auth",
+        description:
+          "First-run setup, email/password login, session lifecycle, invitations & user profile",
+      },
+      {
+        name: "Admin",
+        description: "Platform administrator user management",
+      },
+      {
         name: "Workspaces",
-        description: "Multi-tenant workspaces, RBAC, API keys & audit logs",
+        description:
+          "Multi-tenant workspaces, invitations, RBAC, scoped API keys & audit logs",
       },
       { name: "Knowledge Bases", description: "OKF v0.3 knowledge bases" },
       {
@@ -53,10 +63,15 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
     ],
     components: {
       securitySchemes: {
+        cookieAuth: {
+          type: "apiKey",
+          in: "cookie",
+          name: "okf_session",
+        },
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          bearerFormat: "API Key",
+          bearerFormat: "Session Token or API Key",
         },
         apiKeyAuth: {
           type: "apiKey",
@@ -176,6 +191,12 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             id: { type: "string" },
             workspaceId: { type: "string" },
             actorKeyId: { type: ["string", "null"] },
+            actorUserId: { type: ["string", "null"] },
+            actorEmail: { type: ["string", "null"] },
+            authType: {
+              type: "string",
+              enum: ["session", "api_key", "dev_fallback", "system"],
+            },
             actorRole: {
               type: "string",
               enum: ["owner", "admin", "editor", "viewer"],
@@ -186,6 +207,51 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             requestId: { type: ["string", "null"] },
             traceId: { type: ["string", "null"] },
             metadata: { type: "object", additionalProperties: true },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        User: {
+          type: "object",
+          required: [
+            "id",
+            "email",
+            "name",
+            "systemRole",
+            "status",
+            "createdAt",
+            "updatedAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            email: { type: "string", format: "email" },
+            name: { type: "string" },
+            avatarUrl: { type: ["string", "null"] },
+            systemRole: { type: "string", enum: ["platform_admin", "user"] },
+            status: { type: "string", enum: ["active", "disabled"] },
+            lastLoginAt: { type: ["string", "null"] },
+            createdAt: { type: "string", format: "date-time" },
+            updatedAt: { type: "string", format: "date-time" },
+          },
+        },
+        WorkspaceInvitation: {
+          type: "object",
+          required: [
+            "id",
+            "workspaceId",
+            "email",
+            "role",
+            "expiresAt",
+            "createdAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            workspaceId: { type: "string" },
+            email: { type: "string", format: "email" },
+            role: { type: "string", enum: ["admin", "editor", "viewer"] },
+            invitedByUserId: { type: ["string", "null"] },
+            expiresAt: { type: "string", format: "date-time" },
+            acceptedAt: { type: ["string", "null"] },
+            revokedAt: { type: ["string", "null"] },
             createdAt: { type: "string", format: "date-time" },
           },
         },
@@ -279,6 +345,206 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: { "200": { description: "HTML explorer" } },
         },
       },
+      "/api/v1/auth/status": {
+        get: {
+          tags: ["Auth"],
+          summary:
+            "Get authentication mode, setup state, and registration policy",
+          security: [],
+          responses: { "200": { description: "Auth status" } },
+        },
+      },
+      "/api/v1/auth/setup": {
+        post: {
+          tags: ["Auth"],
+          summary: "Complete one-time first-run platform admin setup",
+          security: [],
+          responses: {
+            "201": { description: "Platform admin created and signed in" },
+            "403": errorResponse,
+            "429": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/login": {
+        post: {
+          tags: ["Auth"],
+          summary:
+            "Authenticate with email and password (web sets okf_session cookie; cli returns bearer token)",
+          security: [],
+          responses: {
+            "200": { description: "Authenticated user and workspaces" },
+            "401": errorResponse,
+            "403": errorResponse,
+            "429": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/register": {
+        post: {
+          tags: ["Auth"],
+          summary:
+            "Register a new user account (enabled when AUTH_REGISTRATION_MODE=open)",
+          security: [],
+          responses: {
+            "201": { description: "User and personal workspace created" },
+            "403": errorResponse,
+            "409": errorResponse,
+            "429": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/invitations/{token}": {
+        get: {
+          tags: ["Auth"],
+          summary: "Inspect a pending workspace invitation by raw token",
+          security: [],
+          parameters: [
+            {
+              name: "token",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Masked invitation metadata" },
+            "404": errorResponse,
+            "409": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/invitations/{token}/accept": {
+        post: {
+          tags: ["Auth"],
+          summary: "Accept a workspace invitation and sign in",
+          security: [],
+          parameters: [
+            {
+              name: "token",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Invitation accepted" },
+            "401": errorResponse,
+            "404": errorResponse,
+            "409": errorResponse,
+            "429": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/me": {
+        get: {
+          tags: ["Auth"],
+          summary:
+            "Inspect active principal, user profile, and accessible workspaces with effective permissions",
+          responses: {
+            "200": { description: "Principal, user, and workspaces" },
+            "401": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/logout": {
+        post: {
+          tags: ["Auth"],
+          summary: "Revoke current session and clear okf_session cookie",
+          responses: { "200": { description: "Logged out" } },
+        },
+      },
+      "/api/v1/auth/logout-all": {
+        post: {
+          tags: ["Auth"],
+          summary: "Revoke all active sessions for the current user",
+          responses: {
+            "200": { description: "Revoked session count" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/sessions": {
+        get: {
+          tags: ["Auth"],
+          summary: "List active sessions for the current user",
+          responses: {
+            "200": { description: "Active sessions" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/auth/sessions/{sessionId}": {
+        delete: {
+          tags: ["Auth"],
+          summary: "Revoke a specific session owned by the current user",
+          parameters: [
+            {
+              name: "sessionId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Session revoked" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/users/me": {
+        patch: {
+          tags: ["Auth"],
+          summary: "Update current user display name or avatar URL",
+          responses: {
+            "200": { description: "Updated user" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/users/me/password": {
+        post: {
+          tags: ["Auth"],
+          summary:
+            "Change current user password and revoke all other active sessions",
+          responses: {
+            "200": { description: "Password updated" },
+            "401": errorResponse,
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/admin/users": {
+        get: {
+          tags: ["Admin"],
+          summary: "List all users (platform_admin only, paginated)",
+          responses: {
+            "200": { description: "Users list with pagination" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/admin/users/{userId}": {
+        patch: {
+          tags: ["Admin"],
+          summary:
+            "Update user status or systemRole (platform_admin only; protects sole admin and sole workspace owner)",
+          parameters: [
+            {
+              name: "userId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated user" },
+            "403": errorResponse,
+            "404": errorResponse,
+            "409": errorResponse,
+          },
+        },
+      },
       "/api/v1/workspaces": {
         get: {
           tags: ["Workspaces"],
@@ -310,7 +576,8 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
         },
         post: {
           tags: ["Workspaces"],
-          summary: "Create workspace (admin/owner, supports Idempotency-Key)",
+          summary:
+            "Create workspace (human session respecting ALLOW_USER_WORKSPACE_CREATE or platform_admin; forbidden for workspace-scoped API keys; supports Idempotency-Key)",
           parameters: [
             {
               name: "Idempotency-Key",
@@ -322,6 +589,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: {
             "201": { description: "Workspace created" },
             "400": errorResponse,
+            "403": errorResponse,
             "409": errorResponse,
           },
         },
@@ -329,7 +597,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/api/v1/workspaces/{wsId}": {
         get: {
           tags: ["Workspaces"],
-          summary: "Get workspace with members",
+          summary: "Get workspace with members (workspace:read)",
           parameters: [
             {
               name: "wsId",
@@ -340,6 +608,125 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           ],
           responses: {
             "200": { description: "Workspace and members" },
+            "404": errorResponse,
+          },
+        },
+        patch: {
+          tags: ["Workspaces"],
+          summary:
+            "Update workspace name or description (workspace:update, admin+)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated workspace" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+        delete: {
+          tags: ["Workspaces"],
+          summary:
+            "Delete workspace and all associated KBs and storage (workspace:delete, owner only)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Workspace deleted" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/transfer-ownership": {
+        post: {
+          tags: ["Workspaces"],
+          summary:
+            "Atomically transfer workspace ownership to another member (workspace:transfer, owner only)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated workspace members" },
+            "403": errorResponse,
+            "404": errorResponse,
+            "409": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/invitations": {
+        get: {
+          tags: ["Workspaces"],
+          summary: "List pending workspace invitations (member:manage, admin+)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Pending invitations" },
+            "403": errorResponse,
+          },
+        },
+        post: {
+          tags: ["Workspaces"],
+          summary:
+            "Create a 7-day workspace invitation link (member:manage, admin+; owner role disallowed)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "Invitation and one-time inviteUrl" },
+            "403": errorResponse,
+            "409": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/invitations/{inviteId}": {
+        delete: {
+          tags: ["Workspaces"],
+          summary:
+            "Revoke a pending workspace invitation (member:manage, admin+)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "inviteId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Invitation revoked" },
+            "403": errorResponse,
             "404": errorResponse,
           },
         },
@@ -449,7 +836,8 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
         },
         post: {
           tags: ["Workspaces"],
-          summary: "Create workspace API key",
+          summary:
+            "Create scoped workspace API key (apikey:manage, supports role, scopes, allowedKbIds & expiresAt with anti-escalation)",
           parameters: [
             {
               name: "wsId",
@@ -460,6 +848,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           ],
           responses: {
             "201": { description: "API key and one-time secretKey" },
+            "403": errorResponse,
           },
         },
       },
@@ -581,7 +970,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
         },
         delete: {
           tags: ["Knowledge Bases"],
-          summary: "Delete knowledge base and Git storage",
+          summary: "Delete knowledge base and Git storage (kb:delete, admin+)",
           parameters: [
             {
               name: "kbId",
@@ -590,7 +979,10 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
               schema: { type: "string" },
             },
           ],
-          responses: { "200": { description: "Deleted" } },
+          responses: {
+            "200": { description: "Deleted" },
+            "403": errorResponse,
+          },
         },
       },
       "/api/v1/kbs/{kbId}/pages": {
@@ -708,6 +1100,44 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             },
           ],
           responses: { "200": { description: "Unified diff" } },
+        },
+      },
+      "/api/v1/kbs/{kbId}/pages/verify": {
+        post: {
+          tags: ["OKF Pages"],
+          summary:
+            "Record human verification event on OKF page (page:write, editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Verified page" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/pages/claims": {
+        post: {
+          tags: ["OKF Pages"],
+          summary:
+            "Apply grounded claim mutations to OKF page (page:write, editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated page claims" },
+            "403": errorResponse,
+          },
         },
       },
       "/api/v1/kbs/{kbId}/pages/rollback": {

@@ -1,32 +1,47 @@
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type {
   ApiKey,
+  ApiKeyScope,
+  AuthType,
   CompileJob,
   DataSource,
+  InvitationRole,
   KnowledgeBase,
   PageClaims,
   RbacRole,
+  SessionClientType,
   SyncConnectionStatus,
   SyncMode,
   SyncRunLog,
   SyncRunStatus,
   SyncTrigger,
+  SystemRole,
+  User,
+  UserStatus,
   Workspace,
+  WorkspaceInvitation,
   WorkspaceMember,
 } from "@okf-kb/shared";
+import { API_KEY_SCOPES } from "@okf-kb/shared";
 import { SQL } from "bun";
 import {
   and,
   asc,
   desc,
   eq,
+  gt,
+  ilike,
   isNotNull,
   isNull,
+  lte,
+  ne,
+  or,
   type SQL as DrizzleSql,
   sql,
 } from "drizzle-orm";
 import { type BunSQLDatabase, drizzle } from "drizzle-orm/bun-sql";
 import { computePathBoost } from "../rag/indexer.js";
+import { conflict, forbidden, notFound } from "../services/errors.js";
 import { applyPostgresMigrations, type MigrationResult } from "./migrator.js";
 import {
   apiKeys,
@@ -39,13 +54,17 @@ import {
   knowledgeBases,
   pageClaims,
   postgresSchema,
+  sessions,
   sourceChunks,
   syncRunLogs,
+  users,
   wikiSections,
+  workspaceInvitations,
   workspaceMembers,
   workspaces,
 } from "./schema/postgres.js";
 import type {
+  AcceptInvitationTransactionInput,
   AuditLogRecord,
   DatabaseStore,
   DbPingResult,
@@ -55,15 +74,21 @@ import type {
   KbRunRecord,
   SectionIndexEntry,
   SectionSearchQuery,
+  SetupBootstrapInput,
   SourceChunkRecord,
   SourceChunkSearchQuery,
   SqlPaginationOptions,
   StoredApiKeyRecord,
+  StoredSessionRecord,
   StoredSyncConnection,
+  StoredUserRecord,
+  StoredWorkspaceInvitationRecord,
   WorkspaceKbAggregate,
+  WorkspaceMembershipWithWorkspace,
 } from "./types.js";
 
 type PgOrm = BunSQLDatabase<typeof postgresSchema>;
+type PgTx = Parameters<Parameters<PgOrm["transaction"]>[0]>[0];
 
 interface PgSectionHitRow {
   kb_id: string;
@@ -200,13 +225,733 @@ export class PostgresDatabaseStore implements DatabaseStore {
     return next;
   }
 
-  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+  async deleteWorkspace(id: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(workspaces)
+      .where(eq(workspaces.id, id))
+      .returning({ id: workspaces.id });
+    return deleted.length > 0;
+  }
+
+  async createWorkspaceWithOwner(
+    workspace: Workspace,
+    ownerMember: WorkspaceMember,
+  ): Promise<{ workspace: Workspace; member: WorkspaceMember }> {
+    const normalizedEmail = ownerMember.email.trim().toLowerCase();
+    return this.db.transaction(async (tx) => {
+      await tx.insert(workspaces).values({
+        id: workspace.id,
+        slug: workspace.slug,
+        name: workspace.name,
+        description: workspace.description ?? null,
+        createdAt: workspace.createdAt,
+        updatedAt: workspace.updatedAt,
+      });
+      const effectiveUserId = await ensurePgUserForMember(tx, {
+        ...ownerMember,
+        email: normalizedEmail,
+      });
+      const member: WorkspaceMember = {
+        ...ownerMember,
+        userId: effectiveUserId,
+        email: normalizedEmail,
+      };
+      await tx.insert(workspaceMembers).values({
+        id: member.id,
+        workspaceId: member.workspaceId,
+        userId: member.userId,
+        email: member.email,
+        name: member.name ?? null,
+        role: member.role,
+        createdAt: member.createdAt,
+        updatedAt: member.updatedAt,
+      });
+      return { workspace, member };
+    });
+  }
+
+  async getUserById(id: string): Promise<StoredUserRecord | null> {
     const rows = await this.db
       .select()
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
+    return rows[0] ? mapPgUser(rows[0]) : null;
+  }
+
+  async getUserByEmail(email: string): Promise<StoredUserRecord | null> {
+    const normalized = email.trim().toLowerCase();
+    const rows = await this.db
+      .select()
+      .from(users)
+      .where(sql`LOWER(${users.email}) = ${normalized}`)
+      .limit(1);
+    return rows[0] ? mapPgUser(rows[0]) : null;
+  }
+
+  async listUsers(
+    options?: SqlPaginationOptions,
+  ): Promise<{ items: User[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options?.limit ?? 50)));
+    const offset = Math.max(0, Math.trunc(options?.offset ?? 0));
+    const q = options?.q?.trim();
+    const whereClause = q
+      ? or(ilike(users.email, `%${q}%`), ilike(users.name, `%${q}%`))
+      : undefined;
+
+    const countRows = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(users)
+      .where(whereClause);
+    const orderDirection = options?.sortOrder === "asc" ? asc : desc;
+    const orderColumn =
+      options?.sortBy === "email"
+        ? users.email
+        : options?.sortBy === "name"
+          ? users.name
+          : users.createdAt;
+    const rows = await this.db
+      .select()
+      .from(users)
+      .where(whereClause)
+      .orderBy(orderDirection(orderColumn))
+      .limit(limit)
+      .offset(offset);
+    return {
+      items: rows.map((row) => mapPgUser(row).user),
+      total: Number(countRows[0]?.count ?? 0),
+    };
+  }
+
+  async countPasswordUsers(): Promise<number> {
+    const rows = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(users)
+      .where(and(eq(users.status, "active"), isNotNull(users.passwordHash)));
+    return Number(rows[0]?.count ?? 0);
+  }
+
+  async countActivePlatformAdmins(withPasswordOnly = false): Promise<number> {
+    const conditions = [
+      eq(users.status, "active"),
+      eq(users.systemRole, "platform_admin"),
+    ];
+    if (withPasswordOnly) {
+      conditions.push(isNotNull(users.passwordHash));
+    }
+    const rows = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(users)
+      .where(and(...conditions));
+    return Number(rows[0]?.count ?? 0);
+  }
+
+  async createUser(
+    user: User,
+    passwordHash: string | null,
+  ): Promise<StoredUserRecord> {
+    const normalized: User = {
+      ...user,
+      email: user.email.trim().toLowerCase(),
+    };
+    await this.db.insert(users).values({
+      id: normalized.id,
+      email: normalized.email,
+      name: normalized.name,
+      avatarUrl: normalized.avatarUrl ?? null,
+      passwordHash,
+      systemRole: normalized.systemRole,
+      status: normalized.status,
+      lastLoginAt: normalized.lastLoginAt ?? null,
+      createdAt: normalized.createdAt,
+      updatedAt: normalized.updatedAt,
+    });
+    return { user: normalized, passwordHash };
+  }
+
+  async updateUser(
+    id: string,
+    patch: {
+      name?: string;
+      avatarUrl?: string | null;
+      passwordHash?: string | null;
+      systemRole?: SystemRole;
+      status?: UserStatus;
+      lastLoginAt?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<StoredUserRecord | null> {
+    const existing = await this.getUserById(id);
+    if (!existing) return null;
+    const setValues: Partial<typeof users.$inferInsert> = {
+      updatedAt: patch.updatedAt,
+    };
+    if (patch.name !== undefined) setValues.name = patch.name;
+    if (patch.avatarUrl !== undefined) setValues.avatarUrl = patch.avatarUrl;
+    if (patch.passwordHash !== undefined)
+      setValues.passwordHash = patch.passwordHash;
+    if (patch.systemRole !== undefined) setValues.systemRole = patch.systemRole;
+    if (patch.status !== undefined) setValues.status = patch.status;
+    if (patch.lastLoginAt !== undefined)
+      setValues.lastLoginAt = patch.lastLoginAt;
+
+    await this.db.update(users).set(setValues).where(eq(users.id, id));
+    return this.getUserById(id);
+  }
+
+  async updateUserAdminSafe(
+    id: string,
+    patch: {
+      status?: UserStatus;
+      systemRole?: SystemRole;
+      updatedAt: string;
+    },
+  ): Promise<User | null> {
+    return this.db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, id))
+        .limit(1);
+      const row = existingRows[0];
+      if (!row) return null;
+      const nextStatus = patch.status ?? (row.status as UserStatus);
+      const nextSystemRole = patch.systemRole ?? (row.systemRole as SystemRole);
+
+      const losingAdmin =
+        row.status === "active" &&
+        row.systemRole === "platform_admin" &&
+        (nextStatus !== "active" || nextSystemRole !== "platform_admin");
+      if (losingAdmin) {
+        const countRows = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(users)
+          .where(
+            and(
+              eq(users.status, "active"),
+              eq(users.systemRole, "platform_admin"),
+            ),
+          );
+        if (Number(countRows[0]?.count ?? 0) <= 1) {
+          throw conflict(
+            "Cannot disable or demote the last active platform administrator.",
+          );
+        }
+      }
+
+      if (nextStatus === "disabled" && row.status !== "disabled") {
+        const ownedMemberships = await tx
+          .select({ workspaceId: workspaceMembers.workspaceId })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.userId, id),
+              eq(workspaceMembers.role, "owner"),
+            ),
+          );
+        for (const membership of ownedMemberships) {
+          const ownerCountRows = await tx
+            .select({ count: sql<number>`count(*)::int` })
+            .from(workspaceMembers)
+            .where(
+              and(
+                eq(workspaceMembers.workspaceId, membership.workspaceId),
+                eq(workspaceMembers.role, "owner"),
+              ),
+            );
+          if (Number(ownerCountRows[0]?.count ?? 0) <= 1) {
+            throw conflict(
+              `Cannot disable user because they are the sole owner of workspace "${membership.workspaceId}".`,
+            );
+          }
+        }
+      }
+
+      const updated = await tx
+        .update(users)
+        .set({
+          status: nextStatus,
+          systemRole: nextSystemRole,
+          updatedAt: patch.updatedAt,
+        })
+        .where(eq(users.id, id))
+        .returning();
+      return updated[0] ? mapPgUser(updated[0]).user : null;
+    });
+  }
+
+  async completeFirstRunSetup(
+    input: SetupBootstrapInput,
+  ): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }> {
+    const normalizedEmail = input.user.email.trim().toLowerCase();
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(7061501)`);
+      const existingPwdRows = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(users)
+        .where(and(eq(users.status, "active"), isNotNull(users.passwordHash)));
+      if (Number(existingPwdRows[0]?.count ?? 0) > 0) {
+        throw forbidden("Initial setup has already been completed.");
+      }
+
+      const normalizedUser: User = { ...input.user, email: normalizedEmail };
+      await tx.insert(users).values({
+        id: normalizedUser.id,
+        email: normalizedUser.email,
+        name: normalizedUser.name,
+        avatarUrl: normalizedUser.avatarUrl ?? null,
+        passwordHash: input.passwordHash,
+        systemRole: normalizedUser.systemRole,
+        status: normalizedUser.status,
+        lastLoginAt: normalizedUser.lastLoginAt ?? null,
+        createdAt: normalizedUser.createdAt,
+        updatedAt: normalizedUser.updatedAt,
+      });
+
+      const existingWsRows = await tx
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.id, input.workspace.id))
+        .limit(1);
+      let workspace: Workspace;
+      if (existingWsRows[0]) {
+        await tx
+          .update(workspaces)
+          .set({
+            name: input.workspace.name,
+            updatedAt: input.workspace.updatedAt,
+          })
+          .where(eq(workspaces.id, input.workspace.id));
+        workspace = {
+          ...mapPgWorkspace(existingWsRows[0]),
+          name: input.workspace.name,
+          updatedAt: input.workspace.updatedAt,
+        };
+      } else {
+        await tx.insert(workspaces).values({
+          id: input.workspace.id,
+          slug: input.workspace.slug,
+          name: input.workspace.name,
+          description: input.workspace.description ?? null,
+          createdAt: input.workspace.createdAt,
+          updatedAt: input.workspace.updatedAt,
+        });
+        workspace = input.workspace;
+      }
+
+      const member: WorkspaceMember = {
+        ...input.member,
+        workspaceId: workspace.id,
+        userId: normalizedUser.id,
+        email: normalizedEmail,
+      };
+      await tx.insert(workspaceMembers).values({
+        id: member.id,
+        workspaceId: member.workspaceId,
+        userId: member.userId,
+        email: member.email,
+        name: member.name ?? null,
+        role: member.role,
+        createdAt: member.createdAt,
+        updatedAt: member.updatedAt,
+      });
+
+      if (
+        input.replacePlaceholderUserId &&
+        input.replacePlaceholderUserId !== normalizedUser.id
+      ) {
+        await tx
+          .delete(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, workspace.id),
+              eq(workspaceMembers.userId, input.replacePlaceholderUserId),
+            ),
+          );
+      }
+
+      return { user: normalizedUser, workspace, member };
+    });
+  }
+
+  async registerUserWithWorkspace(input: {
+    user: User;
+    passwordHash: string;
+    workspace: Workspace;
+    member: WorkspaceMember;
+  }): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }> {
+    const normalizedEmail = input.user.email.trim().toLowerCase();
+    return this.db.transaction(async (tx) => {
+      const normalizedUser: User = { ...input.user, email: normalizedEmail };
+      await tx.insert(users).values({
+        id: normalizedUser.id,
+        email: normalizedUser.email,
+        name: normalizedUser.name,
+        avatarUrl: normalizedUser.avatarUrl ?? null,
+        passwordHash: input.passwordHash,
+        systemRole: normalizedUser.systemRole,
+        status: normalizedUser.status,
+        lastLoginAt: normalizedUser.lastLoginAt ?? null,
+        createdAt: normalizedUser.createdAt,
+        updatedAt: normalizedUser.updatedAt,
+      });
+
+      await tx.insert(workspaces).values({
+        id: input.workspace.id,
+        slug: input.workspace.slug,
+        name: input.workspace.name,
+        description: input.workspace.description ?? null,
+        createdAt: input.workspace.createdAt,
+        updatedAt: input.workspace.updatedAt,
+      });
+
+      const member: WorkspaceMember = {
+        ...input.member,
+        workspaceId: input.workspace.id,
+        userId: normalizedUser.id,
+        email: normalizedEmail,
+      };
+      await tx.insert(workspaceMembers).values({
+        id: member.id,
+        workspaceId: member.workspaceId,
+        userId: member.userId,
+        email: member.email,
+        name: member.name ?? null,
+        role: member.role,
+        createdAt: member.createdAt,
+        updatedAt: member.updatedAt,
+      });
+
+      return { user: normalizedUser, workspace: input.workspace, member };
+    });
+  }
+
+  async createSession(
+    session: StoredSessionRecord,
+  ): Promise<StoredSessionRecord> {
+    await this.db.insert(sessions).values({
+      id: session.id,
+      userId: session.userId,
+      tokenHash: session.tokenHash,
+      clientType: session.clientType,
+      userAgent: session.userAgent,
+      ipAddress: session.ipAddress,
+      expiresAt: session.expiresAt,
+      lastSeenAt: session.lastSeenAt,
+      revokedAt: session.revokedAt,
+      createdAt: session.createdAt,
+    });
+    return session;
+  }
+
+  async getSessionById(id: string): Promise<StoredSessionRecord | null> {
+    const rows = await this.db
+      .select()
+      .from(sessions)
+      .where(eq(sessions.id, id))
+      .limit(1);
+    return rows[0] ? mapPgSession(rows[0]) : null;
+  }
+
+  async getSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<{ session: StoredSessionRecord; user: User } | null> {
+    const rows = await this.db
+      .select({
+        session: sessions,
+        user: users,
+      })
+      .from(sessions)
+      .innerJoin(users, eq(sessions.userId, users.id))
+      .where(eq(sessions.tokenHash, tokenHash))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      session: mapPgSession(row.session),
+      user: mapPgUser(row.user).user,
+    };
+  }
+
+  async listUserSessions(userId: string): Promise<StoredSessionRecord[]> {
+    const nowIso = new Date().toISOString();
+    const rows = await this.db
+      .select()
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.userId, userId),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, nowIso),
+        ),
+      )
+      .orderBy(desc(sessions.lastSeenAt));
+    return rows.map(mapPgSession);
+  }
+
+  async touchSession(
+    id: string,
+    patch: { lastSeenAt: string; expiresAt?: string },
+  ): Promise<void> {
+    const values: Partial<typeof sessions.$inferInsert> = {
+      lastSeenAt: patch.lastSeenAt,
+    };
+    if (patch.expiresAt !== undefined) {
+      values.expiresAt = patch.expiresAt;
+    }
+    await this.db.update(sessions).set(values).where(eq(sessions.id, id));
+  }
+
+  async revokeSession(
+    id: string,
+    revokedAt: string,
+    userId?: string,
+  ): Promise<boolean> {
+    const conditions = [eq(sessions.id, id), isNull(sessions.revokedAt)];
+    if (userId !== undefined) {
+      conditions.push(eq(sessions.userId, userId));
+    }
+    const updated = await this.db
+      .update(sessions)
+      .set({ revokedAt })
+      .where(and(...conditions))
+      .returning({ id: sessions.id });
+    return updated.length > 0;
+  }
+
+  async revokeAllUserSessions(
+    userId: string,
+    revokedAt: string,
+    exceptSessionId?: string,
+  ): Promise<number> {
+    const conditions = [
+      eq(sessions.userId, userId),
+      isNull(sessions.revokedAt),
+    ];
+    if (exceptSessionId !== undefined) {
+      conditions.push(ne(sessions.id, exceptSessionId));
+    }
+    const updated = await this.db
+      .update(sessions)
+      .set({ revokedAt })
+      .where(and(...conditions))
+      .returning({ id: sessions.id });
+    return updated.length;
+  }
+
+  async pruneExpiredSessions(nowIso: string): Promise<number> {
+    const deleted = await this.db
+      .delete(sessions)
+      .where(lte(sessions.expiresAt, nowIso))
+      .returning({ id: sessions.id });
+    return deleted.length;
+  }
+
+  async createWorkspaceInvitation(
+    record: StoredWorkspaceInvitationRecord,
+  ): Promise<WorkspaceInvitation> {
+    const normalized: WorkspaceInvitation = {
+      ...record.invitation,
+      email: record.invitation.email.trim().toLowerCase(),
+    };
+    await this.db.insert(workspaceInvitations).values({
+      id: normalized.id,
+      workspaceId: normalized.workspaceId,
+      email: normalized.email,
+      role: normalized.role,
+      tokenHash: record.tokenHash,
+      invitedByUserId: normalized.invitedByUserId ?? null,
+      expiresAt: normalized.expiresAt,
+      acceptedAt: normalized.acceptedAt ?? null,
+      revokedAt: normalized.revokedAt ?? null,
+      createdAt: normalized.createdAt,
+    });
+    return normalized;
+  }
+
+  async listWorkspaceInvitations(
+    workspaceId: string,
+    includeClosed = false,
+  ): Promise<WorkspaceInvitation[]> {
+    const conditions = [eq(workspaceInvitations.workspaceId, workspaceId)];
+    if (!includeClosed) {
+      conditions.push(
+        isNull(workspaceInvitations.acceptedAt),
+        isNull(workspaceInvitations.revokedAt),
+      );
+    }
+    const rows = await this.db
+      .select()
+      .from(workspaceInvitations)
+      .where(and(...conditions))
+      .orderBy(desc(workspaceInvitations.createdAt));
+    return rows.map((row) => mapPgInvitation(row).invitation);
+  }
+
+  async getWorkspaceInvitationById(
+    workspaceId: string,
+    inviteId: string,
+  ): Promise<WorkspaceInvitation | null> {
+    const rows = await this.db
+      .select()
+      .from(workspaceInvitations)
+      .where(
+        and(
+          eq(workspaceInvitations.workspaceId, workspaceId),
+          eq(workspaceInvitations.id, inviteId),
+        ),
+      )
+      .limit(1);
+    return rows[0] ? mapPgInvitation(rows[0]).invitation : null;
+  }
+
+  async getWorkspaceInvitationByTokenHash(
+    tokenHash: string,
+  ): Promise<StoredWorkspaceInvitationRecord | null> {
+    const rows = await this.db
+      .select()
+      .from(workspaceInvitations)
+      .where(eq(workspaceInvitations.tokenHash, tokenHash))
+      .limit(1);
+    return rows[0] ? mapPgInvitation(rows[0]) : null;
+  }
+
+  async revokeWorkspaceInvitation(
+    workspaceId: string,
+    inviteId: string,
+    revokedAt: string,
+  ): Promise<boolean> {
+    const updated = await this.db
+      .update(workspaceInvitations)
+      .set({ revokedAt })
+      .where(
+        and(
+          eq(workspaceInvitations.workspaceId, workspaceId),
+          eq(workspaceInvitations.id, inviteId),
+          isNull(workspaceInvitations.revokedAt),
+          isNull(workspaceInvitations.acceptedAt),
+        ),
+      )
+      .returning({ id: workspaceInvitations.id });
+    return updated.length > 0;
+  }
+
+  async acceptWorkspaceInvitation(
+    input: AcceptInvitationTransactionInput,
+  ): Promise<{ user: User; member: WorkspaceMember }> {
+    const normalizedEmail = input.user.email.trim().toLowerCase();
+    return this.db.transaction(async (tx) => {
+      const invRows = await tx
+        .select()
+        .from(workspaceInvitations)
+        .where(eq(workspaceInvitations.id, input.invitationId))
+        .limit(1);
+      const inv = invRows[0];
+      if (
+        !inv ||
+        inv.revokedAt ||
+        inv.acceptedAt ||
+        Date.parse(inv.expiresAt) <= Date.now()
+      ) {
+        throw conflict("Invitation is expired, revoked, or already accepted.");
+      }
+
+      const normalizedUser: User = { ...input.user, email: normalizedEmail };
+      if (input.isNewUser) {
+        await tx.insert(users).values({
+          id: normalizedUser.id,
+          email: normalizedUser.email,
+          name: normalizedUser.name,
+          avatarUrl: normalizedUser.avatarUrl ?? null,
+          passwordHash: input.passwordHash ?? null,
+          systemRole: normalizedUser.systemRole,
+          status: normalizedUser.status,
+          lastLoginAt: normalizedUser.lastLoginAt ?? null,
+          createdAt: normalizedUser.createdAt,
+          updatedAt: normalizedUser.updatedAt,
+        });
+      } else if (input.activateExistingUser) {
+        await tx
+          .update(users)
+          .set({
+            name: normalizedUser.name,
+            ...(input.passwordHash !== undefined
+              ? { passwordHash: input.passwordHash }
+              : {}),
+            status: "active",
+            updatedAt: input.acceptedAt,
+          })
+          .where(eq(users.id, normalizedUser.id));
+      }
+
+      const existingMemberRows = await tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, inv.workspaceId),
+            eq(workspaceMembers.userId, normalizedUser.id),
+          ),
+        )
+        .limit(1);
+
+      let member: WorkspaceMember;
+      if (existingMemberRows[0]) {
+        member = mapPgMember(existingMemberRows[0]);
+      } else {
+        member = {
+          ...input.member,
+          workspaceId: inv.workspaceId,
+          userId: normalizedUser.id,
+          email: normalizedEmail,
+          name: normalizedUser.name,
+          role: inv.role as RbacRole,
+        };
+        await tx.insert(workspaceMembers).values({
+          id: member.id,
+          workspaceId: member.workspaceId,
+          userId: member.userId,
+          email: member.email,
+          name: member.name ?? null,
+          role: member.role,
+          createdAt: member.createdAt,
+          updatedAt: member.updatedAt,
+        });
+      }
+
+      await tx
+        .update(workspaceInvitations)
+        .set({ acceptedAt: input.acceptedAt })
+        .where(eq(workspaceInvitations.id, input.invitationId));
+
+      const freshUserRows = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, normalizedUser.id))
+        .limit(1);
+      return {
+        user: freshUserRows[0]
+          ? mapPgUser(freshUserRows[0]).user
+          : normalizedUser,
+        member,
+      };
+    });
+  }
+
+  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+    const rows = await this.db
+      .select({
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
       .from(workspaceMembers)
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
       .where(eq(workspaceMembers.workspaceId, workspaceId))
       .orderBy(asc(workspaceMembers.createdAt));
-    return rows.map(mapPgMember);
+    return rows.map((row) =>
+      mapPgMember(row.member, row.userEmail, row.userName),
+    );
   }
 
   async getWorkspaceMember(
@@ -214,8 +959,13 @@ export class PostgresDatabaseStore implements DatabaseStore {
     memberId: string,
   ): Promise<WorkspaceMember | null> {
     const rows = await this.db
-      .select()
+      .select({
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
       .from(workspaceMembers)
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
       .where(
         and(
           eq(workspaceMembers.workspaceId, workspaceId),
@@ -223,23 +973,95 @@ export class PostgresDatabaseStore implements DatabaseStore {
         ),
       )
       .limit(1);
-    return rows[0] ? mapPgMember(rows[0]) : null;
+    return rows[0]
+      ? mapPgMember(rows[0].member, rows[0].userEmail, rows[0].userName)
+      : null;
+  }
+
+  async getWorkspaceMemberByUserId(
+    workspaceId: string,
+    userId: string,
+  ): Promise<WorkspaceMember | null> {
+    const rows = await this.db
+      .select({
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
+      .from(workspaceMembers)
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.userId, userId),
+        ),
+      )
+      .limit(1);
+    return rows[0]
+      ? mapPgMember(rows[0].member, rows[0].userEmail, rows[0].userName)
+      : null;
+  }
+
+  async listUserWorkspaces(
+    userId: string,
+  ): Promise<WorkspaceMembershipWithWorkspace[]> {
+    const rows = await this.db
+      .select({
+        workspace: workspaces,
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
+      .from(workspaceMembers)
+      .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
+      .where(eq(workspaceMembers.userId, userId))
+      .orderBy(asc(workspaces.createdAt));
+    return rows.map((row) => ({
+      workspace: mapPgWorkspace(row.workspace),
+      member: mapPgMember(row.member, row.userEmail, row.userName),
+    }));
+  }
+
+  async countWorkspaceOwners(workspaceId: string): Promise<number> {
+    const rows = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.role, "owner"),
+        ),
+      );
+    return Number(rows[0]?.count ?? 0);
   }
 
   async createWorkspaceMember(
     member: WorkspaceMember,
   ): Promise<WorkspaceMember> {
-    await this.db.insert(workspaceMembers).values({
-      id: member.id,
-      workspaceId: member.workspaceId,
-      userId: member.userId,
-      email: member.email,
-      name: member.name ?? null,
-      role: member.role,
-      createdAt: member.createdAt,
-      updatedAt: member.updatedAt,
+    const normalizedEmail = member.email.trim().toLowerCase();
+    return this.db.transaction(async (tx) => {
+      const effectiveUserId = await ensurePgUserForMember(tx, {
+        ...member,
+        email: normalizedEmail,
+      });
+      const resolved: WorkspaceMember = {
+        ...member,
+        userId: effectiveUserId,
+        email: normalizedEmail,
+      };
+      await tx.insert(workspaceMembers).values({
+        id: resolved.id,
+        workspaceId: resolved.workspaceId,
+        userId: resolved.userId,
+        email: resolved.email,
+        name: resolved.name ?? null,
+        role: resolved.role,
+        createdAt: resolved.createdAt,
+        updatedAt: resolved.updatedAt,
+      });
+      return resolved;
     });
-    return member;
   }
 
   async updateWorkspaceMemberRole(
@@ -262,6 +1084,64 @@ export class PostgresDatabaseStore implements DatabaseStore {
     return { ...existing, role, updatedAt };
   }
 
+  async updateWorkspaceMemberRoleSafe(
+    workspaceId: string,
+    memberId: string,
+    role: RbacRole,
+    updatedAt: string,
+  ): Promise<WorkspaceMember | null> {
+    return this.db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        )
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) return null;
+
+      if (existing.role === "owner" && role !== "owner") {
+        const ownerCountRows = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, workspaceId),
+              eq(workspaceMembers.role, "owner"),
+            ),
+          );
+        if (Number(ownerCountRows[0]?.count ?? 0) <= 1) {
+          throw conflict("Cannot demote the last owner of a workspace.");
+        }
+      }
+
+      await tx
+        .update(workspaceMembers)
+        .set({ role, updatedAt })
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        );
+
+      const userRows = await tx
+        .select({ email: users.email, name: users.name })
+        .from(users)
+        .where(eq(users.id, existing.userId))
+        .limit(1);
+      return mapPgMember(
+        { ...existing, role, updatedAt },
+        userRows[0]?.email ?? null,
+        userRows[0]?.name ?? null,
+      );
+    });
+  }
+
   async deleteWorkspaceMember(
     workspaceId: string,
     memberId: string,
@@ -276,6 +1156,132 @@ export class PostgresDatabaseStore implements DatabaseStore {
       )
       .returning({ id: workspaceMembers.id });
     return deleted.length > 0;
+  }
+
+  async deleteWorkspaceMemberSafe(
+    workspaceId: string,
+    memberId: string,
+  ): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        )
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) return false;
+
+      if (existing.role === "owner") {
+        const ownerCountRows = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, workspaceId),
+              eq(workspaceMembers.role, "owner"),
+            ),
+          );
+        if (Number(ownerCountRows[0]?.count ?? 0) <= 1) {
+          throw conflict("Cannot remove the last owner of a workspace.");
+        }
+      }
+
+      const deleted = await tx
+        .delete(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        )
+        .returning({ id: workspaceMembers.id });
+      return deleted.length > 0;
+    });
+  }
+
+  async transferWorkspaceOwnership(
+    workspaceId: string,
+    fromMemberId: string,
+    targetMemberId: string,
+    demoteSelfTo: "admin" | "editor",
+    updatedAt: string,
+  ): Promise<WorkspaceMember[]> {
+    return this.db.transaction(async (tx) => {
+      const fromRows = await tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, fromMemberId),
+          ),
+        )
+        .limit(1);
+      const fromRow = fromRows[0];
+      if (!fromRow) {
+        throw notFound(`Member "${fromMemberId}" not found.`);
+      }
+      if (fromRow.role !== "owner") {
+        throw forbidden("Only an existing owner can transfer ownership.");
+      }
+
+      const targetRows = await tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, targetMemberId),
+          ),
+        )
+        .limit(1);
+      const targetRow = targetRows[0];
+      if (!targetRow) {
+        throw notFound(`Member "${targetMemberId}" not found.`);
+      }
+      if (fromRow.id === targetRow.id) {
+        throw conflict("Target member is already the current owner.");
+      }
+
+      await tx
+        .update(workspaceMembers)
+        .set({ role: "owner", updatedAt })
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, targetMemberId),
+          ),
+        );
+
+      await tx
+        .update(workspaceMembers)
+        .set({ role: demoteSelfTo, updatedAt })
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, fromMemberId),
+          ),
+        );
+
+      const rows = await tx
+        .select({
+          member: workspaceMembers,
+          userEmail: users.email,
+          userName: users.name,
+        })
+        .from(workspaceMembers)
+        .leftJoin(users, eq(workspaceMembers.userId, users.id))
+        .where(eq(workspaceMembers.workspaceId, workspaceId))
+        .orderBy(asc(workspaceMembers.createdAt));
+      return rows.map((row) =>
+        mapPgMember(row.member, row.userEmail, row.userName),
+      );
+    });
   }
 
   async listApiKeys(workspaceId: string): Promise<ApiKey[]> {
@@ -307,7 +1313,9 @@ export class PostgresDatabaseStore implements DatabaseStore {
       prefix: apiKey.prefix,
       keyHash,
       role: apiKey.role,
+      createdByUserId: apiKey.createdByUserId ?? null,
       scopesJson: apiKey.scopes ?? null,
+      allowedKbIdsJson: apiKey.allowedKbIds ?? null,
       isGlobalDevKey,
       lastUsedAt: apiKey.lastUsedAt ?? null,
       expiresAt: apiKey.expiresAt ?? null,
@@ -977,6 +1985,9 @@ export class PostgresDatabaseStore implements DatabaseStore {
       id: entry.id,
       workspaceId: entry.workspaceId,
       actorKeyId: entry.actorKeyId,
+      actorUserId: entry.actorUserId ?? null,
+      actorEmail: entry.actorEmail ?? null,
+      authType: entry.authType ?? "api_key",
       actorRole: entry.actorRole,
       action: entry.action,
       resourceType: entry.resourceType,
@@ -1011,6 +2022,9 @@ export class PostgresDatabaseStore implements DatabaseStore {
       id: row.id,
       workspaceId: row.workspaceId,
       actorKeyId: row.actorKeyId,
+      actorUserId: row.actorUserId,
+      actorEmail: row.actorEmail,
+      authType: row.authType as AuthType,
       actorRole: row.actorRole as RbacRole,
       action: row.action,
       resourceType: row.resourceType,
@@ -1832,15 +2846,108 @@ function mapPgWorkspace(row: typeof workspaces.$inferSelect): Workspace {
   };
 }
 
+const VALID_PG_API_KEY_SCOPE_SET = new Set<string>(API_KEY_SCOPES);
+
+async function ensurePgUserForMember(
+  tx: PgTx,
+  member: WorkspaceMember,
+): Promise<string> {
+  const byId = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, member.userId))
+    .limit(1);
+  if (byId[0]) return byId[0].id;
+
+  const normalizedEmail = member.email.trim().toLowerCase();
+  const byEmail = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(sql`LOWER(${users.email}) = ${normalizedEmail}`)
+    .limit(1);
+  if (byEmail[0]) return byEmail[0].id;
+
+  await tx.insert(users).values({
+    id: member.userId,
+    email: normalizedEmail,
+    name: member.name?.trim() || normalizedEmail,
+    avatarUrl: null,
+    passwordHash: null,
+    systemRole:
+      member.userId === "user-default-owner" ? "platform_admin" : "user",
+    status: "active",
+    lastLoginAt: null,
+    createdAt: member.createdAt,
+    updatedAt: member.updatedAt,
+  });
+  return member.userId;
+}
+
+function mapPgUser(row: typeof users.$inferSelect): StoredUserRecord {
+  return {
+    user: {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      ...(row.avatarUrl !== null ? { avatarUrl: row.avatarUrl } : {}),
+      systemRole: row.systemRole as SystemRole,
+      status: row.status as UserStatus,
+      ...(row.lastLoginAt !== null ? { lastLoginAt: row.lastLoginAt } : {}),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    },
+    passwordHash: row.passwordHash,
+  };
+}
+
+function mapPgSession(row: typeof sessions.$inferSelect): StoredSessionRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    tokenHash: row.tokenHash,
+    clientType: row.clientType as SessionClientType,
+    userAgent: row.userAgent,
+    ipAddress: row.ipAddress,
+    expiresAt: row.expiresAt,
+    lastSeenAt: row.lastSeenAt,
+    revokedAt: row.revokedAt,
+    createdAt: row.createdAt,
+  };
+}
+
+function mapPgInvitation(
+  row: typeof workspaceInvitations.$inferSelect,
+): StoredWorkspaceInvitationRecord {
+  return {
+    invitation: {
+      id: row.id,
+      workspaceId: row.workspaceId,
+      email: row.email,
+      role: row.role as InvitationRole,
+      ...(row.invitedByUserId !== null
+        ? { invitedByUserId: row.invitedByUserId }
+        : {}),
+      expiresAt: row.expiresAt,
+      ...(row.acceptedAt !== null ? { acceptedAt: row.acceptedAt } : {}),
+      ...(row.revokedAt !== null ? { revokedAt: row.revokedAt } : {}),
+      createdAt: row.createdAt,
+    },
+    tokenHash: row.tokenHash,
+  };
+}
+
 function mapPgMember(
   row: typeof workspaceMembers.$inferSelect,
+  userEmail?: string | null,
+  userName?: string | null,
 ): WorkspaceMember {
+  const name = userName ?? row.name;
   return {
     id: row.id,
     workspaceId: row.workspaceId,
     userId: row.userId,
-    email: row.email,
-    ...(row.name ? { name: row.name } : {}),
+    email: userEmail ?? row.email,
+    ...(name ? { name } : {}),
     role: row.role as RbacRole,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -1850,7 +2957,14 @@ function mapPgMember(
 function mapPgApiKey(row: typeof apiKeys.$inferSelect): StoredApiKeyRecord {
   const rawScopes = parseJsonValue<unknown>(row.scopesJson);
   const scopes = Array.isArray(rawScopes)
-    ? rawScopes.filter((item): item is string => typeof item === "string")
+    ? rawScopes.filter(
+        (item): item is ApiKeyScope =>
+          typeof item === "string" && VALID_PG_API_KEY_SCOPE_SET.has(item),
+      )
+    : undefined;
+  const rawAllowedKbIds = parseJsonValue<unknown>(row.allowedKbIdsJson);
+  const allowedKbIds = Array.isArray(rawAllowedKbIds)
+    ? rawAllowedKbIds.filter((item): item is string => typeof item === "string")
     : undefined;
   return {
     apiKey: {
@@ -1859,7 +2973,9 @@ function mapPgApiKey(row: typeof apiKeys.$inferSelect): StoredApiKeyRecord {
       name: row.name,
       prefix: row.prefix,
       role: row.role as RbacRole,
+      ...(row.createdByUserId ? { createdByUserId: row.createdByUserId } : {}),
       ...(scopes ? { scopes } : {}),
+      ...(allowedKbIds ? { allowedKbIds } : {}),
       ...(row.lastUsedAt ? { lastUsedAt: row.lastUsedAt } : {}),
       ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
       ...(row.revokedAt ? { revokedAt: row.revokedAt } : {}),

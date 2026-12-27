@@ -1,168 +1,168 @@
-import { ArrowDown } from "lucide-react";
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+"use client";
+
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { UIMessage } from "ai";
+import { ArrowDownIcon, DownloadIcon } from "lucide-react";
+import type { ComponentProps } from "react";
+import { useCallback } from "react";
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
-interface ConversationContextValue {
-  isAtBottom: boolean;
-  scrollToBottom: (behavior?: ScrollBehavior) => void;
-}
+export type ConversationProps = ComponentProps<typeof StickToBottom>;
 
-const ConversationContext = createContext<ConversationContextValue>({
-  isAtBottom: true,
-  scrollToBottom: () => {},
-});
+export const Conversation = ({ className, ...props }: ConversationProps) => (
+  <StickToBottom
+    className={cn("relative flex-1 overflow-y-hidden", className)}
+    initial="smooth"
+    resize="smooth"
+    role="log"
+    {...props}
+  />
+);
 
-interface ConversationProps {
-  className?: string;
-  children: ReactNode;
-}
+export type ConversationContentProps = ComponentProps<
+  typeof StickToBottom.Content
+>;
 
-export function Conversation({ className, children }: ConversationProps) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [isAtBottom, setIsAtBottom] = useState(true);
-
-  const checkPosition = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setIsAtBottom(distance < 48);
-  }, []);
-
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-  }, []);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const observer = new MutationObserver(() => {
-      if (isAtBottom) {
-        el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
-      }
-    });
-    observer.observe(el, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-    return () => observer.disconnect();
-  }, [isAtBottom]);
-
-  return (
-    <ConversationContext.Provider value={{ isAtBottom, scrollToBottom }}>
-      <div className={cn("relative flex min-h-0 flex-1 flex-col", className)}>
-        <div
-          ref={scrollRef}
-          onScroll={checkPosition}
-          role="log"
-          aria-live="polite"
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto"
-        >
-          {children}
-        </div>
-      </div>
-    </ConversationContext.Provider>
-  );
-}
-
-interface ConversationContentProps {
-  className?: string;
-  children: ReactNode;
-}
-
-export function ConversationContent({
+export const ConversationContent = ({
   className,
-  children,
-}: ConversationContentProps) {
-  return (
-    <div
-      className={cn(
-        "mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 py-6 max-[860px]:px-4",
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
-}
+  ...props
+}: ConversationContentProps) => (
+  <StickToBottom.Content
+    className={cn("flex flex-col gap-8 p-4", className)}
+    {...props}
+  />
+);
 
-interface ConversationEmptyStateProps {
-  icon?: ReactNode;
-  title: string;
+export type ConversationEmptyStateProps = ComponentProps<"div"> & {
+  title?: string;
   description?: string;
-  className?: string;
-  children?: ReactNode;
-}
+  icon?: React.ReactNode;
+};
 
-export function ConversationEmptyState({
+export const ConversationEmptyState = ({
+  className,
+  title = "No messages yet",
+  description = "Start a conversation to see messages here",
   icon,
-  title,
-  description,
-  className,
   children,
-}: ConversationEmptyStateProps) {
-  return (
-    <div
-      className={cn(
-        "mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center gap-5 px-6 py-10 text-center",
-        className,
-      )}
-    >
-      <div className="flex flex-col items-center gap-2.5">
-        {icon && (
-          <div className="flex size-12 items-center justify-center rounded-2xl bg-[#E6F0FF] text-[#256FE8]">
-            {icon}
-          </div>
-        )}
-        <h2 className="m-0 text-lg font-bold tracking-tight text-[#0F0F10]">
-          {title}
-        </h2>
-        {description && (
-          <p className="m-0 max-w-lg text-[13px] leading-relaxed text-[#6B7280]">
-            {description}
-          </p>
-        )}
-      </div>
-      {children}
-    </div>
-  );
-}
+  ...props
+}: ConversationEmptyStateProps) => (
+  <div
+    className={cn(
+      "flex size-full flex-col items-center justify-center gap-3 p-8 text-center",
+      className,
+    )}
+    {...props}
+  >
+    {children ?? (
+      <>
+        {icon && <div className="text-muted-foreground">{icon}</div>}
+        <div className="space-y-1">
+          <h3 className="font-medium text-sm">{title}</h3>
+          {description && (
+            <p className="text-muted-foreground text-sm">{description}</p>
+          )}
+        </div>
+      </>
+    )}
+  </div>
+);
 
-interface ConversationScrollButtonProps {
-  className?: string;
-}
+export type ConversationScrollButtonProps = ComponentProps<typeof Button>;
 
-export function ConversationScrollButton({
+export const ConversationScrollButton = ({
   className,
-}: ConversationScrollButtonProps) {
-  const { isAtBottom, scrollToBottom } = useContext(ConversationContext);
-  if (isAtBottom) return null;
+  ...props
+}: ConversationScrollButtonProps) => {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
+
+  const handleScrollToBottom = useCallback(() => {
+    scrollToBottom();
+  }, [scrollToBottom]);
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+    !isAtBottom && (
       <Button
-        variant="outline"
-        size="icon-sm"
         className={cn(
-          "pointer-events-auto size-8 rounded-full border-[#D8DCE3] bg-white shadow-[0_6px_18px_-4px_rgba(15,15,16,0.16)] hover:bg-[#FAFAFB]",
+          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full dark:bg-background dark:hover:bg-muted",
           className,
         )}
-        onClick={() => scrollToBottom("smooth")}
-        aria-label="滚动到最新消息"
+        onClick={handleScrollToBottom}
+        size="icon"
+        type="button"
+        variant="outline"
+        {...props}
       >
-        <ArrowDown size={14} aria-hidden="true" />
+        <ArrowDownIcon className="size-4" />
       </Button>
-    </div>
+    )
   );
-}
+};
+
+const getMessageText = (message: UIMessage): string =>
+  message.parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+
+export type ConversationDownloadProps = Omit<
+  ComponentProps<typeof Button>,
+  "onClick"
+> & {
+  messages: UIMessage[];
+  filename?: string;
+  formatMessage?: (message: UIMessage, index: number) => string;
+};
+
+const defaultFormatMessage = (message: UIMessage): string => {
+  const roleLabel =
+    message.role.charAt(0).toUpperCase() + message.role.slice(1);
+  return `**${roleLabel}:** ${getMessageText(message)}`;
+};
+
+export const messagesToMarkdown = (
+  messages: UIMessage[],
+  formatMessage: (
+    message: UIMessage,
+    index: number,
+  ) => string = defaultFormatMessage,
+): string => messages.map((msg, i) => formatMessage(msg, i)).join("\n\n");
+
+export const ConversationDownload = ({
+  messages,
+  filename = "conversation.md",
+  formatMessage = defaultFormatMessage,
+  className,
+  children,
+  ...props
+}: ConversationDownloadProps) => {
+  const handleDownload = useCallback(() => {
+    const markdown = messagesToMarkdown(messages, formatMessage);
+    const blob = new Blob([markdown], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, [messages, filename, formatMessage]);
+
+  return (
+    <Button
+      className={cn(
+        "absolute top-4 right-4 rounded-full dark:bg-background dark:hover:bg-muted",
+        className,
+      )}
+      onClick={handleDownload}
+      size="icon"
+      type="button"
+      variant="outline"
+      {...props}
+    >
+      {children ?? <DownloadIcon className="size-4" />}
+    </Button>
+  );
+};

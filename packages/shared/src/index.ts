@@ -7,4 +7,5 @@ export * from "./retrieval.js";
 export * from "./docreader.js";
 export * from "./mcp.js";
 export * from "./audit.js";
+export * from "./auth.js";
 export * from "./sync.js";

@@ -188,8 +188,14 @@ export function createIdempotencyMiddleware(
       .update(bodyBytes)
       .digest("hex");
 
+    const principal = c.get("principal");
     const auth = c.get("auth");
-    const scope = auth?.workspaceId ?? "anon";
+    const scope =
+      principal?.userId ??
+      principal?.apiKeyId ??
+      auth?.userId ??
+      auth?.apiKeyId ??
+      "anon";
     const cacheKey = `${scope}:${c.req.path}:${rawKey}`;
     const now = Date.now();
 

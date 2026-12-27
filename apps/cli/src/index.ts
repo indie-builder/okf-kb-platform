@@ -3,7 +3,12 @@ import { CliError, extractGlobalOptions, setNoColor } from "./args.js";
 import { setDefaultRequestTimeoutMs } from "./client.js";
 import { askCommand } from "./commands/ask.js";
 import { auditCommand } from "./commands/audit.js";
-import { loginCommand, logoutCommand, statusCommand } from "./commands/auth.js";
+import {
+  loginCommand,
+  logoutCommand,
+  statusCommand,
+  whoamiCommand,
+} from "./commands/auth.js";
 import { compileCommand } from "./commands/compile.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { kbCommand } from "./commands/kb.js";
@@ -25,11 +30,13 @@ Usage:
   okfkb [--timeout <ms>] [--no-color] <command> [subcommand] [options]
 
 Commands:
-  login      --server <url> --api-key <key> [--workspace <wsId>]
-             Verify credentials via /api/v1/workspaces and save config to ~/.okfkb/config.json
+  login      --server <url> [--email <email> | --api-key <key>] [--workspace <wsId>]
+             Authenticate via password session or API key and save config to ~/.okfkb/config.json
+  whoami     [--json]
+             Display authenticated identity, system/workspace role, scopes, and accessible workspaces
   logout     [--json]
-             Remove stored credentials from ~/.okfkb/config.json
-  status     Show config, live server health, and active workspace/KB
+             Revoke active session via /api/v1/auth/logout and remove stored credentials
+  status     Show config, authenticated identity/role, live server health, and active workspace/KB
   doctor     [--json]
              Check config, /health/ready (DB/Redis/Docreader/ObjectStore), API auth, and /mcp reachability
   audit      [--workspace <wsId>] [--limit <n>] [--json]
@@ -66,6 +73,7 @@ Environment:
   OKFKB_CONFIG_DIR   Override config directory (default: ~/.okfkb)
   OKFKB_SERVER_URL   Override server URL
   OKFKB_API_KEY      Override Bearer API key
+  OKFKB_TOKEN        Override Bearer session token
   OKFKB_WORKSPACE_ID Override active workspace ID
   OKFKB_KB_ID        Override default knowledge base ID
   OKFKB_TIMEOUT_MS   Default network request timeout in milliseconds
@@ -77,6 +85,7 @@ type CommandHandler = (argv: readonly string[]) => Promise<void>;
 
 const COMMANDS: Record<string, CommandHandler> = {
   login: loginCommand,
+  whoami: whoamiCommand,
   logout: logoutCommand,
   status: statusCommand,
   doctor: doctorCommand,

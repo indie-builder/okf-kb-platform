@@ -8,9 +8,14 @@ export type KbSubView =
   | "integrations"
   | "settings";
 
-export type GovernanceSubView = "members" | "api-keys" | "audit";
+export type GovernanceSubView = "members" | "api-keys" | "audit" | "settings";
 
 export type AppRoute =
+  | { section: "setup" }
+  | { section: "login"; redirect?: string }
+  | { section: "register" }
+  | { section: "invite"; token: string }
+  | { section: "account"; wsId: string }
   | { section: "kbs"; wsId: string }
   | {
       section: "kb";
@@ -35,7 +40,12 @@ const KB_VIEWS = new Set<KbSubView>([
   "settings",
 ]);
 
-const GOV_VIEWS = new Set<GovernanceSubView>(["members", "api-keys", "audit"]);
+const GOV_VIEWS = new Set<GovernanceSubView>([
+  "members",
+  "api-keys",
+  "audit",
+  "settings",
+]);
 
 function normalizeKbView(raw: string | null | undefined): KbSubView {
   if (!raw) return "wiki";
@@ -52,6 +62,43 @@ function normalizeGovView(raw: string | null | undefined): GovernanceSubView {
     : "members";
 }
 
+export function sanitizeRedirectPath(
+  raw: string | null | undefined,
+): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return undefined;
+  }
+  if (
+    trimmed.startsWith("/login") ||
+    trimmed.startsWith("/register") ||
+    trimmed.startsWith("/setup")
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+export function isStandaloneAuthRoute(route: AppRoute): boolean {
+  return (
+    route.section === "setup" ||
+    route.section === "login" ||
+    route.section === "register" ||
+    route.section === "invite"
+  );
+}
+
+export function getRouteWsId(
+  route: AppRoute,
+  fallbackWsId = "ws-default",
+): string {
+  if ("wsId" in route && route.wsId) {
+    return route.wsId;
+  }
+  return fallbackWsId;
+}
+
 export function parseAppRoute(
   pathname: string,
   search: string,
@@ -62,6 +109,25 @@ export function parseAppRoute(
     .filter(Boolean)
     .map((s) => decodeURIComponent(s));
   const params = new URLSearchParams(search);
+
+  if (segments[0] === "setup") {
+    return { section: "setup" };
+  }
+  if (segments[0] === "login") {
+    return {
+      section: "login",
+      redirect: sanitizeRedirectPath(params.get("redirect")),
+    };
+  }
+  if (segments[0] === "register") {
+    return { section: "register" };
+  }
+  if (segments[0] === "invite" && segments[1]) {
+    return { section: "invite", token: segments[1] };
+  }
+  if (segments[0] === "account") {
+    return { section: "account", wsId: fallbackWsId };
+  }
 
   if (segments[0] === "projects" && segments[1]) {
     const wsId = segments[1];
@@ -92,6 +158,25 @@ export function parseAppRoute(
 }
 
 export function buildAppUrl(route: AppRoute): string {
+  if (route.section === "setup") {
+    return "/setup";
+  }
+  if (route.section === "login") {
+    const safeRedirect = sanitizeRedirectPath(route.redirect);
+    if (!safeRedirect) return "/login";
+    const params = new URLSearchParams({ redirect: safeRedirect });
+    return `/login?${params.toString()}`;
+  }
+  if (route.section === "register") {
+    return "/register";
+  }
+  if (route.section === "invite") {
+    return `/invite/${encodeURIComponent(route.token)}`;
+  }
+  if (route.section === "account") {
+    return "/account";
+  }
+
   const ws = encodeURIComponent(route.wsId);
   if (route.section === "kbs") {
     return `/projects/${ws}/kbs`;

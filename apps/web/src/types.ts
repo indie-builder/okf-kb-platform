@@ -1,8 +1,17 @@
 export type {
+  AcceptInvitationInput,
   AddWorkspaceMemberInput,
   ApiKey,
+  ApiKeyScope,
+  AuthMeResponse,
+  AuthMeWorkspace,
+  AuthPrincipalInfo,
+  AuthRegistrationMode,
+  AuthStatus,
+  AuthType,
   BrowseSyncResourcesInput,
   BrowseSyncResourcesResponse,
+  ChangePasswordInput,
   Claim,
   ClaimEvidence,
   ClaimOperation,
@@ -15,6 +24,7 @@ export type {
   CreateKnowledgeBaseInput,
   CreateSyncConnectionInput,
   CreateWorkspaceInput,
+  CreateWorkspaceInvitationInput,
   DataSource,
   DataSourceStatus,
   DataSourceType,
@@ -23,6 +33,7 @@ export type {
   ExternalSyncConnection,
   GroundingIssue,
   InspectedClaim,
+  InvitationRole,
   KbAskMessage,
   KbAskStreamEvent,
   KbCitation,
@@ -33,6 +44,7 @@ export type {
   KbSearchResult,
   KnowledgeBase,
   KnowledgeBaseMode,
+  LoginInput,
   OkfActorEvent,
   OkfPage,
   OkfPageSummary,
@@ -40,19 +52,31 @@ export type {
   PageClaims,
   PageDiff,
   PageRevision,
+  Permission,
   RbacRole,
+  RegisterInput,
+  SessionClientType,
+  SessionInfo,
+  SetupInput,
   SyncConnectionListResponse,
   SyncConnectionStatus,
   SyncMode,
   SyncRunLog,
   SyncRunLogListResponse,
   SyncRunStatus,
+  SystemRole,
   TestSyncConnectionInput,
   TestSyncConnectionResponse,
+  TransferOwnershipInput,
   TriggerSyncRunInput,
   UpdateKnowledgeBaseInput,
+  UpdateProfileInput,
   UpdateSyncConnectionInput,
+  UpdateWorkspaceInput,
+  User,
+  UserStatus,
   Workspace,
+  WorkspaceInvitation,
   WorkspaceMember,
 } from "@okf-kb/shared";
 
@@ -268,6 +292,9 @@ export interface AuditLog {
   id: string;
   workspaceId: string;
   actorKeyId: string | null;
+  actorUserId?: string | null;
+  actorEmail?: string | null;
+  authType?: import("@okf-kb/shared").AuthType;
   actorRole: import("@okf-kb/shared").RbacRole;
   action: string;
   resourceType: string;
@@ -281,6 +308,41 @@ export interface AuditLog {
 export interface AuditLogListResponse {
   logs: AuditLog[];
   pagination?: PaginationMeta;
+}
+
+export interface SetupResponse {
+  user: import("@okf-kb/shared").User;
+  workspace: import("@okf-kb/shared").Workspace;
+}
+
+export interface LoginResponse {
+  user: import("@okf-kb/shared").User;
+  workspaces: import("@okf-kb/shared").AuthMeWorkspace[];
+  token?: string;
+}
+
+export interface RegisterResponse {
+  user: import("@okf-kb/shared").User;
+  workspace: import("@okf-kb/shared").Workspace;
+}
+
+export interface InvitationPreviewResponse {
+  workspaceName: string;
+  role: import("@okf-kb/shared").InvitationRole;
+  emailMasked: string;
+  expiresAt: string;
+  userExists: boolean;
+}
+
+export interface AcceptInvitationResponse {
+  user: import("@okf-kb/shared").User;
+  workspace: import("@okf-kb/shared").Workspace;
+  member: import("@okf-kb/shared").WorkspaceMember;
+}
+
+export interface CreateInvitationResponse {
+  invitation: import("@okf-kb/shared").WorkspaceInvitation;
+  inviteUrl: string;
 }
 
 export interface ApiConfig {

@@ -271,6 +271,7 @@ describe("OKF-KB platform system E2E", () => {
       "0004_performance_indexes",
       "0005_external_sync",
       "0006_pure_okf_sections",
+      "0007_users_auth_rbac",
     ]);
     expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
 
@@ -296,6 +297,7 @@ describe("OKF-KB platform system E2E", () => {
       "0004_performance_indexes",
       "0005_external_sync",
       "0006_pure_okf_sections",
+      "0007_users_auth_rbac",
     ]);
 
     const port = reservePort();

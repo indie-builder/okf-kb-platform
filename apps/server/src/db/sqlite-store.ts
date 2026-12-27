@@ -4,31 +4,46 @@ import { Database, type SQLQueryBindings } from "bun:sqlite";
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type {
   ApiKey,
+  ApiKeyScope,
+  AuthType,
   CompileJob,
   DataSource,
+  InvitationRole,
   KnowledgeBase,
   PageClaims,
   RbacRole,
+  SessionClientType,
   SyncConnectionStatus,
   SyncMode,
   SyncRunLog,
   SyncRunStatus,
   SyncTrigger,
+  SystemRole,
+  User,
+  UserStatus,
   Workspace,
+  WorkspaceInvitation,
   WorkspaceMember,
 } from "@okf-kb/shared";
+import { API_KEY_SCOPES } from "@okf-kb/shared";
 import {
   and,
   asc,
   desc,
   eq,
+  gt,
   isNotNull,
   isNull,
+  like,
+  lte,
+  ne,
+  or,
   type SQL as DrizzleSql,
   sql,
 } from "drizzle-orm";
 import { type BunSQLiteDatabase, drizzle } from "drizzle-orm/bun-sqlite";
 import { computePathBoost } from "../rag/indexer.js";
+import { conflict, forbidden, notFound } from "../services/errors.js";
 import { applySqliteMigrations, type MigrationResult } from "./migrator.js";
 import {
   apiKeys,
@@ -40,14 +55,18 @@ import {
   kbRuns,
   knowledgeBases,
   pageClaims,
+  sessions,
   sourceChunks,
   sqliteSchema,
   syncRunLogs,
+  users,
   wikiSections,
+  workspaceInvitations,
   workspaceMembers,
   workspaces,
 } from "./schema/sqlite.js";
 import type {
+  AcceptInvitationTransactionInput,
   AuditLogRecord,
   DatabaseStore,
   DbPingResult,
@@ -57,12 +76,17 @@ import type {
   KbRunRecord,
   SectionIndexEntry,
   SectionSearchQuery,
+  SetupBootstrapInput,
   SourceChunkRecord,
   SourceChunkSearchQuery,
   SqlPaginationOptions,
   StoredApiKeyRecord,
+  StoredSessionRecord,
   StoredSyncConnection,
+  StoredUserRecord,
+  StoredWorkspaceInvitationRecord,
   WorkspaceKbAggregate,
+  WorkspaceMembershipWithWorkspace,
 } from "./types.js";
 
 type SqliteOrm = BunSQLiteDatabase<typeof sqliteSchema>;
@@ -251,14 +275,768 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return next;
   }
 
-  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+  async deleteWorkspace(id: string): Promise<boolean> {
+    const deleted = this.db()
+      .delete(workspaces)
+      .where(eq(workspaces.id, id))
+      .returning({ id: workspaces.id })
+      .all();
+    return deleted.length > 0;
+  }
+
+  async createWorkspaceWithOwner(
+    workspace: Workspace,
+    ownerMember: WorkspaceMember,
+  ): Promise<{ workspace: Workspace; member: WorkspaceMember }> {
+    const normalizedEmail = ownerMember.email.trim().toLowerCase();
+    return this.db().transaction((tx) => {
+      tx.insert(workspaces)
+        .values({
+          id: workspace.id,
+          slug: workspace.slug,
+          name: workspace.name,
+          description: workspace.description ?? null,
+          createdAt: workspace.createdAt,
+          updatedAt: workspace.updatedAt,
+        })
+        .run();
+      const effectiveUserId = ensureSqliteUserForMember(tx, {
+        ...ownerMember,
+        email: normalizedEmail,
+      });
+      const member: WorkspaceMember = {
+        ...ownerMember,
+        userId: effectiveUserId,
+        email: normalizedEmail,
+      };
+      tx.insert(workspaceMembers)
+        .values({
+          id: member.id,
+          workspaceId: member.workspaceId,
+          userId: member.userId,
+          email: member.email,
+          name: member.name ?? null,
+          role: member.role,
+          createdAt: member.createdAt,
+          updatedAt: member.updatedAt,
+        })
+        .run();
+      return { workspace, member };
+    });
+  }
+
+  async getUserById(id: string): Promise<StoredUserRecord | null> {
+    const row = this.db().select().from(users).where(eq(users.id, id)).get();
+    return row ? mapUser(row) : null;
+  }
+
+  async getUserByEmail(email: string): Promise<StoredUserRecord | null> {
+    const normalized = email.trim().toLowerCase();
+    const row = this.db()
+      .select()
+      .from(users)
+      .where(eq(users.email, normalized))
+      .get();
+    return row ? mapUser(row) : null;
+  }
+
+  async listUsers(
+    options?: SqlPaginationOptions,
+  ): Promise<{ items: User[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options?.limit ?? 50)));
+    const offset = Math.max(0, Math.trunc(options?.offset ?? 0));
+    const q = options?.q?.trim().toLowerCase();
+    const whereClause = q
+      ? or(
+          like(sql`LOWER(${users.email})`, `%${q}%`),
+          like(sql`LOWER(${users.name})`, `%${q}%`),
+        )
+      : undefined;
+
+    const countRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(users)
+      .where(whereClause)
+      .get();
+    const orderDirection = options?.sortOrder === "asc" ? asc : desc;
+    const orderColumn =
+      options?.sortBy === "email"
+        ? users.email
+        : options?.sortBy === "name"
+          ? users.name
+          : users.createdAt;
     const rows = this.db()
       .select()
+      .from(users)
+      .where(whereClause)
+      .orderBy(orderDirection(orderColumn))
+      .limit(limit)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map((row) => mapUser(row).user),
+      total: Number(countRow?.count ?? 0),
+    };
+  }
+
+  async countPasswordUsers(): Promise<number> {
+    const row = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(users)
+      .where(and(eq(users.status, "active"), isNotNull(users.passwordHash)))
+      .get();
+    return Number(row?.count ?? 0);
+  }
+
+  async countActivePlatformAdmins(withPasswordOnly = false): Promise<number> {
+    const conditions = [
+      eq(users.status, "active"),
+      eq(users.systemRole, "platform_admin"),
+    ];
+    if (withPasswordOnly) {
+      conditions.push(isNotNull(users.passwordHash));
+    }
+    const row = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(users)
+      .where(and(...conditions))
+      .get();
+    return Number(row?.count ?? 0);
+  }
+
+  async createUser(
+    user: User,
+    passwordHash: string | null,
+  ): Promise<StoredUserRecord> {
+    const normalized: User = {
+      ...user,
+      email: user.email.trim().toLowerCase(),
+    };
+    this.db()
+      .insert(users)
+      .values({
+        id: normalized.id,
+        email: normalized.email,
+        name: normalized.name,
+        avatarUrl: normalized.avatarUrl ?? null,
+        passwordHash,
+        systemRole: normalized.systemRole,
+        status: normalized.status,
+        lastLoginAt: normalized.lastLoginAt ?? null,
+        createdAt: normalized.createdAt,
+        updatedAt: normalized.updatedAt,
+      })
+      .run();
+    return { user: normalized, passwordHash };
+  }
+
+  async updateUser(
+    id: string,
+    patch: {
+      name?: string;
+      avatarUrl?: string | null;
+      passwordHash?: string | null;
+      systemRole?: SystemRole;
+      status?: UserStatus;
+      lastLoginAt?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<StoredUserRecord | null> {
+    const existing = await this.getUserById(id);
+    if (!existing) return null;
+    const setValues: Partial<typeof users.$inferInsert> = {
+      updatedAt: patch.updatedAt,
+    };
+    if (patch.name !== undefined) setValues.name = patch.name;
+    if (patch.avatarUrl !== undefined) setValues.avatarUrl = patch.avatarUrl;
+    if (patch.passwordHash !== undefined)
+      setValues.passwordHash = patch.passwordHash;
+    if (patch.systemRole !== undefined) setValues.systemRole = patch.systemRole;
+    if (patch.status !== undefined) setValues.status = patch.status;
+    if (patch.lastLoginAt !== undefined)
+      setValues.lastLoginAt = patch.lastLoginAt;
+
+    this.db().update(users).set(setValues).where(eq(users.id, id)).run();
+    return this.getUserById(id);
+  }
+
+  async updateUserAdminSafe(
+    id: string,
+    patch: {
+      status?: UserStatus;
+      systemRole?: SystemRole;
+      updatedAt: string;
+    },
+  ): Promise<User | null> {
+    return this.db().transaction((tx) => {
+      const row = tx.select().from(users).where(eq(users.id, id)).get();
+      if (!row) return null;
+      const nextStatus = patch.status ?? (row.status as UserStatus);
+      const nextSystemRole = patch.systemRole ?? (row.systemRole as SystemRole);
+
+      const losingAdmin =
+        row.status === "active" &&
+        row.systemRole === "platform_admin" &&
+        (nextStatus !== "active" || nextSystemRole !== "platform_admin");
+      if (losingAdmin) {
+        const countRow = tx
+          .select({ count: sql<number>`count(*)` })
+          .from(users)
+          .where(
+            and(
+              eq(users.status, "active"),
+              eq(users.systemRole, "platform_admin"),
+            ),
+          )
+          .get();
+        if (Number(countRow?.count ?? 0) <= 1) {
+          throw conflict(
+            "Cannot disable or demote the last active platform administrator.",
+          );
+        }
+      }
+
+      if (nextStatus === "disabled" && row.status !== "disabled") {
+        const ownedMemberships = tx
+          .select({ workspaceId: workspaceMembers.workspaceId })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.userId, id),
+              eq(workspaceMembers.role, "owner"),
+            ),
+          )
+          .all();
+        for (const membership of ownedMemberships) {
+          const ownerCountRow = tx
+            .select({ count: sql<number>`count(*)` })
+            .from(workspaceMembers)
+            .where(
+              and(
+                eq(workspaceMembers.workspaceId, membership.workspaceId),
+                eq(workspaceMembers.role, "owner"),
+              ),
+            )
+            .get();
+          if (Number(ownerCountRow?.count ?? 0) <= 1) {
+            throw conflict(
+              `Cannot disable user because they are the sole owner of workspace "${membership.workspaceId}".`,
+            );
+          }
+        }
+      }
+
+      tx.update(users)
+        .set({
+          status: nextStatus,
+          systemRole: nextSystemRole,
+          updatedAt: patch.updatedAt,
+        })
+        .where(eq(users.id, id))
+        .run();
+
+      const updated = tx.select().from(users).where(eq(users.id, id)).get();
+      return updated ? mapUser(updated).user : null;
+    });
+  }
+
+  async completeFirstRunSetup(
+    input: SetupBootstrapInput,
+  ): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }> {
+    const normalizedEmail = input.user.email.trim().toLowerCase();
+    return this.db().transaction((tx) => {
+      const existingPwdCount = tx
+        .select({ count: sql<number>`count(*)` })
+        .from(users)
+        .where(and(eq(users.status, "active"), isNotNull(users.passwordHash)))
+        .get();
+      if (Number(existingPwdCount?.count ?? 0) > 0) {
+        throw forbidden("Initial setup has already been completed.");
+      }
+
+      const normalizedUser: User = { ...input.user, email: normalizedEmail };
+      tx.insert(users)
+        .values({
+          id: normalizedUser.id,
+          email: normalizedUser.email,
+          name: normalizedUser.name,
+          avatarUrl: normalizedUser.avatarUrl ?? null,
+          passwordHash: input.passwordHash,
+          systemRole: normalizedUser.systemRole,
+          status: normalizedUser.status,
+          lastLoginAt: normalizedUser.lastLoginAt ?? null,
+          createdAt: normalizedUser.createdAt,
+          updatedAt: normalizedUser.updatedAt,
+        })
+        .run();
+
+      const existingWs = tx
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.id, input.workspace.id))
+        .get();
+      let workspace: Workspace;
+      if (existingWs) {
+        tx.update(workspaces)
+          .set({
+            name: input.workspace.name,
+            updatedAt: input.workspace.updatedAt,
+          })
+          .where(eq(workspaces.id, input.workspace.id))
+          .run();
+        workspace = {
+          ...mapWorkspace(existingWs),
+          name: input.workspace.name,
+          updatedAt: input.workspace.updatedAt,
+        };
+      } else {
+        tx.insert(workspaces)
+          .values({
+            id: input.workspace.id,
+            slug: input.workspace.slug,
+            name: input.workspace.name,
+            description: input.workspace.description ?? null,
+            createdAt: input.workspace.createdAt,
+            updatedAt: input.workspace.updatedAt,
+          })
+          .run();
+        workspace = input.workspace;
+      }
+
+      const member: WorkspaceMember = {
+        ...input.member,
+        workspaceId: workspace.id,
+        userId: normalizedUser.id,
+        email: normalizedEmail,
+      };
+      tx.insert(workspaceMembers)
+        .values({
+          id: member.id,
+          workspaceId: member.workspaceId,
+          userId: member.userId,
+          email: member.email,
+          name: member.name ?? null,
+          role: member.role,
+          createdAt: member.createdAt,
+          updatedAt: member.updatedAt,
+        })
+        .run();
+
+      if (
+        input.replacePlaceholderUserId &&
+        input.replacePlaceholderUserId !== normalizedUser.id
+      ) {
+        tx.delete(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, workspace.id),
+              eq(workspaceMembers.userId, input.replacePlaceholderUserId),
+            ),
+          )
+          .run();
+      }
+
+      return { user: normalizedUser, workspace, member };
+    });
+  }
+
+  async registerUserWithWorkspace(input: {
+    user: User;
+    passwordHash: string;
+    workspace: Workspace;
+    member: WorkspaceMember;
+  }): Promise<{ user: User; workspace: Workspace; member: WorkspaceMember }> {
+    const normalizedEmail = input.user.email.trim().toLowerCase();
+    return this.db().transaction((tx) => {
+      const normalizedUser: User = { ...input.user, email: normalizedEmail };
+      tx.insert(users)
+        .values({
+          id: normalizedUser.id,
+          email: normalizedUser.email,
+          name: normalizedUser.name,
+          avatarUrl: normalizedUser.avatarUrl ?? null,
+          passwordHash: input.passwordHash,
+          systemRole: normalizedUser.systemRole,
+          status: normalizedUser.status,
+          lastLoginAt: normalizedUser.lastLoginAt ?? null,
+          createdAt: normalizedUser.createdAt,
+          updatedAt: normalizedUser.updatedAt,
+        })
+        .run();
+
+      tx.insert(workspaces)
+        .values({
+          id: input.workspace.id,
+          slug: input.workspace.slug,
+          name: input.workspace.name,
+          description: input.workspace.description ?? null,
+          createdAt: input.workspace.createdAt,
+          updatedAt: input.workspace.updatedAt,
+        })
+        .run();
+
+      const member: WorkspaceMember = {
+        ...input.member,
+        workspaceId: input.workspace.id,
+        userId: normalizedUser.id,
+        email: normalizedEmail,
+      };
+      tx.insert(workspaceMembers)
+        .values({
+          id: member.id,
+          workspaceId: member.workspaceId,
+          userId: member.userId,
+          email: member.email,
+          name: member.name ?? null,
+          role: member.role,
+          createdAt: member.createdAt,
+          updatedAt: member.updatedAt,
+        })
+        .run();
+
+      return { user: normalizedUser, workspace: input.workspace, member };
+    });
+  }
+
+  async createSession(
+    session: StoredSessionRecord,
+  ): Promise<StoredSessionRecord> {
+    this.db()
+      .insert(sessions)
+      .values({
+        id: session.id,
+        userId: session.userId,
+        tokenHash: session.tokenHash,
+        clientType: session.clientType,
+        userAgent: session.userAgent,
+        ipAddress: session.ipAddress,
+        expiresAt: session.expiresAt,
+        lastSeenAt: session.lastSeenAt,
+        revokedAt: session.revokedAt,
+        createdAt: session.createdAt,
+      })
+      .run();
+    return session;
+  }
+
+  async getSessionById(id: string): Promise<StoredSessionRecord | null> {
+    const row = this.db()
+      .select()
+      .from(sessions)
+      .where(eq(sessions.id, id))
+      .get();
+    return row ? mapSession(row) : null;
+  }
+
+  async getSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<{ session: StoredSessionRecord; user: User } | null> {
+    const row = this.db()
+      .select({
+        session: sessions,
+        user: users,
+      })
+      .from(sessions)
+      .innerJoin(users, eq(sessions.userId, users.id))
+      .where(eq(sessions.tokenHash, tokenHash))
+      .get();
+    if (!row) return null;
+    return {
+      session: mapSession(row.session),
+      user: mapUser(row.user).user,
+    };
+  }
+
+  async listUserSessions(userId: string): Promise<StoredSessionRecord[]> {
+    const nowIso = new Date().toISOString();
+    const rows = this.db()
+      .select()
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.userId, userId),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, nowIso),
+        ),
+      )
+      .orderBy(desc(sessions.lastSeenAt))
+      .all();
+    return rows.map(mapSession);
+  }
+
+  async touchSession(
+    id: string,
+    patch: { lastSeenAt: string; expiresAt?: string },
+  ): Promise<void> {
+    const values: Partial<typeof sessions.$inferInsert> = {
+      lastSeenAt: patch.lastSeenAt,
+    };
+    if (patch.expiresAt !== undefined) {
+      values.expiresAt = patch.expiresAt;
+    }
+    this.db().update(sessions).set(values).where(eq(sessions.id, id)).run();
+  }
+
+  async revokeSession(
+    id: string,
+    revokedAt: string,
+    userId?: string,
+  ): Promise<boolean> {
+    const conditions = [eq(sessions.id, id), isNull(sessions.revokedAt)];
+    if (userId !== undefined) {
+      conditions.push(eq(sessions.userId, userId));
+    }
+    const updated = this.db()
+      .update(sessions)
+      .set({ revokedAt })
+      .where(and(...conditions))
+      .returning({ id: sessions.id })
+      .all();
+    return updated.length > 0;
+  }
+
+  async revokeAllUserSessions(
+    userId: string,
+    revokedAt: string,
+    exceptSessionId?: string,
+  ): Promise<number> {
+    const conditions = [
+      eq(sessions.userId, userId),
+      isNull(sessions.revokedAt),
+    ];
+    if (exceptSessionId !== undefined) {
+      conditions.push(ne(sessions.id, exceptSessionId));
+    }
+    const updated = this.db()
+      .update(sessions)
+      .set({ revokedAt })
+      .where(and(...conditions))
+      .returning({ id: sessions.id })
+      .all();
+    return updated.length;
+  }
+
+  async pruneExpiredSessions(nowIso: string): Promise<number> {
+    const deleted = this.db()
+      .delete(sessions)
+      .where(lte(sessions.expiresAt, nowIso))
+      .returning({ id: sessions.id })
+      .all();
+    return deleted.length;
+  }
+
+  async createWorkspaceInvitation(
+    record: StoredWorkspaceInvitationRecord,
+  ): Promise<WorkspaceInvitation> {
+    const normalized: WorkspaceInvitation = {
+      ...record.invitation,
+      email: record.invitation.email.trim().toLowerCase(),
+    };
+    this.db()
+      .insert(workspaceInvitations)
+      .values({
+        id: normalized.id,
+        workspaceId: normalized.workspaceId,
+        email: normalized.email,
+        role: normalized.role,
+        tokenHash: record.tokenHash,
+        invitedByUserId: normalized.invitedByUserId ?? null,
+        expiresAt: normalized.expiresAt,
+        acceptedAt: normalized.acceptedAt ?? null,
+        revokedAt: normalized.revokedAt ?? null,
+        createdAt: normalized.createdAt,
+      })
+      .run();
+    return normalized;
+  }
+
+  async listWorkspaceInvitations(
+    workspaceId: string,
+    includeClosed = false,
+  ): Promise<WorkspaceInvitation[]> {
+    const conditions = [eq(workspaceInvitations.workspaceId, workspaceId)];
+    if (!includeClosed) {
+      conditions.push(
+        isNull(workspaceInvitations.acceptedAt),
+        isNull(workspaceInvitations.revokedAt),
+      );
+    }
+    const rows = this.db()
+      .select()
+      .from(workspaceInvitations)
+      .where(and(...conditions))
+      .orderBy(desc(workspaceInvitations.createdAt))
+      .all();
+    return rows.map((row) => mapInvitation(row).invitation);
+  }
+
+  async getWorkspaceInvitationById(
+    workspaceId: string,
+    inviteId: string,
+  ): Promise<WorkspaceInvitation | null> {
+    const row = this.db()
+      .select()
+      .from(workspaceInvitations)
+      .where(
+        and(
+          eq(workspaceInvitations.workspaceId, workspaceId),
+          eq(workspaceInvitations.id, inviteId),
+        ),
+      )
+      .get();
+    return row ? mapInvitation(row).invitation : null;
+  }
+
+  async getWorkspaceInvitationByTokenHash(
+    tokenHash: string,
+  ): Promise<StoredWorkspaceInvitationRecord | null> {
+    const row = this.db()
+      .select()
+      .from(workspaceInvitations)
+      .where(eq(workspaceInvitations.tokenHash, tokenHash))
+      .get();
+    return row ? mapInvitation(row) : null;
+  }
+
+  async revokeWorkspaceInvitation(
+    workspaceId: string,
+    inviteId: string,
+    revokedAt: string,
+  ): Promise<boolean> {
+    const updated = this.db()
+      .update(workspaceInvitations)
+      .set({ revokedAt })
+      .where(
+        and(
+          eq(workspaceInvitations.workspaceId, workspaceId),
+          eq(workspaceInvitations.id, inviteId),
+          isNull(workspaceInvitations.revokedAt),
+          isNull(workspaceInvitations.acceptedAt),
+        ),
+      )
+      .returning({ id: workspaceInvitations.id })
+      .all();
+    return updated.length > 0;
+  }
+
+  async acceptWorkspaceInvitation(
+    input: AcceptInvitationTransactionInput,
+  ): Promise<{ user: User; member: WorkspaceMember }> {
+    const normalizedEmail = input.user.email.trim().toLowerCase();
+    return this.db().transaction((tx) => {
+      const inv = tx
+        .select()
+        .from(workspaceInvitations)
+        .where(eq(workspaceInvitations.id, input.invitationId))
+        .get();
+      if (
+        !inv ||
+        inv.revokedAt ||
+        inv.acceptedAt ||
+        Date.parse(inv.expiresAt) <= Date.now()
+      ) {
+        throw conflict("Invitation is expired, revoked, or already accepted.");
+      }
+
+      const normalizedUser: User = { ...input.user, email: normalizedEmail };
+      if (input.isNewUser) {
+        tx.insert(users)
+          .values({
+            id: normalizedUser.id,
+            email: normalizedUser.email,
+            name: normalizedUser.name,
+            avatarUrl: normalizedUser.avatarUrl ?? null,
+            passwordHash: input.passwordHash ?? null,
+            systemRole: normalizedUser.systemRole,
+            status: normalizedUser.status,
+            lastLoginAt: normalizedUser.lastLoginAt ?? null,
+            createdAt: normalizedUser.createdAt,
+            updatedAt: normalizedUser.updatedAt,
+          })
+          .run();
+      } else if (input.activateExistingUser) {
+        tx.update(users)
+          .set({
+            name: normalizedUser.name,
+            ...(input.passwordHash !== undefined
+              ? { passwordHash: input.passwordHash }
+              : {}),
+            status: "active",
+            updatedAt: input.acceptedAt,
+          })
+          .where(eq(users.id, normalizedUser.id))
+          .run();
+      }
+
+      const existingMember = tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, inv.workspaceId),
+            eq(workspaceMembers.userId, normalizedUser.id),
+          ),
+        )
+        .get();
+
+      let member: WorkspaceMember;
+      if (existingMember) {
+        member = mapWorkspaceMember(existingMember);
+      } else {
+        member = {
+          ...input.member,
+          workspaceId: inv.workspaceId,
+          userId: normalizedUser.id,
+          email: normalizedEmail,
+          name: normalizedUser.name,
+          role: inv.role as RbacRole,
+        };
+        tx.insert(workspaceMembers)
+          .values({
+            id: member.id,
+            workspaceId: member.workspaceId,
+            userId: member.userId,
+            email: member.email,
+            name: member.name ?? null,
+            role: member.role,
+            createdAt: member.createdAt,
+            updatedAt: member.updatedAt,
+          })
+          .run();
+      }
+
+      tx.update(workspaceInvitations)
+        .set({ acceptedAt: input.acceptedAt })
+        .where(eq(workspaceInvitations.id, input.invitationId))
+        .run();
+
+      const freshUser = tx
+        .select()
+        .from(users)
+        .where(eq(users.id, normalizedUser.id))
+        .get();
+      return {
+        user: freshUser ? mapUser(freshUser).user : normalizedUser,
+        member,
+      };
+    });
+  }
+
+  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+    const rows = this.db()
+      .select({
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
       .from(workspaceMembers)
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
       .where(eq(workspaceMembers.workspaceId, workspaceId))
       .orderBy(asc(workspaceMembers.createdAt))
       .all();
-    return rows.map(mapWorkspaceMember);
+    return rows.map((row) =>
+      mapWorkspaceMember(row.member, row.userEmail, row.userName),
+    );
   }
 
   async getWorkspaceMember(
@@ -266,8 +1044,13 @@ export class SqliteDatabaseStore implements DatabaseStore {
     memberId: string,
   ): Promise<WorkspaceMember | null> {
     const row = this.db()
-      .select()
+      .select({
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
       .from(workspaceMembers)
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
       .where(
         and(
           eq(workspaceMembers.workspaceId, workspaceId),
@@ -275,26 +1058,99 @@ export class SqliteDatabaseStore implements DatabaseStore {
         ),
       )
       .get();
-    return row ? mapWorkspaceMember(row) : null;
+    return row
+      ? mapWorkspaceMember(row.member, row.userEmail, row.userName)
+      : null;
+  }
+
+  async getWorkspaceMemberByUserId(
+    workspaceId: string,
+    userId: string,
+  ): Promise<WorkspaceMember | null> {
+    const row = this.db()
+      .select({
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
+      .from(workspaceMembers)
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.userId, userId),
+        ),
+      )
+      .get();
+    return row
+      ? mapWorkspaceMember(row.member, row.userEmail, row.userName)
+      : null;
+  }
+
+  async listUserWorkspaces(
+    userId: string,
+  ): Promise<WorkspaceMembershipWithWorkspace[]> {
+    const rows = this.db()
+      .select({
+        workspace: workspaces,
+        member: workspaceMembers,
+        userEmail: users.email,
+        userName: users.name,
+      })
+      .from(workspaceMembers)
+      .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
+      .leftJoin(users, eq(workspaceMembers.userId, users.id))
+      .where(eq(workspaceMembers.userId, userId))
+      .orderBy(asc(workspaces.createdAt))
+      .all();
+    return rows.map((row) => ({
+      workspace: mapWorkspace(row.workspace),
+      member: mapWorkspaceMember(row.member, row.userEmail, row.userName),
+    }));
+  }
+
+  async countWorkspaceOwners(workspaceId: string): Promise<number> {
+    const row = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.role, "owner"),
+        ),
+      )
+      .get();
+    return Number(row?.count ?? 0);
   }
 
   async createWorkspaceMember(
     member: WorkspaceMember,
   ): Promise<WorkspaceMember> {
-    this.db()
-      .insert(workspaceMembers)
-      .values({
-        id: member.id,
-        workspaceId: member.workspaceId,
-        userId: member.userId,
-        email: member.email,
-        name: member.name ?? null,
-        role: member.role,
-        createdAt: member.createdAt,
-        updatedAt: member.updatedAt,
-      })
-      .run();
-    return member;
+    const normalizedEmail = member.email.trim().toLowerCase();
+    return this.db().transaction((tx) => {
+      const effectiveUserId = ensureSqliteUserForMember(tx, {
+        ...member,
+        email: normalizedEmail,
+      });
+      const resolved: WorkspaceMember = {
+        ...member,
+        userId: effectiveUserId,
+        email: normalizedEmail,
+      };
+      tx.insert(workspaceMembers)
+        .values({
+          id: resolved.id,
+          workspaceId: resolved.workspaceId,
+          userId: resolved.userId,
+          email: resolved.email,
+          name: resolved.name ?? null,
+          role: resolved.role,
+          createdAt: resolved.createdAt,
+          updatedAt: resolved.updatedAt,
+        })
+        .run();
+      return resolved;
+    });
   }
 
   async updateWorkspaceMemberRole(
@@ -318,6 +1174,64 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return { ...existing, role, updatedAt };
   }
 
+  async updateWorkspaceMemberRoleSafe(
+    workspaceId: string,
+    memberId: string,
+    role: RbacRole,
+    updatedAt: string,
+  ): Promise<WorkspaceMember | null> {
+    return this.db().transaction((tx) => {
+      const existing = tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        )
+        .get();
+      if (!existing) return null;
+
+      if (existing.role === "owner" && role !== "owner") {
+        const ownerCountRow = tx
+          .select({ count: sql<number>`count(*)` })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, workspaceId),
+              eq(workspaceMembers.role, "owner"),
+            ),
+          )
+          .get();
+        if (Number(ownerCountRow?.count ?? 0) <= 1) {
+          throw conflict("Cannot demote the last owner of a workspace.");
+        }
+      }
+
+      tx.update(workspaceMembers)
+        .set({ role, updatedAt })
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        )
+        .run();
+
+      const userRow = tx
+        .select({ email: users.email, name: users.name })
+        .from(users)
+        .where(eq(users.id, existing.userId))
+        .get();
+      return mapWorkspaceMember(
+        { ...existing, role, updatedAt },
+        userRow?.email ?? null,
+        userRow?.name ?? null,
+      );
+    });
+  }
+
   async deleteWorkspaceMember(
     workspaceId: string,
     memberId: string,
@@ -333,6 +1247,132 @@ export class SqliteDatabaseStore implements DatabaseStore {
       .returning({ id: workspaceMembers.id })
       .all();
     return deleted.length > 0;
+  }
+
+  async deleteWorkspaceMemberSafe(
+    workspaceId: string,
+    memberId: string,
+  ): Promise<boolean> {
+    return this.db().transaction((tx) => {
+      const existing = tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        )
+        .get();
+      if (!existing) return false;
+
+      if (existing.role === "owner") {
+        const ownerCountRow = tx
+          .select({ count: sql<number>`count(*)` })
+          .from(workspaceMembers)
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, workspaceId),
+              eq(workspaceMembers.role, "owner"),
+            ),
+          )
+          .get();
+        if (Number(ownerCountRow?.count ?? 0) <= 1) {
+          throw conflict("Cannot remove the last owner of a workspace.");
+        }
+      }
+
+      const deleted = tx
+        .delete(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, memberId),
+          ),
+        )
+        .returning({ id: workspaceMembers.id })
+        .all();
+      return deleted.length > 0;
+    });
+  }
+
+  async transferWorkspaceOwnership(
+    workspaceId: string,
+    fromMemberId: string,
+    targetMemberId: string,
+    demoteSelfTo: "admin" | "editor",
+    updatedAt: string,
+  ): Promise<WorkspaceMember[]> {
+    return this.db().transaction((tx) => {
+      const fromRow = tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, fromMemberId),
+          ),
+        )
+        .get();
+      if (!fromRow) {
+        throw notFound(`Member "${fromMemberId}" not found.`);
+      }
+      if (fromRow.role !== "owner") {
+        throw forbidden("Only an existing owner can transfer ownership.");
+      }
+
+      const targetRow = tx
+        .select()
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, targetMemberId),
+          ),
+        )
+        .get();
+      if (!targetRow) {
+        throw notFound(`Member "${targetMemberId}" not found.`);
+      }
+      if (fromRow.id === targetRow.id) {
+        throw conflict("Target member is already the current owner.");
+      }
+
+      tx.update(workspaceMembers)
+        .set({ role: "owner", updatedAt })
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, targetMemberId),
+          ),
+        )
+        .run();
+
+      tx.update(workspaceMembers)
+        .set({ role: demoteSelfTo, updatedAt })
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.id, fromMemberId),
+          ),
+        )
+        .run();
+
+      const rows = tx
+        .select({
+          member: workspaceMembers,
+          userEmail: users.email,
+          userName: users.name,
+        })
+        .from(workspaceMembers)
+        .leftJoin(users, eq(workspaceMembers.userId, users.id))
+        .where(eq(workspaceMembers.workspaceId, workspaceId))
+        .orderBy(asc(workspaceMembers.createdAt))
+        .all();
+      return rows.map((row) =>
+        mapWorkspaceMember(row.member, row.userEmail, row.userName),
+      );
+    });
   }
 
   async listApiKeys(workspaceId: string): Promise<ApiKey[]> {
@@ -367,7 +1407,11 @@ export class SqliteDatabaseStore implements DatabaseStore {
         prefix: apiKey.prefix,
         keyHash,
         role: apiKey.role,
+        createdByUserId: apiKey.createdByUserId ?? null,
         scopesJson: apiKey.scopes ? JSON.stringify(apiKey.scopes) : null,
+        allowedKbIdsJson: apiKey.allowedKbIds
+          ? JSON.stringify(apiKey.allowedKbIds)
+          : null,
         isGlobalDevKey: isGlobalDevKey ? 1 : 0,
         lastUsedAt: apiKey.lastUsedAt ?? null,
         expiresAt: apiKey.expiresAt ?? null,
@@ -1104,6 +2148,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
         id: entry.id,
         workspaceId: entry.workspaceId,
         actorKeyId: entry.actorKeyId,
+        actorUserId: entry.actorUserId ?? null,
+        actorEmail: entry.actorEmail ?? null,
+        authType: entry.authType ?? "api_key",
         actorRole: entry.actorRole,
         action: entry.action,
         resourceType: entry.resourceType,
@@ -1140,6 +2187,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
       id: row.id,
       workspaceId: row.workspaceId,
       actorKeyId: row.actorKeyId,
+      actorUserId: row.actorUserId,
+      actorEmail: row.actorEmail,
+      authType: row.authType as AuthType,
       actorRole: row.actorRole as RbacRole,
       action: row.action,
       resourceType: row.resourceType,
@@ -2251,15 +3301,127 @@ function mapWorkspace(row: typeof workspaces.$inferSelect): Workspace {
   };
 }
 
+const VALID_API_KEY_SCOPE_SET = new Set<string>(API_KEY_SCOPES);
+
+function parseApiKeyScopes(raw: string | null): ApiKeyScope[] | undefined {
+  if (!raw) return undefined;
+  const parsed = safeJsonParse<unknown>(raw, undefined);
+  if (!Array.isArray(parsed)) return undefined;
+  return parsed.filter(
+    (item): item is ApiKeyScope =>
+      typeof item === "string" && VALID_API_KEY_SCOPE_SET.has(item),
+  );
+}
+
+function parseStringArray(raw: string | null): string[] | undefined {
+  if (!raw) return undefined;
+  const parsed = safeJsonParse<unknown>(raw, undefined);
+  if (!Array.isArray(parsed)) return undefined;
+  return parsed.filter((item): item is string => typeof item === "string");
+}
+
+function ensureSqliteUserForMember(
+  tx: SqliteTx,
+  member: WorkspaceMember,
+): string {
+  const byId = tx
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, member.userId))
+    .get();
+  if (byId) return byId.id;
+
+  const normalizedEmail = member.email.trim().toLowerCase();
+  const byEmail = tx
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.email, normalizedEmail))
+    .get();
+  if (byEmail) return byEmail.id;
+
+  tx.insert(users)
+    .values({
+      id: member.userId,
+      email: normalizedEmail,
+      name: member.name?.trim() || normalizedEmail,
+      avatarUrl: null,
+      passwordHash: null,
+      systemRole:
+        member.userId === "user-default-owner" ? "platform_admin" : "user",
+      status: "active",
+      lastLoginAt: null,
+      createdAt: member.createdAt,
+      updatedAt: member.updatedAt,
+    })
+    .run();
+  return member.userId;
+}
+
+function mapUser(row: typeof users.$inferSelect): StoredUserRecord {
+  return {
+    user: {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      ...(row.avatarUrl !== null ? { avatarUrl: row.avatarUrl } : {}),
+      systemRole: row.systemRole as SystemRole,
+      status: row.status as UserStatus,
+      ...(row.lastLoginAt !== null ? { lastLoginAt: row.lastLoginAt } : {}),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    },
+    passwordHash: row.passwordHash,
+  };
+}
+
+function mapSession(row: typeof sessions.$inferSelect): StoredSessionRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    tokenHash: row.tokenHash,
+    clientType: row.clientType as SessionClientType,
+    userAgent: row.userAgent,
+    ipAddress: row.ipAddress,
+    expiresAt: row.expiresAt,
+    lastSeenAt: row.lastSeenAt,
+    revokedAt: row.revokedAt,
+    createdAt: row.createdAt,
+  };
+}
+
+function mapInvitation(
+  row: typeof workspaceInvitations.$inferSelect,
+): StoredWorkspaceInvitationRecord {
+  return {
+    invitation: {
+      id: row.id,
+      workspaceId: row.workspaceId,
+      email: row.email,
+      role: row.role as InvitationRole,
+      ...(row.invitedByUserId !== null
+        ? { invitedByUserId: row.invitedByUserId }
+        : {}),
+      expiresAt: row.expiresAt,
+      ...(row.acceptedAt !== null ? { acceptedAt: row.acceptedAt } : {}),
+      ...(row.revokedAt !== null ? { revokedAt: row.revokedAt } : {}),
+      createdAt: row.createdAt,
+    },
+    tokenHash: row.tokenHash,
+  };
+}
+
 function mapWorkspaceMember(
   row: typeof workspaceMembers.$inferSelect,
+  userEmail?: string | null,
+  userName?: string | null,
 ): WorkspaceMember {
+  const name = userName ?? row.name;
   return {
     id: row.id,
     workspaceId: row.workspaceId,
     userId: row.userId,
-    email: row.email,
-    ...(row.name !== null ? { name: row.name } : {}),
+    email: userEmail ?? row.email,
+    ...(name !== null ? { name } : {}),
     role: row.role as RbacRole,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -2267,9 +3429,8 @@ function mapWorkspaceMember(
 }
 
 function mapApiKey(row: typeof apiKeys.$inferSelect): StoredApiKeyRecord {
-  const scopes = row.scopesJson
-    ? safeJsonParse<string[] | undefined>(row.scopesJson, undefined)
-    : undefined;
+  const scopes = parseApiKeyScopes(row.scopesJson);
+  const allowedKbIds = parseStringArray(row.allowedKbIdsJson);
   return {
     apiKey: {
       id: row.id,
@@ -2277,7 +3438,9 @@ function mapApiKey(row: typeof apiKeys.$inferSelect): StoredApiKeyRecord {
       name: row.name,
       prefix: row.prefix,
       role: row.role as RbacRole,
+      ...(row.createdByUserId ? { createdByUserId: row.createdByUserId } : {}),
       ...(scopes ? { scopes } : {}),
+      ...(allowedKbIds ? { allowedKbIds } : {}),
       ...(row.lastUsedAt ? { lastUsedAt: row.lastUsedAt } : {}),
       ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
       ...(row.revokedAt ? { revokedAt: row.revokedAt } : {}),
