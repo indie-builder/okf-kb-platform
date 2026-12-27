@@ -37,12 +37,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
 import type { KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
   ApiConfig,
+  KbQaConfig,
+  KbQaProfileMode,
   KnowledgeBase,
   KnowledgeBaseMode,
   Workspace,
@@ -119,6 +122,64 @@ const LANGUAGE_ITEMS = [
   { value: "ko", label: "한국어" },
 ];
 
+const QA_PROFILE_MODE_ITEMS = [
+  { value: "auto", label: "自动推导" },
+  { value: "code", label: "代码库模式" },
+  { value: "docs", label: "文档库模式" },
+];
+
+function parsePinnedQuestionsText(raw: string): string[] {
+  return raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
+function buildNormalizedQaConfig(draft: {
+  profileMode: KbQaProfileMode;
+  welcomeTitle: string;
+  welcomeSubtitle: string;
+  pinnedQuestionsText: string;
+  autoStarterQuestions: boolean;
+  answerTemplate: string;
+  defaultStrictCitation: boolean;
+  customInstructions: string;
+}): KbQaConfig {
+  const pinnedQuestions = parsePinnedQuestionsText(draft.pinnedQuestionsText);
+  return {
+    profileMode: draft.profileMode,
+    ...(draft.welcomeTitle.trim()
+      ? { welcomeTitle: draft.welcomeTitle.trim() }
+      : {}),
+    ...(draft.welcomeSubtitle.trim()
+      ? { welcomeSubtitle: draft.welcomeSubtitle.trim() }
+      : {}),
+    ...(pinnedQuestions.length > 0 ? { pinnedQuestions } : {}),
+    autoStarterQuestions: draft.autoStarterQuestions,
+    ...(draft.answerTemplate.trim()
+      ? { answerTemplate: draft.answerTemplate.trim() }
+      : {}),
+    defaultStrictCitation: draft.defaultStrictCitation,
+    ...(draft.customInstructions.trim()
+      ? { customInstructions: draft.customInstructions.trim() }
+      : {}),
+  };
+}
+
+function normalizeStoredQaConfig(cfg?: KbQaConfig): KbQaConfig {
+  return buildNormalizedQaConfig({
+    profileMode: cfg?.profileMode ?? "auto",
+    welcomeTitle: cfg?.welcomeTitle ?? "",
+    welcomeSubtitle: cfg?.welcomeSubtitle ?? "",
+    pinnedQuestionsText: (cfg?.pinnedQuestions ?? []).join("\n"),
+    autoStarterQuestions: cfg?.autoStarterQuestions ?? true,
+    answerTemplate: cfg?.answerTemplate ?? "",
+    defaultStrictCitation: cfg?.defaultStrictCitation ?? false,
+    customInstructions: cfg?.customInstructions ?? "",
+  });
+}
+
 function normalizeLanguage(lang: string): string {
   return LANGUAGE_ITEMS.some((item) => item.value === lang) ? lang : "zh-CN";
 }
@@ -152,6 +213,30 @@ export function KnowledgeBaseDetailView({
   const [editLang, setEditLang] = useState(() =>
     normalizeLanguage(kb.language),
   );
+  const [qaProfileMode, setQaProfileMode] = useState<KbQaProfileMode>(
+    kb.qaConfig?.profileMode ?? "auto",
+  );
+  const [qaWelcomeTitle, setQaWelcomeTitle] = useState(
+    kb.qaConfig?.welcomeTitle ?? "",
+  );
+  const [qaWelcomeSubtitle, setQaWelcomeSubtitle] = useState(
+    kb.qaConfig?.welcomeSubtitle ?? "",
+  );
+  const [qaPinnedText, setQaPinnedText] = useState(
+    (kb.qaConfig?.pinnedQuestions ?? []).join("\n"),
+  );
+  const [qaAutoStarters, setQaAutoStarters] = useState(
+    kb.qaConfig?.autoStarterQuestions ?? true,
+  );
+  const [qaAnswerTemplate, setQaAnswerTemplate] = useState(
+    kb.qaConfig?.answerTemplate ?? "",
+  );
+  const [qaDefaultStrict, setQaDefaultStrict] = useState(
+    kb.qaConfig?.defaultStrictCitation ?? false,
+  );
+  const [qaCustomInstructions, setQaCustomInstructions] = useState(
+    kb.qaConfig?.customInstructions ?? "",
+  );
   const [savingSettings, setSavingSettings] = useState(false);
   const [copiedKbId, setCopiedKbId] = useState(false);
 
@@ -160,13 +245,35 @@ export function KnowledgeBaseDetailView({
     setEditDesc(kb.description ?? "");
     setEditMode(kb.mode);
     setEditLang(normalizeLanguage(kb.language));
+    setQaProfileMode(kb.qaConfig?.profileMode ?? "auto");
+    setQaWelcomeTitle(kb.qaConfig?.welcomeTitle ?? "");
+    setQaWelcomeSubtitle(kb.qaConfig?.welcomeSubtitle ?? "");
+    setQaPinnedText((kb.qaConfig?.pinnedQuestions ?? []).join("\n"));
+    setQaAutoStarters(kb.qaConfig?.autoStarterQuestions ?? true);
+    setQaAnswerTemplate(kb.qaConfig?.answerTemplate ?? "");
+    setQaDefaultStrict(kb.qaConfig?.defaultStrictCitation ?? false);
+    setQaCustomInstructions(kb.qaConfig?.customInstructions ?? "");
   }, [kb]);
+
+  const draftQaConfig = buildNormalizedQaConfig({
+    profileMode: qaProfileMode,
+    welcomeTitle: qaWelcomeTitle,
+    welcomeSubtitle: qaWelcomeSubtitle,
+    pinnedQuestionsText: qaPinnedText,
+    autoStarterQuestions: qaAutoStarters,
+    answerTemplate: qaAnswerTemplate,
+    defaultStrictCitation: qaDefaultStrict,
+    customInstructions: qaCustomInstructions,
+  });
+
+  const storedQaConfig = normalizeStoredQaConfig(kb.qaConfig);
 
   const isDirty =
     editName.trim() !== kb.name.trim() ||
     editDesc.trim() !== (kb.description ?? "").trim() ||
     editMode !== kb.mode ||
-    editLang !== normalizeLanguage(kb.language);
+    editLang !== normalizeLanguage(kb.language) ||
+    JSON.stringify(draftQaConfig) !== JSON.stringify(storedQaConfig);
 
   const handleCopyKbId = async () => {
     try {
@@ -207,6 +314,7 @@ export function KnowledgeBaseDetailView({
         description: editDesc.trim() || undefined,
         mode: editMode,
         language: editLang.trim() || "zh-CN",
+        qaConfig: draftQaConfig,
       });
       await onKbUpdated();
       onNotify("知识库配置已更新", "success");
@@ -446,6 +554,146 @@ export function KnowledgeBaseDetailView({
                 onValueChange={setEditDesc}
                 disabled={!canUpdateKb}
                 placeholder="描述该知识库覆盖的业务范围与资料类型..."
+              />
+            </PageSettingRow>
+          </PageSettingSection>
+
+          <PageSettingSection
+            title="智能问答体验配置"
+            description="定制单库智能问答工作台的 Profile 形态、欢迎语、推荐提问、合规引用默认行为与系统指令。"
+          >
+            <PageSettingRow
+              label="问答 Profile 模式"
+              description="默认按知识库类型与原始资料构成自动推导，也可强制指定代码库或文档库体验。"
+            >
+              <Select
+                items={QA_PROFILE_MODE_ITEMS}
+                value={qaProfileMode}
+                disabled={!canUpdateKb}
+                onValueChange={(val) => {
+                  if (val === "auto" || val === "code" || val === "docs") {
+                    setQaProfileMode(val);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  aria-label="问答 Profile 模式"
+                  className="max-w-[260px]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {QA_PROFILE_MODE_ITEMS.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="欢迎语标题"
+              description="展示在单库问答空态 Hero 顶部，留空则按当前 Profile 自动生成。"
+            >
+              <Input
+                aria-label="问答欢迎语标题"
+                value={qaWelcomeTitle}
+                onValueChange={setQaWelcomeTitle}
+                disabled={!canUpdateKb}
+                placeholder="例如：支付核心网关架构与源码问答"
+              />
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="欢迎语副标题"
+              description="用于说明本知识库最适合回答的问题范围与引用规范。"
+            >
+              <Input
+                aria-label="问答欢迎语副标题"
+                value={qaWelcomeSubtitle}
+                onValueChange={setQaWelcomeSubtitle}
+                disabled={!canUpdateKb}
+                placeholder="例如：支持接口鉴权、异步回调与代码符号级定位..."
+              />
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="固定推荐提问"
+              description="每行一条（最多 12 条），展示在问答初始界面供成员一键提问。"
+              align="start"
+            >
+              <Textarea
+                aria-label="固定推荐提问"
+                rows={3}
+                value={qaPinnedText}
+                onValueChange={setQaPinnedText}
+                disabled={!canUpdateKb}
+                placeholder={"梳理核心调用链路与鉴权流程\n总结常见故障排查 SOP"}
+              />
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="自动生成推荐提问"
+              description="结合当前知识库的 index.md 与高价值页面自动补全推荐提问。"
+            >
+              <div className="flex items-center gap-2.5">
+                <Switch
+                  checked={qaAutoStarters}
+                  onCheckedChange={setQaAutoStarters}
+                  disabled={!canUpdateKb}
+                  aria-label="自动从 index.md 生成推荐提问"
+                />
+                <span className="text-[13px] text-[#4B5563]">
+                  {qaAutoStarters ? "已开启自动推导" : "仅使用固定推荐提问"}
+                </span>
+              </div>
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="默认严格引用模式"
+              description="开启后，文档模式提问默认启用严格引用，缺乏充分 OKF 依据时明确拒答。"
+            >
+              <div className="flex items-center gap-2.5">
+                <Switch
+                  checked={qaDefaultStrict}
+                  onCheckedChange={setQaDefaultStrict}
+                  disabled={!canUpdateKb}
+                  aria-label="默认开启严格引用合规模式"
+                />
+                <span className="text-[13px] text-[#4B5563]">
+                  {qaDefaultStrict ? "默认严格合规拒答" : "常规引用增强"}
+                </span>
+              </div>
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="回答结构模板"
+              description="可选，约束 Agent 输出的段落结构（如结论、依据条文、适用前提）。"
+              align="start"
+            >
+              <Textarea
+                aria-label="回答结构模板"
+                rows={3}
+                value={qaAnswerTemplate}
+                onValueChange={setQaAnswerTemplate}
+                disabled={!canUpdateKb}
+                placeholder="例如：先给出 1 句明确结论，再按步骤列出操作要点并标注 [n] 引用..."
+              />
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="自定义系统指令"
+              description="附加到当前知识库问答 Agent 的 System Prompt，用于声明术语口径或业务边界。"
+              align="start"
+            >
+              <Textarea
+                aria-label="自定义系统指令"
+                rows={3}
+                value={qaCustomInstructions}
+                onValueChange={setQaCustomInstructions}
+                disabled={!canUpdateKb}
+                placeholder="例如：回答涉及金额与风控策略时，必须标注生效版本与负责人..."
               />
             </PageSettingRow>
           </PageSettingSection>

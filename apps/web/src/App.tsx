@@ -983,7 +983,7 @@ function AppContent({
   const kbNavGroups: Array<{
     label: string;
     items: Array<{
-      key: KbSubView;
+      key: KbSubView | "qa";
       label: string;
       icon: React.ReactNode;
       badge?: React.ReactNode;
@@ -1007,6 +1007,11 @@ function AppContent({
           key: "search",
           label: "知识检索",
           icon: <Search size={16} aria-hidden="true" />,
+        },
+        {
+          key: "qa",
+          label: "智能问答",
+          icon: <MessageSquareText size={16} aria-hidden="true" />,
         },
       ],
     },
@@ -1267,7 +1272,20 @@ function AppContent({
                                   active &&
                                     "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
                                 )}
-                                onClick={() => navigateKbView(item.key)}
+                                onClick={() => {
+                                  if (item.key === "qa") {
+                                    if (route.section === "kb") {
+                                      navigate({
+                                        section: "chat",
+                                        wsId: route.wsId,
+                                        kbId: route.kbId,
+                                      });
+                                      setSidebarOpen(false);
+                                    }
+                                    return;
+                                  }
+                                  navigateKbView(item.key);
+                                }}
                               >
                                 {item.icon}
                                 {item.dotTone && (
@@ -1605,7 +1623,20 @@ function AppContent({
                               active &&
                                 "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
                             )}
-                            onClick={() => navigateKbView(item.key)}
+                            onClick={() => {
+                              if (item.key === "qa") {
+                                if (route.section === "kb") {
+                                  navigate({
+                                    section: "chat",
+                                    wsId: route.wsId,
+                                    kbId: route.kbId,
+                                  });
+                                  setSidebarOpen(false);
+                                }
+                                return;
+                              }
+                              navigateKbView(item.key);
+                            }}
                           >
                             {item.icon}
                             <span className="truncate">{item.label}</span>
@@ -1880,7 +1911,39 @@ function AppContent({
                   config={config}
                   workspace={activeWorkspace}
                   kbs={kbs}
+                  requestedKbId={route.kbId}
+                  requestedSessionId={route.sessionId}
+                  shareToken={route.shareToken}
+                  onSyncChatRoute={(next, replace) =>
+                    navigate(
+                      {
+                        section: "chat",
+                        wsId: activeWsId,
+                        kbId: next.kbId,
+                        sessionId: next.sessionId,
+                      },
+                      replace,
+                    )
+                  }
+                  onExitSharedView={() =>
+                    navigate({ section: "chat", wsId: activeWsId })
+                  }
                   onJumpToCitation={openKbPageFromAnywhere}
+                  onJumpToKbJobs={(kbId) =>
+                    navigate({
+                      section: "kb",
+                      wsId: activeWsId,
+                      kbId,
+                      kbView: "jobs",
+                    })
+                  }
+                  onOpenCreateKb={() => {
+                    if (!canCreateKb) {
+                      notify("当前角色没有创建知识库的权限", "error");
+                      return;
+                    }
+                    setCreateKbOpen(true);
+                  }}
                   onNotify={notify}
                 />
               ) : route.section === "governance" ? (

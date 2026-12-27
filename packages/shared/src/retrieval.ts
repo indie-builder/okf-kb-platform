@@ -96,13 +96,30 @@ export const KbReadResponseSchema = z.object({
 });
 export type KbReadResponse = z.infer<typeof KbReadResponseSchema>;
 
+export const CITATION_TRUST_STATUSES = [
+  "verified",
+  "generated",
+  "stale",
+  "unresolved",
+] as const;
+export const CitationTrustStatusSchema = z.enum(CITATION_TRUST_STATUSES);
+export type CitationTrustStatus = z.infer<typeof CitationTrustStatusSchema>;
+
 export const KbCitationSchema = z.object({
+  index: z.number().int().positive().optional(),
   kbId: z.string().min(1).optional(),
+  kbName: z.string().min(1).optional(),
+  kbMode: z.enum(["docs", "code", "hybrid"]).optional(),
   page: z.string().min(1),
   section: z.string().min(1).optional(),
+  heading: z.string().min(1).optional(),
   ref: z.string().min(1),
   title: z.string().optional(),
   excerpt: z.string().optional(),
+  trustStatus: CitationTrustStatusSchema.optional(),
+  verifiedAt: z.string().min(1).optional(),
+  generatedAt: z.string().min(1).optional(),
+  sources: z.array(z.string().min(1)).optional(),
 });
 export type KbCitation = z.infer<typeof KbCitationSchema>;
 

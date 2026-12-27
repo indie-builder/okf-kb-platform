@@ -6,9 +6,18 @@ import type {
   ApiKey,
   ApiKeyScope,
   AuthType,
+  ChatFeedback,
+  ChatFeedbackRating,
+  ChatFeedbackTag,
+  ChatGovernanceStatus,
+  ChatMessage,
+  ChatSession,
   CompileJob,
   DataSource,
+  EffectiveQaProfile,
   InvitationRole,
+  KbCitation,
+  KbQaConfig,
   KnowledgeBase,
   PageClaims,
   RbacRole,
@@ -48,6 +57,9 @@ import { applySqliteMigrations, type MigrationResult } from "./migrator.js";
 import {
   apiKeys,
   auditLogs,
+  chatFeedback,
+  chatMessages,
+  chatSessions,
   compileJobOptions,
   compileJobs,
   dataSources,
@@ -1489,6 +1501,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
         storagePath: kb.storagePath ?? null,
         gitBranch: kb.gitBranch ?? "main",
         pageCount: kb.pageCount ?? 0,
+        qaConfigJson: kb.qaConfig ? JSON.stringify(kb.qaConfig) : null,
         createdAt: kb.createdAt,
         updatedAt: kb.updatedAt,
       })
@@ -1501,7 +1514,13 @@ export class SqliteDatabaseStore implements DatabaseStore {
     patch: Partial<
       Pick<
         KnowledgeBase,
-        "name" | "description" | "mode" | "language" | "pageCount" | "updatedAt"
+        | "name"
+        | "description"
+        | "mode"
+        | "language"
+        | "pageCount"
+        | "qaConfig"
+        | "updatedAt"
       >
     >,
   ): Promise<KnowledgeBase | null> {
@@ -1516,6 +1535,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
       ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
       ...(patch.language !== undefined ? { language: patch.language } : {}),
       ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
+      ...(patch.qaConfig !== undefined ? { qaConfig: patch.qaConfig } : {}),
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     this.db()
@@ -1526,6 +1546,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
         mode: next.mode,
         language: next.language,
         pageCount: next.pageCount ?? 0,
+        qaConfigJson: next.qaConfig ? JSON.stringify(next.qaConfig) : null,
         updatedAt: next.updatedAt,
       })
       .where(eq(knowledgeBases.id, kbId))
@@ -2726,6 +2747,510 @@ export class SqliteDatabaseStore implements DatabaseStore {
     return Number(row?.count ?? 0);
   }
 
+  async listChatSessions(
+    workspaceId: string,
+    options: SqlPaginationOptions & { kbId?: string },
+  ): Promise<{ items: ChatSession[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [
+      eq(chatSessions.workspaceId, workspaceId),
+    ];
+    if (options.kbId) {
+      conditions.push(
+        sql`EXISTS (SELECT 1 FROM json_each(${chatSessions.kbIdsJson}) WHERE json_each.value = ${options.kbId})`,
+      );
+    }
+    const needle = options.q?.trim().toLowerCase();
+    if (needle) {
+      const pattern = `%${escapeSqliteLike(needle)}%`;
+      conditions.push(
+        sql`(lower(${chatSessions.title}) LIKE ${pattern} ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = ${chatSessions.id} AND lower(m.plain_text) LIKE ${pattern} ESCAPE '\\'))`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const totalRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(chatSessions)
+      .where(whereClause)
+      .get();
+    const rows = this.db()
+      .select()
+      .from(chatSessions)
+      .where(whereClause)
+      .orderBy(
+        desc(chatSessions.pinned),
+        sql`COALESCE(${chatSessions.lastMessageAt}, ${chatSessions.updatedAt}) DESC`,
+        desc(chatSessions.createdAt),
+      )
+      .limit(limit)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map(mapChatSession),
+      total: Number(totalRow?.count ?? 0),
+    };
+  }
+
+  async getChatSession(sessionId: string): Promise<ChatSession | null> {
+    const row = this.db()
+      .select()
+      .from(chatSessions)
+      .where(eq(chatSessions.id, sessionId))
+      .get();
+    return row ? mapChatSession(row) : null;
+  }
+
+  async getChatSessionByShareToken(
+    shareToken: string,
+  ): Promise<ChatSession | null> {
+    const row = this.db()
+      .select()
+      .from(chatSessions)
+      .where(eq(chatSessions.shareToken, shareToken))
+      .get();
+    return row ? mapChatSession(row) : null;
+  }
+
+  async createChatSession(session: ChatSession): Promise<ChatSession> {
+    this.db()
+      .insert(chatSessions)
+      .values({
+        id: session.id,
+        workspaceId: session.workspaceId,
+        actorKeyId: session.actorKeyId ?? null,
+        actorUserId: session.actorUserId ?? null,
+        title: session.title,
+        kbIdsJson: JSON.stringify(session.kbIds),
+        activeProfile: session.activeProfile,
+        pinned: session.pinned ? 1 : 0,
+        shareToken: session.shareToken ?? null,
+        shareExpiresAt: session.shareExpiresAt ?? null,
+        messageCount: session.messageCount,
+        lastMessageAt: session.lastMessageAt ?? null,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+      })
+      .run();
+    return session;
+  }
+
+  async updateChatSession(
+    sessionId: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      kbIds?: string[];
+      activeProfile?: EffectiveQaProfile;
+      shareToken?: string | null;
+      shareExpiresAt?: string | null;
+      messageCount?: number;
+      lastMessageAt?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<ChatSession | null> {
+    const existing = await this.getChatSession(sessionId);
+    if (!existing) return null;
+    const next: ChatSession = {
+      ...existing,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+      ...(patch.kbIds !== undefined ? { kbIds: patch.kbIds } : {}),
+      ...(patch.activeProfile !== undefined
+        ? { activeProfile: patch.activeProfile }
+        : {}),
+      ...(patch.shareToken !== undefined
+        ? { shareToken: patch.shareToken }
+        : {}),
+      ...(patch.shareExpiresAt !== undefined
+        ? { shareExpiresAt: patch.shareExpiresAt }
+        : {}),
+      ...(patch.messageCount !== undefined
+        ? { messageCount: patch.messageCount }
+        : {}),
+      ...(patch.lastMessageAt !== undefined
+        ? { lastMessageAt: patch.lastMessageAt }
+        : {}),
+      updatedAt: patch.updatedAt,
+    };
+    this.db()
+      .update(chatSessions)
+      .set({
+        title: next.title,
+        pinned: next.pinned ? 1 : 0,
+        kbIdsJson: JSON.stringify(next.kbIds),
+        activeProfile: next.activeProfile,
+        shareToken: next.shareToken ?? null,
+        shareExpiresAt: next.shareExpiresAt ?? null,
+        messageCount: next.messageCount,
+        lastMessageAt: next.lastMessageAt ?? null,
+        updatedAt: next.updatedAt,
+      })
+      .where(eq(chatSessions.id, sessionId))
+      .run();
+    return next;
+  }
+
+  async deleteChatSession(sessionId: string): Promise<boolean> {
+    const deleted = this.db()
+      .delete(chatSessions)
+      .where(eq(chatSessions.id, sessionId))
+      .returning({ id: chatSessions.id })
+      .all();
+    return deleted.length > 0;
+  }
+
+  async listChatMessages(sessionId: string): Promise<ChatMessage[]> {
+    const rows = this.db()
+      .select()
+      .from(chatMessages)
+      .where(eq(chatMessages.sessionId, sessionId))
+      .orderBy(asc(chatMessages.createdAt), asc(chatMessages.id))
+      .all();
+    return rows.map(mapChatMessage);
+  }
+
+  async getChatMessage(messageId: string): Promise<ChatMessage | null> {
+    const row = this.db()
+      .select()
+      .from(chatMessages)
+      .where(eq(chatMessages.id, messageId))
+      .get();
+    return row ? mapChatMessage(row) : null;
+  }
+
+  async createChatMessage(message: ChatMessage): Promise<ChatMessage> {
+    this.db().transaction((tx) => {
+      tx.insert(chatMessages)
+        .values({
+          id: message.id,
+          sessionId: message.sessionId,
+          parentMessageId: message.parentMessageId ?? null,
+          role: message.role,
+          partsJson: JSON.stringify(message.parts),
+          plainText: message.plainText,
+          mode: message.mode ?? null,
+          profileUsed: message.profileUsed ?? null,
+          citationsJson: JSON.stringify(message.citations),
+          inputTokens: message.inputTokens ?? null,
+          outputTokens: message.outputTokens ?? null,
+          latencyMs: message.latencyMs ?? null,
+          ttftMs: message.ttftMs ?? null,
+          aborted: message.aborted ? 1 : 0,
+          traceId: message.traceId ?? null,
+          createdAt: message.createdAt,
+        })
+        .run();
+      tx.update(chatSessions)
+        .set({
+          messageCount: sql`${chatSessions.messageCount} + 1`,
+          lastMessageAt: message.createdAt,
+          updatedAt: message.createdAt,
+        })
+        .where(eq(chatSessions.id, message.sessionId))
+        .run();
+    });
+    return message;
+  }
+
+  async updateChatMessage(
+    messageId: string,
+    patch: Partial<
+      Pick<
+        ChatMessage,
+        | "parts"
+        | "plainText"
+        | "mode"
+        | "profileUsed"
+        | "citations"
+        | "inputTokens"
+        | "outputTokens"
+        | "latencyMs"
+        | "ttftMs"
+        | "aborted"
+        | "traceId"
+      >
+    >,
+  ): Promise<ChatMessage | null> {
+    const existing = await this.getChatMessage(messageId);
+    if (!existing) return null;
+    const next: ChatMessage = {
+      ...existing,
+      ...(patch.parts !== undefined ? { parts: patch.parts } : {}),
+      ...(patch.plainText !== undefined ? { plainText: patch.plainText } : {}),
+      ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+      ...(patch.profileUsed !== undefined
+        ? { profileUsed: patch.profileUsed }
+        : {}),
+      ...(patch.citations !== undefined ? { citations: patch.citations } : {}),
+      ...(patch.inputTokens !== undefined
+        ? { inputTokens: patch.inputTokens }
+        : {}),
+      ...(patch.outputTokens !== undefined
+        ? { outputTokens: patch.outputTokens }
+        : {}),
+      ...(patch.latencyMs !== undefined ? { latencyMs: patch.latencyMs } : {}),
+      ...(patch.ttftMs !== undefined ? { ttftMs: patch.ttftMs } : {}),
+      ...(patch.aborted !== undefined ? { aborted: patch.aborted } : {}),
+      ...(patch.traceId !== undefined ? { traceId: patch.traceId } : {}),
+    };
+    this.db()
+      .update(chatMessages)
+      .set({
+        partsJson: JSON.stringify(next.parts),
+        plainText: next.plainText,
+        mode: next.mode ?? null,
+        profileUsed: next.profileUsed ?? null,
+        citationsJson: JSON.stringify(next.citations),
+        inputTokens: next.inputTokens ?? null,
+        outputTokens: next.outputTokens ?? null,
+        latencyMs: next.latencyMs ?? null,
+        ttftMs: next.ttftMs ?? null,
+        aborted: next.aborted ? 1 : 0,
+        traceId: next.traceId ?? null,
+      })
+      .where(eq(chatMessages.id, messageId))
+      .run();
+    return next;
+  }
+
+  async importChatSessions(
+    entries: Array<{ session: ChatSession; messages: ChatMessage[] }>,
+  ): Promise<{ imported: ChatSession[]; skippedCount: number }> {
+    const imported: ChatSession[] = [];
+    let skippedCount = 0;
+
+    this.db().transaction((tx) => {
+      for (const entry of entries) {
+        const existing = tx
+          .select({ id: chatSessions.id })
+          .from(chatSessions)
+          .where(eq(chatSessions.id, entry.session.id))
+          .get();
+        if (existing) {
+          skippedCount += 1;
+          continue;
+        }
+        const lastMessageAt =
+          entry.messages.length > 0
+            ? (entry.messages[entry.messages.length - 1]?.createdAt ??
+              entry.session.lastMessageAt ??
+              null)
+            : (entry.session.lastMessageAt ?? null);
+        const storedSession: ChatSession = {
+          ...entry.session,
+          messageCount: entry.messages.length,
+          lastMessageAt,
+        };
+        tx.insert(chatSessions)
+          .values({
+            id: storedSession.id,
+            workspaceId: storedSession.workspaceId,
+            actorKeyId: storedSession.actorKeyId ?? null,
+            actorUserId: storedSession.actorUserId ?? null,
+            title: storedSession.title,
+            kbIdsJson: JSON.stringify(storedSession.kbIds),
+            activeProfile: storedSession.activeProfile,
+            pinned: storedSession.pinned ? 1 : 0,
+            shareToken: storedSession.shareToken ?? null,
+            shareExpiresAt: storedSession.shareExpiresAt ?? null,
+            messageCount: storedSession.messageCount,
+            lastMessageAt: storedSession.lastMessageAt ?? null,
+            createdAt: storedSession.createdAt,
+            updatedAt: storedSession.updatedAt,
+          })
+          .run();
+        for (const msg of entry.messages) {
+          tx.insert(chatMessages)
+            .values({
+              id: msg.id,
+              sessionId: storedSession.id,
+              parentMessageId: msg.parentMessageId ?? null,
+              role: msg.role,
+              partsJson: JSON.stringify(msg.parts),
+              plainText: msg.plainText,
+              mode: msg.mode ?? null,
+              profileUsed: msg.profileUsed ?? null,
+              citationsJson: JSON.stringify(msg.citations),
+              inputTokens: msg.inputTokens ?? null,
+              outputTokens: msg.outputTokens ?? null,
+              latencyMs: msg.latencyMs ?? null,
+              ttftMs: msg.ttftMs ?? null,
+              aborted: msg.aborted ? 1 : 0,
+              traceId: msg.traceId ?? null,
+              createdAt: msg.createdAt,
+            })
+            .run();
+        }
+        imported.push(storedSession);
+      }
+    });
+
+    return { imported, skippedCount };
+  }
+
+  async upsertChatFeedback(feedback: ChatFeedback): Promise<ChatFeedback> {
+    const actorFilter = feedback.actorUserId
+      ? eq(chatFeedback.actorUserId, feedback.actorUserId)
+      : feedback.actorKeyId
+        ? eq(chatFeedback.actorKeyId, feedback.actorKeyId)
+        : and(
+            isNull(chatFeedback.actorUserId),
+            isNull(chatFeedback.actorKeyId),
+          );
+    const existing = this.db()
+      .select()
+      .from(chatFeedback)
+      .where(and(eq(chatFeedback.messageId, feedback.messageId), actorFilter))
+      .get();
+    const updatedAt = feedback.updatedAt ?? feedback.createdAt;
+    if (existing) {
+      const next: ChatFeedback = {
+        ...mapChatFeedback(existing),
+        rating: feedback.rating,
+        tags: feedback.tags,
+        comment: feedback.comment ?? null,
+        targetKbId: feedback.targetKbId ?? null,
+        targetPage: feedback.targetPage ?? null,
+        governanceStatus: feedback.governanceStatus,
+        updatedAt,
+      };
+      this.db()
+        .update(chatFeedback)
+        .set({
+          rating: next.rating,
+          tagsJson: JSON.stringify(next.tags),
+          comment: next.comment ?? null,
+          targetKbId: next.targetKbId ?? null,
+          targetPage: next.targetPage ?? null,
+          governanceStatus: next.governanceStatus,
+          updatedAt,
+        })
+        .where(eq(chatFeedback.id, existing.id))
+        .run();
+      return next;
+    }
+
+    this.db()
+      .insert(chatFeedback)
+      .values({
+        id: feedback.id,
+        workspaceId: feedback.workspaceId,
+        sessionId: feedback.sessionId,
+        messageId: feedback.messageId,
+        actorKeyId: feedback.actorKeyId ?? null,
+        actorUserId: feedback.actorUserId ?? null,
+        rating: feedback.rating,
+        tagsJson: JSON.stringify(feedback.tags),
+        comment: feedback.comment ?? null,
+        targetKbId: feedback.targetKbId ?? null,
+        targetPage: feedback.targetPage ?? null,
+        governanceStatus: feedback.governanceStatus,
+        createdAt: feedback.createdAt,
+        updatedAt,
+      })
+      .run();
+    return { ...feedback, updatedAt };
+  }
+
+  async getChatFeedbackById(feedbackId: string): Promise<ChatFeedback | null> {
+    const row = this.db()
+      .select()
+      .from(chatFeedback)
+      .where(eq(chatFeedback.id, feedbackId))
+      .get();
+    return row ? mapChatFeedback(row) : null;
+  }
+
+  async listChatFeedbackBySession(sessionId: string): Promise<ChatFeedback[]> {
+    const rows = this.db()
+      .select()
+      .from(chatFeedback)
+      .where(eq(chatFeedback.sessionId, sessionId))
+      .orderBy(desc(chatFeedback.updatedAt))
+      .all();
+    return rows.map(mapChatFeedback);
+  }
+
+  async listKbChatFeedback(
+    kbId: string,
+    options: SqlPaginationOptions & {
+      status?: ChatGovernanceStatus;
+      rating?: ChatFeedbackRating;
+    },
+  ): Promise<{ items: ChatFeedback[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [eq(chatFeedback.targetKbId, kbId)];
+    if (options.status) {
+      conditions.push(eq(chatFeedback.governanceStatus, options.status));
+    }
+    if (options.rating) {
+      conditions.push(eq(chatFeedback.rating, options.rating));
+    }
+    const needle = options.q?.trim().toLowerCase();
+    if (needle) {
+      const pattern = `%${escapeSqliteLike(needle)}%`;
+      conditions.push(
+        sql`(lower(coalesce(${chatFeedback.comment}, '')) LIKE ${pattern} ESCAPE '\\' OR lower(coalesce(${chatFeedback.targetPage}, '')) LIKE ${pattern} ESCAPE '\\' OR lower(${chatFeedback.tagsJson}) LIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const totalRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(chatFeedback)
+      .where(whereClause)
+      .get();
+    const rows = this.db()
+      .select()
+      .from(chatFeedback)
+      .where(whereClause)
+      .orderBy(desc(chatFeedback.createdAt))
+      .limit(limit)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map(mapChatFeedback),
+      total: Number(totalRow?.count ?? 0),
+    };
+  }
+
+  async updateChatFeedbackGovernance(
+    kbId: string,
+    feedbackId: string,
+    patch: {
+      governanceStatus: ChatGovernanceStatus;
+      comment?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<ChatFeedback | null> {
+    const existing = this.db()
+      .select()
+      .from(chatFeedback)
+      .where(
+        and(eq(chatFeedback.id, feedbackId), eq(chatFeedback.targetKbId, kbId)),
+      )
+      .get();
+    if (!existing) return null;
+    const nextComment =
+      patch.comment !== undefined ? patch.comment : existing.comment;
+    this.db()
+      .update(chatFeedback)
+      .set({
+        governanceStatus: patch.governanceStatus,
+        comment: nextComment ?? null,
+        updatedAt: patch.updatedAt,
+      })
+      .where(eq(chatFeedback.id, feedbackId))
+      .run();
+    return mapChatFeedback({
+      ...existing,
+      governanceStatus: patch.governanceStatus,
+      comment: nextComment ?? null,
+      updatedAt: patch.updatedAt,
+    });
+  }
+
   async deleteKbSections(kbId: string): Promise<void> {
     const raw = this.rawDb();
     this.db().transaction((tx) => {
@@ -3454,6 +3979,9 @@ function mapApiKey(row: typeof apiKeys.$inferSelect): StoredApiKeyRecord {
 function mapKnowledgeBase(
   row: typeof knowledgeBases.$inferSelect,
 ): KnowledgeBase {
+  const qaConfig = row.qaConfigJson
+    ? safeJsonParse<KbQaConfig | undefined>(row.qaConfigJson, undefined)
+    : undefined;
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -3465,6 +3993,85 @@ function mapKnowledgeBase(
     ...(row.storagePath ? { storagePath: row.storagePath } : {}),
     ...(row.gitBranch ? { gitBranch: row.gitBranch } : {}),
     pageCount: row.pageCount,
+    ...(qaConfig ? { qaConfig } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function escapeSqliteLike(value: string): string {
+  return value
+    .replaceAll("\\", "\\\\")
+    .replaceAll("%", "\\%")
+    .replaceAll("_", "\\_");
+}
+
+function mapChatSession(row: typeof chatSessions.$inferSelect): ChatSession {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    actorKeyId: row.actorKeyId,
+    actorUserId: row.actorUserId,
+    title: row.title,
+    kbIds: safeJsonParse<string[]>(row.kbIdsJson, []),
+    activeProfile: (row.activeProfile === "code" ||
+    row.activeProfile === "docs" ||
+    row.activeProfile === "cross-kb"
+      ? row.activeProfile
+      : "cross-kb") as EffectiveQaProfile,
+    pinned: row.pinned === 1,
+    shareToken: row.shareToken,
+    shareExpiresAt: row.shareExpiresAt,
+    messageCount: row.messageCount,
+    lastMessageAt: row.lastMessageAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapChatMessage(row: typeof chatMessages.$inferSelect): ChatMessage {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    parentMessageId: row.parentMessageId,
+    role: row.role as ChatMessage["role"],
+    parts: safeJsonParse<Array<Record<string, unknown>>>(row.partsJson, []),
+    plainText: row.plainText,
+    mode:
+      row.mode === "claude-agent-sdk" || row.mode === "extractive-fallback"
+        ? row.mode
+        : null,
+    profileUsed:
+      row.profileUsed === "code" ||
+      row.profileUsed === "docs" ||
+      row.profileUsed === "cross-kb"
+        ? row.profileUsed
+        : null,
+    citations: safeJsonParse<KbCitation[]>(row.citationsJson, []),
+    inputTokens: row.inputTokens,
+    outputTokens: row.outputTokens,
+    latencyMs: row.latencyMs,
+    ttftMs: row.ttftMs,
+    aborted: row.aborted === 1,
+    traceId: row.traceId,
+    createdAt: row.createdAt,
+  };
+}
+
+function mapChatFeedback(row: typeof chatFeedback.$inferSelect): ChatFeedback {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    sessionId: row.sessionId,
+    messageId: row.messageId,
+    actorKeyId: row.actorKeyId,
+    actorUserId: row.actorUserId,
+    rating: row.rating as ChatFeedbackRating,
+    tags: safeJsonParse<ChatFeedbackTag[]>(row.tagsJson, []),
+    comment: row.comment,
+    targetKbId: row.targetKbId,
+    targetPage: row.targetPage,
+    governanceStatus: row.governanceStatus as ChatGovernanceStatus,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

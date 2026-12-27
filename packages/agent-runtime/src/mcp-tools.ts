@@ -176,13 +176,22 @@ export function createKbQueryMcpServer(
         .describe("Optional knowledge base ID to also list its page paths"),
     },
     async (args) => {
+      const startedAt = performance.now();
       try {
         const kbs = await ports.listKbs();
+        const durationMs =
+          Math.round((performance.now() - startedAt) * 100) / 100;
         if (args.kbId) {
           const pages = await ports.listPages(args.kbId);
-          return toJsonToolResult({ kbs, kbId: args.kbId, pages });
+          return toJsonToolResult({
+            kbs,
+            kbId: args.kbId,
+            pages,
+            count: pages.length,
+            durationMs,
+          });
         }
-        return toJsonToolResult({ kbs });
+        return toJsonToolResult({ kbs, count: kbs.length, durationMs });
       } catch (error) {
         return toErrorToolResult("kb_list_failed", getErrorMessage(error));
       }
@@ -220,6 +229,7 @@ export function createKbQueryMcpServer(
         .describe("Maximum number of ranked hits to return"),
     },
     async (args) => {
+      const startedAt = performance.now();
       try {
         const hits = await ports.search({
           query: args.query,
@@ -228,10 +238,14 @@ export function createKbQueryMcpServer(
           paths: args.paths,
           limit: args.limit,
         });
+        const durationMs =
+          Math.round((performance.now() - startedAt) * 100) / 100;
         hooks?.onSearchHits?.(hits);
         return toJsonToolResult({
           query: args.query,
           total: hits.length,
+          count: hits.length,
+          durationMs,
           hits,
         });
       } catch (error) {
@@ -256,6 +270,7 @@ export function createKbQueryMcpServer(
         .describe("Optional H2 heading anchor slugs to extract"),
     },
     async (args) => {
+      const startedAt = performance.now();
       try {
         const pagePath = normalizeWikiPagePath(args.pagePath);
         const result = await ports.read({
@@ -263,8 +278,14 @@ export function createKbQueryMcpServer(
           pagePath,
           sections: args.sections,
         });
+        const durationMs =
+          Math.round((performance.now() - startedAt) * 100) / 100;
         hooks?.onReadResult?.(result);
-        return toJsonToolResult(result);
+        return toJsonToolResult({
+          ...result,
+          count: result.sections?.length ?? 1,
+          durationMs,
+        });
       } catch (error) {
         return toErrorToolResult("kb_read_failed", getErrorMessage(error));
       }

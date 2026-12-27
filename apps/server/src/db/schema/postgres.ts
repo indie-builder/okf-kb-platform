@@ -143,6 +143,10 @@ export const knowledgeBases = pgTable(
     storagePath: text("storage_path"),
     gitBranch: text("git_branch"),
     pageCount: integer("page_count").notNull().default(0),
+    qaConfigJson: jsonb("qa_config_json").$type<Record<
+      string,
+      unknown
+    > | null>(),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -419,6 +423,113 @@ export const syncRunLogs = pgTable(
   ],
 );
 
+export const chatSessions = pgTable(
+  "chat_sessions",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    actorKeyId: text("actor_key_id"),
+    actorUserId: text("actor_user_id"),
+    title: text("title").notNull(),
+    kbIdsJson: jsonb("kb_ids_json").$type<string[]>().notNull().default([]),
+    activeProfile: text("active_profile").notNull().default("cross-kb"),
+    pinned: boolean("pinned").notNull().default(false),
+    shareToken: text("share_token").unique(),
+    shareExpiresAt: text("share_expires_at"),
+    messageCount: integer("message_count").notNull().default(0),
+    lastMessageAt: text("last_message_at"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_chat_sessions_ws_pinned_last").on(
+      table.workspaceId,
+      table.pinned,
+      table.lastMessageAt,
+      table.updatedAt,
+    ),
+  ],
+);
+
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => chatSessions.id, { onDelete: "cascade" }),
+    parentMessageId: text("parent_message_id"),
+    role: text("role").notNull(),
+    partsJson: jsonb("parts_json")
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    plainText: text("plain_text").notNull().default(""),
+    mode: text("mode"),
+    profileUsed: text("profile_used"),
+    citationsJson: jsonb("citations_json")
+      .$type<unknown[]>()
+      .notNull()
+      .default([]),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    latencyMs: doublePrecision("latency_ms"),
+    ttftMs: doublePrecision("ttft_ms"),
+    aborted: boolean("aborted").notNull().default(false),
+    traceId: text("trace_id"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_chat_messages_session_created").on(
+      table.sessionId,
+      table.createdAt,
+    ),
+    index("idx_chat_messages_session_parent").on(
+      table.sessionId,
+      table.parentMessageId,
+    ),
+  ],
+);
+
+export const chatFeedback = pgTable(
+  "chat_feedback",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => chatSessions.id, { onDelete: "cascade" }),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    actorKeyId: text("actor_key_id"),
+    actorUserId: text("actor_user_id"),
+    rating: text("rating").notNull(),
+    tagsJson: jsonb("tags_json").$type<string[]>().notNull().default([]),
+    comment: text("comment"),
+    targetKbId: text("target_kb_id"),
+    targetPage: text("target_page"),
+    governanceStatus: text("governance_status").notNull().default("open"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_chat_feedback_ws_created").on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+    index("idx_chat_feedback_kb_status").on(
+      table.targetKbId,
+      table.governanceStatus,
+    ),
+    index("idx_chat_feedback_message").on(table.messageId),
+  ],
+);
+
 export const postgresSchema = {
   workspaces,
   users,
@@ -437,4 +548,7 @@ export const postgresSchema = {
   auditLogs,
   externalSyncConnections,
   syncRunLogs,
+  chatSessions,
+  chatMessages,
+  chatFeedback,
 };

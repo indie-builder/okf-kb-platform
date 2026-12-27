@@ -288,6 +288,68 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             mode: { type: "string", enum: ["docs", "code", "hybrid"] },
             language: { type: "string" },
             pageCount: { type: "integer" },
+            qaConfig: { type: "object", additionalProperties: true },
+            createdAt: { type: "string" },
+            updatedAt: { type: "string" },
+          },
+        },
+        ChatSession: {
+          type: "object",
+          required: [
+            "id",
+            "workspaceId",
+            "title",
+            "kbIds",
+            "activeProfile",
+            "pinned",
+            "messageCount",
+            "createdAt",
+            "updatedAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            workspaceId: { type: "string" },
+            title: { type: "string" },
+            kbIds: { type: "array", items: { type: "string" } },
+            activeProfile: {
+              type: "string",
+              enum: ["code", "docs", "cross-kb"],
+            },
+            pinned: { type: "boolean" },
+            shareToken: { type: ["string", "null"] },
+            shareExpiresAt: { type: ["string", "null"] },
+            messageCount: { type: "integer" },
+            lastMessageAt: { type: ["string", "null"] },
+            createdAt: { type: "string" },
+            updatedAt: { type: "string" },
+          },
+        },
+        ChatFeedback: {
+          type: "object",
+          required: [
+            "id",
+            "workspaceId",
+            "sessionId",
+            "messageId",
+            "rating",
+            "tags",
+            "governanceStatus",
+            "createdAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            workspaceId: { type: "string" },
+            sessionId: { type: "string" },
+            messageId: { type: "string" },
+            rating: { type: "string", enum: ["up", "down"] },
+            tags: { type: "array", items: { type: "string" } },
+            comment: { type: ["string", "null"] },
+            targetKbId: { type: ["string", "null"] },
+            targetPage: { type: ["string", "null"] },
+            governanceStatus: {
+              type: "string",
+              enum: ["open", "triaged", "resolved"],
+            },
             createdAt: { type: "string" },
             updatedAt: { type: "string" },
           },
@@ -1627,6 +1689,262 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           ],
           responses: {
             "200": { description: "Sync run logs and pagination" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/qa-profile": {
+        get: {
+          tags: ["Knowledge Bases"],
+          summary:
+            "Get adaptive QA profile, source composition, readiness, and starter questions for a knowledge base",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "KB QA profile response" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/chat/sessions": {
+        get: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "List persisted chat sessions in a workspace (pinned first, searchable by title and message text)",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            { name: "kbId", in: "query", schema: { type: "string" } },
+            { name: "q", in: "query", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "Chat sessions and pagination" },
+            "403": errorResponse,
+          },
+        },
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary: "Create a new persisted chat session in a workspace",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "Created chat session" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/workspaces/{wsId}/chat/sessions/import": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Bulk import legacy localStorage chat sessions into server storage",
+          parameters: [
+            {
+              name: "wsId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "Import summary" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/chat/sessions/{sessionId}": {
+        get: {
+          tags: ["Retrieval & Q&A"],
+          summary: "Get a chat session and its full message tree with feedback",
+          parameters: [
+            {
+              name: "sessionId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Session and messages" },
+            "404": errorResponse,
+          },
+        },
+        patch: {
+          tags: ["Retrieval & Q&A"],
+          summary: "Update chat session title, pinned state, or KB scope",
+          parameters: [
+            {
+              name: "sessionId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated chat session" },
+            "404": errorResponse,
+          },
+        },
+        delete: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Delete a chat session and cascade delete its messages and feedback",
+          parameters: [
+            {
+              name: "sessionId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Deleted" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/chat/sessions/{sessionId}/share": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Create a read-only share token for a chat session (editor+)",
+          parameters: [
+            {
+              name: "sessionId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "Share token metadata" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+        delete: {
+          tags: ["Retrieval & Q&A"],
+          summary: "Revoke a chat session share token (editor+)",
+          parameters: [
+            {
+              name: "sessionId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Share revoked" },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/chat/shared/{shareToken}": {
+        get: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Read a shared chat session snapshot (redacts actor credentials)",
+          parameters: [
+            {
+              name: "shareToken",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Shared chat session snapshot" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/chat/messages/{messageId}/feedback": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary: "Submit or update structured feedback on a chat message",
+          parameters: [
+            {
+              name: "messageId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "201": { description: "Saved chat feedback" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/feedback": {
+        get: {
+          tags: ["Knowledge Bases"],
+          summary:
+            "List Q&A feedback governance items targeting a knowledge base (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "status",
+              in: "query",
+              schema: { type: "string", enum: ["open", "triaged", "resolved"] },
+            },
+            {
+              name: "rating",
+              in: "query",
+              schema: { type: "string", enum: ["up", "down"] },
+            },
+          ],
+          responses: {
+            "200": { description: "KB feedback list and pagination" },
+            "403": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/feedback/{feedbackId}": {
+        patch: {
+          tags: ["Knowledge Bases"],
+          summary:
+            "Update governance status on a KB Q&A feedback item (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "feedbackId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Updated feedback item" },
+            "403": errorResponse,
             "404": errorResponse,
           },
         },

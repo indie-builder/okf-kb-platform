@@ -1,9 +1,11 @@
 export type {
+  CitationTrustStatus,
   ClaimEvidenceRef,
   ClaimSummary,
   CompiledPageOutcome,
   CompileKnowledgeBaseOptions,
   CompileKnowledgeBaseResult,
+  EffectiveQaProfile,
   KbAgentPorts,
   KbCitation,
   KbQaAgentOptions,
@@ -12,6 +14,8 @@ export type {
   KbQaResult,
   KbQaStreamEvent,
   KbQaToolCallRecord,
+  KbQaToolHitSummary,
+  KbQaToolOutput,
   KbSearchPort,
   KbSummary,
   PlannedPage,
@@ -44,6 +48,10 @@ export {
   type WikiPlannerMcpServerHooks,
 } from "./mcp-tools.js";
 
-export { runKbQaAgent, streamKbQaAgent } from "./qa-agent.js";
+export {
+  buildAdaptiveSystemPrompt,
+  runKbQaAgent,
+  streamKbQaAgent,
+} from "./qa-agent.js";
 
 export { compileKnowledgeBaseWithAgent } from "./wiki-compiler.js";

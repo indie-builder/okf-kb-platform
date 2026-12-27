@@ -1,3 +1,8 @@
+export type EffectiveQaProfile = "code" | "docs" | "cross-kb";
+
+export type CitationTrustStatus =
+  "verified" | "generated" | "stale" | "unresolved";
+
 export interface KbSummary {
   id: string;
   workspaceId?: string;
@@ -19,6 +24,7 @@ export interface SearchInput {
 export interface SearchHit {
   kbId: string;
   kbName?: string;
+  kbMode?: "docs" | "code" | "hybrid";
   pagePath: string;
   title: string;
   sectionAnchor?: string;
@@ -43,6 +49,8 @@ export interface ReadSectionChunk {
 
 export interface ReadSectionResult {
   kbId: string;
+  kbName?: string;
+  kbMode?: "docs" | "code" | "hybrid";
   pagePath: string;
   title: string;
   type?: string;
@@ -52,6 +60,11 @@ export interface ReadSectionResult {
   sections?: ReadSectionChunk[];
   sources?: string[];
   verified?: string[];
+  trustStatus?: CitationTrustStatus;
+  verifiedAt?: string;
+  generatedAt?: string;
+  driftIssueCount?: number;
+  unresolvedIssueCount?: number;
   availableAnchors?: string[];
 }
 
@@ -144,24 +157,60 @@ export interface KbAgentPorts {
 }
 
 export interface KbCitation {
+  index?: number;
   kbId: string;
   kbName?: string;
+  kbMode?: "docs" | "code" | "hybrid";
   pagePath: string;
   title: string;
   sectionAnchor?: string;
   sectionHeading?: string;
   excerpt?: string;
+  trustStatus?: CitationTrustStatus;
+  verifiedAt?: string;
+  generatedAt?: string;
   sources?: string[];
+}
+
+export interface KbQaToolHitSummary {
+  kbId: string;
+  kbName?: string;
+  page: string;
+  section?: string;
+  title: string;
+  score: number;
+}
+
+export interface KbQaToolOutput {
+  summary: string;
+  count?: number;
+  durationMs?: number;
+  topHits?: KbQaToolHitSummary[];
 }
 
 export type KbQaMode = "claude-agent-sdk" | "extractive-fallback";
 
 export type KbQaStreamEvent =
   | { type: "tool_call"; tool: string; input: unknown }
-  | { type: "tool_result"; tool: string; summary: string }
+  | {
+      type: "tool_result";
+      tool: string;
+      summary: string;
+      output?: KbQaToolOutput;
+    }
   | { type: "delta"; text: string }
   | { type: "citations"; citations: KbCitation[] }
-  | { type: "done"; answer: string; citations: KbCitation[]; mode: KbQaMode };
+  | {
+      type: "done";
+      answer: string;
+      citations: KbCitation[];
+      mode: KbQaMode;
+      latencyMs?: number;
+      ttftMs?: number;
+      inputTokens?: number;
+      outputTokens?: number;
+      aborted?: boolean;
+    };
 
 export interface KbQaMessage {
   role: "user" | "assistant";
@@ -175,6 +224,14 @@ export interface KbQaAgentOptions {
   kbIds?: string[];
   history?: KbQaMessage[];
   mode?: "auto" | "claude-agent-sdk" | "fallback";
+  profile?: EffectiveQaProfile;
+  strictCitation?: boolean;
+  verifiedOnly?: boolean;
+  includeMermaid?: boolean;
+  pathHints?: string[];
+  compareMode?: boolean;
+  customInstructions?: string;
+  answerTemplate?: string;
   model?: string;
   maxTurns?: number;
   maxSearchResults?: number;
@@ -188,6 +245,7 @@ export interface KbQaToolCallRecord {
   tool: string;
   input: unknown;
   summary?: string;
+  output?: KbQaToolOutput;
 }
 
 export interface KbQaResult {
@@ -195,6 +253,11 @@ export interface KbQaResult {
   citations: KbCitation[];
   mode: KbQaMode;
   toolCalls: KbQaToolCallRecord[];
+  latencyMs?: number;
+  ttftMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  aborted?: boolean;
 }
 
 export type WikiCompilerMode = "claude-agent-sdk" | "template-fallback";

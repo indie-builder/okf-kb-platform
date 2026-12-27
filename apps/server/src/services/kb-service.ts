@@ -49,6 +49,8 @@ import {
 import type {
   AddWorkspaceMemberInput,
   ApiKey,
+  ChatProfileBadge,
+  CitationTrustStatus,
   ClaimOperation,
   CompileJob,
   CreateApiKeyInput,
@@ -57,11 +59,14 @@ import type {
   CreateWorkspaceInvitationInput,
   DataSource,
   DataSourceType,
+  EffectiveQaProfile,
   GroundingIssue,
   InspectedClaim,
   KbAskStreamEvent,
   KbCitation,
   KbPlanPageEntry,
+  KbQaConfig,
+  KbQaProfileResponse,
   KbReadProvenance,
   KbReadResponse,
   KbSearchMode,
@@ -245,6 +250,7 @@ export class KbService {
   private readonly logger: Logger;
   private readonly metrics?: MetricsRegistry;
   private readonly pageClaimsCacheKeys = new Map<string, Set<string>>();
+  private readonly qaProfileCacheKeys = new Map<string, Set<string>>();
   private onLocalJobQueued?: () => void;
 
   constructor(deps: {
@@ -622,18 +628,42 @@ export class KbService {
     page?: string,
   ): Promise<void> {
     const keys = this.pageClaimsCacheKeys.get(kbId);
+    if (keys && keys.size > 0) {
+      const prefix = page
+        ? `page-claims:${kbId}:${page}:`
+        : `page-claims:${kbId}:`;
+      const toDelete = [...keys].filter((k) => k.startsWith(prefix));
+      for (const key of toDelete) {
+        keys.delete(key);
+        await this.cache.delete(key);
+      }
+      if (keys.size === 0) {
+        this.pageClaimsCacheKeys.delete(kbId);
+      }
+    }
+    await this.invalidateQaProfileCache(kbId);
+  }
+
+  private trackQaProfileCacheKey(kbId: string, key: string): void {
+    let keys = this.qaProfileCacheKeys.get(kbId);
+    if (!keys) {
+      keys = new Set<string>();
+      this.qaProfileCacheKeys.set(kbId, keys);
+    }
+    if (keys.size > 64) {
+      const oldest = keys.values().next().value;
+      if (oldest) keys.delete(oldest);
+    }
+    keys.add(key);
+  }
+
+  async invalidateQaProfileCache(kbId: string): Promise<void> {
+    const keys = this.qaProfileCacheKeys.get(kbId);
     if (!keys || keys.size === 0) return;
-    const prefix = page
-      ? `page-claims:${kbId}:${page}:`
-      : `page-claims:${kbId}:`;
-    const toDelete = [...keys].filter((k) => k.startsWith(prefix));
-    for (const key of toDelete) {
-      keys.delete(key);
+    for (const key of keys) {
       await this.cache.delete(key);
     }
-    if (keys.size === 0) {
-      this.pageClaimsCacheKeys.delete(kbId);
-    }
+    this.qaProfileCacheKeys.delete(kbId);
   }
 
   private async getCachedPageClaims(
@@ -1212,6 +1242,7 @@ export class KbService {
       storagePath,
       gitBranch: "main",
       pageCount: 0,
+      ...(input.qaConfig ? { qaConfig: input.qaConfig } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -1266,6 +1297,7 @@ export class KbService {
       updatedAt: new Date().toISOString(),
     });
     if (!updated) throw notFound(`Knowledge base "${kbId}" not found.`);
+    await this.invalidateQaProfileCache(kbId);
     await this.recordAudit(
       auth,
       resolved.kb.workspaceId,
@@ -1276,6 +1308,160 @@ export class KbService {
       resolved,
     );
     return updated;
+  }
+
+  async getKbQaProfile(
+    auth: AuthActor,
+    kbId: string,
+  ): Promise<KbQaProfileResponse> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+    const [versionTag, sourcesDigest] = await Promise.all([
+      this.getKbVersionTag(kb),
+      this.db.getKbSourcesDigest(kb.id),
+    ]);
+    const cacheKey = `qa-profile:${kb.id}:${versionTag}:${sourcesDigest}:${kb.updatedAt}`;
+    this.trackQaProfileCacheKey(kb.id, cacheKey);
+
+    return this.cache.getOrSet(cacheKey, async () => {
+      const [sources, syncConns, pages, jobs, claimsReport, indexMarkdown] =
+        await Promise.all([
+          this.db.listDataSources(kb.id),
+          this.db.listExternalSyncConnections(kb.id),
+          this.getCachedPagesForKb(kb),
+          this.db.listCompileJobs(kb.id),
+          this.claimsService.inspectKbClaims(kb.id),
+          this.readKbIndexMarkdown(kb.id),
+        ]);
+
+      const sourceStats = computeKbSourceStats(kb.mode, sources, syncConns);
+      const inferredProfile: "code" | "docs" =
+        kb.mode === "code"
+          ? "code"
+          : kb.mode === "docs"
+            ? "docs"
+            : sourceStats.codeRatio >= 0.6
+              ? "code"
+              : "docs";
+      const qaConfig: KbQaConfig = kb.qaConfig ?? {};
+      const effectiveProfile: EffectiveQaProfile =
+        qaConfig.profileMode === "code" || qaConfig.profileMode === "docs"
+          ? qaConfig.profileMode
+          : inferredProfile;
+
+      const issuesByPage = new Map<string, GroundingIssue[]>();
+      for (const issue of claimsReport.issues) {
+        const list = issuesByPage.get(issue.page) ?? [];
+        list.push(issue);
+        issuesByPage.set(issue.page, list);
+      }
+
+      const verifiedPageCount = pages.filter((page) => {
+        const pageIssues = issuesByPage.get(page.path) ?? [];
+        return (
+          computePageTrustMetadata(page, pageIssues).trustStatus === "verified"
+        );
+      }).length;
+
+      const lastCompleteJob = jobs.find((job) => job.status === "complete");
+      const lastCompiledAt =
+        lastCompleteJob?.finishedAt ?? lastCompleteJob?.updatedAt ?? null;
+
+      const starterQuestions = deriveStarterQuestions({
+        kb,
+        effectiveProfile,
+        pages,
+        sources,
+        indexMarkdown,
+        qaConfig,
+      });
+
+      const welcomeTitle =
+        qaConfig.welcomeTitle?.trim() ||
+        (effectiveProfile === "code"
+          ? `Explore ${kb.name} architecture & code`
+          : `Ask ${kb.name} docs & workflows`);
+      const welcomeSubtitle =
+        qaConfig.welcomeSubtitle?.trim() ||
+        (effectiveProfile === "code"
+          ? "Trace call chains, inspect APIs, and cite exact repository files and OKF sections."
+          : "Get grounded SOP steps, policy answers, and verified OKF citations.");
+
+      return {
+        kbId: kb.id,
+        kbName: kb.name,
+        kbMode: kb.mode,
+        effectiveProfile,
+        inferredProfile,
+        welcomeTitle,
+        welcomeSubtitle,
+        starterQuestions,
+        sourceStats,
+        readiness: {
+          compiled: pages.length > 0,
+          pageCount: pages.length,
+          verifiedPageCount,
+          driftIssueCount: claimsReport.issues.length,
+          lastCompiledAt,
+        },
+        qaConfig,
+      };
+    });
+  }
+
+  async resolveChatScopeProfile(
+    auth: AuthActor,
+    accessibleKbs: readonly KnowledgeBase[],
+  ): Promise<{
+    profile: EffectiveQaProfile;
+    kbBadges: ChatProfileBadge[];
+    qaConfig?: KbQaConfig;
+  }> {
+    if (accessibleKbs.length === 1) {
+      const single = accessibleKbs[0]!;
+      const kbProfile = await this.getKbQaProfile(auth, single.id);
+      return {
+        profile: kbProfile.effectiveProfile,
+        kbBadges: [
+          {
+            id: single.id,
+            name: single.name,
+            mode: single.mode,
+            ...(kbProfile.sourceStats.dominantSource
+              ? { dominantSource: kbProfile.sourceStats.dominantSource }
+              : {}),
+          },
+        ],
+        qaConfig: kbProfile.qaConfig,
+      };
+    }
+
+    const kbBadges = await Promise.all(
+      accessibleKbs.slice(0, 20).map(async (kb) => {
+        const sources = await this.db.listDataSources(kb.id);
+        const stats = computeKbSourceStats(kb.mode, sources, []);
+        return {
+          id: kb.id,
+          name: kb.name,
+          mode: kb.mode,
+          ...(stats.dominantSource
+            ? { dominantSource: stats.dominantSource }
+            : {}),
+        };
+      }),
+    );
+
+    return {
+      profile: "cross-kb",
+      kbBadges,
+    };
+  }
+
+  private async readKbIndexMarkdown(kbId: string): Promise<string | null> {
+    const storage = this.storageManager.getKbStorage(kbId);
+    if (!(await storage.exists("index.md"))) {
+      return null;
+    }
+    return storage.read("index.md");
   }
 
   async deleteKnowledgeBase(auth: AuthActor, kbId: string): Promise<void> {
@@ -3322,18 +3508,28 @@ export class KbService {
   ): KbSearchPort {
     return {
       search: async (input) => {
-        const res = await this.search(auth, {
+        const targetScope = {
           workspaceId: scope.workspaceId,
           kbId: input.kbId ?? scope.kbId,
           kbIds: input.kbIds ?? scope.kbIds,
-          query: input.query,
-          paths: input.paths,
-          limit: input.limit,
-          mode: "bm25",
-        });
+        };
+        const [res, validated] = await Promise.all([
+          this.search(auth, {
+            ...targetScope,
+            query: input.query,
+            paths: input.paths,
+            limit: input.limit,
+            mode: "bm25",
+          }),
+          this.validateRetrievalScope(auth, targetScope),
+        ]);
+        const kbModeById = new Map(
+          validated.accessibleKbs.map((kb) => [kb.id, kb.mode]),
+        );
         return res.results.map((hit) => ({
           kbId: hit.kbId,
           kbName: hit.kbName,
+          kbMode: kbModeById.get(hit.kbId),
           pagePath: hit.page,
           title: hit.title,
           sectionAnchor: hit.section,
@@ -3379,6 +3575,8 @@ export class KbService {
           const active = selected.length > 0 ? selected : allSections;
           return {
             kbId: input.kbId,
+            kbName: kb.name,
+            kbMode: kb.mode,
             pagePath: `sources/${sourceChunkId}`,
             title: source.name,
             type: "source_chunk",
@@ -3388,6 +3586,7 @@ export class KbService {
             sections: active,
             sources: [source.uri ?? `doc://${source.id}`],
             verified: [],
+            trustStatus: "generated",
             availableAnchors,
           };
         }
@@ -3397,8 +3596,33 @@ export class KbService {
           kb,
           relative,
         );
+        const { issues } = await this.getCachedPageClaims(
+          kb.id,
+          relative,
+          page.versionHash,
+        );
+        const trust = computePageTrustMetadata(page, issues);
         const markdown = page.markdown;
         const availableAnchors = parsedSections.map((s) => s.anchor);
+
+        const baseResult = {
+          kbId: input.kbId,
+          kbName: kb.name,
+          kbMode: kb.mode,
+          pagePath: relative,
+          title: page.title,
+          type: page.type,
+          description: page.description,
+          tags: page.tags,
+          sources: page.sources.map((s) => s.resource),
+          verified: page.verified.map((v) => v.by),
+          trustStatus: trust.trustStatus,
+          ...(trust.verifiedAt ? { verifiedAt: trust.verifiedAt } : {}),
+          ...(trust.generatedAt ? { generatedAt: trust.generatedAt } : {}),
+          driftIssueCount: trust.driftIssueCount,
+          unresolvedIssueCount: trust.unresolvedIssueCount,
+          availableAnchors,
+        };
 
         if (input.sections && input.sections.length > 0) {
           const wanted = new Set(
@@ -3408,12 +3632,7 @@ export class KbService {
             wanted.has(s.anchor.toLowerCase()),
           );
           return {
-            kbId: input.kbId,
-            pagePath: relative,
-            title: page.title,
-            type: page.type,
-            description: page.description,
-            tags: page.tags,
+            ...baseResult,
             content:
               selected.length > 0
                 ? selected.map((s) => s.raw).join("\n\n")
@@ -3423,28 +3642,17 @@ export class KbService {
               heading: s.heading,
               content: s.raw,
             })),
-            sources: page.sources.map((s) => s.resource),
-            verified: page.verified.map((v) => v.by),
-            availableAnchors,
           };
         }
 
         return {
-          kbId: input.kbId,
-          pagePath: relative,
-          title: page.title,
-          type: page.type,
-          description: page.description,
-          tags: page.tags,
+          ...baseResult,
           content: markdown,
           sections: parsedSections.map((s) => ({
             anchor: s.anchor,
             heading: s.heading,
             content: s.raw,
           })),
-          sources: page.sources.map((s) => s.resource),
-          verified: page.verified.map((v) => v.by),
-          availableAnchors,
         };
       },
       listKbs: async () => {
@@ -4049,15 +4257,225 @@ function sliceSourceText(content: string, range?: SourceReadRange): string {
 
 function mapCitation(citation: AgentCitation): KbCitation {
   return {
+    ...(citation.index !== undefined ? { index: citation.index } : {}),
     kbId: citation.kbId,
+    ...(citation.kbName ? { kbName: citation.kbName } : {}),
+    ...(citation.kbMode ? { kbMode: citation.kbMode } : {}),
     page: citation.pagePath,
     ...(citation.sectionAnchor ? { section: citation.sectionAnchor } : {}),
+    ...(citation.sectionHeading ? { heading: citation.sectionHeading } : {}),
     ref: citation.sectionAnchor
       ? `${citation.pagePath}#${citation.sectionAnchor}`
       : citation.pagePath,
     title: citation.title,
     ...(citation.excerpt ? { excerpt: citation.excerpt } : {}),
+    ...(citation.trustStatus ? { trustStatus: citation.trustStatus } : {}),
+    ...(citation.verifiedAt ? { verifiedAt: citation.verifiedAt } : {}),
+    ...(citation.generatedAt ? { generatedAt: citation.generatedAt } : {}),
+    ...(citation.sources ? { sources: citation.sources } : {}),
   };
+}
+
+const CODE_SOURCE_TYPES = new Set(["git", "github", "gitlab"]);
+
+function computeKbSourceStats(
+  kbMode: KnowledgeBase["mode"],
+  sources: readonly DataSource[],
+  syncConns: readonly { type: string }[],
+) {
+  const byType: Record<string, number> = {};
+  const entries =
+    sources.length > 0
+      ? sources.map((s) => {
+          const extType =
+            typeof s.metadata.connectorType === "string"
+              ? s.metadata.connectorType
+              : s.type;
+          return extType.toLowerCase();
+        })
+      : syncConns.map((conn) => conn.type.toLowerCase());
+
+  let codeSources = 0;
+  let docSources = 0;
+  for (const type of entries) {
+    byType[type] = (byType[type] ?? 0) + 1;
+    if (CODE_SOURCE_TYPES.has(type)) {
+      codeSources += 1;
+    } else {
+      docSources += 1;
+    }
+  }
+
+  const totalSources = entries.length;
+  const codeRatio =
+    totalSources > 0
+      ? Math.round((codeSources / totalSources) * 1000) / 1000
+      : kbMode === "code"
+        ? 1
+        : 0;
+
+  let dominantSource: string | undefined;
+  let dominantCount = 0;
+  for (const [type, count] of Object.entries(byType)) {
+    if (count > dominantCount) {
+      dominantCount = count;
+      dominantSource = type;
+    }
+  }
+
+  return {
+    totalSources,
+    codeSources,
+    docSources,
+    codeRatio,
+    byType,
+    ...(dominantSource ? { dominantSource } : {}),
+  };
+}
+
+function computePageTrustMetadata(
+  page: Pick<OkfPageSummary, "verified" | "generated">,
+  issues: readonly GroundingIssue[],
+): {
+  trustStatus: CitationTrustStatus;
+  verifiedAt?: string;
+  generatedAt?: string;
+  driftIssueCount: number;
+  unresolvedIssueCount: number;
+} {
+  const driftIssueCount = issues.filter(
+    (issue) => issue.kind === "stale",
+  ).length;
+  const unresolvedIssueCount = issues.filter(
+    (issue) => issue.kind === "unresolved",
+  ).length;
+  const generatedAt = page.generated?.at;
+  const verifiedTimestamps = page.verified
+    .map((event) => event.at)
+    .filter((at): at is string => typeof at === "string" && at.length > 0)
+    .sort();
+  const verifiedAt =
+    verifiedTimestamps.length > 0
+      ? verifiedTimestamps[verifiedTimestamps.length - 1]
+      : undefined;
+
+  let trustStatus: CitationTrustStatus;
+  if (driftIssueCount > 0) {
+    trustStatus = "stale";
+  } else if (unresolvedIssueCount > 0) {
+    trustStatus = "unresolved";
+  } else if (
+    page.verified.length > 0 &&
+    (!generatedAt || (verifiedAt !== undefined && verifiedAt >= generatedAt))
+  ) {
+    trustStatus = "verified";
+  } else {
+    trustStatus = "generated";
+  }
+
+  return {
+    trustStatus,
+    ...(verifiedAt ? { verifiedAt } : {}),
+    ...(generatedAt ? { generatedAt } : {}),
+    driftIssueCount,
+    unresolvedIssueCount,
+  };
+}
+
+function extractIndexTopics(indexMarkdown: string | null): string[] {
+  if (!indexMarkdown) return [];
+  const matches = Array.from(
+    indexMarkdown.matchAll(/\[([^\]]{2,80})\]\(([^)]+\.md)\)/gu),
+  );
+  return matches
+    .map((match) => match[1]?.trim() ?? "")
+    .filter((title) => title.length > 0 && title.toLowerCase() !== "index");
+}
+
+function deriveStarterQuestions(params: {
+  kb: KnowledgeBase;
+  effectiveProfile: EffectiveQaProfile;
+  pages: readonly OkfPageSummary[];
+  sources: readonly DataSource[];
+  indexMarkdown: string | null;
+  qaConfig: KbQaConfig;
+}): string[] {
+  const questions: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (question: string) => {
+    const trimmed = question.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    questions.push(trimmed);
+  };
+
+  for (const pinned of params.qaConfig.pinnedQuestions ?? []) {
+    pushUnique(pinned);
+  }
+
+  if (params.qaConfig.autoStarterQuestions === false && questions.length > 0) {
+    return questions.slice(0, 6);
+  }
+
+  const isCode = params.effectiveProfile === "code";
+  const indexTopics = extractIndexTopics(params.indexMarkdown);
+  const prioritizedPages = [...params.pages].sort((left, right) => {
+    const score = (page: OkfPageSummary) => {
+      const token = `${page.type} ${page.path}`.toLowerCase();
+      if (isCode) {
+        if (/architecture|api|reference|runtime|design/u.test(token)) return 0;
+        return 1;
+      }
+      if (/guide|runbook|overview|sop|workflow|policy|concept/u.test(token)) {
+        return 0;
+      }
+      return 1;
+    };
+    return score(left) - score(right) || left.path.localeCompare(right.path);
+  });
+
+  const primaryTitle =
+    prioritizedPages[0]?.title ?? indexTopics[0] ?? params.sources[0]?.name;
+  const secondaryTitle =
+    prioritizedPages[1]?.title ?? indexTopics[1] ?? params.sources[1]?.name;
+
+  if (isCode) {
+    if (primaryTitle) {
+      pushUnique(
+        `Trace the architecture and execution flow of "${primaryTitle}" with file references`,
+      );
+    }
+    if (secondaryTitle) {
+      pushUnique(
+        `Explain the key APIs, interfaces, and symbols in "${secondaryTitle}"`,
+      );
+    }
+    pushUnique(
+      `Draw a Mermaid architecture diagram showing how core modules in "${params.kb.name}" interact`,
+    );
+    pushUnique(
+      `What are the key extension points and failure modes in "${params.kb.name}"?`,
+    );
+  } else {
+    if (primaryTitle) {
+      pushUnique(
+        `Summarize the step-by-step SOP and prerequisites in "${primaryTitle}"`,
+      );
+    }
+    if (secondaryTitle) {
+      pushUnique(
+        `List the core rules, exceptions, and caveats documented in "${secondaryTitle}"`,
+      );
+    }
+    pushUnique(
+      `Give a grounded overview of the main topics covered in "${params.kb.name}"`,
+    );
+    pushUnique(
+      `Which guidelines or workflows in "${params.kb.name}" have important edge cases to watch for?`,
+    );
+  }
+
+  return questions.slice(0, 4);
 }
 
 function mapAgentStreamEvent(event: KbQaStreamEvent): KbAskStreamEvent {

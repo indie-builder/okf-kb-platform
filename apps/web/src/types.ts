@@ -12,6 +12,21 @@ export type {
   BrowseSyncResourcesInput,
   BrowseSyncResourcesResponse,
   ChangePasswordInput,
+  ChatFeedback,
+  ChatFeedbackRating,
+  ChatFeedbackTag,
+  ChatGovernanceStatus,
+  ChatMessage,
+  ChatMessageRole,
+  ChatMetaDataPart,
+  ChatProfileBadge,
+  ChatProfileDataPart,
+  ChatRequestOptions,
+  ChatSession,
+  ChatSessionDataPart,
+  ChatToolHitSummary,
+  ChatToolOutput,
+  CitationTrustStatus,
   Claim,
   ClaimEvidence,
   ClaimOperation,
@@ -21,6 +36,7 @@ export type {
   ConnectorPluginCategory,
   ConnectorPluginManifest,
   CreateApiKeyInput,
+  CreateChatSessionInput,
   CreateKnowledgeBaseInput,
   CreateSyncConnectionInput,
   CreateWorkspaceInput,
@@ -28,15 +44,25 @@ export type {
   DataSource,
   DataSourceStatus,
   DataSourceType,
+  EffectiveQaProfile,
   ExternalResourceItem,
   ExternalSyncConfigInput,
   ExternalSyncConnection,
   GroundingIssue,
+  ImportChatMessageInput,
+  ImportChatSessionEntry,
+  ImportChatSessionsInput,
+  ImportChatSessionsResponse,
   InspectedClaim,
   InvitationRole,
   KbAskMessage,
   KbAskStreamEvent,
   KbCitation,
+  KbQaConfig,
+  KbQaProfileMode,
+  KbQaProfileReadiness,
+  KbQaProfileResponse,
+  KbQaProfileSourceStats,
   KbReadProvenance,
   KbReadResponse,
   KbSearchMode,
@@ -58,6 +84,11 @@ export type {
   SessionClientType,
   SessionInfo,
   SetupInput,
+  ShareChatSessionInput,
+  ShareChatSessionResponse,
+  SharedChatSession,
+  SharedChatSessionResponse,
+  SubmitChatFeedbackInput,
   SyncConnectionListResponse,
   SyncConnectionStatus,
   SyncMode,
@@ -69,6 +100,8 @@ export type {
   TestSyncConnectionResponse,
   TransferOwnershipInput,
   TriggerSyncRunInput,
+  UpdateChatFeedbackGovernanceInput,
+  UpdateChatSessionInput,
   UpdateKnowledgeBaseInput,
   UpdateProfileInput,
   UpdateSyncConnectionInput,
@@ -79,6 +112,21 @@ export type {
   WorkspaceInvitation,
   WorkspaceMember,
 } from "@okf-kb/shared";
+
+export interface ChatSessionListResponse {
+  sessions: import("@okf-kb/shared").ChatSession[];
+  pagination?: PaginationMeta;
+}
+
+export interface ChatSessionDetailResponse {
+  session: import("@okf-kb/shared").ChatSession;
+  messages: import("@okf-kb/shared").ChatMessage[];
+}
+
+export interface KbFeedbackListResponse {
+  feedback: import("@okf-kb/shared").ChatFeedback[];
+  pagination?: PaginationMeta;
+}
 
 export interface TriggerSyncRunResponse {
   syncRun: import("@okf-kb/shared").SyncRunLog;

@@ -4,6 +4,9 @@ import {
   streamKbQaAgent,
 } from "@okf-kb/agent-runtime";
 import {
+  type ChatMetaDataPart,
+  type ChatProfileDataPart,
+  type ChatSessionDataPart,
   type KbAskMessage,
   KbAskMessageSchema,
   type KbAskStreamEvent,
@@ -19,14 +22,17 @@ import {
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppVariables } from "../services/auth.js";
+import { ChatService } from "../services/chat-service.js";
 import { badRequest } from "../services/errors.js";
 import type { KbService } from "../services/kb-service.js";
 
 type OkfChatUIMessage = UIMessage<
   never,
   {
+    session: ChatSessionDataPart;
+    profile: ChatProfileDataPart;
     citations: { citations: KbCitation[] };
-    meta: { mode: "claude-agent-sdk" | "extractive-fallback" };
+    meta: ChatMetaDataPart;
   }
 >;
 
@@ -44,12 +50,22 @@ const ChatMessageSchema = z.looseObject({
 
 const HttpChatBodySchema = z.object({
   id: z.string().optional(),
+  sessionId: z.string().min(1).optional(),
+  parentMessageId: z.string().min(1).nullable().optional(),
   messages: z.array(ChatMessageSchema).min(1),
   workspaceId: z.string().min(1).optional(),
   kbId: z.string().min(1).optional(),
   kbIds: z.array(z.string().min(1)).optional(),
   mode: z.enum(["auto", "claude-agent-sdk", "fallback"]).optional(),
   maxTurns: z.number().int().min(1).max(20).optional(),
+  strictCitation: z.boolean().optional(),
+  verifiedOnly: z.boolean().optional(),
+  includeMermaid: z.boolean().optional(),
+  pathHints: z
+    .array(z.string().min(1).max(RETRIEVAL_LIMITS.sourcePathCharacters))
+    .max(RETRIEVAL_LIMITS.sourcePathHints)
+    .optional(),
+  compareMode: z.boolean().optional(),
 });
 
 function extractChatMessageText(
@@ -91,7 +107,17 @@ const HttpAskBodySchema = z.object({
   history: z.array(KbAskMessageSchema).optional(),
 });
 
-export function createRetrievalRoutes(kbService: KbService) {
+export function createRetrievalRoutes(
+  kbService: KbService,
+  providedChatService?: ChatService,
+) {
+  const chatService =
+    providedChatService ??
+    new ChatService({
+      db: kbService.db,
+      kbService,
+      authService: kbService.authService,
+    });
   const routes = new Hono<{ Variables: AppVariables }>();
 
   routes.get("/jobs/:jobId", async (c) => {
@@ -175,6 +201,7 @@ export function createRetrievalRoutes(kbService: KbService) {
             history: askParams.history,
             maxTurns: askParams.maxTurns,
             mode: askParams.mode ?? "auto",
+            anthropicApiKey: kbService.config.anthropicApiKey,
             abortController,
           })) {
             if (abortController.signal.aborted || streamClosed) break;
@@ -253,153 +280,280 @@ export function createRetrievalRoutes(kbService: KbService) {
     }
 
     const actor = c.get("principal") ?? c.get("auth");
-    await kbService.validateRetrievalScope(actor, {
+    const traceId = c.get("traceId");
+    const requestedKbIds = Array.from(
+      new Set([...(parsed.kbId ? [parsed.kbId] : []), ...(parsed.kbIds ?? [])]),
+    );
+    const { accessibleKbs } = await kbService.validateRetrievalScope(actor, {
       workspaceId: parsed.workspaceId,
       kbId: parsed.kbId,
       kbIds: parsed.kbIds,
     });
 
-    const askParams = {
+    const scopeProfile = await kbService.resolveChatScopeProfile(
+      actor,
+      accessibleKbs,
+    );
+
+    const turn = await chatService.prepareChatTurn(actor, {
+      sessionId: parsed.sessionId,
+      parentMessageId: parsed.parentMessageId,
       workspaceId: parsed.workspaceId,
-      kbId: parsed.kbId,
-      kbIds: parsed.kbIds,
+      requestedKbIds,
+      accessibleKbs,
+      activeProfile: scopeProfile.profile,
       question,
-      maxTurns: parsed.maxTurns,
-      mode: parsed.mode,
-      history,
-    };
+      traceId,
+    });
 
     const ports = kbService.buildQaSearchPort(actor, {
-      workspaceId: askParams.workspaceId,
-      kbId: askParams.kbId,
-      kbIds: askParams.kbIds,
+      workspaceId: parsed.workspaceId ?? turn.session.workspaceId,
+      kbId: parsed.kbId,
+      kbIds:
+        parsed.kbIds ??
+        (turn.session.kbIds.length > 0 ? turn.session.kbIds : undefined),
     });
     const { abortController, cleanup } = createLinkedAbortController(
       c.req.raw.signal,
     );
 
+    const effectiveStrictCitation =
+      parsed.strictCitation ??
+      scopeProfile.qaConfig?.defaultStrictCitation ??
+      false;
+
     const stream = createUIMessageStream<OkfChatUIMessage>({
       execute: async ({ writer }) => {
+        const turnStartedAt = performance.now();
         let activeTextId: string | null = null;
         let textSeq = 0;
         let toolSeq = 0;
         let wroteAnyText = false;
         let emittedCitations = false;
+        let plainTextBuffer = "";
+        let latestCitations: KbCitation[] = [];
+        let resolvedMode: "claude-agent-sdk" | "extractive-fallback" | null =
+          null;
+        let latencyMs: number | undefined;
+        let ttftMs: number | undefined;
+        let inputTokens: number | undefined;
+        let outputTokens: number | undefined;
+        let wasAborted = false;
+
         const pendingToolCalls = new Map<string, string[]>();
+        const persistedParts: Array<Record<string, unknown>> = [];
+        const toolPartById = new Map<string, Record<string, unknown>>();
+        let activeTextPart: { type: "text"; text: string } | null = null;
 
         const closeTextBlock = () => {
           if (!activeTextId) return;
           writer.write({ type: "text-end", id: activeTextId });
           activeTextId = null;
+          activeTextPart = null;
         };
 
         const emitCitations = (citations: KbCitation[]) => {
           emittedCitations = true;
+          latestCitations = citations;
           writer.write({
             type: "data-citations",
             data: { citations },
           });
+          persistedParts.push({
+            type: "data-citations",
+            data: { citations },
+          });
           for (const citation of citations) {
-            writer.write({
-              type: "source-document",
+            const sourcePart = {
+              type: "source-document" as const,
               sourceId: `${citation.kbId ?? "kb"}:${citation.ref}`,
               mediaType: "text/markdown",
               title: citation.title || citation.ref,
               filename: citation.page,
-            });
+            };
+            writer.write(sourcePart);
+            persistedParts.push(sourcePart);
           }
         };
 
+        const sessionData: ChatSessionDataPart = {
+          sessionId: turn.session.id,
+          title: turn.session.title,
+          userMessageId: turn.userMessage.id,
+          assistantMessageId: turn.assistantMessageId,
+          parentMessageId: turn.userMessage.parentMessageId ?? null,
+        };
+        const profileData: ChatProfileDataPart = {
+          profile: scopeProfile.profile,
+          kbBadges: scopeProfile.kbBadges,
+        };
+
         writer.write({ type: "start" });
+        writer.write({ type: "data-session", data: sessionData });
+        writer.write({ type: "data-profile", data: profileData });
+        persistedParts.push({ type: "data-profile", data: profileData });
 
         try {
           for await (const rawEvent of streamKbQaAgent({
-            question: askParams.question,
+            question,
             ports,
-            kbId: askParams.kbId,
-            kbIds: askParams.kbIds,
-            history: askParams.history,
-            maxTurns: askParams.maxTurns,
-            mode: askParams.mode ?? "auto",
+            kbId: parsed.kbId,
+            kbIds:
+              parsed.kbIds ??
+              (turn.session.kbIds.length > 0 ? turn.session.kbIds : undefined),
+            history,
+            maxTurns: parsed.maxTurns,
+            mode: parsed.mode ?? "auto",
+            profile: scopeProfile.profile,
+            strictCitation: effectiveStrictCitation,
+            verifiedOnly: parsed.verifiedOnly,
+            includeMermaid: parsed.includeMermaid,
+            pathHints: parsed.pathHints,
+            compareMode: parsed.compareMode,
+            customInstructions: scopeProfile.qaConfig?.customInstructions,
+            answerTemplate: scopeProfile.qaConfig?.answerTemplate,
+            anthropicApiKey: kbService.config.anthropicApiKey,
             abortController,
           })) {
-            if (abortController.signal.aborted) break;
-            const event = mapAgentStreamEvent(rawEvent);
-            switch (event.type) {
+            if (abortController.signal.aborted && rawEvent.type !== "done") {
+              wasAborted = true;
+              break;
+            }
+            switch (rawEvent.type) {
               case "tool_call": {
                 closeTextBlock();
                 const toolCallId = `call_${++toolSeq}`;
-                const stack = pendingToolCalls.get(event.tool) ?? [];
+                const stack = pendingToolCalls.get(rawEvent.tool) ?? [];
                 stack.push(toolCallId);
-                pendingToolCalls.set(event.tool, stack);
+                pendingToolCalls.set(rawEvent.tool, stack);
+                const inputRecord = toRecord(rawEvent.input);
                 writer.write({
                   type: "tool-input-available",
                   toolCallId,
-                  toolName: event.tool,
-                  input: event.input,
+                  toolName: rawEvent.tool,
+                  input: inputRecord,
                   dynamic: true,
                 });
+                const toolPart: Record<string, unknown> = {
+                  type: "dynamic-tool",
+                  toolCallId,
+                  toolName: rawEvent.tool,
+                  state: "input-available",
+                  input: inputRecord,
+                };
+                toolPartById.set(toolCallId, toolPart);
+                persistedParts.push(toolPart);
                 break;
               }
               case "tool_result": {
-                const stack = pendingToolCalls.get(event.tool);
+                const stack = pendingToolCalls.get(rawEvent.tool);
                 const toolCallId = stack?.shift() ?? `call_${++toolSeq}`;
+                const outputPayload = rawEvent.output ?? {
+                  summary: rawEvent.summary,
+                };
                 writer.write({
                   type: "tool-output-available",
                   toolCallId,
-                  output: { summary: event.summary },
+                  output: outputPayload,
                   dynamic: true,
                 });
+                const existingPart = toolPartById.get(toolCallId);
+                if (existingPart) {
+                  existingPart.state = "output-available";
+                  existingPart.output = outputPayload;
+                } else {
+                  persistedParts.push({
+                    type: "dynamic-tool",
+                    toolCallId,
+                    toolName: rawEvent.tool,
+                    state: "output-available",
+                    output: outputPayload,
+                  });
+                }
                 break;
               }
               case "delta": {
-                if (!event.text) break;
+                if (!rawEvent.text) break;
+                if (ttftMs === undefined) {
+                  ttftMs =
+                    Math.round((performance.now() - turnStartedAt) * 100) / 100;
+                }
                 if (!activeTextId) {
                   activeTextId = `text_${++textSeq}`;
                   writer.write({ type: "text-start", id: activeTextId });
+                  activeTextPart = { type: "text", text: "" };
+                  persistedParts.push(activeTextPart);
                 }
                 writer.write({
                   type: "text-delta",
                   id: activeTextId,
-                  delta: event.text,
+                  delta: rawEvent.text,
                 });
+                if (activeTextPart) {
+                  activeTextPart.text += rawEvent.text;
+                }
+                plainTextBuffer += rawEvent.text;
                 wroteAnyText = true;
                 break;
               }
               case "citations": {
-                emitCitations(event.citations);
+                emitCitations(rawEvent.citations.map(mapCitation));
                 break;
               }
               case "done": {
-                if (!wroteAnyText && event.answer.trim()) {
+                resolvedMode = rawEvent.mode;
+                latencyMs =
+                  rawEvent.latencyMs ??
+                  Math.round((performance.now() - turnStartedAt) * 100) / 100;
+                ttftMs = rawEvent.ttftMs ?? ttftMs;
+                inputTokens = rawEvent.inputTokens;
+                outputTokens = rawEvent.outputTokens;
+                wasAborted =
+                  wasAborted ||
+                  Boolean(rawEvent.aborted) ||
+                  abortController.signal.aborted;
+
+                if (!wasAborted && !wroteAnyText && rawEvent.answer.trim()) {
                   activeTextId = `text_${++textSeq}`;
                   writer.write({ type: "text-start", id: activeTextId });
                   writer.write({
                     type: "text-delta",
                     id: activeTextId,
-                    delta: event.answer,
+                    delta: rawEvent.answer,
+                  });
+                  persistedParts.push({ type: "text", text: rawEvent.answer });
+                  plainTextBuffer += rawEvent.answer;
+                }
+                closeTextBlock();
+                const mappedCitations = rawEvent.citations.map(mapCitation);
+                if (!emittedCitations && mappedCitations.length > 0) {
+                  emitCitations(mappedCitations);
+                }
+                const metaData: ChatMetaDataPart = {
+                  mode: rawEvent.mode,
+                  latencyMs,
+                  ...(ttftMs !== undefined ? { ttftMs } : {}),
+                  ...(inputTokens !== undefined ? { inputTokens } : {}),
+                  ...(outputTokens !== undefined ? { outputTokens } : {}),
+                  ...(traceId ? { traceId } : {}),
+                  aborted: wasAborted,
+                };
+                persistedParts.push({ type: "data-meta", data: metaData });
+                if (!abortController.signal.aborted) {
+                  writer.write({ type: "data-meta", data: metaData });
+                  writer.write({
+                    type: "finish",
+                    finishReason: wasAborted ? "other" : "stop",
                   });
                 }
-                closeTextBlock();
-                if (!emittedCitations && event.citations.length > 0) {
-                  emitCitations(event.citations);
-                }
-                writer.write({
-                  type: "data-meta",
-                  data: { mode: event.mode },
-                });
-                writer.write({ type: "finish", finishReason: "stop" });
-                break;
-              }
-              case "error": {
-                closeTextBlock();
-                writer.write({ type: "error", errorText: event.message });
                 break;
               }
             }
           }
         } catch (error) {
-          if (!abortController.signal.aborted) {
+          if (abortController.signal.aborted) {
+            wasAborted = true;
+          } else {
             closeTextBlock();
             const message =
               error instanceof Error ? error.message : String(error);
@@ -407,6 +561,34 @@ export function createRetrievalRoutes(kbService: KbService) {
           }
         } finally {
           cleanup();
+          const finalAborted = wasAborted || abortController.signal.aborted;
+          const finalLatencyMs =
+            latencyMs ??
+            Math.round((performance.now() - turnStartedAt) * 100) / 100;
+          if (
+            plainTextBuffer.length > 0 ||
+            persistedParts.length > 1 ||
+            finalAborted
+          ) {
+            await chatService
+              .persistAssistantMessage({
+                id: turn.assistantMessageId,
+                sessionId: turn.session.id,
+                parentMessageId: turn.userMessage.id,
+                parts: persistedParts,
+                plainText: plainTextBuffer,
+                mode: resolvedMode,
+                profileUsed: scopeProfile.profile,
+                citations: latestCitations,
+                inputTokens: inputTokens ?? null,
+                outputTokens: outputTokens ?? null,
+                latencyMs: finalLatencyMs,
+                ttftMs: ttftMs ?? null,
+                aborted: finalAborted,
+                traceId: traceId ?? null,
+              })
+              .catch(() => undefined);
+          }
         }
       },
     });
@@ -437,14 +619,22 @@ function createLinkedAbortController(signal: AbortSignal) {
 
 function mapCitation(citation: AgentCitation): KbCitation {
   return {
+    ...(citation.index !== undefined ? { index: citation.index } : {}),
     kbId: citation.kbId,
+    ...(citation.kbName ? { kbName: citation.kbName } : {}),
+    ...(citation.kbMode ? { kbMode: citation.kbMode } : {}),
     page: citation.pagePath,
     ...(citation.sectionAnchor ? { section: citation.sectionAnchor } : {}),
+    ...(citation.sectionHeading ? { heading: citation.sectionHeading } : {}),
     ref: citation.sectionAnchor
       ? `${citation.pagePath}#${citation.sectionAnchor}`
       : citation.pagePath,
     title: citation.title,
     ...(citation.excerpt ? { excerpt: citation.excerpt } : {}),
+    ...(citation.trustStatus ? { trustStatus: citation.trustStatus } : {}),
+    ...(citation.verifiedAt ? { verifiedAt: citation.verifiedAt } : {}),
+    ...(citation.generatedAt ? { generatedAt: citation.generatedAt } : {}),
+    ...(citation.sources ? { sources: citation.sources } : {}),
   };
 }
 

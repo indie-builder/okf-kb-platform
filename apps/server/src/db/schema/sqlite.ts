@@ -136,6 +136,7 @@ export const knowledgeBases = sqliteTable(
     storagePath: text("storage_path"),
     gitBranch: text("git_branch"),
     pageCount: integer("page_count").notNull().default(0),
+    qaConfigJson: text("qa_config_json"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -381,6 +382,107 @@ export const syncRunLogs = sqliteTable(
   ],
 );
 
+export const chatSessions = sqliteTable(
+  "chat_sessions",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    actorKeyId: text("actor_key_id"),
+    actorUserId: text("actor_user_id"),
+    title: text("title").notNull(),
+    kbIdsJson: text("kb_ids_json").notNull().default("[]"),
+    activeProfile: text("active_profile").notNull().default("cross-kb"),
+    pinned: integer("pinned").notNull().default(0),
+    shareToken: text("share_token").unique(),
+    shareExpiresAt: text("share_expires_at"),
+    messageCount: integer("message_count").notNull().default(0),
+    lastMessageAt: text("last_message_at"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_chat_sessions_ws_pinned_last").on(
+      table.workspaceId,
+      table.pinned,
+      table.lastMessageAt,
+      table.updatedAt,
+    ),
+  ],
+);
+
+export const chatMessages = sqliteTable(
+  "chat_messages",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => chatSessions.id, { onDelete: "cascade" }),
+    parentMessageId: text("parent_message_id"),
+    role: text("role").notNull(),
+    partsJson: text("parts_json").notNull().default("[]"),
+    plainText: text("plain_text").notNull().default(""),
+    mode: text("mode"),
+    profileUsed: text("profile_used"),
+    citationsJson: text("citations_json").notNull().default("[]"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    latencyMs: real("latency_ms"),
+    ttftMs: real("ttft_ms"),
+    aborted: integer("aborted").notNull().default(0),
+    traceId: text("trace_id"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_chat_messages_session_created").on(
+      table.sessionId,
+      table.createdAt,
+    ),
+    index("idx_chat_messages_session_parent").on(
+      table.sessionId,
+      table.parentMessageId,
+    ),
+  ],
+);
+
+export const chatFeedback = sqliteTable(
+  "chat_feedback",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => chatSessions.id, { onDelete: "cascade" }),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    actorKeyId: text("actor_key_id"),
+    actorUserId: text("actor_user_id"),
+    rating: text("rating").notNull(),
+    tagsJson: text("tags_json").notNull().default("[]"),
+    comment: text("comment"),
+    targetKbId: text("target_kb_id"),
+    targetPage: text("target_page"),
+    governanceStatus: text("governance_status").notNull().default("open"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_chat_feedback_ws_created").on(
+      table.workspaceId,
+      table.createdAt,
+    ),
+    index("idx_chat_feedback_kb_status").on(
+      table.targetKbId,
+      table.governanceStatus,
+    ),
+    index("idx_chat_feedback_message").on(table.messageId),
+  ],
+);
+
 export const sqliteSchema = {
   workspaces,
   users,
@@ -399,4 +501,7 @@ export const sqliteSchema = {
   auditLogs,
   externalSyncConnections,
   syncRunLogs,
+  chatSessions,
+  chatMessages,
+  chatFeedback,
 };

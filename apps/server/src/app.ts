@@ -23,6 +23,7 @@ import {
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
 import { SectionIndexer } from "./rag/indexer.js";
 import { createAuthRoutes } from "./routes/auth.js";
+import { createChatRoutes } from "./routes/chat.js";
 import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
 import { createSyncRoutes } from "./routes/sync.js";
@@ -32,6 +33,7 @@ import {
   AuthService,
   createAuthMiddleware,
 } from "./services/auth.js";
+import { ChatService } from "./services/chat-service.js";
 import { ClaimsService } from "./services/claims-service.js";
 import { errorMessage, normalizeError } from "./services/errors.js";
 import { KbService } from "./services/kb-service.js";
@@ -54,6 +56,7 @@ export interface ServerRuntime {
   metrics: MetricsRegistry;
   db: DatabaseStore;
   kbService: KbService;
+  chatService: ChatService;
   syncService: SyncService;
   jobQueue: JobQueue;
   worker: CompileWorker | null;
@@ -113,6 +116,12 @@ export async function createServerRuntime(
     cache,
     logger,
     metrics,
+  });
+
+  const chatService = new ChatService({
+    db,
+    kbService,
+    authService,
   });
 
   const connectorRegistry = await createConnectorPluginRegistry(
@@ -350,8 +359,9 @@ export async function createServerRuntime(
   apiV1.use("*", idempotencyMiddleware);
   apiV1.route("/", createWorkspaceRoutes(kbService));
   apiV1.route("/", createKbRoutes(kbService));
+  apiV1.route("/", createChatRoutes(chatService));
   apiV1.route("/", createSyncRoutes(syncService));
-  apiV1.route("/", createRetrievalRoutes(kbService));
+  apiV1.route("/", createRetrievalRoutes(kbService, chatService));
 
   app.route("/api/v1", apiV1);
 
@@ -371,6 +381,7 @@ export async function createServerRuntime(
     metrics,
     db,
     kbService,
+    chatService,
     syncService,
     jobQueue,
     worker,

@@ -25,7 +25,13 @@ export type AppRoute =
       page?: string;
       pageSection?: string;
     }
-  | { section: "chat"; wsId: string }
+  | {
+      section: "chat";
+      wsId: string;
+      kbId?: string;
+      sessionId?: string;
+      shareToken?: string;
+    }
   | { section: "governance"; wsId: string; govView: GovernanceSubView }
   | { section: "system"; wsId: string };
 
@@ -142,7 +148,12 @@ export function parseAppRoute(
       return { section: "kb", wsId, kbId, kbView, page, pageSection };
     }
     if (sub === "chat") {
-      return { section: "chat", wsId };
+      if (segments[3] === "shared" && segments[4]) {
+        return { section: "chat", wsId, shareToken: segments[4] };
+      }
+      const kbId = params.get("kbId") || undefined;
+      const sessionId = params.get("session") || undefined;
+      return { section: "chat", wsId, kbId, sessionId };
     }
     if (sub === "governance") {
       const govView = normalizeGovView(segments[3] ?? params.get("tab"));
@@ -182,7 +193,14 @@ export function buildAppUrl(route: AppRoute): string {
     return `/projects/${ws}/kbs`;
   }
   if (route.section === "chat") {
-    return `/projects/${ws}/chat`;
+    if (route.shareToken) {
+      return `/projects/${ws}/chat/shared/${encodeURIComponent(route.shareToken)}`;
+    }
+    const params = new URLSearchParams();
+    if (route.kbId) params.set("kbId", route.kbId);
+    if (route.sessionId) params.set("session", route.sessionId);
+    const qs = params.toString();
+    return `/projects/${ws}/chat${qs ? `?${qs}` : ""}`;
   }
   if (route.section === "system") {
     return `/projects/${ws}/system`;

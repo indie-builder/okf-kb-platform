@@ -1,8 +1,14 @@
 import type {
   ApiKey,
   AuthType,
+  ChatFeedback,
+  ChatFeedbackRating,
+  ChatGovernanceStatus,
+  ChatMessage,
+  ChatSession,
   CompileJob,
   DataSource,
+  EffectiveQaProfile,
   KbPlanPageEntry,
   KbSearchMode,
   KnowledgeBase,
@@ -394,7 +400,13 @@ export interface DatabaseStore {
     patch: Partial<
       Pick<
         KnowledgeBase,
-        "name" | "description" | "mode" | "language" | "pageCount" | "updatedAt"
+        | "name"
+        | "description"
+        | "mode"
+        | "language"
+        | "pageCount"
+        | "qaConfig"
+        | "updatedAt"
       >
     >,
   ): Promise<KnowledgeBase | null>;
@@ -521,4 +533,73 @@ export interface DatabaseStore {
     offset?: number,
   ): Promise<SyncRunLog[]>;
   countSyncRunLogs(connectionId: string): Promise<number>;
+
+  listChatSessions(
+    workspaceId: string,
+    options: SqlPaginationOptions & { kbId?: string },
+  ): Promise<{ items: ChatSession[]; total: number }>;
+  getChatSession(sessionId: string): Promise<ChatSession | null>;
+  getChatSessionByShareToken(shareToken: string): Promise<ChatSession | null>;
+  createChatSession(session: ChatSession): Promise<ChatSession>;
+  updateChatSession(
+    sessionId: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      kbIds?: string[];
+      activeProfile?: EffectiveQaProfile;
+      shareToken?: string | null;
+      shareExpiresAt?: string | null;
+      messageCount?: number;
+      lastMessageAt?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<ChatSession | null>;
+  deleteChatSession(sessionId: string): Promise<boolean>;
+
+  listChatMessages(sessionId: string): Promise<ChatMessage[]>;
+  getChatMessage(messageId: string): Promise<ChatMessage | null>;
+  createChatMessage(message: ChatMessage): Promise<ChatMessage>;
+  updateChatMessage(
+    messageId: string,
+    patch: Partial<
+      Pick<
+        ChatMessage,
+        | "parts"
+        | "plainText"
+        | "mode"
+        | "profileUsed"
+        | "citations"
+        | "inputTokens"
+        | "outputTokens"
+        | "latencyMs"
+        | "ttftMs"
+        | "aborted"
+        | "traceId"
+      >
+    >,
+  ): Promise<ChatMessage | null>;
+  importChatSessions(
+    entries: Array<{ session: ChatSession; messages: ChatMessage[] }>,
+  ): Promise<{ imported: ChatSession[]; skippedCount: number }>;
+
+  upsertChatFeedback(feedback: ChatFeedback): Promise<ChatFeedback>;
+  getChatFeedbackById(feedbackId: string): Promise<ChatFeedback | null>;
+  listChatFeedbackBySession(sessionId: string): Promise<ChatFeedback[]>;
+  listKbChatFeedback(
+    kbId: string,
+    options: SqlPaginationOptions & {
+      status?: ChatGovernanceStatus;
+      rating?: ChatFeedbackRating;
+    },
+  ): Promise<{ items: ChatFeedback[]; total: number }>;
+  updateChatFeedbackGovernance(
+    kbId: string,
+    feedbackId: string,
+    patch: {
+      governanceStatus: ChatGovernanceStatus;
+      comment?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<ChatFeedback | null>;
 }

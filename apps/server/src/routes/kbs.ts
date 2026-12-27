@@ -76,6 +76,14 @@ export function createKbRoutes(kbService: KbService) {
     return c.json({ kb });
   });
 
+  routes.get("/kbs/:kbId/qa-profile", async (c) => {
+    const profile = await kbService.getKbQaProfile(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+    );
+    return c.json(profile);
+  });
+
   routes.patch("/kbs/:kbId", async (c) => {
     const body = await parseJsonBody(c.req.raw);
     const parsed = UpdateKnowledgeBaseInputSchema.parse(body);

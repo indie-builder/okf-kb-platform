@@ -9,3 +9,4 @@ export * from "./mcp.js";
 export * from "./audit.js";
 export * from "./auth.js";
 export * from "./sync.js";
+export * from "./chat.js";

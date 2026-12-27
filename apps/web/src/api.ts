@@ -11,10 +11,17 @@ import type {
   BrowseSyncResourcesInput,
   BrowseSyncResourcesResponse,
   ChangePasswordInput,
+  ChatFeedback,
+  ChatFeedbackRating,
+  ChatGovernanceStatus,
+  ChatSession,
+  ChatSessionDetailResponse,
+  ChatSessionListResponse,
   ClaimOperation,
   CompileJob,
   ConnectorPluginManifest,
   CreateApiKeyInput,
+  CreateChatSessionInput,
   CreateInvitationResponse,
   CreateKnowledgeBaseInput,
   CreateSyncConnectionInput,
@@ -26,8 +33,12 @@ import type {
   GroundingIssue,
   HealthReadyResponse,
   HealthResponse,
+  ImportChatSessionsInput,
+  ImportChatSessionsResponse,
   InvitationPreviewResponse,
   KbClaimsResponse,
+  KbFeedbackListResponse,
+  KbQaProfileResponse,
   KbReadResponse,
   KbSearchMode,
   KbSearchResponse,
@@ -48,7 +59,11 @@ import type {
   SessionInfo,
   SetupInput,
   SetupResponse,
+  ShareChatSessionInput,
+  ShareChatSessionResponse,
+  SharedChatSessionResponse,
   SourceChunkListResponse,
+  SubmitChatFeedbackInput,
   SyncConnectionListResponse,
   SyncMode,
   SyncRunLogListResponse,
@@ -57,6 +72,8 @@ import type {
   TransferOwnershipInput,
   TriggerCompileOptions,
   TriggerSyncRunResponse,
+  UpdateChatFeedbackGovernanceInput,
+  UpdateChatSessionInput,
   UpdateKnowledgeBaseInput,
   UpdateProfileInput,
   UpdateSyncConnectionInput,
@@ -276,7 +293,9 @@ function shouldUseShortCache(path: string): boolean {
     !path.startsWith("/api/v1/jobs/") &&
     !path.startsWith("/health") &&
     !path.startsWith("/api/v1/auth/") &&
-    !path.startsWith("/api/v1/users/me")
+    !path.startsWith("/api/v1/users/me") &&
+    !path.startsWith("/api/v1/chat/") &&
+    !path.includes("/chat/sessions")
   );
 }
 
@@ -1360,6 +1379,217 @@ export function getChatEndpointConfig(config: ApiConfig): {
     api: `${resolveBaseUrl(config)}/api/v1/chat`,
     headers: buildHeaders(config),
   };
+}
+
+export async function listChatSessions(
+  config: ApiConfig,
+  workspaceId: string,
+  options: {
+    q?: string;
+    kbId?: string;
+    page?: number;
+    pageSize?: number;
+  } = {},
+): Promise<ChatSessionListResponse> {
+  const params = new URLSearchParams();
+  if (options.q?.trim()) params.set("q", options.q.trim());
+  if (options.kbId?.trim()) params.set("kbId", options.kbId.trim());
+  if (options.page !== undefined) params.set("page", String(options.page));
+  if (options.pageSize !== undefined) {
+    params.set("pageSize", String(options.pageSize));
+  }
+  const qs = params.toString();
+  const data = await requestJson<ChatSessionListResponse | ChatSession[]>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chat/sessions${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return { sessions: data };
+  }
+  return {
+    sessions: data.sessions ?? [],
+    pagination: data.pagination,
+  };
+}
+
+export async function createChatSession(
+  config: ApiConfig,
+  workspaceId: string,
+  input: CreateChatSessionInput = {},
+): Promise<ChatSession> {
+  const data = await requestJson<
+    { session?: ChatSession } & Partial<ChatSession>
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chat/sessions`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.session ?? (data as ChatSession);
+}
+
+export async function getChatSession(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<ChatSessionDetailResponse> {
+  return requestJson<ChatSessionDetailResponse>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function updateChatSession(
+  config: ApiConfig,
+  sessionId: string,
+  input: UpdateChatSessionInput,
+): Promise<ChatSession> {
+  const data = await requestJson<
+    { session?: ChatSession } & Partial<ChatSession>
+  >(config, `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+  return data.session ?? (data as ChatSession);
+}
+
+export async function deleteChatSession(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function importChatSessions(
+  config: ApiConfig,
+  workspaceId: string,
+  input: ImportChatSessionsInput,
+): Promise<ImportChatSessionsResponse> {
+  return requestJson<ImportChatSessionsResponse>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chat/sessions/import`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function createChatShare(
+  config: ApiConfig,
+  sessionId: string,
+  input: ShareChatSessionInput = {},
+): Promise<ShareChatSessionResponse> {
+  return requestJson<ShareChatSessionResponse>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/share`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function revokeChatShare(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<void> {
+  await requestJson<{ revoked?: boolean }>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/share`,
+    { method: "DELETE" },
+  );
+}
+
+export async function getSharedChatSession(
+  config: ApiConfig,
+  shareToken: string,
+): Promise<SharedChatSessionResponse> {
+  return requestJson<SharedChatSessionResponse>(
+    config,
+    `/api/v1/chat/shared/${encodeURIComponent(shareToken)}`,
+  );
+}
+
+export async function submitChatFeedback(
+  config: ApiConfig,
+  messageId: string,
+  input: SubmitChatFeedbackInput,
+): Promise<ChatFeedback> {
+  const data = await requestJson<
+    { feedback?: ChatFeedback } & Partial<ChatFeedback>
+  >(config, `/api/v1/chat/messages/${encodeURIComponent(messageId)}/feedback`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return data.feedback ?? (data as ChatFeedback);
+}
+
+export async function getKbQaProfile(
+  config: ApiConfig,
+  kbId: string,
+): Promise<KbQaProfileResponse> {
+  return requestJson<KbQaProfileResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/qa-profile`,
+  );
+}
+
+export async function listKbFeedback(
+  config: ApiConfig,
+  kbId: string,
+  options: {
+    page?: number;
+    pageSize?: number;
+    status?: ChatGovernanceStatus;
+    rating?: ChatFeedbackRating;
+    q?: string;
+  } = {},
+): Promise<KbFeedbackListResponse> {
+  const params = new URLSearchParams();
+  if (options.page !== undefined) params.set("page", String(options.page));
+  if (options.pageSize !== undefined) {
+    params.set("pageSize", String(options.pageSize));
+  }
+  if (options.status) params.set("status", options.status);
+  if (options.rating) params.set("rating", options.rating);
+  if (options.q?.trim()) params.set("q", options.q.trim());
+  const qs = params.toString();
+  const data = await requestJson<KbFeedbackListResponse | ChatFeedback[]>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/feedback${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return { feedback: data };
+  }
+  return {
+    feedback: data.feedback ?? [],
+    pagination: data.pagination,
+  };
+}
+
+export async function updateKbFeedback(
+  config: ApiConfig,
+  kbId: string,
+  feedbackId: string,
+  input: UpdateChatFeedbackGovernanceInput,
+): Promise<ChatFeedback> {
+  const data = await requestJson<
+    { feedback?: ChatFeedback } & Partial<ChatFeedback>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/feedback/${encodeURIComponent(feedbackId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.feedback ?? (data as ChatFeedback);
 }
 
 export async function listConnectorPlugins(

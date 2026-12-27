@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { KbQaConfigSchema } from "./chat.js";
 
 export const RBAC_ROLES = ["owner", "admin", "editor", "viewer"] as const;
 export const RbacRoleSchema = z.enum(RBAC_ROLES);
@@ -118,6 +119,7 @@ export const KnowledgeBaseSchema = z.object({
   storagePath: z.string().min(1).optional(),
   gitBranch: z.string().min(1).optional(),
   pageCount: z.number().int().nonnegative().optional(),
+  qaConfig: KbQaConfigSchema.optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -134,6 +136,7 @@ export const CreateKnowledgeBaseInputSchema = z.object({
   description: z.string().max(1000).optional(),
   mode: KnowledgeBaseModeSchema.optional(),
   language: z.string().min(1).max(32).optional(),
+  qaConfig: KbQaConfigSchema.optional(),
 });
 export type CreateKnowledgeBaseInput = z.infer<
   typeof CreateKnowledgeBaseInputSchema
@@ -144,6 +147,7 @@ export const UpdateKnowledgeBaseInputSchema = z.object({
   description: z.string().max(1000).optional(),
   mode: KnowledgeBaseModeSchema.optional(),
   language: z.string().min(1).max(32).optional(),
+  qaConfig: KbQaConfigSchema.optional(),
 });
 export type UpdateKnowledgeBaseInput = z.infer<
   typeof UpdateKnowledgeBaseInputSchema
