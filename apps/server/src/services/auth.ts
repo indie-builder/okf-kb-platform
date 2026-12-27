@@ -44,6 +44,12 @@ const AUTH_IP_MAX_ATTEMPTS = 10;
 const LOGIN_LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCKOUT_THRESHOLD = 5;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const LOCAL_DEV_ORIGIN_RE =
+  /^https?:\/\/((?:[a-z0-9-]+\.)*localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu;
+
+export function isLocalDevOrigin(origin: string): boolean {
+  return LOCAL_DEV_ORIGIN_RE.test(origin);
+}
 const ARGON2_OPTIONS = {
   algorithm: "argon2id" as const,
   memoryCost: 65536,
@@ -642,7 +648,11 @@ export class AuthService {
     }
 
     const allowedOrigins = this.buildAllowedCsrfOrigins(request);
-    if (!allowedOrigins.has(candidateOrigin)) {
+    const allowLocalDevWildcard =
+      this.config.nodeEnv.toLowerCase() !== "production" &&
+      this.config.corsOrigins.includes("*") &&
+      isLocalDevOrigin(candidateOrigin);
+    if (!allowedOrigins.has(candidateOrigin) && !allowLocalDevWildcard) {
       throw forbidden("Origin mismatch blocked by CSRF protection.");
     }
   }

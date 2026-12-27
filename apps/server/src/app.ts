@@ -32,6 +32,7 @@ import {
   type AppVariables,
   AuthService,
   createAuthMiddleware,
+  isLocalDevOrigin,
 } from "./services/auth.js";
 import { ChatService } from "./services/chat-service.js";
 import { ClaimsService } from "./services/claims-service.js";
@@ -168,8 +169,6 @@ export async function createServerRuntime(
         "CORS_ORIGINS='*' with AUTH_REQUIRED=true in production disables credentialed cross-origin cookies. Configure explicit CORS_ORIGINS.",
     });
   }
-  const isLocalDevOrigin = (origin: string) =>
-    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu.test(origin);
 
   app.use(
     "*",
@@ -189,6 +188,7 @@ export async function createServerRuntime(
         "X-Request-Id",
         "traceparent",
         "Idempotency-Key",
+        "If-Match",
         "If-None-Match",
         "Accept",
         "Mcp-Session-Id",

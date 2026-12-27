@@ -145,6 +145,12 @@ async function main(): Promise<void> {
       stderr: "inherit",
       env: {
         ...baseEnv,
+        ...(!BYPASS_PORTLESS
+          ? {
+              TRUST_PROXY: baseEnv.TRUST_PROXY ?? "true",
+              CORS_ORIGINS: baseEnv.CORS_ORIGINS ?? `${webUrl},${apiUrl}`,
+            }
+          : {}),
         ...(hasUv ? { DOCREADER_URL: docreaderUrl } : {}),
       },
     }),
