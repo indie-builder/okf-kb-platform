@@ -17,7 +17,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { listPages, listSources, readKbSections, searchKb } from "@/api";
+import {
+  fetchServerCapabilities,
+  listPages,
+  listSources,
+  readKbSections,
+  searchKb,
+} from "@/api";
 import {
   PageHeader,
   PageShell,
@@ -66,6 +72,7 @@ import type {
   KbSearchResult,
   KnowledgeBase,
   OkfPageSummary,
+  ServerCapabilities,
   Workspace,
 } from "@/types";
 import {
@@ -85,6 +92,7 @@ interface KbSearchLabViewProps {
 }
 
 const SEARCH_MODES: Array<{ value: KbSearchMode; label: string }> = [
+  { value: "hybrid", label: "混合检索" },
   { value: "bm25", label: "智能匹配" },
   { value: "exact", label: "精确匹配" },
 ];
@@ -282,10 +290,17 @@ export function KbSearchLabView({
   const [query, setQuery] = useState(() => initialQuery?.trim() ?? "");
   const [executedQuery, setExecutedQuery] = useState("");
   const [searchMode, setSearchMode] = useState<KbSearchMode>("bm25");
+  const [capabilities, setCapabilities] = useState<ServerCapabilities | null>(
+    null,
+  );
   const [resultLimit, setResultLimit] = useState<number>(10);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<KbSearchResult[]>([]);
   const [totalHits, setTotalHits] = useState<number | null>(null);
+  const [lastSearchMeta, setLastSearchMeta] = useState<{
+    hybridUsed: boolean;
+    reranked: boolean;
+  } | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const [pages, setPages] = useState<OkfPageSummary[]>([]);
@@ -311,6 +326,21 @@ export function KbSearchLabView({
   const previewSeqRef = useRef(0);
   const resultsListRef = useRef<HTMLDivElement | null>(null);
   const appliedInitialQueryRef = useRef<string>("");
+  const userChangedModeRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetchServerCapabilities(config).then((cap) => {
+      if (!active) return;
+      setCapabilities(cap);
+      if (cap.hybridSearch && !userChangedModeRef.current) {
+        setSearchMode("hybrid");
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [config]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 960px)");
@@ -331,6 +361,7 @@ export function KbSearchLabView({
     setSearching(false);
     setResults([]);
     setTotalHits(null);
+    setLastSearchMeta(null);
     setExecutedQuery("");
     setSelectedHitKey(null);
     setClaimsExpanded(false);
@@ -469,6 +500,10 @@ export function KbSearchLabView({
         if (seq !== searchSeqRef.current) return;
         setResults(response.results);
         setTotalHits(response.total);
+        setLastSearchMeta({
+          hybridUsed: Boolean(response.hybridUsed),
+          reranked: Boolean(response.reranked),
+        });
         if (response.results.length > 0) {
           void loadSectionPreview(response.results[0], false);
         } else {
@@ -480,6 +515,7 @@ export function KbSearchLabView({
         setSearchError(err instanceof Error ? err.message : "搜索请求失败");
         setResults([]);
         setTotalHits(null);
+        setLastSearchMeta(null);
         setSelectedHitKey(null);
         setPreviewData(null);
       } finally {
@@ -582,12 +618,19 @@ export function KbSearchLabView({
     <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-5 text-[11.5px] font-medium text-[#6B7280]">
         <span>搜索结果</span>
-        <span className="font-mono tabular-nums">
-          {totalHits !== null
-            ? totalHits > results.length
-              ? `${results.length} / ${totalHits} 条`
-              : `${results.length} 条`
-            : ""}
+        <span className="flex items-center gap-1.5 font-mono tabular-nums">
+          {totalHits !== null && (
+            <span>
+              {totalHits > results.length
+                ? `${results.length} / ${totalHits} 条`
+                : `${results.length} 条`}
+            </span>
+          )}
+          {!searching && lastSearchMeta?.hybridUsed && (
+            <span className="font-sans font-normal text-[#6B7280]">
+              {lastSearchMeta.reranked ? "· 混合检索 + 重排" : "· 混合检索"}
+            </span>
+          )}
         </span>
       </div>
 
@@ -906,6 +949,10 @@ export function KbSearchLabView({
   );
 
   const hasExecutedSearch = executedQuery.length > 0;
+  const showHybridFallbackHint =
+    searchMode === "hybrid" &&
+    capabilities !== null &&
+    !capabilities.hybridSearch;
 
   return (
     <PageShell>
@@ -987,7 +1034,8 @@ export function KbSearchLabView({
                 items={SEARCH_MODES}
                 value={searchMode}
                 onValueChange={(val) => {
-                  if (val === "bm25" || val === "exact") {
+                  if (val === "hybrid" || val === "bm25" || val === "exact") {
+                    userChangedModeRef.current = true;
                     setSearchMode(val);
                     if (query.trim()) {
                       void executeSearch(query, { mode: val });
@@ -1040,6 +1088,12 @@ export function KbSearchLabView({
             </div>
           }
         />
+      )}
+
+      {hasExecutedSearch && showHybridFallbackHint && (
+        <div className="shrink-0 border-b border-[#EAECEF] bg-white px-6 py-1.5 text-[12px] text-[#6B7280] max-[860px]:px-4">
+          未配置向量模型，将自动回退词法检索
+        </div>
       )}
 
       {searchError && (
@@ -1095,7 +1149,8 @@ export function KbSearchLabView({
                   items={SEARCH_MODES}
                   value={searchMode}
                   onValueChange={(val) => {
-                    if (val === "bm25" || val === "exact") {
+                    if (val === "hybrid" || val === "bm25" || val === "exact") {
+                      userChangedModeRef.current = true;
                       setSearchMode(val);
                     }
                   }}
@@ -1115,6 +1170,12 @@ export function KbSearchLabView({
                   </SelectContent>
                 </Select>
               </form>
+
+              {showHybridFallbackHint && (
+                <p className="m-0 -mt-3.5 text-[12px] text-[#6B7280]">
+                  未配置向量模型，将自动回退词法检索
+                </p>
+              )}
 
               {starterQueries.length > 0 && (
                 <div className="flex flex-col gap-2">

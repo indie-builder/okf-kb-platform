@@ -1745,6 +1745,54 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: { "202": { description: "Compile job queued" } },
         },
       },
+      "/api/v1/kbs/{kbId}/reindex": {
+        post: {
+          tags: ["Sources & Compile"],
+          summary:
+            "Rebuild KB OKF section index and backfill section & source_chunk vector embeddings (editor+)",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Reindex & embedding backfill summary",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: [
+                      "kbId",
+                      "pageCount",
+                      "sectionCount",
+                      "sourceChunkCount",
+                      "embeddingCount",
+                      "hybridEnabled",
+                      "rerankEnabled",
+                    ],
+                    properties: {
+                      kbId: { type: "string" },
+                      pageCount: { type: "integer" },
+                      sectionCount: { type: "integer" },
+                      sourceChunkCount: { type: "integer" },
+                      embeddingCount: { type: "integer" },
+                      hybridEnabled: { type: "boolean" },
+                      rerankEnabled: { type: "boolean" },
+                      embeddingModel: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
       "/api/v1/kbs/{kbId}/jobs": {
         get: {
           tags: ["Sources & Compile"],

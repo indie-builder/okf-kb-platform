@@ -1861,6 +1861,78 @@ export class SqliteDatabaseStore implements DatabaseStore {
     }));
   }
 
+  async listKbSourceChunks(kbId: string): Promise<IndexedSourceChunkHit[]> {
+    const rows = this.db()
+      .select({
+        chunkId: sourceChunks.id,
+        kbId: sourceChunks.kbId,
+        workspaceId: knowledgeBases.workspaceId,
+        sourceId: sourceChunks.sourceId,
+        sourceName: dataSources.name,
+        sourceUri: dataSources.uri,
+        chunkIndex: sourceChunks.chunkIndex,
+        content: sourceChunks.content,
+      })
+      .from(sourceChunks)
+      .innerJoin(dataSources, eq(dataSources.id, sourceChunks.sourceId))
+      .innerJoin(knowledgeBases, eq(knowledgeBases.id, sourceChunks.kbId))
+      .where(eq(sourceChunks.kbId, kbId))
+      .orderBy(asc(sourceChunks.sourceId), asc(sourceChunks.chunkIndex))
+      .all();
+    return rows.map((row) => ({
+      chunkId: row.chunkId,
+      kbId: row.kbId,
+      workspaceId: row.workspaceId,
+      sourceId: row.sourceId,
+      sourceName: row.sourceName,
+      ...(row.sourceUri ? { sourceUri: row.sourceUri } : {}),
+      chunkIndex: row.chunkIndex,
+      content: row.content,
+      score: 0,
+    }));
+  }
+
+  async getSourceChunksByIds(
+    ids: readonly string[],
+  ): Promise<IndexedSourceChunkHit[]> {
+    if (ids.length === 0) return [];
+    const results: IndexedSourceChunkHit[] = [];
+    const BATCH_SIZE = 100;
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const batch = ids.slice(i, i + BATCH_SIZE);
+      const rows = this.db()
+        .select({
+          chunkId: sourceChunks.id,
+          kbId: sourceChunks.kbId,
+          workspaceId: knowledgeBases.workspaceId,
+          sourceId: sourceChunks.sourceId,
+          sourceName: dataSources.name,
+          sourceUri: dataSources.uri,
+          chunkIndex: sourceChunks.chunkIndex,
+          content: sourceChunks.content,
+        })
+        .from(sourceChunks)
+        .innerJoin(dataSources, eq(dataSources.id, sourceChunks.sourceId))
+        .innerJoin(knowledgeBases, eq(knowledgeBases.id, sourceChunks.kbId))
+        .where(inArray(sourceChunks.id, [...batch]))
+        .all();
+      for (const row of rows) {
+        results.push({
+          chunkId: row.chunkId,
+          kbId: row.kbId,
+          workspaceId: row.workspaceId,
+          sourceId: row.sourceId,
+          sourceName: row.sourceName,
+          ...(row.sourceUri ? { sourceUri: row.sourceUri } : {}),
+          chunkIndex: row.chunkIndex,
+          content: row.content,
+          score: 0,
+        });
+      }
+    }
+    return results;
+  }
+
   async listSourceChunksPaginated(
     kbId: string,
     sourceId: string,

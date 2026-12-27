@@ -1637,6 +1637,355 @@ Deploy docker containers to kubernetes clusters using staged blue-green rollouts
     expect(hybridHits[0]?.page).toBe("architecture/redis-cache.md");
   }, 30_000);
 
+  test("Hybrid retrieval closure: uncompiled source_chunks recall & cleanup, Q&A auto-hybrid, and /reindex RBAC backfill", async () => {
+    const closureDataDir = createTempDir("okfkb-hybrid-closure-e2e-");
+    const closureConfig = loadConfig({
+      NODE_ENV: "production",
+      AUTH_REQUIRED: "true",
+      STORAGE_MODE: "sqlite",
+      SERVER_ROLE: "api",
+      DATA_DIR: closureDataDir,
+      API_KEY_SECRET: PROD_SECRET,
+      TRUST_PROXY: "true",
+      LOG_LEVEL: "error",
+      RATE_LIMIT_RPM: "10000",
+      ANTHROPIC_API_KEY: "",
+      DOCREADER_URL: "",
+      REDIS_URL: "",
+      EMBEDDING_PROVIDER: "local-hash",
+    });
+    const closureRuntime = await createServerRuntime(closureConfig);
+    extraRuntimes.push(closureRuntime);
+    const closureServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: closureRuntime.app.fetch,
+    });
+    extraServers.push(closureServer);
+    const closureBaseUrl = `http://127.0.0.1:${closureServer.port}`;
+    const modelId = closureRuntime.embeddingService.getModelId();
+
+    const setupRes = await httpRequest(closureBaseUrl, "/api/v1/auth/setup", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "10.0.0.19" },
+      body: {
+        email: "closure@coding-agent.test",
+        name: "Closure Owner",
+        password: "ClosurePassword123!",
+        workspaceName: "Closure Workspace",
+      },
+    });
+    expect(setupRes.status).toBe(201);
+    const closureCookie = extractSessionCookie(setupRes.headers);
+
+    const kbRes = await httpRequest(
+      closureBaseUrl,
+      "/api/v1/workspaces/ws-default/kbs",
+      {
+        method: "POST",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          name: "Hybrid Closure KB",
+          description: "End-to-end verification of hybrid retrieval closure",
+          mode: "code",
+          language: "zh-CN",
+        },
+      },
+    );
+    expect(kbRes.status).toBe(201);
+    const closureKbId = String(asRecord(kbRes.json?.kb).id);
+
+    const rawSourceRes = await httpRequest(
+      closureBaseUrl,
+      `/api/v1/kbs/${closureKbId}/sources`,
+      {
+        method: "POST",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          type: "upload",
+          name: "oauth-session-notes.md",
+          filename: "oauth-session-notes.md",
+          mimeType: "text/markdown",
+          content:
+            "# OAuth Session Notes\n\nOAuth token session expiration requires refresh cookie validation and strict login authorization checks.\n",
+        },
+      },
+    );
+    expect(rawSourceRes.status).toBe(201);
+    const rawSourceId = String(asRecord(rawSourceRes.json?.source).id);
+
+    const chunkEmbeddingsBefore = await closureRuntime.db.listKbEmbeddings({
+      kbIds: [closureKbId],
+      model: modelId,
+      targetKind: "source_chunk",
+    });
+    expect(chunkEmbeddingsBefore.length).toBeGreaterThanOrEqual(1);
+    expect(
+      chunkEmbeddingsBefore.every(
+        (row) =>
+          row.targetKind === "source_chunk" &&
+          row.pagePath === `sources/${rawSourceId}`,
+      ),
+    ).toBe(true);
+
+    const chunkOnlySearch = await httpRequest(
+      closureBaseUrl,
+      "/api/v1/search",
+      {
+        method: "POST",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          kbId: closureKbId,
+          query: "鉴权 登录 令牌",
+          mode: "hybrid",
+        },
+      },
+    );
+    expect(chunkOnlySearch.status).toBe(200);
+    expect(chunkOnlySearch.json?.hybridUsed).toBe(true);
+    const chunkOnlyHits = asArray(chunkOnlySearch.json?.results).map(asRecord);
+    expect(chunkOnlyHits.length).toBeGreaterThanOrEqual(1);
+    const recalledChunk = chunkOnlyHits.find(
+      (hit) => hit.kind === "source_chunk" && hit.sourceId === rawSourceId,
+    );
+    expect(recalledChunk).toBeDefined();
+
+    const writeOauthPage = await httpRequest(
+      closureBaseUrl,
+      `/api/v1/kbs/${closureKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          path: "architecture/oauth-session.md",
+          markdown: `---
+type: 架构设计
+title: OAuth Authentication & Session Policy
+description: OAuth login, token issuance, and session expiration rules.
+status: stable
+---
+
+# OAuth Authentication & Session Policy
+
+## Token Expiration
+
+OAuth authorization validates every login token and enforces sliding session expiration windows.
+`,
+          message: "Seed OAuth architecture page",
+        },
+      },
+    );
+    expect(writeOauthPage.status).toBe(200);
+
+    const rankedSearch = await httpRequest(closureBaseUrl, "/api/v1/search", {
+      method: "POST",
+      cookie: closureCookie,
+      origin: closureBaseUrl,
+      body: {
+        kbId: closureKbId,
+        query: "鉴权 登录 令牌",
+        mode: "hybrid",
+      },
+    });
+    expect(rankedSearch.status).toBe(200);
+    expect(rankedSearch.json?.hybridUsed).toBe(true);
+    const rankedHits = asArray(rankedSearch.json?.results).map(asRecord);
+    const okfIdx = rankedHits.findIndex(
+      (hit) =>
+        hit.kind === "section" && hit.page === "architecture/oauth-session.md",
+    );
+    const rawChunkIdx = rankedHits.findIndex(
+      (hit) => hit.kind === "source_chunk" && hit.sourceId === rawSourceId,
+    );
+    expect(okfIdx).toBe(0);
+    expect(rawChunkIdx).toBeGreaterThan(okfIdx);
+    expect(Number(rankedHits[okfIdx]?.score)).toBeGreaterThan(
+      Number(rankedHits[rawChunkIdx]?.score),
+    );
+
+    const deleteSourceRes = await httpRequest(
+      closureBaseUrl,
+      `/api/v1/kbs/${closureKbId}/sources/${rawSourceId}`,
+      {
+        method: "DELETE",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+      },
+    );
+    expect(deleteSourceRes.status).toBe(200);
+
+    const chunkEmbeddingsAfterDelete = await closureRuntime.db.listKbEmbeddings(
+      {
+        kbIds: [closureKbId],
+        model: modelId,
+        targetKind: "source_chunk",
+      },
+    );
+    expect(
+      chunkEmbeddingsAfterDelete.filter(
+        (row) => row.pagePath === `sources/${rawSourceId}`,
+      ),
+    ).toHaveLength(0);
+
+    const writeCachePage = await httpRequest(
+      closureBaseUrl,
+      `/api/v1/kbs/${closureKbId}/pages/content`,
+      {
+        method: "PUT",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          path: "architecture/redis-cache.md",
+          markdown: `---
+type: 架构设计
+title: Redis Cache Layer
+description: Distributed redis cache and TTL eviction policy.
+status: stable
+---
+
+# Redis Cache Layer
+
+## Eviction Policy
+
+Redis cache entries expire using sliding TTL windows and memoized lookups to protect backend storage.
+`,
+          message: "Seed redis cache page",
+        },
+      },
+    );
+    expect(writeCachePage.status).toBe(200);
+
+    const askRes = await httpRequest(closureBaseUrl, "/api/v1/ask", {
+      method: "POST",
+      cookie: closureCookie,
+      origin: closureBaseUrl,
+      body: {
+        kbId: closureKbId,
+        question: "缓存过期策略怎么设计？",
+        stream: false,
+      },
+    });
+    expect(askRes.status).toBe(200);
+    expect(askRes.json?.mode).toBe("extractive-fallback");
+    const askCitations = asArray(askRes.json?.citations).map(asRecord);
+    expect(
+      askCitations.some(
+        (citation) => citation.page === "architecture/redis-cache.md",
+      ),
+    ).toBe(true);
+
+    const extraSourceRes = await httpRequest(
+      closureBaseUrl,
+      `/api/v1/kbs/${closureKbId}/sources`,
+      {
+        method: "POST",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          type: "upload",
+          name: "db-migration-notes.md",
+          filename: "db-migration-notes.md",
+          mimeType: "text/markdown",
+          content:
+            "# Database Migration Notes\n\nPostgreSQL schema migrations run inside transactions before rollout.\n",
+        },
+      },
+    );
+    expect(extraSourceRes.status).toBe(201);
+    const extraSourceId = String(asRecord(extraSourceRes.json?.source).id);
+
+    const viewerKeyRes = await httpRequest(
+      closureBaseUrl,
+      "/api/v1/workspaces/ws-default/api-keys",
+      {
+        method: "POST",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          name: "Viewer Reindex Test Key",
+          role: "viewer",
+          scopes: ["kb:read"],
+        },
+      },
+    );
+    expect(viewerKeyRes.status).toBe(201);
+    const viewerKey = String(viewerKeyRes.json?.secretKey);
+
+    const editorKeyRes = await httpRequest(
+      closureBaseUrl,
+      "/api/v1/workspaces/ws-default/api-keys",
+      {
+        method: "POST",
+        cookie: closureCookie,
+        origin: closureBaseUrl,
+        body: {
+          name: "Editor Reindex Test Key",
+          role: "editor",
+          scopes: ["kb:read", "kb:write"],
+        },
+      },
+    );
+    expect(editorKeyRes.status).toBe(201);
+    const editorKey = String(editorKeyRes.json?.secretKey);
+
+    const viewerReindexRes = await httpRequest(
+      closureBaseUrl,
+      `/api/v1/kbs/${closureKbId}/reindex`,
+      {
+        method: "POST",
+        token: viewerKey,
+      },
+    );
+    expect(viewerReindexRes.status).toBe(403);
+
+    await closureRuntime.db.deleteKbEmbeddingsByPage(
+      closureKbId,
+      "architecture/oauth-session.md",
+    );
+    await closureRuntime.db.deleteKbEmbeddingsByPage(
+      closureKbId,
+      "architecture/redis-cache.md",
+    );
+    await closureRuntime.db.deleteKbEmbeddingsBySource(
+      closureKbId,
+      extraSourceId,
+    );
+    expect(
+      await closureRuntime.db.countKbEmbeddings(closureKbId, modelId),
+    ).toBe(0);
+
+    const editorReindexRes = await httpRequest(
+      closureBaseUrl,
+      `/api/v1/kbs/${closureKbId}/reindex`,
+      {
+        method: "POST",
+        token: editorKey,
+      },
+    );
+    expect(editorReindexRes.status).toBe(200);
+    expect(editorReindexRes.json?.kbId).toBe(closureKbId);
+    expect(Number(editorReindexRes.json?.pageCount)).toBe(2);
+    expect(Number(editorReindexRes.json?.sectionCount)).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(
+      Number(editorReindexRes.json?.sourceChunkCount),
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      Number(editorReindexRes.json?.embeddingCount),
+    ).toBeGreaterThanOrEqual(3);
+    expect(editorReindexRes.json?.hybridEnabled).toBe(true);
+    expect(editorReindexRes.json?.rerankEnabled).toBe(false);
+    expect(editorReindexRes.json?.embeddingModel).toBe(modelId);
+    expect(
+      await closureRuntime.db.countKbEmbeddings(closureKbId, modelId),
+    ).toBe(Number(editorReindexRes.json?.embeddingCount));
+  }, 30_000);
+
   test("Resumable compilation (resumeJobId) and large-repo Git ingestion (>100 files)", async () => {
     const workerDataDir = createTempDir("okfkb-worker-e2e-");
     const workerConfig = loadConfig({
@@ -2136,6 +2485,37 @@ CHECKPOINT_SENTINEL_UNTOUCHED
     expect(
       localHits.some((hit) => hit.page === "architecture/auth-flow.md"),
     ).toBe(true);
+
+    const localHybridFallback = await runOfflineCli(
+      [
+        "search",
+        "--local",
+        bundleDir,
+        "--mode",
+        "hybrid",
+        "HMAC-SHA256",
+        "--json",
+      ],
+      bundleDir,
+    );
+    expect(localHybridFallback.exitCode).toBe(0);
+    expect(localHybridFallback.stderr).toContain("falling back to bm25");
+    const localHybridFallbackJson = JSON.parse(
+      localHybridFallback.stdout,
+    ) as Record<string, unknown>;
+    expect(
+      asArray(localHybridFallbackJson.results)
+        .map(asRecord)
+        .some((hit) => hit.page === "architecture/auth-flow.md"),
+    ).toBe(true);
+
+    const kbHelp = await runOfflineCli(["kb", "--help"], bundleDir);
+    expect(kbHelp.exitCode).toBe(0);
+    expect(kbHelp.stdout).toContain("reindex");
+
+    const searchHelp = await runOfflineCli(["search", "--help"], bundleDir);
+    expect(searchHelp.exitCode).toBe(0);
+    expect(searchHelp.stdout).toContain("bm25|exact|hybrid");
 
     const localContext = await runOfflineCli(
       [

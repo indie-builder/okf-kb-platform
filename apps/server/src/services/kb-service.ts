@@ -2933,17 +2933,20 @@ export class KbService {
     };
 
     await this.db.upsertDataSource(source);
-    await this.db.replaceSourceChunks(
+    const chunkRecords = splitChunks.map((chunk) => ({
+      id: `${sourceId}_chunk_${chunk.chunkIndex}`,
+      sourceId,
+      kbId,
+      chunkIndex: chunk.chunkIndex,
+      content: chunk.content,
+      metadata: chunk.metadata,
+    }));
+    await this.db.replaceSourceChunks(kbId, sourceId, chunkRecords);
+    await this.indexer.syncSourceChunkEmbeddings(
       kbId,
       sourceId,
-      splitChunks.map((chunk) => ({
-        id: `${sourceId}_chunk_${chunk.chunkIndex}`,
-        sourceId,
-        kbId,
-        chunkIndex: chunk.chunkIndex,
-        content: chunk.content,
-        metadata: chunk.metadata,
-      })),
+      source.name,
+      chunkRecords,
     );
 
     await this.invalidatePageClaimsCache(kbId);
@@ -3020,17 +3023,20 @@ export class KbService {
           updatedAt: now,
         };
         await this.db.upsertDataSource(updatedSource);
-        await this.db.replaceSourceChunks(
+        const chunkRecords = splitChunks.map((chunk) => ({
+          id: `${sourceId}_chunk_${chunk.chunkIndex}`,
+          sourceId,
+          kbId,
+          chunkIndex: chunk.chunkIndex,
+          content: chunk.content,
+          metadata: chunk.metadata,
+        }));
+        await this.db.replaceSourceChunks(kbId, sourceId, chunkRecords);
+        await this.indexer.syncSourceChunkEmbeddings(
           kbId,
           sourceId,
-          splitChunks.map((chunk) => ({
-            id: `${sourceId}_chunk_${chunk.chunkIndex}`,
-            sourceId,
-            kbId,
-            chunkIndex: chunk.chunkIndex,
-            content: chunk.content,
-            metadata: chunk.metadata,
-          })),
+          updatedSource.name,
+          chunkRecords,
         );
       } catch (error) {
         updatedSource = {
@@ -3089,6 +3095,7 @@ export class KbService {
     const { kb } = resolved;
     const deleted = await this.db.deleteDataSource(kbId, sourceId);
     if (!deleted) throw notFound(`Data source "${sourceId}" not found.`);
+    await this.indexer.deleteSourceChunkEmbeddings(kbId, sourceId);
     await this.storageManager.deleteSourceDocument(kbId, sourceId);
     await this.invalidatePageClaimsCache(kbId);
     await this.recordAudit(
@@ -3100,6 +3107,83 @@ export class KbService {
       { kbId },
       resolved,
     );
+  }
+
+  async reindexKnowledgeBase(
+    auth: AuthActor,
+    kbId: string,
+  ): Promise<{
+    kbId: string;
+    pageCount: number;
+    sectionCount: number;
+    sourceChunkCount: number;
+    embeddingCount: number;
+    hybridEnabled: boolean;
+    rerankEnabled: boolean;
+    embeddingModel?: string;
+  }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const storage = await this.storageManager.initializeKbStorage(kb.id);
+
+    const { pageCount, sectionCount } = await this.indexer.reindexKnowledgeBase(
+      kb,
+      storage,
+    );
+    const { sourceChunkCount } =
+      await this.indexer.reindexSourceChunkEmbeddings(kb.id);
+
+    const hybridEnabled = this.embeddingService.isEnabled();
+    const rerankEnabled = this.embeddingService.isRerankEnabled();
+    const embeddingModel = hybridEnabled
+      ? this.embeddingService.getModelId()
+      : undefined;
+    const embeddingCount = embeddingModel
+      ? await this.db.countKbEmbeddings(kb.id, embeddingModel)
+      : 0;
+
+    const headSha = await storage.getHeadSha();
+    if (headSha) {
+      this.storageManager.setHeadSha(kb.id, headSha);
+    }
+
+    const now = new Date().toISOString();
+    const updatedAt =
+      now === kb.updatedAt ? new Date(Date.parse(now) + 1).toISOString() : now;
+    await this.db.updateKnowledgeBase(kb.id, {
+      pageCount,
+      updatedAt,
+    });
+    await this.invalidatePageClaimsCache(kb.id);
+
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "kb.reindex",
+      "knowledge_base",
+      kb.id,
+      {
+        pageCount,
+        sectionCount,
+        sourceChunkCount,
+        embeddingCount,
+        hybridEnabled,
+        rerankEnabled,
+        ...(embeddingModel ? { embeddingModel } : {}),
+      },
+      resolved,
+    );
+
+    return {
+      kbId: kb.id,
+      pageCount,
+      sectionCount,
+      sourceChunkCount,
+      embeddingCount,
+      hybridEnabled,
+      rerankEnabled,
+      ...(embeddingModel ? { embeddingModel } : {}),
+    };
   }
 
   async triggerCompile(
@@ -5414,7 +5498,7 @@ export class KbService {
             query: input.query,
             paths: input.paths,
             limit: input.limit,
-            mode: "bm25",
+            mode: this.embeddingService.isEnabled() ? "hybrid" : "bm25",
           }),
           this.validateRetrievalScope(auth, targetScope),
         ]);

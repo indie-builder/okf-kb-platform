@@ -43,6 +43,7 @@ import type {
   KbProposalStatus,
   KbQaProfileResponse,
   KbReadResponse,
+  KbReindexResult,
   KbSearchMode,
   KbSearchResponse,
   KnowledgeBase,
@@ -60,6 +61,7 @@ import type {
   RegisterInput,
   RegisterResponse,
   ReviewProposalInput,
+  ServerCapabilities,
   SessionInfo,
   SetupInput,
   SetupResponse,
@@ -517,6 +519,29 @@ export async function getHealthReady(
     traceId: info.traceId,
     details: info.details,
   });
+}
+
+export async function fetchServerCapabilities(
+  config: ApiConfig,
+): Promise<ServerCapabilities> {
+  return getHealthReady(config)
+    .then((ready): ServerCapabilities => {
+      const cap = ready.capabilities;
+      if (!cap) {
+        return { hybridSearch: false, rerank: false };
+      }
+      return {
+        hybridSearch: Boolean(cap.hybridSearch),
+        rerank: Boolean(cap.rerank),
+        ...(typeof cap.embeddingModel === "string" && cap.embeddingModel
+          ? { embeddingModel: cap.embeddingModel }
+          : {}),
+      };
+    })
+    .catch((): ServerCapabilities => ({
+      hybridSearch: false,
+      rerank: false,
+    }));
 }
 
 export async function getAuthStatus(config: ApiConfig): Promise<AuthStatus> {
@@ -996,6 +1021,19 @@ export async function deleteKb(config: ApiConfig, kbId: string): Promise<void> {
     config,
     `/api/v1/kbs/${encodeURIComponent(kbId)}`,
     { method: "DELETE" },
+  );
+}
+
+export async function reindexKnowledgeBase(
+  config: ApiConfig,
+  kbId: string,
+): Promise<KbReindexResult> {
+  return requestJson<KbReindexResult>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/reindex`,
+    {
+      method: "POST",
+    },
   );
 }
 

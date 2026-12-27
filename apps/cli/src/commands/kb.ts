@@ -32,6 +32,7 @@ Subcommands:
                                                   List OKF pages in a KB
   claims [--kb <kbId>]                            Inspect grounded claims & drift issues
   graph [--kb <kbId>]                             Show knowledge graph summary
+  reindex [kbId] [--kb <kbId>]                    Rebuild search index & vector embeddings
 
 Options:
   --page <n>                                      Page number (1-based)
@@ -461,6 +462,43 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
         `\n${formatTable(["PATH", "TYPE", "TITLE"], rows)}\n`,
       );
     }
+    return;
+  }
+
+  if (sub === "reindex") {
+    const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      json: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    });
+    if (parsed.booleans.help) {
+      process.stdout.write(`${KB_USAGE}\n`);
+      return;
+    }
+
+    const config = await loadConfig();
+    const kbId = resolveKbId(
+      parsed.positionals[0] ?? parsed.strings.kb,
+      config,
+    );
+    const client = new OkfKbClient(config);
+    const result = await client.reindexKb(kbId);
+
+    if (parsed.booleans.json) {
+      printJson(result);
+      return;
+    }
+
+    const hybridStatus = result.hybridEnabled
+      ? result.embeddingModel
+        ? `enabled (${result.embeddingModel})`
+        : "enabled"
+      : "disabled";
+    const rerankStatus = result.rerankEnabled ? "enabled" : "disabled";
+    process.stdout.write(
+      `Reindexed KB ${result.kbId}: ${result.pageCount} page(s), ${result.sectionCount} section(s), ${result.sourceChunkCount} source chunk(s), ${result.embeddingCount} embedding(s)\n` +
+        `Hybrid search: ${hybridStatus} | Rerank: ${rerankStatus}\n`,
+    );
     return;
   }
 

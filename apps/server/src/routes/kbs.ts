@@ -549,6 +549,14 @@ export function createKbRoutes(kbService: KbService) {
     return c.json({ job }, 202);
   });
 
+  routes.post("/kbs/:kbId/reindex", async (c) => {
+    const result = await kbService.reindexKnowledgeBase(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+    );
+    return c.json(result);
+  });
+
   routes.get("/kbs/:kbId/jobs", async (c) => {
     const query = parsePaginationQuery(c.req.url, {
       pageSize: 20,

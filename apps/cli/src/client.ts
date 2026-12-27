@@ -107,6 +107,16 @@ const HealthCheckStatusSchema = z.looseObject({
 
 export type HealthCheckStatus = z.infer<typeof HealthCheckStatusSchema>;
 
+const HealthReadyCapabilitiesSchema = z.object({
+  hybridSearch: z.boolean(),
+  rerank: z.boolean(),
+  embeddingModel: z.string().optional(),
+});
+
+export type HealthReadyCapabilities = z.infer<
+  typeof HealthReadyCapabilitiesSchema
+>;
+
 const HealthReadyResponseSchema = z.looseObject({
   status: z.enum(["ok", "degraded"]),
   runtime: z.string().optional(),
@@ -119,9 +129,23 @@ const HealthReadyResponseSchema = z.looseObject({
     docreader: HealthCheckStatusSchema,
     objectStore: HealthCheckStatusSchema.optional(),
   }),
+  capabilities: HealthReadyCapabilitiesSchema.optional(),
 });
 
 export type HealthReadyResponse = z.infer<typeof HealthReadyResponseSchema>;
+
+const KbReindexResultSchema = z.object({
+  kbId: z.string().min(1),
+  pageCount: z.number().int().nonnegative(),
+  sectionCount: z.number().int().nonnegative(),
+  sourceChunkCount: z.number().int().nonnegative(),
+  embeddingCount: z.number().int().nonnegative(),
+  hybridEnabled: z.boolean(),
+  rerankEnabled: z.boolean(),
+  embeddingModel: z.string().optional(),
+});
+
+export type KbReindexResult = z.infer<typeof KbReindexResultSchema>;
 
 const PaginationMetaSchema = z.object({
   page: z.number().int().positive(),
@@ -1139,6 +1163,18 @@ export class OkfKbClient {
       `/api/v1/kbs/${encodeURIComponent(kbId)}`,
       DeletedEnvelopeSchema,
       { method: "DELETE" },
+    );
+  }
+
+  async reindexKb(kbId: string): Promise<KbReindexResult> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/reindex`,
+      KbReindexResultSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      },
     );
   }
 

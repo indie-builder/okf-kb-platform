@@ -289,6 +289,23 @@ export interface HealthCheckStatus {
   detail?: string;
 }
 
+export interface ServerCapabilities {
+  hybridSearch: boolean;
+  rerank: boolean;
+  embeddingModel?: string;
+}
+
+export interface KbReindexResult {
+  kbId: string;
+  pageCount: number;
+  sectionCount: number;
+  sourceChunkCount: number;
+  embeddingCount: number;
+  hybridEnabled: boolean;
+  rerankEnabled: boolean;
+  embeddingModel?: string;
+}
+
 export interface HealthReadyResponse {
   status: "ok" | "degraded";
   runtime?: string;
@@ -301,6 +318,7 @@ export interface HealthReadyResponse {
     docreader?: HealthCheckStatus;
     objectStore?: HealthCheckStatus;
   };
+  capabilities?: ServerCapabilities;
 }
 
 export interface KbStats {

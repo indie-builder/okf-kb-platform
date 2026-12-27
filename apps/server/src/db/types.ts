@@ -467,6 +467,10 @@ export interface DatabaseStore {
     kbId: string,
     sourceId: string,
   ): Promise<SourceChunkRecord[]>;
+  listKbSourceChunks(kbId: string): Promise<IndexedSourceChunkHit[]>;
+  getSourceChunksByIds(
+    ids: readonly string[],
+  ): Promise<IndexedSourceChunkHit[]>;
   listSourceChunksPaginated(
     kbId: string,
     sourceId: string,

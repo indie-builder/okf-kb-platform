@@ -48,7 +48,7 @@ Commands:
   workspace  list | create <name> | use <wsId> | api-key <list|create|revoke>
   api-key    list | create <name> | revoke <keyId>
              Manage workspace API keys
-  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph
+  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | reindex [kbId]
   source     list | sync <sourceId> | chunks <sourceId> | delete <sourceId>
              Manage knowledge base data sources
   page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path>
@@ -61,7 +61,7 @@ Commands:
              Upload file(s) or a directory as KB sources (optionally compile & wait)
   compile    [status <jobId> | jobs] [--kb <kbId>] [--mode init|update] [--compiler-mode ...] [--wait]
              Trigger OKF wiki compilation or inspect compile jobs
-  search     <query> [--local <dir>] [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
+  search     <query> [--local <dir>] [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode bm25|exact|hybrid] [--json]
   read       <page> [--section <anchor>] [--kb <kbId>] [--provenance] [--json]
              Read a full page or exact H2 sections (also supports <page>#<anchor>)
   context    [query] [--local <dir>] [--kb <kbId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]

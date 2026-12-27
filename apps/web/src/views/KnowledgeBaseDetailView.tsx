@@ -17,7 +17,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { deleteKb, exportOkf, updateKb } from "@/api";
+import { deleteKb, exportOkf, reindexKnowledgeBase, updateKb } from "@/api";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import {
   PageHeader,
@@ -299,6 +299,7 @@ export function KnowledgeBaseDetailView({
   const { hasPermission } = usePermissions(kb.workspaceId);
   const canUpdateKb = hasPermission("kb:update");
   const canDeleteKb = hasPermission("kb:delete");
+  const canWritePages = hasPermission("page:write");
 
   const [editName, setEditName] = useState(kb.name);
   const [editDesc, setEditDesc] = useState(kb.description ?? "");
@@ -335,6 +336,8 @@ export function KnowledgeBaseDetailView({
   );
   const [advancedQaOpen, setAdvancedQaOpen] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexSummary, setReindexSummary] = useState<string | null>(null);
   const [copiedKbId, setCopiedKbId] = useState(false);
   const [pendingLeaveView, setPendingLeaveView] = useState<KbSubView | null>(
     null,
@@ -363,6 +366,7 @@ export function KnowledgeBaseDetailView({
   useEffect(() => {
     resetDraftToKb(kb);
     setPendingLeaveView(null);
+    setReindexSummary(null);
   }, [kb, resetDraftToKb]);
 
   const draftQaConfig = buildNormalizedQaConfig({
@@ -511,6 +515,23 @@ export function KnowledgeBaseDetailView({
       await onKbDeleted();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "删除知识库失败", "error");
+    }
+  };
+
+  const handleReindex = async () => {
+    if (!canWritePages || reindexing) return;
+    setReindexing(true);
+    try {
+      const res = await reindexKnowledgeBase(config, kb.id);
+      const summary = res.hybridEnabled
+        ? `已重建 ${res.sectionCount} 个章节索引与 ${res.embeddingCount} 条向量`
+        : `已重建 ${res.pageCount} 篇文档、${res.sectionCount} 个章节索引`;
+      setReindexSummary(summary);
+      onNotify(summary, "success");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "重建索引失败", "error");
+    } finally {
+      setReindexing(false);
     }
   };
 
@@ -831,6 +852,30 @@ export function KnowledgeBaseDetailView({
                 aria-label="稳定文档主干保护"
               />
             </PageSettingRow>
+
+            {canWritePages && (
+              <PageSettingRow
+                label="检索与向量索引"
+                description="重建全部 OKF 章节与原文的检索及向量索引（开启或切换向量模型后执行）"
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={reindexing}
+                    onClick={() => void handleReindex()}
+                  >
+                    {reindexing ? "重建中…" : "重建索引"}
+                  </Button>
+                  {reindexSummary && (
+                    <span className="text-[12px] text-[#6B7280]">
+                      {reindexSummary}
+                    </span>
+                  )}
+                </div>
+              </PageSettingRow>
+            )}
           </PageSettingSection>
 
           <PageSettingSection title="问答配置">

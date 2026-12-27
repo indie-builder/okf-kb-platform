@@ -16,6 +16,7 @@ import {
 import type {
   DatabaseStore,
   IndexedSectionHit,
+  IndexedSourceChunkHit,
   KbEmbeddingRecord,
   SectionIndexEntry,
 } from "../db/types.js";
@@ -87,6 +88,35 @@ function makeSectionEmbeddingId(
     .digest("hex")
     .slice(0, 32);
   return `emb_${digest}`;
+}
+
+export function hashSourceChunkContent(
+  sourceName: string,
+  content: string,
+): string {
+  return new Bun.CryptoHasher("sha256")
+    .update(`${sourceName}\0${content}`)
+    .digest("hex");
+}
+
+function makeSourceChunkEmbeddingId(
+  kbId: string,
+  chunkId: string,
+  model: string,
+): string {
+  const digest = new Bun.CryptoHasher("sha256")
+    .update(`${kbId}\0source_chunk\0${chunkId}\0${model}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `emb_${digest}`;
+}
+
+function buildSourceChunkEmbeddingText(
+  sourceName: string,
+  content: string,
+): string {
+  const parts = sourceName ? [sourceName, content] : [content];
+  return parts.join("\n\n").slice(0, 8000);
 }
 
 function buildSectionEmbeddingText(entry: SectionIndexEntry): string {
@@ -175,6 +205,234 @@ export class SectionIndexer {
     const normalizedPage = pagePath.replace(/^\/+/u, "");
     await this.db.deletePageSections(kbId, normalizedPage);
     await this.db.deleteKbEmbeddingsByPage(kbId, normalizedPage);
+  }
+
+  async syncSourceChunkEmbeddings(
+    kbId: string,
+    sourceId: string,
+    sourceName: string,
+    chunks: ReadonlyArray<{
+      id: string;
+      chunkIndex: number;
+      content: string;
+      contentHash?: string;
+    }>,
+  ): Promise<number> {
+    const embedder = this.embeddingService;
+    if (!embedder?.isEnabled()) return 0;
+
+    try {
+      const pagePath = `sources/${sourceId}`;
+      if (chunks.length === 0) {
+        await this.db.deleteKbEmbeddingsBySource(kbId, sourceId);
+        return 0;
+      }
+
+      const model = embedder.getModelId();
+      const existingAll = await this.db.listKbEmbeddings({
+        kbIds: [kbId],
+        model,
+        targetKind: "source_chunk",
+      });
+      const existingSourceRows = existingAll.filter(
+        (row) => row.pagePath === pagePath,
+      );
+      const existingByTargetId = new Map(
+        existingSourceRows.map((row) => [row.targetId, row]),
+      );
+
+      const resolvedChunks = chunks.map((chunk) => ({
+        id: chunk.id,
+        sourceId,
+        sourceName,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        pagePath,
+        sectionAnchor: `chunk-${chunk.chunkIndex}`,
+        contentHash:
+          chunk.contentHash ??
+          hashSourceChunkContent(sourceName, chunk.content),
+      }));
+
+      const nextTargetIds = new Set(resolvedChunks.map((chunk) => chunk.id));
+      const hasRemovedChunks = existingSourceRows.some(
+        (row) => !nextTargetIds.has(row.targetId),
+      );
+      const changedChunks = resolvedChunks.filter((chunk) => {
+        const current = existingByTargetId.get(chunk.id);
+        return (
+          !current ||
+          current.contentHash !== chunk.contentHash ||
+          current.sectionAnchor !== chunk.sectionAnchor
+        );
+      });
+
+      if (!hasRemovedChunks && changedChunks.length === 0) {
+        return existingSourceRows.length;
+      }
+
+      const newlyEmbedded = await this.embedSourceChunkEntries(
+        kbId,
+        model,
+        changedChunks,
+      );
+      const changedIds = new Set(changedChunks.map((chunk) => chunk.id));
+      const keptUnchanged = existingSourceRows.filter(
+        (row) =>
+          nextTargetIds.has(row.targetId) && !changedIds.has(row.targetId),
+      );
+
+      if (hasRemovedChunks) {
+        await this.db.deleteKbEmbeddingsBySource(kbId, sourceId);
+        await this.db.upsertKbEmbeddingsBatch([
+          ...keptUnchanged,
+          ...newlyEmbedded,
+        ]);
+      } else {
+        await this.db.upsertKbEmbeddingsBatch(newlyEmbedded);
+      }
+
+      return keptUnchanged.length + newlyEmbedded.length;
+    } catch (error) {
+      this.logger?.warn("embedding_source_chunk_sync_failed", {
+        kbId,
+        sourceId,
+        error: errorMessage(error),
+      });
+      return 0;
+    }
+  }
+
+  async deleteSourceChunkEmbeddings(
+    kbId: string,
+    sourceId: string,
+  ): Promise<void> {
+    await this.db.deleteKbEmbeddingsBySource(kbId, sourceId);
+  }
+
+  async reindexSourceChunkEmbeddings(
+    kbId: string,
+  ): Promise<{ sourceChunkCount: number; embeddingCount: number }> {
+    const allChunks = await this.db.listKbSourceChunks(kbId);
+    const embedder = this.embeddingService;
+    if (!embedder?.isEnabled()) {
+      return { sourceChunkCount: allChunks.length, embeddingCount: 0 };
+    }
+
+    try {
+      const model = embedder.getModelId();
+      const existingRows = await this.db.listKbEmbeddings({
+        kbIds: [kbId],
+        model,
+        targetKind: "source_chunk",
+      });
+
+      const existingByTargetId = new Map<string, KbEmbeddingRecord>();
+      const existingByPage = new Map<string, KbEmbeddingRecord[]>();
+      for (const row of existingRows) {
+        existingByTargetId.set(row.targetId, row);
+        const list = existingByPage.get(row.pagePath) ?? [];
+        list.push(row);
+        existingByPage.set(row.pagePath, list);
+      }
+
+      const resolvedChunks = allChunks.map((chunk) => ({
+        id: chunk.chunkId,
+        sourceId: chunk.sourceId,
+        sourceName: chunk.sourceName,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        pagePath: `sources/${chunk.sourceId}`,
+        sectionAnchor: `chunk-${chunk.chunkIndex}`,
+        contentHash: hashSourceChunkContent(chunk.sourceName, chunk.content),
+      }));
+
+      const nextTargetIdsByPage = new Map<string, Set<string>>();
+      for (const chunk of resolvedChunks) {
+        const set =
+          nextTargetIdsByPage.get(chunk.pagePath) ?? new Set<string>();
+        set.add(chunk.id);
+        nextTargetIdsByPage.set(chunk.pagePath, set);
+      }
+
+      const pagesToReset = new Set<string>();
+      for (const [pagePath, rows] of existingByPage) {
+        const nextIds = nextTargetIdsByPage.get(pagePath);
+        if (!nextIds) {
+          if (pagePath.startsWith("sources/")) {
+            await this.db.deleteKbEmbeddingsBySource(
+              kbId,
+              pagePath.slice("sources/".length),
+            );
+          } else {
+            await this.db.deleteKbEmbeddingsByPage(kbId, pagePath);
+          }
+          continue;
+        }
+        if (rows.some((row) => !nextIds.has(row.targetId))) {
+          pagesToReset.add(pagePath);
+        }
+      }
+
+      const changedChunks = resolvedChunks.filter((chunk) => {
+        const current = existingByTargetId.get(chunk.id);
+        return (
+          !current ||
+          current.contentHash !== chunk.contentHash ||
+          current.pagePath !== chunk.pagePath ||
+          current.sectionAnchor !== chunk.sectionAnchor
+        );
+      });
+
+      if (pagesToReset.size === 0 && changedChunks.length === 0) {
+        return {
+          sourceChunkCount: allChunks.length,
+          embeddingCount: resolvedChunks.length,
+        };
+      }
+
+      const newlyEmbedded = await this.embedSourceChunkEntries(
+        kbId,
+        model,
+        changedChunks,
+      );
+      const changedIds = new Set(changedChunks.map((chunk) => chunk.id));
+
+      const keptFromResetPages: KbEmbeddingRecord[] = [];
+      for (const pagePath of pagesToReset) {
+        if (pagePath.startsWith("sources/")) {
+          await this.db.deleteKbEmbeddingsBySource(
+            kbId,
+            pagePath.slice("sources/".length),
+          );
+        } else {
+          await this.db.deleteKbEmbeddingsByPage(kbId, pagePath);
+        }
+        const nextIds = nextTargetIdsByPage.get(pagePath);
+        for (const row of existingByPage.get(pagePath) ?? []) {
+          if (nextIds?.has(row.targetId) && !changedIds.has(row.targetId)) {
+            keptFromResetPages.push(row);
+          }
+        }
+      }
+
+      await this.db.upsertKbEmbeddingsBatch([
+        ...keptFromResetPages,
+        ...newlyEmbedded,
+      ]);
+
+      const keptUnchangedCount = resolvedChunks.length - changedChunks.length;
+      return {
+        sourceChunkCount: allChunks.length,
+        embeddingCount: keptUnchangedCount + newlyEmbedded.length,
+      };
+    } catch (error) {
+      this.logger?.warn("embedding_kb_source_chunks_sync_failed", {
+        kbId,
+        error: errorMessage(error),
+      });
+      return { sourceChunkCount: allChunks.length, embeddingCount: 0 };
+    }
   }
 
   private async syncPageEmbeddingsBestEffort(
@@ -363,6 +621,47 @@ export class SectionIndexer {
           model,
           dimensions: vec.length,
           contentHash: entry.contentHash ?? "",
+          vectorBlob: encodeVector(vec),
+          updatedAt: now,
+        },
+      ];
+    });
+  }
+
+  private async embedSourceChunkEntries(
+    kbId: string,
+    model: string,
+    chunks: ReadonlyArray<{
+      id: string;
+      sourceName: string;
+      pagePath: string;
+      sectionAnchor: string;
+      content: string;
+      contentHash: string;
+    }>,
+  ): Promise<KbEmbeddingRecord[]> {
+    const embedder = this.embeddingService;
+    if (!embedder || chunks.length === 0) return [];
+    const texts = chunks.map((chunk) =>
+      buildSourceChunkEmbeddingText(chunk.sourceName, chunk.content),
+    );
+    const vectors = await embedder.embedTexts(texts);
+    const now = new Date().toISOString();
+
+    return chunks.flatMap((chunk, idx): KbEmbeddingRecord[] => {
+      const vec = vectors[idx];
+      if (!vec || vec.length === 0) return [];
+      return [
+        {
+          id: makeSourceChunkEmbeddingId(kbId, chunk.id, model),
+          kbId,
+          targetKind: "source_chunk",
+          targetId: chunk.id,
+          pagePath: chunk.pagePath,
+          sectionAnchor: chunk.sectionAnchor,
+          model,
+          dimensions: vec.length,
+          contentHash: chunk.contentHash,
           vectorBlob: encodeVector(vec),
           updatedAt: now,
         },
@@ -577,7 +876,14 @@ export class SectionIndexer {
     }
 
     const results = this.mapSectionHits(finalHits, terms, input.kbNameById);
-    await this.appendFallbackSourceChunks(results, input, limit, terms, "bm25");
+    await this.appendFallbackSourceChunks(
+      results,
+      input,
+      limit,
+      terms,
+      "hybrid",
+      queryVec,
+    );
 
     return {
       results,
@@ -628,6 +934,7 @@ export class SectionIndexer {
     limit: number,
     terms: string[],
     mode: KbSearchMode,
+    queryVec?: Float32Array,
   ): Promise<void> {
     if (results.length >= limit) return;
 
@@ -638,14 +945,82 @@ export class SectionIndexer {
       }
     }
     const remaining = limit - results.length;
-    const chunkHits = await this.db.searchSourceChunks({
+    const useHybrid =
+      mode === "hybrid" &&
+      Boolean(this.embeddingService?.isEnabled()) &&
+      Boolean(queryVec);
+    const poolLimit = useHybrid ? Math.max(remaining * 3, 20) : remaining * 2;
+    const lexicalChunks = await this.db.searchSourceChunks({
       workspaceId: input.workspaceId,
       kbIds: input.kbIds,
       query: input.query,
       terms,
-      limit: remaining * 2,
-      mode,
+      limit: poolLimit,
+      mode: mode === "hybrid" ? "bm25" : mode,
     });
+
+    let chunkHits: IndexedSourceChunkHit[] = lexicalChunks;
+    if (useHybrid && queryVec && this.embeddingService) {
+      const candidateKbIds = input.kbIds ?? [];
+      const chunkEmbeddings =
+        candidateKbIds.length > 0
+          ? await this.db.listKbEmbeddings({
+              kbIds: candidateKbIds,
+              model: this.embeddingService.getModelId(),
+              targetKind: "source_chunk",
+            })
+          : [];
+
+      const scoredEmbeddings = chunkEmbeddings
+        .map((record) => ({
+          record,
+          similarity: cosineSimilarity(
+            queryVec,
+            decodeVector(record.vectorBlob),
+          ),
+        }))
+        .filter((entry) => entry.similarity > 0)
+        .sort((left, right) => right.similarity - left.similarity)
+        .slice(0, poolLimit);
+
+      let vectorChunks: IndexedSourceChunkHit[] = [];
+      if (scoredEmbeddings.length > 0) {
+        const resolvedChunks = await this.db.getSourceChunksByIds(
+          scoredEmbeddings.map(({ record }) => record.targetId),
+        );
+        const chunkById = new Map(
+          resolvedChunks.map((row) => [row.chunkId, row]),
+        );
+        vectorChunks = scoredEmbeddings.flatMap(
+          ({ record, similarity }): IndexedSourceChunkHit[] => {
+            const hit = chunkById.get(record.targetId);
+            if (!hit) return [];
+            if (input.workspaceId && hit.workspaceId !== input.workspaceId) {
+              return [];
+            }
+            return [{ ...hit, score: similarity }];
+          },
+        );
+      }
+
+      const fused = reciprocalRankFusion<IndexedSourceChunkHit>(
+        [
+          lexicalChunks.map((chunk) => ({
+            key: chunk.chunkId,
+            item: chunk,
+          })),
+          vectorChunks.map((chunk) => ({
+            key: chunk.chunkId,
+            item: chunk,
+          })),
+        ],
+        60,
+      );
+      chunkHits = fused.map((entry) => ({
+        ...entry.item,
+        score: entry.score,
+      }));
+    }
 
     const uncoveredChunks = chunkHits
       .filter((chunk) => {
