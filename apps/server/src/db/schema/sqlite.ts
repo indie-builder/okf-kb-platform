@@ -137,6 +137,7 @@ export const knowledgeBases = sqliteTable(
     gitBranch: text("git_branch"),
     pageCount: integer("page_count").notNull().default(0),
     qaConfigJson: text("qa_config_json"),
+    protectStablePages: integer("protect_stable_pages").notNull().default(0),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -483,6 +484,47 @@ export const chatFeedback = sqliteTable(
   ],
 );
 
+export const kbProposals = sqliteTable(
+  "kb_proposals",
+  {
+    id: text("id").primaryKey(),
+    kbId: text("kb_id")
+      .notNull()
+      .references(() => knowledgeBases.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    title: text("title").notNull(),
+    summary: text("summary").notNull().default(""),
+    status: text("status").notNull().default("open"),
+    baseVersionHash: text("base_version_hash"),
+    proposedMarkdown: text("proposed_markdown").notNull(),
+    diffText: text("diff_text").notNull().default(""),
+    lintWarningsJson: text("lint_warnings_json").notNull().default("[]"),
+    claimOpsJson: text("claim_ops_json"),
+    preflightSummaryJson: text("preflight_summary_json"),
+    proposerUserId: text("proposer_user_id"),
+    proposerEmail: text("proposer_email"),
+    proposerKeyId: text("proposer_key_id"),
+    proposerKind: text("proposer_kind").notNull(),
+    reviewerUserId: text("reviewer_user_id"),
+    reviewerEmail: text("reviewer_email"),
+    reviewNote: text("review_note"),
+    appliedCommitSha: text("applied_commit_sha"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    reviewedAt: text("reviewed_at"),
+  },
+  (table) => [
+    index("idx_kb_proposals_kb_status_created").on(
+      table.kbId,
+      table.status,
+      table.createdAt,
+    ),
+  ],
+);
+
 export const sqliteSchema = {
   workspaces,
   users,
@@ -504,4 +546,5 @@ export const sqliteSchema = {
   chatSessions,
   chatMessages,
   chatFeedback,
+  kbProposals,
 };

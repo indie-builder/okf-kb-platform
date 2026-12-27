@@ -43,6 +43,7 @@ import {
   getHealthReady,
   listJobs,
   listKbFeedback,
+  listKbProposals,
   listKbs,
   listPages,
   listSources,
@@ -119,6 +120,7 @@ import type {
   HealthReadyResponse,
   KbClaimsResponse,
   KbFeedbackListResponse,
+  KbProposalListResponse,
   KnowledgeBase,
   KnowledgeBaseMode,
   OkfPageSummary,
@@ -227,6 +229,7 @@ interface ActiveKbMeta {
   sourceCount: number;
   driftCount: number;
   openFeedbackCount: number;
+  openProposalCount: number;
   hasActiveJob: boolean;
 }
 
@@ -235,6 +238,7 @@ const EMPTY_KB_META: ActiveKbMeta = {
   sourceCount: 0,
   driftCount: 0,
   openFeedbackCount: 0,
+  openProposalCount: 0,
   hasActiveJob: false,
 };
 
@@ -570,7 +574,7 @@ function AppContent({
     }
     let cancelled = false;
     const loadKbMeta = async () => {
-      const [pages, sources, claims, jobs, openFb, triagedFb] =
+      const [pages, sources, claims, jobs, openFb, triagedFb, openProposals] =
         await Promise.all([
           listPages(config, activeKbId).catch((): OkfPageSummary[] => []),
           listSources(config, activeKbId).catch((): DataSource[] => []),
@@ -595,16 +599,26 @@ function AppContent({
                 pageSize: 1,
               }).catch((): KbFeedbackListResponse => ({ feedback: [] }))
             : Promise.resolve<KbFeedbackListResponse>({ feedback: [] }),
+          listKbProposals(config, activeKbId, {
+            status: "open",
+            page: 1,
+            pageSize: 1,
+          }).catch((): KbProposalListResponse => ({ items: [], openCount: 0 })),
         ]);
       if (cancelled) return;
       const openFeedbackCount =
         (openFb.pagination?.total ?? openFb.feedback.length) +
         (triagedFb.pagination?.total ?? triagedFb.feedback.length);
+      const openProposalCount =
+        openProposals.openCount ??
+        openProposals.pagination?.total ??
+        openProposals.items.length;
       setKbMeta({
         pageCount: pages.length,
         sourceCount: sources.length,
         driftCount: claims.issues?.length ?? 0,
         openFeedbackCount,
+        openProposalCount,
         hasActiveJob: jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status)),
       });
     };
@@ -1243,7 +1257,8 @@ function AppContent({
     (group) => group.items.length > 0,
   );
 
-  const qualityIssueCount = kbMeta.driftCount + kbMeta.openFeedbackCount;
+  const qualityIssueCount =
+    kbMeta.driftCount + kbMeta.openFeedbackCount + kbMeta.openProposalCount;
 
   const allKbNavGroups: Array<{
     label: string;
@@ -2221,6 +2236,13 @@ function AppContent({
                           prev.openFeedbackCount === count
                             ? prev
                             : { ...prev, openFeedbackCount: count },
+                        )
+                      }
+                      onOpenProposalCountChange={(count) =>
+                        setKbMeta((prev) =>
+                          prev.openProposalCount === count
+                            ? prev
+                            : { ...prev, openProposalCount: count },
                         )
                       }
                       onKbUpdated={async () => {

@@ -12,13 +12,18 @@ import type {
   ChatGovernanceStatus,
   ChatMessage,
   ChatSession,
+  ClaimOperation,
   CompileJob,
   DataSource,
   EffectiveQaProfile,
   InvitationRole,
   KbCitation,
+  KbProposal,
+  KbProposalPreflightSummary,
+  KbProposalStatus,
   KbQaConfig,
   KnowledgeBase,
+  OkfLintWarningDto,
   PageClaims,
   RbacRole,
   SessionClientType,
@@ -64,6 +69,7 @@ import {
   compileJobs,
   dataSources,
   externalSyncConnections,
+  kbProposals,
   kbRuns,
   knowledgeBases,
   pageClaims,
@@ -88,6 +94,7 @@ import type {
   KbRunRecord,
   SectionIndexEntry,
   SectionSearchQuery,
+  StoredKbProposalRecord,
   SetupBootstrapInput,
   SourceChunkRecord,
   SourceChunkSearchQuery,
@@ -1502,6 +1509,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
         gitBranch: kb.gitBranch ?? "main",
         pageCount: kb.pageCount ?? 0,
         qaConfigJson: kb.qaConfig ? JSON.stringify(kb.qaConfig) : null,
+        protectStablePages: kb.protectStablePages ? 1 : 0,
         createdAt: kb.createdAt,
         updatedAt: kb.updatedAt,
       })
@@ -1520,6 +1528,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
         | "language"
         | "pageCount"
         | "qaConfig"
+        | "protectStablePages"
         | "updatedAt"
       >
     >,
@@ -1536,6 +1545,9 @@ export class SqliteDatabaseStore implements DatabaseStore {
       ...(patch.language !== undefined ? { language: patch.language } : {}),
       ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
       ...(patch.qaConfig !== undefined ? { qaConfig: patch.qaConfig } : {}),
+      ...(patch.protectStablePages !== undefined
+        ? { protectStablePages: patch.protectStablePages }
+        : {}),
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     this.db()
@@ -1547,6 +1559,7 @@ export class SqliteDatabaseStore implements DatabaseStore {
         language: next.language,
         pageCount: next.pageCount ?? 0,
         qaConfigJson: next.qaConfig ? JSON.stringify(next.qaConfig) : null,
+        protectStablePages: next.protectStablePages ? 1 : 0,
         updatedAt: next.updatedAt,
       })
       .where(eq(knowledgeBases.id, kbId))
@@ -3251,6 +3264,168 @@ export class SqliteDatabaseStore implements DatabaseStore {
     });
   }
 
+  async createKbProposal(
+    proposal: KbProposal,
+    claimOps: ClaimOperation[] | null = null,
+  ): Promise<KbProposal> {
+    this.db()
+      .insert(kbProposals)
+      .values({
+        id: proposal.id,
+        kbId: proposal.kbId,
+        workspaceId: proposal.workspaceId,
+        path: proposal.path,
+        title: proposal.title,
+        summary: proposal.summary,
+        status: proposal.status,
+        baseVersionHash: proposal.baseVersionHash,
+        proposedMarkdown: proposal.proposedMarkdown,
+        diffText: proposal.diffText,
+        lintWarningsJson: JSON.stringify(proposal.lintWarnings),
+        claimOpsJson: claimOps ? JSON.stringify(claimOps) : null,
+        preflightSummaryJson: proposal.preflightSummary
+          ? JSON.stringify(proposal.preflightSummary)
+          : null,
+        proposerUserId: proposal.proposerUserId,
+        proposerEmail: proposal.proposerEmail,
+        proposerKeyId: proposal.proposerKeyId,
+        proposerKind: proposal.proposerKind,
+        reviewerUserId: proposal.reviewerUserId,
+        reviewerEmail: proposal.reviewerEmail,
+        reviewNote: proposal.reviewNote,
+        appliedCommitSha: proposal.appliedCommitSha,
+        createdAt: proposal.createdAt,
+        updatedAt: proposal.updatedAt,
+        reviewedAt: proposal.reviewedAt,
+      })
+      .run();
+    return proposal;
+  }
+
+  async getKbProposal(
+    kbId: string,
+    proposalId: string,
+  ): Promise<StoredKbProposalRecord | null> {
+    const row = this.db()
+      .select()
+      .from(kbProposals)
+      .where(and(eq(kbProposals.id, proposalId), eq(kbProposals.kbId, kbId)))
+      .get();
+    if (!row) return null;
+    return {
+      proposal: mapKbProposal(row),
+      claimOps: row.claimOpsJson
+        ? safeJsonParse<ClaimOperation[] | null>(row.claimOpsJson, null)
+        : null,
+    };
+  }
+
+  async listKbProposals(
+    kbId: string,
+    options: SqlPaginationOptions & {
+      status?: KbProposalStatus;
+    },
+  ): Promise<{ items: KbProposal[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [eq(kbProposals.kbId, kbId)];
+    if (options.status) {
+      conditions.push(eq(kbProposals.status, options.status));
+    }
+    const needle = options.q?.trim().toLowerCase();
+    if (needle) {
+      const pattern = `%${escapeSqliteLike(needle)}%`;
+      conditions.push(
+        sql`(lower(${kbProposals.path}) LIKE ${pattern} ESCAPE '\\' OR lower(${kbProposals.title}) LIKE ${pattern} ESCAPE '\\' OR lower(${kbProposals.summary}) LIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const totalRow = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(kbProposals)
+      .where(whereClause)
+      .get();
+    const rows = this.db()
+      .select()
+      .from(kbProposals)
+      .where(whereClause)
+      .orderBy(desc(kbProposals.createdAt))
+      .limit(limit)
+      .offset(offset)
+      .all();
+    return {
+      items: rows.map(mapKbProposal),
+      total: Number(totalRow?.count ?? 0),
+    };
+  }
+
+  async updateKbProposalStatus(
+    kbId: string,
+    proposalId: string,
+    patch: {
+      status: KbProposalStatus;
+      reviewerUserId?: string | null;
+      reviewerEmail?: string | null;
+      reviewNote?: string | null;
+      appliedCommitSha?: string | null;
+      reviewedAt: string;
+      updatedAt: string;
+    },
+  ): Promise<KbProposal | null> {
+    const existing = this.db()
+      .select()
+      .from(kbProposals)
+      .where(and(eq(kbProposals.id, proposalId), eq(kbProposals.kbId, kbId)))
+      .get();
+    if (!existing) return null;
+    const nextReviewerUserId =
+      patch.reviewerUserId !== undefined
+        ? patch.reviewerUserId
+        : existing.reviewerUserId;
+    const nextReviewerEmail =
+      patch.reviewerEmail !== undefined
+        ? patch.reviewerEmail
+        : existing.reviewerEmail;
+    const nextReviewNote =
+      patch.reviewNote !== undefined ? patch.reviewNote : existing.reviewNote;
+    const nextAppliedCommitSha =
+      patch.appliedCommitSha !== undefined
+        ? patch.appliedCommitSha
+        : existing.appliedCommitSha;
+    this.db()
+      .update(kbProposals)
+      .set({
+        status: patch.status,
+        reviewerUserId: nextReviewerUserId,
+        reviewerEmail: nextReviewerEmail,
+        reviewNote: nextReviewNote,
+        appliedCommitSha: nextAppliedCommitSha,
+        reviewedAt: patch.reviewedAt,
+        updatedAt: patch.updatedAt,
+      })
+      .where(eq(kbProposals.id, proposalId))
+      .run();
+    return mapKbProposal({
+      ...existing,
+      status: patch.status,
+      reviewerUserId: nextReviewerUserId,
+      reviewerEmail: nextReviewerEmail,
+      reviewNote: nextReviewNote,
+      appliedCommitSha: nextAppliedCommitSha,
+      reviewedAt: patch.reviewedAt,
+      updatedAt: patch.updatedAt,
+    });
+  }
+
+  async countOpenKbProposals(kbId: string): Promise<number> {
+    const row = this.db()
+      .select({ count: sql<number>`count(*)` })
+      .from(kbProposals)
+      .where(and(eq(kbProposals.kbId, kbId), eq(kbProposals.status, "open")))
+      .get();
+    return Number(row?.count ?? 0);
+  }
+
   async deleteKbSections(kbId: string): Promise<void> {
     const raw = this.rawDb();
     this.db().transaction((tx) => {
@@ -3994,8 +4169,48 @@ function mapKnowledgeBase(
     ...(row.gitBranch ? { gitBranch: row.gitBranch } : {}),
     pageCount: row.pageCount,
     ...(qaConfig ? { qaConfig } : {}),
+    protectStablePages: row.protectStablePages === 1,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+function mapKbProposal(row: typeof kbProposals.$inferSelect): KbProposal {
+  const status: KbProposalStatus =
+    row.status === "approved" ||
+    row.status === "rejected" ||
+    row.status === "superseded"
+      ? row.status
+      : "open";
+  return {
+    id: row.id,
+    kbId: row.kbId,
+    workspaceId: row.workspaceId,
+    path: row.path,
+    title: row.title,
+    summary: row.summary,
+    status,
+    baseVersionHash: row.baseVersionHash,
+    proposedMarkdown: row.proposedMarkdown,
+    diffText: row.diffText,
+    lintWarnings: safeJsonParse<OkfLintWarningDto[]>(row.lintWarningsJson, []),
+    preflightSummary: row.preflightSummaryJson
+      ? safeJsonParse<KbProposalPreflightSummary | null>(
+          row.preflightSummaryJson,
+          null,
+        )
+      : null,
+    proposerUserId: row.proposerUserId,
+    proposerEmail: row.proposerEmail,
+    proposerKeyId: row.proposerKeyId,
+    proposerKind: row.proposerKind,
+    reviewerUserId: row.reviewerUserId,
+    reviewerEmail: row.reviewerEmail,
+    reviewNote: row.reviewNote,
+    appliedCommitSha: row.appliedCommitSha,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    reviewedAt: row.reviewedAt,
   };
 }
 

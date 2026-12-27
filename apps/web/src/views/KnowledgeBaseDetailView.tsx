@@ -172,6 +172,7 @@ interface KnowledgeBaseDetailViewProps {
   onOpenExternalKbSources?: (kbId: string) => void;
   onSyncWikiPath?: (pagePath: string) => void;
   onOpenFeedbackCountChange?: (count: number) => void;
+  onOpenProposalCountChange?: (count: number) => void;
   onKbUpdated: () => Promise<void>;
   onKbDeleted: () => Promise<void>;
   onBadgesChanged: () => void;
@@ -289,6 +290,7 @@ export function KnowledgeBaseDetailView({
   onOpenExternalKbSources,
   onSyncWikiPath,
   onOpenFeedbackCountChange,
+  onOpenProposalCountChange,
   onKbUpdated,
   onKbDeleted,
   onBadgesChanged,
@@ -303,6 +305,9 @@ export function KnowledgeBaseDetailView({
   const [editMode, setEditMode] = useState<KnowledgeBaseMode>(kb.mode);
   const [editLang, setEditLang] = useState(() =>
     normalizeLanguage(kb.language),
+  );
+  const [protectStablePages, setProtectStablePages] = useState(
+    Boolean(kb.protectStablePages),
   );
   const [qaProfileMode, setQaProfileMode] = useState<KbQaProfileMode>(
     kb.qaConfig?.profileMode ?? "auto",
@@ -344,6 +349,7 @@ export function KnowledgeBaseDetailView({
     setEditDesc(source.description ?? "");
     setEditMode(source.mode);
     setEditLang(normalizeLanguage(source.language));
+    setProtectStablePages(Boolean(source.protectStablePages));
     setQaProfileMode(source.qaConfig?.profileMode ?? "auto");
     setQaWelcomeTitle(source.qaConfig?.welcomeTitle ?? "");
     setQaWelcomeSubtitle(source.qaConfig?.welcomeSubtitle ?? "");
@@ -378,6 +384,7 @@ export function KnowledgeBaseDetailView({
       editDesc.trim() !== (kb.description ?? "").trim() ||
       editMode !== kb.mode ||
       editLang !== normalizeLanguage(kb.language) ||
+      protectStablePages !== Boolean(kb.protectStablePages) ||
       JSON.stringify(draftQaConfig) !== JSON.stringify(storedQaConfig));
 
   useEffect(() => {
@@ -451,6 +458,7 @@ export function KnowledgeBaseDetailView({
         description: editDesc.trim(),
         mode: editMode,
         language: editLang.trim() || "zh-CN",
+        protectStablePages,
         qaConfig: draftQaConfig,
       });
       await onKbUpdated();
@@ -475,6 +483,7 @@ export function KnowledgeBaseDetailView({
     kb.id,
     onKbUpdated,
     onNotify,
+    protectStablePages,
     savingSettings,
   ]);
 
@@ -668,6 +677,7 @@ export function KnowledgeBaseDetailView({
             onKbUpdated={() => void onKbUpdated()}
             onBadgesChanged={onBadgesChanged}
             onOpenFeedbackCountChange={onOpenFeedbackCountChange}
+            onOpenProposalCountChange={onOpenProposalCountChange}
             onNotify={onNotify}
           />
         </Suspense>
@@ -807,6 +817,18 @@ export function KnowledgeBaseDetailView({
                 onValueChange={setEditDesc}
                 disabled={!canUpdateKb}
                 placeholder="简要描述知识库覆盖范围..."
+              />
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="稳定文档主干保护"
+              description="开启后，Agent 修改已确认文档需经提案审批"
+            >
+              <Switch
+                checked={protectStablePages}
+                onCheckedChange={setProtectStablePages}
+                disabled={!canUpdateKb}
+                aria-label="稳定文档主干保护"
               />
             </PageSettingRow>
           </PageSettingSection>

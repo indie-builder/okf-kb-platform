@@ -6,10 +6,13 @@ import type {
   ChatGovernanceStatus,
   ChatMessage,
   ChatSession,
+  ClaimOperation,
   CompileJob,
   DataSource,
   EffectiveQaProfile,
   KbPlanPageEntry,
+  KbProposal,
+  KbProposalStatus,
   KbSearchMode,
   KnowledgeBase,
   PageClaims,
@@ -235,6 +238,11 @@ export interface StoredSyncConnection {
   updatedAt: string;
 }
 
+export interface StoredKbProposalRecord {
+  proposal: KbProposal;
+  claimOps: ClaimOperation[] | null;
+}
+
 export interface DatabaseStore {
   init(): Promise<MigrationResult>;
   close(): Promise<void>;
@@ -406,6 +414,7 @@ export interface DatabaseStore {
         | "language"
         | "pageCount"
         | "qaConfig"
+        | "protectStablePages"
         | "updatedAt"
       >
     >,
@@ -602,4 +611,33 @@ export interface DatabaseStore {
       updatedAt: string;
     },
   ): Promise<ChatFeedback | null>;
+
+  createKbProposal(
+    proposal: KbProposal,
+    claimOps?: ClaimOperation[] | null,
+  ): Promise<KbProposal>;
+  getKbProposal(
+    kbId: string,
+    proposalId: string,
+  ): Promise<StoredKbProposalRecord | null>;
+  listKbProposals(
+    kbId: string,
+    options: SqlPaginationOptions & {
+      status?: KbProposalStatus;
+    },
+  ): Promise<{ items: KbProposal[]; total: number }>;
+  updateKbProposalStatus(
+    kbId: string,
+    proposalId: string,
+    patch: {
+      status: KbProposalStatus;
+      reviewerUserId?: string | null;
+      reviewerEmail?: string | null;
+      reviewNote?: string | null;
+      appliedCommitSha?: string | null;
+      reviewedAt: string;
+      updatedAt: string;
+    },
+  ): Promise<KbProposal | null>;
+  countOpenKbProposals(kbId: string): Promise<number>;
 }

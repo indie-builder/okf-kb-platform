@@ -10,3 +10,4 @@ export * from "./audit.js";
 export * from "./auth.js";
 export * from "./sync.js";
 export * from "./chat.js";
+export * from "./proposal.js";

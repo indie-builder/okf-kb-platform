@@ -4,6 +4,7 @@ import {
   AuthStatusSchema,
   BatchReadResponseSchema,
   BrowseSyncResourcesResponseSchema,
+  CheckDiffResponseSchema,
   ClaimSchema,
   CompileJobSchema,
   ConnectorPluginListResponseSchema,
@@ -12,6 +13,8 @@ import {
   DataSourceSchema,
   ExternalSyncConnectionSchema,
   GroundingIssueSchema,
+  KbProposalListResponseSchema,
+  KbProposalSchema,
   KbReadResponseSchema,
   KbSearchResponseSchema,
   KnowledgeBaseSchema,
@@ -34,6 +37,8 @@ import {
   type BatchReadRequest,
   type BatchReadResponse,
   type BrowseSyncResourcesInput,
+  type CheckDiffRequest,
+  type CheckDiffResponse,
   type Claim,
   type CompileJob,
   type ConnectorPluginManifest,
@@ -43,6 +48,7 @@ import {
   type CreateApiKeyResponse,
   type CreateDataSourceInput,
   type CreateKnowledgeBaseInput,
+  type CreateProposalInput,
   type CreateSyncConnectionInput,
   type CreateWorkspaceInput,
   type DataSource,
@@ -51,6 +57,9 @@ import {
   type GroundingIssue,
   type KbAskStreamEvent,
   type KbCitation,
+  type KbProposal,
+  type KbProposalListResponse,
+  type KbProposalStatus,
   type KbReadRequest,
   type KbReadResponse,
   type KbSearchMode,
@@ -60,6 +69,7 @@ import {
   type OkfPageSummary,
   type PageDiff,
   type PageRevision,
+  type ReviewProposalInput,
   type SyncConnectionListResponse,
   type SyncRunLog,
   type SyncRunLogListResponse,
@@ -130,6 +140,14 @@ export interface ListPaginationParams {
   pageSize?: number;
   sortOrder?: SortOrder;
 }
+
+export interface ListProposalsParams extends ListPaginationParams {
+  status?: KbProposalStatus | "all";
+}
+
+const ProposalEnvelopeSchema = z.object({
+  proposal: KbProposalSchema,
+});
 
 const AuditLogSchema = z.object({
   id: z.string().min(1),
@@ -1732,6 +1750,109 @@ export class OkfKbClient {
       { method: "DELETE" },
     );
   }
+
+  async checkDiffDrift(
+    kbId: string,
+    input: CheckDiffRequest,
+  ): Promise<CheckDiffResponse> {
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/claims/check-diff`,
+      CheckDiffResponseSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async createProposal(
+    kbId: string,
+    input: CreateProposalInput,
+  ): Promise<KbProposal> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals`,
+      ProposalEnvelopeSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.proposal;
+  }
+
+  async listProposals(
+    kbId: string,
+    params?: ListProposalsParams,
+  ): Promise<KbProposalListResponse> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.page !== undefined) query.set("page", String(params.page));
+    if (params?.pageSize !== undefined) {
+      query.set("pageSize", String(params.pageSize));
+    }
+    if (params?.sortOrder !== undefined) {
+      query.set("sortOrder", params.sortOrder);
+    }
+    const qs = query.toString();
+    return this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals${qs ? `?${qs}` : ""}`,
+      KbProposalListResponseSchema,
+      { method: "GET" },
+    );
+  }
+
+  async getProposal(kbId: string, proposalId: string): Promise<KbProposal> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}`,
+      ProposalEnvelopeSchema,
+      { method: "GET" },
+    );
+    return data.proposal;
+  }
+
+  async approveProposal(
+    kbId: string,
+    proposalId: string,
+    input: ReviewProposalInput = {},
+  ): Promise<KbProposal> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}/approve`,
+      ProposalEnvelopeSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.proposal;
+  }
+
+  async rejectProposal(
+    kbId: string,
+    proposalId: string,
+    input: ReviewProposalInput = {},
+  ): Promise<KbProposal> {
+    const data = await this.requestJson(
+      `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}/reject`,
+      ProposalEnvelopeSchema,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+    );
+    return data.proposal;
+  }
 }
 
-export type { AuthMeResponse, AuthStatus, KbCitation, SyncRunLog };
+export type {
+  AuthMeResponse,
+  AuthStatus,
+  CheckDiffResponse,
+  KbCitation,
+  KbProposal,
+  KbProposalListResponse,
+  SyncRunLog,
+};

@@ -9,13 +9,18 @@ import type {
   ChatGovernanceStatus,
   ChatMessage,
   ChatSession,
+  ClaimOperation,
   CompileJob,
   DataSource,
   EffectiveQaProfile,
   InvitationRole,
   KbCitation,
+  KbProposal,
+  KbProposalPreflightSummary,
+  KbProposalStatus,
   KbQaConfig,
   KnowledgeBase,
+  OkfLintWarningDto,
   PageClaims,
   RbacRole,
   SessionClientType,
@@ -62,6 +67,7 @@ import {
   compileJobs,
   dataSources,
   externalSyncConnections,
+  kbProposals,
   kbRuns,
   knowledgeBases,
   pageClaims,
@@ -88,6 +94,7 @@ import type {
   SectionSearchQuery,
   SetupBootstrapInput,
   SourceChunkRecord,
+  StoredKbProposalRecord,
   SourceChunkSearchQuery,
   SqlPaginationOptions,
   StoredApiKeyRecord,
@@ -1401,6 +1408,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
       qaConfigJson: kb.qaConfig
         ? (kb.qaConfig as Record<string, unknown>)
         : null,
+      protectStablePages: Boolean(kb.protectStablePages),
       createdAt: kb.createdAt,
       updatedAt: kb.updatedAt,
     });
@@ -1418,6 +1426,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
         | "language"
         | "pageCount"
         | "qaConfig"
+        | "protectStablePages"
         | "updatedAt"
       >
     >,
@@ -1434,6 +1443,9 @@ export class PostgresDatabaseStore implements DatabaseStore {
       ...(patch.language !== undefined ? { language: patch.language } : {}),
       ...(patch.pageCount !== undefined ? { pageCount: patch.pageCount } : {}),
       ...(patch.qaConfig !== undefined ? { qaConfig: patch.qaConfig } : {}),
+      ...(patch.protectStablePages !== undefined
+        ? { protectStablePages: patch.protectStablePages }
+        : {}),
       updatedAt: patch.updatedAt ?? new Date().toISOString(),
     };
     await this.db
@@ -1447,6 +1459,7 @@ export class PostgresDatabaseStore implements DatabaseStore {
         qaConfigJson: next.qaConfig
           ? (next.qaConfig as Record<string, unknown>)
           : null,
+        protectStablePages: Boolean(next.protectStablePages),
         updatedAt: next.updatedAt,
       })
       .where(eq(knowledgeBases.id, kbId));
@@ -3038,6 +3051,164 @@ export class PostgresDatabaseStore implements DatabaseStore {
     });
   }
 
+  async createKbProposal(
+    proposal: KbProposal,
+    claimOps: ClaimOperation[] | null = null,
+  ): Promise<KbProposal> {
+    await this.db.insert(kbProposals).values({
+      id: proposal.id,
+      kbId: proposal.kbId,
+      workspaceId: proposal.workspaceId,
+      path: proposal.path,
+      title: proposal.title,
+      summary: proposal.summary,
+      status: proposal.status,
+      baseVersionHash: proposal.baseVersionHash,
+      proposedMarkdown: proposal.proposedMarkdown,
+      diffText: proposal.diffText,
+      lintWarningsJson: proposal.lintWarnings as unknown[],
+      claimOpsJson: claimOps ? (claimOps as unknown[]) : null,
+      preflightSummaryJson: proposal.preflightSummary
+        ? (proposal.preflightSummary as unknown as Record<string, unknown>)
+        : null,
+      proposerUserId: proposal.proposerUserId,
+      proposerEmail: proposal.proposerEmail,
+      proposerKeyId: proposal.proposerKeyId,
+      proposerKind: proposal.proposerKind,
+      reviewerUserId: proposal.reviewerUserId,
+      reviewerEmail: proposal.reviewerEmail,
+      reviewNote: proposal.reviewNote,
+      appliedCommitSha: proposal.appliedCommitSha,
+      createdAt: proposal.createdAt,
+      updatedAt: proposal.updatedAt,
+      reviewedAt: proposal.reviewedAt,
+    });
+    return proposal;
+  }
+
+  async getKbProposal(
+    kbId: string,
+    proposalId: string,
+  ): Promise<StoredKbProposalRecord | null> {
+    const rows = await this.db
+      .select()
+      .from(kbProposals)
+      .where(and(eq(kbProposals.id, proposalId), eq(kbProposals.kbId, kbId)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    const rawClaimOps = parseJsonValue<unknown>(row.claimOpsJson);
+    return {
+      proposal: mapPgKbProposal(row),
+      claimOps: Array.isArray(rawClaimOps)
+        ? (rawClaimOps as ClaimOperation[])
+        : null,
+    };
+  }
+
+  async listKbProposals(
+    kbId: string,
+    options: SqlPaginationOptions & {
+      status?: KbProposalStatus;
+    },
+  ): Promise<{ items: KbProposal[]; total: number }> {
+    const limit = Math.max(1, Math.min(200, Math.trunc(options.limit)));
+    const offset = Math.max(0, Math.trunc(options.offset));
+    const conditions: DrizzleSql[] = [eq(kbProposals.kbId, kbId)];
+    if (options.status) {
+      conditions.push(eq(kbProposals.status, options.status));
+    }
+    const needle = options.q?.trim();
+    if (needle) {
+      const pattern = `%${escapePgLike(needle)}%`;
+      conditions.push(
+        sql`(${kbProposals.path} ILIKE ${pattern} ESCAPE '\\' OR ${kbProposals.title} ILIKE ${pattern} ESCAPE '\\' OR ${kbProposals.summary} ILIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    const whereClause = and(...conditions);
+    const totalRows = await this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(kbProposals)
+      .where(whereClause);
+    const rows = await this.db
+      .select()
+      .from(kbProposals)
+      .where(whereClause)
+      .orderBy(desc(kbProposals.createdAt))
+      .limit(limit)
+      .offset(offset);
+    return {
+      items: rows.map(mapPgKbProposal),
+      total: Number(totalRows[0]?.count ?? 0),
+    };
+  }
+
+  async updateKbProposalStatus(
+    kbId: string,
+    proposalId: string,
+    patch: {
+      status: KbProposalStatus;
+      reviewerUserId?: string | null;
+      reviewerEmail?: string | null;
+      reviewNote?: string | null;
+      appliedCommitSha?: string | null;
+      reviewedAt: string;
+      updatedAt: string;
+    },
+  ): Promise<KbProposal | null> {
+    const existingRows = await this.db
+      .select()
+      .from(kbProposals)
+      .where(and(eq(kbProposals.id, proposalId), eq(kbProposals.kbId, kbId)))
+      .limit(1);
+    const existing = existingRows[0];
+    if (!existing) return null;
+    const nextReviewerUserId =
+      patch.reviewerUserId !== undefined
+        ? patch.reviewerUserId
+        : existing.reviewerUserId;
+    const nextReviewerEmail =
+      patch.reviewerEmail !== undefined
+        ? patch.reviewerEmail
+        : existing.reviewerEmail;
+    const nextReviewNote =
+      patch.reviewNote !== undefined ? patch.reviewNote : existing.reviewNote;
+    const nextAppliedCommitSha =
+      patch.appliedCommitSha !== undefined
+        ? patch.appliedCommitSha
+        : existing.appliedCommitSha;
+    await this.db
+      .update(kbProposals)
+      .set({
+        status: patch.status,
+        reviewerUserId: nextReviewerUserId,
+        reviewerEmail: nextReviewerEmail,
+        reviewNote: nextReviewNote,
+        appliedCommitSha: nextAppliedCommitSha,
+        reviewedAt: patch.reviewedAt,
+        updatedAt: patch.updatedAt,
+      })
+      .where(eq(kbProposals.id, proposalId));
+    return mapPgKbProposal({
+      ...existing,
+      status: patch.status,
+      reviewerUserId: nextReviewerUserId,
+      reviewerEmail: nextReviewerEmail,
+      reviewNote: nextReviewNote,
+      appliedCommitSha: nextAppliedCommitSha,
+      reviewedAt: patch.reviewedAt,
+      updatedAt: patch.updatedAt,
+    });
+  }
+
+  async countOpenKbProposals(kbId: string): Promise<number> {
+    const rows = await this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(kbProposals)
+      .where(and(eq(kbProposals.kbId, kbId), eq(kbProposals.status, "open")));
+    return Number(rows[0]?.count ?? 0);
+  }
+
   async deleteKbSections(kbId: string): Promise<void> {
     await this.db.delete(wikiSections).where(eq(wikiSections.kbId, kbId));
   }
@@ -3508,8 +3679,49 @@ function mapPgKb(row: typeof knowledgeBases.$inferSelect): KnowledgeBase {
     ...(row.gitBranch ? { gitBranch: row.gitBranch } : {}),
     pageCount: row.pageCount,
     ...(qaConfig ? { qaConfig } : {}),
+    protectStablePages: row.protectStablePages,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+function mapPgKbProposal(row: typeof kbProposals.$inferSelect): KbProposal {
+  const status: KbProposalStatus =
+    row.status === "approved" ||
+    row.status === "rejected" ||
+    row.status === "superseded"
+      ? row.status
+      : "open";
+  const rawWarnings = parseJsonValue<unknown>(row.lintWarningsJson);
+  const rawPreflight = parseJsonValue<KbProposalPreflightSummary>(
+    row.preflightSummaryJson,
+  );
+  return {
+    id: row.id,
+    kbId: row.kbId,
+    workspaceId: row.workspaceId,
+    path: row.path,
+    title: row.title,
+    summary: row.summary,
+    status,
+    baseVersionHash: row.baseVersionHash,
+    proposedMarkdown: row.proposedMarkdown,
+    diffText: row.diffText,
+    lintWarnings: Array.isArray(rawWarnings)
+      ? (rawWarnings as OkfLintWarningDto[])
+      : [],
+    preflightSummary: rawPreflight ?? null,
+    proposerUserId: row.proposerUserId,
+    proposerEmail: row.proposerEmail,
+    proposerKeyId: row.proposerKeyId,
+    proposerKind: row.proposerKind,
+    reviewerUserId: row.reviewerUserId,
+    reviewerEmail: row.reviewerEmail,
+    reviewNote: row.reviewNote,
+    appliedCommitSha: row.appliedCommitSha,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    reviewedAt: row.reviewedAt,
   };
 }
 

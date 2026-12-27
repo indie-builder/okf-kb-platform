@@ -11,7 +11,9 @@ import {
 import {
   BatchReadItemInputSchema,
   BatchReadRequestSchema,
+  CheckDiffRequestSchema,
   ContextPackRequestSchema,
+  CreateProposalInputSchema,
   MCP_TOOL_SCHEMAS,
 } from "@okf-kb/shared";
 import type { Context } from "hono";
@@ -98,7 +100,19 @@ function parseCsvList(raw?: string): string[] {
     .filter((item) => item.length > 0);
 }
 
+const REQUIRED_KB_ID = { kbId: z.string().min(1) };
 const OPTIONAL_KB_ID = { kbId: z.string().min(1).optional() };
+
+const PROPOSE_PAGE_SCHEMA = CreateProposalInputSchema.extend(REQUIRED_KB_ID);
+const LIST_PROPOSALS_SCHEMA = z.object({
+  kbId: z.string().min(1),
+  status: z
+    .enum(["open", "approved", "rejected", "superseded", "all"])
+    .optional(),
+  page: z.number().int().min(1).optional(),
+  pageSize: z.number().int().min(1).max(100).optional(),
+});
+const CHECK_DIFF_SCHEMA = CheckDiffRequestSchema.extend(REQUIRED_KB_ID);
 
 const SCOPED_TOOL_SCHEMAS = {
   kb_read: MCP_TOOL_SCHEMAS.kb_read.extend(OPTIONAL_KB_ID),
@@ -113,6 +127,9 @@ const SCOPED_TOOL_SCHEMAS = {
   kb_begin: MCP_TOOL_SCHEMAS.kb_begin.extend(OPTIONAL_KB_ID),
   kb_inspect_page_claims:
     MCP_TOOL_SCHEMAS.kb_inspect_page_claims.extend(OPTIONAL_KB_ID),
+  kb_propose_page: PROPOSE_PAGE_SCHEMA.extend(OPTIONAL_KB_ID),
+  kb_list_proposals: LIST_PROPOSALS_SCHEMA.extend(OPTIONAL_KB_ID),
+  kb_check_diff: CHECK_DIFF_SCHEMA.extend(OPTIONAL_KB_ID),
 } as const;
 
 export function createScopedMcpServer(
@@ -445,6 +462,108 @@ export function createScopedMcpServer(
     },
     async (args) => runTool(() => kbService.mcpFinishRun(auth, args)),
   );
+
+  const proposePageDesc =
+    "Submit a draft OKF page revision proposal with unified diff, lint report, and optional claim operations for human review and approval.";
+  const handleProposePage = (
+    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_propose_page>,
+  ) =>
+    runTool(() =>
+      kbService.createProposal(auth, resolveKbId(args.kbId), {
+        path: args.path,
+        markdown: args.markdown,
+        summary: args.summary,
+        baseVersionHash: args.baseVersionHash,
+        claimOps: args.claimOps,
+      }),
+    );
+  if (defaultKbId) {
+    server.registerTool(
+      "kb_propose_page",
+      {
+        description: proposePageDesc,
+        inputSchema: SCOPED_TOOL_SCHEMAS.kb_propose_page,
+      },
+      handleProposePage,
+    );
+  } else {
+    server.registerTool(
+      "kb_propose_page",
+      {
+        description: proposePageDesc,
+        inputSchema: PROPOSE_PAGE_SCHEMA,
+      },
+      handleProposePage,
+    );
+  }
+
+  const listProposalsDesc =
+    "List page revision proposals for a knowledge base filtered by status (open, approved, rejected, superseded, all).";
+  const handleListProposals = (
+    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_list_proposals>,
+  ) =>
+    runTool(() => {
+      const page = args.page ?? 1;
+      const pageSize = args.pageSize ?? 20;
+      return kbService.listProposals(auth, resolveKbId(args.kbId), {
+        page,
+        pageSize,
+        offset: (page - 1) * pageSize,
+        sortOrder: "desc",
+        ...(args.status ? { status: args.status } : {}),
+      });
+    });
+  if (defaultKbId) {
+    server.registerTool(
+      "kb_list_proposals",
+      {
+        description: listProposalsDesc,
+        inputSchema: SCOPED_TOOL_SCHEMAS.kb_list_proposals,
+      },
+      handleListProposals,
+    );
+  } else {
+    server.registerTool(
+      "kb_list_proposals",
+      {
+        description: listProposalsDesc,
+        inputSchema: LIST_PROPOSALS_SCHEMA,
+      },
+      handleListProposals,
+    );
+  }
+
+  const checkDiffDesc =
+    "Check a unified git diff or list of changed files against KB grounded claims and page sources to detect documentation drift and optionally generate a repair prompt.";
+  const handleCheckDiff = (
+    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_check_diff>,
+  ) =>
+    runTool(() =>
+      kbService.checkDiffDrift(auth, resolveKbId(args.kbId), {
+        gitDiff: args.gitDiff,
+        changedFiles: args.changedFiles,
+        includePrompt: args.includePrompt,
+      }),
+    );
+  if (defaultKbId) {
+    server.registerTool(
+      "kb_check_diff",
+      {
+        description: checkDiffDesc,
+        inputSchema: SCOPED_TOOL_SCHEMAS.kb_check_diff,
+      },
+      handleCheckDiff,
+    );
+  } else {
+    server.registerTool(
+      "kb_check_diff",
+      {
+        description: checkDiffDesc,
+        inputSchema: CHECK_DIFF_SCHEMA,
+      },
+      handleCheckDiff,
+    );
+  }
 
   const listAccessibleKbs = async () => {
     const all = await kbService.listKnowledgeBases(auth);

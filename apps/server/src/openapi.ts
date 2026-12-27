@@ -289,8 +289,94 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
             language: { type: "string" },
             pageCount: { type: "integer" },
             qaConfig: { type: "object", additionalProperties: true },
+            protectStablePages: { type: "boolean" },
             createdAt: { type: "string" },
             updatedAt: { type: "string" },
+          },
+        },
+        KbProposal: {
+          type: "object",
+          required: [
+            "id",
+            "kbId",
+            "workspaceId",
+            "path",
+            "title",
+            "summary",
+            "status",
+            "baseVersionHash",
+            "proposedMarkdown",
+            "diffText",
+            "lintWarnings",
+            "preflightSummary",
+            "proposerUserId",
+            "proposerEmail",
+            "proposerKeyId",
+            "proposerKind",
+            "reviewerUserId",
+            "reviewerEmail",
+            "reviewNote",
+            "appliedCommitSha",
+            "createdAt",
+            "updatedAt",
+            "reviewedAt",
+          ],
+          properties: {
+            id: { type: "string" },
+            kbId: { type: "string" },
+            workspaceId: { type: "string" },
+            path: { type: "string" },
+            title: { type: "string" },
+            summary: { type: "string" },
+            status: {
+              type: "string",
+              enum: ["open", "approved", "rejected", "superseded"],
+            },
+            baseVersionHash: { type: ["string", "null"] },
+            proposedMarkdown: { type: "string" },
+            diffText: { type: "string" },
+            lintWarnings: { type: "array", items: { type: "object" } },
+            preflightSummary: {
+              type: ["object", "null"],
+              properties: {
+                totalClaims: { type: "integer" },
+                staleCount: { type: "integer" },
+                unresolvedCount: { type: "integer" },
+              },
+            },
+            proposerUserId: { type: ["string", "null"] },
+            proposerEmail: { type: ["string", "null"] },
+            proposerKeyId: { type: ["string", "null"] },
+            proposerKind: { type: "string" },
+            reviewerUserId: { type: ["string", "null"] },
+            reviewerEmail: { type: ["string", "null"] },
+            reviewNote: { type: ["string", "null"] },
+            appliedCommitSha: { type: ["string", "null"] },
+            createdAt: { type: "string" },
+            updatedAt: { type: "string" },
+            reviewedAt: { type: ["string", "null"] },
+          },
+        },
+        CheckDiffResponse: {
+          type: "object",
+          required: [
+            "kbId",
+            "kbName",
+            "checkedFiles",
+            "affectedPages",
+            "hasDrift",
+            "totalAffectedPages",
+            "totalAffectedClaims",
+          ],
+          properties: {
+            kbId: { type: "string" },
+            kbName: { type: "string" },
+            checkedFiles: { type: "array", items: { type: "string" } },
+            affectedPages: { type: "array", items: { type: "object" } },
+            hasDrift: { type: "boolean" },
+            totalAffectedPages: { type: "integer" },
+            totalAffectedClaims: { type: "integer" },
+            repairPrompt: { type: "string" },
           },
         },
         ChatSession: {
@@ -1262,6 +1348,239 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           responses: { "200": { description: "Claims and grounding issues" } },
         },
       },
+      "/api/v1/kbs/{kbId}/claims/check-diff": {
+        post: {
+          tags: ["OKF Pages"],
+          summary:
+            "Check a unified git diff or changed file list against KB claims and sources for drift",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    gitDiff: { type: "string" },
+                    changedFiles: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        required: ["path"],
+                        properties: {
+                          path: { type: "string" },
+                          deleted: { type: "boolean" },
+                          hunks: {
+                            type: "array",
+                            items: {
+                              type: "object",
+                              required: ["start", "end"],
+                              properties: {
+                                start: { type: "integer" },
+                                end: { type: "integer" },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    includePrompt: { type: "boolean" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Drift gate report and optional repair prompt",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/CheckDiffResponse" },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/proposals": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "List page revision proposals for a knowledge base",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "status",
+              in: "query",
+              required: false,
+              schema: {
+                type: "string",
+                enum: ["open", "approved", "rejected", "superseded", "all"],
+              },
+            },
+            {
+              name: "page",
+              in: "query",
+              required: false,
+              schema: { type: "integer" },
+            },
+            {
+              name: "pageSize",
+              in: "query",
+              required: false,
+              schema: { type: "integer" },
+            },
+          ],
+          responses: {
+            "200": {
+              description: "Paginated proposals with openCount",
+            },
+          },
+        },
+        post: {
+          tags: ["OKF Pages"],
+          summary: "Create a draft OKF page revision proposal",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["path", "markdown"],
+                  properties: {
+                    path: { type: "string" },
+                    markdown: { type: "string" },
+                    summary: { type: "string" },
+                    baseVersionHash: { type: "string" },
+                    claimOps: { type: "array", items: { type: "object" } },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "Proposal created" },
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/proposals/{proposalId}": {
+        get: {
+          tags: ["OKF Pages"],
+          summary: "Get a page revision proposal by ID",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "proposalId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "Proposal detail" },
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/proposals/{proposalId}/approve": {
+        post: {
+          tags: ["OKF Pages"],
+          summary: "Approve and merge an open page revision proposal into Git",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "proposalId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    note: { type: "string" },
+                    force: { type: "boolean" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Proposal approved and committed" },
+            "409": errorResponse,
+          },
+        },
+      },
+      "/api/v1/kbs/{kbId}/proposals/{proposalId}/reject": {
+        post: {
+          tags: ["OKF Pages"],
+          summary: "Reject an open page revision proposal",
+          parameters: [
+            {
+              name: "kbId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "proposalId",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    note: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "Proposal rejected" },
+            "409": errorResponse,
+          },
+        },
+      },
       "/api/v1/kbs/{kbId}/sources": {
         get: {
           tags: ["Sources & Compile"],
@@ -2045,7 +2364,7 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
       "/mcp": {
         post: {
           tags: ["MCP"],
-          summary: "Remote Streamable HTTP MCP JSON-RPC endpoint (13 tools)",
+          summary: "Remote Streamable HTTP MCP JSON-RPC endpoint (18 tools)",
           responses: { "200": { description: "MCP JSON-RPC response" } },
         },
       },

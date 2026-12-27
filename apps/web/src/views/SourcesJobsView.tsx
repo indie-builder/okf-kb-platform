@@ -52,6 +52,7 @@ import {
   PageToolbar,
 } from "@/components/layout/PageShell";
 import { KbFeedbackQueue } from "@/components/quality/KbFeedbackQueue";
+import { KbProposalQueue } from "@/components/quality/KbProposalQueue";
 import {
   formatSourceSubtitle,
   getSourceFilename,
@@ -168,6 +169,7 @@ interface SourcesJobsViewProps {
   onOpenInWiki?: (pagePath: string, openProvenance?: boolean) => void;
   onNavigateWiki?: (path: string, openProvenance?: boolean) => void;
   onOpenFeedbackCountChange?: (count: number) => void;
+  onOpenProposalCountChange?: (count: number) => void;
   onKbUpdated: () => void;
   onBadgesChanged?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
@@ -494,6 +496,7 @@ export function SourcesJobsView({
   onOpenInWiki,
   onNavigateWiki,
   onOpenFeedbackCountChange,
+  onOpenProposalCountChange,
   onKbUpdated,
   onBadgesChanged,
   onNotify,
@@ -544,7 +547,9 @@ export function SourcesJobsView({
     null,
   );
   const [feedbackRefreshSignal, setFeedbackRefreshSignal] = useState(0);
+  const [proposalRefreshSignal, setProposalRefreshSignal] = useState(0);
   const [pendingFeedbackCount, setPendingFeedbackCount] = useState(0);
+  const [openProposalCount, setOpenProposalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
@@ -1245,6 +1250,14 @@ export function SourcesJobsView({
     [onOpenFeedbackCountChange],
   );
 
+  const handleOpenProposalCountChange = useCallback(
+    (count: number) => {
+      setOpenProposalCount(count);
+      onOpenProposalCountChange?.(count);
+    },
+    [onOpenProposalCountChange],
+  );
+
   const renderUploadDropZone = (showExtraActions: boolean) => (
     <div
       className={cn(
@@ -1345,9 +1358,12 @@ export function SourcesJobsView({
           ),
         )
       : 0;
-    const totalPendingTasks = issues.length + pendingFeedbackCount;
+    const totalPendingTasks =
+      issues.length + pendingFeedbackCount + openProposalCount;
     const hasOperationalAlerts =
-      issues.length > 0 || (canGovernFeedback && pendingFeedbackCount > 0);
+      issues.length > 0 ||
+      (canGovernFeedback && pendingFeedbackCount > 0) ||
+      openProposalCount > 0;
 
     return (
       <PageShell>
@@ -1377,6 +1393,7 @@ export function SourcesJobsView({
                 onClick={() => {
                   void loadAll();
                   setFeedbackRefreshSignal((n) => n + 1);
+                  setProposalRefreshSignal((n) => n + 1);
                 }}
                 disabled={loading}
               >
@@ -1523,6 +1540,15 @@ export function SourcesJobsView({
           right={
             hasOperationalAlerts ? (
               <div className="flex items-center gap-3 whitespace-nowrap text-[12px] font-medium tabular-nums text-[#9A4A00]">
+                {openProposalCount > 0 && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="size-1.5 rounded-full bg-[#F59E0B]"
+                      aria-hidden="true"
+                    />
+                    {openProposalCount} 条待审批提案
+                  </span>
+                )}
                 {issues.length > 0 && (
                   <span className="inline-flex items-center gap-1.5">
                     <span
@@ -1822,6 +1848,22 @@ export function SourcesJobsView({
                 )}
               </section>
             )}
+
+            <KbProposalQueue
+              config={config}
+              kbId={kb.id}
+              canWritePages={canGovernFeedback}
+              refreshSignal={proposalRefreshSignal}
+              pageTitleMap={pageTitleMap}
+              onNavigateWiki={(pagePath) => navigateToWiki(pagePath, false)}
+              onOpenCountChange={handleOpenProposalCountChange}
+              onProposalApplied={() => {
+                void loadAll();
+                onKbUpdated();
+                onBadgesChanged?.();
+              }}
+              onNotify={onNotify}
+            />
 
             <KbFeedbackQueue
               config={config}

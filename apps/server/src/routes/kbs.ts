@@ -1,7 +1,10 @@
 import {
+  CheckDiffRequestSchema,
   ClaimOperationSchema,
   CompileJobTypeSchema,
+  CreateProposalInputSchema,
   DataSourceTypeSchema,
+  ReviewProposalInputSchema,
   UpdateKnowledgeBaseInputSchema,
   UpsertOkfPageInputSchema,
 } from "@okf-kb/shared";
@@ -14,7 +17,12 @@ import { badRequest } from "../services/errors.js";
 import {
   type KbService,
   PageVersionConflictError,
+  ProposalRequiredError,
 } from "../services/kb-service.js";
+
+const UpsertPageBodySchema = UpsertOkfPageInputSchema.extend({
+  force: z.boolean().optional(),
+});
 
 const RollbackBodySchema = z
   .object({
@@ -162,13 +170,15 @@ export function createKbRoutes(kbService: KbService) {
 
   routes.put("/kbs/:kbId/pages/content", async (c) => {
     const body = await parseJsonBody(c.req.raw);
-    const parsed = UpsertOkfPageInputSchema.parse(body);
+    const parsed = UpsertPageBodySchema.parse(body);
     const kbId = c.req.param("kbId");
     const actor = c.get("principal") ?? c.get("auth");
     const ifMatch = c.req.header("if-match");
+    const force = parsed.force ?? c.req.query("force") === "true";
     try {
       const result = await kbService.upsertPageContent(actor, kbId, {
         ...parsed,
+        force,
         ...(ifMatch !== undefined ? { ifMatch } : {}),
       });
       const { etag } = await kbService.computeKbEtag(
@@ -180,6 +190,21 @@ export function createKbRoutes(kbService: KbService) {
       c.header("ETag", etag);
       return c.json(result);
     } catch (error) {
+      if (error instanceof ProposalRequiredError) {
+        const requestId = c.get("requestId");
+        const traceId = c.get("traceId");
+        return c.json(
+          {
+            error: {
+              code: error.code,
+              message: error.message,
+              ...(requestId ? { requestId } : {}),
+              ...(traceId ? { traceId } : {}),
+            },
+          },
+          error.status,
+        );
+      }
       if (error instanceof PageVersionConflictError) {
         const requestId = c.get("requestId");
         const traceId = c.get("traceId");
@@ -327,6 +352,96 @@ export function createKbRoutes(kbService: KbService) {
       c.req.param("kbId"),
     );
     return c.json(claims);
+  });
+
+  routes.post("/kbs/:kbId/claims/check-diff", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = CheckDiffRequestSchema.parse(body);
+    const result = await kbService.checkDiffDrift(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result);
+  });
+
+  routes.post("/kbs/:kbId/proposals", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = CreateProposalInputSchema.parse(body);
+    const result = await kbService.createProposal(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      parsed,
+    );
+    return c.json(result, 201);
+  });
+
+  routes.get("/kbs/:kbId/proposals", async (c) => {
+    const query = parsePaginationQuery(c.req.url, {
+      pageSize: 20,
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+    const status = c.req.query("status");
+    const result = await kbService.listProposals(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      { ...query, ...(status ? { status } : {}) },
+    );
+    return c.json(result);
+  });
+
+  routes.get("/kbs/:kbId/proposals/:proposalId", async (c) => {
+    const result = await kbService.getProposal(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      c.req.param("proposalId"),
+    );
+    return c.json(result);
+  });
+
+  routes.post("/kbs/:kbId/proposals/:proposalId/approve", async (c) => {
+    const body = await parseOptionalJsonBody(c.req.raw);
+    const parsed = ReviewProposalInputSchema.parse(body ?? {});
+    try {
+      const result = await kbService.approveProposal(
+        c.get("principal") ?? c.get("auth"),
+        c.req.param("kbId"),
+        c.req.param("proposalId"),
+        parsed,
+      );
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof PageVersionConflictError) {
+        const requestId = c.get("requestId");
+        const traceId = c.get("traceId");
+        return c.json(
+          {
+            error: {
+              code: "version_conflict",
+              message: error.message,
+              currentVersionHash: error.currentVersionHash,
+              ...(requestId ? { requestId } : {}),
+              ...(traceId ? { traceId } : {}),
+            },
+          },
+          error.status,
+        );
+      }
+      throw error;
+    }
+  });
+
+  routes.post("/kbs/:kbId/proposals/:proposalId/reject", async (c) => {
+    const body = await parseOptionalJsonBody(c.req.raw);
+    const parsed = ReviewProposalInputSchema.parse(body ?? {});
+    const result = await kbService.rejectProposal(
+      c.get("principal") ?? c.get("auth"),
+      c.req.param("kbId"),
+      c.req.param("proposalId"),
+      parsed,
+    );
+    return c.json(result);
   });
 
   routes.get("/kbs/:kbId/sources", async (c) => {

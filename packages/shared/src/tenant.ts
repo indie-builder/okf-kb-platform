@@ -120,6 +120,7 @@ export const KnowledgeBaseSchema = z.object({
   gitBranch: z.string().min(1).optional(),
   pageCount: z.number().int().nonnegative().optional(),
   qaConfig: KbQaConfigSchema.optional(),
+  protectStablePages: z.boolean().optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -148,6 +149,7 @@ export const UpdateKnowledgeBaseInputSchema = z.object({
   mode: KnowledgeBaseModeSchema.optional(),
   language: z.string().min(1).max(32).optional(),
   qaConfig: KbQaConfigSchema.optional(),
+  protectStablePages: z.boolean().optional(),
 });
 export type UpdateKnowledgeBaseInput = z.infer<
   typeof UpdateKnowledgeBaseInputSchema

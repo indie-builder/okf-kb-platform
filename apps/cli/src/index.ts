@@ -16,12 +16,14 @@ import { initCommand } from "./commands/init.js";
 import { kbCommand } from "./commands/kb.js";
 import { mcpCommand } from "./commands/mcp.js";
 import { pageCommand } from "./commands/page.js";
+import { proposalCommand } from "./commands/proposal.js";
 import { pullCommand } from "./commands/pull.js";
 import { pushCommand } from "./commands/push.js";
 import { readCommand } from "./commands/read.js";
 import { searchCommand } from "./commands/search.js";
 import { sourceCommand } from "./commands/source.js";
 import { syncCommand } from "./commands/sync.js";
+import { verifyCommand } from "./commands/verify.js";
 import { apiKeyCommand, workspaceCommand } from "./commands/workspace.js";
 
 const CLI_VERSION = "0.1.0";
@@ -51,6 +53,10 @@ Commands:
              Manage knowledge base data sources
   page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path>
              Manage OKF wiki pages and Git revision history
+  proposal   create <pagePath> | list | approve <proposalId> | reject <proposalId>
+             Submit and review OKF page revision proposals
+  verify     --diff [range] [--kb <kbId>] [--files <csv>] [--fail-on-drift] [--prompt] [--json]
+             Check local git changes for claim/source drift against the knowledge base
   push       <fileOrDir> [--kb <kbId>] [--max-size <size>] [--concurrency <n>] [--dry-run] [--compile]
              Upload file(s) or a directory as KB sources (optionally compile & wait)
   compile    [status <jobId> | jobs] [--kb <kbId>] [--mode init|update] [--compiler-mode ...] [--wait]
@@ -101,6 +107,8 @@ const COMMANDS: Record<string, CommandHandler> = {
   kb: kbCommand,
   source: sourceCommand,
   page: pageCommand,
+  proposal: proposalCommand,
+  verify: verifyCommand,
   push: pushCommand,
   compile: compileCommand,
   search: searchCommand,

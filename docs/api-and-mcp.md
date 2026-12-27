@@ -63,7 +63,7 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 
 ## RBAC Permission Matrix
 
-All routes, all 15 MCP tools, and all MCP Resources enforce 16 atomic `resource:action` permissions. Workspace API keys further intersect role permissions with optional `scopes` (`kb:read`, `kb:write`, `kb:compile`, `kb:admin`, `sync:manage`, `audit:read`, `workspace:admin`, `workspace:owner`) and optional `allowedKbIds`.
+All routes, all 18 MCP tools, and all MCP Resources enforce 16 atomic `resource:action` permissions. Workspace API keys further intersect role permissions with optional `scopes` (`kb:read`, `kb:write`, `kb:compile`, `kb:admin`, `sync:manage`, `audit:read`, `workspace:admin`, `workspace:owner`) and optional `allowedKbIds`.
 
 | Capability                                                                                                                                     | Atomic Permission                        | `viewer` | `editor` | `admin` | `owner` |
 | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | :------: | :------: | :-----: | :-----: |
@@ -142,30 +142,36 @@ All routes, all 15 MCP tools, and all MCP Resources enforce 16 atomic `resource:
 
 ### Knowledge Bases
 
-| Method & Path                       | Description                                                                              |
-| ----------------------------------- | ---------------------------------------------------------------------------------------- |
-| `GET /api/v1/workspaces/:wsId/kbs`  | List Knowledge Bases in workspace.                                                       |
-| `POST /api/v1/workspaces/:wsId/kbs` | Create KB (`{ name, slug?, description?, mode?: "docs"\|"code"\|"hybrid", language? }`). |
-| `GET /api/v1/kbs/:kbId`             | Get KB metadata.                                                                         |
-| `PATCH /api/v1/kbs/:kbId`           | Update KB metadata.                                                                      |
-| `DELETE /api/v1/kbs/:kbId`          | Delete KB, section index, and Git storage (`kb:delete`, `admin`+).                       |
+| Method & Path                       | Description                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/workspaces/:wsId/kbs`  | List Knowledge Bases in workspace.                                                                |
+| `POST /api/v1/workspaces/:wsId/kbs` | Create KB (`{ name, slug?, description?, mode?: "docs"\|"code"\|"hybrid", language? }`).          |
+| `GET /api/v1/kbs/:kbId`             | Get KB metadata.                                                                                  |
+| `PATCH /api/v1/kbs/:kbId`           | Update KB metadata (`name`, `description`, `mode`, `language`, `qaConfig`, `protectStablePages`). |
+| `DELETE /api/v1/kbs/:kbId`          | Delete KB, section index, and Git storage (`kb:delete`, `admin`+).                                |
 
 ### OKF Pages, Git History, Diff, Rollback, Graph, Claims, and Export
 
-| Method & Path                                                      | Description                                                                                                                           |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/v1/kbs/:kbId/pages`                                      | List OKF page summaries (`type`, `status`, `tags`, `sources`, `verified`, `generated`, `versionHash`).                                |
-| `GET /api/v1/kbs/:kbId/pages/content?path=<path>`                  | Read page Markdown, frontmatter validation report, and Grounded Claims.                                                               |
-| `PUT /api/v1/kbs/:kbId/pages/content`                              | Upsert page (`{ path, markdown, commitMessage? }`), repair OKF frontmatter, commit to Git, sync `index.md`, and re-index H2 sections. |
-| `DELETE /api/v1/kbs/:kbId/pages/content?path=<path>`               | Delete page and commit deletion to Git.                                                                                               |
-| `GET /api/v1/kbs/:kbId/pages/history?path=<path>`                  | List Git commit revisions for a page.                                                                                                 |
-| `GET /api/v1/kbs/:kbId/pages/diff?path=<path>&from=<sha>&to=<sha>` | Return unified diff, additions/deletions, and before/after snapshots.                                                                 |
-| `POST /api/v1/kbs/:kbId/pages/verify`                              | Record human verification event on a page (`{ path, note? }`, `page:write`, `editor`+).                                               |
-| `POST /api/v1/kbs/:kbId/pages/claims`                              | Apply grounded claim mutations (`{ path, operations }`, `page:write`, `editor`+).                                                     |
-| `POST /api/v1/kbs/:kbId/pages/rollback`                            | Restore a page to `{ path, targetSha }` (alias `revisionSha`) and create a rollback Git commit.                                       |
-| `GET /api/v1/kbs/:kbId/graph`                                      | Return `WikiGraph` (`root`, `generatedAt`, `types`, `nodes` with `links`/`backlinks`, `edges`).                                       |
-| `GET /api/v1/kbs/:kbId/claims`                                     | Return all page Claims and deterministic drift issues (`stale` / `unresolved`).                                                       |
-| `GET /api/v1/kbs/:kbId/export/okf`                                 | Export full OKF v0.3 bundle (`{ okfVersion: "0.3", kbId, files }`).                                                                   |
+| Method & Path                                                      | Description                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/v1/kbs/:kbId/pages`                                      | List OKF page summaries (`type`, `status`, `tags`, `sources`, `verified`, `generated`, `versionHash`).                                                                                                                                                                                                 |
+| `GET /api/v1/kbs/:kbId/pages/content?path=<path>`                  | Read page Markdown, frontmatter validation report, and Grounded Claims.                                                                                                                                                                                                                                |
+| `PUT /api/v1/kbs/:kbId/pages/content`                              | Upsert page (`{ path, markdown, commitMessage?, force? }`), repair OKF frontmatter, commit to Git, sync `index.md`, and re-index H2 sections. Rejects with `409 proposal_required` when `protectStablePages` is enabled and an `api_key` modifies a `stable` or `verified` page without `force: true`. |
+| `DELETE /api/v1/kbs/:kbId/pages/content?path=<path>`               | Delete page and commit deletion to Git.                                                                                                                                                                                                                                                                |
+| `GET /api/v1/kbs/:kbId/pages/history?path=<path>`                  | List Git commit revisions for a page.                                                                                                                                                                                                                                                                  |
+| `GET /api/v1/kbs/:kbId/pages/diff?path=<path>&from=<sha>&to=<sha>` | Return unified diff, additions/deletions, and before/after snapshots.                                                                                                                                                                                                                                  |
+| `POST /api/v1/kbs/:kbId/pages/verify`                              | Record human verification event on a page (`{ path, note? }`, `page:write`, `editor`+).                                                                                                                                                                                                                |
+| `POST /api/v1/kbs/:kbId/pages/claims`                              | Apply grounded claim mutations (`{ path, operations }`, `page:write`, `editor`+).                                                                                                                                                                                                                      |
+| `POST /api/v1/kbs/:kbId/pages/rollback`                            | Restore a page to `{ path, targetSha }` (alias `revisionSha`) and create a rollback Git commit.                                                                                                                                                                                                        |
+| `GET /api/v1/kbs/:kbId/graph`                                      | Return `WikiGraph` (`root`, `generatedAt`, `types`, `nodes` with `links`/`backlinks`, `edges`).                                                                                                                                                                                                        |
+| `GET /api/v1/kbs/:kbId/claims`                                     | Return all page Claims and deterministic drift issues (`stale` / `unresolved`).                                                                                                                                                                                                                        |
+| `POST /api/v1/kbs/:kbId/claims/check-diff`                         | Check a unified `gitDiff` and/or `changedFiles` against KB grounded claims and page sources, returning affected pages/claims and optional `repairPrompt` (`kb:read`).                                                                                                                                  |
+| `POST /api/v1/kbs/:kbId/proposals`                                 | Submit a draft OKF page revision proposal with unified diff, lint warnings, and optional claim preflight (`{ path, markdown, summary?, baseVersionHash?, claimOps? }`, `page:write`, `201`).                                                                                                           |
+| `GET /api/v1/kbs/:kbId/proposals`                                  | List page revision proposals (`?status=open\|approved\|rejected\|superseded\|all`, `page`, `pageSize`; returns `{ items, pagination, openCount }`, `kb:read`).                                                                                                                                         |
+| `GET /api/v1/kbs/:kbId/proposals/:proposalId`                      | Get a single page revision proposal (`kb:read`).                                                                                                                                                                                                                                                       |
+| `POST /api/v1/kbs/:kbId/proposals/:proposalId/approve`             | Approve an open proposal (`{ note?, force? }`), check `baseVersionHash` (`409 version_conflict` unless `force: true`), commit to Git, apply stored `claimOps`, and re-index (`page:write`).                                                                                                            |
+| `POST /api/v1/kbs/:kbId/proposals/:proposalId/reject`              | Reject an open proposal with optional `note` (`page:write`).                                                                                                                                                                                                                                           |
+| `GET /api/v1/kbs/:kbId/export/okf`                                 | Export full OKF v0.3 bundle (`{ okfVersion: "0.3", kbId, files }`).                                                                                                                                                                                                                                    |
 
 ### Data Sources & Compile Jobs
 
@@ -208,9 +214,9 @@ All routes, all 15 MCP tools, and all MCP Resources enforce 16 atomic `resource:
 
 ## Remote Streamable HTTP MCP Server (`ALL /mcp`)
 
-Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Codex, OpenCode, and Antigravity (authenticate with `Authorization: Bearer <api-key>`, optional KB scoping via `?kbId=<kbId>` or `X-OKF-KB-Id`). Exposes **15 tools**, **4 `okf://` resource templates**, and **4 coding-agent prompts**.
+Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Codex, OpenCode, and Antigravity (authenticate with `Authorization: Bearer <api-key>`, optional KB scoping via `?kbId=<kbId>` or `X-OKF-KB-Id`). Exposes **18 tools**, **4 `okf://` resource templates**, and **4 coding-agent prompts**.
 
-### Retrieval & Operations Tools (9)
+### Retrieval & Operations Tools (10)
 
 | Tool                 | Purpose                                                                                                                                                             |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -223,8 +229,9 @@ Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Code
 | `kb_ask`             | Run autonomous Q&A over a Knowledge Base returning grounded answer and citations.                                                                                   |
 | `kb_ingest_source`   | Ingest a new upload, URL, Git repo, Feishu, or Notion source into a KB.                                                                                             |
 | `kb_compile_status`  | Inspect compile job status (`kbId`, optional `jobId`).                                                                                                              |
+| `kb_check_diff`      | Check a unified `gitDiff` or `changedFiles` against KB claims/sources for drift and optionally generate a Coding Agent repair prompt.                               |
 
-### Collaborative Authoring Lifecycle Tools (6)
+### Collaborative Authoring & Proposal Tools (8)
 
 | Tool                     | Purpose                                                                                                                |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
@@ -234,6 +241,8 @@ Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Code
 | `kb_inspect_page_claims` | Inspect existing Grounded Claims and drift issues for a target page (`kbId`, `page`, `sessionId?`).                    |
 | `kb_submit_page`         | Submit authored OKF Markdown and atomic Claim mutations (`add`/`confirm`/`update`/`retract`) for a page.               |
 | `kb_finish`              | Finalize `sessionId`: run OKF frontmatter/provenance/index/claims synchronization, commit to Git, and re-index search. |
+| `kb_propose_page`        | Submit a draft OKF page revision proposal (unified diff + lint warnings + optional claim ops) for human approval.      |
+| `kb_list_proposals`      | List page revision proposals for a KB filtered by status (`open`, `approved`, `rejected`, `superseded`, `all`).        |
 
 ### MCP Resources & Resource Templates (`okf://`)
 

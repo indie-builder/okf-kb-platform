@@ -14,7 +14,10 @@ import {
   type WikiPlan,
 } from "@okf-kb/agent-runtime";
 import {
+  applyClaimOperations,
   buildGraphFromStorage,
+  CODE_CLAIMS_SCHEMA_VERSION,
+  createMapClaimsPreflightStore,
   createStorageVerificationPageStore,
   deserializeGeneratedProvenance,
   EvidenceResourceError,
@@ -35,6 +38,7 @@ import {
   repairOkfFrontmatter,
   resolveConceptTypeLabel,
   resolveIndexLabels,
+  runClaimsPreflight,
   serializeGeneratedProvenance,
   setOkfVerified,
   snapshotGeneratedProvenance,
@@ -53,6 +57,9 @@ import {
   type BatchReadRequest,
   type BatchReadResponse,
   type ChatProfileBadge,
+  type CheckDiffChangedFile,
+  type CheckDiffRequest,
+  type CheckDiffResponse,
   type CitationTrustStatus,
   type ClaimOperation,
   type CompileJob,
@@ -62,16 +69,23 @@ import {
   type ContextPackResponse,
   type CreateApiKeyInput,
   type CreateKnowledgeBaseInput,
+  type CreateProposalInput,
   type CreateWorkspaceInput,
   type CreateWorkspaceInvitationInput,
   type DataSource,
   type DataSourceType,
+  type DiffAffectedClaim,
+  type DiffAffectedPage,
   type EffectiveQaProfile,
   type GroundingIssue,
   type InspectedClaim,
   type KbAskStreamEvent,
   type KbCitation,
   type KbPlanPageEntry,
+  type KbProposal,
+  type KbProposalListResponse,
+  type KbProposalPreflightSummary,
+  type KbProposalStatus,
   type KbQaConfig,
   type KbQaProfileResponse,
   type KbReadProvenance,
@@ -89,6 +103,7 @@ import {
   type Permission,
   type RbacRole,
   RETRIEVAL_LIMITS,
+  type ReviewProposalInput,
   type TransferOwnershipInput,
   type UpdateKnowledgeBaseInput,
   type UpdateWorkspaceInput,
@@ -198,6 +213,20 @@ export class PageVersionConflictError extends Error {
     this.name = "PageVersionConflictError";
     this.status = status;
     this.currentVersionHash = currentVersionHash;
+  }
+}
+
+export class ProposalRequiredError extends Error {
+  readonly status = 409 as const;
+  readonly code = "proposal_required" as const;
+  readonly path: string;
+
+  constructor(kbId: string, pagePath: string) {
+    super(
+      `Page "${pagePath}" is protected (stable or verified). Submit changes via POST /api/v1/kbs/${kbId}/proposals or MCP tool kb_propose_page.`,
+    );
+    this.name = "ProposalRequiredError";
+    this.path = pagePath;
   }
 }
 
@@ -1576,6 +1605,7 @@ export class KbService {
       authorEmail?: string;
       expectedVersionHash?: string;
       ifMatch?: string;
+      force?: boolean;
     },
   ): Promise<{
     page: OkfPage;
@@ -1586,17 +1616,34 @@ export class KbService {
     const { kb } = resolved;
     const relative = normalizePagePath(input.path);
     const storage = await this.storageManager.initializeKbStorage(kbId);
+    const exists = await storage.exists(relative);
+    const existingMarkdown = exists ? await storage.read(relative) : null;
+
+    if (
+      kb.protectStablePages === true &&
+      existingMarkdown !== null &&
+      toPrincipal(auth).kind === "api_key" &&
+      !input.force
+    ) {
+      const existingPage = buildOkfPage(relative, existingMarkdown);
+      if (
+        existingPage.status === "stable" ||
+        existingPage.verified.length > 0
+      ) {
+        throw new ProposalRequiredError(kbId, relative);
+      }
+    }
 
     if (
       input.ifMatch !== undefined ||
       input.expectedVersionHash !== undefined
     ) {
-      const exists = await storage.exists(relative);
-      const currentVersionHash = exists
-        ? new Bun.CryptoHasher("sha256")
-            .update(await storage.read(relative))
-            .digest("hex")
-        : null;
+      const currentVersionHash =
+        existingMarkdown !== null
+          ? new Bun.CryptoHasher("sha256")
+              .update(existingMarkdown)
+              .digest("hex")
+          : null;
 
       if (input.ifMatch !== undefined) {
         const versionTag = await this.getKbVersionTag(kb);
@@ -2074,6 +2121,538 @@ export class KbService {
   }> {
     await this.requireKbPermission(auth, kbId, "kb:read");
     return this.claimsService.inspectKbClaims(kbId);
+  }
+
+  async createProposal(
+    auth: AuthActor,
+    kbId: string,
+    input: CreateProposalInput,
+  ): Promise<{ proposal: KbProposal }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const relative = normalizePagePath(input.path);
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+    const exists = await storage.exists(relative);
+    const existingMarkdown = exists ? await storage.read(relative) : null;
+    const currentVersionHash =
+      existingMarkdown !== null
+        ? new Bun.CryptoHasher("sha256").update(existingMarkdown).digest("hex")
+        : null;
+    const baseVersionHash = input.baseVersionHash?.trim() || currentVersionHash;
+
+    const diffText = buildUnifiedDiff(
+      relative,
+      existingMarkdown,
+      input.markdown,
+    );
+    const existingPages = new Set(
+      (await listWikiConceptPaths(storage, "/")).map((p) =>
+        p.replace(/^\/+/u, ""),
+      ),
+    );
+    existingPages.add(relative);
+    const lintWarnings = lintOkfPage(relative, input.markdown, {
+      existingPages,
+    });
+
+    let preflightSummary: KbProposalPreflightSummary | null = null;
+    const claimOps =
+      input.claimOps && input.claimOps.length > 0 ? input.claimOps : null;
+    if (claimOps) {
+      try {
+        const existingClaims = await this.db.getPageClaims(kbId, relative);
+        const resolver = await this.claimsService.createEvidenceResolver(kbId);
+        const nextClaims = await applyClaimOperations({
+          claims: existingClaims?.claims ?? [],
+          operations: claimOps,
+          resolver,
+        });
+        const previewRecord: PageClaims = {
+          schemaVersion: CODE_CLAIMS_SCHEMA_VERSION,
+          pageVersion: hashConceptBody(input.markdown),
+          claims: nextClaims,
+        };
+        const preflight = await runClaimsPreflight(
+          createMapClaimsPreflightStore(
+            [relative],
+            new Map([[relative, previewRecord]]),
+          ),
+          resolver,
+        );
+        preflightSummary = {
+          totalClaims: nextClaims.length,
+          staleCount: preflight.issues.filter((issue) => issue.kind === "stale")
+            .length,
+          unresolvedCount: preflight.issues.filter(
+            (issue) => issue.kind === "unresolved",
+          ).length,
+        };
+      } catch (error) {
+        if (error instanceof EvidenceResourceError) {
+          throw badRequest(error.message);
+        }
+        throw badRequest(errorMessage(error));
+      }
+    }
+
+    const parsedPage = buildOkfPage(relative, input.markdown);
+    const principal = toPrincipal(auth);
+    const now = new Date().toISOString();
+    const proposal: KbProposal = {
+      id: `prop_${randomUUID().replaceAll("-", "").slice(0, 14)}`,
+      kbId,
+      workspaceId: kb.workspaceId,
+      path: relative,
+      title: parsedPage.title,
+      summary: input.summary?.trim() ?? "",
+      status: "open",
+      baseVersionHash,
+      proposedMarkdown: input.markdown,
+      diffText,
+      lintWarnings,
+      preflightSummary,
+      proposerUserId: principal.userId ?? null,
+      proposerEmail: principal.email ?? null,
+      proposerKeyId: principal.apiKeyId ?? null,
+      proposerKind: principal.kind,
+      reviewerUserId: null,
+      reviewerEmail: null,
+      reviewNote: null,
+      appliedCommitSha: null,
+      createdAt: now,
+      updatedAt: now,
+      reviewedAt: null,
+    };
+
+    await this.db.createKbProposal(proposal, claimOps);
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "proposal.create",
+      "kb_proposal",
+      proposal.id,
+      {
+        kbId,
+        path: relative,
+        lintWarningCount: lintWarnings.length,
+        hasClaimOps: Boolean(claimOps),
+      },
+      resolved,
+    );
+
+    return { proposal };
+  }
+
+  async listProposals(
+    auth: AuthActor,
+    kbId: string,
+    query: ParsedPaginationQuery & { status?: string },
+  ): Promise<KbProposalListResponse> {
+    await this.requireKbPermission(auth, kbId, "kb:read");
+    let statusFilter: KbProposalStatus | undefined;
+    if (query.status && query.status !== "all") {
+      if (
+        query.status === "open" ||
+        query.status === "approved" ||
+        query.status === "rejected" ||
+        query.status === "superseded"
+      ) {
+        statusFilter = query.status;
+      } else {
+        throw badRequest(`Invalid proposal status filter "${query.status}".`);
+      }
+    }
+
+    const [{ items, total }, openCount] = await Promise.all([
+      this.db.listKbProposals(kbId, {
+        limit: query.pageSize,
+        offset: query.offset,
+        sortBy: query.sortBy ?? "createdAt",
+        sortOrder: query.sortOrder,
+        q: query.q,
+        status: statusFilter,
+      }),
+      this.db.countOpenKbProposals(kbId),
+    ]);
+
+    return {
+      items,
+      pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+      openCount,
+    };
+  }
+
+  async getProposal(
+    auth: AuthActor,
+    kbId: string,
+    proposalId: string,
+  ): Promise<{ proposal: KbProposal }> {
+    await this.requireKbPermission(auth, kbId, "kb:read");
+    const record = await this.db.getKbProposal(kbId, proposalId);
+    if (!record) {
+      throw notFound(`Proposal "${proposalId}" not found.`);
+    }
+    return { proposal: record.proposal };
+  }
+
+  async approveProposal(
+    auth: AuthActor,
+    kbId: string,
+    proposalId: string,
+    input: ReviewProposalInput = {},
+  ): Promise<{ proposal: KbProposal; page: OkfPage }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const record = await this.db.getKbProposal(kbId, proposalId);
+    if (!record) {
+      throw notFound(`Proposal "${proposalId}" not found.`);
+    }
+    const { proposal, claimOps } = record;
+    if (proposal.status !== "open") {
+      throw conflict(`Proposal "${proposalId}" is already ${proposal.status}.`);
+    }
+
+    const storage = await this.storageManager.initializeKbStorage(kbId);
+    const exists = await storage.exists(proposal.path);
+    const currentVersionHash = exists
+      ? new Bun.CryptoHasher("sha256")
+          .update(await storage.read(proposal.path))
+          .digest("hex")
+      : null;
+
+    if (!input.force && proposal.baseVersionHash !== currentVersionHash) {
+      throw new PageVersionConflictError(
+        409,
+        `Version conflict: page "${proposal.path}" has been modified since this proposal was created.`,
+        currentVersionHash,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const conceptType = resolveConceptTypeLabel(kb.language);
+    const repairResult = repairOkfFrontmatter(
+      proposal.proposedMarkdown,
+      proposal.path,
+      conceptType,
+    );
+    const finalMarkdown = repairResult.content;
+
+    let resourcesByPage: Map<string, string[]> | null = null;
+    let verificationByPage: Map<string, ClaimsVerificationEvent | null> | null =
+      null;
+    if (claimOps && claimOps.length > 0) {
+      const actor = `okf-kb/human/${auth.actorName}`;
+      try {
+        const claimsRecord = await this.claimsService.reconcilePageClaims(
+          kbId,
+          proposal.path,
+          claimOps,
+          hashConceptBody(finalMarkdown),
+          actor,
+        );
+        resourcesByPage =
+          await this.claimsService.collectSourceResourcesByPage(kbId);
+        const inspected = await this.claimsService.inspectPageClaims(
+          kbId,
+          proposal.path,
+        );
+        verificationByPage = new Map<string, ClaimsVerificationEvent | null>([
+          [
+            `/${proposal.path}`,
+            claimsRecord.claims.length > 0 && inspected.issues.length === 0
+              ? {
+                  by: claimsRecord.verification?.by ?? actor,
+                  at: claimsRecord.verification?.at ?? now,
+                }
+              : null,
+          ],
+        ]);
+      } catch (error) {
+        if (error instanceof EvidenceResourceError) {
+          throw badRequest(error.message);
+        }
+        throw badRequest(errorMessage(error));
+      }
+    }
+
+    const principal = toPrincipal(auth);
+    const commitMessage = proposal.summary
+      ? `Approve proposal ${proposalId}: ${proposal.summary}`
+      : `Approve proposal ${proposalId}: ${proposal.path}`;
+
+    const { revision } = await storage.runBatch(
+      commitMessage,
+      async (fsBackend) => {
+        await fsBackend.write(proposal.path, finalMarkdown);
+        if (resourcesByPage && verificationByPage) {
+          await synchronizeClaimSources(fsBackend, resourcesByPage, "/");
+          await synchronizeClaimsVerification(
+            createStorageVerificationPageStore(fsBackend, "/"),
+            verificationByPage,
+          );
+        }
+        await synchronizeWikiIndexes(fsBackend, {
+          rootPath: "/",
+          labels: resolveIndexLabels(kb.language),
+          conceptType,
+        });
+      },
+      {
+        authorName: auth.actorName,
+        ...(principal.email ? { authorEmail: principal.email } : {}),
+      },
+    );
+    if (revision?.sha) {
+      this.storageManager.setHeadSha(kbId, revision.sha);
+    }
+
+    const storedMarkdown = await storage.read(proposal.path);
+    await this.indexer.indexPage(kb, proposal.path, storedMarkdown);
+    await this.refreshKbPageCount(kbId);
+    await this.invalidatePageClaimsCache(kbId, proposal.path);
+
+    const updated = await this.db.updateKbProposalStatus(kbId, proposalId, {
+      status: "approved",
+      reviewerUserId: principal.userId ?? null,
+      reviewerEmail: principal.email ?? null,
+      reviewNote: input.note?.trim() || null,
+      appliedCommitSha: revision?.sha ?? null,
+      reviewedAt: now,
+      updatedAt: now,
+    });
+    if (!updated) {
+      throw notFound(`Proposal "${proposalId}" not found.`);
+    }
+
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "proposal.approve",
+      "kb_proposal",
+      proposalId,
+      {
+        kbId,
+        path: proposal.path,
+        appliedCommitSha: revision?.sha ?? null,
+        forced: Boolean(input.force),
+      },
+      resolved,
+    );
+
+    return {
+      proposal: updated,
+      page: buildOkfPage(proposal.path, storedMarkdown),
+    };
+  }
+
+  async rejectProposal(
+    auth: AuthActor,
+    kbId: string,
+    proposalId: string,
+    input: ReviewProposalInput = {},
+  ): Promise<{ proposal: KbProposal }> {
+    const resolved = await this.requireKbPermission(auth, kbId, "page:write");
+    const { kb } = resolved;
+    const record = await this.db.getKbProposal(kbId, proposalId);
+    if (!record) {
+      throw notFound(`Proposal "${proposalId}" not found.`);
+    }
+    if (record.proposal.status !== "open") {
+      throw conflict(
+        `Proposal "${proposalId}" is already ${record.proposal.status}.`,
+      );
+    }
+
+    const principal = toPrincipal(auth);
+    const now = new Date().toISOString();
+    const updated = await this.db.updateKbProposalStatus(kbId, proposalId, {
+      status: "rejected",
+      reviewerUserId: principal.userId ?? null,
+      reviewerEmail: principal.email ?? null,
+      reviewNote: input.note?.trim() || null,
+      appliedCommitSha: null,
+      reviewedAt: now,
+      updatedAt: now,
+    });
+    if (!updated) {
+      throw notFound(`Proposal "${proposalId}" not found.`);
+    }
+
+    await this.recordAudit(
+      auth,
+      kb.workspaceId,
+      "proposal.reject",
+      "kb_proposal",
+      proposalId,
+      {
+        kbId,
+        path: record.proposal.path,
+        reviewNote: input.note?.trim() || null,
+      },
+      resolved,
+    );
+
+    return { proposal: updated };
+  }
+
+  async checkDiffDrift(
+    auth: AuthActor,
+    kbId: string,
+    input: CheckDiffRequest,
+  ): Promise<CheckDiffResponse> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+    const parsedFiles = mergeDiffFiles(input.gitDiff, input.changedFiles);
+    const checkedFiles = parsedFiles.map((entry) => entry.path);
+
+    if (parsedFiles.length === 0) {
+      return {
+        kbId: kb.id,
+        kbName: kb.name,
+        checkedFiles: [],
+        affectedPages: [],
+        hasDrift: false,
+        totalAffectedPages: 0,
+        totalAffectedClaims: 0,
+      };
+    }
+
+    const [pages, allPageClaims] = await Promise.all([
+      this.getCachedPagesForKb(kb),
+      this.db.listKbPageClaims(kb.id),
+    ]);
+
+    const pagesByPath = new Map<string, OkfPageSummary>(
+      pages.map((page) => [page.path, page]),
+    );
+    const candidatePaths = new Set<string>([
+      ...pagesByPath.keys(),
+      ...allPageClaims.keys(),
+    ]);
+
+    const affectedPages: DiffAffectedPage[] = [];
+
+    for (const pagePath of candidatePaths) {
+      const pageSummary = pagesByPath.get(pagePath);
+      const claimsRecord = allPageClaims.get(pagePath);
+      const affectedClaims: DiffAffectedClaim[] = [];
+      const seenClaimEvidence = new Set<string>();
+
+      for (const claim of claimsRecord?.claims ?? []) {
+        for (const ev of claim.evidence) {
+          const parsedEvidence = parseEvidenceFileAndRange(ev.resource);
+          if (!parsedEvidence) continue;
+
+          for (const changed of parsedFiles) {
+            if (!pathsMatch(parsedEvidence.path, changed.path)) continue;
+            let reason: DiffAffectedClaim["reason"] | null = null;
+            if (changed.deleted) {
+              reason = "file_deleted";
+            } else if (parsedEvidence.range && changed.hunks.length > 0) {
+              const overlaps = changed.hunks.some(
+                (hunk) =>
+                  hunk.start <= parsedEvidence.range!.end &&
+                  hunk.end >= parsedEvidence.range!.start,
+              );
+              if (overlaps) {
+                reason = "line_overlap";
+              }
+            } else {
+              reason = "file_changed";
+            }
+
+            if (!reason) continue;
+            const dedupeKey = `${claim.id}::${ev.resource}::${reason}`;
+            if (seenClaimEvidence.has(dedupeKey)) continue;
+            seenClaimEvidence.add(dedupeKey);
+            affectedClaims.push({
+              claimId: claim.id,
+              statement: claim.statement,
+              evidenceUri: ev.resource,
+              reason,
+            });
+          }
+        }
+      }
+
+      const matchedSources: string[] = [];
+      const seenSources = new Set<string>();
+      for (const source of pageSummary?.sources ?? []) {
+        const parsedSource = parseEvidenceFileAndRange(source.resource);
+        if (!parsedSource) continue;
+        if (
+          parsedFiles.some((changed) =>
+            pathsMatch(parsedSource.path, changed.path),
+          )
+        ) {
+          if (!seenSources.has(source.resource)) {
+            seenSources.add(source.resource);
+            matchedSources.push(source.resource);
+          }
+        }
+      }
+
+      if (affectedClaims.length === 0 && matchedSources.length === 0) {
+        continue;
+      }
+
+      const status = pageSummary?.status ?? "draft";
+      const verifiedCount = pageSummary?.verified.length ?? 0;
+      const isProtected =
+        kb.protectStablePages === true &&
+        (status === "stable" || verifiedCount > 0);
+      const hasDeletion = affectedClaims.some(
+        (item) => item.reason === "file_deleted",
+      );
+      const suggestedAction = hasDeletion
+        ? "Source file deleted — inspect claims with kb_inspect_page_claims, retract or re-anchor evidence, and submit an update via kb_propose_page."
+        : affectedClaims.length > 0
+          ? isProtected
+            ? "Protected page has drifted claims — inspect with kb_inspect_page_claims and submit a proposal via kb_propose_page."
+            : "Inspect drifted claims with kb_inspect_page_claims and update documentation and claims."
+          : "Referenced source file changed — verify page accuracy and update claims if behavior changed.";
+
+      affectedPages.push({
+        path: pagePath,
+        title: pageSummary?.title ?? path.posix.basename(pagePath, ".md"),
+        status,
+        verifiedCount,
+        affectedClaims,
+        matchedSources,
+        suggestedAction,
+      });
+    }
+
+    affectedPages.sort(
+      (a, b) =>
+        b.affectedClaims.length - a.affectedClaims.length ||
+        a.path.localeCompare(b.path),
+    );
+
+    const totalAffectedPages = affectedPages.length;
+    const totalAffectedClaims = affectedPages.reduce(
+      (sum, item) => sum + item.affectedClaims.length,
+      0,
+    );
+    const hasDrift = totalAffectedPages > 0;
+
+    return {
+      kbId: kb.id,
+      kbName: kb.name,
+      checkedFiles,
+      affectedPages,
+      hasDrift,
+      totalAffectedPages,
+      totalAffectedClaims,
+      ...(input.includePrompt && hasDrift
+        ? {
+            repairPrompt: buildDriftRepairPrompt(
+              kb,
+              checkedFiles,
+              affectedPages,
+            ),
+          }
+        : {}),
+    };
   }
 
   async listSources(auth: AuthActor, kbId: string): Promise<DataSource[]> {
@@ -5783,4 +6362,347 @@ function deriveContextQuery(
   }
 
   return terms.join(" ");
+}
+
+function splitDiffLines(text: string): string[] {
+  if (text.length === 0) return [];
+  const normalized = text.replaceAll("\r\n", "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+interface UnifiedDiffOp {
+  type: "equal" | "delete" | "insert";
+  line: string;
+  oldLine: number;
+  newLine: number;
+}
+
+function buildUnifiedDiff(
+  filePath: string,
+  beforeText: string | null,
+  afterText: string,
+): string {
+  if (beforeText === null) {
+    const afterLines = splitDiffLines(afterText);
+    return [
+      "--- /dev/null",
+      `+++ b/${filePath}`,
+      `@@ -0,0 +1,${afterLines.length} @@`,
+      ...afterLines.map((line) => `+${line}`),
+    ].join("\n");
+  }
+
+  if (beforeText === afterText) {
+    return "";
+  }
+
+  const beforeLines = splitDiffLines(beforeText);
+  const afterLines = splitDiffLines(afterText);
+  const ops: UnifiedDiffOp[] = [];
+
+  if (beforeLines.length * afterLines.length <= 2_000_000) {
+    const n = beforeLines.length;
+    const m = afterLines.length;
+    const dp = new Int32Array((n + 1) * (m + 1));
+    const stride = m + 1;
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const rowOffset = i * stride;
+      const nextRowOffset = (i + 1) * stride;
+      for (let j = m - 1; j >= 0; j -= 1) {
+        if (beforeLines[i] === afterLines[j]) {
+          dp[rowOffset + j] = dp[nextRowOffset + j + 1]! + 1;
+        } else {
+          const down = dp[nextRowOffset + j]!;
+          const right = dp[rowOffset + j + 1]!;
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (beforeLines[i] === afterLines[j]) {
+        ops.push({
+          type: "equal",
+          line: beforeLines[i]!,
+          oldLine: i + 1,
+          newLine: j + 1,
+        });
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + j + 1]!) {
+        ops.push({
+          type: "delete",
+          line: beforeLines[i]!,
+          oldLine: i + 1,
+          newLine: j + 1,
+        });
+        i += 1;
+      } else {
+        ops.push({
+          type: "insert",
+          line: afterLines[j]!,
+          oldLine: i + 1,
+          newLine: j + 1,
+        });
+        j += 1;
+      }
+    }
+    while (i < n) {
+      ops.push({
+        type: "delete",
+        line: beforeLines[i]!,
+        oldLine: i + 1,
+        newLine: j + 1,
+      });
+      i += 1;
+    }
+    while (j < m) {
+      ops.push({
+        type: "insert",
+        line: afterLines[j]!,
+        oldLine: i + 1,
+        newLine: j + 1,
+      });
+      j += 1;
+    }
+  } else {
+    for (let i = 0; i < beforeLines.length; i += 1) {
+      ops.push({
+        type: "delete",
+        line: beforeLines[i]!,
+        oldLine: i + 1,
+        newLine: 1,
+      });
+    }
+    for (let j = 0; j < afterLines.length; j += 1) {
+      ops.push({
+        type: "insert",
+        line: afterLines[j]!,
+        oldLine: beforeLines.length + 1,
+        newLine: j + 1,
+      });
+    }
+  }
+
+  const changedIndices: number[] = [];
+  for (let idx = 0; idx < ops.length; idx += 1) {
+    if (ops[idx]!.type !== "equal") {
+      changedIndices.push(idx);
+    }
+  }
+  if (changedIndices.length === 0) {
+    return "";
+  }
+
+  const contextLines = 3;
+  const hunks: Array<{ start: number; end: number }> = [];
+  for (const idx of changedIndices) {
+    const start = Math.max(0, idx - contextLines);
+    const end = Math.min(ops.length - 1, idx + contextLines);
+    const prev = hunks[hunks.length - 1];
+    if (prev && start <= prev.end + 1) {
+      prev.end = Math.max(prev.end, end);
+    } else {
+      hunks.push({ start, end });
+    }
+  }
+
+  const output = [`--- a/${filePath}`, `+++ b/${filePath}`];
+  for (const hunk of hunks) {
+    const slice = ops.slice(hunk.start, hunk.end + 1);
+    const oldCount = slice.filter((op) => op.type !== "insert").length;
+    const newCount = slice.filter((op) => op.type !== "delete").length;
+    const first = slice[0]!;
+    const oldStart =
+      oldCount === 0 ? Math.max(0, first.oldLine - 1) : first.oldLine;
+    const newStart =
+      newCount === 0 ? Math.max(0, first.newLine - 1) : first.newLine;
+    output.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    for (const op of slice) {
+      const prefix =
+        op.type === "equal" ? " " : op.type === "delete" ? "-" : "+";
+      output.push(`${prefix}${op.line}`);
+    }
+  }
+
+  return output.join("\n");
+}
+
+interface ParsedDiffFile {
+  path: string;
+  deleted: boolean;
+  hunks: Array<{ start: number; end: number }>;
+}
+
+function mergeDiffFiles(
+  gitDiff?: string,
+  changedFiles?: readonly CheckDiffChangedFile[],
+): ParsedDiffFile[] {
+  const byKey = new Map<string, ParsedDiffFile>();
+  const upsert = (
+    rawPath: string,
+    deleted: boolean,
+    hunks: Array<{ start: number; end: number }> = [],
+  ) => {
+    const normalized = normalizeRepoFilePath(rawPath);
+    if (!normalized) return;
+    const key = normalized.toLowerCase();
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        path: normalized,
+        deleted,
+        hunks: [...hunks],
+      });
+      return;
+    }
+    if (deleted) existing.deleted = true;
+    for (const hunk of hunks) {
+      existing.hunks.push(hunk);
+    }
+  };
+
+  if (gitDiff) {
+    let currentOldPath: string | null = null;
+    let currentNewPath: string | null = null;
+    let currentDeleted = false;
+    let currentHunks: Array<{ start: number; end: number }> = [];
+
+    const flush = () => {
+      if (!currentOldPath && !currentNewPath) return;
+      if (currentOldPath) {
+        upsert(currentOldPath, currentDeleted, currentHunks);
+      }
+      if (
+        currentNewPath &&
+        currentNewPath.toLowerCase() !== currentOldPath?.toLowerCase()
+      ) {
+        upsert(currentNewPath, false, currentHunks);
+      }
+      currentOldPath = null;
+      currentNewPath = null;
+      currentDeleted = false;
+      currentHunks = [];
+    };
+
+    for (const line of gitDiff.split(/\r?\n/u)) {
+      const diffGitMatch = /^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/u.exec(line);
+      if (diffGitMatch) {
+        flush();
+        currentOldPath = diffGitMatch[1] ?? null;
+        currentNewPath = diffGitMatch[2] ?? null;
+        continue;
+      }
+      if (line.startsWith("deleted file mode")) {
+        currentDeleted = true;
+        continue;
+      }
+      const minusMatch = /^--- (?:"?a\/)?([^"\t]+)"?/u.exec(line);
+      if (minusMatch?.[1]) {
+        if (minusMatch[1] !== "/dev/null") {
+          if (!currentOldPath && !currentNewPath) {
+            flush();
+          }
+          currentOldPath = minusMatch[1];
+        }
+        continue;
+      }
+      const plusMatch = /^\+\+\+ (?:"?b\/)?([^"\t]+)"?/u.exec(line);
+      if (plusMatch?.[1]) {
+        if (plusMatch[1] === "/dev/null") {
+          currentDeleted = true;
+        } else {
+          currentNewPath = plusMatch[1];
+        }
+        continue;
+      }
+      const hunkMatch = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(
+        line,
+      );
+      if (hunkMatch) {
+        const oldStart = Number(hunkMatch[1]);
+        const oldLen = hunkMatch[2] !== undefined ? Number(hunkMatch[2]) : 1;
+        const start = Math.max(1, oldStart);
+        const end = oldLen > 0 ? oldStart + oldLen - 1 : start;
+        currentHunks.push({ start, end });
+      }
+    }
+    flush();
+  }
+
+  for (const file of changedFiles ?? []) {
+    upsert(file.path, Boolean(file.deleted), file.hunks ?? []);
+  }
+
+  return Array.from(byKey.values());
+}
+
+const REPO_LINE_RANGE_RE = /#L([1-9]\d*)(?:-L([1-9]\d*))?$/u;
+
+function parseEvidenceFileAndRange(
+  uri: string,
+): { path: string; range: { start: number; end: number } | null } | null {
+  const trimmed = uri.trim();
+  if (!trimmed) return null;
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//iu.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!.toLowerCase();
+    if (scheme !== "repo" && scheme !== "file") {
+      return null;
+    }
+  }
+  const rangeMatch = REPO_LINE_RANGE_RE.exec(trimmed);
+  const range = rangeMatch
+    ? {
+        start: Number(rangeMatch[1]),
+        end: Number(rangeMatch[2] ?? rangeMatch[1]),
+      }
+    : null;
+  const normalizedPath = normalizeRepoFilePath(trimmed).toLowerCase();
+  if (!normalizedPath) return null;
+  return { path: normalizedPath, range };
+}
+
+function buildDriftRepairPrompt(
+  kb: KnowledgeBase,
+  checkedFiles: readonly string[],
+  affectedPages: readonly DiffAffectedPage[],
+): string {
+  const lines: string[] = [
+    `Knowledge Base Drift Detected in "${kb.name}" (kbId: ${kb.id}).`,
+    `Changed files checked (${checkedFiles.length}): ${checkedFiles.join(", ")}`,
+    `Affected pages: ${affectedPages.length}`,
+    "",
+    "Affected pages and drifted claims:",
+  ];
+
+  for (const page of affectedPages) {
+    lines.push(
+      `- ${page.path} ("${page.title}", status=${page.status}, verified=${page.verifiedCount})`,
+    );
+    for (const claim of page.affectedClaims) {
+      lines.push(
+        `  - [${claim.reason}] claim ${claim.claimId} (${claim.evidenceUri}): ${claim.statement}`,
+      );
+    }
+    if (page.matchedSources.length > 0) {
+      lines.push(`  - matched sources: ${page.matchedSources.join(", ")}`);
+    }
+  }
+
+  lines.push(
+    "",
+    "Required repair steps:",
+    `1. For each affected page above, call \`kb_inspect_page_claims\` with \`{ "kbId": "${kb.id}", "page": "<path>" }\` and read the current page content.`,
+    "2. Verify how the code changes affect each drifted claim and update the OKF page Markdown so every claim accurately reflects the updated code and line ranges.",
+    `3. Submit each updated page via \`kb_propose_page\` with \`{ "kbId": "${kb.id}", "path": "<path>", "markdown": "<updated markdown>", "summary": "<concise summary>", "claimOps": [...] }\` so reviewers can approve and merge the update cleanly.`,
+  );
+
+  return lines.join("\n");
 }

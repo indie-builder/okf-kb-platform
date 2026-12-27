@@ -38,6 +38,7 @@ export type {
   CreateApiKeyInput,
   CreateChatSessionInput,
   CreateKnowledgeBaseInput,
+  CreateProposalInput,
   CreateSyncConnectionInput,
   CreateWorkspaceInput,
   CreateWorkspaceInvitationInput,
@@ -58,6 +59,8 @@ export type {
   KbAskMessage,
   KbAskStreamEvent,
   KbCitation,
+  KbProposal,
+  KbProposalStatus,
   KbQaConfig,
   KbQaProfileMode,
   KbQaProfileReadiness,
@@ -81,6 +84,7 @@ export type {
   Permission,
   RbacRole,
   RegisterInput,
+  ReviewProposalInput,
   SessionClientType,
   SessionInfo,
   SetupInput,
@@ -126,6 +130,12 @@ export interface ChatSessionDetailResponse {
 export interface KbFeedbackListResponse {
   feedback: import("@okf-kb/shared").ChatFeedback[];
   pagination?: PaginationMeta;
+}
+
+export interface KbProposalListResponse {
+  items: import("@okf-kb/shared").KbProposal[];
+  pagination?: PaginationMeta;
+  openCount?: number;
 }
 
 export interface TriggerSyncRunResponse {

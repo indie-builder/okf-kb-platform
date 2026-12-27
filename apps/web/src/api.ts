@@ -38,6 +38,9 @@ import type {
   InvitationPreviewResponse,
   KbClaimsResponse,
   KbFeedbackListResponse,
+  KbProposal,
+  KbProposalListResponse,
+  KbProposalStatus,
   KbQaProfileResponse,
   KbReadResponse,
   KbSearchMode,
@@ -56,6 +59,7 @@ import type {
   ReconcilePageClaimsResponse,
   RegisterInput,
   RegisterResponse,
+  ReviewProposalInput,
   SessionInfo,
   SetupInput,
   SetupResponse,
@@ -295,7 +299,8 @@ function shouldUseShortCache(path: string): boolean {
     !path.startsWith("/api/v1/auth/") &&
     !path.startsWith("/api/v1/users/me") &&
     !path.startsWith("/api/v1/chat/") &&
-    !path.includes("/chat/sessions")
+    !path.includes("/chat/sessions") &&
+    !path.includes("/proposals")
   );
 }
 
@@ -1590,6 +1595,93 @@ export async function updateKbFeedback(
     },
   );
   return data.feedback ?? (data as ChatFeedback);
+}
+
+export async function listKbProposals(
+  config: ApiConfig,
+  kbId: string,
+  params: {
+    status?: KbProposalStatus | "all";
+    page?: number;
+    pageSize?: number;
+  } = {},
+): Promise<KbProposalListResponse> {
+  const query = new URLSearchParams();
+  if (params.status) query.set("status", params.status);
+  if (params.page !== undefined) query.set("page", String(params.page));
+  if (params.pageSize !== undefined) {
+    query.set("pageSize", String(params.pageSize));
+  }
+  const qs = query.toString();
+  const data = await requestJson<KbProposalListResponse | KbProposal[]>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return {
+      items: data,
+      openCount: data.filter((item) => item.status === "open").length,
+    };
+  }
+  const items = data.items ?? [];
+  return {
+    items,
+    pagination: data.pagination,
+    openCount:
+      data.openCount ?? items.filter((item) => item.status === "open").length,
+  };
+}
+
+export async function getKbProposal(
+  config: ApiConfig,
+  kbId: string,
+  proposalId: string,
+): Promise<KbProposal> {
+  const data = await requestJson<
+    { proposal?: KbProposal } & Partial<KbProposal>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}`,
+  );
+  return data.proposal ?? (data as KbProposal);
+}
+
+export async function approveKbProposal(
+  config: ApiConfig,
+  kbId: string,
+  proposalId: string,
+  input: ReviewProposalInput = {},
+): Promise<KbProposal> {
+  const data = await requestJson<
+    { proposal?: KbProposal } & Partial<KbProposal>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}/approve`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.proposal ?? (data as KbProposal);
+}
+
+export async function rejectKbProposal(
+  config: ApiConfig,
+  kbId: string,
+  proposalId: string,
+  input: ReviewProposalInput = {},
+): Promise<KbProposal> {
+  const data = await requestJson<
+    { proposal?: KbProposal } & Partial<KbProposal>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}/reject`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.proposal ?? (data as KbProposal);
 }
 
 export async function listConnectorPlugins(
