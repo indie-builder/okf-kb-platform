@@ -11,6 +11,21 @@ import type { AppVariables } from "../services/auth.js";
 import { badRequest } from "../services/errors.js";
 import type { SyncService } from "../services/sync-service.js";
 
+export function createWebhookRoutes(syncService: SyncService) {
+  const routes = new Hono<{ Variables: AppVariables }>();
+
+  routes.post("/webhooks/sync/:connId", async (c) => {
+    const rawBody = new Uint8Array(await c.req.arrayBuffer());
+    const result = await syncService.handleWebhook(c.req.param("connId"), {
+      rawBody,
+      headers: c.req.raw.headers,
+    });
+    return c.json(result.body, result.status);
+  });
+
+  return routes;
+}
+
 export function createSyncRoutes(syncService: SyncService) {
   const routes = new Hono<{ Variables: AppVariables }>();
 
@@ -25,7 +40,7 @@ export function createSyncRoutes(syncService: SyncService) {
       sortOrder: "desc",
     });
     const all = await syncService.listConnections(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
     );
     const { items: connections, pagination } = paginateItems(all, query, {
@@ -45,7 +60,7 @@ export function createSyncRoutes(syncService: SyncService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = CreateSyncConnectionInputSchema.parse(body);
     const connection = await syncService.createConnection(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       parsed,
     );
@@ -56,7 +71,7 @@ export function createSyncRoutes(syncService: SyncService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = TestSyncConnectionInputSchema.parse(body);
     const result = await syncService.testConnectionAdHoc(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       parsed,
     );
@@ -67,7 +82,7 @@ export function createSyncRoutes(syncService: SyncService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = BrowseSyncResourcesInputSchema.parse(body);
     const items = await syncService.browseResourcesAdHoc(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       parsed,
     );
@@ -78,7 +93,7 @@ export function createSyncRoutes(syncService: SyncService) {
     const body = await parseJsonBody(c.req.raw);
     const parsed = UpdateSyncConnectionInputSchema.parse(body);
     const connection = await syncService.updateConnection(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("connId"),
       parsed,
@@ -88,7 +103,7 @@ export function createSyncRoutes(syncService: SyncService) {
 
   routes.delete("/kbs/:kbId/sync-connections/:connId", async (c) => {
     await syncService.deleteConnection(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("connId"),
     );
@@ -97,7 +112,7 @@ export function createSyncRoutes(syncService: SyncService) {
 
   routes.post("/kbs/:kbId/sync-connections/:connId/test", async (c) => {
     const result = await syncService.testConnectionById(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("connId"),
     );
@@ -108,7 +123,7 @@ export function createSyncRoutes(syncService: SyncService) {
     const body = await parseOptionalJsonBody(c.req.raw);
     const parsed = BrowseSyncResourcesInputSchema.parse(body);
     const items = await syncService.browseResourcesById(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("connId"),
       parsed.parentId,
@@ -120,7 +135,7 @@ export function createSyncRoutes(syncService: SyncService) {
     const body = await parseOptionalJsonBody(c.req.raw);
     const parsed = TriggerSyncRunInputSchema.parse(body);
     const result = await syncService.runSync(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("connId"),
       parsed,
@@ -135,7 +150,7 @@ export function createSyncRoutes(syncService: SyncService) {
       sortOrder: "desc",
     });
     const result = await syncService.listRunLogsPaginated(
-      c.get("auth"),
+      c.get("principal") ?? c.get("auth"),
       c.req.param("kbId"),
       c.req.param("connId"),
       query,

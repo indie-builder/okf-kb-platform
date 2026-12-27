@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -21,16 +22,21 @@ import {
   createSecurityHeadersMiddleware,
 } from "./middleware/security.js";
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
+import { EmbeddingService } from "./rag/embeddings.js";
 import { SectionIndexer } from "./rag/indexer.js";
+import { createAuthRoutes } from "./routes/auth.js";
+import { createChatRoutes } from "./routes/chat.js";
 import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
-import { createSyncRoutes } from "./routes/sync.js";
+import { createSyncRoutes, createWebhookRoutes } from "./routes/sync.js";
 import { createWorkspaceRoutes } from "./routes/workspaces.js";
 import {
   type AppVariables,
   AuthService,
   createAuthMiddleware,
+  isLocalDevOrigin,
 } from "./services/auth.js";
+import { ChatService } from "./services/chat-service.js";
 import { ClaimsService } from "./services/claims-service.js";
 import { errorMessage, normalizeError } from "./services/errors.js";
 import { KbService } from "./services/kb-service.js";
@@ -46,13 +52,19 @@ export interface HealthCheckStatus {
   detail?: string;
 }
 
+export interface CreateServerRuntimeOptions {
+  embeddingService?: EmbeddingService;
+}
+
 export interface ServerRuntime {
   app: Hono<{ Variables: AppVariables }>;
   config: ServerConfig;
   logger: Logger;
   metrics: MetricsRegistry;
   db: DatabaseStore;
+  embeddingService: EmbeddingService;
   kbService: KbService;
+  chatService: ChatService;
   syncService: SyncService;
   jobQueue: JobQueue;
   worker: CompileWorker | null;
@@ -61,6 +73,7 @@ export interface ServerRuntime {
 
 export async function createServerRuntime(
   config: ServerConfig = loadConfig(),
+  options: CreateServerRuntimeOptions = {},
 ): Promise<ServerRuntime> {
   const logger = createLogger({
     level: config.logLevel,
@@ -92,12 +105,35 @@ export async function createServerRuntime(
   const storageManager = new StorageManager(config.dataDir, objectStore);
   const jobQueue = new JobQueue(config.redisUrl);
   await jobQueue.init();
+  if (jobQueue.isRedisConfigured()) {
+    storageManager.attachRedisSync({
+      get: (kbId) => jobQueue.getRedisHeadSha(kbId),
+      set: (kbId, sha) => jobQueue.publishHeadSha(kbId, sha),
+      del: (kbId) => jobQueue.deleteRedisHeadSha(kbId),
+    });
+    await jobQueue.subscribeHeadShaInvalidation((kbId, sha) => {
+      storageManager.applyRemoteHeadSha(kbId, sha);
+    });
+  }
+  authService.setRedisProvider(() => jobQueue.getRedisClient());
   const cache = new TieredCache({
     maxEntries: config.cacheMaxEntries,
     defaultTtlSec: config.cacheTtlSec,
     getRedis: () => jobQueue.getRedisClient(),
   });
-  const indexer = new SectionIndexer(db);
+  const embeddingService =
+    options.embeddingService ??
+    new EmbeddingService({
+      embeddingProvider: config.embeddingProvider,
+      embeddingApiUrl: config.embeddingApiUrl,
+      embeddingApiKey: config.embeddingApiKey,
+      embeddingModel: config.embeddingModel,
+      embeddingDimensions: config.embeddingDimensions,
+      rerankApiUrl: config.rerankApiUrl,
+      rerankApiKey: config.rerankApiKey,
+      rerankModel: config.rerankModel,
+    });
+  const indexer = new SectionIndexer(db, { embeddingService, logger });
   const claimsService = new ClaimsService(db, storageManager);
 
   const kbService = new KbService({
@@ -106,11 +142,18 @@ export async function createServerRuntime(
     authService,
     storageManager,
     indexer,
+    embeddingService,
     claimsService,
     jobQueue,
     cache,
     logger,
     metrics,
+  });
+
+  const chatService = new ChatService({
+    db,
+    kbService,
+    authService,
   });
 
   const connectorRegistry = await createConnectorPluginRegistry(
@@ -136,6 +179,15 @@ export async function createServerRuntime(
       jobQueue,
       logger,
       pollMs: config.workerPollMs,
+      compileJobStaleSec: config.compileJobStaleSec,
+      onRecoverStaleJobs: (staleBeforeIso) =>
+        db.recoverStaleRunningJobs(
+          staleBeforeIso ??
+            new Date(
+              Date.now() - config.compileJobStaleSec * 1000,
+            ).toISOString(),
+          "Recovered stale running compile job after worker interruption",
+        ),
     });
     kbService.setOnLocalJobQueued(() => {
       void worker?.pollOnce();
@@ -150,21 +202,35 @@ export async function createServerRuntime(
 
   const allowAllOrigins = config.corsOrigins.includes("*");
   const allowedOriginSet = new Set(config.corsOrigins);
+  const isProduction = config.nodeEnv.toLowerCase() === "production";
+  if (isProduction && config.authRequired && allowAllOrigins) {
+    logger.warn("cors_wildcard_with_prod_auth", {
+      message:
+        "CORS_ORIGINS='*' with AUTH_REQUIRED=true in production disables credentialed cross-origin cookies. Configure explicit CORS_ORIGINS.",
+    });
+  }
+
   app.use(
     "*",
     cors({
       origin: allowAllOrigins
-        ? "*"
+        ? isProduction
+          ? "*"
+          : (origin) => (origin && isLocalDevOrigin(origin) ? origin : "")
         : (origin) => (allowedOriginSet.has(origin) ? origin : ""),
+      credentials: !allowAllOrigins || !isProduction,
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowHeaders: [
         "Content-Type",
         "Authorization",
         "X-API-Key",
+        "X-Metrics-Token",
         "X-OKF-KB-Id",
+        "X-OKF-MCP-Profile",
         "X-Request-Id",
         "traceparent",
         "Idempotency-Key",
+        "If-Match",
         "If-None-Match",
         "Accept",
         "Mcp-Session-Id",
@@ -252,11 +318,13 @@ export async function createServerRuntime(
   );
 
   app.get("/health/ready", async (c) => {
-    const [dbPing, redisPing, docreaderCheck] = await Promise.all([
-      db.ping(),
-      jobQueue.pingRedis(),
-      checkDocreaderHealth(config.docreaderUrl),
-    ]);
+    const [dbPing, redisPing, docreaderCheck, objectStoreCheck] =
+      await Promise.all([
+        db.ping(),
+        jobQueue.pingRedis(),
+        checkDocreaderHealth(config.docreaderUrl),
+        Promise.resolve(objectStore.healthCheck()),
+      ]);
 
     const database: HealthCheckStatus = {
       ok: dbPing.ok,
@@ -275,7 +343,8 @@ export async function createServerRuntime(
 
     const anyOptionalFailed =
       (redis.configured === true && !redis.ok) ||
-      (docreaderCheck.configured === true && !docreaderCheck.ok);
+      (docreaderCheck.configured === true && !docreaderCheck.ok) ||
+      (objectStoreCheck.configured === true && !objectStoreCheck.ok);
 
     const status = !database.ok || anyOptionalFailed ? "degraded" : "ok";
     const httpStatus = database.ok ? 200 : 503;
@@ -291,7 +360,14 @@ export async function createServerRuntime(
           database,
           redis,
           docreader: docreaderCheck,
-          objectStore: objectStore.healthCheck(),
+          objectStore: objectStoreCheck,
+        },
+        capabilities: {
+          hybridSearch: embeddingService.isEnabled(),
+          rerank: embeddingService.isRerankEnabled(),
+          ...(embeddingService.isEnabled()
+            ? { embeddingModel: embeddingService.getModelId() }
+            : {}),
         },
       },
       httpStatus,
@@ -304,6 +380,38 @@ export async function createServerRuntime(
   });
 
   app.get("/docs", (c) => c.html(renderOpenApiDocsHtml()));
+
+  if (config.metricsEnabled) {
+    app.get("/metrics", (c) => {
+      if (config.metricsToken) {
+        const authHeader = c.req.header("authorization") ?? "";
+        const bearerMatch = /^Bearer\s+(.+)$/iu.exec(authHeader.trim());
+        const presented =
+          bearerMatch?.[1]?.trim() ??
+          c.req.header("x-metrics-token")?.trim() ??
+          "";
+        if (!presented || !constantTimeEqual(presented, config.metricsToken)) {
+          const requestId = c.get("requestId");
+          const traceId = c.get("traceId");
+          return c.json(
+            {
+              error: {
+                code: "unauthorized",
+                message: "Invalid or missing metrics token.",
+                ...(requestId ? { requestId } : {}),
+                ...(traceId ? { traceId } : {}),
+              },
+            },
+            401,
+          );
+        }
+      }
+      return c.body(metrics.toPrometheusText(), 200, {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+    });
+  }
 
   const bodySizeMiddleware = createBodySizeLimitMiddleware({
     maxJsonBodyBytes: config.maxJsonBodyBytes,
@@ -327,12 +435,15 @@ export async function createServerRuntime(
   apiV1.use("*", bodySizeMiddleware);
   apiV1.use("*", timeoutMiddleware);
   apiV1.use("*", rateLimitMiddleware);
+  apiV1.route("/", createAuthRoutes({ db, config, authService, logger }));
+  apiV1.route("/", createWebhookRoutes(syncService));
   apiV1.use("*", authMiddleware);
   apiV1.use("*", idempotencyMiddleware);
   apiV1.route("/", createWorkspaceRoutes(kbService));
   apiV1.route("/", createKbRoutes(kbService));
+  apiV1.route("/", createChatRoutes(chatService));
   apiV1.route("/", createSyncRoutes(syncService));
-  apiV1.route("/", createRetrievalRoutes(kbService));
+  apiV1.route("/", createRetrievalRoutes(kbService, chatService));
 
   app.route("/api/v1", apiV1);
 
@@ -351,7 +462,9 @@ export async function createServerRuntime(
     logger,
     metrics,
     db,
+    embeddingService,
     kbService,
+    chatService,
     syncService,
     jobQueue,
     worker,
@@ -364,6 +477,15 @@ export async function createServerRuntime(
       metrics.flushAndStop(logger);
     },
   };
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  if (aBuf.length !== bBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(aBuf, bBuf);
 }
 
 async function checkDocreaderHealth(

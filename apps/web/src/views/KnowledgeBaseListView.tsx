@@ -1,15 +1,17 @@
 import {
+  Activity,
   BookOpen,
   Code2,
+  Database,
   Download,
   FileText,
   FolderKanban,
   Layers,
   LayoutGrid,
   List,
+  MessageSquareText,
   MoreHorizontal,
   Play,
-  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -37,7 +39,6 @@ import {
   AlertDialogDescription,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -47,6 +48,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -58,6 +60,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { usePermissions } from "@/lib/auth-context";
 import type { KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type {
@@ -80,7 +92,16 @@ interface KnowledgeBaseListViewProps {
 }
 
 type ModeFilter = "all" | KnowledgeBaseMode;
-type ViewMode = "grid" | "list";
+type ViewMode = "list" | "grid";
+
+const STORAGE_VIEW_MODE_KEY = "okf_kb_list_view_mode_v1";
+
+const ACTIVE_JOB_STATUSES = new Set([
+  "pending",
+  "planning",
+  "generating",
+  "finalizing",
+]);
 
 const MODE_LABELS: Record<KnowledgeBaseMode, string> = {
   hybrid: "混合库",
@@ -95,6 +116,55 @@ const MODE_FILTER_ITEMS: Array<{ value: ModeFilter; label: string }> = [
   { value: "code", label: "代码库" },
 ];
 
+function loadInitialViewMode(): ViewMode {
+  try {
+    return window.localStorage.getItem(STORAGE_VIEW_MODE_KEY) === "grid"
+      ? "grid"
+      : "list";
+  } catch {
+    return "list";
+  }
+}
+
+function getKbStatus(kb: KbWithStats) {
+  if (
+    kb.stats.lastJobStatus &&
+    ACTIVE_JOB_STATUSES.has(kb.stats.lastJobStatus)
+  ) {
+    return {
+      label: "编译中",
+      dotClass: "bg-[#3782FF]",
+      textClass: "font-medium text-[#1B5FD6]",
+    };
+  }
+  if (kb.stats.lastJobStatus === "failed") {
+    return {
+      label: "更新失败",
+      dotClass: "bg-[#EF4444]",
+      textClass: "font-medium text-[#B42318]",
+    };
+  }
+  if (kb.stats.claimIssueCount > 0) {
+    return {
+      label: `${kb.stats.claimIssueCount} 项待更新`,
+      dotClass: "bg-[#F59E0B]",
+      textClass: "font-medium text-[#9A4A00]",
+    };
+  }
+  if (kb.stats.pageCount === 0) {
+    return {
+      label: "待初始化",
+      dotClass: "bg-[#3782FF]",
+      textClass: "text-[#1B5FD6]",
+    };
+  }
+  return {
+    label: "正常",
+    dotClass: "bg-[#D1D5DB]",
+    textClass: "text-[#6B7280]",
+  };
+}
+
 function ModeIcon({
   mode,
   size = "sm",
@@ -102,41 +172,29 @@ function ModeIcon({
   mode: KnowledgeBaseMode;
   size?: "sm" | "md";
 }) {
-  const box = size === "md" ? "size-9 rounded-xl" : "size-8 rounded-lg";
-  const iconSize = size === "md" ? 17 : 15;
-  if (mode === "docs") {
-    return (
-      <div
-        className={cn(
-          "flex shrink-0 items-center justify-center bg-[#E6F9EE] text-[#007A33]",
-          box,
-        )}
-      >
-        <FileText size={iconSize} aria-hidden="true" />
-      </div>
-    );
-  }
-  if (mode === "code") {
-    return (
-      <div
-        className={cn(
-          "flex shrink-0 items-center justify-center bg-[#E6F0FF] text-[#256FE8]",
-          box,
-        )}
-      >
-        <Code2 size={iconSize} aria-hidden="true" />
-      </div>
-    );
-  }
+  const box = size === "md" ? "size-8 rounded-lg" : "size-7 rounded-lg";
+  const iconSize = size === "md" ? 15 : 14;
+  const Icon = mode === "docs" ? FileText : mode === "code" ? Code2 : Layers;
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-center bg-[#E6F0FF] text-[#256FE8]",
+        "flex shrink-0 items-center justify-center bg-[#F3F4F6] text-[#4B5563]",
         box,
       )}
     >
-      <Layers size={iconSize} aria-hidden="true" />
+      <Icon size={iconSize} aria-hidden="true" />
     </div>
+  );
+}
+
+function isInteractiveTarget(target: EventTarget | null) {
+  return (
+    target instanceof HTMLElement &&
+    Boolean(
+      target.closest(
+        'button, a, input, select, textarea, [role="menuitem"], [data-stop-card-nav]',
+      ),
+    )
   );
 }
 
@@ -149,15 +207,33 @@ export function KnowledgeBaseListView({
   onKbsChanged,
   onNotify,
 }: KnowledgeBaseListViewProps) {
+  const { hasPermission } = usePermissions(workspace?.id);
+  const canCreateKb = hasPermission("kb:create");
+  const canWriteSources =
+    hasPermission("source:write") || hasPermission("sync:manage");
+  const canCompileKb = hasPermission("compile:run");
+  const canManageQuality = canCompileKb || hasPermission("page:write");
+  const canDeleteKb = hasPermission("kb:delete");
+
   const [overview, setOverview] = useState<WorkspaceOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [keyword, setKeyword] = useState("");
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
-  const [viewMode, setViewMode] = useState<ViewMode>("grid");
+  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+    loadInitialViewMode(),
+  );
   const [compilingKbId, setCompilingKbId] = useState<string | null>(null);
   const [pendingDeleteKb, setPendingDeleteKb] = useState<KbWithStats | null>(
     null,
   );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_VIEW_MODE_KEY, viewMode);
+    } catch {
+      return;
+    }
+  }, [viewMode]);
 
   const loadOverview = useCallback(async () => {
     if (!workspace) {
@@ -171,7 +247,7 @@ export function KnowledgeBaseListView({
       setOverview(data);
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : "加载项目知识库总览失败",
+        err instanceof Error ? err.message : "加载知识库列表失败",
         "error",
       );
     } finally {
@@ -204,10 +280,10 @@ export function KnowledgeBaseListView({
         mode: "incremental",
         language: kb.language,
       });
-      onNotify(`已触发「${kb.name}」OKF v0.3 编译任务`, "success");
+      onNotify(`已触发「${kb.name}」增量更新`, "success");
       await loadOverview();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "触发编译失败", "error");
+      onNotify(err instanceof Error ? err.message : "触发更新失败", "error");
     } finally {
       setCompilingKbId(null);
     }
@@ -222,15 +298,15 @@ export function KnowledgeBaseListView({
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${kb.slug || kb.id}-okf-v${bundle.okfVersion}.json`;
+      a.download = `${kb.slug || kb.id}-export.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       onNotify(
-        `已导出「${kb.name}」OKF 包（共 ${bundle.files.length} 个文件）`,
+        `已导出「${kb.name}」知识包（共 ${bundle.files.length} 个文件）`,
         "success",
       );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "导出 OKF 包失败", "error");
+      onNotify(err instanceof Error ? err.message : "导出知识包失败", "error");
     }
   };
 
@@ -245,26 +321,80 @@ export function KnowledgeBaseListView({
     }
   };
 
-  const summary = overview?.summary ?? {
-    kbCount: kbs.length,
-    totalSources: 0,
-    totalPages: 0,
-    totalClaimIssues: 0,
-    memberCount: 0,
-    apiKeyCount: 0,
-  };
+  const kbCount = overview?.summary.kbCount ?? kbs.length;
+
+  const emptyFilterLabel =
+    keyword.trim() || (modeFilter === "all" ? "" : MODE_LABELS[modeFilter]);
+
+  const renderKbMenu = (kb: KbWithStats) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label={`更多操作 ${kb.name}`}
+        className="text-[#9CA3AF] hover:text-[#0F0F10] data-open:text-[#0F0F10]"
+      >
+        <MoreHorizontal size={15} aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "wiki")}>
+          <BookOpen size={13} aria-hidden="true" />
+          知识文档
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "ask")}>
+          <MessageSquareText size={13} aria-hidden="true" />
+          智能问答
+        </DropdownMenuItem>
+        {canWriteSources && (
+          <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "sources")}>
+            <Database size={13} aria-hidden="true" />
+            资料接入
+          </DropdownMenuItem>
+        )}
+        {canManageQuality && (
+          <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "quality")}>
+            <Activity size={13} aria-hidden="true" />
+            更新与质量
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={() => onEnterKb(kb.id, "integrations")}>
+          <Workflow size={13} aria-hidden="true" />
+          API 与 MCP
+        </DropdownMenuItem>
+        {canCompileKb && (
+          <DropdownMenuItem
+            disabled={compilingKbId === kb.id}
+            onSelect={() => void handleCompile(kb)}
+          >
+            <Play size={13} aria-hidden="true" />
+            增量更新
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={() => void handleExport(kb)}>
+          <Download size={13} aria-hidden="true" />
+          导出知识包
+        </DropdownMenuItem>
+        {canDeleteKb && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              destructive
+              onSelect={() => setPendingDeleteKb(kb)}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              删除知识库
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   return (
     <PageShell>
       <PageHeader
         icon={<FolderKanban size={16} />}
         title="知识库体系"
-        count={summary.kbCount}
-        meta={
-          workspace ? (
-            <span className="text-[12px] text-[#6B7280]">{workspace.name}</span>
-          ) : undefined
-        }
+        count={kbCount}
+        meta={workspace ? <span>{workspace.name}</span> : undefined}
         actions={
           <>
             <Button
@@ -280,10 +410,12 @@ export function KnowledgeBaseListView({
               />
               刷新
             </Button>
-            <Button size="sm" onClick={onOpenCreateKb}>
-              <Plus size={14} aria-hidden="true" />
-              新建知识库
-            </Button>
+            {canCreateKb && (
+              <Button size="sm" onClick={onOpenCreateKb}>
+                <Plus size={14} aria-hidden="true" />
+                新建知识库
+              </Button>
+            )}
           </>
         }
       />
@@ -299,7 +431,7 @@ export function KnowledgeBaseListView({
               />
               <Input
                 aria-label="筛选知识库"
-                className="h-7 text-[12.5px]"
+                className="text-[12.5px]"
                 value={keyword}
                 onValueChange={setKeyword}
                 placeholder="筛选知识库..."
@@ -325,7 +457,7 @@ export function KnowledgeBaseListView({
             >
               <SelectTrigger
                 aria-label="按知识库类型筛选"
-                className="h-7 w-[112px] bg-white text-[12.5px]"
+                className="h-7 w-[108px] bg-white text-[12.5px]"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -337,121 +469,132 @@ export function KnowledgeBaseListView({
                 ))}
               </SelectContent>
             </Select>
-
-            <div className="ml-1 hidden items-center gap-2 font-mono text-[12px] tabular-nums text-[#6B7280] min-[1180px]:flex">
-              <span>{summary.kbCount} 知识库</span>
-              <span className="text-[#D1D5DB]">·</span>
-              <span>{summary.totalPages} OKF 文档</span>
-              <span className="text-[#D1D5DB]">·</span>
-              <span>{summary.totalSources} 数据源</span>
-              <span className="text-[#D1D5DB]">·</span>
-              <span
-                className={
-                  summary.totalClaimIssues > 0
-                    ? "font-medium text-[#9A4A00]"
-                    : "font-medium text-[#007A33]"
-                }
-              >
-                {summary.totalClaimIssues === 0
-                  ? "0 漂移 · 已验证"
-                  : `${summary.totalClaimIssues} 项漂移`}
-              </span>
-            </div>
           </>
         }
         right={
           <SegmentedControl
-            aria-label="切换卡片或列表展示"
+            aria-label="切换列表或卡片展示"
             value={viewMode}
             onValueChange={(val) => {
-              if (val === "grid" || val === "list") setViewMode(val);
+              if (val === "list" || val === "grid") setViewMode(val);
             }}
           >
-            <SegmentedControlItem value="grid">
-              <LayoutGrid size={13} aria-hidden="true" />
-              卡片
-            </SegmentedControlItem>
             <SegmentedControlItem value="list">
               <List size={13} aria-hidden="true" />
               列表
+            </SegmentedControlItem>
+            <SegmentedControlItem value="grid">
+              <LayoutGrid size={13} aria-hidden="true" />
+              卡片
             </SegmentedControlItem>
           </SegmentedControl>
         }
       />
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-white">
+      <ScrollArea className="min-h-0 flex-1 bg-white">
         {loading && kbs.length === 0 ? (
-          <div className="divide-y divide-[#ECEEF2]">
-            {["s1", "s2", "s3"].map((id) => (
-              <div
-                key={id}
-                className="flex h-[56px] animate-pulse items-center gap-4 px-6"
-              >
-                <div className="size-8 rounded-lg bg-[#F3F4F6]" />
-                <div className="h-4 w-48 rounded bg-[#F3F4F6]" />
-                <div className="ml-auto h-4 w-32 rounded bg-[#F3F4F6]" />
-              </div>
-            ))}
-          </div>
-        ) : kbs.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-6 px-6 py-16 text-center">
-            <div className="flex flex-col items-center gap-2.5">
-              <div className="flex size-11 items-center justify-center rounded-xl bg-[#E6F0FF] text-[#256FE8]">
-                <FolderKanban size={22} aria-hidden="true" />
-              </div>
-              <h2 className="m-0 text-[16px] font-semibold text-[#0F0F10]">
-                当前项目尚未建立知识库
-              </h2>
-              <p className="m-0 max-w-md text-[13px] leading-relaxed text-[#6B7280]">
-                按业务领域创建文档库、代码库或混合知识库，接入多源资料并自动整理为可读可验的
-                OKF v0.3 知识体系。
-              </p>
-              <Button size="sm" className="mt-1.5" onClick={onOpenCreateKb}>
-                <Plus size={14} aria-hidden="true" />
-                创建第一个知识库
-              </Button>
+          viewMode === "list" ? (
+            <Table>
+              <TableHeader>
+                <TableRow className="border-b border-[#EAECEF] bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                  <TableHead className="pl-6 text-[11.5px] font-medium text-[#6B7280]">
+                    知识库
+                  </TableHead>
+                  <TableHead className="text-[11.5px] font-medium text-[#6B7280]">
+                    类型
+                  </TableHead>
+                  <TableHead className="text-right text-[11.5px] font-medium text-[#6B7280]">
+                    文档 / 资料
+                  </TableHead>
+                  <TableHead className="text-[11.5px] font-medium text-[#6B7280]">
+                    状态
+                  </TableHead>
+                  <TableHead className="text-[11.5px] font-medium text-[#6B7280]">
+                    更新时间
+                  </TableHead>
+                  <TableHead className="pr-6 text-right text-[11.5px] font-medium text-[#6B7280]">
+                    操作
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {["l1", "l2", "l3"].map((id) => (
+                  <TableRow key={id} className="border-b border-[#EAECEF]">
+                    <TableCell className="pl-6">
+                      <div className="flex items-center gap-2.5">
+                        <Skeleton className="size-7 rounded-lg" />
+                        <Skeleton className="h-4 w-40" />
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Skeleton className="h-3.5 w-12" />
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex justify-end">
+                        <Skeleton className="h-3.5 w-12" />
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Skeleton className="h-3.5 w-14" />
+                    </TableCell>
+                    <TableCell>
+                      <Skeleton className="h-3.5 w-16" />
+                    </TableCell>
+                    <TableCell className="pr-6">
+                      <div className="flex justify-end">
+                        <Skeleton className="size-6 rounded-md" />
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] items-start gap-4 px-6 py-5 max-[860px]:px-4">
+              {["g1", "g2", "g3"].map((id) => (
+                <div
+                  key={id}
+                  className="flex flex-col gap-3 rounded-lg border border-[#EAECEF] bg-white p-4"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Skeleton className="size-8 rounded-lg" />
+                    <div className="flex flex-1 flex-col gap-1.5">
+                      <Skeleton className="h-4 w-32" />
+                      <Skeleton className="h-3 w-24" />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-[#EAECEF] pt-2.5">
+                    <Skeleton className="h-3 w-24" />
+                    <Skeleton className="h-3 w-14" />
+                  </div>
+                </div>
+              ))}
             </div>
-
-            <ol className="m-0 grid w-full max-w-[740px] list-none grid-cols-3 divide-x divide-[#EAECEF] rounded-xl border border-[#EAECEF] bg-[#FAFAFB] p-0 text-left max-[720px]:grid-cols-1 max-[720px]:divide-x-0 max-[720px]:divide-y">
-              <li className="flex flex-col gap-1 px-4 py-3.5">
-                <span className="font-mono text-[11px] font-semibold text-[#256FE8]">
-                  01 · 接入资料
-                </span>
-                <span className="text-[13px] font-semibold text-[#0F0F10]">
-                  本地上传或外部同步
-                </span>
-                <span className="text-[12px] text-[#6B7280]">
-                  上传文档、粘贴 Markdown，或同步 GitHub / GitLab / 飞书
-                </span>
-              </li>
-              <li className="flex flex-col gap-1 px-4 py-3.5">
-                <span className="font-mono text-[11px] font-semibold text-[#256FE8]">
-                  02 · 编译知识
-                </span>
-                <span className="text-[13px] font-semibold text-[#0F0F10]">
-                  生成 OKF v0.3 文档
-                </span>
-                <span className="text-[12px] text-[#6B7280]">
-                  自动结构化目录、知识图谱与 Grounded Claims 证据链
-                </span>
-              </li>
-              <li className="flex flex-col gap-1 px-4 py-3.5">
-                <span className="font-mono text-[11px] font-semibold text-[#256FE8]">
-                  03 · 问答与接入
-                </span>
-                <span className="text-[13px] font-semibold text-[#0F0F10]">
-                  智能问答 & MCP / CLI
-                </span>
-                <span className="text-[12px] text-[#6B7280]">
-                  跨库检索推理，或一键连接 Cursor / Claude Code
-                </span>
-              </li>
-            </ol>
+          )
+        ) : kbs.length === 0 ? (
+          <div className="flex min-h-[360px] flex-1 flex-col items-center justify-center gap-2.5 px-6 py-16 text-center">
+            <div className="flex size-10 items-center justify-center rounded-lg border border-[#EAECEF] bg-[#FAFAFB] text-[#6B7280]">
+              <FolderKanban size={18} aria-hidden="true" />
+            </div>
+            <h2 className="m-0 mt-1 text-[14px] font-semibold text-[#0F0F10]">
+              还没有知识库
+            </h2>
+            <p className="m-0 max-w-sm text-[13px] text-[#6B7280]">
+              {canCreateKb
+                ? "创建知识库，统一管理团队文档、资料与智能问答。"
+                : "当前项目暂无知识库，请联系项目管理员创建。"}
+            </p>
+            {canCreateKb && (
+              <Button size="sm" className="mt-2" onClick={onOpenCreateKb}>
+                <Plus size={14} aria-hidden="true" />
+                新建知识库
+              </Button>
+            )}
           </div>
         ) : filteredKbs.length === 0 ? (
-          <div className="flex flex-col items-center gap-2.5 px-6 py-14 text-center">
-            <p className="m-0 text-[13.5px] font-medium text-[#0F0F10]">
-              未找到匹配「{keyword || modeFilter}」的知识库
+          <div className="flex flex-col items-center gap-2.5 px-6 py-16 text-center">
+            <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
+              未找到匹配「{emptyFilterLabel}」的知识库
             </p>
             <Button
               variant="outline"
@@ -465,28 +608,148 @@ export function KnowledgeBaseListView({
             </Button>
           </div>
         ) : viewMode === "list" ? (
-          <div className="flex flex-col">
-            <div className="grid grid-cols-[minmax(260px,1.8fr)_90px_136px_112px_108px_228px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[1080px]:grid-cols-[1fr_110px_190px] max-[720px]:hidden">
-              <span>知识库名称</span>
-              <span className="max-[1080px]:hidden">类型</span>
-              <span className="max-[1080px]:hidden">规模</span>
-              <span>证据状态</span>
-              <span className="max-[1080px]:hidden">最近更新</span>
-              <span className="text-right">操作</span>
-            </div>
-
-            <div className="divide-y divide-[#ECEEF2] border-b border-[#EAECEF]">
+          <Table>
+            <TableHeader>
+              <TableRow className="border-b border-[#EAECEF] bg-[#FAFAFB] hover:bg-[#FAFAFB]">
+                <TableHead className="min-w-[260px] pl-6 text-[11.5px] font-medium text-[#6B7280]">
+                  知识库
+                </TableHead>
+                <TableHead className="w-[88px] whitespace-nowrap text-[11.5px] font-medium text-[#6B7280]">
+                  类型
+                </TableHead>
+                <TableHead className="w-[116px] whitespace-nowrap text-right text-[11.5px] font-medium text-[#6B7280]">
+                  文档 / 资料
+                </TableHead>
+                <TableHead className="w-[120px] whitespace-nowrap text-[11.5px] font-medium text-[#6B7280]">
+                  状态
+                </TableHead>
+                <TableHead className="w-[112px] whitespace-nowrap text-[11.5px] font-medium text-[#6B7280]">
+                  更新时间
+                </TableHead>
+                <TableHead className="w-[112px] pr-6 text-right text-[11.5px] font-medium text-[#6B7280]">
+                  操作
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {filteredKbs.map((kb) => {
-                const hasDrift = kb.stats.claimIssueCount > 0;
+                const status = getKbStatus(kb);
                 const smartDefaultView: KbSubView =
-                  kb.stats.pageCount > 0 ? "wiki" : "sources";
+                  kb.stats.pageCount > 0
+                    ? "wiki"
+                    : canWriteSources
+                      ? "sources"
+                      : "wiki";
+                const description = kb.description?.trim();
                 return (
-                  <div
+                  <TableRow
                     key={kb.id}
-                    className="grid grid-cols-[minmax(260px,1.8fr)_90px_136px_112px_108px_228px] items-center gap-3 px-6 py-3 transition-colors duration-100 hover:bg-[#F8FAFC] max-[1080px]:grid-cols-[1fr_110px_190px] max-[720px]:flex max-[720px]:flex-wrap max-[720px]:px-4"
+                    className="group cursor-pointer border-b border-[#EAECEF] hover:bg-[#FAFAFB]"
+                    onClick={(event) => {
+                      if (isInteractiveTarget(event.target)) return;
+                      onEnterKb(kb.id, smartDefaultView);
+                    }}
                   >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <ModeIcon mode={kb.mode} />
+                    <TableCell className="pl-6">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ModeIcon mode={kb.mode} />
+                        <div className="min-w-0">
+                          <Button
+                            variant="ghost"
+                            className="h-auto max-w-full justify-start p-0 text-[13px] font-semibold text-[#0F0F10] hover:bg-transparent hover:text-[#1B5FD6]"
+                            onClick={() => onEnterKb(kb.id, smartDefaultView)}
+                          >
+                            <span className="truncate">{kb.name}</span>
+                          </Button>
+                          {description && (
+                            <div className="max-w-[420px] truncate text-[12px] text-[#6B7280]">
+                              {description}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </TableCell>
+
+                    <TableCell className="whitespace-nowrap text-[12.5px] text-[#6B7280]">
+                      {MODE_LABELS[kb.mode]}
+                    </TableCell>
+
+                    <TableCell className="whitespace-nowrap text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
+                      <span className="font-medium text-[#0F0F10]">
+                        {kb.stats.pageCount}
+                      </span>
+                      <span className="mx-1 text-[#D1D5DB]">/</span>
+                      <span>{kb.stats.sourceCount}</span>
+                    </TableCell>
+
+                    <TableCell className="whitespace-nowrap">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1.5 text-[12px]",
+                          status.textClass,
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "size-1.5 shrink-0 rounded-full",
+                            status.dotClass,
+                          )}
+                          aria-hidden="true"
+                        />
+                        {status.label}
+                      </span>
+                    </TableCell>
+
+                    <TableCell className="whitespace-nowrap font-mono text-[12px] tabular-nums text-[#6B7280]">
+                      {formatRelativeTime(
+                        kb.stats.lastCompiledAt ?? kb.updatedAt,
+                      )}
+                    </TableCell>
+
+                    <TableCell className="pr-6">
+                      <div
+                        data-stop-card-nav
+                        className="flex items-center justify-end gap-1"
+                      >
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          className="h-7 px-2 text-[12px] text-[#1B5FD6] opacity-0 transition-opacity duration-150 hover:bg-[#E6F0FF] group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
+                          onClick={() => onEnterKb(kb.id, "ask")}
+                        >
+                          问答
+                        </Button>
+                        {renderKbMenu(kb)}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        ) : (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] items-start gap-4 px-6 py-5 max-[860px]:px-4">
+            {filteredKbs.map((kb) => {
+              const status = getKbStatus(kb);
+              const smartDefaultView: KbSubView =
+                kb.stats.pageCount > 0
+                  ? "wiki"
+                  : canWriteSources
+                    ? "sources"
+                    : "wiki";
+              const description = kb.description?.trim();
+              return (
+                <div
+                  key={kb.id}
+                  onClick={(event) => {
+                    if (isInteractiveTarget(event.target)) return;
+                    onEnterKb(kb.id, smartDefaultView);
+                  }}
+                  className="group flex cursor-pointer flex-col gap-3 rounded-lg border border-[#EAECEF] bg-white p-4 transition-[border-color,background-color] duration-150 hover:border-[#D1D5DB] hover:bg-[#FAFAFB]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <ModeIcon mode={kb.mode} size="md" />
                       <div className="min-w-0">
                         <Button
                           variant="ghost"
@@ -495,275 +758,69 @@ export function KnowledgeBaseListView({
                         >
                           <span className="truncate">{kb.name}</span>
                         </Button>
-                        <div className="truncate text-[12px] text-[#6B7280]">
-                          {kb.description ||
-                            "OKF v0.3 结构化知识库 · 支持文档与代码混合编译"}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="max-[1080px]:hidden">
-                      <Badge variant="secondary">{MODE_LABELS[kb.mode]}</Badge>
-                    </div>
-
-                    <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[1080px]:hidden">
-                      <span className="font-medium text-[#0F0F10]">
-                        {kb.stats.pageCount}
-                      </span>{" "}
-                      篇 ·{" "}
-                      <span className="font-medium text-[#0F0F10]">
-                        {kb.stats.sourceCount}
-                      </span>{" "}
-                      源
-                    </div>
-
-                    <div>
-                      {hasDrift ? (
-                        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#9A4A00]">
+                        <div className="mt-0.5 flex items-center gap-2 text-[12px]">
+                          <span className="whitespace-nowrap text-[#6B7280]">
+                            {MODE_LABELS[kb.mode]}
+                          </span>
+                          <span className="text-[#D1D5DB]">·</span>
                           <span
-                            className="size-1.5 rounded-full bg-[#F59E0B]"
-                            aria-hidden="true"
-                          />
-                          {kb.stats.claimIssueCount} 项漂移
-                        </span>
-                      ) : kb.stats.pageCount > 0 ? (
-                        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#007A33]">
-                          <span
-                            className="size-1.5 rounded-full bg-[#00C352]"
-                            aria-hidden="true"
-                          />
-                          已验证
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 text-[12px] text-[#6B7280]">
-                          <span
-                            className="size-1.5 rounded-full bg-[#3782FF]"
-                            aria-hidden="true"
-                          />
-                          待编译
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="font-mono text-[12px] tabular-nums text-[#6B7280] max-[1080px]:hidden">
-                      {formatRelativeTime(
-                        kb.stats.lastCompiledAt ?? kb.updatedAt,
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-end gap-1.5">
-                      <Button
-                        size="xs"
-                        onClick={() => onEnterKb(kb.id, "wiki")}
-                      >
-                        <BookOpen size={12} aria-hidden="true" />
-                        阅读文档
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => onEnterKb(kb.id, "sources")}
-                      >
-                        管理资料
-                      </Button>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger aria-label={`更多操作 ${kb.name}`}>
-                          <MoreHorizontal size={15} aria-hidden="true" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent>
-                          <DropdownMenuItem
-                            onSelect={() => onEnterKb(kb.id, "sync")}
-                          >
-                            <Plug size={13} aria-hidden="true" />
-                            配置外部同步
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={() => onEnterKb(kb.id, "integrations")}
-                          >
-                            <Workflow size={13} aria-hidden="true" />
-                            MCP 与 CLI 接入
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={compilingKbId === kb.id}
-                            onSelect={() => void handleCompile(kb)}
-                          >
-                            <Play size={13} aria-hidden="true" />
-                            增量编译
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={() => void handleExport(kb)}
-                          >
-                            <Download size={13} aria-hidden="true" />
-                            导出 OKF 包
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            destructive
-                            onSelect={() => setPendingDeleteKb(kb)}
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                            删除知识库
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-3 gap-4 border-b border-[#EAECEF] px-6 py-5 max-[1160px]:grid-cols-2 max-[720px]:grid-cols-1 max-[860px]:px-4">
-            {filteredKbs.map((kb) => {
-              const hasDrift = kb.stats.claimIssueCount > 0;
-              const smartDefaultView: KbSubView =
-                kb.stats.pageCount > 0 ? "wiki" : "sources";
-              return (
-                <div
-                  key={kb.id}
-                  className="flex flex-col justify-between gap-4 rounded-xl border border-[#EAECEF] bg-white p-4 transition-[border-color,background-color] duration-150 hover:border-[#b8d4ff] hover:bg-[#FAFBFD]"
-                >
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <ModeIcon mode={kb.mode} size="md" />
-                        <div className="min-w-0">
-                          <Button
-                            variant="ghost"
-                            className="h-auto max-w-full justify-start p-0 text-[14px] font-semibold text-[#0F0F10] hover:bg-transparent hover:text-[#1B5FD6]"
-                            onClick={() => onEnterKb(kb.id, smartDefaultView)}
-                          >
-                            <span className="truncate">{kb.name}</span>
-                          </Button>
-                          <div className="mt-0.5 flex items-center gap-2 text-[12px]">
-                            <span className="text-[#6B7280]">
-                              {MODE_LABELS[kb.mode]}
-                            </span>
-                            <span className="text-[#D1D5DB]">·</span>
-                            {hasDrift ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-[#9A4A00]">
-                                <span
-                                  className="size-1.5 rounded-full bg-[#F59E0B]"
-                                  aria-hidden="true"
-                                />
-                                {kb.stats.claimIssueCount} 项漂移
-                              </span>
-                            ) : kb.stats.pageCount > 0 ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-[#007A33]">
-                                <span
-                                  className="size-1.5 rounded-full bg-[#00C352]"
-                                  aria-hidden="true"
-                                />
-                                已验证
-                              </span>
-                            ) : (
-                              <span className="text-[#6B7280]">待编译</span>
+                            className={cn(
+                              "inline-flex items-center gap-1 whitespace-nowrap",
+                              status.textClass,
                             )}
-                          </div>
+                          >
+                            <span
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                status.dotClass,
+                              )}
+                              aria-hidden="true"
+                            />
+                            {status.label}
+                          </span>
                         </div>
                       </div>
-
-                      <DropdownMenu>
-                        <DropdownMenuTrigger aria-label={`更多操作 ${kb.name}`}>
-                          <MoreHorizontal size={15} aria-hidden="true" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent>
-                          <DropdownMenuItem
-                            onSelect={() => onEnterKb(kb.id, "sync")}
-                          >
-                            <Plug size={13} aria-hidden="true" />
-                            配置外部同步
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={() => onEnterKb(kb.id, "integrations")}
-                          >
-                            <Workflow size={13} aria-hidden="true" />
-                            MCP 与 CLI 接入
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={compilingKbId === kb.id}
-                            onSelect={() => void handleCompile(kb)}
-                          >
-                            <Play size={13} aria-hidden="true" />
-                            增量编译
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={() => void handleExport(kb)}
-                          >
-                            <Download size={13} aria-hidden="true" />
-                            导出 OKF 包
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            destructive
-                            onSelect={() => setPendingDeleteKb(kb)}
-                          >
-                            <Trash2 size={13} aria-hidden="true" />
-                            删除知识库
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
                     </div>
 
-                    <p className="m-0 line-clamp-2 min-h-[38px] text-[12.5px] leading-relaxed text-[#4B5563]">
-                      {kb.description ||
-                        "面向团队协作与 Agent 检索的 OKF v0.3 结构化知识库。"}
-                    </p>
+                    <div data-stop-card-nav>{renderKbMenu(kb)}</div>
                   </div>
 
-                  <div className="flex flex-col gap-3 border-t border-[#F1F2F4] pt-3">
-                    <div className="flex items-center justify-between font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                      <span>
-                        {kb.stats.pageCount} 篇文档 · {kb.stats.sourceCount}{" "}
-                        数据源
-                      </span>
-                      <span>
+                  {description && (
+                    <p className="m-0 line-clamp-2 text-[12.5px] leading-relaxed text-[#6B7280]">
+                      {description}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 border-t border-[#EAECEF] pt-2.5">
+                    <span className="whitespace-nowrap font-mono text-[12px] tabular-nums text-[#6B7280]">
+                      {kb.stats.pageCount} 篇文档 · {kb.stats.sourceCount}{" "}
+                      份资料
+                    </span>
+                    <div
+                      data-stop-card-nav
+                      className="flex items-center gap-1.5"
+                    >
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="h-6 px-2 text-[12px] text-[#1B5FD6] opacity-0 transition-opacity duration-150 hover:bg-[#E6F0FF] group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100"
+                        onClick={() => onEnterKb(kb.id, "ask")}
+                      >
+                        问答
+                      </Button>
+                      <span className="whitespace-nowrap font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
                         {formatRelativeTime(
                           kb.stats.lastCompiledAt ?? kb.updatedAt,
                         )}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        size="xs"
-                        className="flex-1"
-                        onClick={() => onEnterKb(kb.id, "wiki")}
-                      >
-                        <BookOpen size={12} aria-hidden="true" />
-                        阅读文档
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        className="flex-1"
-                        onClick={() => onEnterKb(kb.id, "sources")}
-                      >
-                        管理资料
-                      </Button>
-                    </div>
                   </div>
                 </div>
               );
             })}
-
-            <Button
-              variant="ghost"
-              className="flex h-auto min-h-[184px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#D1D5DB] bg-[#FAFAFB]/60 p-4 text-center whitespace-normal hover:border-[#3782FF] hover:bg-[#E6F0FF]/30"
-              onClick={onOpenCreateKb}
-            >
-              <span className="flex size-9 items-center justify-center rounded-xl bg-[#E6F0FF] text-[#256FE8]">
-                <Plus size={17} aria-hidden="true" />
-              </span>
-              <span className="text-[13.5px] font-semibold text-[#0F0F10]">
-                新建知识库
-              </span>
-              <span className="max-w-[200px] text-[12px] font-normal text-[#6B7280]">
-                创建文档库、代码库或混合知识库并自动编译 OKF 文档
-              </span>
-            </Button>
           </div>
         )}
-      </div>
+      </ScrollArea>
 
       <AlertDialog
         open={pendingDeleteKb !== null}
@@ -777,15 +834,15 @@ export function KnowledgeBaseListView({
             删除知识库「{pendingDeleteKb?.name ?? ""}」？
           </AlertDialogTitle>
           <AlertDialogDescription>
-            此操作将永久移除「{pendingDeleteKb?.name ?? ""}」下的全部 OKF
-            页面、Git 历史、数据源与索引数据，无法恢复。
+            此操作将永久删除「{pendingDeleteKb?.name ?? ""}
+            」内的全部文档、已接入资料与历史版本，无法恢复。
           </AlertDialogDescription>
           <div className="flex justify-end gap-2">
             <AlertDialogClose>取消</AlertDialogClose>
             <AlertDialogClose
               value="confirm"
               destructive
-              data-agent-confirm={`永久删除知识库 ${pendingDeleteKb?.name ?? ""} 及全部 OKF 页面和索引`}
+              data-agent-confirm={`永久删除知识库 ${pendingDeleteKb?.name ?? ""}`}
               onClick={() => {
                 const target = pendingDeleteKb;
                 setPendingDeleteKb(null);

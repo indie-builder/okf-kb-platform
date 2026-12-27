@@ -11,7 +11,11 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-okf} -d ${POSTGRES_DB:-okf_kb}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-okf} -d ${POSTGRES_DB:-okf_kb}",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -44,11 +48,18 @@ services:
       - "${DOCREADER_PORT:-8090}:8090"
     environment:
       PORT: "8090"
+      DOCREADER_AUTH_TOKEN: ${DOCREADER_AUTH_TOKEN:-}
       DOCREADER_MAX_UPLOAD_BYTES: ${DOCREADER_MAX_UPLOAD_BYTES:-26214400}
       DOCREADER_WORKERS: ${DOCREADER_WORKERS:-1}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=3)"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=3)",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -71,10 +82,29 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-okf}:${POSTGRES_PASSWORD:-okf}@postgres:5432/${POSTGRES_DB:-okf_kb}}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       DOCREADER_URL: ${DOCREADER_URL:-http://docreader:8090}
+      DOCREADER_AUTH_TOKEN: ${DOCREADER_AUTH_TOKEN:-}
+      DOCREADER_TIMEOUT_MS: ${DOCREADER_TIMEOUT_MS:-120000}
       DATA_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-info}
       RATE_LIMIT_RPM: ${RATE_LIMIT_RPM:-300}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      COMPILE_JOB_STALE_SEC: ${COMPILE_JOB_STALE_SEC:-900}
+      WORKSPACE_MONTHLY_TOKEN_QUOTA: ${WORKSPACE_MONTHLY_TOKEN_QUOTA:-0}
+      KB_MAX_PAGES: ${KB_MAX_PAGES:-0}
+      MAX_GIT_FILES: ${MAX_GIT_FILES:-2000}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
+      EMBEDDING_API_URL: ${EMBEDDING_API_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-}
+      RERANK_API_URL: ${RERANK_API_URL:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      RERANK_MODEL: ${RERANK_MODEL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       API_KEY_SECRET: ${API_KEY_SECRET:-change-me-in-production}
     volumes:
       - kb_data:/data
@@ -105,7 +135,11 @@ services:
       server:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || exit 1",
+        ]
       interval: 15s
       timeout: 5s
       retries: 3

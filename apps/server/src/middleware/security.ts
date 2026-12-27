@@ -1,8 +1,10 @@
 import type { RedisClient } from "bun";
 import type { MiddlewareHandler } from "hono";
-import type { AppVariables } from "../services/auth.js";
+import { type AppVariables, SESSION_COOKIE_NAME } from "../services/auth.js";
 
 const WINDOW_MS = 60_000;
+const RATE_LIMIT_LUA =
+  "local c = redis.call('INCR', KEYS[1]) if c == 1 or redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end return c";
 
 export function createSecurityHeadersMiddleware(): MiddlewareHandler<{
   Variables: AppVariables;
@@ -71,10 +73,14 @@ export function createRateLimitMiddleware(
     const windowSlot = Math.floor(now / WINDOW_MS);
     const redisKey = `okf:rl:${windowSlot}:${key}`;
     try {
-      const count = await redis.incr(redisKey);
-      if (count === 1) {
-        await redis.pexpire(redisKey, WINDOW_MS + 1000);
-      }
+      const rawCount = await redis.eval(
+        RATE_LIMIT_LUA,
+        1,
+        redisKey,
+        WINDOW_MS + 1000,
+      );
+      const count = Number(rawCount);
+      if (!Number.isFinite(count)) return null;
       const resetMs = (windowSlot + 1) * WINDOW_MS;
       return {
         count,
@@ -123,6 +129,20 @@ export function createRateLimitMiddleware(
   };
 }
 
+function extractSessionCookieValue(request: Request): string | null {
+  const cookieHeader = request.headers.get("cookie");
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === SESSION_COOKIE_NAME) {
+      const value = part.slice(idx + 1).trim();
+      return value || null;
+    }
+  }
+  return null;
+}
+
 function deriveRateLimitKey(request: Request, trustProxy: boolean): string {
   const auth = request.headers.get("authorization")?.trim();
   const apiKey = request.headers.get("x-api-key")?.trim();
@@ -133,6 +153,14 @@ function deriveRateLimitKey(request: Request, trustProxy: boolean): string {
       .digest("hex")
       .slice(0, 24);
     return `key:${digest}`;
+  }
+  const sessionCookie = extractSessionCookieValue(request);
+  if (sessionCookie) {
+    const digest = new Bun.CryptoHasher("sha256")
+      .update(sessionCookie)
+      .digest("hex")
+      .slice(0, 24);
+    return `ses:${digest}`;
   }
   if (trustProxy) {
     const forwarded = request.headers

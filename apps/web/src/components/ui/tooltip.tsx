@@ -33,4 +33,8 @@ function TooltipContent({
   );
 }
 
-export { Tooltip, TooltipContent, TooltipTrigger };
+function TooltipProvider({ children }: { children: React.ReactNode }) {
+  return <>{children}</>;
+}
+
+export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };

@@ -15,7 +15,7 @@ import {
 const DOCTOR_USAGE = `Usage: okfkb doctor [--json]
 
 Runs end-to-end diagnostics for local CLI config, live /health/ready
-(database, redis, docreader), API key authentication, and Remote MCP reachability.
+(database, redis, docreader, objectStore, retrieval capabilities), API key authentication, and Remote MCP reachability.
 
 Exits non-zero if any critical check fails.`;
 
@@ -37,18 +37,25 @@ function formatSubsystem(
   critical: boolean,
 ): DoctorCheck {
   if (check.configured === false) {
+    const infoParts = [
+      ...(check.backend ? [check.backend] : []),
+      check.detail ?? "not configured",
+    ];
     return {
       name,
       status: "skip",
       critical: false,
-      detail: check.detail ?? "not configured",
+      detail: infoParts.join(" — "),
       ...(check.latencyMs !== undefined ? { latencyMs: check.latencyMs } : {}),
     };
   }
 
   const parts = [
     check.ok ? "ok" : "unavailable",
+    ...(check.backend ? [check.backend] : []),
+    ...(check.bucket ? [`bucket=${check.bucket}`] : []),
     ...(check.url ? [check.url] : []),
+    ...(check.endpoint ? [check.endpoint] : []),
     ...(check.detail ? [check.detail] : []),
   ];
 
@@ -143,6 +150,11 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
     checks.push(
       formatSubsystem("docreader", probe.ready.checks.docreader, false),
     );
+    if (probe.ready.checks.objectStore) {
+      checks.push(
+        formatSubsystem("objectStore", probe.ready.checks.objectStore, false),
+      );
+    }
   } catch (error) {
     const info = errorMetadata(error);
     checks.push({
@@ -223,6 +235,9 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
       workspaceId: config.workspaceId,
       checks,
       healthReady: readyReport,
+      ...(readyReport?.capabilities
+        ? { capabilities: readyReport.capabilities }
+        : {}),
     });
     if (!ok) {
       process.exitCode = 1;
@@ -237,6 +252,18 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
     const latency =
       check.latencyMs !== undefined ? ` (${check.latencyMs}ms)` : "";
     process.stdout.write(`  ${badge} ${label} ${check.detail}${latency}\n`);
+  }
+  if (readyReport?.capabilities) {
+    const { hybridSearch, rerank, embeddingModel } = readyReport.capabilities;
+    const hybridStatus = hybridSearch
+      ? embeddingModel
+        ? `enabled (${embeddingModel})`
+        : "enabled"
+      : "disabled (pure OKF BM25)";
+    const rerankStatus = rerank ? "enabled" : "disabled";
+    process.stdout.write(
+      `\n  Hybrid search: ${hybridStatus} | Rerank: ${rerankStatus}\n`,
+    );
   }
   process.stdout.write(
     `\nSummary: ${ok ? "ALL CRITICAL CHECKS PASSED" : "CRITICAL CHECKS FAILED"}\n`,

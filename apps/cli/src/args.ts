@@ -139,16 +139,90 @@ export function printJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+let noColorFlag = false;
+
+export function setNoColor(disabled: boolean): void {
+  noColorFlag = disabled;
+}
+
+export function isColorEnabled(): boolean {
+  if (noColorFlag) return false;
+  if (process.env.NO_COLOR !== undefined) return false;
+  return Boolean(process.stdout.isTTY);
+}
+
+const ANSI_ESCAPE_PATTERN = new RegExp(
+  `${String.fromCharCode(0x1b)}\\[[0-9;]*m`,
+  "gu",
+);
+
+function isZeroWidthCodePoint(code: number): boolean {
+  return (
+    code === 0 ||
+    code === 0x200b ||
+    code === 0x200c ||
+    code === 0x200d ||
+    code === 0xfeff ||
+    (code >= 0x0300 && code <= 0x036f) ||
+    (code >= 0x1ab0 && code <= 0x1aff) ||
+    (code >= 0x1dc0 && code <= 0x1dff) ||
+    (code >= 0x20d0 && code <= 0x20ff) ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    (code >= 0xfe20 && code <= 0xfe2f)
+  );
+}
+
+function isWideCodePoint(code: number): boolean {
+  return (
+    code >= 0x1100 &&
+    (code <= 0x115f ||
+      code === 0x2329 ||
+      code === 0x232a ||
+      (code >= 0x2e80 && code <= 0x303e) ||
+      (code >= 0x3040 && code <= 0x33ff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0x4e00 && code <= 0xa4cf) ||
+      (code >= 0xa960 && code <= 0xa97f) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe10 && code <= 0xfe19) ||
+      (code >= 0xfe30 && code <= 0xfe6b) ||
+      (code >= 0xff01 && code <= 0xff60) ||
+      (code >= 0xffe0 && code <= 0xffe6) ||
+      (code >= 0x1f300 && code <= 0x1f9ff) ||
+      (code >= 0x20000 && code <= 0x3fffd))
+  );
+}
+
+export function displayWidth(text: string): number {
+  const stripped = text.replace(ANSI_ESCAPE_PATTERN, "");
+  let width = 0;
+  for (const char of stripped) {
+    const code = char.codePointAt(0);
+    if (code === undefined || isZeroWidthCodePoint(code)) continue;
+    width += isWideCodePoint(code) ? 2 : 1;
+  }
+  return width;
+}
+
+function padEndDisplay(text: string, targetWidth: number): string {
+  const padding = targetWidth - displayWidth(text);
+  return padding > 0 ? `${text}${" ".repeat(padding)}` : text;
+}
+
 export function formatTable(
   headers: readonly string[],
   rows: readonly (readonly string[])[],
 ): string {
   const widths = headers.map((header, col) =>
-    Math.max(header.length, ...rows.map((row) => (row[col] ?? "").length)),
+    Math.max(
+      displayWidth(header),
+      ...rows.map((row) => displayWidth(row[col] ?? "")),
+    ),
   );
   const renderRow = (cells: readonly string[]): string =>
     cells
-      .map((cell, col) => cell.padEnd(widths[col]))
+      .map((cell, col) => padEndDisplay(cell, widths[col]))
       .join("  ")
       .trimEnd();
 
@@ -158,6 +232,48 @@ export function formatTable(
     separator,
     ...rows.map((row) => renderRow(row)),
   ].join("\n");
+}
+
+export function parseByteSize(raw: string, flagName: string): number {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*([kmg]?i?b?)?\s*$/iu.exec(raw);
+  if (!match) {
+    throw new CliError(
+      `Option --${flagName} must be a positive byte size (e.g. 5242880, 10MB, 512KB).`,
+    );
+  }
+  const amount = Number.parseFloat(match[1]);
+  const unit = (match[2] ?? "").toLowerCase();
+  const multipliers: Record<string, number> = {
+    "": 1,
+    b: 1,
+    k: 1024,
+    kb: 1024,
+    kib: 1024,
+    m: 1024 * 1024,
+    mb: 1024 * 1024,
+    mib: 1024 * 1024,
+    g: 1024 * 1024 * 1024,
+    gb: 1024 * 1024 * 1024,
+    gib: 1024 * 1024 * 1024,
+  };
+  const multiplier = multipliers[unit];
+  const bytes = Math.floor(amount * (multiplier ?? 0));
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    throw new CliError(`Option --${flagName} must be a positive byte size.`);
+  }
+  return bytes;
+}
+
+export async function readStdinText(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(
+      typeof chunk === "string"
+        ? Buffer.from(chunk, "utf8")
+        : Buffer.from(chunk),
+    );
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export function parsePositiveInt(raw: string, flagName: string): number {
@@ -190,10 +306,12 @@ export function formatPaginationFooter(pagination: {
 
 export function extractGlobalOptions(argv: readonly string[]): {
   timeoutMs?: number;
+  noColor?: boolean;
   rest: string[];
 } {
   const rest: string[] = [];
   let timeoutMs: number | undefined;
+  let noColor = false;
   let index = 0;
 
   while (index < argv.length) {
@@ -201,6 +319,11 @@ export function extractGlobalOptions(argv: readonly string[]): {
     if (token === "--") {
       rest.push(...argv.slice(index));
       break;
+    }
+    if (token === "--no-color") {
+      noColor = true;
+      index += 1;
+      continue;
     }
     if (token === "--timeout") {
       const value = argv[index + 1];
@@ -222,5 +345,9 @@ export function extractGlobalOptions(argv: readonly string[]): {
     index += 1;
   }
 
-  return { ...(timeoutMs !== undefined ? { timeoutMs } : {}), rest };
+  return {
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(noColor ? { noColor: true } : {}),
+    rest,
+  };
 }

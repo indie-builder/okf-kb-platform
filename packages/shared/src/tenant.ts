@@ -1,8 +1,43 @@
 import { z } from "zod";
+import { KbQaConfigSchema } from "./chat.js";
 
 export const RBAC_ROLES = ["owner", "admin", "editor", "viewer"] as const;
 export const RbacRoleSchema = z.enum(RBAC_ROLES);
 export type RbacRole = z.infer<typeof RbacRoleSchema>;
+
+export const PERMISSIONS = [
+  "workspace:read",
+  "workspace:update",
+  "workspace:delete",
+  "workspace:transfer",
+  "member:manage",
+  "apikey:manage",
+  "audit:read",
+  "kb:read",
+  "kb:create",
+  "kb:update",
+  "kb:delete",
+  "page:write",
+  "source:write",
+  "compile:run",
+  "sync:read",
+  "sync:manage",
+] as const;
+export const PermissionSchema = z.enum(PERMISSIONS);
+export type Permission = z.infer<typeof PermissionSchema>;
+
+export const API_KEY_SCOPES = [
+  "kb:read",
+  "kb:write",
+  "kb:compile",
+  "kb:admin",
+  "sync:manage",
+  "audit:read",
+  "workspace:admin",
+  "workspace:owner",
+] as const;
+export const ApiKeyScopeSchema = z.enum(API_KEY_SCOPES);
+export type ApiKeyScope = z.infer<typeof ApiKeyScopeSchema>;
 
 export const KNOWLEDGE_BASE_MODES = ["docs", "code", "hybrid"] as const;
 export const KnowledgeBaseModeSchema = z.enum(KNOWLEDGE_BASE_MODES);
@@ -65,6 +100,14 @@ export type UpdateWorkspaceMemberRoleInput = z.infer<
   typeof UpdateWorkspaceMemberRoleInputSchema
 >;
 
+export const TransferOwnershipInputSchema = z.object({
+  targetMemberId: z.string().min(1),
+  demoteSelfTo: z.enum(["admin", "editor"]).optional(),
+});
+export type TransferOwnershipInput = z.infer<
+  typeof TransferOwnershipInputSchema
+>;
+
 export const KnowledgeBaseSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
@@ -76,6 +119,8 @@ export const KnowledgeBaseSchema = z.object({
   storagePath: z.string().min(1).optional(),
   gitBranch: z.string().min(1).optional(),
   pageCount: z.number().int().nonnegative().optional(),
+  qaConfig: KbQaConfigSchema.optional(),
+  protectStablePages: z.boolean().optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -92,6 +137,7 @@ export const CreateKnowledgeBaseInputSchema = z.object({
   description: z.string().max(1000).optional(),
   mode: KnowledgeBaseModeSchema.optional(),
   language: z.string().min(1).max(32).optional(),
+  qaConfig: KbQaConfigSchema.optional(),
 });
 export type CreateKnowledgeBaseInput = z.infer<
   typeof CreateKnowledgeBaseInputSchema
@@ -102,6 +148,8 @@ export const UpdateKnowledgeBaseInputSchema = z.object({
   description: z.string().max(1000).optional(),
   mode: KnowledgeBaseModeSchema.optional(),
   language: z.string().min(1).max(32).optional(),
+  qaConfig: KbQaConfigSchema.optional(),
+  protectStablePages: z.boolean().optional(),
 });
 export type UpdateKnowledgeBaseInput = z.infer<
   typeof UpdateKnowledgeBaseInputSchema
@@ -113,18 +161,23 @@ export const ApiKeySchema = z.object({
   name: z.string().min(1),
   prefix: z.string().min(1),
   role: RbacRoleSchema,
-  scopes: z.array(z.string().min(1)).optional(),
+  createdByUserId: z.string().min(1).optional(),
+  scopes: z.array(ApiKeyScopeSchema).optional(),
+  allowedKbIds: z.array(z.string().min(1)).optional(),
   lastUsedAt: z.string().min(1).optional(),
   expiresAt: z.string().min(1).optional(),
   revokedAt: z.string().min(1).optional(),
   createdAt: z.string().min(1),
 });
 export type ApiKey = z.infer<typeof ApiKeySchema>;
+export const ApiKeyRecordSchema = ApiKeySchema;
+export type ApiKeyRecord = ApiKey;
 
 export const CreateApiKeyInputSchema = z.object({
   name: z.string().min(1).max(120),
   role: RbacRoleSchema.optional(),
-  scopes: z.array(z.string().min(1)).optional(),
+  scopes: z.array(ApiKeyScopeSchema).optional(),
+  allowedKbIds: z.array(z.string().min(1)).optional(),
   expiresAt: z.string().min(1).optional(),
 });
 export type CreateApiKeyInput = z.infer<typeof CreateApiKeyInputSchema>;

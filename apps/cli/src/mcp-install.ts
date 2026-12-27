@@ -9,14 +9,22 @@ export const MCP_INSTALL_TARGETS = [
   "cursor",
   "codex",
   "antigravity",
+  "opencode",
 ] as const;
 
 export type McpInstallTarget = (typeof MCP_INSTALL_TARGETS)[number];
+export type McpTarget = McpInstallTarget;
+
+export const MCP_PROFILES = ["agent", "read", "full"] as const;
+
+export type McpProfile = (typeof MCP_PROFILES)[number];
 
 export interface McpInstallOptions {
   dryRun?: boolean;
   project?: string;
   serverName?: string;
+  kbId?: string;
+  profile?: McpProfile;
 }
 
 export interface McpInstallPlan {
@@ -26,6 +34,8 @@ export interface McpInstallPlan {
   configPath: string;
   endpointUrl: string;
   serverName: string;
+  kbId?: string;
+  profile?: McpProfile;
   existed: boolean;
   changed: boolean;
   content: string;
@@ -63,10 +73,20 @@ const TARGET_SPECS: Record<McpInstallTarget, TargetSpec> = {
     userRelativePath: path.join(".gemini", "config", "mcp_config.json"),
     projectRelativePath: path.join(".agents", "mcp_config.json"),
   },
+  opencode: {
+    displayName: "OpenCode",
+    format: "json",
+    userRelativePath: path.join(".config", "opencode", "opencode.json"),
+    projectRelativePath: "opencode.json",
+  },
 };
 
 export function isMcpInstallTarget(value: string): value is McpInstallTarget {
   return (MCP_INSTALL_TARGETS as readonly string[]).includes(value);
+}
+
+export function isMcpProfile(value: string): value is McpProfile {
+  return (MCP_PROFILES as readonly string[]).includes(value);
 }
 
 function isEnoent(error: unknown): boolean {
@@ -91,12 +111,51 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function buildMcpHeaders(
+  apiKey: string,
+  kbId?: string,
+  profile?: McpProfile,
+): Record<string, string> {
+  return {
+    Authorization: `Bearer ${apiKey}`,
+    ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
+    ...(profile ? { "X-OKF-MCP-Profile": profile } : {}),
+  };
+}
+
+function buildJsonServerEntry(
+  target: McpInstallTarget,
+  endpointUrl: string,
+  headers: Record<string, string>,
+): Record<string, unknown> {
+  if (target === "antigravity") {
+    return { serverUrl: endpointUrl, headers };
+  }
+  if (target === "cursor") {
+    return { url: endpointUrl, headers };
+  }
+  if (target === "opencode") {
+    return {
+      type: "remote",
+      url: endpointUrl,
+      headers,
+      enabled: true,
+    };
+  }
+  return {
+    type: "http",
+    url: endpointUrl,
+    headers,
+  };
+}
+
 function mergeJsonMcpConfig(
+  target: McpInstallTarget,
   existingRaw: string | null,
   configPath: string,
   serverName: string,
   endpointUrl: string,
-  apiKey: string,
+  headers: Record<string, string>,
 ): string {
   let root: Record<string, unknown> = {};
   if (existingRaw && existingRaw.trim().length > 0) {
@@ -116,24 +175,19 @@ function mergeJsonMcpConfig(
     root = { ...parsed };
   }
 
-  const existingServers = root.mcpServers;
+  const rootKey = target === "opencode" ? "mcp" : "mcpServers";
+  const existingServers = root[rootKey];
   if (existingServers !== undefined && !isRecord(existingServers)) {
     throw new CliError(
-      `Existing "mcpServers" field in ${configPath} must be a JSON object.`,
+      `Existing "${rootKey}" field in ${configPath} must be a JSON object.`,
     );
   }
 
-  const entry = {
-    type: "http",
-    url: endpointUrl,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
-  };
+  const entry = buildJsonServerEntry(target, endpointUrl, headers);
 
   const merged: Record<string, unknown> = {
     ...root,
-    mcpServers: {
+    [rootKey]: {
       ...(existingServers ?? {}),
       [serverName]: entry,
     },
@@ -158,13 +212,16 @@ function mergeCodexTomlConfig(
   existingRaw: string | null,
   serverName: string,
   endpointUrl: string,
-  apiKey: string,
+  headers: Record<string, string>,
 ): string {
   const key = tomlKeySegment(serverName);
+  const headerPairs = Object.entries(headers)
+    .map(([k, v]) => `${tomlKeySegment(k)} = ${tomlString(v)}`)
+    .join(", ");
   const block = [
     `[mcp_servers.${key}]`,
     `url = ${tomlString(endpointUrl)}`,
-    `http_headers = { Authorization = ${tomlString(`Bearer ${apiKey}`)} }`,
+    `http_headers = { ${headerPairs} }`,
   ].join("\n");
 
   if (!existingRaw || existingRaw.trim().length === 0) {
@@ -216,19 +273,30 @@ export async function planMcpInstall(
     options.project ? spec.projectRelativePath : spec.userRelativePath,
   );
   const serverName = options.serverName?.trim() || "okf-kb";
-  const endpointUrl = `${config.serverUrl.replace(/\/+$/u, "")}/mcp`;
+  const kbId = options.kbId?.trim() || undefined;
+  const profile = options.profile;
+  const baseEndpoint = `${config.serverUrl.replace(/\/+$/u, "")}/mcp`;
+  const params = new URLSearchParams();
+  if (kbId) params.set("kbId", kbId);
+  if (profile) params.set("profile", profile);
+  const queryString = params.toString();
+  const endpointUrl = queryString
+    ? `${baseEndpoint}?${queryString}`
+    : baseEndpoint;
+  const headers = buildMcpHeaders(config.apiKey, kbId, profile);
   const existing = await readExistingText(configPath);
 
   const content =
     spec.format === "json"
       ? mergeJsonMcpConfig(
+          target,
           existing,
           configPath,
           serverName,
           endpointUrl,
-          config.apiKey,
+          headers,
         )
-      : mergeCodexTomlConfig(existing, serverName, endpointUrl, config.apiKey);
+      : mergeCodexTomlConfig(existing, serverName, endpointUrl, headers);
 
   return {
     target,
@@ -237,6 +305,8 @@ export async function planMcpInstall(
     configPath,
     endpointUrl,
     serverName,
+    ...(kbId ? { kbId } : {}),
+    ...(profile ? { profile } : {}),
     existed: existing !== null,
     changed: existing !== content,
     content,
@@ -246,4 +316,21 @@ export async function planMcpInstall(
 export async function applyMcpInstall(plan: McpInstallPlan): Promise<void> {
   await mkdir(path.dirname(plan.configPath), { recursive: true });
   await writeFile(plan.configPath, plan.content, "utf8");
+}
+
+export interface McpInstallResult extends McpInstallPlan {
+  written: boolean;
+}
+
+export async function installMcpConfig(
+  target: McpInstallTarget,
+  config: Pick<CliConfig, "serverUrl" | "apiKey">,
+  options: McpInstallOptions = {},
+): Promise<McpInstallResult> {
+  const plan = await planMcpInstall(target, config, options);
+  const written = !options.dryRun && plan.changed;
+  if (written) {
+    await applyMcpInstall(plan);
+  }
+  return { ...plan, written };
 }

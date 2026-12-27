@@ -60,4 +60,9 @@ function CollapsiblePanel({ className, ...props }: CollapsiblePanelProps) {
   );
 }
 
-export { Collapsible, CollapsiblePanel, CollapsibleTrigger };
+export {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsiblePanel as CollapsibleContent,
+  CollapsibleTrigger,
+};

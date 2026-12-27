@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+set -eu
+
+staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
+
+if [ -n "$staged_files" ]; then
+  printf '%s\n' "$staged_files" | {
+    set --
+    while IFS= read -r file; do
+      case "$file" in
+        services/docreader/*|.agents/*|.claude/*)
+          continue
+          ;;
+        *.ts|*.tsx|*.js|*.jsx|*.json|*.css)
+          set -- "$@" "$file"
+          ;;
+      esac
+    done
+    if [ "$#" -gt 0 ]; then
+      bun fmt --no-script --check "$@"
+    fi
+  }
+
+  printf '%s\n' "$staged_files" | {
+    set --
+    while IFS= read -r file; do
+      case "$file" in
+        services/docreader/*|.agents/*|.claude/*)
+          continue
+          ;;
+        *.ts|*.tsx|*.js|*.jsx)
+          set -- "$@" "$file"
+          ;;
+      esac
+    done
+    if [ "$#" -gt 0 ]; then
+      bun lint --no-script "$@"
+    fi
+  }
+fi
+
+bun scripts/arch-guard.ts
+
+printf 'pre-commit passed\n'

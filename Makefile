@@ -1,4 +1,4 @@
-.PHONY: help dev dev-server dev-worker dev-web dev-docreader dev-portless build build-cli-bin typecheck fmt fmt-check lint check migrate test-e2e bench up up-prod up-portless down logs clean portless-list portless-doctor
+.PHONY: help dev dev-server dev-worker dev-web dev-docreader dev-portless build build-cli-bin typecheck fmt fmt-check lint guard check migrate test-e2e bench eval-retrieval up up-prod up-portless down logs clean portless-list portless-doctor
 
 COMPOSE := docker compose
 COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
@@ -20,13 +20,15 @@ help:
 	@echo "  make fmt             Format repository with Bun 1.5 (bun fmt)"
 	@echo "  make fmt-check       Verify formatting without modifying files"
 	@echo "  make lint            Lint packages and apps with Bun 1.5 (bun lint)"
+	@echo "  make guard           Run shift-left architectural guard invariants"
 	@echo "  make typecheck       Typecheck all workspace packages and apps"
 	@echo "  make build           Build all workspace packages and apps"
 	@echo "  make build-cli-bin   Compile standalone okfkb binary (bun compile)"
-	@echo "  make check           Run fmt:check, lint, typecheck, and build"
+	@echo "  make check           Run guard, fmt:check, lint, typecheck, and build"
 	@echo "  make migrate         Apply versioned SQL database migrations"
 	@echo "  make test-e2e        Run end-to-end test suite (bun test tests/e2e)"
 	@echo "  make bench           Run 300-page cold/warm/304 performance benchmark"
+	@echo "  make eval-retrieval  Run 4-arm retrieval quality benchmark (MRR/nDCG)"
 	@echo ""
 	@echo "Docker Compose:"
 	@echo "  make up              Start full stack (default single-process server)"
@@ -81,6 +83,9 @@ fmt-check:
 lint:
 	bun run lint
 
+guard:
+	bun run guard
+
 typecheck:
 	bun run typecheck
 
@@ -101,6 +106,9 @@ test-e2e:
 
 bench:
 	bun run bench
+
+eval-retrieval:
+	bun run eval:retrieval
 
 up:
 	$(COMPOSE) up -d --build

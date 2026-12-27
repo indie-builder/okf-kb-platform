@@ -1,50 +1,113 @@
 import type {
+  AcceptInvitationInput,
+  AcceptInvitationResponse,
   AddWorkspaceMemberInput,
   ApiConfig,
   ApiKey,
   AuditLog,
   AuditLogListResponse,
+  AuthMeResponse,
+  AuthStatus,
   BrowseSyncResourcesInput,
   BrowseSyncResourcesResponse,
+  ChangePasswordInput,
+  ChatFeedback,
+  ChatFeedbackRating,
+  ChatGovernanceStatus,
+  ChatSession,
+  ChatSessionDetailResponse,
+  ChatSessionListResponse,
+  CheckDuplicatePagesInput,
+  CheckDuplicatePagesResponse,
+  ClaimOperation,
   CompileJob,
   ConnectorPluginManifest,
   CreateApiKeyInput,
+  CreateChatSessionInput,
+  CreateInvitationResponse,
+  CreateKbFaqFromFeedbackInput,
+  CreateKbFaqInput,
   CreateKnowledgeBaseInput,
   CreateSyncConnectionInput,
   CreateWorkspaceInput,
+  CreateWorkspaceInvitationInput,
   DataSource,
   DataSourceType,
   ExternalSyncConnection,
+  FactSweepInput,
+  FactSweepResponse,
   GroundingIssue,
   HealthReadyResponse,
   HealthResponse,
+  ImportChatSessionsInput,
+  ImportChatSessionsResponse,
+  ImportOkfBundleInput,
+  ImportOkfBundleResponse,
+  InvitationPreviewResponse,
   KbClaimsResponse,
+  KbFaq,
+  KbFaqListResponse,
+  KbFeedbackListResponse,
+  KbProposal,
+  KbProposalListResponse,
+  KbProposalStatus,
+  KbQaProfileResponse,
   KbReadResponse,
+  KbReindexResult,
   KbSearchMode,
   KbSearchResponse,
   KnowledgeBase,
+  LoginInput,
+  LoginResponse,
+  MoveOkfPageInput,
+  MoveOkfPageResponse,
   OkfExportResponse,
+  OkfLintReportResponse,
   OkfPage,
   OkfPageSummary,
   PageContentResponse,
   PageDiff,
   PageRevision,
+  PaginationMeta,
   RbacRole,
+  ReconcilePageClaimsResponse,
+  RegisterInput,
+  RegisterResponse,
+  ReviewProposalInput,
+  ServerCapabilities,
+  SessionInfo,
+  SetupInput,
+  SetupResponse,
+  ShareChatSessionInput,
+  ShareChatSessionResponse,
+  SharedChatSessionResponse,
   SourceChunkListResponse,
+  SubmitChatFeedbackInput,
   SyncConnectionListResponse,
   SyncMode,
   SyncRunLogListResponse,
   TestSyncConnectionInput,
   TestSyncConnectionResponse,
+  TransferOwnershipInput,
+  TriggerCompileOptions,
   TriggerSyncRunResponse,
+  UpdateChatFeedbackGovernanceInput,
+  UpdateChatSessionInput,
+  UpdateKbFaqInput,
   UpdateKnowledgeBaseInput,
+  UpdateProfileInput,
   UpdateSyncConnectionInput,
+  UpdateWorkspaceInput,
   UpsertPageResponse,
+  User,
+  VerifyPageResponse,
   WikiGraph,
   Workspace,
   WorkspaceDetailResponse,
+  WorkspaceInvitation,
   WorkspaceMember,
   WorkspaceOverview,
+  WorkspaceUsageSummary,
 } from "./types";
 
 export class ApiClientError extends Error {
@@ -191,58 +254,230 @@ function extractErrorInfo(
   };
 }
 
+const MAX_ETAG_ENTRIES = 200;
+const SHORT_DEDUP_TTL_MS = 1200;
+const MAX_AUTO_PAGES = 50;
+const DEFAULT_FETCH_PAGE_SIZE = 100;
+
+const etagCache = new Map<string, { etag: string; data: unknown }>();
+const inflightGets = new Map<string, Promise<unknown>>();
+const recentGets = new Map<string, { expiresAt: number; data: unknown }>();
+
+type UnauthorizedHandler = () => void;
+const unauthorizedHandlers = new Set<UnauthorizedHandler>();
+
+export function onApiUnauthorized(handler: UnauthorizedHandler): () => void {
+  unauthorizedHandlers.add(handler);
+  return () => {
+    unauthorizedHandlers.delete(handler);
+  };
+}
+
+export function clearApiCaches(): void {
+  etagCache.clear();
+  recentGets.clear();
+  inflightGets.clear();
+}
+
+function isSelfHandledAuthPath(path: string): boolean {
+  return (
+    path === "/api/v1/auth/status" ||
+    path === "/api/v1/auth/me" ||
+    path === "/api/v1/auth/login" ||
+    path === "/api/v1/auth/register" ||
+    path === "/api/v1/auth/setup" ||
+    path.startsWith("/api/v1/auth/invitations/")
+  );
+}
+
+function generateIdempotencyKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `okf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function setEtagCache(key: string, etag: string, data: unknown): void {
+  if (etagCache.has(key)) etagCache.delete(key);
+  etagCache.set(key, { etag, data });
+  if (etagCache.size > MAX_ETAG_ENTRIES) {
+    const oldest = etagCache.keys().next().value;
+    if (oldest !== undefined) etagCache.delete(oldest);
+  }
+}
+
+function shouldUseShortCache(path: string): boolean {
+  return (
+    !path.startsWith("/api/v1/jobs/") &&
+    !path.startsWith("/health") &&
+    !path.startsWith("/api/v1/auth/") &&
+    !path.startsWith("/api/v1/users/me") &&
+    !path.startsWith("/api/v1/chat/") &&
+    !path.includes("/chat/sessions") &&
+    !path.includes("/proposals") &&
+    !path.includes("/faqs") &&
+    !path.includes("/usage") &&
+    !path.includes("/lint")
+  );
+}
+
 async function requestJson<T>(
   config: ApiConfig,
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
   const url = `${resolveBaseUrl(config)}${path}`;
-  const isFormData = init.body instanceof FormData;
-  const baseHeaders = buildHeaders(
-    config,
-    isFormData || !init.body
-      ? undefined
-      : { "Content-Type": "application/json" },
-  );
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      ...baseHeaders,
-      ...(init.headers as Record<string, string> | undefined),
-    },
-  });
+  const method = (init.method ?? "GET").toUpperCase();
+  const isGet = method === "GET";
+  const cacheKey = `${url}\0${config.apiKey.trim()}`;
 
-  const text = await response.text();
-  let parsed: unknown = undefined;
-  if (text) {
-    const contentType = response.headers.get("content-type") ?? "";
-    if (
-      contentType.includes("application/json") ||
-      text.startsWith("{") ||
-      text.startsWith("[")
-    ) {
-      parsed = JSON.parse(text) as unknown;
-    } else {
-      parsed = text;
+  if (!isGet) {
+    recentGets.clear();
+  }
+
+  if (isGet && !init.signal) {
+    const inflight = inflightGets.get(cacheKey);
+    if (inflight) {
+      return inflight as Promise<T>;
+    }
+    if (shouldUseShortCache(path)) {
+      const recent = recentGets.get(cacheKey);
+      if (recent && recent.expiresAt > Date.now()) {
+        return recent.data as T;
+      }
+      if (recent) recentGets.delete(cacheKey);
     }
   }
 
-  if (!response.ok) {
-    const info = extractErrorInfo(
-      parsed,
-      `Request failed (${response.status})`,
-      response.headers.get("x-request-id"),
-      response.headers.get("traceparent"),
+  const execute = async (): Promise<T> => {
+    const isFormData = init.body instanceof FormData;
+    const baseHeaders = buildHeaders(
+      config,
+      isFormData || !init.body
+        ? undefined
+        : { "Content-Type": "application/json" },
     );
-    throw new ApiClientError(response.status, info.message, {
-      code: info.code,
-      requestId: info.requestId,
-      traceId: info.traceId,
-      details: info.details,
+    const mergedHeaders: Record<string, string> = {
+      ...baseHeaders,
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    const cachedEtag = isGet ? etagCache.get(cacheKey) : undefined;
+    if (cachedEtag && !mergedHeaders["If-None-Match"]) {
+      mergedHeaders["If-None-Match"] = cachedEtag.etag;
+    }
+
+    const response = await fetch(url, {
+      ...init,
+      credentials: "include",
+      headers: mergedHeaders,
     });
+
+    if (response.status === 304 && cachedEtag) {
+      if (isGet && shouldUseShortCache(path)) {
+        recentGets.set(cacheKey, {
+          expiresAt: Date.now() + SHORT_DEDUP_TTL_MS,
+          data: cachedEtag.data,
+        });
+      }
+      return cachedEtag.data as T;
+    }
+
+    const text = await response.text();
+    let parsed: unknown = undefined;
+    if (text) {
+      const contentType = response.headers.get("content-type") ?? "";
+      if (
+        contentType.includes("application/json") ||
+        text.startsWith("{") ||
+        text.startsWith("[")
+      ) {
+        parsed = JSON.parse(text) as unknown;
+      } else {
+        parsed = text;
+      }
+    }
+
+    if (!response.ok) {
+      if (response.status === 401 && !isSelfHandledAuthPath(path)) {
+        for (const handler of unauthorizedHandlers) {
+          handler();
+        }
+      }
+      const info = extractErrorInfo(
+        parsed,
+        `Request failed (${response.status})`,
+        response.headers.get("x-request-id"),
+        response.headers.get("traceparent"),
+      );
+      throw new ApiClientError(response.status, info.message, {
+        code: info.code,
+        requestId: info.requestId,
+        traceId: info.traceId,
+        details: info.details,
+      });
+    }
+
+    if (isGet) {
+      const responseEtag = response.headers.get("etag");
+      if (responseEtag) {
+        setEtagCache(cacheKey, responseEtag, parsed);
+      }
+      if (shouldUseShortCache(path)) {
+        recentGets.set(cacheKey, {
+          expiresAt: Date.now() + SHORT_DEDUP_TTL_MS,
+          data: parsed,
+        });
+      }
+    }
+
+    return parsed as T;
+  };
+
+  if (isGet && !init.signal) {
+    const promise = execute().finally(() => {
+      inflightGets.delete(cacheKey);
+    });
+    inflightGets.set(cacheKey, promise);
+    return promise;
   }
 
-  return parsed as T;
+  return execute();
+}
+
+function appendPaginationParams(
+  basePath: string,
+  page: number,
+  pageSize: number,
+): string {
+  const sep = basePath.includes("?") ? "&" : "?";
+  return `${basePath}${sep}page=${page}&pageSize=${pageSize}`;
+}
+
+async function fetchAllPages<T, R extends { pagination?: PaginationMeta }>(
+  config: ApiConfig,
+  basePath: string,
+  extract: (payload: R | T[]) => {
+    items: T[];
+    pagination?: PaginationMeta;
+  },
+): Promise<T[]> {
+  const collected: T[] = [];
+  for (let page = 1; page <= MAX_AUTO_PAGES; page += 1) {
+    const data = await requestJson<R | T[]>(
+      config,
+      appendPaginationParams(basePath, page, DEFAULT_FETCH_PAGE_SIZE),
+    );
+    const { items, pagination } = extract(data);
+    collected.push(...items);
+    const hasMore = Boolean(pagination?.hasNext || pagination?.hasMore);
+    if (!hasMore || items.length === 0) {
+      break;
+    }
+  }
+  return collected;
 }
 
 export async function checkHealth(config: ApiConfig): Promise<HealthResponse> {
@@ -253,7 +488,10 @@ export async function getHealthReady(
   config: ApiConfig,
 ): Promise<HealthReadyResponse> {
   const url = `${resolveBaseUrl(config)}/health/ready`;
-  const response = await fetch(url, { headers: buildHeaders(config) });
+  const response = await fetch(url, {
+    credentials: "include",
+    headers: buildHeaders(config),
+  });
   const text = await response.text();
   let parsed: unknown = undefined;
   if (
@@ -301,6 +539,258 @@ export async function getHealthReady(
   });
 }
 
+export async function fetchServerCapabilities(
+  config: ApiConfig,
+): Promise<ServerCapabilities> {
+  return getHealthReady(config)
+    .then((ready): ServerCapabilities => {
+      const cap = ready.capabilities;
+      if (!cap) {
+        return { hybridSearch: false, rerank: false };
+      }
+      return {
+        hybridSearch: Boolean(cap.hybridSearch),
+        rerank: Boolean(cap.rerank),
+        ...(typeof cap.embeddingModel === "string" && cap.embeddingModel
+          ? { embeddingModel: cap.embeddingModel }
+          : {}),
+      };
+    })
+    .catch((): ServerCapabilities => ({
+      hybridSearch: false,
+      rerank: false,
+    }));
+}
+
+export async function getAuthStatus(config: ApiConfig): Promise<AuthStatus> {
+  return requestJson<AuthStatus>(config, "/api/v1/auth/status");
+}
+
+export async function setupAdmin(
+  config: ApiConfig,
+  input: SetupInput,
+): Promise<SetupResponse> {
+  const data = await requestJson<SetupResponse>(config, "/api/v1/auth/setup", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  clearApiCaches();
+  return data;
+}
+
+export async function login(
+  config: ApiConfig,
+  input: LoginInput,
+): Promise<LoginResponse> {
+  const data = await requestJson<LoginResponse>(config, "/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  clearApiCaches();
+  return data;
+}
+
+export async function register(
+  config: ApiConfig,
+  input: RegisterInput,
+): Promise<RegisterResponse> {
+  const data = await requestJson<RegisterResponse>(
+    config,
+    "/api/v1/auth/register",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function logout(config: ApiConfig): Promise<{ ok: boolean }> {
+  const data = await requestJson<{ ok: boolean }>(
+    config,
+    "/api/v1/auth/logout",
+    {
+      method: "POST",
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function logoutAll(
+  config: ApiConfig,
+): Promise<{ revokedCount: number }> {
+  const data = await requestJson<{ revokedCount: number }>(
+    config,
+    "/api/v1/auth/logout-all",
+    {
+      method: "POST",
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function getAuthMe(config: ApiConfig): Promise<AuthMeResponse> {
+  return requestJson<AuthMeResponse>(config, "/api/v1/auth/me");
+}
+
+export async function listSessions(config: ApiConfig): Promise<SessionInfo[]> {
+  const data = await requestJson<{ sessions?: SessionInfo[] } | SessionInfo[]>(
+    config,
+    "/api/v1/auth/sessions",
+  );
+  return Array.isArray(data) ? data : (data.sessions ?? []);
+}
+
+export async function revokeSession(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<void> {
+  await requestJson<{ revoked?: boolean }>(
+    config,
+    `/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function getInvitation(
+  config: ApiConfig,
+  token: string,
+): Promise<InvitationPreviewResponse> {
+  return requestJson<InvitationPreviewResponse>(
+    config,
+    `/api/v1/auth/invitations/${encodeURIComponent(token)}`,
+  );
+}
+
+export async function acceptInvitation(
+  config: ApiConfig,
+  token: string,
+  input: AcceptInvitationInput,
+): Promise<AcceptInvitationResponse> {
+  const data = await requestJson<AcceptInvitationResponse>(
+    config,
+    `/api/v1/auth/invitations/${encodeURIComponent(token)}/accept`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function updateMyProfile(
+  config: ApiConfig,
+  input: UpdateProfileInput,
+): Promise<User> {
+  const data = await requestJson<{ user?: User } & Partial<User>>(
+    config,
+    "/api/v1/users/me",
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.user ?? (data as User);
+}
+
+export async function changeMyPassword(
+  config: ApiConfig,
+  input: ChangePasswordInput,
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(config, "/api/v1/users/me/password", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateWorkspace(
+  config: ApiConfig,
+  workspaceId: string,
+  input: UpdateWorkspaceInput,
+): Promise<Workspace> {
+  const data = await requestJson<
+    { workspace?: Workspace } & Partial<Workspace>
+  >(config, `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+  return data.workspace ?? (data as Workspace);
+}
+
+export async function deleteWorkspace(
+  config: ApiConfig,
+  workspaceId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+    { method: "DELETE" },
+  );
+  clearApiCaches();
+}
+
+export async function transferWorkspaceOwnership(
+  config: ApiConfig,
+  workspaceId: string,
+  input: TransferOwnershipInput,
+): Promise<WorkspaceMember[]> {
+  const data = await requestJson<
+    { members?: WorkspaceMember[] } | WorkspaceMember[]
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/transfer-ownership`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return Array.isArray(data) ? data : (data.members ?? []);
+}
+
+export async function listInvitations(
+  config: ApiConfig,
+  workspaceId: string,
+): Promise<WorkspaceInvitation[]> {
+  const data = await requestJson<
+    { invitations?: WorkspaceInvitation[] } | WorkspaceInvitation[]
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
+  );
+  return Array.isArray(data) ? data : (data.invitations ?? []);
+}
+
+export async function createInvitation(
+  config: ApiConfig,
+  workspaceId: string,
+  input: CreateWorkspaceInvitationInput,
+): Promise<CreateInvitationResponse> {
+  return requestJson<CreateInvitationResponse>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function revokeInvitation(
+  config: ApiConfig,
+  workspaceId: string,
+  inviteId: string,
+): Promise<void> {
+  await requestJson<{ revoked?: boolean }>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(inviteId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export async function listAuditLogs(
   config: ApiConfig,
   workspaceId: string,
@@ -326,11 +816,14 @@ export async function listAuditLogs(
 }
 
 export async function listWorkspaces(config: ApiConfig): Promise<Workspace[]> {
-  const data = await requestJson<{ workspaces?: Workspace[] } | Workspace[]>(
-    config,
-    "/api/v1/workspaces",
+  return fetchAllPages<
+    Workspace,
+    { workspaces?: Workspace[]; pagination?: PaginationMeta }
+  >(config, "/api/v1/workspaces", (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.workspaces ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.workspaces ?? []);
 }
 
 export async function createWorkspace(
@@ -448,11 +941,17 @@ export async function listApiKeys(
   config: ApiConfig,
   workspaceId: string,
 ): Promise<ApiKey[]> {
-  const data = await requestJson<{ apiKeys?: ApiKey[] } | ApiKey[]>(
+  return fetchAllPages<
+    ApiKey,
+    { apiKeys?: ApiKey[]; pagination?: PaginationMeta }
+  >(
     config,
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys`,
+    (data) =>
+      Array.isArray(data)
+        ? { items: data }
+        : { items: data.apiKeys ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.apiKeys ?? []);
 }
 
 export async function createApiKey(
@@ -490,22 +989,32 @@ export async function listKbs(
   config: ApiConfig,
   workspaceId: string,
 ): Promise<KnowledgeBase[]> {
-  const data = await requestJson<{ kbs?: KnowledgeBase[] } | KnowledgeBase[]>(
+  return fetchAllPages<
+    KnowledgeBase,
+    { kbs?: KnowledgeBase[]; pagination?: PaginationMeta }
+  >(
     config,
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/kbs`,
+    (data) =>
+      Array.isArray(data)
+        ? { items: data }
+        : { items: data.kbs ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.kbs ?? []);
 }
 
 export async function createKb(
   config: ApiConfig,
   workspaceId: string,
   input: CreateKnowledgeBaseInput,
+  idempotencyKey?: string,
 ): Promise<KnowledgeBase> {
   const data = await requestJson<
     { kb?: KnowledgeBase } & Partial<KnowledgeBase>
   >(config, `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/kbs`, {
     method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKey ?? generateIdempotencyKey(),
+    },
     body: JSON.stringify(input),
   });
   return data.kb ?? (data as KnowledgeBase);
@@ -533,14 +1042,31 @@ export async function deleteKb(config: ApiConfig, kbId: string): Promise<void> {
   );
 }
 
+export async function reindexKnowledgeBase(
+  config: ApiConfig,
+  kbId: string,
+): Promise<KbReindexResult> {
+  return requestJson<KbReindexResult>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/reindex`,
+    {
+      method: "POST",
+    },
+  );
+}
+
 export async function listPages(
   config: ApiConfig,
   kbId: string,
 ): Promise<OkfPageSummary[]> {
-  const data = await requestJson<
-    { pages?: OkfPageSummary[] } | OkfPageSummary[]
-  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/pages`);
-  return Array.isArray(data) ? data : (data.pages ?? []);
+  return fetchAllPages<
+    OkfPageSummary,
+    { pages?: OkfPageSummary[]; pagination?: PaginationMeta }
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/pages`, (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.pages ?? [], pagination: data.pagination },
+  );
 }
 
 export async function getPageContent(
@@ -558,13 +1084,53 @@ export async function getPageContent(
 export async function savePageContent(
   config: ApiConfig,
   kbId: string,
-  input: { path: string; markdown: string; commitMessage?: string },
+  input: {
+    path: string;
+    markdown: string;
+    commitMessage?: string;
+    expectedVersionHash?: string;
+  },
 ): Promise<UpsertPageResponse> {
+  const headers: Record<string, string> = {};
+  if (input.expectedVersionHash) {
+    headers["If-Match"] = `"${input.expectedVersionHash}"`;
+  }
   return requestJson<UpsertPageResponse>(
     config,
     `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/content`,
     {
       method: "PUT",
+      headers,
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function verifyPage(
+  config: ApiConfig,
+  kbId: string,
+  input: { path: string; note?: string },
+): Promise<VerifyPageResponse> {
+  return requestJson<VerifyPageResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function reconcilePageClaims(
+  config: ApiConfig,
+  kbId: string,
+  input: { path: string; operations: ClaimOperation[] },
+): Promise<ReconcilePageClaimsResponse> {
+  return requestJson<ReconcilePageClaimsResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/claims`,
+    {
+      method: "POST",
       body: JSON.stringify(input),
     },
   );
@@ -667,15 +1233,98 @@ export async function exportOkf(
   );
 }
 
+export async function importOkfBundle(
+  config: ApiConfig,
+  kbId: string,
+  input: ImportOkfBundleInput,
+): Promise<ImportOkfBundleResponse> {
+  const data = await requestJson<ImportOkfBundleResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/import/okf`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function moveOkfPage(
+  config: ApiConfig,
+  kbId: string,
+  input: MoveOkfPageInput,
+): Promise<MoveOkfPageResponse> {
+  const data = await requestJson<MoveOkfPageResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/move`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  clearApiCaches();
+  return data;
+}
+
+export async function lintKnowledgeBase(
+  config: ApiConfig,
+  kbId: string,
+): Promise<OkfLintReportResponse> {
+  return requestJson<OkfLintReportResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/lint`,
+  );
+}
+
+export async function checkDuplicatePages(
+  config: ApiConfig,
+  kbId: string,
+  input: CheckDuplicatePagesInput,
+  signal?: AbortSignal,
+): Promise<CheckDuplicatePagesResponse> {
+  return requestJson<CheckDuplicatePagesResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/pages/check-duplicate`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+      ...(signal ? { signal } : {}),
+    },
+  );
+}
+
+export async function runFactSweep(
+  config: ApiConfig,
+  kbId: string,
+  input: FactSweepInput,
+): Promise<FactSweepResponse> {
+  const data = await requestJson<FactSweepResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/facts/sweep`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  if (input.applyAsProposals) {
+    clearApiCaches();
+  }
+  return data;
+}
+
 export async function listSources(
   config: ApiConfig,
   kbId: string,
 ): Promise<DataSource[]> {
-  const data = await requestJson<{ sources?: DataSource[] } | DataSource[]>(
-    config,
-    `/api/v1/kbs/${encodeURIComponent(kbId)}/sources`,
+  return fetchAllPages<
+    DataSource,
+    { sources?: DataSource[]; pagination?: PaginationMeta }
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/sources`, (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.sources ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.sources ?? []);
 }
 
 export async function listSourceChunks(
@@ -772,13 +1421,17 @@ export async function deleteSource(
 export async function triggerCompile(
   config: ApiConfig,
   kbId: string,
-  input: { mode: "full" | "incremental"; language?: string },
+  input: TriggerCompileOptions,
+  idempotencyKey?: string,
 ): Promise<CompileJob> {
   const data = await requestJson<{ job?: CompileJob } & Partial<CompileJob>>(
     config,
     `/api/v1/kbs/${encodeURIComponent(kbId)}/compile`,
     {
       method: "POST",
+      headers: {
+        "Idempotency-Key": idempotencyKey ?? generateIdempotencyKey(),
+      },
       body: JSON.stringify(input),
     },
   );
@@ -789,11 +1442,14 @@ export async function listJobs(
   config: ApiConfig,
   kbId: string,
 ): Promise<CompileJob[]> {
-  const data = await requestJson<{ jobs?: CompileJob[] } | CompileJob[]>(
-    config,
-    `/api/v1/kbs/${encodeURIComponent(kbId)}/jobs`,
+  return fetchAllPages<
+    CompileJob,
+    { jobs?: CompileJob[]; pagination?: PaginationMeta }
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/jobs`, (data) =>
+    Array.isArray(data)
+      ? { items: data }
+      : { items: data.jobs ?? [], pagination: data.pagination },
   );
-  return Array.isArray(data) ? data : (data.jobs ?? []);
 }
 
 export async function getJob(
@@ -815,6 +1471,7 @@ export async function searchKb(
     kbId?: string;
     limit?: number;
     mode: KbSearchMode;
+    signal?: AbortSignal;
   },
 ): Promise<KbSearchResponse> {
   const body: Record<string, unknown> = {
@@ -830,6 +1487,7 @@ export async function searchKb(
   return requestJson<KbSearchResponse>(config, "/api/v1/search", {
     method: "POST",
     body: JSON.stringify(body),
+    signal: input.signal,
   });
 }
 
@@ -840,14 +1498,17 @@ export async function readKbSections(
     page: string;
     sections: string[];
     includeProvenance?: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<KbReadResponse> {
+  const { signal, ...payload } = input;
   return requestJson<KbReadResponse>(config, "/api/v1/read", {
     method: "POST",
     body: JSON.stringify({
-      ...input,
-      includeProvenance: input.includeProvenance ?? true,
+      ...payload,
+      includeProvenance: payload.includeProvenance ?? true,
     }),
+    signal,
   });
 }
 
@@ -859,6 +1520,304 @@ export function getChatEndpointConfig(config: ApiConfig): {
     api: `${resolveBaseUrl(config)}/api/v1/chat`,
     headers: buildHeaders(config),
   };
+}
+
+export async function listChatSessions(
+  config: ApiConfig,
+  workspaceId: string,
+  options: {
+    q?: string;
+    kbId?: string;
+    page?: number;
+    pageSize?: number;
+  } = {},
+): Promise<ChatSessionListResponse> {
+  const params = new URLSearchParams();
+  if (options.q?.trim()) params.set("q", options.q.trim());
+  if (options.kbId?.trim()) params.set("kbId", options.kbId.trim());
+  if (options.page !== undefined) params.set("page", String(options.page));
+  if (options.pageSize !== undefined) {
+    params.set("pageSize", String(options.pageSize));
+  }
+  const qs = params.toString();
+  const data = await requestJson<ChatSessionListResponse | ChatSession[]>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chat/sessions${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return { sessions: data };
+  }
+  return {
+    sessions: data.sessions ?? [],
+    pagination: data.pagination,
+  };
+}
+
+export async function createChatSession(
+  config: ApiConfig,
+  workspaceId: string,
+  input: CreateChatSessionInput = {},
+): Promise<ChatSession> {
+  const data = await requestJson<
+    { session?: ChatSession } & Partial<ChatSession>
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chat/sessions`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.session ?? (data as ChatSession);
+}
+
+export async function getChatSession(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<ChatSessionDetailResponse> {
+  return requestJson<ChatSessionDetailResponse>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function updateChatSession(
+  config: ApiConfig,
+  sessionId: string,
+  input: UpdateChatSessionInput,
+): Promise<ChatSession> {
+  const data = await requestJson<
+    { session?: ChatSession } & Partial<ChatSession>
+  >(config, `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+  return data.session ?? (data as ChatSession);
+}
+
+export async function deleteChatSession(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function importChatSessions(
+  config: ApiConfig,
+  workspaceId: string,
+  input: ImportChatSessionsInput,
+): Promise<ImportChatSessionsResponse> {
+  return requestJson<ImportChatSessionsResponse>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/chat/sessions/import`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function createChatShare(
+  config: ApiConfig,
+  sessionId: string,
+  input: ShareChatSessionInput = {},
+): Promise<ShareChatSessionResponse> {
+  return requestJson<ShareChatSessionResponse>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/share`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function revokeChatShare(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<void> {
+  await requestJson<{ revoked?: boolean }>(
+    config,
+    `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/share`,
+    { method: "DELETE" },
+  );
+}
+
+export async function getSharedChatSession(
+  config: ApiConfig,
+  shareToken: string,
+): Promise<SharedChatSessionResponse> {
+  return requestJson<SharedChatSessionResponse>(
+    config,
+    `/api/v1/chat/shared/${encodeURIComponent(shareToken)}`,
+  );
+}
+
+export async function submitChatFeedback(
+  config: ApiConfig,
+  messageId: string,
+  input: SubmitChatFeedbackInput,
+): Promise<ChatFeedback> {
+  const data = await requestJson<
+    { feedback?: ChatFeedback } & Partial<ChatFeedback>
+  >(config, `/api/v1/chat/messages/${encodeURIComponent(messageId)}/feedback`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return data.feedback ?? (data as ChatFeedback);
+}
+
+export async function getKbQaProfile(
+  config: ApiConfig,
+  kbId: string,
+): Promise<KbQaProfileResponse> {
+  return requestJson<KbQaProfileResponse>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/qa-profile`,
+  );
+}
+
+export async function listKbFeedback(
+  config: ApiConfig,
+  kbId: string,
+  options: {
+    page?: number;
+    pageSize?: number;
+    status?: ChatGovernanceStatus;
+    rating?: ChatFeedbackRating;
+    q?: string;
+  } = {},
+): Promise<KbFeedbackListResponse> {
+  const params = new URLSearchParams();
+  if (options.page !== undefined) params.set("page", String(options.page));
+  if (options.pageSize !== undefined) {
+    params.set("pageSize", String(options.pageSize));
+  }
+  if (options.status) params.set("status", options.status);
+  if (options.rating) params.set("rating", options.rating);
+  if (options.q?.trim()) params.set("q", options.q.trim());
+  const qs = params.toString();
+  const data = await requestJson<KbFeedbackListResponse | ChatFeedback[]>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/feedback${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return { feedback: data };
+  }
+  return {
+    feedback: data.feedback ?? [],
+    pagination: data.pagination,
+  };
+}
+
+export async function updateKbFeedback(
+  config: ApiConfig,
+  kbId: string,
+  feedbackId: string,
+  input: UpdateChatFeedbackGovernanceInput,
+): Promise<ChatFeedback> {
+  const data = await requestJson<
+    { feedback?: ChatFeedback } & Partial<ChatFeedback>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/feedback/${encodeURIComponent(feedbackId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.feedback ?? (data as ChatFeedback);
+}
+
+export async function listKbProposals(
+  config: ApiConfig,
+  kbId: string,
+  params: {
+    status?: KbProposalStatus | "all";
+    page?: number;
+    pageSize?: number;
+  } = {},
+): Promise<KbProposalListResponse> {
+  const query = new URLSearchParams();
+  if (params.status) query.set("status", params.status);
+  if (params.page !== undefined) query.set("page", String(params.page));
+  if (params.pageSize !== undefined) {
+    query.set("pageSize", String(params.pageSize));
+  }
+  const qs = query.toString();
+  const data = await requestJson<KbProposalListResponse | KbProposal[]>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return {
+      items: data,
+      openCount: data.filter((item) => item.status === "open").length,
+    };
+  }
+  const items = data.items ?? [];
+  return {
+    items,
+    pagination: data.pagination,
+    openCount:
+      data.openCount ?? items.filter((item) => item.status === "open").length,
+  };
+}
+
+export async function getKbProposal(
+  config: ApiConfig,
+  kbId: string,
+  proposalId: string,
+): Promise<KbProposal> {
+  const data = await requestJson<
+    { proposal?: KbProposal } & Partial<KbProposal>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}`,
+  );
+  return data.proposal ?? (data as KbProposal);
+}
+
+export async function approveKbProposal(
+  config: ApiConfig,
+  kbId: string,
+  proposalId: string,
+  input: ReviewProposalInput = {},
+): Promise<KbProposal> {
+  const data = await requestJson<
+    { proposal?: KbProposal } & Partial<KbProposal>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}/approve`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.proposal ?? (data as KbProposal);
+}
+
+export async function rejectKbProposal(
+  config: ApiConfig,
+  kbId: string,
+  proposalId: string,
+  input: ReviewProposalInput = {},
+): Promise<KbProposal> {
+  const data = await requestJson<
+    { proposal?: KbProposal } & Partial<KbProposal>
+  >(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/proposals/${encodeURIComponent(proposalId)}/reject`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.proposal ?? (data as KbProposal);
 }
 
 export async function listConnectorPlugins(
@@ -900,11 +1859,15 @@ export async function createSyncConnection(
   config: ApiConfig,
   kbId: string,
   input: CreateSyncConnectionInput,
+  idempotencyKey?: string,
 ): Promise<ExternalSyncConnection> {
   const data = await requestJson<
     { connection?: ExternalSyncConnection } & Partial<ExternalSyncConnection>
   >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/sync-connections`, {
     method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKey ?? generateIdempotencyKey(),
+    },
     body: JSON.stringify(input),
   });
   return data.connection ?? (data as ExternalSyncConnection);
@@ -1022,4 +1985,125 @@ export async function listSyncLogs(
     logs: data.logs ?? [],
     pagination: data.pagination,
   };
+}
+
+export async function listKbFaqs(
+  config: ApiConfig,
+  kbId: string,
+  params: {
+    q?: string;
+    enabledOnly?: boolean;
+    page?: number;
+    pageSize?: number;
+  } = {},
+): Promise<KbFaqListResponse> {
+  const query = new URLSearchParams();
+  if (params.q?.trim()) query.set("q", params.q.trim());
+  if (params.enabledOnly !== undefined) {
+    query.set("enabledOnly", String(params.enabledOnly));
+  }
+  if (params.page !== undefined) query.set("page", String(params.page));
+  if (params.pageSize !== undefined) {
+    query.set("pageSize", String(params.pageSize));
+  }
+  const qs = query.toString();
+  const data = await requestJson<KbFaqListResponse | KbFaq[]>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs${qs ? `?${qs}` : ""}`,
+  );
+  if (Array.isArray(data)) {
+    return {
+      items: data,
+      pagination: {
+        page: params.page ?? 1,
+        pageSize: params.pageSize ?? Math.max(data.length, 1),
+        total: data.length,
+        totalPages: 1,
+        hasNext: false,
+        hasPrev: false,
+        nextCursor: null,
+      },
+    };
+  }
+  return {
+    items: data.items ?? [],
+    pagination: data.pagination,
+  };
+}
+
+export async function createKbFaq(
+  config: ApiConfig,
+  kbId: string,
+  input: CreateKbFaqInput,
+): Promise<KbFaq> {
+  const data = await requestJson<{ faq?: KbFaq } & Partial<KbFaq>>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.faq ?? (data as KbFaq);
+}
+
+export async function updateKbFaq(
+  config: ApiConfig,
+  kbId: string,
+  faqId: string,
+  input: UpdateKbFaqInput,
+): Promise<KbFaq> {
+  const data = await requestJson<{ faq?: KbFaq } & Partial<KbFaq>>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/${encodeURIComponent(faqId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+  return data.faq ?? (data as KbFaq);
+}
+
+export async function deleteKbFaq(
+  config: ApiConfig,
+  kbId: string,
+  faqId: string,
+): Promise<void> {
+  await requestJson<{ deleted?: boolean }>(
+    config,
+    `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/${encodeURIComponent(faqId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function createKbFaqFromFeedback(
+  config: ApiConfig,
+  kbId: string,
+  input: CreateKbFaqFromFeedbackInput,
+): Promise<{ faq: KbFaq; feedback?: ChatFeedback }> {
+  const data = await requestJson<
+    { faq?: KbFaq; feedback?: ChatFeedback } & Partial<KbFaq>
+  >(config, `/api/v1/kbs/${encodeURIComponent(kbId)}/faqs/from-feedback`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return {
+    faq: data.faq ?? (data as KbFaq),
+    feedback: data.feedback,
+  };
+}
+
+export async function getWorkspaceUsage(
+  config: ApiConfig,
+  workspaceId: string,
+  days = 30,
+): Promise<WorkspaceUsageSummary> {
+  const query = new URLSearchParams({ days: String(days) }).toString();
+  const data = await requestJson<
+    { usage?: WorkspaceUsageSummary } & Partial<WorkspaceUsageSummary>
+  >(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/usage?${query}`,
+  );
+  return data.usage ?? (data as WorkspaceUsageSummary);
 }

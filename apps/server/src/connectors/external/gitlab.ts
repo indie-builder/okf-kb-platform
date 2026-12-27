@@ -15,15 +15,18 @@ import {
   fetchJson,
   hashContent,
   isRecord,
+  mapWithConcurrency,
   normalizeBaseUrl,
   normalizeExtensions,
   normalizePathPrefixes,
+  safeFetch,
   shouldIncludeFilePath,
 } from "./plugin.js";
 
 const DEFAULT_GITLAB_URL = "https://gitlab.com";
 const MAX_FILES_PER_SYNC = 200;
 const MAX_PAGINATION_PAGES = 100;
+const FETCH_CONCURRENCY = 6;
 
 interface GitLabProjectInfo {
   id?: number;
@@ -106,7 +109,13 @@ function normalizeGitLabRawConfig(
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
   const normalized: Record<string, unknown> = { ...raw };
-  for (const key of ["baseUrl", "branch", "repoUrl", "token"]) {
+  for (const key of [
+    "baseUrl",
+    "branch",
+    "repoUrl",
+    "token",
+    "webhookSecret",
+  ]) {
     if (typeof normalized[key] === "string") {
       const trimmed = normalized[key].trim();
       if (trimmed) {
@@ -252,6 +261,16 @@ const GITLAB_MANIFEST: ConnectorPluginManifest = {
       group: "advanced",
       placeholder: ".md, .mdx, .go, .ts",
     },
+    {
+      key: "webhookSecret",
+      label: "Webhook Secret Token",
+      type: "secret",
+      required: false,
+      group: "advanced",
+      placeholder: "glwh_...",
+      helpText:
+        "Secret token verified against X-Gitlab-Token on push webhooks.",
+    },
   ],
 };
 
@@ -362,10 +381,13 @@ async function fetchGitLabRawFile(
 ): Promise<string> {
   const encodedFile = encodeGitLabFilePath(filePath);
   const rawUrl = `${apiBase}/projects/${encodedProject}/repository/files/${encodedFile}/raw?ref=${encodeURIComponent(ref)}`;
-  const rawResponse = await fetch(rawUrl, {
-    headers: buildHeaders(token),
-    signal: AbortSignal.timeout(20_000),
-  });
+  const rawResponse = await safeFetch(
+    rawUrl,
+    {
+      headers: buildHeaders(token),
+    },
+    20_000,
+  );
   if (rawResponse.ok) {
     return rawResponse.text();
   }
@@ -482,6 +504,7 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
         : {}),
       hasToken: Boolean(config.token?.trim()),
       hasAppSecret: false,
+      hasWebhookSecret: Boolean(config.webhookSecret?.trim()),
     };
   },
 
@@ -671,50 +694,58 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
       prevBranch === branch &&
       Object.keys(prevFiles).length > 0
     ) {
-      try {
-        const params = new URLSearchParams({
-          from: prevCommitSha,
-          to: headSha,
-          straight: "true",
-        });
-        const { data: cmp } = await fetchJson<GitLabCompareResponse>(
-          `${apiBase}/projects/${encodedProject}/repository/compare?${params.toString()}`,
-          { headers },
-        );
-        if (!cmp.compare_timeout && Array.isArray(cmp.diffs)) {
-          const nextFiles: Record<string, string> = { ...prevFiles };
-          const touched = new Set<string>();
+      const params = new URLSearchParams({
+        from: prevCommitSha,
+        to: headSha,
+        straight: "true",
+      });
+      const cmpResult = await fetchJson<GitLabCompareResponse>(
+        `${apiBase}/projects/${encodedProject}/repository/compare?${params.toString()}`,
+        { headers },
+      ).catch(() => null);
+      const cmp = cmpResult?.data;
+      if (cmp && !cmp.compare_timeout && Array.isArray(cmp.diffs)) {
+        const nextFiles: Record<string, string> = { ...prevFiles };
+        const touched = new Set<string>();
+        const toFetch: string[] = [];
 
-          for (const diff of cmp.diffs) {
-            const oldPath = diff.old_path?.replace(/^\/+/u, "");
-            const newPath = diff.new_path?.replace(/^\/+/u, "");
+        for (const diff of cmp.diffs) {
+          const oldPath = diff.old_path?.replace(/^\/+/u, "");
+          const newPath = diff.new_path?.replace(/^\/+/u, "");
 
-            if (diff.deleted_file && oldPath) {
-              if (oldPath in nextFiles) {
-                delete nextFiles[oldPath];
-                deleted.push(
-                  buildGitLabUri(host, config.projectId, branch, oldPath),
-                );
-              }
-              touched.add(oldPath);
-              continue;
-            }
-
-            if (diff.renamed_file && oldPath && oldPath in nextFiles) {
+          if (diff.deleted_file && oldPath) {
+            if (oldPath in nextFiles) {
               delete nextFiles[oldPath];
               deleted.push(
                 buildGitLabUri(host, config.projectId, branch, oldPath),
               );
-              touched.add(oldPath);
             }
+            touched.add(oldPath);
+            continue;
+          }
 
-            if (
-              !newPath ||
-              !shouldIncludeFilePath(newPath, prefixes, extensions)
-            ) {
-              continue;
-            }
-            touched.add(newPath);
+          if (diff.renamed_file && oldPath && oldPath in nextFiles) {
+            delete nextFiles[oldPath];
+            deleted.push(
+              buildGitLabUri(host, config.projectId, branch, oldPath),
+            );
+            touched.add(oldPath);
+          }
+
+          if (
+            !newPath ||
+            !shouldIncludeFilePath(newPath, prefixes, extensions)
+          ) {
+            continue;
+          }
+          touched.add(newPath);
+          toFetch.push(newPath);
+        }
+
+        const fetchedItems = await mapWithConcurrency(
+          toFetch,
+          FETCH_CONCURRENCY,
+          async (newPath) => {
             const content = await fetchGitLabRawFile(
               apiBase,
               encodedProject,
@@ -722,37 +753,41 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
               newPath,
               config.token,
             );
-            const item = buildSyncItem(
-              host,
-              config.projectId,
-              branch,
+            return {
               newPath,
-              content,
-              headSha,
-            );
-            const existed = newPath in prevFiles;
-            nextFiles[newPath] = item.contentHash;
-            if (existed) {
-              updated.push(item);
-            } else {
-              added.push(item);
-            }
+              item: buildSyncItem(
+                host,
+                config.projectId,
+                branch,
+                newPath,
+                content,
+                headSha,
+              ),
+            };
+          },
+        );
+
+        for (const { newPath, item } of fetchedItems) {
+          const existed = newPath in prevFiles;
+          nextFiles[newPath] = item.contentHash;
+          if (existed) {
+            updated.push(item);
+          } else {
+            added.push(item);
           }
-
-          skipped = Object.keys(prevFiles).filter(
-            (p) => !touched.has(p),
-          ).length;
-
-          return {
-            added,
-            updated,
-            deleted,
-            skipped,
-            nextCursor: { commitSha: headSha, branch, files: nextFiles },
-          };
         }
-      } catch {
-        // Fall through to full tree scan on compare error or force push
+
+        skipped = Object.keys(prevFiles).filter((p) => !touched.has(p)).length;
+
+        return {
+          added,
+          updated,
+          deleted,
+          skipped,
+          nextCursor: { commitSha: headSha, branch, files: nextFiles },
+          truncated: false,
+          totalDiscovered: Object.keys(nextFiles).length,
+        };
       }
     }
 
@@ -760,16 +795,19 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
       recursive: true,
       token: config.token,
     });
-    const blobs = entries
-      .filter(
-        (entry): entry is { path: string; type: string; id?: string } =>
-          entry.type === "blob" &&
-          typeof entry.path === "string" &&
-          shouldIncludeFilePath(entry.path, prefixes, extensions),
-      )
-      .slice(0, MAX_FILES_PER_SYNC);
+    const matchingBlobs = entries.filter(
+      (entry): entry is { path: string; type: string; id?: string } =>
+        entry.type === "blob" &&
+        typeof entry.path === "string" &&
+        shouldIncludeFilePath(entry.path, prefixes, extensions),
+    );
+    const totalDiscovered = matchingBlobs.length;
+    const truncated = totalDiscovered > MAX_FILES_PER_SYNC;
+    const blobs = matchingBlobs.slice(0, MAX_FILES_PER_SYNC);
 
     const nextFiles: Record<string, string> = {};
+    const blobsToFetch: Array<{ cleanPath: string; blobId: string }> = [];
+
     for (const blob of blobs) {
       const cleanPath = blob.path.replace(/^\/+/u, "");
       const blobId = blob.id ?? "";
@@ -782,22 +820,36 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
         skipped += 1;
         continue;
       }
+      blobsToFetch.push({ cleanPath, blobId });
+    }
 
-      const content = await fetchGitLabRawFile(
-        apiBase,
-        encodedProject,
-        headSha,
-        cleanPath,
-        config.token,
-      );
-      const item = buildSyncItem(
-        host,
-        config.projectId,
-        branch,
-        cleanPath,
-        content,
-        headSha,
-      );
+    const fetchedBlobs = await mapWithConcurrency(
+      blobsToFetch,
+      FETCH_CONCURRENCY,
+      async ({ cleanPath, blobId }) => {
+        const content = await fetchGitLabRawFile(
+          apiBase,
+          encodedProject,
+          headSha,
+          cleanPath,
+          config.token,
+        );
+        return {
+          cleanPath,
+          blobId,
+          item: buildSyncItem(
+            host,
+            config.projectId,
+            branch,
+            cleanPath,
+            content,
+            headSha,
+          ),
+        };
+      },
+    );
+
+    for (const { cleanPath, blobId, item } of fetchedBlobs) {
       nextFiles[cleanPath] = blobId || item.contentHash;
       if (cleanPath in prevFiles) {
         updated.push(item);
@@ -818,6 +870,8 @@ export const gitlabConnectorPlugin: ConnectorPlugin<GitLabSyncConfig> = {
       deleted,
       skipped,
       nextCursor: { commitSha: headSha, branch, files: nextFiles },
+      truncated,
+      totalDiscovered,
     };
   },
 };

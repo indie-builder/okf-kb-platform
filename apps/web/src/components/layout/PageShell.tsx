@@ -1,5 +1,25 @@
-import type { ReactNode } from "react";
+import { Menu } from "lucide-react";
+import { createContext, type ReactNode, useContext } from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+const MobileNavContext = createContext<(() => void) | null>(null);
+
+interface MobileNavProviderProps {
+  onOpen: (() => void) | null;
+  children: ReactNode;
+}
+
+export function MobileNavProvider({
+  onOpen,
+  children,
+}: MobileNavProviderProps) {
+  return (
+    <MobileNavContext.Provider value={onOpen}>
+      {children}
+    </MobileNavContext.Provider>
+  );
+}
 
 interface PageShellProps {
   children: ReactNode;
@@ -36,6 +56,8 @@ export function PageHeader({
   actions,
   className,
 }: PageHeaderProps) {
+  const openMobileNav = useContext(MobileNavContext);
+
   return (
     <header
       className={cn(
@@ -44,9 +66,20 @@ export function PageHeader({
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
+        {openMobileNav && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="-ml-1 hidden shrink-0 text-[#4B5563] max-[860px]:inline-flex"
+            onClick={openMobileNav}
+            aria-label="打开项目导航栏"
+          >
+            <Menu size={18} aria-hidden="true" />
+          </Button>
+        )}
         {icon && (
           <span
-            className="flex shrink-0 items-center text-[#3782FF]"
+            className="flex shrink-0 items-center text-[#6B7280]"
             aria-hidden="true"
           >
             {icon}
@@ -56,12 +89,12 @@ export function PageHeader({
           {title}
         </h1>
         {count !== undefined && (
-          <span className="shrink-0 rounded-full bg-[#F3F4F6] px-2 py-0.5 font-mono text-[12px] font-medium tabular-nums text-[#6B7280]">
+          <span className="shrink-0 rounded-md bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-[11.5px] font-medium tabular-nums text-[#6B7280]">
             {count}
           </span>
         )}
         {meta && (
-          <div className="flex min-w-0 items-center gap-2 max-[640px]:hidden">
+          <div className="flex min-w-0 items-center gap-2 text-[12px] text-[#6B7280] max-[640px]:hidden">
             {meta}
           </div>
         )}
@@ -143,13 +176,13 @@ export function PageSettingSection({
 }: PageSettingSectionProps) {
   return (
     <section className={cn("flex flex-col", className)}>
-      <div className="flex items-end justify-between gap-4 border-b border-[#EAECEF] pb-3 max-[640px]:flex-wrap">
+      <div className="flex items-end justify-between gap-4 pb-3 max-[640px]:flex-wrap">
         <div className="min-w-0 flex-1">
-          <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+          <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
             {title}
           </h2>
           {description && (
-            <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-[#6B7280]">
+            <p className="m-0 mt-0.5 text-[12px] leading-relaxed text-[#6B7280]">
               {description}
             </p>
           )}
@@ -158,7 +191,7 @@ export function PageSettingSection({
           <div className="flex shrink-0 items-center gap-2">{actions}</div>
         )}
       </div>
-      <div className="flex flex-col">{children}</div>
+      <div className="flex flex-col border-t border-[#EAECEF]">{children}</div>
     </section>
   );
 }

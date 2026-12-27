@@ -14,11 +14,19 @@ export interface StoredSourceDocument {
   rawObjectKey?: string;
 }
 
+export interface HeadShaRedisSyncHooks {
+  get: (kbId: string) => Promise<string | null>;
+  set: (kbId: string, sha: string) => Promise<void>;
+  del: (kbId: string) => Promise<void>;
+}
+
 export class StorageManager {
   readonly dataDir: string;
   readonly objectStore: ObjectStore;
   private readonly storages = new Map<string, GitOkfStorage>();
   private readonly headShaCache = new Map<string, string>();
+  private readonly headShaInFlight = new Map<string, Promise<string>>();
+  private redisSync: HeadShaRedisSyncHooks | null = null;
 
   constructor(dataDir: string, objectStore?: ObjectStore) {
     this.dataDir = path.resolve(dataDir);
@@ -57,6 +65,10 @@ export class StorageManager {
     return created;
   }
 
+  attachRedisSync(hooks: HeadShaRedisSyncHooks | null): void {
+    this.redisSync = hooks;
+  }
+
   async initializeKbStorage(kbId: string): Promise<GitOkfStorage> {
     const storage = this.getKbStorage(kbId);
     await storage.ensureInitialized();
@@ -68,21 +80,79 @@ export class StorageManager {
         { message: "Initialize OKF v0.3 knowledge base" },
       );
       if (revision?.sha) {
-        this.headShaCache.set(kbId, revision.sha);
+        this.setHeadSha(kbId, revision.sha);
       }
     }
     return storage;
   }
 
   async getCachedHeadSha(kbId: string): Promise<string> {
-    const cached = this.headShaCache.get(kbId);
-    if (cached !== undefined) return cached;
-    const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
-    this.headShaCache.set(kbId, sha);
-    return sha;
+    if (!this.redisSync) {
+      const cached = this.headShaCache.get(kbId);
+      if (cached !== undefined) return cached;
+    }
+
+    const pending = this.headShaInFlight.get(kbId);
+    if (pending) return pending;
+
+    const promise: Promise<string> = Promise.resolve().then(async () => {
+      try {
+        if (this.redisSync) {
+          const remoteSha = await this.redisSync.get(kbId).catch(() => null);
+          if (remoteSha) {
+            if (this.headShaInFlight.get(kbId) === promise) {
+              this.headShaCache.set(kbId, remoteSha);
+            }
+            return remoteSha;
+          }
+          const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
+          if (this.headShaInFlight.get(kbId) === promise) {
+            this.headShaCache.set(kbId, sha);
+            void this.redisSync.set(kbId, sha).catch(() => undefined);
+          }
+          return sha;
+        }
+        const sha = (await this.getKbStorage(kbId).getHeadSha()) ?? "empty";
+        if (this.headShaInFlight.get(kbId) === promise) {
+          this.headShaCache.set(kbId, sha);
+        }
+        return sha;
+      } finally {
+        if (this.headShaInFlight.get(kbId) === promise) {
+          this.headShaInFlight.delete(kbId);
+        }
+      }
+    });
+
+    this.headShaInFlight.set(kbId, promise);
+    return promise;
   }
 
   setHeadSha(kbId: string, sha: string | null | undefined): void {
+    this.headShaInFlight.delete(kbId);
+    if (sha) {
+      this.headShaCache.set(kbId, sha);
+      if (this.redisSync) {
+        void this.redisSync.set(kbId, sha).catch(() => undefined);
+      }
+    } else {
+      this.headShaCache.delete(kbId);
+      if (this.redisSync) {
+        void this.redisSync.del(kbId).catch(() => undefined);
+      }
+    }
+  }
+
+  invalidateHeadSha(kbId: string): void {
+    this.headShaInFlight.delete(kbId);
+    this.headShaCache.delete(kbId);
+    if (this.redisSync) {
+      void this.redisSync.del(kbId).catch(() => undefined);
+    }
+  }
+
+  applyRemoteHeadSha(kbId: string, sha: string | null): void {
+    this.headShaInFlight.delete(kbId);
     if (sha) {
       this.headShaCache.set(kbId, sha);
     } else {
@@ -90,25 +160,17 @@ export class StorageManager {
     }
   }
 
-  invalidateHeadSha(kbId: string): void {
-    this.headShaCache.delete(kbId);
-  }
-
   async removeKbStorage(kbId: string): Promise<void> {
     this.storages.delete(kbId);
-    this.headShaCache.delete(kbId);
+    this.invalidateHeadSha(kbId);
     await Promise.all([
       rm(this.kbRootDir(kbId), { recursive: true, force: true }),
       rm(path.join(this.dataDir, "repos", kbId), {
         recursive: true,
         force: true,
       }),
-      ...(this.objectStore instanceof LocalObjectStore
-        ? [
-            this.objectStore.deletePrefix(`sources/${kbId}`),
-            this.objectStore.deletePrefix(`raw/${kbId}`),
-          ]
-        : []),
+      this.objectStore.deletePrefix(`sources/${kbId}`),
+      this.objectStore.deletePrefix(`raw/${kbId}`),
     ]);
   }
 

@@ -1,0 +1,3 @@
+Code is truth.
+Shift left.
+First principles.

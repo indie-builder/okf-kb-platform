@@ -271,6 +271,11 @@ describe("OKF-KB platform system E2E", () => {
       "0004_performance_indexes",
       "0005_external_sync",
       "0006_pure_okf_sections",
+      "0007_users_auth_rbac",
+      "0008_chat_and_qa_profile",
+      "0009_kb_proposals",
+      "0010_hybrid_embeddings",
+      "0011_faq_usage",
     ]);
     expect(asArray(firstLogLine?.skipped)).toHaveLength(0);
 
@@ -296,6 +301,11 @@ describe("OKF-KB platform system E2E", () => {
       "0004_performance_indexes",
       "0005_external_sync",
       "0006_pure_okf_sections",
+      "0007_users_auth_rbac",
+      "0008_chat_and_qa_profile",
+      "0009_kb_proposals",
+      "0010_hybrid_embeddings",
+      "0011_faq_usage",
     ]);
 
     const port = reservePort();
@@ -702,14 +712,22 @@ API pods serve HTTP and Remote MCP while worker pods claim pending compile jobs 
       expect(toolNames).toEqual([
         "kb_ask",
         "kb_begin",
+        "kb_check_diff",
+        "kb_check_duplicate",
         "kb_compile_status",
+        "kb_context",
+        "kb_fact_sweep",
         "kb_finish",
         "kb_ingest_source",
         "kb_inspect_page_claims",
+        "kb_list_faqs",
         "kb_list_kbs",
+        "kb_list_proposals",
         "kb_list_workspaces",
         "kb_next_page",
+        "kb_propose_page",
         "kb_read",
+        "kb_read_batch",
         "kb_search",
         "kb_submit_page",
         "kb_submit_plan",

@@ -1,9 +1,15 @@
 import type { KbCitation } from "@okf-kb/shared";
-import { CliError, parseCliArgs, printJson } from "../args.js";
+import {
+  CliError,
+  parseCliArgs,
+  parsePositiveInt,
+  printJson,
+  readStdinText,
+} from "../args.js";
 import { OkfKbClient, type AskPayload } from "../client.js";
 import { loadConfig } from "../config.js";
 
-const ASK_USAGE = `Usage: okfkb ask <question> [--kb <kbId>] [--workspace <wsId>] [--no-stream] [--mode auto|claude-agent-sdk|fallback] [--json]
+const ASK_USAGE = `Usage: okfkb ask [<question>] [--stdin] [--kb <kbId>] [--workspace <wsId>] [--no-stream] [--mode auto|claude-agent-sdk|fallback] [--max-turns <n>] [--json]
 
 Asks a question against your OKF knowledge base via the streaming Q&A agent.
 
@@ -12,6 +18,8 @@ Options:
   --workspace <wsId>   Scope to workspace ID
   --no-stream          Wait for complete JSON response instead of streaming SSE events
   --mode <mode>        Agent mode: auto | claude-agent-sdk | fallback
+  --max-turns <n>      Maximum agent reasoning turns (1-20)
+  --stdin              Read question from standard input
   --json               Output raw JSON (implies --no-stream)`;
 
 const VALID_ASK_MODES = new Set(["auto", "claude-agent-sdk", "fallback"]);
@@ -40,6 +48,8 @@ export async function askCommand(argv: readonly string[]): Promise<void> {
     workspace: { type: "string", short: "w" },
     "no-stream": { type: "boolean" },
     mode: { type: "string", short: "m" },
+    "max-turns": { type: "string" },
+    stdin: { type: "boolean" },
     json: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   });
@@ -49,9 +59,17 @@ export async function askCommand(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  const question = parsed.positionals.join(" ").trim();
+  let question = parsed.positionals.join(" ").trim();
+  if (parsed.booleans.stdin || (!question && !process.stdin.isTTY)) {
+    const stdinText = (await readStdinText()).trim();
+    if (stdinText) {
+      question = question ? `${question}\n${stdinText}` : stdinText;
+    }
+  }
   if (!question) {
-    throw new CliError(`Missing <question> argument.\n\n${ASK_USAGE}`);
+    throw new CliError(
+      `Missing <question> argument (or pass --stdin).\n\n${ASK_USAGE}`,
+    );
   }
 
   const rawMode = parsed.strings.mode;
@@ -59,6 +77,13 @@ export async function askCommand(argv: readonly string[]): Promise<void> {
     throw new CliError(
       `Invalid --mode "${rawMode}". Expected auto, claude-agent-sdk, or fallback.`,
     );
+  }
+
+  const maxTurns = parsed.strings["max-turns"]
+    ? parsePositiveInt(parsed.strings["max-turns"], "max-turns")
+    : undefined;
+  if (maxTurns !== undefined && maxTurns > 20) {
+    throw new CliError("Option --max-turns must be between 1 and 20.");
   }
 
   const config = await loadConfig();
@@ -81,6 +106,7 @@ export async function askCommand(argv: readonly string[]): Promise<void> {
         ? { kbIds: effectiveKbs }
         : {}),
     ...(rawMode ? { mode: rawMode as AskPayload["mode"] } : {}),
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
   };
 
   const client = new OkfKbClient(config);

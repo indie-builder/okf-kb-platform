@@ -140,6 +140,7 @@ export const GitHubSyncConfigSchema = z.looseObject({
   pathPrefixes: z.array(z.string().min(1)).optional(),
   includeExtensions: z.array(z.string().min(1)).optional(),
   token: z.string().optional(),
+  webhookSecret: z.string().optional(),
 });
 export type GitHubSyncConfig = z.infer<typeof GitHubSyncConfigSchema>;
 
@@ -151,6 +152,7 @@ export const GitLabSyncConfigSchema = z.looseObject({
   pathPrefixes: z.array(z.string().min(1)).optional(),
   includeExtensions: z.array(z.string().min(1)).optional(),
   token: z.string().optional(),
+  webhookSecret: z.string().optional(),
 });
 export type GitLabSyncConfig = z.infer<typeof GitLabSyncConfigSchema>;
 
@@ -199,6 +201,7 @@ export type UpdateSyncConnectionInput = z.infer<
 export const SyncConnectionConfigSummarySchema = z.looseObject({
   hasToken: z.boolean(),
   hasAppSecret: z.boolean(),
+  hasWebhookSecret: z.boolean().optional(),
 });
 export type SyncConnectionConfigSummary = z.infer<
   typeof SyncConnectionConfigSummarySchema

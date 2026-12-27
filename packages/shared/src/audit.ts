@@ -10,10 +10,22 @@ export const STORAGE_MODES = ["sqlite", "postgres"] as const;
 export const StorageModeSchema = z.enum(STORAGE_MODES);
 export type StorageMode = z.infer<typeof StorageModeSchema>;
 
+export const AUTH_TYPES = [
+  "session",
+  "api_key",
+  "dev_fallback",
+  "system",
+] as const;
+export const AuthTypeSchema = z.enum(AUTH_TYPES);
+export type AuthType = z.infer<typeof AuthTypeSchema>;
+
 export const AuditLogSchema = z.object({
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   actorKeyId: z.string().min(1).nullable(),
+  actorUserId: z.string().min(1).nullable().optional(),
+  actorEmail: z.string().min(1).nullable().optional(),
+  authType: AuthTypeSchema.optional(),
   actorRole: RbacRoleSchema,
   action: z.string().min(1),
   resourceType: z.string().min(1),
@@ -24,6 +36,8 @@ export const AuditLogSchema = z.object({
   createdAt: z.string().min(1),
 });
 export type AuditLog = z.infer<typeof AuditLogSchema>;
+export const AuditLogRecordSchema = AuditLogSchema;
+export type AuditLogRecordDto = AuditLog;
 
 export const AuditLogListResponseSchema = z.object({
   logs: z.array(AuditLogSchema),

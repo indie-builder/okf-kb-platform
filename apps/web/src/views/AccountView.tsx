@@ -1,0 +1,696 @@
+import {
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Laptop,
+  Loader2,
+  LogOut,
+  MoreHorizontal,
+  RefreshCw,
+  Save,
+  Terminal,
+  Trash2,
+  User as UserIcon,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import {
+  changeMyPassword,
+  listSessions,
+  logoutAll,
+  revokeSession,
+  updateMyProfile,
+} from "@/api";
+import {
+  PageHeader,
+  PageSettingBody,
+  PageSettingRow,
+  PageSettingSection,
+  PageShell,
+} from "@/components/layout/PageShell";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input, InputGroup } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { useAuth } from "@/lib/auth-context";
+import { cn } from "@/lib/utils";
+import type { ApiConfig, SessionInfo } from "@/types";
+import { formatRelativeTime } from "@/utils/markdown";
+
+interface AccountViewProps {
+  config: ApiConfig;
+  onBackToWorkspace: () => void;
+  onSignedOut: () => void;
+  onNotify: (message: string, tone?: "info" | "success" | "error") => void;
+}
+
+function getInitials(name?: string | null, email?: string | null) {
+  const source = (name || email || "OK").trim();
+  if (!source) return "OK";
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+function summarizeUserAgent(ua: string) {
+  const trimmed = ua.trim();
+  if (!trimmed) return "";
+  if (/okfkb|curl|bun|node|python/i.test(trimmed)) {
+    const token = trimmed.split(/\s+/)[0] ?? trimmed;
+    return token.slice(0, 32);
+  }
+  const browser = /Edg\//i.test(trimmed)
+    ? "Edge"
+    : /Chrome\//i.test(trimmed) && !/Chromium/i.test(trimmed)
+      ? "Chrome"
+      : /Firefox\//i.test(trimmed)
+        ? "Firefox"
+        : /Safari\//i.test(trimmed)
+          ? "Safari"
+          : "浏览器";
+  const os = /iPhone|iPad|iOS/i.test(trimmed)
+    ? "iOS"
+    : /Android/i.test(trimmed)
+      ? "Android"
+      : /Mac OS X|Macintosh/i.test(trimmed)
+        ? "macOS"
+        : /Windows/i.test(trimmed)
+          ? "Windows"
+          : /Linux/i.test(trimmed)
+            ? "Linux"
+            : "";
+  return os ? `${browser} · ${os}` : browser;
+}
+
+interface SecretFieldInputProps {
+  "aria-label": string;
+  value: string;
+  onValueChange: (value: string) => void;
+  autoComplete: string;
+  placeholder: string;
+  invalid?: boolean;
+}
+
+function SecretFieldInput({
+  "aria-label": ariaLabel,
+  value,
+  onValueChange,
+  autoComplete,
+  placeholder,
+  invalid,
+}: SecretFieldInputProps) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <InputGroup
+      className={cn(
+        invalid &&
+          "border-[#D92D20] focus-within:border-[#D92D20] focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
+      )}
+    >
+      <Input
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        type={visible ? "text" : "password"}
+        data-agent-secret
+        value={value}
+        onValueChange={onValueChange}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        required
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        className="-mr-1 size-6 text-[#6B7280] hover:text-[#0F0F10]"
+        aria-label={visible ? "隐藏密码" : "显示密码"}
+        onClick={() => setVisible((prev) => !prev)}
+      >
+        {visible ? (
+          <EyeOff size={14} aria-hidden="true" />
+        ) : (
+          <Eye size={14} aria-hidden="true" />
+        )}
+      </Button>
+    </InputGroup>
+  );
+}
+
+export function AccountView({
+  config,
+  onBackToWorkspace,
+  onSignedOut,
+  onNotify,
+}: AccountViewProps) {
+  const { principal, user, refreshAuth } = useAuth();
+
+  const [displayName, setDisplayName] = useState(user?.name ?? "");
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [changingPassword, setChangingPassword] = useState(false);
+
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [pendingRevokeSession, setPendingRevokeSession] =
+    useState<SessionInfo | null>(null);
+  const [revokeAllOpen, setRevokeAllOpen] = useState(false);
+  const [revokingAll, setRevokingAll] = useState(false);
+
+  const isSessionAuth = principal?.kind === "session";
+  const newPasswordTooShort = newPassword.length > 0 && newPassword.length < 10;
+  const confirmMismatch =
+    confirmPassword.length > 0 && newPassword !== confirmPassword;
+
+  useEffect(() => {
+    setDisplayName(user?.name ?? "");
+  }, [user?.name]);
+
+  const loadSessions = useCallback(async () => {
+    if (!isSessionAuth) {
+      setSessions([]);
+      return;
+    }
+    setLoadingSessions(true);
+    try {
+      const list = await listSessions(config);
+      setSessions(list);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "加载活跃会话失败",
+        "error",
+      );
+    } finally {
+      setLoadingSessions(false);
+    }
+  }, [config, isSessionAuth, onNotify]);
+
+  useEffect(() => {
+    void loadSessions();
+  }, [loadSessions]);
+
+  const isProfileDirty =
+    Boolean(user) && displayName.trim() !== (user?.name ?? "").trim();
+
+  const handleSaveProfile = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!displayName.trim() || !isProfileDirty) return;
+    setSavingProfile(true);
+    try {
+      await updateMyProfile(config, { name: displayName.trim() });
+      await refreshAuth();
+      onNotify("个人资料已更新", "success");
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "更新个人资料失败",
+        "error",
+      );
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleChangePassword = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!currentPassword || !newPassword) return;
+    if (newPassword.length < 10) {
+      onNotify("新密码长度至少为 10 位字符", "error");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      onNotify("两次输入的新密码不一致", "error");
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await changeMyPassword(config, { currentPassword, newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      await loadSessions();
+      onNotify("密码已更新，其他设备会话已自动失效", "success");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "修改密码失败", "error");
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
+  const handleRevokeSession = async (session: SessionInfo) => {
+    try {
+      await revokeSession(config, session.id);
+      if (session.current) {
+        await refreshAuth();
+        onSignedOut();
+        onNotify("当前会话已吊销", "info");
+        return;
+      }
+      await loadSessions();
+      onNotify("已吊销指定会话", "info");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "吊销会话失败", "error");
+    }
+  };
+
+  const handleRevokeAllSessions = async () => {
+    setRevokingAll(true);
+    try {
+      await logoutAll(config);
+      setRevokeAllOpen(false);
+      await refreshAuth();
+      onSignedOut();
+      onNotify("已退出并吊销所有活跃会话", "info");
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : "吊销全部会话失败",
+        "error",
+      );
+    } finally {
+      setRevokingAll(false);
+    }
+  };
+
+  return (
+    <PageShell>
+      <PageHeader
+        icon={<UserIcon size={16} />}
+        title="账号与会话"
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-[861px]:hidden"
+            onClick={onBackToWorkspace}
+          >
+            <ArrowLeft size={13} aria-hidden="true" />
+            返回工作台
+          </Button>
+        }
+      />
+
+      <PageSettingBody>
+        {!isSessionAuth && (
+          <div className="rounded-xl border border-[#B8D4FF] bg-[#E6F0FF]/55 px-4 py-3 text-[13px] text-[#1B5FD6]">
+            {principal?.kind === "dev_fallback"
+              ? "当前处于本地开发免登模式，密码修改与多设备会话管理仅在启用会话登录后可用。"
+              : "当前通过 API 密钥覆盖模式访问，如需管理个人资料与登录会话，请在「系统与监控」清除覆盖并使用邮箱登录。"}
+          </div>
+        )}
+
+        <form onSubmit={handleSaveProfile}>
+          <PageSettingSection
+            title="个人资料"
+            description="管理您的控制台显示名称与账号基础身份信息。"
+            actions={
+              isSessionAuth ? (
+                <Button
+                  type="submit"
+                  size="xs"
+                  disabled={
+                    savingProfile || !isProfileDirty || !displayName.trim()
+                  }
+                >
+                  <Save size={12} aria-hidden="true" />
+                  {savingProfile ? "保存中..." : "保存资料"}
+                </Button>
+              ) : undefined
+            }
+          >
+            <PageSettingRow
+              label="账号身份"
+              description="账号唯一登录标识，用于项目邀请与审计记录归属。"
+            >
+              <div className="flex items-center gap-3">
+                <Avatar size="lg">
+                  <AvatarFallback className="bg-[#E6F0FF] font-mono text-[13px] font-semibold text-[#1B5FD6]">
+                    {getInitials(user?.name, user?.email)}
+                  </AvatarFallback>
+                </Avatar>
+                <div className="min-w-0">
+                  <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                    {user?.name ?? "本地开发用户"}
+                  </div>
+                  <code className="block truncate font-mono text-[12px] text-[#6B7280]">
+                    {user?.email ?? "local@dev"}
+                  </code>
+                </div>
+              </div>
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="显示名称"
+              description="展示在侧边栏、成员列表与文档提交记录中。"
+            >
+              <Input
+                aria-label="显示名称"
+                value={displayName}
+                onValueChange={setDisplayName}
+                disabled={!isSessionAuth}
+                placeholder="输入显示名称"
+                required
+              />
+            </PageSettingRow>
+
+            <PageSettingRow
+              label="系统权限级别"
+              description="平台管理员可跨项目管理用户与工作区空间。"
+            >
+              <Badge
+                variant={
+                  principal?.systemRole === "platform_admin"
+                    ? "accent"
+                    : "secondary"
+                }
+              >
+                {principal?.systemRole === "platform_admin"
+                  ? "平台管理员"
+                  : "普通用户"}
+              </Badge>
+            </PageSettingRow>
+          </PageSettingSection>
+        </form>
+
+        {isSessionAuth && (
+          <form onSubmit={handleChangePassword}>
+            <PageSettingSection
+              title="修改登录密码"
+              description="更新密码后，除当前浏览器外的所有 Web 与 CLI 会话将被自动吊销。"
+              actions={
+                <Button
+                  type="submit"
+                  size="xs"
+                  disabled={
+                    changingPassword ||
+                    !currentPassword ||
+                    !newPassword ||
+                    !confirmPassword ||
+                    newPasswordTooShort ||
+                    confirmMismatch
+                  }
+                >
+                  <KeyRound size={12} aria-hidden="true" />
+                  {changingPassword ? "更新中..." : "更新密码"}
+                </Button>
+              }
+            >
+              <PageSettingRow
+                label="当前密码"
+                description="验证您当前的账号登录密码。"
+              >
+                <SecretFieldInput
+                  aria-label="当前密码"
+                  value={currentPassword}
+                  onValueChange={setCurrentPassword}
+                  autoComplete="current-password"
+                  placeholder="请输入当前密码"
+                />
+              </PageSettingRow>
+
+              <PageSettingRow
+                label="新密码"
+                description="长度需在 10 至 128 位字符之间。"
+                align="start"
+              >
+                <div className="flex flex-col gap-1">
+                  <SecretFieldInput
+                    aria-label="新密码"
+                    value={newPassword}
+                    onValueChange={setNewPassword}
+                    autoComplete="new-password"
+                    placeholder="请输入至少 10 位新密码"
+                    invalid={newPasswordTooShort}
+                  />
+                  {newPasswordTooShort && (
+                    <span className="text-[12px] text-[#B42318]">
+                      新密码长度至少需要 10 位字符
+                    </span>
+                  )}
+                </div>
+              </PageSettingRow>
+
+              <PageSettingRow
+                label="确认新密码"
+                description="请再次输入新密码以确认无误。"
+                align="start"
+              >
+                <div className="flex flex-col gap-1">
+                  <SecretFieldInput
+                    aria-label="确认新密码"
+                    value={confirmPassword}
+                    onValueChange={setConfirmPassword}
+                    autoComplete="new-password"
+                    placeholder="再次输入新密码"
+                    invalid={confirmMismatch}
+                  />
+                  {confirmMismatch && (
+                    <span className="text-[12px] text-[#B42318]">
+                      两次输入的新密码不一致
+                    </span>
+                  )}
+                </div>
+              </PageSettingRow>
+            </PageSettingSection>
+          </form>
+        )}
+
+        {isSessionAuth && (
+          <PageSettingSection
+            title="活跃登录会话"
+            description="查看当前所有已授权的 Web 浏览器与 CLI 终端会话，可随时单独吊销或全部退出。"
+            actions={
+              <>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={loadingSessions}
+                  onClick={() => void loadSessions()}
+                >
+                  <RefreshCw
+                    size={12}
+                    className={loadingSessions ? "animate-spin" : ""}
+                    aria-hidden="true"
+                  />
+                  刷新
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    aria-label="会话批量操作"
+                    disabled={revokingAll || sessions.length === 0}
+                  >
+                    <MoreHorizontal size={15} aria-hidden="true" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuItem
+                      destructive
+                      onSelect={() => setRevokeAllOpen(true)}
+                    >
+                      <LogOut size={13} aria-hidden="true" />
+                      退出全部会话
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            }
+          >
+            {loadingSessions ? (
+              <div className="divide-y divide-[#F1F2F4]">
+                {["s1", "s2", "s3"].map((id) => (
+                  <div key={id} className="flex items-center gap-3 py-3.5">
+                    <Skeleton className="size-8 rounded-lg" />
+                    <div className="flex flex-1 flex-col gap-1.5">
+                      <Skeleton className="h-3.5 w-44" />
+                      <Skeleton className="h-3 w-64" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : sessions.length === 0 ? (
+              <div className="py-8 text-center text-[13px] text-[#6B7280]">
+                暂无活跃会话记录。
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F1F2F4]">
+                {sessions.map((session) => {
+                  const uaSummary = session.userAgent
+                    ? summarizeUserAgent(session.userAgent)
+                    : null;
+                  return (
+                    <div
+                      key={session.id}
+                      className="group flex flex-wrap items-center justify-between gap-3 py-3.5"
+                    >
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#F3F4F6] text-[#4B5563]">
+                          {session.clientType === "cli" ? (
+                            <Terminal size={15} aria-hidden="true" />
+                          ) : (
+                            <Laptop size={15} aria-hidden="true" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[13.5px] font-medium text-[#0F0F10]">
+                              {session.clientType === "cli"
+                                ? "CLI 终端会话"
+                                : "Web 控制台会话"}
+                            </span>
+                            {session.current && (
+                              <Badge variant="accent">当前会话</Badge>
+                            )}
+                            <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                              {session.ipAddress || "未知 IP"}
+                            </span>
+                          </div>
+                          {uaSummary && session.userAgent && (
+                            <div className="mt-0.5">
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <span
+                                      tabIndex={0}
+                                      className="inline-block max-w-[460px] cursor-default truncate text-[12px] text-[#6B7280] outline-none"
+                                    >
+                                      {uaSummary}
+                                    </span>
+                                  }
+                                />
+                                <TooltipContent className="max-w-[360px] break-all font-mono text-[11px]">
+                                  {session.userAgent}
+                                </TooltipContent>
+                              </Tooltip>
+                            </div>
+                          )}
+                          <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
+                            <span>
+                              最近活跃：{formatRelativeTime(session.lastSeenAt)}
+                            </span>
+                            <span>
+                              创建于：{formatRelativeTime(session.createdAt)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          aria-label={`会话操作 ${session.ipAddress || session.id}`}
+                          className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100"
+                        >
+                          <MoreHorizontal size={15} aria-hidden="true" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent>
+                          <DropdownMenuItem
+                            destructive
+                            onSelect={() => setPendingRevokeSession(session)}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                            吊销会话
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </PageSettingSection>
+        )}
+      </PageSettingBody>
+
+      <AlertDialog
+        open={revokeAllOpen}
+        onOpenChange={(open) => {
+          if (!revokingAll) setRevokeAllOpen(open);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>退出并吊销全部活跃会话？</AlertDialogTitle>
+          <AlertDialogDescription>
+            将立即吊销包括当前浏览器与所有已登录 CLI 在内的全部{" "}
+            {sessions.length} 个会话，之后需重新登录。
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose disabled={revokingAll}>取消</AlertDialogClose>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={revokingAll}
+              data-agent-confirm="退出并吊销当前账号的全部活跃会话"
+              onClick={() => void handleRevokeAllSessions()}
+            >
+              {revokingAll && (
+                <Loader2
+                  size={13}
+                  className="animate-spin"
+                  aria-hidden="true"
+                />
+              )}
+              {revokingAll ? "退出中..." : "确认全部退出"}
+            </Button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={pendingRevokeSession !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRevokeSession(null);
+        }}
+      >
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <AlertDialogTitle>
+            确认吊销该{" "}
+            {pendingRevokeSession?.clientType === "cli" ? "CLI" : "Web"} 会话？
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {pendingRevokeSession?.current
+              ? "这是您当前正在使用的会话，吊销后将立即退出登录。"
+              : `吊销后该设备（${pendingRevokeSession?.ipAddress || "未知 IP"}）将立即失去访问权限。`}
+          </AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AlertDialogClose>取消</AlertDialogClose>
+            <AlertDialogClose
+              value="confirm"
+              destructive
+              data-agent-confirm={`吊销会话 ${pendingRevokeSession?.id ?? ""}`}
+              onClick={() => {
+                const target = pendingRevokeSession;
+                setPendingRevokeSession(null);
+                if (target) void handleRevokeSession(target);
+              }}
+            >
+              确认吊销
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+    </PageShell>
+  );
+}

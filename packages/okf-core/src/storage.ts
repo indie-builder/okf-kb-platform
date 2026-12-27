@@ -18,6 +18,16 @@ import type { PageDiff, PageRevision } from "@okf-kb/shared";
 const execFileAsync = promisify(execFile);
 
 const SAFE_GIT_REF = /^(?:[0-9a-fA-F]{4,64}|HEAD(?:~\d+)?)$/u;
+const GIT_SHA_RE = /^[0-9a-f]{40,64}$/iu;
+
+type BunFileReader = (filePath: string) => { text(): Promise<string> };
+
+const bunFile: BunFileReader | undefined = (() => {
+  const bun = (globalThis as { Bun?: { file?: unknown } }).Bun;
+  return typeof bun?.file === "function"
+    ? (bun.file as BunFileReader)
+    : undefined;
+})();
 
 export interface OkfFileEntry {
   path: string;
@@ -76,6 +86,8 @@ function isInsideRoot(rootDir: string, candidate: string): boolean {
 
 export class FsOkfStorage implements OkfStorageBackend {
   readonly rootDir: string;
+  private realRootPromise?: Promise<string>;
+  private readonly verifiedDirs = new Map<string, Promise<string>>();
 
   constructor(rootDir: string) {
     this.rootDir = path.resolve(rootDir);
@@ -97,6 +109,51 @@ export class FsOkfStorage implements OkfStorageBackend {
     return { normalized, relative, absolute };
   }
 
+  private getRealRoot(): Promise<string> {
+    if (!this.realRootPromise) {
+      const pending = realpath(this.rootDir).catch((error) => {
+        if (this.realRootPromise === pending) {
+          this.realRootPromise = undefined;
+        }
+        throw error;
+      });
+      this.realRootPromise = pending;
+    }
+    return this.realRootPromise;
+  }
+
+  private async verifyParentDir(
+    parentDir: string,
+    virtualPath: string,
+  ): Promise<string> {
+    let pending = this.verifiedDirs.get(parentDir);
+    if (!pending) {
+      pending = (
+        parentDir === this.rootDir
+          ? this.getRealRoot()
+          : Promise.all([this.getRealRoot(), realpath(parentDir)]).then(
+              ([realRoot, realParent]) =>
+                isInsideRoot(realRoot, realParent) ? realParent : "",
+            )
+      ).catch((error) => {
+        if (this.verifiedDirs.get(parentDir) === pending) {
+          this.verifiedDirs.delete(parentDir);
+        }
+        throw error;
+      });
+      this.verifiedDirs.set(parentDir, pending);
+    }
+
+    const realParent = await pending;
+    if (!realParent) {
+      if (this.verifiedDirs.get(parentDir) === pending) {
+        this.verifiedDirs.delete(parentDir);
+      }
+      throw new Error(`Path escapes storage root via alias: ${virtualPath}`);
+    }
+    return realParent;
+  }
+
   private async verifyPhysicalContainment(
     absolutePath: string,
     virtualPath: string,
@@ -105,20 +162,20 @@ export class FsOkfStorage implements OkfStorageBackend {
     if (meta.isSymbolicLink()) {
       throw new Error(`Symbolic links are not allowed: ${virtualPath}`);
     }
-    const [realRoot, realTarget] = await Promise.all([
-      realpath(this.rootDir),
-      realpath(absolutePath),
-    ]);
-    if (!isInsideRoot(realRoot, realTarget)) {
-      throw new Error(`Path escapes storage root via alias: ${virtualPath}`);
+    if (absolutePath === this.rootDir) {
+      return this.getRealRoot();
     }
-    return realTarget;
+    const realParent = await this.verifyParentDir(
+      path.dirname(absolutePath),
+      virtualPath,
+    );
+    return path.join(realParent, path.basename(absolutePath));
   }
 
   async read(filePath: string): Promise<string> {
     const { absolute } = this.resolveContainedPath(filePath);
     const safePath = await this.verifyPhysicalContainment(absolute, filePath);
-    return readFile(safePath, "utf8");
+    return bunFile ? bunFile(safePath).text() : readFile(safePath, "utf8");
   }
 
   async write(filePath: string, content: string): Promise<void> {
@@ -126,8 +183,10 @@ export class FsOkfStorage implements OkfStorageBackend {
     if (!relative) {
       throw new Error("Cannot write file content to storage root directory.");
     }
-    await mkdir(path.dirname(absolute), { recursive: true });
+    const parentDir = path.dirname(absolute);
+    await mkdir(parentDir, { recursive: true });
     await writeFile(absolute, content, "utf8");
+    this.verifiedDirs.delete(parentDir);
   }
 
   async delete(filePath: string): Promise<void> {
@@ -136,6 +195,7 @@ export class FsOkfStorage implements OkfStorageBackend {
       throw new Error("Cannot delete storage root directory.");
     }
     await rm(absolute, { force: true });
+    this.verifiedDirs.clear();
   }
 
   async list(dirPath = "/"): Promise<OkfFileEntry[]> {
@@ -382,8 +442,45 @@ export class GitOkfStorage implements OkfStorageBackend {
     return this.fs.exists(filePath);
   }
 
+  private async readTextIfExists(filePath: string): Promise<string | null> {
+    try {
+      return bunFile
+        ? await bunFile(filePath).text()
+        : await readFile(filePath, "utf8");
+    } catch {
+      return null;
+    }
+  }
+
   async getHeadSha(): Promise<string | null> {
     await this.ensureInitialized();
+    const gitDir = path.join(this.rootDir, ".git");
+    const headRaw = await this.readTextIfExists(path.join(gitDir, "HEAD"));
+    if (headRaw !== null) {
+      const trimmed = headRaw.trim();
+      if (GIT_SHA_RE.test(trimmed)) {
+        return trimmed;
+      }
+      if (trimmed.startsWith("ref: ")) {
+        const refPath = trimmed.slice(5).trim();
+        if (
+          refPath.startsWith("refs/") &&
+          !refPath.includes("..") &&
+          !refPath.includes("\\")
+        ) {
+          const refFile = path.resolve(gitDir, refPath);
+          if (isInsideRoot(gitDir, refFile)) {
+            const refRaw = await this.readTextIfExists(refFile);
+            if (refRaw !== null) {
+              const refSha = refRaw.trim();
+              if (GIT_SHA_RE.test(refSha)) {
+                return refSha;
+              }
+            }
+          }
+        }
+      }
+    }
     try {
       const { stdout } = await this.runGit(["rev-parse", "HEAD"]);
       const sha = stdout.trim();

@@ -3,13 +3,15 @@ import { OkfKbClient } from "../client.js";
 import { loadConfig, resolveKbId } from "../config.js";
 
 const READ_USAGE = `Usage:
+  okfkb read <page> [--kb <kbId>] [--provenance] [--json]
   okfkb read <page> --section <anchor> [--section <anchor2>] [--kb <kbId>] [--provenance] [--json]
   okfkb read <page>#<anchor> [--kb <kbId>] [--provenance] [--json]
 
-Reads exact H2 sections from an OKF page, with optional OKF source & claim provenance.
+Reads a full OKF page (when no section is specified) or exact H2 sections,
+with optional OKF source & claim provenance.
 
 Options:
-  --section <anchor>   Section anchor to read (repeatable)
+  --section <anchor>   Section anchor to read (repeatable; omit to read full page)
   --kb <kbId>          Target knowledge base ID (defaults to config defaultKbId)
   --provenance         Include OKF sources and grounded claims for the page
   --json               Output raw JSON`;
@@ -56,15 +58,53 @@ export async function readCommand(argv: readonly string[]): Promise<void> {
   }
 
   const sections = [...sectionSet];
-  if (sections.length === 0) {
-    throw new CliError(
-      `At least one section anchor is required (use --section <anchor> or <page>#<anchor>).\n\n${READ_USAGE}`,
-    );
-  }
-
   const config = await loadConfig();
   const kbId = resolveKbId(parsed.strings.kb, config);
   const client = new OkfKbClient(config);
+
+  if (sections.length === 0) {
+    const full = await client.getPageContent(kbId, page);
+    if (parsed.booleans.json) {
+      printJson({ kbId, ...full });
+      return;
+    }
+
+    const markdown = full.page.markdown.endsWith("\n")
+      ? full.page.markdown
+      : `${full.page.markdown}\n`;
+    process.stdout.write(markdown);
+
+    if (parsed.booleans.provenance) {
+      process.stdout.write("\n--- Provenance ---\n");
+      if (full.page.sources.length > 0) {
+        process.stdout.write("Sources:\n");
+        for (const source of full.page.sources) {
+          process.stdout.write(
+            `  - ${source.resource}${source.label ? ` (${source.label})` : ""}\n`,
+          );
+        }
+      } else {
+        process.stdout.write("Sources: (none)\n");
+      }
+
+      if (full.claims.length > 0) {
+        process.stdout.write("Claims:\n");
+        for (const claim of full.claims) {
+          process.stdout.write(
+            `  - [${claim.id}] ${claim.statement ?? "(statement omitted)"}${claim.status ? ` (${claim.status})` : ""}\n`,
+          );
+          for (const evidence of claim.evidence ?? []) {
+            process.stdout.write(
+              `      evidence: ${evidence.resource}${evidence.version ? ` @ ${evidence.version}` : ""}\n`,
+            );
+          }
+        }
+      } else {
+        process.stdout.write("Claims: (none)\n");
+      }
+    }
+    return;
+  }
 
   const response = await client.read({
     kbId,

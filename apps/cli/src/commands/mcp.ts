@@ -2,19 +2,32 @@ import { CliError, parseCliArgs, printJson } from "../args.js";
 import { loadConfig, normalizeServerUrl } from "../config.js";
 import { runMcpStdioBridge } from "../mcp-bridge.js";
 import {
-  applyMcpInstall,
+  installMcpConfig,
   isMcpInstallTarget,
+  isMcpProfile,
   MCP_INSTALL_TARGETS,
-  planMcpInstall,
+  MCP_PROFILES,
+  type McpProfile,
 } from "../mcp-install.js";
 
 const MCP_USAGE = `Usage: okfkb mcp <subcommand> [options]
 
 Subcommands:
-  install <claude|cursor|codex|antigravity> [--dry-run] [--project <path>] [--name <id>] [--server <url>] [--api-key <key>] [--json]
+  install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--profile <agent|read|full>] [--dry-run] [--project <path>] [--name <id>] [--server <url>] [--api-key <key>] [--json]
       Generates or merges remote Streamable HTTP MCP config for the target client.
-  serve [--server <url>] [--api-key <key>]
+  serve [--kb <kbId>] [--profile <agent|read|full>] [--server <url>] [--api-key <key>]
       Starts a local stdio-to-Remote-HTTP MCP bridge forwarding to <serverUrl>/mcp.`;
+
+function parseOptionalProfile(raw?: string): McpProfile | undefined {
+  if (raw === undefined) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (!isMcpProfile(normalized)) {
+    throw new CliError(
+      `Invalid --profile "${raw}". Allowed profiles: ${MCP_PROFILES.join(", ")}.`,
+    );
+  }
+  return normalized;
+}
 
 export async function mcpCommand(argv: readonly string[]): Promise<void> {
   const sub = argv[0];
@@ -25,6 +38,8 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
 
   if (sub === "install") {
     const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      profile: { type: "string" },
       "dry-run": { type: "boolean" },
       project: { type: "string", short: "p" },
       name: { type: "string" },
@@ -46,37 +61,39 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
       );
     }
 
+    const profile = parseOptionalProfile(parsed.strings.profile);
     const config = await loadConfig();
     const serverUrl = parsed.strings.server
       ? normalizeServerUrl(parsed.strings.server)
       : config.serverUrl;
     const apiKey = parsed.strings["api-key"]?.trim() || config.apiKey;
+    const kbId = parsed.strings.kb?.trim() || undefined;
     const dryRun = Boolean(parsed.booleans["dry-run"]);
 
-    const plan = await planMcpInstall(
+    const plan = await installMcpConfig(
       rawTarget,
       { serverUrl, apiKey },
       {
         dryRun,
         ...(parsed.strings.project ? { project: parsed.strings.project } : {}),
         ...(parsed.strings.name ? { serverName: parsed.strings.name } : {}),
+        ...(kbId ? { kbId } : {}),
+        ...(profile ? { profile } : {}),
       },
     );
-
-    if (!dryRun && plan.changed) {
-      await applyMcpInstall(plan);
-    }
 
     if (parsed.booleans.json) {
       printJson({
         dryRun,
-        written: !dryRun && plan.changed,
+        written: plan.written,
         target: plan.target,
         displayName: plan.displayName,
         format: plan.format,
         configPath: plan.configPath,
         endpointUrl: plan.endpointUrl,
         serverName: plan.serverName,
+        ...(plan.kbId ? { kbId: plan.kbId } : {}),
+        ...(plan.profile ? { profile: plan.profile } : {}),
         existed: plan.existed,
         changed: plan.changed,
         content: plan.content,
@@ -95,6 +112,8 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
         statusLine,
         `  Path:     ${plan.configPath}`,
         `  Endpoint: ${plan.endpointUrl}`,
+        ...(plan.kbId ? [`  KB Scope: ${plan.kbId}`] : []),
+        ...(plan.profile ? [`  Profile:  ${plan.profile}`] : []),
         `  Format:   ${plan.format}`,
         "",
         plan.content.trimEnd(),
@@ -105,6 +124,8 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
 
   if (sub === "serve") {
     const parsed = parseCliArgs(argv.slice(1), {
+      kb: { type: "string" },
+      profile: { type: "string" },
       server: { type: "string", short: "s" },
       "api-key": { type: "string", short: "k" },
       help: { type: "boolean", short: "h" },
@@ -115,13 +136,20 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
       return;
     }
 
+    const profile = parseOptionalProfile(parsed.strings.profile);
     const config = await loadConfig();
     const serverUrl = parsed.strings.server
       ? normalizeServerUrl(parsed.strings.server)
       : config.serverUrl;
     const apiKey = parsed.strings["api-key"]?.trim() || config.apiKey;
+    const kbId = parsed.strings.kb?.trim() || undefined;
 
-    await runMcpStdioBridge({ serverUrl, apiKey });
+    await runMcpStdioBridge({
+      serverUrl,
+      apiKey,
+      ...(kbId ? { kbId } : {}),
+      ...(profile ? { profile } : {}),
+    });
     return;
   }
 

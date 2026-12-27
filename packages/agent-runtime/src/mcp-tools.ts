@@ -24,6 +24,8 @@ export const KB_QUERY_ALLOWED_TOOLS = [
 export const WIKI_PLANNER_ALLOWED_TOOLS = [
   "mcp__okf-wiki-planner__list_sources",
   "mcp__okf-wiki-planner__read_source",
+  "mcp__okf-wiki-planner__list_repo_files",
+  "mcp__okf-wiki-planner__read_repo_file",
   "mcp__okf-wiki-planner__list_existing_pages",
   "mcp__okf-wiki-planner__read_page",
   "mcp__okf-wiki-planner__submit_plan",
@@ -31,6 +33,8 @@ export const WIKI_PLANNER_ALLOWED_TOOLS = [
 
 export const WIKI_WORKER_ALLOWED_TOOLS = [
   "mcp__okf-wiki-worker__read_source",
+  "mcp__okf-wiki-worker__list_repo_files",
+  "mcp__okf-wiki-worker__read_repo_file",
   "mcp__okf-wiki-worker__read_page",
   "mcp__okf-wiki-worker__write_page",
   "mcp__okf-wiki-worker__inspect_claims",
@@ -161,6 +165,113 @@ const sourceRangeSchema = {
     .describe("1-based document page number"),
 };
 
+function createRepoExplorationTools(ports: WikiCompilerPorts) {
+  const listRepoFilesTool = tool(
+    "list_repo_files",
+    "List files in ingested Git repositories with optional directory, pattern, and limit filters.",
+    {
+      sourceId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional Git source ID to filter files"),
+      dir: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional repository directory prefix to filter files"),
+      pattern: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional path or filename substring/pattern filter"),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Maximum number of file entries to return"),
+    },
+    async (args) => {
+      if (!ports.listRepoFiles) {
+        return toErrorToolResult(
+          "repo_tools_unavailable",
+          "Repository file listing is not available for this knowledge base.",
+        );
+      }
+      try {
+        const result = await ports.listRepoFiles({
+          sourceId: args.sourceId,
+          dir: args.dir,
+          pattern: args.pattern,
+          limit: args.limit,
+        });
+        return toJsonToolResult(result);
+      } catch (error) {
+        return toErrorToolResult(
+          "list_repo_files_failed",
+          getErrorMessage(error),
+        );
+      }
+    },
+    { annotations: { readOnlyHint: true } },
+  );
+
+  const readRepoFileTool = tool(
+    "read_repo_file",
+    "Read a specific file (or line range) from an ingested Git repository on demand.",
+    {
+      sourceId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional Git source ID when multiple repositories exist"),
+      path: z
+        .string()
+        .min(1)
+        .describe("Repository-relative file path returned by list_repo_files"),
+      startLine: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("1-based starting line number"),
+      endLine: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("1-based inclusive ending line number"),
+    },
+    async (args) => {
+      if (!ports.readRepoFile) {
+        return toErrorToolResult(
+          "repo_tools_unavailable",
+          "Repository file reading is not available for this knowledge base.",
+        );
+      }
+      try {
+        const result = await ports.readRepoFile({
+          sourceId: args.sourceId,
+          path: args.path,
+          startLine: args.startLine,
+          endLine: args.endLine,
+        });
+        return toJsonToolResult(result);
+      } catch (error) {
+        return toErrorToolResult(
+          "read_repo_file_failed",
+          getErrorMessage(error),
+        );
+      }
+    },
+    { annotations: { readOnlyHint: true } },
+  );
+
+  return [listRepoFilesTool, readRepoFileTool] as const;
+}
+
 export function createKbQueryMcpServer(
   ports: KbSearchPort,
   hooks?: KbQueryMcpServerHooks,
@@ -176,13 +287,22 @@ export function createKbQueryMcpServer(
         .describe("Optional knowledge base ID to also list its page paths"),
     },
     async (args) => {
+      const startedAt = performance.now();
       try {
         const kbs = await ports.listKbs();
+        const durationMs =
+          Math.round((performance.now() - startedAt) * 100) / 100;
         if (args.kbId) {
           const pages = await ports.listPages(args.kbId);
-          return toJsonToolResult({ kbs, kbId: args.kbId, pages });
+          return toJsonToolResult({
+            kbs,
+            kbId: args.kbId,
+            pages,
+            count: pages.length,
+            durationMs,
+          });
         }
-        return toJsonToolResult({ kbs });
+        return toJsonToolResult({ kbs, count: kbs.length, durationMs });
       } catch (error) {
         return toErrorToolResult("kb_list_failed", getErrorMessage(error));
       }
@@ -220,6 +340,7 @@ export function createKbQueryMcpServer(
         .describe("Maximum number of ranked hits to return"),
     },
     async (args) => {
+      const startedAt = performance.now();
       try {
         const hits = await ports.search({
           query: args.query,
@@ -228,10 +349,14 @@ export function createKbQueryMcpServer(
           paths: args.paths,
           limit: args.limit,
         });
+        const durationMs =
+          Math.round((performance.now() - startedAt) * 100) / 100;
         hooks?.onSearchHits?.(hits);
         return toJsonToolResult({
           query: args.query,
           total: hits.length,
+          count: hits.length,
+          durationMs,
           hits,
         });
       } catch (error) {
@@ -256,6 +381,7 @@ export function createKbQueryMcpServer(
         .describe("Optional H2 heading anchor slugs to extract"),
     },
     async (args) => {
+      const startedAt = performance.now();
       try {
         const pagePath = normalizeWikiPagePath(args.pagePath);
         const result = await ports.read({
@@ -263,8 +389,14 @@ export function createKbQueryMcpServer(
           pagePath,
           sections: args.sections,
         });
+        const durationMs =
+          Math.round((performance.now() - startedAt) * 100) / 100;
         hooks?.onReadResult?.(result);
-        return toJsonToolResult(result);
+        return toJsonToolResult({
+          ...result,
+          count: result.sections?.length ?? 1,
+          durationMs,
+        });
       } catch (error) {
         return toErrorToolResult("kb_read_failed", getErrorMessage(error));
       }
@@ -449,6 +581,9 @@ export function createWikiPlannerMcpServer(
     },
   );
 
+  const [listRepoFilesTool, readRepoFileTool] =
+    createRepoExplorationTools(ports);
+
   return createSdkMcpServer({
     name: "okf-wiki-planner",
     version: "0.1.0",
@@ -456,6 +591,8 @@ export function createWikiPlannerMcpServer(
     tools: [
       listSourcesTool,
       readSourceTool,
+      listRepoFilesTool,
+      readRepoFileTool,
       listExistingPagesTool,
       readPageTool,
       submitPlanTool,
@@ -538,10 +675,19 @@ export function createWikiPageWorkerMcpServer(
         }
         await ports.writePage(normalizedAssignedPath, args.markdown);
         hooks?.onPageWritten?.(normalizedAssignedPath, args.markdown);
+        const lintWarnings = ports.lintPage
+          ? await ports.lintPage(normalizedAssignedPath, args.markdown)
+          : undefined;
         return toJsonToolResult({
           written: true,
           path: normalizedAssignedPath,
           bytes: Buffer.byteLength(args.markdown, "utf8"),
+          ...(lintWarnings !== undefined
+            ? {
+                ...(lintWarnings.length > 0 ? { lintWarnings } : {}),
+                needsRepair: lintWarnings.length > 0,
+              }
+            : {}),
         });
       } catch (error) {
         return toErrorToolResult("write_page_failed", getErrorMessage(error));
@@ -673,12 +819,17 @@ export function createWikiPageWorkerMcpServer(
     },
   );
 
+  const [listRepoFilesTool, readRepoFileTool] =
+    createRepoExplorationTools(ports);
+
   return createSdkMcpServer({
     name: "okf-wiki-worker",
     version: "0.1.0",
     alwaysLoad: true,
     tools: [
       readSourceTool,
+      listRepoFilesTool,
+      readRepoFileTool,
       readPageTool,
       writePageTool,
       inspectClaimsTool,

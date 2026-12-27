@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   type BrowseSyncResourcesInput,
   type CompileJob,
@@ -33,13 +33,31 @@ import {
   type ParsedPaginationQuery,
 } from "../lib/pagination.js";
 import { splitSourceText } from "../rag/splitter.js";
-import { type AuthContext } from "./auth.js";
+import {
+  type AuthPrincipal,
+  authContextToPrincipal,
+  type ResolvedWorkspacePermissions,
+} from "./auth.js";
 import type { ClaimsService } from "./claims-service.js";
-import { badRequest, errorMessage, notFound } from "./errors.js";
-import type { KbService } from "./kb-service.js";
+import { badRequest, errorMessage, notFound, unauthorized } from "./errors.js";
+import type { AuthActor, KbService } from "./kb-service.js";
 import type { StorageManager } from "./storage-manager.js";
 
+function toPrincipal(actor: AuthActor): AuthPrincipal {
+  if ("kind" in actor && typeof actor.kind === "string" && !("role" in actor)) {
+    return actor;
+  }
+  return authContextToPrincipal(actor);
+}
+
 const INTERVAL_SCHEDULE_REGEX = /^every:(\d+)(m|h|d)$/iu;
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
 
 function mapConnectorToDataSourceType(connectorType: string): DataSourceType {
   if (connectorType === "github" || connectorType === "gitlab") return "git";
@@ -208,6 +226,9 @@ export class SyncService {
             typeof decrypted.token === "string" ||
             typeof decrypted.accessToken === "string",
           hasAppSecret: typeof decrypted.appSecret === "string",
+          hasWebhookSecret:
+            typeof decrypted.webhookSecret === "string" &&
+            decrypted.webhookSecret.trim().length > 0,
         };
       }
     } catch {
@@ -237,44 +258,61 @@ export class SyncService {
   }
 
   private async recordAudit(
-    auth: AuthContext,
+    auth: AuthActor,
     workspaceId: string,
     action: string,
     resourceType: string,
     resourceId: string | null,
     metadata: Record<string, unknown> = {},
+    resolved?: ResolvedWorkspacePermissions,
   ): Promise<void> {
+    const principal = toPrincipal(auth);
     const reqCtx = getRequestContext();
+    const actorRole =
+      resolved?.role ??
+      principal.scopedRole ??
+      (principal.systemRole === "platform_admin" ? "owner" : "viewer");
+    const finalMetadata = resolved?.platformAdminOverride
+      ? { ...metadata, platformAdminOverride: true }
+      : metadata;
     await this.db.createAuditLog({
       id: `aud_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
       workspaceId,
-      actorKeyId: auth.apiKeyId ?? null,
-      actorRole: auth.role,
+      actorKeyId: principal.apiKeyId ?? null,
+      actorUserId: principal.userId ?? null,
+      actorEmail: principal.email ?? null,
+      authType: principal.kind,
+      actorRole,
       action,
       resourceType,
       resourceId,
-      requestId: auth.requestId ?? reqCtx?.requestId ?? null,
-      traceId: auth.traceId ?? reqCtx?.traceId ?? null,
-      metadata,
+      requestId: principal.requestId ?? reqCtx?.requestId ?? null,
+      traceId: principal.traceId ?? reqCtx?.traceId ?? null,
+      metadata: finalMetadata,
       createdAt: new Date().toISOString(),
     });
   }
 
   async listConnections(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
   ): Promise<ExternalSyncConnection[]> {
-    await this.kbService.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.kbService.requireKbPermission(auth, kbId, "sync:read");
     const records = await this.db.listExternalSyncConnections(kbId);
     return records.map((record) => this.toPublicConnection(record));
   }
 
   async createConnection(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: CreateSyncConnectionInput,
   ): Promise<ExternalSyncConnection> {
-    const kb = await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.kbService.requireKbPermission(
+      auth,
+      kbId,
+      "sync:manage",
+    );
+    const { kb } = resolved;
     const plugin = this.requirePlugin(input.type);
     validateSyncSchedule(input.syncSchedule);
 
@@ -315,18 +353,24 @@ export class SyncService {
       "external_sync_connection",
       record.id,
       { kbId: kb.id, type: record.type, name: record.name },
+      resolved,
     );
 
     return this.toPublicConnection(record);
   }
 
   async updateConnection(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     connId: string,
     input: UpdateSyncConnectionInput,
   ): Promise<ExternalSyncConnection> {
-    const kb = await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.kbService.requireKbPermission(
+      auth,
+      kbId,
+      "sync:manage",
+    );
+    const { kb } = resolved;
     const existing = await this.db.getExternalSyncConnection(kbId, connId);
     if (!existing) {
       throw notFound(`Sync connection "${connId}" not found.`);
@@ -388,17 +432,23 @@ export class SyncService {
       "external_sync_connection",
       updated.id,
       { kbId: kb.id, fields: Object.keys(input) },
+      resolved,
     );
 
     return this.toPublicConnection(updated);
   }
 
   async deleteConnection(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     connId: string,
   ): Promise<void> {
-    const kb = await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.kbService.requireKbPermission(
+      auth,
+      kbId,
+      "sync:manage",
+    );
+    const { kb } = resolved;
     const deleted = await this.db.deleteExternalSyncConnection(kbId, connId);
     if (!deleted) {
       throw notFound(`Sync connection "${connId}" not found.`);
@@ -410,15 +460,16 @@ export class SyncService {
       "external_sync_connection",
       connId,
       { kbId: kb.id },
+      resolved,
     );
   }
 
   async testConnectionAdHoc(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: TestSyncConnectionInput,
   ): Promise<TestSyncConnectionResponse> {
-    await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    await this.kbService.requireKbPermission(auth, kbId, "sync:manage");
     const plugin = this.requirePlugin(input.type);
     let validated: Record<string, unknown>;
     try {
@@ -436,11 +487,11 @@ export class SyncService {
   }
 
   async testConnectionById(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     connId: string,
   ): Promise<TestSyncConnectionResponse> {
-    await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    await this.kbService.requireKbPermission(auth, kbId, "sync:manage");
     const record = await this.db.getExternalSyncConnection(kbId, connId);
     if (!record) throw notFound(`Sync connection "${connId}" not found.`);
     const plugin = this.requirePlugin(record.type);
@@ -453,11 +504,11 @@ export class SyncService {
   }
 
   async browseResourcesAdHoc(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     input: BrowseSyncResourcesInput,
   ): Promise<ExternalResourceItem[]> {
-    await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    await this.kbService.requireKbPermission(auth, kbId, "sync:manage");
     if (!input.type || !input.config) {
       throw badRequest("type and config are required to browse resources.");
     }
@@ -474,12 +525,12 @@ export class SyncService {
   }
 
   async browseResourcesById(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     connId: string,
     parentId?: string,
   ): Promise<ExternalResourceItem[]> {
-    await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    await this.kbService.requireKbPermission(auth, kbId, "sync:manage");
     const record = await this.db.getExternalSyncConnection(kbId, connId);
     if (!record) throw notFound(`Sync connection "${connId}" not found.`);
     const plugin = this.requirePlugin(record.type);
@@ -488,12 +539,12 @@ export class SyncService {
   }
 
   async listRunLogsPaginated(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     connId: string,
     query: ParsedPaginationQuery,
   ): Promise<{ logs: SyncRunLog[]; pagination: PaginationMeta }> {
-    await this.kbService.requireKnowledgeBase(auth, kbId, "viewer");
+    await this.kbService.requireKbPermission(auth, kbId, "sync:read");
     const record = await this.db.getExternalSyncConnection(kbId, connId);
     if (!record) throw notFound(`Sync connection "${connId}" not found.`);
 
@@ -508,19 +559,25 @@ export class SyncService {
   }
 
   async runSync(
-    auth: AuthContext,
+    auth: AuthActor,
     kbId: string,
     connId: string,
     options: { syncMode?: SyncMode; trigger?: SyncTrigger } = {},
   ): Promise<{ syncRun: SyncRunLog; compileJob: CompileJob | null }> {
-    const kb = await this.kbService.requireKnowledgeBase(auth, kbId, "editor");
+    const resolved = await this.kbService.requireKbPermission(
+      auth,
+      kbId,
+      "sync:manage",
+    );
+    const { kb } = resolved;
+    const principal = toPrincipal(auth);
     const record = await this.db.getExternalSyncConnection(kbId, connId);
     if (!record) throw notFound(`Sync connection "${connId}" not found.`);
     const plugin = this.requirePlugin(record.type);
     const effectiveMode = options.syncMode ?? record.syncMode;
     const trigger: SyncTrigger = options.trigger ?? "manual";
     const reqCtx = getRequestContext();
-    const traceId = auth.traceId ?? reqCtx?.traceId ?? null;
+    const traceId = principal.traceId ?? reqCtx?.traceId ?? null;
 
     return withSpan(
       this.logger,
@@ -692,13 +749,33 @@ export class SyncService {
 
           const totalChanges = itemsAdded + itemsUpdated + itemsDeleted;
           if (record.autoCompile && (totalChanges > 0 || driftIssueCount > 0)) {
-            const existingPages = await this.kbService.listPages(auth, kb.id);
+            const autoCompilePrincipal: AuthPrincipal = {
+              kind: "system",
+              authenticated: true,
+              actorName: principal.actorName,
+              systemRole: "platform_admin",
+              scopedWorkspaceId: kb.workspaceId,
+              scopedRole: "owner",
+              isGlobalDev: true,
+              ...(principal.requestId
+                ? { requestId: principal.requestId }
+                : {}),
+              ...(traceId ? { traceId } : {}),
+            };
+            const existingPages = await this.kbService.listPages(
+              autoCompilePrincipal,
+              kb.id,
+            );
             const compileMode =
               existingPages.length === 0 ? "full" : "incremental";
-            compileJob = await this.kbService.triggerCompile(auth, kb.id, {
-              mode: compileMode,
-              type: "compile",
-            });
+            compileJob = await this.kbService.triggerCompile(
+              autoCompilePrincipal,
+              kb.id,
+              {
+                mode: compileMode,
+                type: "compile",
+              },
+            );
           }
 
           const finishedAt = new Date().toISOString();
@@ -730,6 +807,12 @@ export class SyncService {
               itemsSkipped,
               driftIssueCount,
               compileJobId: compileJob?.id ?? null,
+              ...(fetched.truncated !== undefined
+                ? { truncated: fetched.truncated }
+                : {}),
+              ...(fetched.totalDiscovered !== undefined
+                ? { totalDiscovered: fetched.totalDiscovered }
+                : {}),
             },
             errorMessage: null,
             updatedAt: finishedAt,
@@ -753,6 +836,7 @@ export class SyncService {
               driftIssueCount,
               compileJobId: compileJob?.id ?? null,
             },
+            resolved,
           );
 
           return { syncRun: runLog, compileJob };
@@ -788,12 +872,104 @@ export class SyncService {
               status: "failed",
               error: message,
             },
+            resolved,
           );
 
           throw error;
         }
       },
     );
+  }
+
+  async handleWebhook(
+    connId: string,
+    input: { rawBody: Uint8Array; headers: Headers },
+  ): Promise<
+    | { status: 200; body: { ok: true; event: string; ignored?: boolean } }
+    | {
+        status: 202;
+        body: {
+          accepted: true;
+          syncRun: SyncRunLog;
+          compileJob: CompileJob | null;
+        };
+      }
+  > {
+    const record = await this.db.getExternalSyncConnectionById(connId);
+    if (!record || record.status === "paused") {
+      throw notFound(`Sync connection "${connId}" not found.`);
+    }
+    if (record.type !== "github" && record.type !== "gitlab") {
+      throw badRequest(
+        `Webhooks are not supported for connector type "${record.type}".`,
+      );
+    }
+
+    const decrypted = this.decryptConfig(record.encryptedConfig);
+    const webhookSecret =
+      typeof decrypted.webhookSecret === "string"
+        ? decrypted.webhookSecret.trim()
+        : "";
+    if (!webhookSecret) {
+      throw badRequest(
+        `Sync connection "${connId}" does not have a webhookSecret configured.`,
+      );
+    }
+
+    if (record.type === "github") {
+      const signature = input.headers.get("x-hub-signature-256")?.trim() ?? "";
+      const expected = `sha256=${createHmac("sha256", webhookSecret).update(input.rawBody).digest("hex")}`;
+      if (
+        !signature ||
+        !constantTimeEqual(signature.toLowerCase(), expected.toLowerCase())
+      ) {
+        throw unauthorized("Invalid or missing GitHub webhook signature.");
+      }
+      const event =
+        input.headers.get("x-github-event")?.trim().toLowerCase() || "push";
+      if (event === "ping") {
+        return { status: 200, body: { ok: true, event: "ping" } };
+      }
+      if (event !== "push") {
+        return { status: 200, body: { ok: true, ignored: true, event } };
+      }
+    } else {
+      const token = input.headers.get("x-gitlab-token")?.trim() ?? "";
+      if (!token || !constantTimeEqual(token, webhookSecret)) {
+        throw unauthorized("Invalid or missing GitLab webhook token.");
+      }
+      const event =
+        input.headers.get("x-gitlab-event")?.trim().toLowerCase() ?? "";
+      if (event && !event.includes("push")) {
+        return { status: 200, body: { ok: true, ignored: true, event } };
+      }
+    }
+
+    const webhookPrincipal: AuthPrincipal = {
+      kind: "system",
+      authenticated: true,
+      actorName: `okf-kb/webhook/${record.type}`,
+      systemRole: "platform_admin",
+      scopedWorkspaceId: record.workspaceId,
+      scopedRole: "owner",
+      isGlobalDev: true,
+    };
+
+    const { syncRun, compileJob } = await this.runSync(
+      webhookPrincipal,
+      record.kbId,
+      record.id,
+      { syncMode: "incremental", trigger: "webhook" },
+    );
+
+    return {
+      status: 202,
+      body: {
+        accepted: true,
+        syncRun,
+        compileJob,
+      },
+    };
   }
 
   async tickScheduledSyncs(now: Date = new Date()): Promise<number> {
@@ -814,15 +990,17 @@ export class SyncService {
       this.activeConnections.add(conn.id);
       triggered += 1;
 
-      const systemAuth: AuthContext = {
+      const systemPrincipal: AuthPrincipal = {
+        kind: "system",
         authenticated: true,
-        workspaceId: conn.workspaceId,
-        role: "owner",
         actorName: "okf-kb/scheduler",
+        systemRole: "platform_admin",
+        scopedWorkspaceId: conn.workspaceId,
+        scopedRole: "owner",
         isGlobalDev: true,
       };
 
-      void this.runSync(systemAuth, conn.kbId, conn.id, {
+      void this.runSync(systemPrincipal, conn.kbId, conn.id, {
         syncMode: conn.syncMode,
         trigger: "schedule",
       })

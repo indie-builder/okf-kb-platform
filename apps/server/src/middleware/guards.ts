@@ -69,6 +69,7 @@ export function createRequestTimeoutMiddleware(
     if (
       options.timeoutMs <= 0 ||
       c.req.path === "/api/v1/ask" ||
+      c.req.path === "/api/v1/chat" ||
       c.req.path === "/mcp"
     ) {
       await next();
