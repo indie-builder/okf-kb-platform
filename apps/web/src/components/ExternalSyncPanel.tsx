@@ -72,6 +72,28 @@ import {
 import { SyncLogsDrawer } from "./sync/SyncLogsDrawer";
 import { SyncWizardSheet } from "./sync/SyncWizardSheet";
 
+const CONCISE_PLUGIN_COPY: Record<
+  string,
+  { title: string; description: string }
+> = {
+  github: {
+    title: "GitHub",
+    description: "同步代码仓库与文档",
+  },
+  gitlab: {
+    title: "GitLab",
+    description: "支持官方与私有部署",
+  },
+  feishu: {
+    title: "飞书知识库",
+    description: "直连云文档与知识空间",
+  },
+  lark: {
+    title: "Lark 知识库",
+    description: "同步国际版知识空间",
+  },
+};
+
 interface ExternalSyncPanelProps {
   config: ApiConfig;
   kb: KnowledgeBase;
@@ -257,7 +279,7 @@ export function ExternalSyncPanel({
         const summaryMsg = `+${run.itemsAdded} 新增 · ~${run.itemsUpdated} 更新 · -${run.itemsDeleted} 删除`;
         onNotify(
           spawnedCompile
-            ? `「${conn.name}」同步完成（${summaryMsg}），已自动触发 OKF 编译`
+            ? `「${conn.name}」同步完成（${summaryMsg}），已自动触发知识编译`
             : `「${conn.name}」同步完成（${summaryMsg}）`,
           "success",
         );
@@ -434,8 +456,7 @@ export function ExternalSyncPanel({
           </AlertDialogTitle>
           <AlertDialogDescription>
             将停止「{pendingDeleteConn?.name ?? ""}
-            」的后续自动同步并删除已保存的加密连接凭据。已生成的 OKF
-            文档不会被删除。
+            」的后续自动同步并删除已保存的加密连接凭据。已生成的知识文档不会被删除。
           </AlertDialogDescription>
           <div className="flex justify-end gap-2">
             <AlertDialogClose>取消</AlertDialogClose>
@@ -532,7 +553,7 @@ export function ExternalSyncPanel({
                     ? "text-[#B42318]"
                     : conn.status === "paused"
                       ? "text-[#6B7280]"
-                      : "text-[#007A33]";
+                      : "text-[#4B5563]";
                 const statusLabel = isRunning
                   ? "同步中"
                   : conn.status === "error" || conn.lastSyncStatus === "failed"
@@ -633,7 +654,7 @@ export function ExternalSyncPanel({
                         <DropdownMenu>
                           <DropdownMenuTrigger
                             aria-label={`更多同步操作 ${conn.name}`}
-                            className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100"
+                            className="text-[#9CA3AF] transition-colors hover:text-[#0F0F10] data-open:text-[#0F0F10]"
                           >
                             <MoreHorizontal size={15} aria-hidden="true" />
                           </DropdownMenuTrigger>
@@ -780,18 +801,12 @@ export function ExternalSyncPanel({
           </div>
         ) : connections.length === 0 ? (
           <section className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-end justify-between gap-2">
-              <div>
-                <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                  选择同步平台
-                </h2>
-                <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                  凭据加密托管，2
-                  步完成授权与范围配置，按计划自动增量更新并整理知识文档。
-                </p>
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                选择同步平台
+              </h2>
               <span className="text-[12px] text-[#6B7280]">
-                共 {plugins.length} 个官方连接器
+                共 {plugins.length} 个连接器
               </span>
             </div>
 
@@ -800,38 +815,35 @@ export function ExternalSyncPanel({
                 当前暂无可用的外部平台连接器。
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-4 max-[760px]:grid-cols-1">
+              <div className="grid grid-cols-2 gap-3 max-[760px]:grid-cols-1">
                 {plugins.map((plugin) => {
                   const meta = getLocalizedPluginMeta(plugin);
+                  const concise = CONCISE_PLUGIN_COPY[plugin.id];
+                  const title = concise?.title ?? meta.title;
+                  const description = concise?.description ?? meta.description;
                   return (
                     <div
                       key={plugin.id}
-                      className="flex flex-col justify-between gap-4 rounded-xl border border-[#EAECEF] bg-white p-4 transition-[border-color,background-color] duration-150 hover:border-[#C7D2E2] hover:bg-[#FAFBFD]"
+                      className="flex flex-col justify-between gap-3.5 rounded-xl border border-[#EAECEF] bg-white p-4 transition-[border-color,background-color] duration-150 hover:border-[#C7D2E2] hover:bg-[#FAFBFD]"
                     >
-                      <div className="flex flex-col gap-2.5">
-                        <div className="flex items-center gap-3">
-                          <PlatformBrandEmblem
-                            pluginId={plugin.id}
-                            category={plugin.category}
-                          />
-                          <div className="min-w-0">
-                            <div className="truncate text-[14px] font-semibold text-[#0F0F10]">
-                              {meta.title}
-                            </div>
-                            <div className="text-[11.5px] text-[#6B7280]">
-                              {CATEGORY_LABELS[plugin.category]}
-                            </div>
+                      <div className="flex items-center gap-3">
+                        <PlatformBrandEmblem
+                          pluginId={plugin.id}
+                          category={plugin.category}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-semibold text-[#0F0F10]">
+                            {title}
+                          </div>
+                          <div className="mt-0.5 text-[12px] text-[#6B7280]">
+                            {description}
                           </div>
                         </div>
-
-                        <p className="m-0 line-clamp-2 text-[12.5px] leading-relaxed text-[#4B5563]">
-                          {meta.description}
-                        </p>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 border-t border-[#F1F2F4] pt-3">
-                        <span className="truncate text-[11.5px] text-[#6B7280]">
-                          {meta.capabilitiesText}
+                      <div className="flex items-center justify-between gap-2 border-t border-[#F1F2F4] pt-2.5">
+                        <span className="text-[11.5px] text-[#6B7280]">
+                          {CATEGORY_LABELS[plugin.category]}
                         </span>
                         {canManageSync && (
                           <Button
@@ -854,15 +866,9 @@ export function ExternalSyncPanel({
         ) : (
           <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                  已接入的同步通道 (
-                  {connPagination?.total ?? connections.length})
-                </h2>
-                <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                  按定时策略或手动触发增量拉取，同步完成后自动更新知识文档与溯源状态。
-                </p>
-              </div>
+              <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                已接入的同步通道 ({connPagination?.total ?? connections.length})
+              </h2>
               {canManageSync &&
                 openAddSignal === undefined &&
                 openWizardSignal === undefined && (
@@ -905,7 +911,7 @@ export function ExternalSyncPanel({
                     ? "text-[#B42318]"
                     : conn.status === "paused"
                       ? "text-[#6B7280]"
-                      : "text-[#007A33]";
+                      : "text-[#4B5563]";
                 const statusLabel = isRunning
                   ? "同步中"
                   : conn.status === "error" || conn.lastSyncStatus === "failed"
@@ -1004,7 +1010,7 @@ export function ExternalSyncPanel({
                         <DropdownMenu>
                           <DropdownMenuTrigger
                             aria-label={`更多同步操作 ${conn.name}`}
-                            className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100"
+                            className="text-[#9CA3AF] transition-colors hover:text-[#0F0F10] data-open:text-[#0F0F10]"
                           >
                             <MoreHorizontal size={15} aria-hidden="true" />
                           </DropdownMenuTrigger>

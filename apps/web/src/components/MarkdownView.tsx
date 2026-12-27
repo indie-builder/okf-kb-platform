@@ -14,6 +14,8 @@ import {
   isSafeUrl,
   prepareMarkdownBody,
   resolveRelativeWikiPath,
+  resolveSourceReference,
+  type SourceDisplayInfo,
   slugifyHeading,
 } from "../utils/markdown";
 
@@ -24,6 +26,8 @@ interface MarkdownViewProps {
   compact?: boolean;
   omitLeadingTitle?: string;
   omitLeadingDescription?: string;
+  sourceMap?: Map<string, SourceDisplayInfo>;
+  onOpenSource?: (resource: string) => void;
   onNavigateWiki?: (path: string, section?: string) => void;
 }
 
@@ -66,9 +70,123 @@ function rehypeHeadingSlugs() {
   };
 }
 
+const DOC_URI_EXACT_RE = /^doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s]+)?$/i;
+const DOC_URI_INLINE_RE = /doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s`|)>,;]+)?/gi;
+const EMPTY_SOURCE_MAP = new Map<string, SourceDisplayInfo>();
+
+function formatDocUriLabel(
+  resource: string,
+  sourceMap?: Map<string, SourceDisplayInfo>,
+): string {
+  const resolved = resolveSourceReference(
+    resource,
+    sourceMap ?? EMPTY_SOURCE_MAP,
+  );
+  return resolved.detail
+    ? `${resolved.name} · ${resolved.detail}`
+    : resolved.name;
+}
+
+function createSourceLinkNode(
+  resource: string,
+  sourceMap?: Map<string, SourceDisplayInfo>,
+): HastNode {
+  return {
+    type: "element",
+    tagName: "a",
+    properties: { href: resource },
+    children: [{ type: "text", value: formatDocUriLabel(resource, sourceMap) }],
+  };
+}
+
+function createRehypeSourceRefs(sourceMap?: Map<string, SourceDisplayInfo>) {
+  return () => (tree: HastNode) => {
+    const transformChildren = (node: HastNode, insidePre: boolean) => {
+      if (!node.children || node.children.length === 0) return;
+      const nextInsidePre =
+        insidePre || (node.type === "element" && node.tagName === "pre");
+      const nextInsideLink = node.type === "element" && node.tagName === "a";
+      const updated: HastNode[] = [];
+
+      for (const child of node.children) {
+        if (
+          !nextInsidePre &&
+          !nextInsideLink &&
+          child.type === "element" &&
+          child.tagName === "code"
+        ) {
+          const text = extractHastText(child).trim();
+          if (DOC_URI_EXACT_RE.test(text)) {
+            updated.push(createSourceLinkNode(text, sourceMap));
+            continue;
+          }
+        }
+
+        if (
+          !nextInsidePre &&
+          !nextInsideLink &&
+          child.type === "text" &&
+          child.value &&
+          child.value.includes("doc://src_")
+        ) {
+          DOC_URI_INLINE_RE.lastIndex = 0;
+          let lastIdx = 0;
+          let matched = false;
+          for (const match of child.value.matchAll(DOC_URI_INLINE_RE)) {
+            const idx = match.index ?? 0;
+            if (idx > lastIdx) {
+              updated.push({
+                type: "text",
+                value: child.value.slice(lastIdx, idx),
+              });
+            }
+            updated.push(createSourceLinkNode(match[0], sourceMap));
+            lastIdx = idx + match[0].length;
+            matched = true;
+          }
+          if (matched) {
+            if (lastIdx < child.value.length) {
+              updated.push({
+                type: "text",
+                value: child.value.slice(lastIdx),
+              });
+            }
+            continue;
+          }
+        }
+
+        transformChildren(child, nextInsidePre);
+        updated.push(child);
+      }
+
+      node.children = updated;
+    };
+
+    transformChildren(tree, false);
+  };
+}
+
+function rewriteDocLinksInMarkdown(markdown: string): string {
+  const lines = markdown.split("\n");
+  let inFence = false;
+  return lines
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      return line.replace(
+        /\[([^\]]+)\]\((doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^)\s]+)?)\)/gi,
+        (_full, _label, uri: string) => uri,
+      );
+    })
+    .join("\n");
+}
+
 const streamdownPlugins = { cjk, code, math, mermaid };
 
-const streamdownRehypePlugins: NonNullable<StreamdownProps["rehypePlugins"]> = [
+const baseRehypePlugins: NonNullable<StreamdownProps["rehypePlugins"]> = [
   defaultRehypePlugins.sanitize,
   defaultRehypePlugins.undoubleClobberPrefix,
   defaultRehypePlugins.harden,
@@ -112,16 +230,25 @@ export function MarkdownView({
   compact = false,
   omitLeadingTitle,
   omitLeadingDescription,
+  sourceMap,
+  onOpenSource,
   onNavigateWiki,
 }: MarkdownViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const preparedMarkdown = useMemo(
     () =>
-      prepareMarkdownBody(markdown, {
-        omitLeadingTitle,
-        omitLeadingDescription,
-      }),
+      rewriteDocLinksInMarkdown(
+        prepareMarkdownBody(markdown, {
+          omitLeadingTitle,
+          omitLeadingDescription,
+        }),
+      ),
     [markdown, omitLeadingTitle, omitLeadingDescription],
+  );
+
+  const rehypePlugins = useMemo<NonNullable<StreamdownProps["rehypePlugins"]>>(
+    () => [...baseRehypePlugins, createRehypeSourceRefs(sourceMap)],
+    [sourceMap],
   );
 
   useEffect(() => {
@@ -157,6 +284,25 @@ export function MarkdownView({
         const safeHref = href ?? "";
         if (!isSafeUrl(safeHref)) {
           return <span>{children}</span>;
+        }
+        if (/^doc:\/\/src_/i.test(safeHref)) {
+          const label = formatDocUriLabel(safeHref, sourceMap);
+          if (onOpenSource) {
+            return (
+              <button
+                type="button"
+                onClick={() => onOpenSource(safeHref)}
+                className="inline-flex cursor-pointer items-center rounded bg-[#F3F4F6] px-1.5 py-0.5 align-baseline text-[12px] font-medium text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
+              >
+                {label}
+              </button>
+            );
+          }
+          return (
+            <span className="inline-flex items-center rounded bg-[#F3F4F6] px-1.5 py-0.5 align-baseline text-[12px] font-medium text-[#4B5563]">
+              {label}
+            </span>
+          );
         }
         if (/^https?:\/\//i.test(safeHref)) {
           return (
@@ -230,7 +376,7 @@ export function MarkdownView({
         );
       },
     }),
-    [currentPath, onNavigateWiki],
+    [currentPath, onNavigateWiki, onOpenSource, sourceMap],
   );
 
   return (
@@ -241,7 +387,7 @@ export function MarkdownView({
       <Streamdown
         mode="static"
         plugins={streamdownPlugins}
-        rehypePlugins={streamdownRehypePlugins}
+        rehypePlugins={rehypePlugins}
         linkSafety={{ enabled: false }}
         tableMaxHeight={0}
         translations={streamdownTranslations}

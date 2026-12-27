@@ -1,13 +1,10 @@
 import {
-  ArrowRight,
   BookOpen,
   Check,
   ChevronDown,
   Copy,
   Download,
   Network,
-  RotateCcw,
-  Save,
   Search,
   Settings,
   Trash2,
@@ -196,9 +193,9 @@ const LANGUAGE_ITEMS = [
 ];
 
 const QA_PROFILE_MODE_ITEMS = [
-  { value: "auto", label: "自动推导" },
-  { value: "code", label: "代码库模式" },
-  { value: "docs", label: "文档库模式" },
+  { value: "auto", label: "自动" },
+  { value: "code", label: "代码研发" },
+  { value: "docs", label: "文档业务" },
 ];
 
 const MAX_PINNED_QUESTIONS = 12;
@@ -267,7 +264,6 @@ export function KnowledgeBaseDetailView({
   workspace,
   kb,
   kbs,
-  kbStats,
   activeView,
   wikiMode,
   searchQuery,
@@ -417,17 +413,6 @@ export function KnowledgeBaseDetailView({
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [activeView, isDirty]);
 
-  const navigateWithDirtyGuard = useCallback(
-    (target: KbSubView) => {
-      if (activeView === "settings" && target !== "settings" && isDirty) {
-        setPendingLeaveView(target);
-        return;
-      }
-      onNavigateView(target);
-    },
-    [activeView, isDirty, onNavigateView],
-  );
-
   const handleCopyKbId = async () => {
     try {
       await navigator.clipboard.writeText(kb.id);
@@ -448,12 +433,12 @@ export function KnowledgeBaseDetailView({
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${kb.slug || kb.id}-okf-v${bundle.okfVersion}.json`;
+      a.download = `${kb.slug || kb.id}-kb-export.json`;
       a.click();
       URL.revokeObjectURL(url);
-      onNotify(`已导出 ${bundle.files.length} 个 OKF v0.3 文件`, "success");
+      onNotify(`已导出知识包（共 ${bundle.files.length} 个文件）`, "success");
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "导出 OKF 包失败", "error");
+      onNotify(err instanceof Error ? err.message : "导出知识包失败", "error");
     }
   };
 
@@ -692,7 +677,7 @@ export function KnowledgeBaseDetailView({
 
   if (activeView === "integrations") {
     return (
-      <ErrorBoundary resetKey={`integrations:${kb.id}`} label="开放接入">
+      <ErrorBoundary resetKey={`integrations:${kb.id}`} label="API 与 MCP">
         <Suspense fallback={<SubViewFallback />}>
           <KbIntegrationsView
             key={kb.id}
@@ -707,8 +692,6 @@ export function KnowledgeBaseDetailView({
     );
   }
 
-  const pageCount = kbStats?.pageCount ?? kb.pageCount ?? 0;
-  const sourceCount = kbStats?.sourceCount ?? 0;
   const pinnedLineCount = getNonEmptyLines(qaPinnedText).length;
   const configuredAdvancedCount = [
     pinnedLineCount > 0,
@@ -721,37 +704,34 @@ export function KnowledgeBaseDetailView({
       <PageHeader
         icon={<Settings size={16} />}
         title="知识库设置"
-        meta={<span className="text-[12px] text-[#6B7280]">{kb.name}</span>}
+        meta={
+          <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
+        }
         actions={
           canUpdateKb ? (
-            <>
-              {isDirty && (
-                <>
-                  <Badge variant="warning">有未保存修改</Badge>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={savingSettings}
-                    onClick={() => resetDraftToKb(kb)}
-                  >
-                    <RotateCcw size={13} aria-hidden="true" />
-                    放弃修改
-                  </Button>
-                </>
-              )}
-              <Button
-                type="submit"
-                form="kb-settings-form"
-                size="sm"
-                disabled={savingSettings || !isDirty || !editName.trim()}
-              >
-                <Save size={13} aria-hidden="true" />
-                {savingSettings ? "保存中..." : "保存修改 (⌘S)"}
-              </Button>
-            </>
+            isDirty ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={savingSettings}
+                  onClick={() => resetDraftToKb(kb)}
+                >
+                  放弃
+                </Button>
+                <Button
+                  type="submit"
+                  form="kb-settings-form"
+                  size="sm"
+                  disabled={savingSettings || !editName.trim()}
+                >
+                  {savingSettings ? "保存中..." : "保存修改"}
+                </Button>
+              </>
+            ) : undefined
           ) : (
-            <Badge variant="secondary">只读视图</Badge>
+            <Badge variant="secondary">只读</Badge>
           )
         }
       />
@@ -762,16 +742,10 @@ export function KnowledgeBaseDetailView({
           className="flex flex-col gap-9"
           onSubmit={handleSaveKbSettings}
         >
-          <PageSettingSection
-            title="基本信息"
-            description="配置知识库名称、资料类型、默认输出语言与业务简介。"
-          >
-            <PageSettingRow
-              label="知识库名称"
-              description="用于侧边栏、知识库总览及跨库问答作用域展示。"
-            >
+          <PageSettingSection title="基本信息">
+            <PageSettingRow label="名称">
               <Input
-                aria-label="知识库名称"
+                aria-label="名称"
                 value={editName}
                 onValueChange={setEditName}
                 disabled={!canUpdateKb}
@@ -779,10 +753,7 @@ export function KnowledgeBaseDetailView({
               />
             </PageSettingRow>
 
-            <PageSettingRow
-              label="知识库类型"
-              description="决定默认编译偏好；混合库同时支持文档原文与源码符号溯源。"
-            >
+            <PageSettingRow label="类型">
               <Select
                 items={MODE_ITEMS}
                 value={editMode}
@@ -793,10 +764,7 @@ export function KnowledgeBaseDetailView({
                   }
                 }}
               >
-                <SelectTrigger
-                  aria-label="知识库类型"
-                  className="max-w-[260px]"
-                >
+                <SelectTrigger aria-label="类型" className="max-w-[260px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -809,10 +777,7 @@ export function KnowledgeBaseDetailView({
               </Select>
             </PageSettingRow>
 
-            <PageSettingRow
-              label="默认语言"
-              description="自动整理生成的知识文档标题、摘要与目录语言。"
-            >
+            <PageSettingRow label="默认语言">
               <Select
                 items={LANGUAGE_ITEMS}
                 value={editLang}
@@ -834,30 +799,20 @@ export function KnowledgeBaseDetailView({
               </Select>
             </PageSettingRow>
 
-            <PageSettingRow
-              label="知识库简介"
-              description="简要说明覆盖的业务域、核心系统或团队维护约定，留空可清除现有简介。"
-              align="start"
-            >
+            <PageSettingRow label="简介" align="start">
               <Textarea
-                aria-label="知识库简介"
+                aria-label="简介"
                 rows={3}
                 value={editDesc}
                 onValueChange={setEditDesc}
                 disabled={!canUpdateKb}
-                placeholder="描述该知识库覆盖的业务范围与资料类型..."
+                placeholder="简要描述知识库覆盖范围..."
               />
             </PageSettingRow>
           </PageSettingSection>
 
-          <PageSettingSection
-            title="智能问答体验配置"
-            description="定制单库智能问答工作台的 Profile 形态、欢迎语、推荐提问与合规引用默认行为。"
-          >
-            <PageSettingRow
-              label="问答 Profile 模式"
-              description="默认按知识库类型与原始资料构成自动推导，也可强制指定代码库或文档库体验。"
-            >
+          <PageSettingSection title="问答配置">
+            <PageSettingRow label="问答场景">
               <Select
                 items={QA_PROFILE_MODE_ITEMS}
                 value={qaProfileMode}
@@ -868,10 +823,7 @@ export function KnowledgeBaseDetailView({
                   }
                 }}
               >
-                <SelectTrigger
-                  aria-label="问答 Profile 模式"
-                  className="max-w-[260px]"
-                >
+                <SelectTrigger aria-label="问答场景" className="max-w-[260px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -884,64 +836,45 @@ export function KnowledgeBaseDetailView({
               </Select>
             </PageSettingRow>
 
-            <PageSettingRow
-              label="欢迎语标题"
-              description="展示在单库问答空态 Hero 顶部，留空则按当前 Profile 自动生成。"
-            >
+            <PageSettingRow label="欢迎标题">
               <Input
-                aria-label="问答欢迎语标题"
+                aria-label="欢迎标题"
                 value={qaWelcomeTitle}
                 onValueChange={setQaWelcomeTitle}
                 disabled={!canUpdateKb}
-                placeholder="例如：支付核心网关架构与源码问答"
+                placeholder="留空则按场景自动生成"
               />
             </PageSettingRow>
 
-            <PageSettingRow
-              label="欢迎语副标题"
-              description="用于说明本知识库最适合回答的问题范围与引用规范。"
-            >
+            <PageSettingRow label="欢迎副标题">
               <Input
-                aria-label="问答欢迎语副标题"
+                aria-label="欢迎副标题"
                 value={qaWelcomeSubtitle}
                 onValueChange={setQaWelcomeSubtitle}
                 disabled={!canUpdateKb}
-                placeholder="例如：支持接口鉴权、异步回调与代码符号级定位..."
+                placeholder="留空则按场景自动生成"
+              />
+            </PageSettingRow>
+
+            <PageSettingRow label="自动推荐提问">
+              <Switch
+                checked={qaAutoStarters}
+                onCheckedChange={setQaAutoStarters}
+                disabled={!canUpdateKb}
+                aria-label="自动推荐提问"
               />
             </PageSettingRow>
 
             <PageSettingRow
-              label="自动生成推荐提问"
-              description="结合当前知识库的 index.md 与高价值页面自动补全推荐提问。"
+              label="严格引用模式"
+              description="依据不足时明确拒答"
             >
-              <div className="flex items-center gap-2.5">
-                <Switch
-                  checked={qaAutoStarters}
-                  onCheckedChange={setQaAutoStarters}
-                  disabled={!canUpdateKb}
-                  aria-label="自动从 index.md 生成推荐提问"
-                />
-                <span className="text-[13px] text-[#4B5563]">
-                  {qaAutoStarters ? "已开启自动推导" : "仅使用固定推荐提问"}
-                </span>
-              </div>
-            </PageSettingRow>
-
-            <PageSettingRow
-              label="默认严格引用模式"
-              description="开启后，文档模式提问默认启用严格引用，缺乏充分 OKF 依据时明确拒答。"
-            >
-              <div className="flex items-center gap-2.5">
-                <Switch
-                  checked={qaDefaultStrict}
-                  onCheckedChange={setQaDefaultStrict}
-                  disabled={!canUpdateKb}
-                  aria-label="默认开启严格引用合规模式"
-                />
-                <span className="text-[13px] text-[#4B5563]">
-                  {qaDefaultStrict ? "默认严格合规拒答" : "常规引用增强"}
-                </span>
-              </div>
+              <Switch
+                checked={qaDefaultStrict}
+                onCheckedChange={setQaDefaultStrict}
+                disabled={!canUpdateKb}
+                aria-label="严格引用模式"
+              />
             </PageSettingRow>
 
             <div className="pt-4">
@@ -959,46 +892,37 @@ export function KnowledgeBaseDetailView({
                       )}
                       aria-hidden="true"
                     />
-                    <span>高级提示词与固定提问配置</span>
-                    <span className="text-[12px] font-normal text-[#6B7280]">
-                      固定推荐提问 · 回答结构模板 · 自定义系统指令
-                    </span>
+                    <span>自定义提示与固定提问</span>
                   </span>
                   {configuredAdvancedCount > 0 && (
-                    <Badge variant="secondary" className="font-mono">
+                    <span className="font-mono text-[12px] font-normal tabular-nums text-[#6B7280]">
                       已配置 {configuredAdvancedCount} 项
-                    </Badge>
+                    </span>
                   )}
                 </CollapsibleTrigger>
                 <CollapsibleContent className="px-4 py-1">
                   <PageSettingRow
-                    label="固定推荐提问"
-                    description="每行一条（最多 12 条），展示在问答初始界面供成员一键提问。"
+                    label="固定提问"
+                    description="每行一条，最多 12 条"
                     align="start"
                   >
                     <div className="flex flex-col gap-1.5">
                       <Textarea
-                        aria-label="固定推荐提问"
+                        aria-label="固定提问"
                         rows={3}
                         value={qaPinnedText}
                         onValueChange={setQaPinnedText}
                         disabled={!canUpdateKb}
                         placeholder={
-                          "梳理核心调用链路与鉴权流程\n总结常见故障排查 SOP"
+                          "梳理核心调用链路与鉴权流程\n总结常见故障排查步骤"
                         }
                       />
-                      <div className="flex items-center justify-between text-[11.5px]">
-                        <span
-                          className={cn(
-                            pinnedLineCount > MAX_PINNED_QUESTIONS
-                              ? "font-medium text-[#B42318]"
-                              : "text-[#6B7280]",
-                          )}
-                        >
-                          {pinnedLineCount > MAX_PINNED_QUESTIONS
-                            ? `超出 ${MAX_PINNED_QUESTIONS} 条的部分将在保存时忽略`
-                            : "每行将解析为一条独立快捷提问"}
-                        </span>
+                      <div className="flex items-center justify-end gap-2 text-[11.5px]">
+                        {pinnedLineCount > MAX_PINNED_QUESTIONS && (
+                          <span className="font-medium text-[#B42318]">
+                            超出 {MAX_PINNED_QUESTIONS} 条将自动截断
+                          </span>
+                        )}
                         <span
                           className={cn(
                             "font-mono tabular-nums",
@@ -1013,33 +937,25 @@ export function KnowledgeBaseDetailView({
                     </div>
                   </PageSettingRow>
 
-                  <PageSettingRow
-                    label="回答结构模板"
-                    description="可选，约束 Agent 输出的段落结构（如结论、依据条文、适用前提）。"
-                    align="start"
-                  >
+                  <PageSettingRow label="回答格式" align="start">
                     <Textarea
-                      aria-label="回答结构模板"
+                      aria-label="回答格式"
                       rows={3}
                       value={qaAnswerTemplate}
                       onValueChange={setQaAnswerTemplate}
                       disabled={!canUpdateKb}
-                      placeholder="例如：先给出 1 句明确结论，再按步骤列出操作要点并标注 [n] 引用..."
+                      placeholder="例如：先给结论，再按步骤列出要点并标注引用"
                     />
                   </PageSettingRow>
 
-                  <PageSettingRow
-                    label="自定义系统指令"
-                    description="附加到当前知识库问答 Agent 的 System Prompt，用于声明术语口径或业务边界。"
-                    align="start"
-                  >
+                  <PageSettingRow label="附加指令" align="start">
                     <Textarea
-                      aria-label="自定义系统指令"
+                      aria-label="附加指令"
                       rows={3}
                       value={qaCustomInstructions}
                       onValueChange={setQaCustomInstructions}
                       disabled={!canUpdateKb}
-                      placeholder="例如：回答涉及金额与风控策略时，必须标注生效版本与负责人..."
+                      placeholder="例如：涉及金额与风控规则时注明生效版本"
                     />
                   </PageSettingRow>
                 </CollapsibleContent>
@@ -1048,14 +964,8 @@ export function KnowledgeBaseDetailView({
           </PageSettingSection>
         </form>
 
-        <PageSettingSection
-          title="知识库标识与迁移"
-          description="查看当前知识库的唯一标识、规范标准、资产统计，或配置开放接入与导出 OKF v0.3 知识包。"
-        >
-          <PageSettingRow
-            label="知识库 ID"
-            description="在 API、CLI 或 MCP 检索调用中用于精确定位当前知识库。"
-          >
+        <PageSettingSection title="数据与导出">
+          <PageSettingRow label="知识库 ID">
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5">
               <code className="truncate font-mono text-[12.5px] text-[#0F0F10]">
                 {kb.id}
@@ -1078,77 +988,30 @@ export function KnowledgeBaseDetailView({
                 ) : (
                   <>
                     <Copy size={12} aria-hidden="true" />
-                    复制 ID
+                    复制
                   </>
                 )}
               </Button>
             </div>
           </PageSettingRow>
 
-          <PageSettingRow
-            label="知识格式与版本管理"
-            description="所有文档变更均通过内置 Git 版本库自动归档并支持差异回滚。"
-          >
-            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#0F0F10]">
-              <Badge variant="accent">OKF v0.3</Badge>
-              <span className="text-[#4B5563]">
-                Git 版本管理 · Grounded Claims 溯源
-              </span>
-            </div>
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="当前资产规模"
-            description="实时汇总当前知识库内已发布的知识文档与已解析的原始资料。"
-          >
-            <div className="flex items-center gap-4 font-mono text-[13px] tabular-nums text-[#0F0F10]">
-              <span>
-                <strong>{pageCount}</strong> 篇文档
-              </span>
-              <span className="text-[#D1D5DB]">·</span>
-              <span>
-                <strong>{sourceCount}</strong> 份原始资料
-              </span>
-            </div>
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="MCP 与 CLI 接入"
-            description="在 Claude Code、Cursor、Codex 或命令行中直接检索与问答本知识库。"
-          >
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigateWithDirtyGuard("integrations")}
-            >
-              配置 MCP 与 CLI 接入
-              <ArrowRight size={13} aria-hidden="true" />
-            </Button>
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="导出完整知识包"
-            description="下载遵循 OKF v0.3 规范的标准 JSON 包，包含所有文档、Frontmatter、溯源声明与目录结构。"
-          >
+          <PageSettingRow label="导出知识包" description="标准 JSON 归档">
             <Button
               variant="outline"
               size="sm"
               onClick={() => void handleExport()}
             >
               <Download size={13} aria-hidden="true" />
-              导出 OKF 知识包
+              导出知识包（JSON）
             </Button>
           </PageSettingRow>
         </PageSettingSection>
 
         {canDeleteKb && (
-          <PageSettingSection
-            title="危险操作"
-            description="以下操作不可撤销，请确认不再需要当前知识库内的文档与历史记录。"
-          >
+          <PageSettingSection title="危险操作">
             <PageSettingRow
-              label="删除当前知识库"
-              description={`永久移除「${kb.name}」及其全部知识文档、Git 历史、原始资料、外部同步与检索索引。`}
+              label="删除知识库"
+              description="永久删除全部文档与资料，不可撤销"
             >
               <AlertDialog>
                 <AlertDialogTrigger
@@ -1164,12 +1027,9 @@ export function KnowledgeBaseDetailView({
                 </AlertDialogTrigger>
                 <AlertDialogBackdrop />
                 <AlertDialogContent>
-                  <AlertDialogTitle>
-                    确认删除知识库「{kb.name}」？
-                  </AlertDialogTitle>
+                  <AlertDialogTitle>确认删除「{kb.name}」？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    该操作将永久删除「{kb.name}」及其所有知识文档、Git
-                    历史与原始资料，并返回项目知识库列表。
+                    此操作不可撤销，将永久删除该知识库内的全部文档与资料。
                   </AlertDialogDescription>
                   <div className="flex justify-end gap-2">
                     <AlertDialogClose>取消</AlertDialogClose>
@@ -1179,7 +1039,7 @@ export function KnowledgeBaseDetailView({
                       data-agent-confirm={`永久删除知识库 ${kb.name} 并返回知识库列表`}
                       onClick={() => void handleDeleteKb()}
                     >
-                      确认永久删除
+                      确认删除
                     </AlertDialogClose>
                   </div>
                 </AlertDialogContent>
@@ -1197,9 +1057,9 @@ export function KnowledgeBaseDetailView({
       >
         <AlertDialogBackdrop />
         <AlertDialogContent>
-          <AlertDialogTitle>放弃未保存的知识库设置？</AlertDialogTitle>
+          <AlertDialogTitle>放弃未保存的修改？</AlertDialogTitle>
           <AlertDialogDescription>
-            当前页面包含尚未保存的配置修改，离开设置视图将丢弃这些更改。
+            离开当前页面将丢弃尚未保存的更改。
           </AlertDialogDescription>
           <div className="flex justify-end gap-2">
             <AlertDialogClose>继续编辑</AlertDialogClose>

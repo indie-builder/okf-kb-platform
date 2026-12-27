@@ -293,13 +293,24 @@ function SidebarKbModeIcon({
 }
 
 function getUserInitials(name?: string | null, email?: string | null): string {
-  const source = (name || email || "OK").trim();
+  const stripParens = (value: string) =>
+    value.replace(/[(\uFF08][^)\uFF09]*[)\uFF09]?/g, "").trim();
+  const cleanedName = name ? stripParens(name) : "";
+  const cleanedEmail = email ? stripParens(email.split("@")[0] ?? email) : "";
+  const source = cleanedName || cleanedEmail;
   if (!source) return "OK";
-  const parts = source.split(/[\s@._-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  const cjk = source.match(/[\u4E00-\u9FFF]/g);
+  if (cjk && cjk.length > 0) {
+    return cjk.slice(0, 2).join("");
   }
-  return source.slice(0, 2).toUpperCase();
+  const parts = source.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${Array.from(parts[0])[0]}${Array.from(parts[1])[0]}`.toUpperCase();
+  }
+  if (parts.length === 1) {
+    return Array.from(parts[0]).slice(0, 2).join("").toUpperCase();
+  }
+  return "OK";
 }
 
 function loadInitialConfig(): ApiConfig {
@@ -859,12 +870,9 @@ function AppContent({
         <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
           <div className="mb-5 flex items-center gap-2.5">
             <BrandEmblem size={30} />
-            <div className="flex items-baseline gap-2">
-              <span className="text-[16px] font-bold tracking-tight text-[#0F0F10]">
-                OKF-KB
-              </span>
-              <span className="font-mono text-[11px] text-[#6B7280]">v0.3</span>
-            </div>
+            <span className="text-[16px] font-bold tracking-tight text-[#0F0F10]">
+              OKF-KB
+            </span>
           </div>
 
           <h1 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
@@ -986,9 +994,10 @@ function AppContent({
   const renderKbSwitcher = (compact = false) => {
     const activeKbName =
       activeDetailKb?.name ?? (loadingKbs ? "加载知识库..." : "知识库");
-    const activeKbSlug =
-      activeDetailKb?.slug ?? (route.section === "kb" ? route.kbId : "");
     const activeKbMode = activeDetailKb?.mode ?? "hybrid";
+    const activeKbModeLabel =
+      KB_MODE_ITEMS.find((item) => item.value === activeKbMode)?.label ??
+      "混合库";
 
     const compactTrigger = (
       <DropdownMenuTrigger
@@ -1018,8 +1027,8 @@ function AppContent({
               <span className="block truncate text-[13px] font-semibold leading-tight text-white">
                 {activeKbName}
               </span>
-              <span className="mt-0.5 block truncate font-mono text-[11px] leading-tight text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80">
-                {activeKbSlug}
+              <span className="mt-0.5 block truncate text-[11px] leading-tight text-white/55 transition-colors group-hover:text-white/75 group-data-[open]:text-white/75">
+                {activeKbModeLabel}
               </span>
             </span>
             <ChevronsUpDown
@@ -1247,7 +1256,7 @@ function AppContent({
     }>;
   }> = [
     {
-      label: "使用知识",
+      label: "知识",
       items: [
         {
           key: "wiki",
@@ -1262,7 +1271,7 @@ function AppContent({
       ],
     },
     {
-      label: "生产与保鲜",
+      label: "内容",
       items: [
         ...(canManageProduction
           ? [
@@ -1307,11 +1316,11 @@ function AppContent({
       ],
     },
     {
-      label: "接入与配置",
+      label: "开发与设置",
       items: [
         {
           key: "integrations",
-          label: "开放接入",
+          label: "API 与 MCP",
           icon: <Workflow size={16} aria-hidden="true" />,
         },
         ...(canManageKbSettings
@@ -1399,14 +1408,9 @@ function AppContent({
           <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
             <div className="flex items-center gap-2.5">
               <BrandEmblem size={26} />
-              <div className="flex items-baseline gap-2">
-                <span className="text-[15px] font-semibold tracking-tight text-white">
-                  OKF-KB
-                </span>
-                <span className="font-mono text-[11px] text-white/45">
-                  v0.3
-                </span>
-              </div>
+              <span className="text-[15px] font-semibold tracking-tight text-white">
+                OKF-KB
+              </span>
             </div>
 
             {inMobileSheet ? (
@@ -2410,8 +2414,7 @@ function AppContent({
             <div className="flex flex-col gap-1">
               <DialogTitle>新建项目</DialogTitle>
               <DialogDescription>
-                以项目（Workspace）为边界隔离知识库体系、团队 RBAC 成员与 API
-                密钥。
+                按项目隔离知识库、成员权限与 API 密钥。
               </DialogDescription>
             </div>
             <DialogClose
@@ -2491,8 +2494,7 @@ function AppContent({
             <div className="flex flex-col gap-1">
               <DialogTitle>新建知识库</DialogTitle>
               <DialogDescription>
-                在项目「{activeWorkspace?.name ?? "默认项目"}」下新建一个 OKF
-                v0.3 知识库。
+                在项目「{activeWorkspace?.name ?? "默认项目"}」下新建知识库。
               </DialogDescription>
             </div>
             <DialogClose

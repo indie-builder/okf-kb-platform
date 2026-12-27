@@ -25,8 +25,6 @@ import {
 import {
   PageHeader,
   PageSettingBody,
-  PageSettingRow,
-  PageSettingSection,
   PageShell,
   PageToolbar,
 } from "@/components/layout/PageShell";
@@ -41,13 +39,9 @@ import {
   SegmentedControlItem,
 } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  KnowledgeBase,
-  KnowledgeBaseMode,
-  Workspace,
-} from "@/types";
+import type { ApiConfig, KnowledgeBase, Workspace } from "@/types";
 
 interface KbIntegrationsViewProps {
   config: ApiConfig;
@@ -58,15 +52,10 @@ interface KbIntegrationsViewProps {
 }
 
 type IntegrationScope = "kb" | "workspace";
+type IntegrationTab = "mcp" | "cli" | "rest";
 type McpClientKind = "claude-code" | "cursor" | "codex" | "antigravity";
 type CliPresetKind = "login" | "push" | "search" | "pull" | "mcp";
 type CurlPresetKind = "search" | "ask" | "pages";
-
-const KB_MODE_LABELS: Record<KnowledgeBaseMode, string> = {
-  hybrid: "混合库",
-  docs: "文档库",
-  code: "代码库",
-};
 
 const MCP_CLIENT_FILENAMES: Record<McpClientKind, string> = {
   "claude-code": ".mcp.json",
@@ -79,17 +68,17 @@ const MCP_TOOL_GROUPS = [
   {
     category: "检索与问答",
     tools: ["kb_search", "kb_read", "kb_ask"],
-    summary: "BM25 检索章节、读取带溯源原文、调用知识问答流",
+    summary: "按章节检索内容、读取文档原文、发起知识问答",
   },
   {
     category: "资料与编译",
     tools: ["kb_ingest_source", "kb_compile_status", "kb_list_kbs"],
-    summary: "接入外部资料源、查询知识编译状态与知识库清单",
+    summary: "导入外部资料、查询更新进度与知识库列表",
   },
   {
-    category: "协作与校验",
+    category: "编辑与校验",
     tools: ["kb_begin", "kb_finish", "kb_inspect_page_claims"],
-    summary: "结构化编纂文档、校验修复格式并巡检溯源声明",
+    summary: "创建或更新文档、自动修复格式并检查引用依据",
   },
 ];
 
@@ -168,6 +157,7 @@ export function KbIntegrationsView({
   onNotify,
 }: KbIntegrationsViewProps) {
   const [scope, setScope] = useState<IntegrationScope>("kb");
+  const [activeTab, setActiveTab] = useState<IntegrationTab>("mcp");
   const [mcpClient, setMcpClient] = useState<McpClientKind>("claude-code");
   const [cliPreset, setCliPreset] = useState<CliPresetKind>("login");
   const [curlPreset, setCurlPreset] = useState<CurlPresetKind>("search");
@@ -424,8 +414,8 @@ http_headers = { ${headerPairs} }`;
           latencyMs,
           detail:
             scope === "kb"
-              ? `MCP 专属端点已连通（已绑定 ${kb.name}）`
-              : "MCP 全库端点已连通",
+              ? `MCP 端点已连通（已绑定 ${kb.name}）`
+              : "MCP 端点已连通",
           serverMeta,
         });
         onNotify(`MCP 端点连通性测试通过（${latencyMs} ms）`, "success");
@@ -458,11 +448,9 @@ http_headers = { ${headerPairs} }`;
     <PageShell>
       <PageHeader
         icon={<Workflow size={16} />}
-        title="MCP 与 CLI 接入"
+        title="API 与 MCP"
         meta={
-          <span className="truncate text-[12px] text-[#6B7280]">
-            {kb.name} · {KB_MODE_LABELS[kb.mode]}
-          </span>
+          <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
         }
         actions={
           <Button variant="outline" size="sm" onClick={onOpenApiKeys}>
@@ -477,7 +465,7 @@ http_headers = { ${headerPairs} }`;
         left={
           <div className="flex flex-wrap items-center gap-2.5 text-[12px]">
             <SegmentedControl
-              aria-label="选择 MCP 与 CLI 接入作用域"
+              aria-label="选择接入作用域"
               value={scope}
               onValueChange={(val) => {
                 if (val === "kb" || val === "workspace") {
@@ -486,11 +474,9 @@ http_headers = { ${headerPairs} }`;
                 }
               }}
             >
-              <SegmentedControlItem value="kb">
-                当前知识库专属
-              </SegmentedControlItem>
+              <SegmentedControlItem value="kb">当前知识库</SegmentedControlItem>
               <SegmentedControlItem value="workspace">
-                整个项目全库
+                整个项目
               </SegmentedControlItem>
             </SegmentedControl>
 
@@ -500,7 +486,7 @@ http_headers = { ${headerPairs} }`;
             />
 
             <div className="flex items-center gap-1.5">
-              <span className="text-[#6B7280]">知识库 ID</span>
+              <span className="text-[#6B7280]">KB ID</span>
               <code className="rounded border border-[#EAECEF] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F0F10]">
                 {kb.id}
               </code>
@@ -537,220 +523,228 @@ http_headers = { ${headerPairs} }`;
         }
       />
 
-      <PageSettingBody className="max-w-[900px]">
+      <PageSettingBody className="max-w-[900px] gap-5 py-6">
         {!hasConfiguredKey && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FCD99B] bg-[#FFF7E6] px-4 py-3 text-[12.5px] text-[#9A4A00]">
+          <div className="flex min-h-[34px] items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#4B5563]">
             <div className="flex min-w-0 items-center gap-2">
               <AlertTriangle
-                size={14}
-                className="shrink-0"
+                size={13}
+                className="shrink-0 text-[#D97706]"
                 aria-hidden="true"
               />
-              <span>
-                当前控制台未配置个人 API 密钥，下方示例暂以本地占位密钥{" "}
-                <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11.5px]">
-                  okf_dev_local_key
-                </code>{" "}
-                填充；生产接入请先签发真实密钥。
+              <span className="truncate">
+                当前未配置个人 API
+                密钥，示例暂用本地占位密钥，生产接入请先签发密钥。
               </span>
             </div>
-            <Button
-              variant="outline"
-              size="xs"
-              className="shrink-0 border-[#FCD99B] bg-white text-[#9A4A00] hover:bg-[#FFFDF7]"
+            <button
+              type="button"
               onClick={onOpenApiKeys}
+              className="shrink-0 cursor-pointer font-medium text-[#1B5FD6] hover:underline"
             >
-              前往签发密钥
-            </Button>
+              去签发密钥
+            </button>
           </div>
         )}
 
-        <PageSettingSection
-          title="Remote Streamable HTTP MCP 接入"
-          description={
-            scope === "kb"
-              ? `已锁定当前知识库「${kb.name}」，AI 编程工具或 Agent 调用检索、问答与编纂工具时将自动限定在本库内。`
-              : `已切换为项目级全库范围，AI 编程工具可跨「${workspace?.name ?? "默认项目"}」下全部知识库检索与问答。`
-          }
-          actions={
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={testingEndpoint}
-              onClick={() => void handleTestEndpoint()}
-            >
-              {testingEndpoint ? (
-                <Loader2
-                  size={12}
-                  className="animate-spin"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Wifi size={12} aria-hidden="true" />
-              )}
-              {testingEndpoint ? "测试中..." : "测试端点连通性"}
-            </Button>
-          }
-        >
-          {probeState && (
-            <div
-              className={
-                probeState.ok
-                  ? "mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#9BE8BA] bg-[#E6F9EE]/60 px-3.5 py-2.5 text-[12.5px] text-[#007A33]"
-                  : "mt-3 flex items-center gap-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2.5 text-[12.5px] text-[#B42318]"
-              }
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
-                {probeState.ok ? (
-                  <CheckCircle2
-                    size={14}
-                    className="shrink-0"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <AlertCircle
-                    size={14}
-                    className="shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{probeState.detail}</span>
-                {probeState.ok && probeState.serverMeta && (
-                  <span className="font-mono text-[11.5px] font-normal opacity-85">
-                    ({probeState.serverMeta})
-                  </span>
-                )}
-              </div>
-              {probeState.ok && (
-                <span className="font-mono text-[11.5px] tabular-nums">
-                  {probeState.latencyMs} ms
-                </span>
-              )}
-            </div>
-          )}
-
-          <PageSettingRow
-            label="MCP 服务端点"
-            description={
-              scope === "kb"
-                ? "同时支持 ?kbId= 查询参数与 X-OKF-KB-Id 请求头自动绑定当前知识库。"
-                : "项目级 Streamable HTTP 端点，支持通过 Bearer API Key 访问全项目知识库。"
+        <Tabs
+          value={activeTab}
+          onValueChange={(val) => {
+            if (val === "mcp" || val === "cli" || val === "rest") {
+              setActiveTab(val);
             }
-          >
-            <div className="flex items-center gap-2">
-              <code className="min-w-0 flex-1 truncate rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 font-mono text-[12px] text-[#0F0F10]">
-                {mcpUrl}
-              </code>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void copyText("mcp-url", mcpUrl)}
-              >
-                {copiedId === "mcp-url" ? (
-                  <Check
-                    size={13}
-                    className="text-[#00C352]"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Copy size={13} aria-hidden="true" />
-                )}
-                {copiedId === "mcp-url" ? "已复制" : "复制"}
-              </Button>
-            </div>
-          </PageSettingRow>
-
-          <PageSettingRow
-            label="客户端配置格式"
-            description="选择您的 IDE 或 Agent 工具，复制标准配置写入目标配置文件。"
-          >
-            <SegmentedControl
-              aria-label="MCP 客户端配置格式"
-              value={mcpClient}
-              onValueChange={(val) => {
-                if (
-                  val === "claude-code" ||
-                  val === "cursor" ||
-                  val === "codex" ||
-                  val === "antigravity"
-                ) {
-                  setMcpClient(val);
-                }
-              }}
-            >
-              <SegmentedControlItem value="claude-code">
-                Claude Code
-              </SegmentedControlItem>
-              <SegmentedControlItem value="cursor">Cursor</SegmentedControlItem>
-              <SegmentedControlItem value="codex">Codex</SegmentedControlItem>
-              <SegmentedControlItem value="antigravity">
-                Antigravity
-              </SegmentedControlItem>
-            </SegmentedControl>
-          </PageSettingRow>
-
-          <div
-            className="flex flex-col gap-2.5 pt-4"
-            data-agent-hidden={revealKey && hasConfiguredKey ? "" : undefined}
-          >
-            <CodeBlock
-              code={mcpSnippet}
-              language={mcpClient === "codex" ? "toml" : "json"}
-              className="rounded-xl border-[#EAECEF]"
-            >
-              <CodeBlockHeader className="bg-[#FAFAFB]">
-                <CodeBlockTitle>
-                  <CodeBlockFilename className="text-[12px] text-[#4B5563]">
-                    {MCP_CLIENT_FILENAMES[mcpClient]}
-                  </CodeBlockFilename>
-                </CodeBlockTitle>
-                <CodeBlockActions>
-                  <CodeBlockCopyButton
-                    aria-label="复制 MCP 配置"
-                    onCopy={() => notifySnippetCopied(" MCP 配置")}
-                  />
-                </CodeBlockActions>
-              </CodeBlockHeader>
-            </CodeBlock>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#6B7280]">
-              <div className="flex min-w-0 items-center gap-2">
-                <Terminal size={13} className="shrink-0" aria-hidden="true" />
-                <span className="shrink-0">CLI 一键写入：</span>
-                <code className="truncate font-mono text-[11.5px] text-[#0F0F10]">
-                  {cliInstallCommand}
-                </code>
-              </div>
-              <Button
-                variant="ghost"
-                size="xs"
-                className="h-6 px-2 text-[11.5px]"
-                onClick={() =>
-                  void copyText(
-                    "mcp-cli-install",
-                    cliInstallCommand,
-                    "已复制一键安装命令",
-                  )
-                }
-              >
-                {copiedId === "mcp-cli-install" ? (
-                  <Check
-                    size={12}
-                    className="text-[#00C352]"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Copy size={12} aria-hidden="true" />
-                )}
-                {copiedId === "mcp-cli-install" ? "已复制" : "复制"}
-              </Button>
-            </div>
+          }}
+        >
+          <div className="h-10 border-b border-[#EAECEF]">
+            <TabsList variant="underline" className="gap-1">
+              <TabsTab variant="underline" value="mcp">
+                MCP 接入
+              </TabsTab>
+              <TabsTab variant="underline" value="cli">
+                CLI 命令行
+              </TabsTab>
+              <TabsTab variant="underline" value="rest">
+                REST API
+              </TabsTab>
+            </TabsList>
           </div>
 
-          <div className="mt-4">
+          <TabsPanel value="mcp" className="flex flex-col gap-6 pt-5">
+            <div className="flex flex-col gap-2">
+              <div className="text-[12.5px] font-medium text-[#0F0F10]">
+                端点地址
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="min-w-0 flex-1 truncate rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 font-mono text-[12px] text-[#0F0F10]">
+                  {mcpUrl}
+                </code>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void copyText("mcp-url", mcpUrl)}
+                >
+                  {copiedId === "mcp-url" ? (
+                    <Check
+                      size={13}
+                      className="text-[#00C352]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Copy size={13} aria-hidden="true" />
+                  )}
+                  {copiedId === "mcp-url" ? "已复制" : "复制"}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={testingEndpoint}
+                  onClick={() => void handleTestEndpoint()}
+                >
+                  {testingEndpoint ? (
+                    <Loader2
+                      size={13}
+                      className="animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Wifi size={13} aria-hidden="true" />
+                  )}
+                  {testingEndpoint ? "测试中..." : "测试连通性"}
+                </Button>
+              </div>
+
+              {probeState && (
+                <div
+                  className={
+                    probeState.ok
+                      ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#9BE8BA] bg-[#E6F9EE]/60 px-3 py-2 text-[12px] text-[#007A33]"
+                      : "flex items-center gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]"
+                  }
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
+                    {probeState.ok ? (
+                      <CheckCircle2
+                        size={13}
+                        className="shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <AlertCircle
+                        size={13}
+                        className="shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{probeState.detail}</span>
+                    {probeState.ok && probeState.serverMeta && (
+                      <span className="font-mono text-[11.5px] font-normal opacity-85">
+                        ({probeState.serverMeta})
+                      </span>
+                    )}
+                  </div>
+                  {probeState.ok && (
+                    <span className="font-mono text-[11.5px] tabular-nums">
+                      {probeState.latencyMs} ms
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div
+              className="flex flex-col gap-2.5"
+              data-agent-hidden={revealKey && hasConfiguredKey ? "" : undefined}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium text-[#0F0F10]">
+                  客户端配置
+                </span>
+                <SegmentedControl
+                  aria-label="MCP 客户端配置格式"
+                  value={mcpClient}
+                  onValueChange={(val) => {
+                    if (
+                      val === "claude-code" ||
+                      val === "cursor" ||
+                      val === "codex" ||
+                      val === "antigravity"
+                    ) {
+                      setMcpClient(val);
+                    }
+                  }}
+                >
+                  <SegmentedControlItem value="claude-code">
+                    Claude Code
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="cursor">
+                    Cursor
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="codex">
+                    Codex
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="antigravity">
+                    Antigravity
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              </div>
+
+              <CodeBlock
+                code={mcpSnippet}
+                language={mcpClient === "codex" ? "toml" : "json"}
+                className="rounded-xl border-[#EAECEF]"
+              >
+                <CodeBlockHeader className="bg-[#FAFAFB]">
+                  <CodeBlockTitle>
+                    <CodeBlockFilename className="text-[12px] text-[#4B5563]">
+                      {MCP_CLIENT_FILENAMES[mcpClient]}
+                    </CodeBlockFilename>
+                  </CodeBlockTitle>
+                  <CodeBlockActions>
+                    <CodeBlockCopyButton
+                      aria-label="复制 MCP 配置"
+                      onCopy={() => notifySnippetCopied(" MCP 配置")}
+                    />
+                  </CodeBlockActions>
+                </CodeBlockHeader>
+              </CodeBlock>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#6B7280]">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Terminal size={13} className="shrink-0" aria-hidden="true" />
+                  <span className="shrink-0">CLI 安装：</span>
+                  <code className="truncate font-mono text-[11.5px] text-[#0F0F10]">
+                    {cliInstallCommand}
+                  </code>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 shrink-0 px-2 text-[11.5px]"
+                  onClick={() =>
+                    void copyText(
+                      "mcp-cli-install",
+                      cliInstallCommand,
+                      "已复制安装命令",
+                    )
+                  }
+                >
+                  {copiedId === "mcp-cli-install" ? (
+                    <Check
+                      size={12}
+                      className="text-[#00C352]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  {copiedId === "mcp-cli-install" ? "已复制" : "复制"}
+                </Button>
+              </div>
+            </div>
+
             <Collapsible open={toolsOpen} onOpenChange={setToolsOpen}>
               <CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-[#0F0F10]">
-                <span>查看已暴露的 9 个 MCP 工具</span>
+                <span>可用工具列表 (9)</span>
                 <ChevronRight
                   size={14}
                   className={cn(
@@ -765,9 +759,9 @@ http_headers = { ${headerPairs} }`;
                   {MCP_TOOL_GROUPS.map((group) => (
                     <div
                       key={group.category}
-                      className="grid grid-cols-[110px_1fr] items-center gap-3 px-4 py-2.5 text-[12.5px] max-[640px]:grid-cols-1 max-[640px]:gap-1"
+                      className="grid grid-cols-[100px_1fr] items-center gap-3 px-4 py-2.5 text-[12.5px] max-[640px]:grid-cols-1 max-[640px]:gap-1"
                     >
-                      <span className="font-semibold text-[#0F0F10]">
+                      <span className="font-medium text-[#0F0F10]">
                         {group.category}
                       </span>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -788,19 +782,11 @@ http_headers = { ${headerPairs} }`;
                 </div>
               </CollapsiblePanel>
             </Collapsible>
-          </div>
-        </PageSettingSection>
+          </TabsPanel>
 
-        <PageSettingSection
-          title="okfkb CLI 命令行接入"
-          description={
-            scope === "kb"
-              ? `按任务场景拆分单步命令，均已预填当前知识库 ID（--kb ${kb.id}），可直接复制执行。`
-              : "已预填当前项目空间与服务端点，可按需复制登录、检索或 MCP 安装命令。"
-          }
-        >
-          <div
-            className="flex flex-col gap-3 pt-4"
+          <TabsPanel
+            value="cli"
+            className="flex flex-col gap-3 pt-5"
             data-agent-hidden={revealKey && hasConfiguredKey ? "" : undefined}
           >
             <SegmentedControl
@@ -850,15 +836,11 @@ http_headers = { ${headerPairs} }`;
                 </CodeBlockActions>
               </CodeBlockHeader>
             </CodeBlock>
-          </div>
-        </PageSettingSection>
+          </TabsPanel>
 
-        <PageSettingSection
-          title="REST API 快速调用（cURL）"
-          description="直接在脚本、后端服务或 CI 流水线中通过 HTTP 接口检索、问答或拉取目录清单。"
-        >
-          <div
-            className="flex flex-col gap-3 pt-4"
+          <TabsPanel
+            value="rest"
+            className="flex flex-col gap-3 pt-5"
             data-agent-hidden={revealKey && hasConfiguredKey ? "" : undefined}
           >
             <SegmentedControl
@@ -871,11 +853,11 @@ http_headers = { ${headerPairs} }`;
               }}
             >
               <SegmentedControlItem value="search">
-                章节检索
+                文档检索
               </SegmentedControlItem>
               <SegmentedControlItem value="ask">智能问答</SegmentedControlItem>
               <SegmentedControlItem value="pages">
-                {scope === "workspace" ? "读取知识库清单" : "读取文档列表"}
+                {scope === "workspace" ? "知识库列表" : "文档列表"}
               </SegmentedControlItem>
             </SegmentedControl>
 
@@ -898,8 +880,8 @@ http_headers = { ${headerPairs} }`;
                 </CodeBlockActions>
               </CodeBlockHeader>
             </CodeBlock>
-          </div>
-        </PageSettingSection>
+          </TabsPanel>
+        </Tabs>
       </PageSettingBody>
     </PageShell>
   );

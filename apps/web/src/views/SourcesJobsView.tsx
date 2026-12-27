@@ -204,6 +204,26 @@ const COMPILER_MODE_ITEMS = [
   { value: "fallback", label: "快速模板编译" },
 ];
 
+const SHORT_PLATFORM_COPY: Record<string, { title: string; subtitle: string }> =
+  {
+    github: {
+      title: "GitHub",
+      subtitle: "同步代码仓库与文档",
+    },
+    gitlab: {
+      title: "GitLab",
+      subtitle: "支持官方与私有部署",
+    },
+    feishu: {
+      title: "飞书知识库",
+      subtitle: "直连云文档与知识空间",
+    },
+    lark: {
+      title: "Lark 知识库",
+      subtitle: "同步国际版知识空间",
+    },
+  };
+
 const DEFAULT_ONBOARDING_PLATFORMS: Array<{
   id: string;
   title: string;
@@ -212,26 +232,22 @@ const DEFAULT_ONBOARDING_PLATFORMS: Array<{
 }> = [
   {
     id: "github",
-    title: "GitHub 代码仓",
-    subtitle: "同步 README、文档目录与源码注释",
+    ...SHORT_PLATFORM_COPY.github,
     category: "git",
   },
   {
     id: "gitlab",
-    title: "GitLab 仓库",
-    subtitle: "支持官方与企业私有部署项目",
+    ...SHORT_PLATFORM_COPY.gitlab,
     category: "git",
   },
   {
     id: "feishu",
-    title: "飞书知识库",
-    subtitle: "直连飞书云文档与 Wiki 知识空间",
+    ...SHORT_PLATFORM_COPY.feishu,
     category: "docs",
   },
   {
     id: "lark",
-    title: "Lark 知识库",
-    subtitle: "同步国际版团队知识空间文档",
+    ...SHORT_PLATFORM_COPY.lark,
     category: "docs",
   },
 ];
@@ -450,9 +466,20 @@ function buildPageHealthRows(
 }
 
 function formatJobTypeLabel(type: CompileJob["type"]): string {
-  if (type === "compile") return "OKF 知识编译";
-  if (type === "sync") return "原始资料同步";
-  return "证据一致性校验";
+  if (type === "compile") return "知识编译";
+  if (type === "sync") return "资料同步";
+  return "内容质量校验";
+}
+
+function formatJobResultLabel(job: CompileJob): string {
+  if (job.status === "complete") {
+    const updated = job.completedPages ?? 0;
+    return updated > 0 ? `已更新 ${updated} 篇` : "无文档变更";
+  }
+  if (job.totalPages !== undefined && job.totalPages > 0) {
+    return `${job.completedPages ?? 0} / ${job.totalPages} 篇文档`;
+  }
+  return `${Math.round(job.progress)}%`;
 }
 
 export function SourcesJobsView({
@@ -818,9 +845,9 @@ export function SourcesJobsView({
   const healthFilterItems = useMemo(
     () => [
       { value: "all", label: `全部 (${healthCounts.all})` },
-      { value: "drift", label: `有漂移 (${healthCounts.drift})` },
-      { value: "unverified", label: `待核验草稿 (${healthCounts.unverified})` },
-      { value: "verified", label: `已人工核验 (${healthCounts.verified})` },
+      { value: "drift", label: `待更新 (${healthCounts.drift})` },
+      { value: "unverified", label: `待确认 (${healthCounts.unverified})` },
+      { value: "verified", label: `已确认 (${healthCounts.verified})` },
     ],
     [healthCounts],
   );
@@ -830,15 +857,18 @@ export function SourcesJobsView({
     [pageHealthRows],
   );
 
-  const consistencyRate = useMemo(() => {
-    if (totalClaimsCount === 0) return 100;
-    const healthy = Math.max(0, totalClaimsCount - issues.length);
-    return Math.round((healthy / totalClaimsCount) * 100);
-  }, [totalClaimsCount, issues.length]);
-
   const onboardingPlatforms = useMemo(() => {
     if (loadedPlugins.length > 0) {
       return loadedPlugins.slice(0, 4).map((plugin) => {
+        const shortCopy = SHORT_PLATFORM_COPY[plugin.id];
+        if (shortCopy) {
+          return {
+            id: plugin.id,
+            title: shortCopy.title,
+            subtitle: shortCopy.subtitle,
+            category: plugin.category,
+          };
+        }
         const meta = getLocalizedPluginMeta(plugin);
         return {
           id: plugin.id,
@@ -1021,7 +1051,7 @@ export function SourcesJobsView({
       onBadgesChanged?.();
       onNotify(
         driftCount > 0
-          ? `已重新同步「${source.name}」（检测到 ${driftCount} 项待校验声明）`
+          ? `已重新同步「${source.name}」（检测到 ${driftCount} 项来源变更）`
           : `已重新同步「${source.name}」`,
         driftCount > 0 ? "info" : "success",
       );
@@ -1215,10 +1245,10 @@ export function SourcesJobsView({
     [onOpenFeedbackCountChange],
   );
 
-  const uploadDropZone = (
+  const renderUploadDropZone = (showExtraActions: boolean) => (
     <div
       className={cn(
-        "flex flex-col items-center gap-2.5 rounded-xl border-[1.5px] border-dashed px-6 py-8 text-center transition-[border-color,background-color] duration-150",
+        "flex flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed px-6 py-9 text-center transition-[border-color,background-color] duration-150",
         dragActive
           ? "border-[#3782FF] bg-[#E6F0FF]/50"
           : "border-[#D1D5DB] bg-[#FAFAFB] hover:border-[#3782FF]/70",
@@ -1243,32 +1273,60 @@ export function SourcesJobsView({
         className="sr-only"
         onChange={(e) => void handleFileUpload(e.target.files)}
       />
-      <div className="flex size-10 items-center justify-center rounded-xl bg-[#E6F0FF] text-[#256FE8]">
+      <div className="flex size-9 items-center justify-center rounded-lg bg-[#F3F4F6] text-[#4B5563]">
         {submitting ? (
-          <Loader2 size={18} className="animate-spin" aria-hidden="true" />
+          <Loader2 size={17} className="animate-spin" aria-hidden="true" />
         ) : (
-          <Upload size={18} aria-hidden="true" />
+          <Upload size={17} aria-hidden="true" />
         )}
       </div>
       <div className="text-[13.5px] font-semibold text-[#0F0F10]">
         {uploadProgress
           ? `正在上传 (${uploadProgress.current}/${uploadProgress.total})：${uploadProgress.filename}`
           : submitting
-            ? "正在上传并自动解析文档内容..."
-            : "拖拽 PDF、Word、Excel、PPT、Markdown 或源码文件到此处"}
+            ? "正在上传并解析文档..."
+            : "拖拽文件到此处上传"}
       </div>
       <span className="text-[12px] text-[#6B7280]">
-        支持 .pdf / .docx / .xlsx / .pptx / .md / 常见源码，自动解析原文结构
+        支持 PDF、Word、Excel、PPT、Markdown 及常见源码
       </span>
-      <Button
-        variant="outline"
-        size="sm"
-        className="mt-1 bg-white"
-        disabled={submitting}
-        onClick={() => fileInputRef.current?.click()}
-      >
-        选择本地文件
-      </Button>
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+        <Button
+          variant={showExtraActions ? "default" : "outline"}
+          size="sm"
+          className={showExtraActions ? undefined : "bg-white"}
+          disabled={submitting}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          选择本地文件
+        </Button>
+        {showExtraActions && (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              className="bg-white"
+              onClick={() => {
+                setAddTab("url");
+                setAddDialogOpen(true);
+              }}
+            >
+              抓取网页
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="bg-white"
+              onClick={() => {
+                setAddTab("paste");
+                setAddDialogOpen(true);
+              }}
+            >
+              粘贴 Markdown
+            </Button>
+          </>
+        )}
+      </div>
     </div>
   );
 
@@ -1276,9 +1334,6 @@ export function SourcesJobsView({
     const featuredJob = activeJobs[0] ?? jobs[0] ?? null;
     const isPipelineExpanded =
       activeJobs.length > 0 || featuredJob?.status === "failed";
-    const historyJobs = featuredJob
-      ? jobs.filter((job) => job.id !== featuredJob.id)
-      : [];
     const featuredProgress = featuredJob
       ? Math.max(
           0,
@@ -1291,6 +1346,8 @@ export function SourcesJobsView({
         )
       : 0;
     const totalPendingTasks = issues.length + pendingFeedbackCount;
+    const hasOperationalAlerts =
+      issues.length > 0 || (canGovernFeedback && pendingFeedbackCount > 0);
 
     return (
       <PageShell>
@@ -1309,9 +1366,7 @@ export function SourcesJobsView({
               </Badge>
             ) : totalPendingTasks > 0 ? (
               <Badge variant="warning">{totalPendingTasks} 项待处理</Badge>
-            ) : (
-              <Badge variant="success">状态健康</Badge>
-            )
+            ) : undefined
           }
           actions={
             <>
@@ -1389,410 +1444,384 @@ export function SourcesJobsView({
           }
         />
 
-        <div className="grid h-[52px] shrink-0 grid-cols-4 divide-x divide-[#EAECEF] border-b border-[#EAECEF] bg-white max-[860px]:h-auto max-[860px]:grid-cols-2">
-          <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">证据一致性</span>
-            <span
-              className={cn(
-                "font-mono text-[14px] font-semibold tabular-nums",
-                issues.length > 0 ? "text-[#9A4A00]" : "text-[#007A33]",
-              )}
-            >
-              {consistencyRate}%
-            </span>
-          </div>
-          <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">待处理问答反馈</span>
-            <span
-              className={cn(
-                "font-mono text-[14px] font-semibold tabular-nums",
-                pendingFeedbackCount > 0 ? "text-[#9A4A00]" : "text-[#0F0F10]",
-              )}
-            >
-              {canGovernFeedback ? `${pendingFeedbackCount} 条` : "—"}
-            </span>
-          </div>
-          <div className="flex items-center justify-between px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="text-[12px] text-[#6B7280]">待复核漂移</span>
-            <span
-              className={cn(
-                "font-mono text-[14px] font-semibold tabular-nums",
-                issues.length > 0 ? "text-[#9A4A00]" : "text-[#007A33]",
-              )}
-            >
-              {issues.length} 项
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-6 max-[860px]:px-4 max-[860px]:py-2.5">
-            <span className="shrink-0 text-[12px] text-[#6B7280]">
-              最近编译
-            </span>
-            <span className="truncate font-mono text-[12.5px] font-medium tabular-nums text-[#4B5563]">
-              {featuredJob
-                ? `${formatRelativeTime(featuredJob.updatedAt)} · ${localizeJobStatus(featuredJob.status)}`
-                : "尚无记录"}
-            </span>
-          </div>
-        </div>
-
-        <ScrollArea className="min-h-0 flex-1 bg-white">
-          <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-7 px-6 py-6 max-[860px]:px-4">
-            <section className="flex flex-col gap-2.5">
-              {loading && jobs.length === 0 ? (
-                <div className="flex items-center justify-between rounded-xl border border-[#EAECEF] bg-white px-4 py-3.5">
-                  <div className="flex items-center gap-2.5">
-                    <Skeleton className="h-4 w-24" />
-                    <Skeleton className="h-5 w-16 rounded-md" />
-                  </div>
-                  <Skeleton className="h-4 w-32" />
-                </div>
-              ) : !featuredJob ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-4 py-3.5">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <Activity
-                      size={15}
-                      className="text-[#6B7280]"
+        <PageToolbar
+          left={
+            loading && jobs.length === 0 ? (
+              <Skeleton className="h-4 w-56" />
+            ) : !featuredJob ? (
+              <span className="whitespace-nowrap text-[12.5px] text-[#6B7280]">
+                最近更新：尚未编译生成文档
+              </span>
+            ) : (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]">
+                {activeJobs.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-medium text-[#1B5FD6]">
+                    <Loader2
+                      size={12}
+                      className="shrink-0 animate-spin"
                       aria-hidden="true"
                     />
-                    <span className="text-[13.5px] font-semibold text-[#0F0F10]">
-                      尚未执行知识编译
+                    正在更新：{localizeJobStatus(featuredJob.status)}（
+                    <span className="font-mono tabular-nums">
+                      {featuredProgress}%
                     </span>
-                    <span className="text-[12.5px] text-[#6B7280]">
-                      启动增量编译即可生成结构化 OKF 文档与溯源声明。
+                    ）
+                  </span>
+                ) : featuredJob.status === "failed" ? (
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[#B42318]">
+                    <span
+                      className="size-1.5 shrink-0 rounded-full bg-[#D92D20]"
+                      aria-hidden="true"
+                    />
+                    最近更新：
+                    <span className="font-mono tabular-nums">
+                      {formatRelativeTime(featuredJob.updatedAt)}
                     </span>
-                  </div>
-                  {canRunCompile && (
-                    <Button
-                      size="xs"
-                      disabled={compilingMode !== null}
-                      onClick={() => void handleCompile("incremental")}
-                    >
-                      <Play size={12} aria-hidden="true" />
-                      立即编译
-                    </Button>
-                  )}
-                </div>
-              ) : isPipelineExpanded ? (
-                <div className="flex flex-col gap-4 rounded-xl border border-[#EAECEF] bg-white p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="text-[14px] font-semibold text-[#0F0F10]">
-                        {formatJobTypeLabel(featuredJob.type)}
-                      </span>
-                      <Badge
-                        variant={
-                          featuredJob.status === "failed"
-                            ? "destructive"
-                            : "accent"
-                        }
-                      >
-                        {localizeJobStatus(featuredJob.status)}
-                      </Badge>
-                      {(() => {
-                        const stepText = localizeJobStep(
-                          featuredJob.currentStep ?? featuredJob.message,
-                          featuredJob.status,
-                        );
-                        return stepText &&
-                          stepText !== localizeJobStatus(featuredJob.status) ? (
-                          <span className="text-[12.5px] text-[#6B7280]">
-                            {stepText}
-                          </span>
-                        ) : null;
-                      })()}
-                    </div>
+                    （更新失败）
+                  </span>
+                ) : (
+                  <span className="whitespace-nowrap text-[#4B5563]">
+                    最近更新：
+                    <span className="font-mono tabular-nums text-[#0F0F10]">
+                      {formatRelativeTime(featuredJob.updatedAt)}
+                    </span>
+                    （{formatJobResultLabel(featuredJob)}）
+                  </span>
+                )}
 
-                    <div className="flex items-center gap-4 font-mono text-[12px] tabular-nums text-[#6B7280]">
-                      {featuredJob.totalPages !== undefined && (
+                {jobs.length > 0 && (
+                  <>
+                    <span className="text-[#D1D5DB]" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen((prev) => !prev)}
+                      className="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[12.5px] text-[#4B5563] transition-colors hover:bg-[#ECEEF2]/80 hover:text-[#0F0F10]"
+                    >
+                      <span>
+                        历史记录 (
+                        <span className="font-mono tabular-nums">
+                          {jobs.length}
+                        </span>
+                        )
+                      </span>
+                      <ChevronRight
+                        size={13}
+                        className={cn(
+                          "text-[#9CA3AF] transition-transform duration-150",
+                          historyOpen && "rotate-90",
+                        )}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </>
+                )}
+              </div>
+            )
+          }
+          right={
+            hasOperationalAlerts ? (
+              <div className="flex items-center gap-3 whitespace-nowrap text-[12px] font-medium tabular-nums text-[#9A4A00]">
+                {issues.length > 0 && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="size-1.5 rounded-full bg-[#F59E0B]"
+                      aria-hidden="true"
+                    />
+                    {issues.length} 项来源变更
+                  </span>
+                )}
+                {canGovernFeedback && pendingFeedbackCount > 0 && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="size-1.5 rounded-full bg-[#F59E0B]"
+                      aria-hidden="true"
+                    />
+                    {pendingFeedbackCount} 条待处理反馈
+                  </span>
+                )}
+              </div>
+            ) : pageHealthRows.length > 0 ? (
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] text-[#4B5563]">
+                <span
+                  className="size-1.5 rounded-full bg-[#00C352]"
+                  aria-hidden="true"
+                />
+                全部{" "}
+                <span className="font-mono tabular-nums">
+                  {pageHealthRows.length}
+                </span>{" "}
+                篇文档正常
+              </span>
+            ) : (
+              <span className="whitespace-nowrap text-[12px] text-[#6B7280]">
+                暂无文档
+              </span>
+            )
+          }
+        />
+
+        <ScrollArea className="min-h-0 flex-1 bg-white">
+          <div className="flex w-full flex-col">
+            {isPipelineExpanded && featuredJob && (
+              <section className="flex flex-col gap-3.5 border-b border-[#EAECEF] bg-white px-6 py-4 max-[860px]:px-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-[13.5px] font-semibold text-[#0F0F10]">
+                      {formatJobTypeLabel(featuredJob.type)}
+                    </span>
+                    <Badge
+                      variant={
+                        featuredJob.status === "failed"
+                          ? "destructive"
+                          : "accent"
+                      }
+                    >
+                      {localizeJobStatus(featuredJob.status)}
+                    </Badge>
+                    {(() => {
+                      const stepText = localizeJobStep(
+                        featuredJob.currentStep ?? featuredJob.message,
+                        featuredJob.status,
+                      );
+                      return stepText &&
+                        stepText !== localizeJobStatus(featuredJob.status) ? (
+                        <span className="text-[12.5px] text-[#6B7280]">
+                          {stepText}
+                        </span>
+                      ) : null;
+                    })()}
+                  </div>
+
+                  <div className="flex items-center gap-4 font-mono text-[12px] tabular-nums text-[#6B7280]">
+                    {featuredJob.totalPages !== undefined &&
+                      featuredJob.totalPages > 0 && (
                         <span className="font-medium text-[#0F0F10]">
                           {featuredJob.completedPages ?? 0} /{" "}
                           {featuredJob.totalPages} 篇文档
                         </span>
                       )}
-                      <span className="font-semibold text-[#0F0F10]">
-                        {featuredProgress}%
-                      </span>
-                      <span>{formatRelativeTime(featuredJob.updatedAt)}</span>
-                    </div>
+                    <span className="font-semibold text-[#0F0F10]">
+                      {featuredProgress}%
+                    </span>
+                    <span>{formatRelativeTime(featuredJob.updatedAt)}</span>
                   </div>
+                </div>
 
-                  <Progress
-                    value={featuredProgress}
-                    aria-label="最新编译流水线进度"
-                  >
-                    <ProgressTrack className="h-1.5 bg-[#ECEEF2]">
-                      <ProgressIndicator
-                        className={cn(
-                          featuredJob.status === "failed"
-                            ? "bg-[#D92D20]"
-                            : "bg-[#3782FF]",
-                        )}
-                      />
-                    </ProgressTrack>
-                  </Progress>
+                <Progress
+                  value={featuredProgress}
+                  aria-label="最新编译流水线进度"
+                >
+                  <ProgressTrack className="h-1.5 bg-[#ECEEF2]">
+                    <ProgressIndicator
+                      className={cn(
+                        featuredJob.status === "failed"
+                          ? "bg-[#D92D20]"
+                          : "bg-[#3782FF]",
+                      )}
+                    />
+                  </ProgressTrack>
+                </Progress>
 
-                  <div className="grid grid-cols-4 items-center gap-2 pt-1 max-[640px]:grid-cols-2 max-[640px]:gap-3">
-                    {PIPELINE_STAGES.map((stage, idx) => {
-                      const st = stageState(featuredJob, stage.key);
-                      const prevDone =
-                        idx > 0 &&
-                        stageState(
-                          featuredJob,
-                          PIPELINE_STAGES[idx - 1].key,
-                        ) === "done";
-                      return (
-                        <div
-                          key={stage.key}
-                          className="flex min-w-0 items-center gap-2"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            {st === "done" ? (
-                              <CheckCircle2
-                                size={14}
-                                className="shrink-0 text-[#00C352]"
-                                aria-hidden="true"
-                              />
-                            ) : st === "active" ? (
-                              <Loader2
-                                size={14}
-                                className="shrink-0 animate-spin text-[#3782FF]"
-                                aria-hidden="true"
-                              />
-                            ) : st === "failed" ? (
-                              <AlertTriangle
-                                size={14}
-                                className="shrink-0 text-[#D92D20]"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <span
-                                className={cn(
-                                  "size-2 shrink-0 rounded-full",
-                                  prevDone ? "bg-[#3782FF]/40" : "bg-[#D1D5DB]",
-                                )}
-                                aria-hidden="true"
-                              />
-                            )}
+                <div className="grid grid-cols-4 items-center gap-2 pt-0.5 max-[640px]:grid-cols-2 max-[640px]:gap-3">
+                  {PIPELINE_STAGES.map((stage, idx) => {
+                    const st = stageState(featuredJob, stage.key);
+                    const prevDone =
+                      idx > 0 &&
+                      stageState(featuredJob, PIPELINE_STAGES[idx - 1].key) ===
+                        "done";
+                    return (
+                      <div
+                        key={stage.key}
+                        className="flex min-w-0 items-center gap-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {st === "done" ? (
+                            <CheckCircle2
+                              size={14}
+                              className="shrink-0 text-[#00C352]"
+                              aria-hidden="true"
+                            />
+                          ) : st === "active" ? (
+                            <Loader2
+                              size={14}
+                              className="shrink-0 animate-spin text-[#3782FF]"
+                              aria-hidden="true"
+                            />
+                          ) : st === "failed" ? (
+                            <AlertTriangle
+                              size={14}
+                              className="shrink-0 text-[#D92D20]"
+                              aria-hidden="true"
+                            />
+                          ) : (
                             <span
                               className={cn(
-                                "truncate text-[12.5px]",
-                                st === "done"
-                                  ? "font-medium text-[#0F0F10]"
-                                  : st === "active"
-                                    ? "font-semibold text-[#1B5FD6]"
-                                    : st === "failed"
-                                      ? "font-semibold text-[#B42318]"
-                                      : "text-[#6B7280]",
-                              )}
-                            >
-                              {stage.label}
-                            </span>
-                          </div>
-                          {idx < PIPELINE_STAGES.length - 1 && (
-                            <div
-                              className={cn(
-                                "h-px flex-1 max-[640px]:hidden",
-                                st === "done" ? "bg-[#9BE8BA]" : "bg-[#ECEEF2]",
+                                "size-2 shrink-0 rounded-full",
+                                prevDone ? "bg-[#3782FF]/40" : "bg-[#D1D5DB]",
                               )}
                               aria-hidden="true"
                             />
                           )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {featuredJob.error && (
-                    <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[12px] break-words whitespace-pre-wrap text-[#B42318]">
-                      {featuredJob.error}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <CheckCircle2
-                      size={15}
-                      className="shrink-0 text-[#00C352]"
-                      aria-hidden="true"
-                    />
-                    <span className="text-[13.5px] font-semibold text-[#0F0F10]">
-                      {formatJobTypeLabel(featuredJob.type)}
-                    </span>
-                    <Badge variant="success">
-                      {localizeJobStatus(featuredJob.status)}
-                    </Badge>
-                    {featuredJob.totalPages !== undefined && (
-                      <span className="font-mono text-[12px] tabular-nums text-[#4B5563]">
-                        {featuredJob.completedPages ?? 0} /{" "}
-                        {featuredJob.totalPages} 篇文档
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3 font-mono text-[12px] tabular-nums text-[#6B7280]">
-                    <span>
-                      完成于 {formatRelativeTime(featuredJob.updatedAt)}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {historyJobs.length > 0 && (
-                <Collapsible
-                  open={historyOpen}
-                  onOpenChange={setHistoryOpen}
-                  className="rounded-xl border-[#EAECEF] bg-white"
-                >
-                  <CollapsibleTrigger className="justify-between bg-[#FAFAFB] px-4 py-2.5 text-[12.5px] font-medium text-[#4B5563]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <ChevronRight
-                        size={14}
-                        className={cn(
-                          "text-[#6B7280] transition-transform duration-150",
-                          historyOpen && "rotate-90",
-                        )}
-                        aria-hidden="true"
-                      />
-                      历史编译记录
-                      <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                        ({historyJobs.length})
-                      </span>
-                    </span>
-                    <span className="font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
-                      {historyOpen ? "收起" : "展开查看"}
-                    </span>
-                  </CollapsibleTrigger>
-                  <CollapsiblePanel className="p-0">
-                    <div className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-[11.5px] font-medium text-[#6B7280] max-[640px]:grid-cols-[1fr_84px_88px]">
-                      <span>任务类型</span>
-                      <span>状态</span>
-                      <span className="max-[640px]:hidden">产出规模</span>
-                      <span className="text-right">完成时间</span>
-                    </div>
-                    <div className="divide-y divide-[#ECEEF2]">
-                      {(showAllHistory
-                        ? historyJobs
-                        : historyJobs.slice(0, 8)
-                      ).map((job) => {
-                        const canInspect = Boolean(
-                          job.status === "failed" || job.error,
-                        );
-                        const isExpanded = expandedJobIds.has(job.id);
-                        const stepLabel = localizeJobStep(
-                          job.currentStep ?? job.message,
-                          job.status,
-                        );
-
-                        if (!canInspect) {
-                          return (
-                            <div
-                              key={job.id}
-                              className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]"
-                            >
-                              <div className="truncate font-medium text-[#0F0F10]">
-                                {formatJobTypeLabel(job.type)}
-                              </div>
-                              <div>
-                                <Badge
-                                  variant={
-                                    job.status === "complete"
-                                      ? "success"
-                                      : "warning"
-                                  }
-                                >
-                                  {localizeJobStatus(job.status)}
-                                </Badge>
-                              </div>
-                              <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
-                                {job.totalPages !== undefined
-                                  ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
-                                  : `${Math.round(job.progress)}%`}
-                              </div>
-                              <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
-                                {formatRelativeTime(job.updatedAt)}
-                              </div>
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <Collapsible
-                            key={job.id}
-                            open={isExpanded}
-                            onOpenChange={(next) =>
-                              toggleJobExpanded(job.id, next)
-                            }
-                            className="rounded-none border-0 bg-white"
+                          <span
+                            className={cn(
+                              "truncate text-[12.5px]",
+                              st === "done"
+                                ? "font-medium text-[#0F0F10]"
+                                : st === "active"
+                                  ? "font-semibold text-[#1B5FD6]"
+                                  : st === "failed"
+                                    ? "font-semibold text-[#B42318]"
+                                    : "text-[#6B7280]",
+                            )}
                           >
-                            <CollapsibleTrigger className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-4 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[640px]:grid-cols-[1fr_84px_88px]">
-                              <div className="flex min-w-0 items-center gap-1.5 font-medium text-[#0F0F10]">
-                                <ChevronRight
-                                  size={13}
-                                  className={cn(
-                                    "shrink-0 text-[#6B7280] transition-transform duration-150",
-                                    isExpanded && "rotate-90",
-                                  )}
+                            {stage.label}
+                          </span>
+                        </div>
+                        {idx < PIPELINE_STAGES.length - 1 && (
+                          <div
+                            className={cn(
+                              "h-px flex-1 max-[640px]:hidden",
+                              st === "done" ? "bg-[#9BE8BA]" : "bg-[#ECEEF2]",
+                            )}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {featuredJob.error && (
+                  <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[12px] break-words whitespace-pre-wrap text-[#B42318]">
+                    {featuredJob.error}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {historyOpen && jobs.length > 0 && (
+              <section className="border-b border-[#EAECEF] bg-[#FAFAFB]/60">
+                <div className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]">
+                  <span>任务类型</span>
+                  <span>状态</span>
+                  <span className="max-[640px]:hidden">变更结果</span>
+                  <span className="text-right">完成时间</span>
+                </div>
+                <div className="divide-y divide-[#ECEEF2]">
+                  {(showAllHistory ? jobs : jobs.slice(0, 8)).map((job) => {
+                    const canInspect = Boolean(
+                      job.status === "failed" || job.error,
+                    );
+                    const isExpanded = expandedJobIds.has(job.id);
+                    const stepLabel = localizeJobStep(
+                      job.currentStep ?? job.message,
+                      job.status,
+                    );
+
+                    if (!canInspect) {
+                      return (
+                        <div
+                          key={job.id}
+                          className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 bg-white px-6 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]"
+                        >
+                          <div className="truncate font-medium text-[#0F0F10]">
+                            {formatJobTypeLabel(job.type)}
+                          </div>
+                          <div>
+                            {job.status === "complete" ? (
+                              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] text-[#4B5563]">
+                                <span
+                                  className="size-1.5 rounded-full bg-[#00C352]"
                                   aria-hidden="true"
                                 />
-                                <span className="truncate">
-                                  {formatJobTypeLabel(job.type)}
-                                </span>
-                              </div>
-                              <div>
-                                <Badge variant="destructive">
-                                  {localizeJobStatus(job.status)}
-                                </Badge>
-                              </div>
-                              <div className="font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
-                                {job.totalPages !== undefined
-                                  ? `${job.completedPages ?? 0} / ${job.totalPages} 篇`
-                                  : `${Math.round(job.progress)}%`}
-                              </div>
-                              <div className="text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
-                                {formatRelativeTime(job.updatedAt)}
-                              </div>
-                            </CollapsibleTrigger>
-                            <CollapsiblePanel className="border-t border-[#ECEEF2] bg-[#FAFAFB] px-4 py-3">
-                              <div className="flex flex-col gap-2 text-[12px]">
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#4B5563]">
-                                  <span>
-                                    任务 ID：
-                                    <code className="font-mono text-[11.5px] text-[#0F0F10]">
-                                      {job.id}
-                                    </code>
-                                  </span>
-                                  {stepLabel && (
-                                    <span>失败阶段：{stepLabel}</span>
-                                  )}
-                                </div>
-                                <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[11.5px] break-words whitespace-pre-wrap text-[#B42318]">
-                                  {job.error ||
-                                    job.message ||
-                                    "未记录详细错误信息"}
-                                </div>
-                              </div>
-                            </CollapsiblePanel>
-                          </Collapsible>
-                        );
-                      })}
-                    </div>
-                    {historyJobs.length > 8 && (
-                      <div className="border-t border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-center">
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => setShowAllHistory((prev) => !prev)}
-                        >
-                          {showAllHistory
-                            ? "收起历史记录"
-                            : `展开全部 ${historyJobs.length} 条记录`}
-                        </Button>
-                      </div>
-                    )}
-                  </CollapsiblePanel>
-                </Collapsible>
-              )}
-            </section>
+                                {localizeJobStatus(job.status)}
+                              </span>
+                            ) : (
+                              <Badge variant="accent">
+                                {localizeJobStatus(job.status)}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="whitespace-nowrap font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
+                            {formatJobResultLabel(job)}
+                          </div>
+                          <div className="whitespace-nowrap text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
+                            {formatRelativeTime(job.updatedAt)}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <Collapsible
+                        key={job.id}
+                        open={isExpanded}
+                        onOpenChange={(next) => toggleJobExpanded(job.id, next)}
+                        className="rounded-none border-0 bg-white"
+                      >
+                        <CollapsibleTrigger className="grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-6 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]">
+                          <div className="flex min-w-0 items-center gap-1.5 font-medium text-[#0F0F10]">
+                            <ChevronRight
+                              size={13}
+                              className={cn(
+                                "shrink-0 text-[#6B7280] transition-transform duration-150",
+                                isExpanded && "rotate-90",
+                              )}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">
+                              {formatJobTypeLabel(job.type)}
+                            </span>
+                          </div>
+                          <div>
+                            <Badge variant="destructive">
+                              {localizeJobStatus(job.status)}
+                            </Badge>
+                          </div>
+                          <div className="whitespace-nowrap font-mono text-[12px] tabular-nums text-[#4B5563] max-[640px]:hidden">
+                            {formatJobResultLabel(job)}
+                          </div>
+                          <div className="whitespace-nowrap text-right font-mono text-[12px] tabular-nums text-[#6B7280]">
+                            {formatRelativeTime(job.updatedAt)}
+                          </div>
+                        </CollapsibleTrigger>
+                        <CollapsiblePanel className="border-t border-[#ECEEF2] bg-[#FAFAFB] px-6 py-3 max-[860px]:px-4">
+                          <div className="flex flex-col gap-2 text-[12px]">
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#4B5563]">
+                              <span>
+                                任务 ID：
+                                <code className="font-mono text-[11.5px] text-[#0F0F10]">
+                                  {job.id}
+                                </code>
+                              </span>
+                              {stepLabel && <span>失败阶段：{stepLabel}</span>}
+                            </div>
+                            <div className="rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 font-mono text-[11.5px] break-words whitespace-pre-wrap text-[#B42318]">
+                              {job.error || job.message || "未记录详细错误信息"}
+                            </div>
+                          </div>
+                        </CollapsiblePanel>
+                      </Collapsible>
+                    );
+                  })}
+                </div>
+                {jobs.length > 8 && (
+                  <div className="border-t border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-center max-[860px]:px-4">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setShowAllHistory((prev) => !prev)}
+                    >
+                      {showAllHistory
+                        ? "收起历史记录"
+                        : `展开全部 ${jobs.length} 条记录`}
+                    </Button>
+                  </div>
+                )}
+              </section>
+            )}
 
             <KbFeedbackQueue
               config={config}
@@ -1811,21 +1840,98 @@ export function SourcesJobsView({
               onNotify={onNotify}
             />
 
-            <section className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="m-0 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                      溯源漂移与文档核验
-                    </h2>
-                    <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-                      {pageHealthRows.length} 篇文档 · {totalClaimsCount} 条声明
-                      · {healthCounts.unverified} 篇待核验
-                    </span>
-                  </div>
-                  <p className="m-0 mt-0.5 text-[12.5px] text-[#6B7280]">
-                    集中排查上游变更引起的溯源漂移与未人工核验草稿，点击任意行直达文档溯源面板。
-                  </p>
+            {issues.length > 0 && (
+              <section className="border-b border-[#F3E2B8] bg-[#FFFDF7]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F3E2B8]/70 bg-[#FFF7E6] px-6 py-2 text-[12px] font-medium text-[#9A4A00] max-[860px]:px-4">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    来源变更提醒 ({issues.length})
+                  </span>
+                  {canRunCompile && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="h-6 border-[#F3D18A] bg-white text-[#9A4A00] hover:bg-[#FFF7E6]"
+                      disabled={compilingMode !== null || activeJobs.length > 0}
+                      onClick={() => void handleCompile("incremental")}
+                    >
+                      <Play size={11} aria-hidden="true" />
+                      增量重编修复
+                    </Button>
+                  )}
+                </div>
+                <div className="divide-y divide-[#F3E2B8]/60">
+                  {issues.map((issue) => {
+                    const docTitle =
+                      pageTitleMap.get(normalizeWikiPath(issue.page)) ??
+                      issue.page;
+                    return (
+                      <div
+                        key={`${issue.page}:${issue.claimId}:${issue.kind}`}
+                        className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 max-[860px]:px-4"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <Badge
+                            variant={
+                              issue.kind === "unresolved"
+                                ? "destructive"
+                                : "warning"
+                            }
+                          >
+                            {issue.kind === "unresolved" ? (
+                              <ShieldAlert size={11} aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle size={11} aria-hidden="true" />
+                            )}
+                            {issue.kind === "unresolved"
+                              ? "引用失效"
+                              : "来源已变更"}
+                          </Badge>
+                          <span className="text-[13px] font-medium text-[#0F0F10]">
+                            {docTitle}
+                          </span>
+                          {issue.resources.map((res) => {
+                            const resolved = resolveSourceReference(
+                              res,
+                              sourceMap,
+                            );
+                            return (
+                              <span
+                                key={res}
+                                className="rounded border border-[#EAECEF] bg-white px-1.5 py-0.5 text-[11.5px] text-[#4B5563]"
+                              >
+                                {resolved.name}
+                                {resolved.detail ? ` · ${resolved.detail}` : ""}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          className="bg-white"
+                          onClick={() => navigateToWiki(issue.page, true)}
+                        >
+                          <ExternalLink size={12} aria-hidden="true" />
+                          去排查
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <section className="flex flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-6 py-3 max-[860px]:px-4">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                    文档质量
+                  </h2>
+                  <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                    {pageHealthRows.length} 篇文档 · {totalClaimsCount} 条依据
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -1844,8 +1950,8 @@ export function SourcesJobsView({
                     }}
                   >
                     <SelectTrigger
-                      aria-label="按核验与漂移状态筛选文档"
-                      className="h-7 w-[156px] bg-white text-[12.5px]"
+                      aria-label="按状态筛选文档"
+                      className="h-7 w-[136px] bg-white text-[12.5px]"
                     >
                       <SelectValue />
                     </SelectTrigger>
@@ -1871,222 +1977,151 @@ export function SourcesJobsView({
                 </div>
               </div>
 
-              {issues.length > 0 && (
-                <div className="overflow-hidden rounded-xl border border-[#FCD99B] bg-[#FFFDF7]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#FCD99B]/60 bg-[#FFF7E6] px-4 py-2 text-[12px] font-semibold text-[#9A4A00]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <AlertTriangle size={13} aria-hidden="true" />
-                      待复核漂移告警 ({issues.length})
-                    </span>
-                    <div className="flex items-center gap-2 font-normal">
-                      <span>建议增量重编或进入文档溯源栏人工确认</span>
-                      {canRunCompile && (
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          className="h-6 border-[#FCD99B] bg-white text-[#9A4A00] hover:bg-[#FFF7E6]"
-                          disabled={
-                            compilingMode !== null || activeJobs.length > 0
-                          }
-                          onClick={() => void handleCompile("incremental")}
-                        >
-                          <Play size={11} aria-hidden="true" />
-                          增量重编修复
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="divide-y divide-[#FCD99B]/40">
-                    {issues.map((issue) => {
-                      const docTitle =
-                        pageTitleMap.get(normalizeWikiPath(issue.page)) ??
-                        issue.page;
-                      return (
-                        <div
-                          key={`${issue.page}:${issue.claimId}:${issue.kind}`}
-                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                        >
-                          <div className="flex min-w-0 flex-col gap-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Badge
-                                variant={
-                                  issue.kind === "unresolved"
-                                    ? "destructive"
-                                    : "warning"
-                                }
-                              >
-                                {issue.kind === "unresolved" ? (
-                                  <ShieldAlert size={11} aria-hidden="true" />
-                                ) : (
-                                  <AlertTriangle size={11} aria-hidden="true" />
-                                )}
-                                {issue.kind === "unresolved"
-                                  ? "引用失效"
-                                  : "来源已更新"}
-                              </Badge>
-                              <span className="text-[13px] font-semibold text-[#0F0F10]">
-                                {docTitle}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[#6B7280]">
-                              <span>涉及资料：</span>
-                              {issue.resources.map((res) => {
-                                const resolved = resolveSourceReference(
-                                  res,
-                                  sourceMap,
-                                );
-                                return (
-                                  <span
-                                    key={res}
-                                    className="rounded border border-[#EAECEF] bg-white px-1.5 py-0.5 text-[11.5px] font-medium text-[#0F0F10]"
-                                  >
-                                    {resolved.name}
-                                    {resolved.detail
-                                      ? ` · ${resolved.detail}`
-                                      : ""}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            className="bg-white"
-                            onClick={() => navigateToWiki(issue.page, true)}
-                          >
-                            <ExternalLink size={12} aria-hidden="true" />
-                            打开文档排查
-                          </Button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="overflow-hidden rounded-xl border border-[#EAECEF] bg-white">
-                {loading && claimsData === null && pages.length === 0 ? (
-                  <div className="divide-y divide-[#ECEEF2] px-4">
-                    {["c1", "c2", "c3"].map((id) => (
-                      <div
-                        key={id}
-                        className="flex items-center justify-between gap-4 py-3.5"
-                      >
-                        <div className="flex flex-col gap-1.5">
-                          <Skeleton className="h-4 w-44" />
-                          <Skeleton className="h-3 w-28" />
-                        </div>
-                        <Skeleton className="h-4 w-20" />
-                      </div>
-                    ))}
-                  </div>
-                ) : pageHealthRows.length === 0 ? (
-                  <div className="px-6 py-10 text-center text-[13px] text-[#6B7280]">
-                    当前尚未生成知识文档与溯源记录。接入资料并运行编译后，此处将自动追踪每篇文档的漂移与核验状态。
-                  </div>
-                ) : filteredHealthRows.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 px-6 py-9 text-center text-[13px] text-[#6B7280]">
-                    <span>当前筛选状态下暂无文档。</span>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => setHealthFilter("all")}
+              {loading && claimsData === null && pages.length === 0 ? (
+                <div className="divide-y divide-[#ECEEF2] px-6 max-[860px]:px-4">
+                  {["c1", "c2", "c3"].map((id) => (
+                    <div
+                      key={id}
+                      className="flex items-center justify-between gap-4 py-3.5"
                     >
-                      查看全部 {pageHealthRows.length} 篇文档
-                    </Button>
-                  </div>
-                ) : (
-                  <Table>
-                    <TableHeader className="bg-[#FAFAFB]">
-                      <TableRow className="hover:bg-[#FAFAFB]">
-                        <TableHead className="px-4">知识文档</TableHead>
-                        <TableHead className="w-[100px]">溯源声明</TableHead>
-                        <TableHead className="w-[100px]">关联资料</TableHead>
-                        <TableHead className="w-[152px]">核验状态</TableHead>
-                        <TableHead className="w-[104px] px-4 text-right">
-                          操作
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {filteredHealthRows.map((row) => (
-                        <TableRow
-                          key={row.path}
-                          tabIndex={0}
-                          onClick={() => navigateToWiki(row.path, true)}
-                          onKeyDown={(e) => {
-                            if (e.target !== e.currentTarget) return;
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              navigateToWiki(row.path, true);
-                            }
-                          }}
-                          className="cursor-pointer border-[#ECEEF2] outline-none hover:bg-[#F8FAFC] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
-                        >
-                          <TableCell className="px-4">
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <FileText
-                                size={14}
-                                className="shrink-0 text-[#3782FF]"
-                                aria-hidden="true"
-                              />
-                              <div className="min-w-0">
-                                <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
-                                  {row.title}
-                                </div>
-                                <div className="truncate font-mono text-[11px] text-[#9CA3AF]">
-                                  {row.path}
-                                </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Skeleton className="h-4 w-44" />
+                        <Skeleton className="h-3 w-28" />
+                      </div>
+                      <Skeleton className="h-4 w-20" />
+                    </div>
+                  ))}
+                </div>
+              ) : pageHealthRows.length === 0 ? (
+                <div className="px-6 py-12 text-center text-[13px] text-[#6B7280]">
+                  尚未生成知识文档。接入资料并执行编译后，此处将展示每篇文档的引用依据与确认状态。
+                </div>
+              ) : filteredHealthRows.length === 0 ? (
+                <div className="flex flex-col items-center gap-2 px-6 py-10 text-center text-[13px] text-[#6B7280]">
+                  <span>当前筛选条件下暂无文档。</span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setHealthFilter("all")}
+                  >
+                    查看全部 {pageHealthRows.length} 篇文档
+                  </Button>
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader className="bg-[#FAFAFB]">
+                    <TableRow className="border-[#EAECEF] hover:bg-[#FAFAFB]">
+                      <TableHead className="pl-6">文档</TableHead>
+                      <TableHead className="w-[104px] whitespace-nowrap">
+                        引用依据
+                      </TableHead>
+                      <TableHead className="w-[104px] whitespace-nowrap">
+                        关联资料
+                      </TableHead>
+                      <TableHead className="w-[148px] whitespace-nowrap">
+                        状态
+                      </TableHead>
+                      <TableHead className="w-[96px] pr-6 text-right whitespace-nowrap">
+                        操作
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredHealthRows.map((row) => (
+                      <TableRow
+                        key={row.path}
+                        tabIndex={0}
+                        onClick={() => navigateToWiki(row.path, true)}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            navigateToWiki(row.path, true);
+                          }
+                        }}
+                        className="cursor-pointer border-[#ECEEF2] outline-none hover:bg-[#F8FAFC] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
+                      >
+                        <TableCell className="pl-6">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <FileText
+                              size={14}
+                              className="shrink-0 text-[#9CA3AF]"
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                                {row.title}
+                              </div>
+                              <div className="truncate font-mono text-[11px] text-[#9CA3AF]">
+                                {row.path}
                               </div>
                             </div>
-                          </TableCell>
-                          <TableCell className="font-mono text-[12.5px] tabular-nums text-[#0F0F10]">
-                            {row.claimCount > 0 ? `${row.claimCount} 条` : "—"}
-                          </TableCell>
-                          <TableCell className="font-mono text-[12.5px] tabular-nums text-[#4B5563]">
-                            {row.sourceCount > 0
-                              ? `${row.sourceCount} 份`
-                              : "—"}
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {row.issueCount > 0 ? (
-                                <Badge variant="warning">
-                                  {row.issueCount} 项漂移
-                                </Badge>
-                              ) : row.verified ? (
-                                <Badge variant="success">已人工核验</Badge>
-                              ) : (
-                                <Badge variant="secondary">待核验草稿</Badge>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell
-                            className="px-4 text-right"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                          </div>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap font-mono text-[12.5px] tabular-nums text-[#0F0F10]">
+                          {row.claimCount > 0 ? `${row.claimCount} 条` : "—"}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap font-mono text-[12.5px] tabular-nums text-[#4B5563]">
+                          {row.sourceCount > 0 ? `${row.sourceCount} 份` : "—"}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {row.issueCount > 0 ? (
+                            <Badge variant="warning">
+                              来源已变更 ({row.issueCount})
+                            </Badge>
+                          ) : row.verified ? (
+                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] text-[#4B5563]">
+                              <span
+                                className="size-1.5 rounded-full bg-[#00C352]"
+                                aria-hidden="true"
+                              />
+                              已确认
+                            </span>
+                          ) : (
+                            <Badge variant="warning">待确认</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell
+                          className="pr-6 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {row.issueCount > 0 ? (
                             <Button
                               variant="ghost"
                               size="xs"
-                              className="h-7 px-2 text-[#1B5FD6] hover:bg-[#E6F0FF]"
+                              className="h-7 px-2 font-medium text-[#9A4A00] hover:bg-[#FFF7E6]"
                               onClick={() => navigateToWiki(row.path, true)}
                             >
-                              {row.issueCount > 0
-                                ? "去排查"
-                                : row.verified
-                                  ? "查看溯源"
-                                  : "去核验"}
+                              去排查
                               <ArrowRight size={12} aria-hidden="true" />
                             </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                )}
-              </div>
+                          ) : row.verified ? (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="h-7 px-2 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+                              onClick={() => navigateToWiki(row.path, true)}
+                            >
+                              查看
+                              <ArrowRight size={12} aria-hidden="true" />
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              className="h-7 px-2 text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+                              onClick={() => navigateToWiki(row.path, true)}
+                            >
+                              去确认
+                              <ArrowRight size={12} aria-hidden="true" />
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </section>
           </div>
         </ScrollArea>
@@ -2195,7 +2230,7 @@ export function SourcesJobsView({
 
               <div className="flex items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2.5">
                 <span className="text-[12.5px] font-medium text-[#0F0F10]">
-                  强制重编（覆盖已人工校验或未变更的页面）
+                  强制重编（覆盖已确认或未变更的文档）
                 </span>
                 <Switch
                   size="sm"
@@ -2266,14 +2301,9 @@ export function SourcesJobsView({
           title="资料接入"
           count={sources.length}
           meta={
-            <div className="flex items-center gap-2">
-              <span className="truncate text-[12px] text-[#6B7280]">
-                {kb.name} · 本地上传、网页抓取与外部平台自动同步
-              </span>
-              {!canWriteSource && !canManageSync && (
-                <Badge variant="secondary">只读视图</Badge>
-              )}
-            </div>
+            !canWriteSource && !canManageSync ? (
+              <Badge variant="secondary">只读视图</Badge>
+            ) : undefined
           }
           actions={
             <>
@@ -2293,7 +2323,7 @@ export function SourcesJobsView({
                   aria-hidden="true"
                 />
               </Button>
-              {canManageSync && (
+              {canManageSync && !isEmptyKb && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -2303,7 +2333,7 @@ export function SourcesJobsView({
                   连接外部平台
                 </Button>
               )}
-              {canWriteSource && (
+              {canWriteSource && !isEmptyKb && (
                 <Button size="sm" onClick={() => setAddDialogOpen(true)}>
                   <Plus size={14} aria-hidden="true" />
                   添加资料
@@ -2434,125 +2464,64 @@ export function SourcesJobsView({
             </div>
           ) : isEmptyKb ? (
             canWriteSource || canManageSync ? (
-              <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-6 py-9 max-[860px]:px-4">
-                <div>
-                  <h2 className="m-0 text-[15px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                    为「{kb.name}」接入首批资料
-                  </h2>
-                  <p className="m-0 mt-1 text-[12.5px] text-[#6B7280]">
-                    直接上传本地文件或抓取网页，或连接代码仓库与团队文档平台按计划自动增量同步。
-                  </p>
+              <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-6 py-10 max-[860px]:px-4">
+                {canWriteSource ? (
+                  renderUploadDropZone(true)
+                ) : (
+                  <div className="rounded-xl border border-dashed border-[#EAECEF] bg-[#FAFAFB] px-6 py-9 text-center text-[13px] text-[#6B7280]">
+                    当前账号无上传本地资料权限。
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3">
+                  <div
+                    className="h-px flex-1 bg-[#EAECEF]"
+                    aria-hidden="true"
+                  />
+                  <span className="shrink-0 text-[12px] text-[#6B7280]">
+                    或连接外部平台自动同步
+                  </span>
+                  <div
+                    className="h-px flex-1 bg-[#EAECEF]"
+                    aria-hidden="true"
+                  />
                 </div>
 
-                <div className="grid grid-cols-2 gap-5 max-[860px]:grid-cols-1">
-                  <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#EAECEF] bg-white p-5">
-                    <div className="flex flex-col gap-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[13.5px] font-semibold text-[#0F0F10]">
-                          上传本地文件与网页
-                        </span>
-                        {canWriteSource && (
-                          <div className="flex items-center gap-1">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 px-2 text-[11.5px] text-[#4B5563]"
-                              onClick={() => {
-                                setAddTab("paste");
-                                setAddDialogOpen(true);
-                              }}
-                            >
-                              粘贴 Markdown
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 px-2 text-[11.5px] text-[#4B5563]"
-                              onClick={() => {
-                                setAddTab("url");
-                                setAddDialogOpen(true);
-                              }}
-                            >
-                              抓取网页
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                      {canWriteSource ? (
-                        uploadDropZone
-                      ) : (
-                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFAFB] px-5 py-10 text-center text-[12.5px] text-[#6B7280]">
-                          当前账号无上传本地资料权限。
-                        </div>
+                <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                  {onboardingPlatforms.map((platform) => (
+                    <button
+                      key={platform.id}
+                      type="button"
+                      disabled={!canManageSync}
+                      onClick={() => openSyncWizard(platform.id)}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                        effectiveFocusSync
+                          ? "border-[#B8D4FF] bg-[#F8FBFF] hover:border-[#3782FF]/60 hover:bg-[#F0F6FF]"
+                          : "border-[#EAECEF] bg-white hover:border-[#C7D2E2] hover:bg-[#FAFAFB]",
                       )}
-                    </div>
-                  </div>
-
-                  <div
-                    className={cn(
-                      "flex flex-col justify-between gap-4 rounded-xl border p-5",
-                      effectiveFocusSync
-                        ? "border-[#B8D4FF] bg-[#F8FBFF]"
-                        : "border-[#EAECEF] bg-white",
-                    )}
-                  >
-                    <div className="flex flex-col gap-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <div className="text-[13.5px] font-semibold text-[#0F0F10]">
-                            连接外部平台自动同步
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <PlatformBrandEmblem
+                          pluginId={platform.id}
+                          category={platform.category}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-[#0F0F10]">
+                            {platform.title}
                           </div>
-                          <p className="m-0 mt-0.5 text-[12px] text-[#6B7280]">
-                            凭据加密托管，定时增量拉取并自动触发编译更新。
-                          </p>
+                          <div className="text-[12px] whitespace-nowrap text-[#6B7280]">
+                            {platform.subtitle}
+                          </div>
                         </div>
                       </div>
-
-                      <div className="grid grid-cols-1 gap-2">
-                        {onboardingPlatforms.map((platform) => (
-                          <button
-                            key={platform.id}
-                            type="button"
-                            disabled={!canManageSync}
-                            onClick={() => openSyncWizard(platform.id)}
-                            className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2.5 text-left transition-colors hover:border-[#C7D2E2] hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <PlatformBrandEmblem
-                                pluginId={platform.id}
-                                category={platform.category}
-                              />
-                              <div className="min-w-0">
-                                <div className="truncate text-[13px] font-medium text-[#0F0F10]">
-                                  {platform.title}
-                                </div>
-                                <div className="truncate text-[11.5px] text-[#6B7280]">
-                                  {platform.subtitle}
-                                </div>
-                              </div>
-                            </div>
-                            <ArrowRight
-                              size={13}
-                              className="shrink-0 text-[#9CA3AF]"
-                              aria-hidden="true"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {canManageSync && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="w-full bg-white"
-                        onClick={() => openSyncWizard(null)}
-                      >
-                        <Plug size={13} aria-hidden="true" />
-                        连接外部平台
-                      </Button>
-                    )}
-                  </div>
+                      <ArrowRight
+                        size={13}
+                        className="shrink-0 text-[#9CA3AF]"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ))}
                 </div>
               </div>
             ) : (
@@ -2667,7 +2636,7 @@ export function SourcesJobsView({
                       </Button>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                    <div className="flex items-center gap-2.5 whitespace-nowrap font-mono text-[11.5px] tabular-nums text-[#6B7280]">
                       {sources.length > 0 && (
                         <>
                           <span className="inline-flex items-center gap-1.5">
@@ -2680,11 +2649,11 @@ export function SourcesJobsView({
                               )}
                               aria-hidden="true"
                             />
-                            已就绪资料 {sourceStats.readyCount}/{sources.length}
+                            {sourceStats.readyCount}/{sources.length} 已就绪
                           </span>
                           {sourceStats.totalChars > 0 && (
                             <span className="max-[1080px]:hidden">
-                              {formatCompactCharCount(sourceStats.totalChars)}
+                              · {formatCompactCharCount(sourceStats.totalChars)}
                             </span>
                           )}
                         </>
@@ -2743,11 +2712,19 @@ export function SourcesJobsView({
                         )}
                       </TableHead>
                       <TableHead>资料名称</TableHead>
-                      <TableHead className="w-[104px]">来源渠道</TableHead>
-                      <TableHead className="w-[152px]">原文规模</TableHead>
-                      <TableHead className="w-[96px]">解析状态</TableHead>
-                      <TableHead className="w-[112px]">最近更新</TableHead>
-                      <TableHead className="w-[56px] pr-6 text-right">
+                      <TableHead className="w-[104px] whitespace-nowrap">
+                        来源渠道
+                      </TableHead>
+                      <TableHead className="w-[164px] min-w-[156px] whitespace-nowrap">
+                        原文规模
+                      </TableHead>
+                      <TableHead className="w-[96px] whitespace-nowrap">
+                        解析状态
+                      </TableHead>
+                      <TableHead className="w-[112px] whitespace-nowrap">
+                        最近更新
+                      </TableHead>
+                      <TableHead className="w-[56px] pr-6 text-right whitespace-nowrap">
                         操作
                       </TableHead>
                     </TableRow>
@@ -2797,7 +2774,7 @@ export function SourcesJobsView({
                             <div className="flex min-w-0 items-center gap-3">
                               <span
                                 className={cn(
-                                  "flex h-6 w-9 shrink-0 items-center justify-center rounded-md font-mono text-[10.5px] font-semibold",
+                                  "flex h-5 w-8 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold",
                                   formatMeta.bg,
                                   formatMeta.text,
                                 )}
@@ -2825,39 +2802,41 @@ export function SourcesJobsView({
                             </div>
                           </TableCell>
 
-                          <TableCell className="text-[12px] text-[#6B7280]">
+                          <TableCell className="whitespace-nowrap text-[12px] text-[#6B7280]">
                             {localizeSourceType(
                               getSourceConnectorProvider(src) || src.type,
                             )}
                           </TableCell>
 
-                          <TableCell className="font-mono text-[12px] tabular-nums text-[#4B5563]">
-                            {chunkCount > 0 ? (
+                          <TableCell className="whitespace-nowrap font-mono text-[12px] tabular-nums text-[#4B5563]">
+                            {charCount > 0 && chunkCount > 0 ? (
                               <span>
                                 <strong className="font-medium text-[#0F0F10]">
-                                  {chunkCount}
-                                </strong>{" "}
-                                段原文
-                                {charCount > 0
-                                  ? ` · ${formatCompactCharCount(charCount)}`
-                                  : ""}
+                                  {formatCompactCharCount(charCount)}
+                                </strong>
+                                {" · "}
+                                {chunkCount} 段
                               </span>
                             ) : charCount > 0 ? (
-                              <span>{formatCompactCharCount(charCount)}</span>
+                              <strong className="font-medium text-[#0F0F10]">
+                                {formatCompactCharCount(charCount)}
+                              </strong>
+                            ) : chunkCount > 0 ? (
+                              <span>{chunkCount} 段</span>
                             ) : (
                               <span className="text-[#9CA3AF]">—</span>
                             )}
                           </TableCell>
 
-                          <TableCell>
+                          <TableCell className="whitespace-nowrap">
                             <span
                               className={cn(
-                                "inline-flex items-center gap-1.5 text-[12px] font-medium",
+                                "inline-flex items-center gap-1.5 whitespace-nowrap text-[12px]",
                                 src.status === "ready"
-                                  ? "text-[#007A33]"
+                                  ? "text-[#4B5563]"
                                   : src.status === "error"
-                                    ? "text-[#B42318]"
-                                    : "text-[#9A4A00]",
+                                    ? "font-medium text-[#B42318]"
+                                    : "font-medium text-[#9A4A00]",
                               )}
                             >
                               <span
@@ -2875,7 +2854,7 @@ export function SourcesJobsView({
                             </span>
                           </TableCell>
 
-                          <TableCell className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                          <TableCell className="whitespace-nowrap font-mono text-[12px] tabular-nums text-[#6B7280]">
                             {formatRelativeTime(
                               src.lastSyncedAt ?? src.updatedAt,
                             )}
@@ -2889,7 +2868,7 @@ export function SourcesJobsView({
                               <DropdownMenu>
                                 <DropdownMenuTrigger
                                   aria-label={`更多操作 ${src.name}`}
-                                  className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100"
+                                  className="text-[#9CA3AF] transition-colors hover:text-[#0F0F10] data-open:text-[#0F0F10]"
                                 >
                                   <MoreHorizontal
                                     size={15}
@@ -2985,8 +2964,7 @@ export function SourcesJobsView({
             <div className="flex flex-col gap-1">
               <DialogTitle>添加资料到「{kb.name}」</DialogTitle>
               <DialogDescription>
-                支持本地多格式文档解析、直接粘贴 Markdown
-                或抓取公开网页；代码仓与飞书知识空间可通过「连接外部平台」定时同步。
+                支持本地文档上传、粘贴 Markdown 或抓取公开网页。
               </DialogDescription>
             </div>
             <DialogClose
@@ -3027,7 +3005,7 @@ export function SourcesJobsView({
           </SegmentedControl>
 
           {addTab === "file" ? (
-            uploadDropZone
+            renderUploadDropZone(false)
           ) : addTab === "paste" ? (
             <form className="flex flex-col gap-3" onSubmit={handlePasteSubmit}>
               <Field name="pasteContent">

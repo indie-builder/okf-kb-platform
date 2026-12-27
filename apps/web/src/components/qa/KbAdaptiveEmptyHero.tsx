@@ -84,21 +84,32 @@ export function KbAdaptiveEmptyHero({
   const isCode = activeProfile === "code";
   const isDocs = activeProfile === "docs";
 
+  const customTitle = singleKbProfile?.qaConfig?.welcomeTitle?.trim();
+  const customSubtitle = singleKbProfile?.qaConfig?.welcomeSubtitle?.trim();
+
   const title =
-    singleKbProfile?.welcomeTitle ||
-    (isCode
-      ? "源码与架构级深度问答"
-      : isDocs
-        ? "业务规则与流程问答"
-        : "有什么可以帮你？");
+    customTitle ||
+    (singleKbProfile
+      ? isCode
+        ? `探索「${singleKbProfile.kbName}」代码与架构`
+        : `关于「${singleKbProfile.kbName}」，想了解什么？`
+      : isCode
+        ? "源码与架构级深度问答"
+        : isDocs
+          ? "业务规则与流程问答"
+          : "有什么可以帮你？");
 
   const subtitle =
-    singleKbProfile?.welcomeSubtitle ||
-    (isCode
-      ? "围绕代码架构、调用链路与源码符号精确解答，支持路径提权与架构图。"
-      : isDocs
-        ? "基于已编译文档与核验声明提供可溯源的业务规则和 SOP 解答。"
-        : "联合检索多个知识库，自动标注结论来源并识别跨库口径差异。");
+    customSubtitle ||
+    (singleKbProfile
+      ? isCode
+        ? "梳理调用链路、解析接口实现，并附带精确的源码位置与引用依据。"
+        : "基于知识库文档解答业务规则、操作流程与常见问题，并附带原文依据。"
+      : isCode
+        ? "围绕代码架构、调用链路与源码符号精确解答，支持路径定位与架构图。"
+        : isDocs
+          ? "基于已整理文档提供可溯源的业务规则与流程解答。"
+          : "联合检索多个知识库，自动标注结论来源并识别跨库口径差异。");
 
   const starters = (
     singleKbProfile && singleKbProfile.starterQuestions.length > 0
@@ -132,7 +143,7 @@ export function KbAdaptiveEmptyHero({
               {singleKbProfile.readiness.verifiedPageCount > 0 && (
                 <span
                   className="size-1.5 shrink-0 rounded-full bg-[#00C352]"
-                  title={`已校验 ${singleKbProfile.readiness.verifiedPageCount} 篇`}
+                  title={`已确认 ${singleKbProfile.readiness.verifiedPageCount} 篇`}
                   aria-hidden="true"
                 />
               )}
@@ -147,7 +158,7 @@ export function KbAdaptiveEmptyHero({
                 <>
                   <span className="text-[#D1D5DB]">·</span>
                   <span className="text-[#9A4A00]">
-                    {singleKbProfile.readiness.driftIssueCount} 处漂移待核验
+                    {singleKbProfile.readiness.driftIssueCount} 项待更新
                   </span>
                 </>
               )}

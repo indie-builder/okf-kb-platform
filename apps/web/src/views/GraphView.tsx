@@ -3,7 +3,6 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   BookOpen,
-  CheckCircle2,
   Maximize2,
   Moon,
   Network,
@@ -53,7 +52,6 @@ import {
 import { cn } from "@/lib/utils";
 import type { ApiConfig, KnowledgeBase, WikiGraph, WikiNode } from "@/types";
 import {
-  colorForType,
   hexToRgba,
   localizeOkfType,
   normalizeWikiPath,
@@ -109,6 +107,45 @@ const ENERGY_EPSILON = 0.02;
 const SETTLE_FRAME_LIMIT = 12;
 const DRAG_DEADZONE_PX = 3;
 const ALL_TYPES_VALUE = "__all__";
+const MAX_FIT_ZOOM = 1.05;
+
+const GRAPH_TYPE_PALETTE = [
+  "#3B82F6",
+  "#0D9488",
+  "#7C3AED",
+  "#D97706",
+  "#E11D48",
+  "#0284C7",
+  "#059669",
+  "#6366F1",
+] as const;
+
+const GRAPH_TYPE_COLORS: Record<string, string> = {
+  "orientation-guide": "#3B82F6",
+  overview: "#2563EB",
+  section: "#0D9488",
+  concept: "#7C3AED",
+  reference: "#D97706",
+  guide: "#059669",
+  architecture: "#6366F1",
+  runbook: "#E11D48",
+  tutorial: "#EA580C",
+  api: "#0284C7",
+};
+
+function graphColorForType(type: string, allTypes?: readonly string[]): string {
+  const known = GRAPH_TYPE_COLORS[type.trim().toLowerCase()];
+  if (known) return known;
+  if (allTypes) {
+    const idx = allTypes.indexOf(type);
+    if (idx >= 0) return GRAPH_TYPE_PALETTE[idx % GRAPH_TYPE_PALETTE.length];
+  }
+  let hash = 0;
+  for (let i = 0; i < type.length; i += 1) {
+    hash = (hash * 31 + type.charCodeAt(i)) >>> 0;
+  }
+  return GRAPH_TYPE_PALETTE[hash % GRAPH_TYPE_PALETTE.length];
+}
 
 function isAnchorNode(node: WikiNode): boolean {
   const lower = node.id.toLowerCase();
@@ -116,7 +153,7 @@ function isAnchorNode(node: WikiNode): boolean {
 }
 
 function computeNodeRadius(size: number, anchor: boolean): number {
-  return 7 + Math.min(9, (size || 0) / 520) + (anchor ? 4 : 0);
+  return 5.5 + Math.min(6, (size || 0) / 900) + (anchor ? 2.5 : 0);
 }
 
 export function GraphView({
@@ -137,7 +174,7 @@ export function GraphView({
   const [typeFilter, setTypeFilter] = useState(ALL_TYPES_VALUE);
   const [darkCanvas, setDarkCanvas] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [hubPanelOpen, setHubPanelOpen] = useState(true);
+  const [hubPanelOpen, setHubPanelOpen] = useState(false);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [orphansExpanded, setOrphansExpanded] = useState(false);
   const [hoveredNode, setHoveredNode] = useState<WikiNode | null>(null);
@@ -233,16 +270,6 @@ export function GraphView({
     [graph],
   );
 
-  const avgDegree = useMemo(() => {
-    if (!graph || graph.nodes.length === 0) return "0.0";
-    return ((graph.edges.length * 2) / graph.nodes.length).toFixed(1);
-  }, [graph]);
-
-  const maxHubDegree = useMemo(() => {
-    const first = hubNodes[0];
-    return first ? Math.max(1, first.links.length + first.backlinks.length) : 1;
-  }, [hubNodes]);
-
   const matchedNodes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return (graph?.nodes ?? []).filter((node) => {
@@ -298,7 +325,7 @@ export function GraphView({
             distSq = dx * dx + dy * dy;
           }
           const dist = Math.sqrt(distSq);
-          const repulse = (4800 / distSq) * alpha;
+          const repulse = (6800 / distSq) * alpha;
           const fx = (dx / dist) * repulse;
           const fy = (dy / dist) * repulse;
           a.vx -= fx;
@@ -306,9 +333,9 @@ export function GraphView({
           b.vx += fx;
           b.vy += fy;
 
-          const minDist = a.r + b.r + 60;
+          const minDist = a.r + b.r + 88;
           if (dist < minDist) {
-            const push = ((minDist - dist) / dist) * 0.42;
+            const push = ((minDist - dist) / dist) * 0.45;
             a.vx -= dx * push;
             a.vy -= dy * push;
             b.vx += dx * push;
@@ -321,8 +348,8 @@ export function GraphView({
         const dx = edge.target.x - edge.source.x;
         const dy = edge.target.y - edge.source.y;
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const ideal = 175;
-        const pull = (dist - ideal) * 0.048 * alpha;
+        const ideal = 210;
+        const pull = (dist - ideal) * 0.045 * alpha;
         const fx = (dx / dist) * pull;
         const fy = (dy / dist) * pull;
         edge.source.vx += fx;
@@ -644,10 +671,10 @@ export function GraphView({
       if (n.y - n.r < minY) minY = n.y - n.r;
       if (n.y + n.r > maxY) maxY = n.y + n.r;
     }
-    const spanX = Math.max(120, maxX - minX + 120);
-    const spanY = Math.max(120, maxY - minY + 120);
+    const spanX = Math.max(240, maxX - minX + 180);
+    const spanY = Math.max(200, maxY - minY + 180);
     const zoom = Math.min(
-      1.6,
+      MAX_FIT_ZOOM,
       Math.max(0.35, Math.min(width / spanX, height / spanY)),
     );
     cameraRef.current = {
@@ -663,11 +690,11 @@ export function GraphView({
       const goldenAngle = Math.PI * (3 - Math.sqrt(5));
       const nodes: SimNode[] = data.nodes.map((node, index) => {
         const anchor = isAnchorNode(node);
-        const radius = anchor ? 0 : 72 * Math.sqrt(index + 1);
+        const radius = anchor ? 0 : 95 * Math.sqrt(index + 1);
         const angle = index * goldenAngle;
         return {
           ...node,
-          color: colorForType(node.type, data.types),
+          color: graphColorForType(node.type, data.types),
           anchor,
           r: computeNodeRadius(node.size, anchor),
           x: Math.cos(angle) * radius,
@@ -944,16 +971,16 @@ export function GraphView({
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-semibold"
                 style={{
                   backgroundColor: hexToRgba(
-                    colorForType(selectedNode.type, graph?.types),
+                    graphColorForType(selectedNode.type, graph?.types),
                     0.12,
                   ),
-                  color: colorForType(selectedNode.type, graph?.types),
+                  color: graphColorForType(selectedNode.type, graph?.types),
                 }}
               >
                 <span
                   className="size-1.5 rounded-full"
                   style={{
-                    backgroundColor: colorForType(
+                    backgroundColor: graphColorForType(
                       selectedNode.type,
                       graph?.types,
                     ),
@@ -1120,15 +1147,15 @@ export function GraphView({
     <div className="flex h-full min-h-0 flex-col bg-white">
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
         <span className="text-[12px] font-semibold text-[#4B5563]">
-          图谱概览与枢纽
+          关联排行
         </span>
         <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
-          平均度 {avgDegree} · {graph.types.length} 类
+          {graph.nodes.length} 篇文档
         </span>
       </div>
 
-      <div className="border-b border-[#EAECEF] px-4 py-2.5">
-        {orphanNodes.length > 0 ? (
+      {orphanNodes.length > 0 && (
+        <div className="border-b border-[#EAECEF] px-4 py-2.5">
           <div className="flex flex-col gap-1.5 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#9A4A00]">
@@ -1161,72 +1188,41 @@ export function GraphView({
               ))}
             </div>
           </div>
-        ) : (
-          <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#007A33]">
-            <CheckCircle2
-              size={13}
-              className="text-[#00C352]"
-              aria-hidden="true"
-            />
-            <span>全图已连通 · 无孤立知识节点</span>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="px-3 py-3">
-          <div className="mb-2 flex items-center justify-between px-2">
-            <span className="text-[11.5px] font-semibold text-[#4B5563]">
-              核心知识枢纽排行
-            </span>
-            <span className="text-[11px] text-[#9CA3AF]">点击定位</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            {hubNodes.map((node) => {
-              const degree = node.links.length + node.backlinks.length;
-              const pct = Math.max(
-                8,
-                Math.round((degree / maxHubDegree) * 100),
-              );
-              return (
-                <Button
-                  key={node.id}
-                  variant="ghost"
-                  className="flex h-auto w-full flex-col items-stretch gap-1.5 rounded-lg px-2.5 py-2 text-left hover:bg-[#F8FAFC]"
-                  onClick={() => focusNode(node.id)}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="size-2 shrink-0 rounded-full"
-                        style={{
-                          backgroundColor: colorForType(node.type, graph.types),
-                        }}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate text-[13px] font-medium text-[#0F0F10]">
-                        {node.title}
-                      </span>
-                    </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#6B7280]">
-                      {degree} 关联
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 pl-4">
-                    <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#F1F2F4]">
-                      <div
-                        className="h-full rounded-full bg-[#3782FF]"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    <span className="shrink-0 text-[10.5px] font-normal text-[#9CA3AF]">
-                      {localizeOkfType(node.type)}
-                    </span>
-                  </div>
-                </Button>
-              );
-            })}
-          </div>
+        <div className="divide-y divide-[#EAECEF]">
+          {hubNodes.map((node) => {
+            const degree = node.links.length + node.backlinks.length;
+            return (
+              <Button
+                key={node.id}
+                variant="ghost"
+                className="flex h-auto w-full items-center justify-between gap-3 rounded-none px-4 py-2.5 text-left hover:bg-[#FAFAFB]"
+                onClick={() => focusNode(node.id)}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: graphColorForType(
+                        node.type,
+                        graph.types,
+                      ),
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-[13px] font-medium text-[#0F0F10]">
+                    {node.title}
+                  </span>
+                </div>
+                <span className="shrink-0 whitespace-nowrap font-mono text-[12px] tabular-nums text-[#6B7280]">
+                  {degree} 关联
+                </span>
+              </Button>
+            );
+          })}
         </div>
       </ScrollArea>
     </div>
@@ -1290,7 +1286,7 @@ export function GraphView({
 
           {graph.types.length > 0 && (
             <div
-              aria-label="按 OKF 类型筛选图谱"
+              aria-label="按文档类型筛选图谱"
               className={cn(
                 "absolute top-3.5 left-4 z-5 flex max-w-[calc(100%-2rem)] items-center gap-1 overflow-x-auto rounded-xl border p-1 backdrop-blur-sm",
                 darkCanvas
@@ -1339,7 +1335,7 @@ export function GraphView({
                     <span
                       className="size-2 rounded-[3px]"
                       style={{
-                        backgroundColor: colorForType(t, graph.types),
+                        backgroundColor: graphColorForType(t, graph.types),
                       }}
                       aria-hidden="true"
                     />
@@ -1644,32 +1640,44 @@ export function GraphView({
             </Tooltip>
 
             {graph && graph.nodes.length > 0 && (
-              <Button
-                variant={rightPanelActive ? "secondary" : "outline"}
-                size="xs"
-                onClick={() => {
-                  if (isDesktop) {
-                    if (selectedNode) {
-                      setSelectedId(null);
-                      setHubPanelOpen(false);
-                    } else {
-                      setHubPanelOpen((prev) => !prev);
-                    }
-                  } else {
-                    setMobilePanelOpen((prev) => !prev);
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant={rightPanelActive ? "secondary" : "outline"}
+                      size="xs"
+                      onClick={() => {
+                        if (isDesktop) {
+                          if (selectedNode) {
+                            setSelectedId(null);
+                            setHubPanelOpen(false);
+                          } else {
+                            setHubPanelOpen((prev) => !prev);
+                          }
+                        } else {
+                          setMobilePanelOpen((prev) => !prev);
+                        }
+                      }}
+                      aria-pressed={rightPanelActive}
+                      aria-label={
+                        selectedNode ? "切换节点详情" : "切换关联排行"
+                      }
+                    >
+                      {rightPanelActive ? (
+                        <PanelRightClose size={13} aria-hidden="true" />
+                      ) : (
+                        <PanelRightOpen size={13} aria-hidden="true" />
+                      )}
+                      <span className="max-[640px]:hidden">
+                        {selectedNode ? "节点详情" : "关联排行"}
+                      </span>
+                    </Button>
                   }
-                }}
-                aria-pressed={rightPanelActive}
-              >
-                {rightPanelActive ? (
-                  <PanelRightClose size={13} aria-hidden="true" />
-                ) : (
-                  <PanelRightOpen size={13} aria-hidden="true" />
-                )}
-                <span className="max-[640px]:hidden">
-                  {selectedNode ? "节点详情" : "枢纽面板"}
-                </span>
-              </Button>
+                />
+                <TooltipContent>
+                  {selectedNode ? "收起节点详情" : "关联排行"}
+                </TooltipContent>
+              </Tooltip>
             )}
           </>
         }
@@ -1718,11 +1726,9 @@ export function GraphView({
           >
             <SheetHeader className="sr-only">
               <SheetTitle>
-                {selectedNode ? selectedNode.title : "图谱概览与枢纽"}
+                {selectedNode ? selectedNode.title : "关联排行"}
               </SheetTitle>
-              <SheetDescription>
-                查看图谱节点详情与知识枢纽排行
-              </SheetDescription>
+              <SheetDescription>查看节点详情与关联排行</SheetDescription>
             </SheetHeader>
             {rightPanelContent}
           </SheetContent>
