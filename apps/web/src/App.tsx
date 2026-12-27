@@ -919,7 +919,7 @@ function AppContent({
       <DropdownMenuTrigger
         aria-label="账号与会话菜单"
         className={cn(
-          "inline-flex cursor-pointer items-center text-white/85 outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white",
+          "group inline-flex cursor-pointer items-center text-white/85 outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white",
           compact
             ? "size-9 justify-center rounded-[10px]"
             : "h-9 w-full justify-between gap-2 rounded-[8px] px-2",
@@ -936,7 +936,7 @@ function AppContent({
               <span className="truncate text-[12.5px] font-medium text-white">
                 {userDisplayName}
               </span>
-              <span className="truncate font-mono text-[10.5px] text-white/45">
+              <span className="truncate font-mono text-[10.5px] text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80">
                 {userDisplayEmail}
               </span>
             </span>
@@ -945,7 +945,7 @@ function AppContent({
         {!compact && (
           <ChevronsUpDown
             size={13}
-            className="shrink-0 text-white/40"
+            className="shrink-0 text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80"
             aria-hidden="true"
           />
         )}
@@ -1272,14 +1272,14 @@ function AppContent({
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label="切换当前项目"
-                className="flex h-9 w-full items-center justify-between gap-2 rounded-[8px] px-2.5 text-[13.5px] font-medium text-white outline-none transition-[background-color,box-shadow] duration-150 hover:bg-[#1C1C1D] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D]"
+                className="group flex h-9 w-full items-center justify-between gap-2 rounded-[8px] px-2.5 text-[13.5px] font-medium text-white outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white"
               >
                 <span className="min-w-0 truncate">
                   {activeWorkspace?.name ?? "默认项目"}
                 </span>
                 <ChevronsUpDown
                   size={14}
-                  className="shrink-0 text-white/45"
+                  className="shrink-0 text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80"
                   aria-hidden="true"
                 />
               </DropdownMenuTrigger>
