@@ -74,7 +74,9 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -217,12 +219,6 @@ const KB_SCENE_PRESETS: Array<{
   { label: "核心代码仓库", mode: "code", suggestedName: "核心代码知识库" },
 ];
 
-const KB_MODE_LABELS: Record<KnowledgeBaseMode, string> = {
-  hybrid: "混合库",
-  docs: "文档库",
-  code: "代码库",
-};
-
 const ACTIVE_JOB_STATUSES = new Set<CompileJobStatus>([
   "pending",
   "planning",
@@ -246,24 +242,56 @@ const EMPTY_KB_META: ActiveKbMeta = {
   hasActiveJob: false,
 };
 
-function SidebarKbModeIcon({ mode }: { mode: KnowledgeBaseMode }) {
+function SidebarKbModeIcon({
+  mode,
+  tone = "sidebar",
+}: {
+  mode: KnowledgeBaseMode;
+  tone?: "sidebar" | "menu";
+}) {
+  const boxClass =
+    tone === "menu"
+      ? "flex size-6 shrink-0 items-center justify-center rounded-[6px]"
+      : "flex size-8 shrink-0 items-center justify-center rounded-lg";
+  const iconSize = tone === "menu" ? 13 : 15;
   if (mode === "docs") {
     return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white/75">
-        <FileText size={15} aria-hidden="true" />
+      <span
+        className={cn(
+          boxClass,
+          tone === "menu"
+            ? "bg-[#F1F2F4] text-[#4B5563]"
+            : "bg-white/10 text-white/75 transition-colors group-hover:text-white group-data-[open]:text-white",
+        )}
+      >
+        <FileText size={iconSize} aria-hidden="true" />
       </span>
     );
   }
   if (mode === "code") {
     return (
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
-        <Code2 size={15} aria-hidden="true" />
+      <span
+        className={cn(
+          boxClass,
+          tone === "menu"
+            ? "bg-[#E6F0FF] text-[#1B5FD6]"
+            : "bg-[#3782FF]/15 text-[#3782FF]",
+        )}
+      >
+        <Code2 size={iconSize} aria-hidden="true" />
       </span>
     );
   }
   return (
-    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
-      <Layers size={15} aria-hidden="true" />
+    <span
+      className={cn(
+        boxClass,
+        tone === "menu"
+          ? "bg-[#E6F0FF] text-[#1B5FD6]"
+          : "bg-[#3782FF]/15 text-[#3782FF]",
+      )}
+    >
+      <Layers size={iconSize} aria-hidden="true" />
     </span>
   );
 }
@@ -726,6 +754,17 @@ function AppContent({
     setSidebarOpen(false);
   };
 
+  const switchKb = (kbId: string) => {
+    setSidebarOpen(false);
+    if (route.section !== "kb" || route.kbId === kbId) return;
+    navigate({
+      section: "kb",
+      wsId: activeWsId,
+      kbId,
+      kbView: route.kbView,
+    });
+  };
+
   const openKbPageFromAnywhere = (
     kbId: string,
     page: string,
@@ -913,6 +952,113 @@ function AppContent({
       ? (auth.principal.apiKeyId ?? "API 密钥覆盖")
       : "local@dev");
   const userInitials = getUserInitials(auth.user?.name, auth.user?.email);
+
+  const renderKbSwitcher = (compact = false) => {
+    const activeKbName =
+      activeDetailKb?.name ?? (loadingKbs ? "加载知识库..." : "知识库");
+    const activeKbSlug =
+      activeDetailKb?.slug ?? (route.section === "kb" ? route.kbId : "");
+    const activeKbMode = activeDetailKb?.mode ?? "hybrid";
+
+    const compactTrigger = (
+      <DropdownMenuTrigger
+        aria-label={`切换知识库：${activeKbName}`}
+        className="group inline-flex size-9 cursor-pointer items-center justify-center rounded-[10px] text-white/85 outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white"
+      >
+        <SidebarKbModeIcon mode={activeKbMode} />
+      </DropdownMenuTrigger>
+    );
+
+    return (
+      <DropdownMenu>
+        {compact ? (
+          <Tooltip>
+            <TooltipTrigger render={compactTrigger} />
+            <TooltipContent side="right">
+              切换知识库：{activeKbName}
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          <DropdownMenuTrigger
+            aria-label="切换当前知识库"
+            className="group flex h-auto w-full cursor-pointer items-center justify-start gap-2.5 rounded-[8px] px-2 py-1.5 text-left text-white outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white"
+          >
+            <SidebarKbModeIcon mode={activeKbMode} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-semibold leading-tight text-white">
+                {activeKbName}
+              </span>
+              <span className="mt-0.5 block truncate font-mono text-[11px] leading-tight text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80">
+                {activeKbSlug}
+              </span>
+            </span>
+            <ChevronsUpDown
+              size={14}
+              className="shrink-0 text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80"
+              aria-hidden="true"
+            />
+          </DropdownMenuTrigger>
+        )}
+        <DropdownMenuContent
+          align="start"
+          side={compact ? "right" : "bottom"}
+          className="w-[240px]"
+        >
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>当前项目知识库</DropdownMenuLabel>
+            <div className="max-h-[300px] overflow-y-auto">
+              {kbs.length > 0 ? (
+                kbs.map((kb) => {
+                  const isActive = kb.id === activeKbId;
+                  return (
+                    <DropdownMenuItem
+                      key={kb.id}
+                      onSelect={() => switchKb(kb.id)}
+                      className={cn(
+                        "justify-between gap-2",
+                        isActive &&
+                          "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <SidebarKbModeIcon mode={kb.mode} tone="menu" />
+                        <span className="min-w-0 truncate">{kb.name}</span>
+                      </span>
+                      {isActive && (
+                        <Check
+                          size={13}
+                          className="shrink-0 text-[#3782FF]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </DropdownMenuItem>
+                  );
+                })
+              ) : (
+                <div className="px-2.5 py-2 text-[12px] text-[#6B7280]">
+                  {loadingKbs ? "正在加载知识库..." : "当前项目暂无知识库"}
+                </div>
+              )}
+            </div>
+          </DropdownMenuGroup>
+          {canCreateKb && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSidebarOpen(false);
+                  setCreateKbOpen(true);
+                }}
+              >
+                <Plus size={13} aria-hidden="true" />
+                新建知识库
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  };
 
   const renderSidebarUserMenu = (compact = false) => (
     <DropdownMenu>
@@ -1432,21 +1578,8 @@ function AppContent({
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 border-b border-sidebar-border px-4 py-3">
-            <SidebarKbModeIcon mode={activeDetailKb?.mode ?? "hybrid"} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] font-semibold text-white">
-                {activeDetailKb?.name ??
-                  (loadingKbs ? "加载知识库..." : "知识库")}
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-white/50">
-                {activeDetailKb
-                  ? `${KB_MODE_LABELS[activeDetailKb.mode]} · ${kbMeta.pageCount} 篇文档`
-                  : route.section === "kb"
-                    ? route.kbId
-                    : ""}
-              </div>
-            </div>
+          <div className="border-b border-sidebar-border px-3 py-2.5">
+            {renderKbSwitcher(false)}
           </div>
 
           <ScrollArea className="min-h-0 flex-1">
@@ -1685,7 +1818,14 @@ function AppContent({
                   </Tooltip>
                 </div>
 
-                <div className="my-2.5 h-px w-8 bg-[#262626]" />
+                <div className="my-2 h-px w-8 bg-[#262626]" />
+
+                {sidebarMode === "kb" && (
+                  <>
+                    {renderKbSwitcher(true)}
+                    <div className="my-2 h-px w-8 bg-[#262626]" />
+                  </>
+                )}
 
                 {sidebarMode === "primary" ? (
                   <nav
@@ -1917,6 +2057,7 @@ function AppContent({
                 ) : route.section === "kb" ? (
                   activeDetailKb ? (
                     <KnowledgeBaseDetailView
+                      key={activeDetailKb.id}
                       config={config}
                       workspace={activeWorkspace}
                       kb={activeDetailKb}
