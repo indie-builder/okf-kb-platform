@@ -1436,6 +1436,99 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
           },
         },
       },
+      "/api/v1/read/batch": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Batch-read multiple OKF pages/sections with deduplication and maxTokens budget trimming",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["items"],
+                  properties: {
+                    items: {
+                      type: "array",
+                      minItems: 1,
+                      maxItems: 30,
+                      items: {
+                        type: "object",
+                        required: ["kbId", "page"],
+                        properties: {
+                          kbId: { type: "string" },
+                          page: { type: "string" },
+                          sections: {
+                            type: "array",
+                            items: { type: "string" },
+                          },
+                          includeProvenance: { type: "boolean" },
+                        },
+                      },
+                    },
+                    maxTokens: {
+                      type: "integer",
+                      minimum: 200,
+                      maximum: 32000,
+                      default: 6000,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Token-budgeted batch section items and totals",
+            },
+            "400": errorResponse,
+            "403": errorResponse,
+            "404": errorResponse,
+          },
+        },
+      },
+      "/api/v1/context/pack": {
+        post: {
+          tags: ["Retrieval & Q&A"],
+          summary:
+            "Assemble progressive L0-L3 token-budgeted OKF context from activeFiles, gitDiff, and/or query",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    workspaceId: { type: "string" },
+                    kbId: { type: "string" },
+                    kbIds: { type: "array", items: { type: "string" } },
+                    query: { type: "string" },
+                    activeFiles: { type: "array", items: { type: "string" } },
+                    gitDiff: { type: "string" },
+                    maxTokens: {
+                      type: "integer",
+                      minimum: 200,
+                      maximum: 32000,
+                      default: 6000,
+                    },
+                    includeGraphNeighbors: { type: "boolean", default: true },
+                    includeProvenance: { type: "boolean", default: true },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description:
+                "Packed Markdown context with budget stats, matchedPages, neighborPages, citations, and drift warnings",
+            },
+            "400": errorResponse,
+            "403": errorResponse,
+          },
+        },
+      },
       "/api/v1/ask": {
         post: {
           tags: ["Retrieval & Q&A"],

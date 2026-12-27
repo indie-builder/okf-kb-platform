@@ -1,7 +1,19 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  McpServer,
+  ResourceTemplate,
+} from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { MCP_TOOL_SCHEMAS } from "@okf-kb/shared";
+import {
+  type CallToolResult,
+  ErrorCode,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
+import {
+  BatchReadItemInputSchema,
+  BatchReadRequestSchema,
+  ContextPackRequestSchema,
+  MCP_TOOL_SCHEMAS,
+} from "@okf-kb/shared";
 import type { Context } from "hono";
 import { z } from "zod";
 import type { AppVariables } from "../services/auth.js";
@@ -33,10 +45,69 @@ async function runTool(work: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
+async function runResource<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof McpError) {
+      throw error;
+    }
+    if (error instanceof HttpError) {
+      const code =
+        error.status === 404
+          ? -32002
+          : error.status >= 400 && error.status < 500
+            ? ErrorCode.InvalidParams
+            : ErrorCode.InternalError;
+      throw new McpError(code, error.message, {
+        code: error.code,
+        status: error.status,
+      });
+    }
+    throw new McpError(ErrorCode.InternalError, errorMessage(error));
+  }
+}
+
+function decodeTemplateVar(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value.join("/") : (value ?? "");
+  return raw
+    .split("/")
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
+}
+
+function encodePathSegments(rawPath: string): string {
+  return rawPath
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+function parseCsvList(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
 const OPTIONAL_KB_ID = { kbId: z.string().min(1).optional() };
 
 const SCOPED_TOOL_SCHEMAS = {
   kb_read: MCP_TOOL_SCHEMAS.kb_read.extend(OPTIONAL_KB_ID),
+  kb_read_batch: BatchReadRequestSchema.extend({
+    items: z
+      .array(BatchReadItemInputSchema.extend(OPTIONAL_KB_ID))
+      .min(1)
+      .max(30),
+  }),
   kb_ingest_source: MCP_TOOL_SCHEMAS.kb_ingest_source.extend(OPTIONAL_KB_ID),
   kb_compile_status: MCP_TOOL_SCHEMAS.kb_compile_status.extend(OPTIONAL_KB_ID),
   kb_begin: MCP_TOOL_SCHEMAS.kb_begin.extend(OPTIONAL_KB_ID),
@@ -132,6 +203,63 @@ export function createScopedMcpServer(
       handleRead,
     );
   }
+
+  const readBatchDesc =
+    "Read multiple OKF pages or H2 sections in a single token-budgeted call with deduplication and optional provenance.";
+  const handleReadBatch = (
+    args: z.infer<typeof SCOPED_TOOL_SCHEMAS.kb_read_batch>,
+  ) =>
+    runTool(() =>
+      kbService.readBatch(auth, {
+        ...args,
+        items: args.items.map((item) => ({
+          ...item,
+          kbId: resolveKbId(item.kbId),
+        })),
+      }),
+    );
+  if (defaultKbId) {
+    server.registerTool(
+      "kb_read_batch",
+      {
+        description: readBatchDesc,
+        inputSchema: SCOPED_TOOL_SCHEMAS.kb_read_batch,
+      },
+      handleReadBatch,
+    );
+  } else {
+    server.registerTool(
+      "kb_read_batch",
+      {
+        description: readBatchDesc,
+        inputSchema: BatchReadRequestSchema,
+      },
+      handleReadBatch,
+    );
+  }
+
+  server.registerTool(
+    "kb_context",
+    {
+      description:
+        "Assemble a token-budgeted coding-agent context pack (packedMarkdown + matched pages, 1-hop graph neighbors, citations, and drift warnings) from a query, active files, and/or unified git diff.",
+      inputSchema: ContextPackRequestSchema,
+    },
+    async (args) =>
+      runTool(() =>
+        kbService.packContext(auth, {
+          kbId: args.kbId ?? (args.kbIds?.length ? undefined : defaultKbId),
+          kbIds: args.kbIds,
+          workspaceId: args.workspaceId,
+          query: args.query,
+          activeFiles: args.activeFiles,
+          gitDiff: args.gitDiff,
+          maxTokens: args.maxTokens,
+          includeGraphNeighbors: args.includeGraphNeighbors,
+          includeProvenance: args.includeProvenance,
+        }),
+      ),
+  );
 
   server.registerTool(
     "kb_ask",
@@ -316,6 +444,399 @@ export function createScopedMcpServer(
       inputSchema: MCP_TOOL_SCHEMAS.kb_finish,
     },
     async (args) => runTool(() => kbService.mcpFinishRun(auth, args)),
+  );
+
+  const listAccessibleKbs = async () => {
+    const all = await kbService.listKnowledgeBases(auth);
+    return defaultKbId ? all.filter((kb) => kb.id === defaultKbId) : all;
+  };
+
+  server.registerResource(
+    "kb_index",
+    new ResourceTemplate("okf://kbs/{kbId}/index", {
+      list: async () =>
+        runResource(async () => {
+          const kbs = await listAccessibleKbs();
+          return {
+            resources: kbs.map((kb) => ({
+              uri: `okf://kbs/${encodeURIComponent(kb.id)}/index`,
+              name: `${kb.name} Index`,
+              description:
+                kb.description ??
+                `OKF table of contents for knowledge base ${kb.name}.`,
+              mimeType: "text/markdown",
+            })),
+          };
+        }),
+    }),
+    {
+      title: "Knowledge Base Index",
+      description:
+        "Read the KB index.md or synthesized Markdown table of contents.",
+      mimeType: "text/markdown",
+    },
+    async (uri, variables) =>
+      runResource(async () => {
+        const kbId = decodeTemplateVar(variables.kbId).trim();
+        if (!kbId) {
+          throw badRequest("kbId is required.");
+        }
+        const { kb } = await kbService.requireKbPermission(
+          auth,
+          kbId,
+          "kb:read",
+        );
+        let text: string;
+        try {
+          const { page } = await kbService.getPageContent(
+            auth,
+            kbId,
+            "index.md",
+          );
+          text = page.markdown;
+        } catch (error) {
+          if (!(error instanceof HttpError) || error.status !== 404) {
+            throw error;
+          }
+          const pages = await kbService.listPages(auth, kbId);
+          const lines = [`# ${kb.name}`, ""];
+          if (kb.description) {
+            lines.push(kb.description, "");
+          }
+          lines.push(`## Pages (${pages.length})`, "");
+          if (pages.length === 0) {
+            lines.push("_No pages yet._");
+          } else {
+            const encodedKbId = encodeURIComponent(kb.id);
+            for (const page of pages) {
+              const pageUri = `okf://kbs/${encodedKbId}/pages/${encodePathSegments(page.path)}`;
+              const desc = page.description ? ` — ${page.description}` : "";
+              lines.push(
+                `- [${page.title}](${pageUri}) (\`${page.path}\`)${desc}`,
+              );
+            }
+          }
+          text = lines.join("\n");
+        }
+        return {
+          contents: [
+            {
+              uri: uri.toString(),
+              mimeType: "text/markdown",
+              text,
+            },
+          ],
+        };
+      }),
+  );
+
+  server.registerResource(
+    "kb_page",
+    new ResourceTemplate("okf://kbs/{kbId}/pages/{+path}", {
+      list: undefined,
+    }),
+    {
+      title: "OKF Wiki Page",
+      description: "Read the full OKF v0.3 Markdown content of a KB page.",
+      mimeType: "text/markdown",
+    },
+    async (uri, variables) =>
+      runResource(async () => {
+        const kbId = decodeTemplateVar(variables.kbId).trim();
+        const pagePath = decodeTemplateVar(variables.path).trim();
+        if (!kbId || !pagePath) {
+          throw badRequest("kbId and path are required.");
+        }
+        const { page } = await kbService.getPageContent(auth, kbId, pagePath);
+        return {
+          contents: [
+            {
+              uri: uri.toString(),
+              mimeType: "text/markdown",
+              text: page.markdown,
+            },
+          ],
+        };
+      }),
+  );
+
+  server.registerResource(
+    "kb_graph",
+    new ResourceTemplate("okf://kbs/{kbId}/graph", {
+      list: async () =>
+        runResource(async () => {
+          const kbs = await listAccessibleKbs();
+          return {
+            resources: kbs.map((kb) => ({
+              uri: `okf://kbs/${encodeURIComponent(kb.id)}/graph`,
+              name: `${kb.name} Graph`,
+              description: `OKF page link graph (nodes and edges) for knowledge base ${kb.name}.`,
+              mimeType: "application/json",
+            })),
+          };
+        }),
+    }),
+    {
+      title: "Knowledge Base Link Graph",
+      description:
+        "Read the OKF WikiGraph (nodes with links/backlinks and edges) for a KB.",
+      mimeType: "application/json",
+    },
+    async (uri, variables) =>
+      runResource(async () => {
+        const kbId = decodeTemplateVar(variables.kbId).trim();
+        if (!kbId) {
+          throw badRequest("kbId is required.");
+        }
+        const graph = await kbService.getGraph(auth, kbId);
+        return {
+          contents: [
+            {
+              uri: uri.toString(),
+              mimeType: "application/json",
+              text: JSON.stringify(graph, null, 2),
+            },
+          ],
+        };
+      }),
+  );
+
+  server.registerResource(
+    "kb_page_claims",
+    new ResourceTemplate("okf://kbs/{kbId}/claims/{+path}", {
+      list: undefined,
+    }),
+    {
+      title: "Page Grounded Claims & Drift",
+      description:
+        "Read grounded claims, stale/unresolved drift issues, and preflight summary for an OKF page.",
+      mimeType: "application/json",
+    },
+    async (uri, variables) =>
+      runResource(async () => {
+        const kbId = decodeTemplateVar(variables.kbId).trim();
+        const pagePath = decodeTemplateVar(variables.path).trim();
+        if (!kbId || !pagePath) {
+          throw badRequest("kbId and path are required.");
+        }
+        const result = await kbService.mcpInspectPageClaims(auth, {
+          kbId,
+          page: pagePath,
+        });
+        const staleCount = result.issues.filter(
+          (issue) => issue.kind === "stale",
+        ).length;
+        const unresolvedCount = result.issues.filter(
+          (issue) => issue.kind === "unresolved",
+        ).length;
+        const payload = {
+          ...result,
+          summary: {
+            totalClaims: result.claims.length,
+            staleCount,
+            unresolvedCount,
+            hasDrift: result.issues.length > 0,
+          },
+        };
+        return {
+          contents: [
+            {
+              uri: uri.toString(),
+              mimeType: "application/json",
+              text: JSON.stringify(payload, null, 2),
+            },
+          ],
+        };
+      }),
+  );
+
+  server.registerPrompt(
+    "kb-orient-task",
+    {
+      title: "Orient on Coding Task",
+      description:
+        "Orient on architecture, invariants, and affected modules before editing code.",
+      argsSchema: {
+        task: z.string().min(1).describe("Coding task or goal to orient on."),
+        activeFiles: z
+          .string()
+          .optional()
+          .describe("Comma-separated active file paths in the repository."),
+        kbId: z.string().optional().describe("Target Knowledge Base ID."),
+      },
+    },
+    async (args) => {
+      const targetKbId = args.kbId?.trim() || defaultKbId;
+      const files = parseCsvList(args.activeFiles);
+      const contextArgs: Record<string, unknown> = {
+        query: args.task,
+        includeGraphNeighbors: true,
+        includeProvenance: true,
+      };
+      if (targetKbId) contextArgs.kbId = targetKbId;
+      if (files.length > 0) contextArgs.activeFiles = files;
+
+      const text = [
+        `Orient on this coding task using the OKF Knowledge Base before making any code edits.`,
+        "",
+        `Task: ${args.task}`,
+        ...(files.length > 0 ? [`Active files: ${files.join(", ")}`] : []),
+        ...(targetKbId ? [`Target KB: ${targetKbId}`] : []),
+        "",
+        "Steps:",
+        `1. Call \`kb_context\` with: \`${JSON.stringify(contextArgs)}\`.`,
+        "2. Review the packed architecture summary, matched sections, 1-hop graph neighbors, and any stale/unresolved claim warnings.",
+        "3. If deeper detail is needed on specific pages or sections, call `kb_read_batch` or read `okf://kbs/{kbId}/pages/{+path}`.",
+        "4. Summarize the relevant modules, contracts, invariants, risks, and affected files before proposing or applying edits.",
+      ].join("\n");
+
+      return {
+        description:
+          "Orient on architecture, invariants, and affected modules via kb_context.",
+        messages: [{ role: "user", content: { type: "text", text } }],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    "kb-review-diff",
+    {
+      title: "Review Diff Against Knowledge Base",
+      description:
+        "Review a git diff for architectural drift, contract violations, and stale documentation.",
+      argsSchema: {
+        diff: z.string().min(1).describe("Unified git diff to review."),
+        kbId: z.string().optional().describe("Target Knowledge Base ID."),
+      },
+    },
+    async (args) => {
+      const targetKbId = args.kbId?.trim() || defaultKbId;
+      const kbHint = targetKbId
+        ? `, "kbId": ${JSON.stringify(targetKbId)}`
+        : "";
+      const text = [
+        "Review the following unified git diff against the OKF Knowledge Base for architectural drift, contract violations, and stale documentation.",
+        ...(targetKbId ? [`Target KB: ${targetKbId}`] : []),
+        "",
+        "Steps:",
+        `1. Call \`kb_context\` with \`gitDiff\` set to the diff below (\`{ "gitDiff": "<diff>", "includeGraphNeighbors": true, "includeProvenance": true${kbHint} }\`).`,
+        "2. Compare the diff against documented architecture, invariants, API contracts, and grounded claims.",
+        "3. For any impacted page with warnings, inspect `okf://kbs/{kbId}/claims/{+path}` or call `kb_inspect_page_claims`.",
+        "4. Report findings grouped into: (a) Contract / invariant violations, (b) Architectural drift & edge cases, (c) Documentation pages and claims that need updating.",
+        "",
+        "```diff",
+        args.diff,
+        "```",
+      ].join("\n");
+
+      return {
+        description:
+          "Review a git diff for architectural drift, contract violations, and stale docs.",
+        messages: [{ role: "user", content: { type: "text", text } }],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    "kb-debug-trace",
+    {
+      title: "Debug & Trace Issue",
+      description:
+        "Trace call paths, failure modes, and runbooks for an observed symptom.",
+      argsSchema: {
+        symptom: z
+          .string()
+          .min(1)
+          .describe("Observed bug, error message, or runtime symptom."),
+        activeFiles: z
+          .string()
+          .optional()
+          .describe("Comma-separated suspected or active file paths."),
+        kbId: z.string().optional().describe("Target Knowledge Base ID."),
+      },
+    },
+    async (args) => {
+      const targetKbId = args.kbId?.trim() || defaultKbId;
+      const files = parseCsvList(args.activeFiles);
+      const contextArgs: Record<string, unknown> = {
+        query: args.symptom,
+        includeGraphNeighbors: true,
+        includeProvenance: true,
+      };
+      if (targetKbId) contextArgs.kbId = targetKbId;
+      if (files.length > 0) contextArgs.activeFiles = files;
+
+      const text = [
+        "Investigate and trace the following issue using the OKF Knowledge Base.",
+        "",
+        `Symptom: ${args.symptom}`,
+        ...(files.length > 0 ? [`Active files: ${files.join(", ")}`] : []),
+        ...(targetKbId ? [`Target KB: ${targetKbId}`] : []),
+        "",
+        "Steps:",
+        `1. Call \`kb_context\` with: \`${JSON.stringify(contextArgs)}\`.`,
+        "2. Identify candidate call paths, failure modes, and runbooks from matched pages and 1-hop graph neighbors.",
+        "3. Call `kb_read_batch` to fetch exact sections across the call path and related runbooks within one token-budgeted call (or inspect `okf://kbs/{kbId}/graph` for broader dependencies).",
+        "4. Present a grounded call trace, ranked root-cause hypotheses with page/section citations, and concrete verification steps.",
+      ].join("\n");
+
+      return {
+        description:
+          "Trace call paths and runbooks via kb_context and kb_read_batch.",
+        messages: [{ role: "user", content: { type: "text", text } }],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    "kb-update-docs",
+    {
+      title: "Update OKF Documentation & Claims",
+      description:
+        "Inspect affected pages and grounded claims and update OKF documentation cleanly.",
+      argsSchema: {
+        summary: z
+          .string()
+          .min(1)
+          .describe("Summary of code or behavior changes to document."),
+        changedFiles: z
+          .string()
+          .optional()
+          .describe("Comma-separated changed file paths."),
+        kbId: z.string().optional().describe("Target Knowledge Base ID."),
+      },
+    },
+    async (args) => {
+      const targetKbId = args.kbId?.trim() || defaultKbId;
+      const files = parseCsvList(args.changedFiles);
+      const contextArgs: Record<string, unknown> = {
+        query: args.summary,
+        includeGraphNeighbors: true,
+        includeProvenance: true,
+      };
+      if (targetKbId) contextArgs.kbId = targetKbId;
+      if (files.length > 0) contextArgs.activeFiles = files;
+
+      const text = [
+        "Update the OKF Knowledge Base documentation and reconcile grounded claims for the following changes.",
+        "",
+        `Change summary: ${args.summary}`,
+        ...(files.length > 0 ? [`Changed files: ${files.join(", ")}`] : []),
+        ...(targetKbId ? [`Target KB: ${targetKbId}`] : []),
+        "",
+        "Steps:",
+        `1. Call \`kb_context\` with: \`${JSON.stringify(contextArgs)}\` to locate impacted pages and drift warnings.`,
+        "2. For each impacted page, call `kb_inspect_page_claims` (or read `okf://kbs/{kbId}/claims/{+path}`) to review existing grounded claims and stale/unresolved evidence.",
+        "3. Read full target pages via `okf://kbs/{kbId}/pages/{+path}` or `kb_read_batch` before editing.",
+        "4. Run the collaborative authoring workflow (`kb_begin` -> `kb_submit_plan` -> `kb_next_page` -> `kb_submit_page` with `add`/`confirm`/`update`/`retract` claim ops -> `kb_finish`) to commit clean OKF v0.3 updates.",
+      ].join("\n");
+
+      return {
+        description:
+          "Inspect affected pages/claims and update OKF documentation cleanly.",
+        messages: [{ role: "user", content: { type: "text", text } }],
+      };
+    },
   );
 
   return server;

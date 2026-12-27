@@ -63,25 +63,25 @@ All 8 list endpoints (`GET /api/v1/workspaces`, `/workspaces/:wsId/api-keys`, `/
 
 ## RBAC Permission Matrix
 
-All routes and all 13 MCP tools enforce 16 atomic `resource:action` permissions. Workspace API keys further intersect role permissions with optional `scopes` (`kb:read`, `kb:write`, `kb:compile`, `kb:admin`, `sync:manage`, `audit:read`, `workspace:admin`, `workspace:owner`) and optional `allowedKbIds`.
+All routes, all 15 MCP tools, and all MCP Resources enforce 16 atomic `resource:action` permissions. Workspace API keys further intersect role permissions with optional `scopes` (`kb:read`, `kb:write`, `kb:compile`, `kb:admin`, `sync:manage`, `audit:read`, `workspace:admin`, `workspace:owner`) and optional `allowedKbIds`.
 
-| Capability                                                                                            | Atomic Permission                        | `viewer` | `editor` | `admin` | `owner` |
-| ----------------------------------------------------------------------------------------------------- | ---------------------------------------- | :------: | :------: | :-----: | :-----: |
-| Health probes, OpenAPI `/openapi.json`, `/docs`, public `/api/v1/auth/*`                              | Public                                   |   Yes    |   Yes    |   Yes   |   Yes   |
-| View workspace, overview, member list                                                                 | `workspace:read`                         |   Yes    |   Yes    |   Yes   |   Yes   |
-| Read KBs, pages, history, diff, graph, claims, export, sources, chunks, jobs, search, read, ask, chat | `kb:read`                                |   Yes    |   Yes    |   Yes   |   Yes   |
-| List sync connections & run logs                                                                      | `sync:read`                              |   Yes    |   Yes    |   Yes   |   Yes   |
-| Create or update Knowledge Bases                                                                      | `kb:create`, `kb:update`                 |    No    |   Yes    |   Yes   |   Yes   |
-| Upsert/delete/rollback/verify/claims on OKF pages & MCP authoring (`kb_begin..kb_finish`)             | `page:write`                             |    No    |   Yes    |   Yes   |   Yes   |
-| Ingest/sync/delete data sources (`kb_ingest_source`)                                                  | `source:write`                           |    No    |   Yes    |   Yes   |   Yes   |
-| Trigger KB compile jobs                                                                               | `compile:run`                            |    No    |   Yes    |   Yes   |   Yes   |
-| Create/update/delete/test/browse/run external sync connections                                        | `sync:manage`                            |    No    |   Yes    |   Yes   |   Yes   |
-| Delete Knowledge Bases & storage (`DELETE /kbs/:kbId`)                                                | `kb:delete`                              |    No    |    No    |   Yes   |   Yes   |
-| Update workspace metadata (`PATCH /workspaces/:wsId`)                                                 | `workspace:update`                       |    No    |    No    |   Yes   |   Yes   |
-| Manage workspace members & invitations (anti-escalation + atomic last-owner protection)               | `member:manage`                          |    No    |    No    |   Yes   |   Yes   |
-| Manage workspace API keys (anti-escalation on role, scopes & `allowedKbIds`)                          | `apikey:manage`                          |    No    |    No    |   Yes   |   Yes   |
-| View workspace Audit Logs                                                                             | `audit:read`                             |    No    |    No    |   Yes   |   Yes   |
-| Delete workspace (`DELETE /workspaces/:wsId`) & transfer ownership                                    | `workspace:delete`, `workspace:transfer` |    No    |    No    |   No    |   Yes   |
+| Capability                                                                                                                                     | Atomic Permission                        | `viewer` | `editor` | `admin` | `owner` |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | :------: | :------: | :-----: | :-----: |
+| Health probes, OpenAPI `/openapi.json`, `/docs`, public `/api/v1/auth/*`                                                                       | Public                                   |   Yes    |   Yes    |   Yes   |   Yes   |
+| View workspace, overview, member list                                                                                                          | `workspace:read`                         |   Yes    |   Yes    |   Yes   |   Yes   |
+| Read KBs, pages, history, diff, graph, claims, export, sources, chunks, jobs, search, read, read/batch, context/pack, ask, chat, MCP resources | `kb:read`                                |   Yes    |   Yes    |   Yes   |   Yes   |
+| List sync connections & run logs                                                                                                               | `sync:read`                              |   Yes    |   Yes    |   Yes   |   Yes   |
+| Create or update Knowledge Bases                                                                                                               | `kb:create`, `kb:update`                 |    No    |   Yes    |   Yes   |   Yes   |
+| Upsert/delete/rollback/verify/claims on OKF pages & MCP authoring (`kb_begin..kb_finish`)                                                      | `page:write`                             |    No    |   Yes    |   Yes   |   Yes   |
+| Ingest/sync/delete data sources (`kb_ingest_source`)                                                                                           | `source:write`                           |    No    |   Yes    |   Yes   |   Yes   |
+| Trigger KB compile jobs                                                                                                                        | `compile:run`                            |    No    |   Yes    |   Yes   |   Yes   |
+| Create/update/delete/test/browse/run external sync connections                                                                                 | `sync:manage`                            |    No    |   Yes    |   Yes   |   Yes   |
+| Delete Knowledge Bases & storage (`DELETE /kbs/:kbId`)                                                                                         | `kb:delete`                              |    No    |    No    |   Yes   |   Yes   |
+| Update workspace metadata (`PATCH /workspaces/:wsId`)                                                                                          | `workspace:update`                       |    No    |    No    |   Yes   |   Yes   |
+| Manage workspace members & invitations (anti-escalation + atomic last-owner protection)                                                        | `member:manage`                          |    No    |    No    |   Yes   |   Yes   |
+| Manage workspace API keys (anti-escalation on role, scopes & `allowedKbIds`)                                                                   | `apikey:manage`                          |    No    |    No    |   Yes   |   Yes   |
+| View workspace Audit Logs                                                                                                                      | `audit:read`                             |    No    |    No    |   Yes   |   Yes   |
+| Delete workspace (`DELETE /workspaces/:wsId`) & transfer ownership                                                                             | `workspace:delete`, `workspace:transfer` |    No    |    No    |   No    |   Yes   |
 
 - **Workspace creation (`POST /api/v1/workspaces`)**: Allowed for authenticated human `session` users (gated by `ALLOW_USER_WORKSPACE_CREATE`, always allowed for `platform_admin`) and local dev fallback; forbidden for workspace-scoped API keys.
 - **Platform Admin (`systemRole === "platform_admin"`)**: Manages instance users via `/api/v1/admin/users*` and has break-glass `owner`-equivalent workspace access (recorded with `metadata.platformAdminOverride = true` in `audit_logs`).
@@ -197,28 +197,32 @@ All routes and all 13 MCP tools enforce 16 atomic `resource:action` permissions.
 
 ### OKF Section Retrieval & Streaming Q&A
 
-| Method & Path         | Description                                                                                                                                                                                                                                                          |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/v1/search` | Pure OKF H2 section search (`{ query, kbId?, workspaceId?, paths?, limit?, mode?: "bm25"\|"exact" }`; `kbIds` accepted). Uses BM25 + CJK trigram ranking (`bm25`) or exact substring matching (`exact`) with source-path boosting.                                   |
-| `POST /api/v1/read`   | Exact section reader (`{ kbId, page, sections, includeProvenance? }`).                                                                                                                                                                                               |
-| `POST /api/v1/ask`    | Autonomous Q&A agent (`{ kbId, question, maxTurns?, mode?, stream?, conversationHistory? }`). Streams `text/event-stream` `KbAskStreamEvent` (`tool_call`, `tool_result`, `delta`, `citations`, `done`, `error`) when `stream: true` or `Accept: text/event-stream`. |
-| `POST /api/v1/chat`   | Vercel AI SDK v7 UI Message Stream (`x-vercel-ai-ui-message-stream: v1`) wrapping the Claude Agent SDK Q&A runtime for web chat components.                                                                                                                          |
+| Method & Path               | Description                                                                                                                                                                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/v1/search`       | Pure OKF H2 section search (`{ query, kbId?, workspaceId?, paths?, limit?, mode?: "bm25"\|"exact" }`; `kbIds` accepted). Uses BM25 + CJK trigram ranking (`bm25`) or exact substring matching (`exact`) with source-path boosting.                                                                      |
+| `POST /api/v1/read`         | Exact section reader (`{ kbId, page, sections, includeProvenance? }`).                                                                                                                                                                                                                                  |
+| `POST /api/v1/read/batch`   | Token-budgeted batch section reader (`{ items: [{ kbId, page, sections?, includeProvenance? }], maxTokens? }`). Deduplicates targets and packs sections up to `maxTokens` (default `6000`), returning `{ items, totalTokens, maxTokens, truncated, omittedCount }`.                                     |
+| `POST /api/v1/context/pack` | Progressive coding-agent context assembler (`{ workspaceId?, kbId?, kbIds?, query?, activeFiles?, gitDiff?, maxTokens?, includeGraphNeighbors?, includeProvenance? }`). Reverse-matches file paths and diff headers against claims/sources and returns L0–L3 `packedMarkdown` plus structured metadata. |
+| `POST /api/v1/ask`          | Autonomous Q&A agent (`{ kbId, question, maxTurns?, mode?, stream?, conversationHistory? }`). Streams `text/event-stream` `KbAskStreamEvent` (`tool_call`, `tool_result`, `delta`, `citations`, `done`, `error`) when `stream: true` or `Accept: text/event-stream`.                                    |
+| `POST /api/v1/chat`         | Vercel AI SDK v7 UI Message Stream (`x-vercel-ai-ui-message-stream: v1`) wrapping the Claude Agent SDK Q&A runtime for web chat components.                                                                                                                                                             |
 
 ## Remote Streamable HTTP MCP Server (`ALL /mcp`)
 
-Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Codex, and Antigravity (authenticate with `Authorization: Bearer <api-key>`).
+Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Codex, OpenCode, and Antigravity (authenticate with `Authorization: Bearer <api-key>`, optional KB scoping via `?kbId=<kbId>` or `X-OKF-KB-Id`). Exposes **15 tools**, **4 `okf://` resource templates**, and **4 coding-agent prompts**.
 
-### Retrieval & Operations Tools (7)
+### Retrieval & Operations Tools (9)
 
-| Tool                 | Purpose                                                                                         |
-| -------------------- | ----------------------------------------------------------------------------------------------- |
-| `kb_list_workspaces` | List workspaces accessible with the active API key.                                             |
-| `kb_list_kbs`        | List Knowledge Bases in a workspace (`workspaceId?`).                                           |
-| `kb_search`          | BM25 + CJK trigram H2 section search across a KB or workspace with optional source-path boosts. |
-| `kb_read`            | Read exact Markdown sections by heading anchor with optional OKF `sources` + Claims provenance. |
-| `kb_ask`             | Run autonomous Q&A over a Knowledge Base returning grounded answer and citations.               |
-| `kb_ingest_source`   | Ingest a new upload, URL, Git repo, Feishu, or Notion source into a KB.                         |
-| `kb_compile_status`  | Inspect compile job status (`kbId`, optional `jobId`).                                          |
+| Tool                 | Purpose                                                                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kb_list_workspaces` | List workspaces accessible with the active API key.                                                                                                                 |
+| `kb_list_kbs`        | List Knowledge Bases in a workspace (`workspaceId?`).                                                                                                               |
+| `kb_search`          | BM25 + CJK trigram H2 section search across a KB or workspace with optional source-path boosts.                                                                     |
+| `kb_read`            | Read exact Markdown sections by heading anchor with optional OKF `sources` + Claims provenance.                                                                     |
+| `kb_read_batch`      | Token-budgeted batch read across multiple pages/sections (`items`, `maxTokens?`), inheriting scoped `defaultKbId` per item when omitted.                            |
+| `kb_context`         | Assemble token-budgeted coding-agent context (`packedMarkdown` + budget, matched pages, graph neighbors, citations, warnings) from `query`/`activeFiles`/`gitDiff`. |
+| `kb_ask`             | Run autonomous Q&A over a Knowledge Base returning grounded answer and citations.                                                                                   |
+| `kb_ingest_source`   | Ingest a new upload, URL, Git repo, Feishu, or Notion source into a KB.                                                                                             |
+| `kb_compile_status`  | Inspect compile job status (`kbId`, optional `jobId`).                                                                                                              |
 
 ### Collaborative Authoring Lifecycle Tools (6)
 
@@ -230,6 +234,26 @@ Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Code
 | `kb_inspect_page_claims` | Inspect existing Grounded Claims and drift issues for a target page (`kbId`, `page`, `sessionId?`).                    |
 | `kb_submit_page`         | Submit authored OKF Markdown and atomic Claim mutations (`add`/`confirm`/`update`/`retract`) for a page.               |
 | `kb_finish`              | Finalize `sessionId`: run OKF frontmatter/provenance/index/claims synchronization, commit to Git, and re-index search. |
+
+### MCP Resources & Resource Templates (`okf://`)
+
+All resources enforce RBAC `kb:read` and API key `allowedKbIds` (with `resources/list` also honoring `?kbId` / `X-OKF-KB-Id` scoping).
+
+| URI Template                      | MIME Type          | Purpose                                                                                                                                        |
+| --------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `okf://kbs/{kbId}/index`          | `text/markdown`    | Read the KB's `index.md` (or a synthesized Markdown table of contents if absent). Enumerated in `resources/list` for accessible KBs.           |
+| `okf://kbs/{kbId}/pages/{+path}`  | `text/markdown`    | Read full OKF Markdown page content; `{+path}` matches nested multi-segment paths (e.g. `architecture/auth.md`).                               |
+| `okf://kbs/{kbId}/graph`          | `application/json` | Read the KB `WikiGraph` (`nodes` with links/backlinks and `edges`). Enumerated in `resources/list` for accessible KBs.                         |
+| `okf://kbs/{kbId}/claims/{+path}` | `application/json` | Read grounded claims, `stale`/`unresolved` drift issues, and a preflight summary (`totalClaims`, `staleCount`, `unresolvedCount`, `hasDrift`). |
+
+### MCP Prompts (4)
+
+| Prompt           | Arguments                           | Purpose                                                                                                                           |
+| ---------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `kb-orient-task` | `task`, `activeFiles?`, `kbId?`     | Instructs the coding agent to call `kb_context` with `activeFiles` and `task` to orient on architecture, invariants, and modules. |
+| `kb-review-diff` | `diff`, `kbId?`                     | Guides the agent to call `kb_context` with `gitDiff` and review for architectural drift, contract violations, and stale docs.     |
+| `kb-debug-trace` | `symptom`, `activeFiles?`, `kbId?`  | Guides the agent to trace call paths and runbooks using `kb_context` and `kb_read_batch`.                                         |
+| `kb-update-docs` | `summary`, `changedFiles?`, `kbId?` | Guides the agent to inspect affected pages/claims via `kb_context` and `kb_inspect_page_claims` and update docs cleanly.          |
 
 ## `okfkb` CLI Reference
 

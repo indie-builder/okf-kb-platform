@@ -46,47 +46,55 @@ import {
   type FrontmatterValidation,
   type WikiGraph,
 } from "@okf-kb/okf-core";
-import type {
-  AddWorkspaceMemberInput,
-  ApiKey,
-  ChatProfileBadge,
-  CitationTrustStatus,
-  ClaimOperation,
-  CompileJob,
-  CreateApiKeyInput,
-  CreateKnowledgeBaseInput,
-  CreateWorkspaceInput,
-  CreateWorkspaceInvitationInput,
-  DataSource,
-  DataSourceType,
-  EffectiveQaProfile,
-  GroundingIssue,
-  InspectedClaim,
-  KbAskStreamEvent,
-  KbCitation,
-  KbPlanPageEntry,
-  KbQaConfig,
-  KbQaProfileResponse,
-  KbReadProvenance,
-  KbReadResponse,
-  KbSearchMode,
-  KbSearchResponse,
-  KnowledgeBase,
-  OkfActorEvent,
-  OkfPage,
-  OkfPageSummary,
-  OkfSource,
-  PageClaims,
-  PageDiff,
-  PageRevision,
-  Permission,
-  RbacRole,
-  TransferOwnershipInput,
-  UpdateKnowledgeBaseInput,
-  UpdateWorkspaceInput,
-  Workspace,
-  WorkspaceInvitation,
-  WorkspaceMember,
+import {
+  type AddWorkspaceMemberInput,
+  type ApiKey,
+  type BatchReadItemResult,
+  type BatchReadRequest,
+  type BatchReadResponse,
+  type ChatProfileBadge,
+  type CitationTrustStatus,
+  type ClaimOperation,
+  type CompileJob,
+  type ContextPackMatchedPage,
+  type ContextPackNeighborPage,
+  type ContextPackRequest,
+  type ContextPackResponse,
+  type CreateApiKeyInput,
+  type CreateKnowledgeBaseInput,
+  type CreateWorkspaceInput,
+  type CreateWorkspaceInvitationInput,
+  type DataSource,
+  type DataSourceType,
+  type EffectiveQaProfile,
+  type GroundingIssue,
+  type InspectedClaim,
+  type KbAskStreamEvent,
+  type KbCitation,
+  type KbPlanPageEntry,
+  type KbQaConfig,
+  type KbQaProfileResponse,
+  type KbReadProvenance,
+  type KbReadResponse,
+  type KbSearchMode,
+  type KbSearchResponse,
+  type KnowledgeBase,
+  type OkfActorEvent,
+  type OkfPage,
+  type OkfPageSummary,
+  type OkfSource,
+  type PageClaims,
+  type PageDiff,
+  type PageRevision,
+  type Permission,
+  type RbacRole,
+  RETRIEVAL_LIMITS,
+  type TransferOwnershipInput,
+  type UpdateKnowledgeBaseInput,
+  type UpdateWorkspaceInput,
+  type Workspace,
+  type WorkspaceInvitation,
+  type WorkspaceMember,
 } from "@okf-kb/shared";
 import type { ServerConfig } from "../config.js";
 import { fetchSourceContent } from "../connectors/index.js";
@@ -3502,6 +3510,1000 @@ export class KbService {
     };
   }
 
+  async readBatch(
+    auth: AuthActor,
+    input: BatchReadRequest,
+  ): Promise<BatchReadResponse> {
+    return withSpan(
+      this.logger,
+      "kb.read_batch",
+      {
+        itemCount: input.items.length,
+        maxTokens: input.maxTokens ?? 6000,
+      },
+      async () => this.readBatchInner(auth, input),
+    );
+  }
+
+  private async readBatchInner(
+    auth: AuthActor,
+    input: BatchReadRequest,
+  ): Promise<BatchReadResponse> {
+    const maxTokens = input.maxTokens ?? 6000;
+    const uniqueKbIds = Array.from(
+      new Set(input.items.map((item) => item.kbId)),
+    );
+    const kbById = new Map<string, KnowledgeBase>();
+    for (const kbId of uniqueKbIds) {
+      const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+      kbById.set(kbId, kb);
+    }
+
+    type BatchCandidate = Omit<BatchReadItemResult, "tokens" | "truncated">;
+    const candidates: BatchCandidate[] = [];
+    const seenKeys = new Set<string>();
+    const pageCache = new Map<
+      string,
+      {
+        page: OkfPage;
+        parsedSections: ParsedHeadingSection[];
+        claims: InspectedClaim[];
+        trustStatus: CitationTrustStatus;
+      }
+    >();
+
+    for (const item of input.items) {
+      const kb = kbById.get(item.kbId)!;
+      const sourceChunkId = extractSourceChunkPageId(item.page);
+
+      if (sourceChunkId) {
+        const source = await this.db.getDataSource(kb.id, sourceChunkId);
+        if (!source) {
+          throw notFound(
+            `Data source "${sourceChunkId}" not found in knowledge base "${kb.id}".`,
+          );
+        }
+        const chunks = await this.db.listSourceChunks(kb.id, sourceChunkId);
+        const pagePath = `sources/${sourceChunkId}`;
+        const sourceList = [source.uri ?? `doc://${source.id}`];
+
+        if (item.sections && item.sections.length > 0) {
+          const byAnchor = new Map(
+            chunks.map((chunk) => [
+              `chunk-${chunk.chunkIndex}`,
+              {
+                section: `chunk-${chunk.chunkIndex}`,
+                heading: `Source Chunk #${chunk.chunkIndex + 1}`,
+                content: chunk.content,
+              },
+            ]),
+          );
+          for (const requestedAnchor of item.sections) {
+            const clean = requestedAnchor
+              .replace(/^#/u, "")
+              .trim()
+              .toLowerCase();
+            const found = byAnchor.get(clean);
+            if (!found) {
+              throw notFound(
+                `Chunk "${requestedAnchor}" not found in source "${sourceChunkId}".`,
+              );
+            }
+            const wholeKey = `${kb.id}\0${pagePath}\0*`;
+            const sectionKey = `${kb.id}\0${pagePath}\0${found.section}`;
+            if (seenKeys.has(wholeKey) || seenKeys.has(sectionKey)) continue;
+            seenKeys.add(sectionKey);
+            candidates.push({
+              kbId: kb.id,
+              kbName: kb.name,
+              page: pagePath,
+              title: source.name,
+              section: found.section,
+              heading: found.heading,
+              content: found.content,
+              trustStatus: "generated",
+              ...(item.includeProvenance
+                ? { sources: sourceList, claims: [] }
+                : {}),
+            });
+          }
+        } else {
+          const wholeKey = `${kb.id}\0${pagePath}\0*`;
+          if (seenKeys.has(wholeKey)) continue;
+          seenKeys.add(wholeKey);
+          candidates.push({
+            kbId: kb.id,
+            kbName: kb.name,
+            page: pagePath,
+            title: source.name,
+            content: chunks.map((chunk) => chunk.content).join("\n\n"),
+            trustStatus: "generated",
+            ...(item.includeProvenance
+              ? { sources: sourceList, claims: [] }
+              : {}),
+          });
+        }
+        continue;
+      }
+
+      const relative = normalizePagePath(item.page);
+      const cacheKey = `${kb.id}\0${relative}`;
+      let loaded = pageCache.get(cacheKey);
+      if (!loaded) {
+        const { page, parsedSections } = await this.getCachedPageRecord(
+          kb,
+          relative,
+        );
+        const { claims, issues } = await this.getCachedPageClaims(
+          kb.id,
+          relative,
+          page.versionHash,
+        );
+        const trust = computePageTrustMetadata(page, issues);
+        loaded = {
+          page,
+          parsedSections,
+          claims,
+          trustStatus: trust.trustStatus,
+        };
+        pageCache.set(cacheKey, loaded);
+      }
+
+      const { page, parsedSections, claims, trustStatus } = loaded;
+      const sourceResources = page.sources.map((s) => s.resource);
+
+      if (item.sections && item.sections.length > 0) {
+        const byAnchor = new Map(
+          parsedSections.map((section) => [
+            section.anchor.toLowerCase(),
+            section,
+          ]),
+        );
+        for (const requestedAnchor of item.sections) {
+          const normalizedAnchor = requestedAnchor
+            .replace(/^#/u, "")
+            .trim()
+            .toLowerCase();
+          const found =
+            byAnchor.get(normalizedAnchor) ??
+            parsedSections.find(
+              (candidate) =>
+                candidate.heading.trim().toLowerCase() === normalizedAnchor,
+            ) ??
+            (parsedSections.length > 0 && normalizedAnchor === "section"
+              ? parsedSections[0]
+              : undefined);
+          if (!found) {
+            throw notFound(
+              `Section "${requestedAnchor}" not found in "${relative}". Available sections: ${parsedSections.map((s) => s.anchor).join(", ") || "none"}`,
+            );
+          }
+          const wholeKey = `${kb.id}\0${relative}\0*`;
+          const sectionKey = `${kb.id}\0${relative}\0${found.anchor.toLowerCase()}`;
+          if (seenKeys.has(wholeKey) || seenKeys.has(sectionKey)) continue;
+          seenKeys.add(sectionKey);
+          candidates.push({
+            kbId: kb.id,
+            kbName: kb.name,
+            page: relative,
+            title: page.title,
+            section: found.anchor,
+            ...(found.heading ? { heading: found.heading } : {}),
+            content: found.raw,
+            trustStatus,
+            ...(item.includeProvenance
+              ? { sources: sourceResources, claims }
+              : {}),
+          });
+        }
+      } else {
+        const wholeKey = `${kb.id}\0${relative}\0*`;
+        if (seenKeys.has(wholeKey)) continue;
+        seenKeys.add(wholeKey);
+        candidates.push({
+          kbId: kb.id,
+          kbName: kb.name,
+          page: relative,
+          title: page.title,
+          content: page.markdown,
+          trustStatus,
+          ...(item.includeProvenance
+            ? { sources: sourceResources, claims }
+            : {}),
+        });
+      }
+    }
+
+    const items: BatchReadItemResult[] = [];
+    let totalTokens = 0;
+    let truncated = false;
+    let omittedCount = 0;
+    const minPartialTokens = 40;
+
+    for (const candidate of candidates) {
+      const remaining = maxTokens - totalTokens;
+      if (remaining <= 0) {
+        omittedCount += 1;
+        truncated = true;
+        continue;
+      }
+
+      const fullTokens = estimateTokens(candidate.content);
+      if (fullTokens <= remaining) {
+        items.push({
+          ...candidate,
+          tokens: fullTokens,
+          truncated: false,
+        });
+        totalTokens += fullTokens;
+        continue;
+      }
+
+      if (items.length > 0 && remaining < minPartialTokens) {
+        omittedCount += 1;
+        truncated = true;
+        continue;
+      }
+
+      const trimmed = trimTextToTokenBudget(candidate.content, remaining);
+      if (!trimmed.content) {
+        omittedCount += 1;
+        truncated = true;
+        continue;
+      }
+
+      items.push({
+        ...candidate,
+        content: trimmed.content,
+        tokens: trimmed.tokens,
+        truncated: true,
+      });
+      totalTokens += trimmed.tokens;
+      truncated = true;
+    }
+
+    return {
+      items,
+      totalTokens,
+      maxTokens,
+      truncated,
+      omittedCount,
+    };
+  }
+
+  async packContext(
+    auth: AuthActor,
+    input: ContextPackRequest,
+  ): Promise<ContextPackResponse> {
+    return withSpan(
+      this.logger,
+      "kb.context_pack",
+      {
+        kbId: input.kbId,
+        workspaceId: input.workspaceId,
+        maxTokens: input.maxTokens ?? 6000,
+      },
+      async () => this.packContextInner(auth, input),
+    );
+  }
+
+  private async packContextInner(
+    auth: AuthActor,
+    input: ContextPackRequest,
+  ): Promise<ContextPackResponse> {
+    const maxTokens = input.maxTokens ?? 6000;
+    const includeGraphNeighbors = input.includeGraphNeighbors ?? true;
+    const includeProvenance = input.includeProvenance ?? true;
+
+    const { accessibleKbs, scopedKbIds } = await this.validateRetrievalScope(
+      auth,
+      {
+        workspaceId: input.workspaceId,
+        kbId: input.kbId,
+        kbIds: input.kbIds,
+      },
+    );
+
+    if (scopedKbIds.length === 0) {
+      return {
+        packedMarkdown: "",
+        budget: { maxTokens, usedTokens: 0, truncated: false },
+        matchedPages: [],
+        neighborPages: [],
+        citations: [],
+        warnings: [
+          "No accessible knowledge bases matched the requested scope.",
+        ],
+      };
+    }
+
+    const kbById = new Map(accessibleKbs.map((kb) => [kb.id, kb]));
+    const kbNameById = new Map(accessibleKbs.map((kb) => [kb.id, kb.name]));
+
+    const extractedPaths = extractNormalizedContextPaths(
+      input.activeFiles,
+      input.gitDiff,
+    );
+    const trimmedQuery = input.query?.trim() ?? "";
+    const effectiveQuery =
+      trimmedQuery || deriveContextQuery(extractedPaths, input.gitDiff);
+
+    interface PageCandidate {
+      kb: KnowledgeBase;
+      page: string;
+      title: string;
+      description?: string;
+      reason: "file_match" | "search_match";
+      score: number;
+      preferredSections: string[];
+      matchedFiles: string[];
+      sourceChunkContent?: string;
+      sourceChunkHeading?: string;
+      sourceChunkRef?: string;
+    }
+
+    const candidateMap = new Map<string, PageCandidate>();
+
+    if (extractedPaths.length > 0) {
+      await Promise.all(
+        accessibleKbs.map(async (kb) => {
+          const [pages, claimsByPage] = await Promise.all([
+            this.getCachedPagesForKb(kb),
+            this.db.listKbPageClaims(kb.id),
+          ]);
+          const pageByPath = new Map(pages.map((p) => [p.path, p]));
+
+          for (const page of pages) {
+            const sourceHits = new Set<string>();
+            for (const src of page.sources) {
+              const resourcePath = extractPathFromResource(src.resource);
+              for (const target of extractedPaths) {
+                if (pathsMatch(resourcePath, target)) {
+                  sourceHits.add(target);
+                }
+              }
+            }
+            const pageLower = page.path.toLowerCase();
+            for (const target of extractedPaths) {
+              if (pathsMatch(pageLower, target)) {
+                sourceHits.add(target);
+              }
+            }
+
+            const claimRecord = claimsByPage.get(page.path);
+            const claimHits = new Set<string>();
+            if (claimRecord) {
+              for (const claim of claimRecord.claims) {
+                for (const ev of claim.evidence) {
+                  const resourcePath = extractPathFromResource(ev.resource);
+                  for (const target of extractedPaths) {
+                    if (pathsMatch(resourcePath, target)) {
+                      claimHits.add(target);
+                    }
+                  }
+                }
+              }
+            }
+
+            const matchedFiles = Array.from(
+              new Set([...claimHits, ...sourceHits]),
+            );
+            if (matchedFiles.length === 0) continue;
+
+            const score =
+              100 + matchedFiles.length * 10 + (claimHits.size > 0 ? 5 : 0);
+            const key = `${kb.id}\0${page.path}`;
+            candidateMap.set(key, {
+              kb,
+              page: page.path,
+              title: page.title,
+              ...(page.description ? { description: page.description } : {}),
+              reason: "file_match",
+              score,
+              preferredSections: [],
+              matchedFiles,
+            });
+          }
+
+          for (const [claimPage, claimRecord] of claimsByPage) {
+            const key = `${kb.id}\0${claimPage}`;
+            if (candidateMap.has(key) || pageByPath.has(claimPage)) continue;
+            const matchedFiles = new Set<string>();
+            for (const claim of claimRecord.claims) {
+              for (const ev of claim.evidence) {
+                const resourcePath = extractPathFromResource(ev.resource);
+                for (const target of extractedPaths) {
+                  if (pathsMatch(resourcePath, target)) {
+                    matchedFiles.add(target);
+                  }
+                }
+              }
+            }
+            if (matchedFiles.size === 0) continue;
+            candidateMap.set(key, {
+              kb,
+              page: claimPage,
+              title: path.posix.basename(claimPage, ".md"),
+              reason: "file_match",
+              score: 105 + matchedFiles.size * 10,
+              preferredSections: [],
+              matchedFiles: Array.from(matchedFiles),
+            });
+          }
+        }),
+      );
+    }
+
+    if (effectiveQuery) {
+      const searchRes = await this.indexer.search({
+        kbIds: scopedKbIds,
+        query: effectiveQuery,
+        paths:
+          extractedPaths.length > 0
+            ? extractedPaths.slice(0, RETRIEVAL_LIMITS.sourcePathHints)
+            : undefined,
+        limit: RETRIEVAL_LIMITS.searchResults,
+        mode: "bm25",
+        kbNameById,
+      });
+
+      for (const hit of searchRes.results) {
+        const kb = kbById.get(hit.kbId);
+        if (!kb) continue;
+        const key = `${kb.id}\0${hit.page}`;
+        const existing = candidateMap.get(key);
+        if (existing) {
+          existing.score = Number((existing.score + hit.score).toFixed(6));
+          if (!existing.preferredSections.includes(hit.section)) {
+            existing.preferredSections.push(hit.section);
+          }
+        } else if (hit.kind === "section") {
+          candidateMap.set(key, {
+            kb,
+            page: hit.page,
+            title: hit.title,
+            ...(hit.description ? { description: hit.description } : {}),
+            reason: "search_match",
+            score: hit.score,
+            preferredSections: [hit.section],
+            matchedFiles: [],
+          });
+        } else {
+          candidateMap.set(key, {
+            kb,
+            page: hit.page,
+            title: hit.title,
+            ...(hit.description ? { description: hit.description } : {}),
+            reason: "search_match",
+            score: hit.score,
+            preferredSections: [hit.section],
+            matchedFiles: [],
+            sourceChunkContent: hit.content,
+            sourceChunkHeading: hit.heading,
+            sourceChunkRef: hit.sources?.[0],
+          });
+        }
+      }
+    }
+
+    if (candidateMap.size === 0) {
+      for (const kb of accessibleKbs.slice(0, 5)) {
+        const pages = await this.getCachedPagesForKb(kb);
+        for (const page of pages.slice(0, 6)) {
+          const key = `${kb.id}\0${page.path}`;
+          candidateMap.set(key, {
+            kb,
+            page: page.path,
+            title: page.title,
+            ...(page.description ? { description: page.description } : {}),
+            reason: "search_match",
+            score: 0.1,
+            preferredSections: [],
+            matchedFiles: [],
+          });
+        }
+      }
+    }
+
+    const rankedCandidates = Array.from(candidateMap.values())
+      .sort((a, b) => {
+        if (a.reason !== b.reason) {
+          return a.reason === "file_match" ? -1 : 1;
+        }
+        return (
+          b.score - a.score ||
+          a.kb.id.localeCompare(b.kb.id) ||
+          a.page.localeCompare(b.page)
+        );
+      })
+      .slice(0, 12);
+
+    interface ResolvedPageDetail {
+      candidate: PageCandidate;
+      page?: OkfPage;
+      sections: Array<{
+        anchor: string;
+        heading?: string;
+        content: string;
+      }>;
+      trustStatus: CitationTrustStatus;
+      verifiedAt?: string;
+      generatedAt?: string;
+      sources: string[];
+      driftIssueCount: number;
+      unresolvedIssueCount: number;
+    }
+
+    const resolvedDetails: ResolvedPageDetail[] = [];
+    const warnings: string[] = [];
+
+    for (const candidate of rankedCandidates) {
+      if (candidate.sourceChunkContent !== undefined) {
+        resolvedDetails.push({
+          candidate,
+          sections: [
+            {
+              anchor: candidate.preferredSections[0] ?? "chunk-0",
+              ...(candidate.sourceChunkHeading
+                ? { heading: candidate.sourceChunkHeading }
+                : {}),
+              content: candidate.sourceChunkContent,
+            },
+          ],
+          trustStatus: "generated",
+          sources: candidate.sourceChunkRef ? [candidate.sourceChunkRef] : [],
+          driftIssueCount: 0,
+          unresolvedIssueCount: 0,
+        });
+        continue;
+      }
+
+      const storage = this.storageManager.getKbStorage(candidate.kb.id);
+      if (!(await storage.exists(candidate.page))) continue;
+
+      const { page, parsedSections } = await this.getCachedPageRecord(
+        candidate.kb,
+        candidate.page,
+      );
+      const { issues } = await this.getCachedPageClaims(
+        candidate.kb.id,
+        candidate.page,
+        page.versionHash,
+      );
+      const trust = computePageTrustMetadata(page, issues);
+      const sources = page.sources.map((s) => s.resource);
+
+      if (trust.driftIssueCount > 0) {
+        warnings.push(
+          `[stale] ${candidate.kb.name}/${candidate.page}: ${trust.driftIssueCount} stale claim(s) detected against source evidence.`,
+        );
+      }
+      if (trust.unresolvedIssueCount > 0) {
+        warnings.push(
+          `[unresolved] ${candidate.kb.name}/${candidate.page}: ${trust.unresolvedIssueCount} claim(s) reference unresolved evidence.`,
+        );
+      }
+
+      const byAnchor = new Map(
+        parsedSections.map((s) => [s.anchor.toLowerCase(), s]),
+      );
+      const selected: Array<{
+        anchor: string;
+        heading?: string;
+        content: string;
+      }> = [];
+      const pickedAnchors = new Set<string>();
+
+      for (const anchor of candidate.preferredSections) {
+        const found = byAnchor.get(anchor.toLowerCase());
+        if (found && !pickedAnchors.has(found.anchor)) {
+          pickedAnchors.add(found.anchor);
+          selected.push({
+            anchor: found.anchor,
+            ...(found.heading ? { heading: found.heading } : {}),
+            content: found.raw,
+          });
+        }
+      }
+
+      const h2Sections = parsedSections.filter(
+        (s) =>
+          s.depth === 2 &&
+          !/^(related (pages|reading|links)|see also|navigation)$/iu.test(
+            s.heading.trim(),
+          ),
+      );
+      const fallbackPool = h2Sections.length > 0 ? h2Sections : parsedSections;
+      const maxSectionsPerPage = candidate.reason === "file_match" ? 4 : 2;
+      for (const sec of fallbackPool) {
+        if (selected.length >= maxSectionsPerPage) break;
+        if (pickedAnchors.has(sec.anchor)) continue;
+        pickedAnchors.add(sec.anchor);
+        selected.push({
+          anchor: sec.anchor,
+          ...(sec.heading ? { heading: sec.heading } : {}),
+          content: sec.raw,
+        });
+      }
+
+      if (selected.length === 0) {
+        selected.push({
+          anchor: "section",
+          heading: page.title,
+          content: page.markdown,
+        });
+      }
+
+      resolvedDetails.push({
+        candidate: {
+          ...candidate,
+          title: page.title,
+          ...(page.description ? { description: page.description } : {}),
+        },
+        page,
+        sections: selected,
+        trustStatus: trust.trustStatus,
+        ...(trust.verifiedAt ? { verifiedAt: trust.verifiedAt } : {}),
+        ...(trust.generatedAt ? { generatedAt: trust.generatedAt } : {}),
+        sources,
+        driftIssueCount: trust.driftIssueCount,
+        unresolvedIssueCount: trust.unresolvedIssueCount,
+      });
+    }
+
+    const neighborCandidates: ContextPackNeighborPage[] = [];
+    if (includeGraphNeighbors && resolvedDetails.length > 0) {
+      const matchedPagesByKb = new Map<string, Set<string>>();
+      for (const detail of resolvedDetails) {
+        if (detail.candidate.sourceChunkContent !== undefined) continue;
+        const set = matchedPagesByKb.get(detail.candidate.kb.id) ?? new Set();
+        set.add(detail.candidate.page.replace(/\.md$/iu, ""));
+        matchedPagesByKb.set(detail.candidate.kb.id, set);
+      }
+
+      const neighborScores = new Map<
+        string,
+        { neighbor: ContextPackNeighborPage; count: number }
+      >();
+
+      for (const [kbId, matchedNodeIds] of matchedPagesByKb) {
+        const graph = await this.getGraph(auth, kbId);
+        const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+
+        for (const nodeId of matchedNodeIds) {
+          const node = nodeById.get(nodeId);
+          if (!node) continue;
+          const adjacent = [...node.links, ...node.backlinks];
+          for (const adjId of adjacent) {
+            if (
+              matchedNodeIds.has(adjId) ||
+              adjId === "index" ||
+              adjId.endsWith("/index")
+            ) {
+              continue;
+            }
+            const adjNode = nodeById.get(adjId);
+            if (!adjNode) continue;
+            const key = `${kbId}\0${adjId}`;
+            const existing = neighborScores.get(key);
+            if (existing) {
+              existing.count += 1;
+            } else {
+              neighborScores.set(key, {
+                count: 1,
+                neighbor: {
+                  kbId,
+                  page: `${adjNode.id}.md`,
+                  title: adjNode.title,
+                  ...(adjNode.description
+                    ? { description: adjNode.description }
+                    : {}),
+                },
+              });
+            }
+          }
+        }
+      }
+
+      const sortedNeighbors = Array.from(neighborScores.values())
+        .sort(
+          (a, b) =>
+            b.count - a.count ||
+            a.neighbor.kbId.localeCompare(b.neighbor.kbId) ||
+            a.neighbor.page.localeCompare(b.neighbor.page),
+        )
+        .slice(0, 12)
+        .map((entry) => entry.neighbor);
+      neighborCandidates.push(...sortedNeighbors);
+    }
+
+    const warningsBlock =
+      warnings.length > 0
+        ? `## Provenance & Drift Warnings\n\n${warnings.map((w) => `- ${w}`).join("\n")}`
+        : "";
+    const reservedWarningTokens = warningsBlock
+      ? Math.min(estimateTokens(warningsBlock) + 2, Math.floor(maxTokens * 0.2))
+      : 0;
+    const neighborHeading = "## Related Pages (1-hop Neighbors)\n";
+    const neighborPreview =
+      includeGraphNeighbors && neighborCandidates.length > 0
+        ? `${neighborHeading}\n${neighborCandidates
+            .slice(0, 6)
+            .map(
+              (neighbor) =>
+                `- **${neighbor.title}** (\`${neighbor.page}\`)${neighbor.description ? ` — ${neighbor.description}` : ""}`,
+            )
+            .join("\n")}`
+        : "";
+    const reservedNeighborTokens = neighborPreview
+      ? Math.min(
+          estimateTokens(neighborPreview) + 2,
+          Math.floor(maxTokens * 0.12),
+        )
+      : 0;
+
+    const l0Lines: string[] = [
+      "# OKF Context Pack",
+      "",
+      `- Scope: ${accessibleKbs.map((kb) => `${kb.name} (\`${kb.id}\`)`).join(", ")}`,
+    ];
+    if (trimmedQuery) {
+      l0Lines.push(`- Query: ${trimmedQuery}`);
+    }
+    if (extractedPaths.length > 0) {
+      const shownPaths = extractedPaths.slice(0, 10);
+      const extraCount = extractedPaths.length - shownPaths.length;
+      l0Lines.push(
+        `- Active Files: ${shownPaths.map((p) => `\`${p}\``).join(", ")}${extraCount > 0 ? ` (+${extraCount} more)` : ""}`,
+      );
+    }
+    if (resolvedDetails.length > 0) {
+      l0Lines.push("", "## Index", "");
+      for (const detail of resolvedDetails) {
+        const desc = detail.candidate.description
+          ? ` — ${detail.candidate.description}`
+          : "";
+        const trustNote = includeProvenance
+          ? `, trust: \`${detail.trustStatus}\``
+          : "";
+        l0Lines.push(
+          `- **${detail.candidate.title}** (\`${detail.candidate.page}\`, ${detail.candidate.kb.name}, ${detail.candidate.reason}${trustNote})${desc}`,
+        );
+      }
+    }
+
+    const parts: string[] = [];
+    let usedTokens = 0;
+    let truncated = false;
+    const l2BudgetLimit = Math.max(1, maxTokens - reservedWarningTokens);
+    const contentBudgetLimit = Math.max(
+      1,
+      l2BudgetLimit - reservedNeighborTokens,
+    );
+
+    const l0Raw = l0Lines.join("\n");
+    const l0BudgetLimit = Math.min(
+      contentBudgetLimit,
+      Math.max(80, Math.floor(maxTokens * 0.25)),
+    );
+    const l0Trimmed = trimTextToTokenBudget(l0Raw, l0BudgetLimit);
+    if (l0Trimmed.content) {
+      parts.push(l0Trimmed.content);
+      usedTokens += l0Trimmed.tokens;
+      if (l0Trimmed.truncated) truncated = true;
+    }
+
+    const matchedPages: ContextPackMatchedPage[] = [];
+    const citations: KbCitation[] = [];
+    const l1Blocks: string[] = [];
+
+    for (const detail of resolvedDetails) {
+      const remainingForContent = contentBudgetLimit - usedTokens;
+      const includedSections: string[] = [];
+
+      if (remainingForContent > 30) {
+        const pageHeaderLines = [
+          `### ${detail.candidate.title} (\`${detail.candidate.page}\`)`,
+        ];
+        if (includeProvenance) {
+          const provParts = [
+            `KB: ${detail.candidate.kb.name}`,
+            `Match: ${detail.candidate.reason}`,
+            `Trust: \`${detail.trustStatus}\``,
+          ];
+          if (detail.verifiedAt) {
+            provParts.push(`Verified: ${detail.verifiedAt}`);
+          }
+          if (detail.sources.length > 0) {
+            provParts.push(
+              `Sources: ${detail.sources
+                .slice(0, 4)
+                .map((s) => `\`${s}\``)
+                .join(", ")}`,
+            );
+          }
+          pageHeaderLines.push(`> ${provParts.join(" | ")}`);
+        }
+        const pageHeader = pageHeaderLines.join("\n");
+        const headerTokens = estimateTokens(pageHeader) + 2;
+
+        if (headerTokens < remainingForContent) {
+          const pageChunks: string[] = [pageHeader];
+          let pageUsed = headerTokens;
+
+          for (const sec of detail.sections) {
+            const secRemaining = contentBudgetLimit - usedTokens - pageUsed - 2;
+            if (secRemaining <= 0) {
+              truncated = true;
+              break;
+            }
+            const secTokens = estimateTokens(sec.content);
+            if (secTokens <= secRemaining) {
+              pageChunks.push(sec.content);
+              pageUsed += secTokens + 2;
+              includedSections.push(sec.anchor);
+              citations.push({
+                index: citations.length + 1,
+                kbId: detail.candidate.kb.id,
+                kbName: detail.candidate.kb.name,
+                kbMode: detail.candidate.kb.mode,
+                page: detail.candidate.page,
+                section: sec.anchor,
+                ...(sec.heading ? { heading: sec.heading } : {}),
+                ref: `${detail.candidate.page}#${sec.anchor}`,
+                title: detail.candidate.title,
+                excerpt: sec.content.slice(0, 240),
+                ...(includeProvenance
+                  ? {
+                      trustStatus: detail.trustStatus,
+                      ...(detail.verifiedAt
+                        ? { verifiedAt: detail.verifiedAt }
+                        : {}),
+                      ...(detail.generatedAt
+                        ? { generatedAt: detail.generatedAt }
+                        : {}),
+                      ...(detail.sources.length > 0
+                        ? { sources: detail.sources }
+                        : {}),
+                    }
+                  : {}),
+              });
+            } else if (secRemaining >= 50) {
+              const trimmedSec = trimTextToTokenBudget(
+                sec.content,
+                secRemaining,
+              );
+              if (trimmedSec.content) {
+                pageChunks.push(trimmedSec.content);
+                pageUsed += trimmedSec.tokens + 2;
+                includedSections.push(sec.anchor);
+                citations.push({
+                  index: citations.length + 1,
+                  kbId: detail.candidate.kb.id,
+                  kbName: detail.candidate.kb.name,
+                  kbMode: detail.candidate.kb.mode,
+                  page: detail.candidate.page,
+                  section: sec.anchor,
+                  ...(sec.heading ? { heading: sec.heading } : {}),
+                  ref: `${detail.candidate.page}#${sec.anchor}`,
+                  title: detail.candidate.title,
+                  excerpt: trimmedSec.content.slice(0, 240),
+                  ...(includeProvenance
+                    ? {
+                        trustStatus: detail.trustStatus,
+                        ...(detail.verifiedAt
+                          ? { verifiedAt: detail.verifiedAt }
+                          : {}),
+                        ...(detail.generatedAt
+                          ? { generatedAt: detail.generatedAt }
+                          : {}),
+                        ...(detail.sources.length > 0
+                          ? { sources: detail.sources }
+                          : {}),
+                      }
+                    : {}),
+                });
+              }
+              truncated = true;
+              break;
+            } else {
+              truncated = true;
+              break;
+            }
+          }
+
+          if (includedSections.length > 0) {
+            l1Blocks.push(pageChunks.join("\n\n"));
+            usedTokens += pageUsed;
+          }
+        } else {
+          truncated = true;
+        }
+      } else {
+        truncated = true;
+      }
+
+      matchedPages.push({
+        kbId: detail.candidate.kb.id,
+        kbName: detail.candidate.kb.name,
+        page: detail.candidate.page,
+        title: detail.candidate.title,
+        reason: detail.candidate.reason,
+        score: Number(detail.candidate.score.toFixed(6)),
+        sections: includedSections,
+        ...(includeProvenance ? { trustStatus: detail.trustStatus } : {}),
+      });
+    }
+
+    if (l1Blocks.length > 0) {
+      parts.push(`## Sections\n\n${l1Blocks.join("\n\n")}`);
+    }
+
+    const neighborPages: ContextPackNeighborPage[] = [];
+    if (includeGraphNeighbors && neighborCandidates.length > 0) {
+      const neighborLines: string[] = [];
+      const currentTokens = estimateTokens(parts.join("\n\n"));
+      const headingTokens = estimateTokens(neighborHeading) + 2;
+      let neighborUsed = headingTokens;
+
+      for (const neighbor of neighborCandidates) {
+        const line = `- **${neighbor.title}** (\`${neighbor.page}\`)${neighbor.description ? ` — ${neighbor.description}` : ""}`;
+        const lineTokens = estimateTokens(line) + 1;
+        if (currentTokens + neighborUsed + lineTokens <= l2BudgetLimit) {
+          neighborLines.push(line);
+          neighborPages.push(neighbor);
+          neighborUsed += lineTokens;
+        } else {
+          truncated = true;
+          break;
+        }
+      }
+
+      if (neighborLines.length > 0) {
+        parts.push(`${neighborHeading}\n${neighborLines.join("\n")}`);
+      }
+    }
+
+    if (warningsBlock) {
+      const remainingForWarnings =
+        maxTokens - estimateTokens(parts.join("\n\n"));
+      if (remainingForWarnings > 10) {
+        const trimmedWarnings = trimTextToTokenBudget(
+          warningsBlock,
+          remainingForWarnings,
+        );
+        if (trimmedWarnings.content) {
+          parts.push(trimmedWarnings.content);
+          if (trimmedWarnings.truncated) truncated = true;
+        }
+      } else {
+        truncated = true;
+      }
+    }
+
+    let packedMarkdown = parts.join("\n\n");
+    let finalTokens = estimateTokens(packedMarkdown);
+    if (finalTokens > maxTokens) {
+      const finalTrimmed = trimTextToTokenBudget(packedMarkdown, maxTokens);
+      packedMarkdown = finalTrimmed.content;
+      finalTokens = finalTrimmed.tokens;
+      truncated = true;
+    }
+
+    return {
+      packedMarkdown,
+      budget: {
+        maxTokens,
+        usedTokens: finalTokens,
+        truncated,
+      },
+      matchedPages,
+      neighborPages,
+      citations,
+      warnings,
+    };
+  }
+
   buildQaSearchPort(
     auth: AuthActor,
     scope: { workspaceId?: string; kbId?: string; kbIds?: string[] },
@@ -4533,4 +5535,252 @@ function toRecord(value: unknown): Record<string, unknown> {
     return value as Record<string, unknown>;
   }
   return value === undefined ? {} : { value };
+}
+
+function estimateTokens(text: string): number {
+  if (!text) return 0;
+  const cjkMatches = text.match(
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu,
+  );
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const otherCount = text.length - cjkCount;
+  return Math.ceil(cjkCount / 1.5 + otherCount / 4);
+}
+
+function trimTextToTokenBudget(
+  text: string,
+  maxTokens: number,
+): { content: string; tokens: number; truncated: boolean } {
+  const fullTokens = estimateTokens(text);
+  if (fullTokens <= maxTokens) {
+    return { content: text, tokens: fullTokens, truncated: false };
+  }
+  if (maxTokens <= 0) {
+    return { content: "", tokens: 0, truncated: true };
+  }
+
+  const suffix = "\n… [truncated]";
+  const suffixTokens = estimateTokens(suffix);
+
+  if (maxTokens <= suffixTokens + 2) {
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (estimateTokens(text.slice(0, mid)) <= maxTokens) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const content = text.slice(0, lo).trimEnd();
+    return { content, tokens: estimateTokens(content), truncated: true };
+  }
+
+  const paragraphs = text.split(/\n{2,}/u);
+  const keptParagraphs: string[] = [];
+
+  for (const para of paragraphs) {
+    const candidate =
+      keptParagraphs.length > 0
+        ? `${keptParagraphs.join("\n\n")}\n\n${para}${suffix}`
+        : `${para}${suffix}`;
+    if (estimateTokens(candidate) <= maxTokens) {
+      keptParagraphs.push(para);
+      continue;
+    }
+
+    const prefix =
+      keptParagraphs.length > 0 ? `${keptParagraphs.join("\n\n")}\n\n` : "";
+    const lines = para.split("\n");
+    const keptLines: string[] = [];
+    for (const line of lines) {
+      const lineCandidate =
+        keptLines.length > 0
+          ? `${prefix}${keptLines.join("\n")}\n${line}${suffix}`
+          : `${prefix}${line}${suffix}`;
+      if (estimateTokens(lineCandidate) <= maxTokens) {
+        keptLines.push(line);
+      } else {
+        break;
+      }
+    }
+    if (keptLines.length > 0) {
+      const content = `${prefix}${keptLines.join("\n")}${suffix}`;
+      return { content, tokens: estimateTokens(content), truncated: true };
+    }
+
+    let lo = 0;
+    let hi = para.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (
+        estimateTokens(`${prefix}${para.slice(0, mid)}${suffix}`) <= maxTokens
+      ) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (lo > 0) {
+      const slice = para.slice(0, lo).trimEnd();
+      if (slice) {
+        const content = `${prefix}${slice}${suffix}`;
+        return { content, tokens: estimateTokens(content), truncated: true };
+      }
+    }
+
+    if (keptParagraphs.length > 0) {
+      const content = `${keptParagraphs.join("\n\n")}${suffix}`;
+      return { content, tokens: estimateTokens(content), truncated: true };
+    }
+    const content = suffix.trimStart();
+    return { content, tokens: estimateTokens(content), truncated: true };
+  }
+
+  const content = `${keptParagraphs.join("\n\n")}${suffix}`;
+  return { content, tokens: estimateTokens(content), truncated: true };
+}
+
+function normalizeRepoFilePath(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^"|"$/gu, "")
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "")
+    .split(/[?#]/u, 1)[0]!
+    .replaceAll("\\", "/")
+    .replace(/^\/+|^\.\//u, "");
+  return cleaned === "dev/null" ? "" : cleaned;
+}
+
+function extractNormalizedContextPaths(
+  activeFiles?: readonly string[],
+  gitDiff?: string,
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const push = (raw: string) => {
+    const normalized = normalizeRepoFilePath(raw);
+    if (!normalized) return;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(normalized);
+  };
+
+  for (const file of activeFiles ?? []) {
+    push(file);
+  }
+
+  if (gitDiff) {
+    for (const line of gitDiff.split(/\r?\n/u)) {
+      const diffGitMatch = /^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/u.exec(line);
+      if (diffGitMatch) {
+        if (diffGitMatch[1]) push(diffGitMatch[1]);
+        if (diffGitMatch[2]) push(diffGitMatch[2]);
+        continue;
+      }
+      const plusMatch = /^\+\+\+ (?:"?b\/)?([^"\t]+)"?/u.exec(line);
+      if (plusMatch?.[1] && plusMatch[1] !== "/dev/null") {
+        push(plusMatch[1]);
+        continue;
+      }
+      const minusMatch = /^--- (?:"?a\/)?([^"\t]+)"?/u.exec(line);
+      if (minusMatch?.[1] && minusMatch[1] !== "/dev/null") {
+        push(minusMatch[1]);
+      }
+    }
+  }
+
+  return result;
+}
+
+function extractPathFromResource(resource: string): string {
+  return normalizeRepoFilePath(resource).toLowerCase();
+}
+
+function pathsMatch(resourcePath: string, targetPath: string): boolean {
+  if (!resourcePath || !targetPath) return false;
+  const target = targetPath.toLowerCase();
+  if (resourcePath === target) return true;
+  if (resourcePath.endsWith(`/${target}`)) return true;
+  if (resourcePath.includes("/") && target.endsWith(`/${resourcePath}`)) {
+    return true;
+  }
+  return false;
+}
+
+const GENERIC_PATH_TOKENS = new Set([
+  "src",
+  "apps",
+  "packages",
+  "lib",
+  "dist",
+  "index",
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "md",
+  "json",
+  "yaml",
+  "yml",
+  "py",
+  "go",
+  "rs",
+]);
+
+function deriveContextQuery(
+  extractedPaths: readonly string[],
+  gitDiff?: string,
+): string {
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  const pushTerm = (token: string) => {
+    const clean = token.trim().toLowerCase();
+    if (clean.length < 2 || GENERIC_PATH_TOKENS.has(clean) || seen.has(clean)) {
+      return;
+    }
+    seen.add(clean);
+    terms.push(clean);
+  };
+
+  for (const filePath of extractedPaths) {
+    const split = filePath
+      .replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2")
+      .split(/[/._-]+|\s+/u);
+    for (const part of split) {
+      pushTerm(part);
+      if (terms.length >= 16) return terms.join(" ");
+    }
+  }
+
+  if (gitDiff) {
+    for (const line of gitDiff.split(/\r?\n/u)) {
+      if (terms.length >= 16) break;
+      const hunkMatch = /^@@[^@]+@@\s*(.+)$/u.exec(line);
+      if (hunkMatch?.[1]) {
+        for (const match of hunkMatch[1].matchAll(
+          /[A-Za-z_][A-Za-z0-9_]{2,}/gu,
+        )) {
+          pushTerm(match[0]);
+          if (terms.length >= 16) break;
+        }
+        continue;
+      }
+      if (line.startsWith("+") && !line.startsWith("+++")) {
+        const declMatch =
+          /\b(?:function|class|interface|type|const|export|def|async)\s+([A-Za-z_][A-Za-z0-9_]{2,})/u.exec(
+            line,
+          );
+        if (declMatch?.[1]) {
+          pushTerm(declMatch[1]);
+        }
+      }
+    }
+  }
+
+  return terms.join(" ");
 }

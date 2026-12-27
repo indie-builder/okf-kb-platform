@@ -9,9 +9,11 @@ export const MCP_INSTALL_TARGETS = [
   "cursor",
   "codex",
   "antigravity",
+  "opencode",
 ] as const;
 
 export type McpInstallTarget = (typeof MCP_INSTALL_TARGETS)[number];
+export type McpTarget = McpInstallTarget;
 
 export interface McpInstallOptions {
   dryRun?: boolean;
@@ -65,6 +67,12 @@ const TARGET_SPECS: Record<McpInstallTarget, TargetSpec> = {
     userRelativePath: path.join(".gemini", "config", "mcp_config.json"),
     projectRelativePath: path.join(".agents", "mcp_config.json"),
   },
+  opencode: {
+    displayName: "OpenCode",
+    format: "json",
+    userRelativePath: path.join(".config", "opencode", "opencode.json"),
+    projectRelativePath: "opencode.json",
+  },
 };
 
 export function isMcpInstallTarget(value: string): value is McpInstallTarget {
@@ -114,6 +122,14 @@ function buildJsonServerEntry(
   if (target === "cursor") {
     return { url: endpointUrl, headers };
   }
+  if (target === "opencode") {
+    return {
+      type: "remote",
+      url: endpointUrl,
+      headers,
+      enabled: true,
+    };
+  }
   return {
     type: "http",
     url: endpointUrl,
@@ -147,10 +163,11 @@ function mergeJsonMcpConfig(
     root = { ...parsed };
   }
 
-  const existingServers = root.mcpServers;
+  const rootKey = target === "opencode" ? "mcp" : "mcpServers";
+  const existingServers = root[rootKey];
   if (existingServers !== undefined && !isRecord(existingServers)) {
     throw new CliError(
-      `Existing "mcpServers" field in ${configPath} must be a JSON object.`,
+      `Existing "${rootKey}" field in ${configPath} must be a JSON object.`,
     );
   }
 
@@ -158,7 +175,7 @@ function mergeJsonMcpConfig(
 
   const merged: Record<string, unknown> = {
     ...root,
-    mcpServers: {
+    [rootKey]: {
       ...(existingServers ?? {}),
       [serverName]: entry,
     },
@@ -281,4 +298,21 @@ export async function planMcpInstall(
 export async function applyMcpInstall(plan: McpInstallPlan): Promise<void> {
   await mkdir(path.dirname(plan.configPath), { recursive: true });
   await writeFile(plan.configPath, plan.content, "utf8");
+}
+
+export interface McpInstallResult extends McpInstallPlan {
+  written: boolean;
+}
+
+export async function installMcpConfig(
+  target: McpInstallTarget,
+  config: Pick<CliConfig, "serverUrl" | "apiKey">,
+  options: McpInstallOptions = {},
+): Promise<McpInstallResult> {
+  const plan = await planMcpInstall(target, config, options);
+  const written = !options.dryRun && plan.changed;
+  if (written) {
+    await applyMcpInstall(plan);
+  }
+  return { ...plan, written };
 }

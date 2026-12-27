@@ -10,7 +10,9 @@ import {
   whoamiCommand,
 } from "./commands/auth.js";
 import { compileCommand } from "./commands/compile.js";
+import { contextCommand } from "./commands/context.js";
 import { doctorCommand } from "./commands/doctor.js";
+import { initCommand } from "./commands/init.js";
 import { kbCommand } from "./commands/kb.js";
 import { mcpCommand } from "./commands/mcp.js";
 import { pageCommand } from "./commands/page.js";
@@ -56,14 +58,18 @@ Commands:
   search     <query> [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode bm25|exact] [--json]
   read       <page> [--section <anchor>] [--kb <kbId>] [--provenance] [--json]
              Read a full page or exact H2 sections (also supports <page>#<anchor>)
+  context    [query] [--kb <kbId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--json]
+             Pack token-budgeted OKF context Markdown for coding agents and local harnesses
   ask        [<question>] [--stdin] [--kb <kbId>] [--max-turns <n>] [--no-stream]
              Stream agent tool calls, answer tokens, and citations from /api/v1/ask
   pull       <outDir> [--kb <kbId>] [--format okf]
              Export and validate a full OKF v0.3 directory tree via @okf-kb/okf-core
   sync       plugins | list | add <type> | update <connId> | pause | resume | browse | test | run | logs | delete
              Manage external connector sync pipelines (GitHub, GitLab, Feishu/Lark, custom plugins)
-  mcp        install <claude|cursor|codex|antigravity> [--kb <kbId>] [--dry-run] [--project <path>]
+  mcp        install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--dry-run] [--project <path>]
              serve [--kb <kbId>] (local stdio-to-Remote-HTTP MCP bridge to <serverUrl>/mcp)
+  init       [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
+             Bootstrap AGENTS.md, CLAUDE.md, Cursor rules, okf-kb skill, and project MCP configs
 
 Global Options:
   --timeout <ms>     Network request timeout in milliseconds
@@ -99,10 +105,12 @@ const COMMANDS: Record<string, CommandHandler> = {
   compile: compileCommand,
   search: searchCommand,
   read: readCommand,
+  context: contextCommand,
   ask: askCommand,
   pull: pullCommand,
   sync: syncCommand,
   mcp: mcpCommand,
+  init: initCommand,
 };
 
 async function main(): Promise<void> {

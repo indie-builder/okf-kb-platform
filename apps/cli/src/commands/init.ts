@@ -1,0 +1,391 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { CliError, parseCliArgs, printJson } from "../args.js";
+import { loadConfig } from "../config.js";
+import {
+  installMcpConfig,
+  isMcpInstallTarget,
+  MCP_INSTALL_TARGETS,
+  type McpInstallResult,
+  type McpInstallTarget,
+} from "../mcp-install.js";
+
+const MARKER_BEGIN = "<!-- okf-kb:begin -->";
+const MARKER_END = "<!-- okf-kb:end -->";
+
+const INIT_USAGE = `Usage: okfkb init [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
+
+Bootstraps coding-agent harness instructions, skills, and project-scoped MCP configs idempotently.
+
+Options:
+  --kb <kbId>          Default knowledge base ID to bind in instructions and MCP configs
+  --workspace <wsId>   Workspace ID to record in harness instructions (defaults to config workspaceId)
+  --targets <csv>      Comma-separated targets: ${MCP_INSTALL_TARGETS.join(",")} (default: all)
+  --dir <path>         Target repository directory (default: .)
+  --no-mcp             Skip generating/updating MCP client configuration files
+  --dry-run            Preview changes without writing files
+  --json               Output structured JSON summary`;
+
+interface ManagedFileResult {
+  path: string;
+  existed: boolean;
+  changed: boolean;
+  written: boolean;
+}
+
+function isEnoent(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+async function readOptionalFile(filePath: string): Promise<string | null> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+}
+
+function mergeMarkerBlock(
+  existing: string | null,
+  blockBody: string,
+  defaultPrefix = "",
+): string {
+  const fenced = `${MARKER_BEGIN}\n${blockBody.trim()}\n${MARKER_END}`;
+
+  if (existing === null || existing.trim().length === 0) {
+    return defaultPrefix
+      ? `${defaultPrefix.trimEnd()}\n\n${fenced}\n`
+      : `${fenced}\n`;
+  }
+
+  const beginIndex = existing.indexOf(MARKER_BEGIN);
+  const endIndex =
+    beginIndex === -1
+      ? -1
+      : existing.indexOf(MARKER_END, beginIndex + MARKER_BEGIN.length);
+
+  if (beginIndex !== -1 && endIndex !== -1) {
+    const before = existing.slice(0, beginIndex);
+    const after = existing.slice(endIndex + MARKER_END.length);
+    const merged = `${before}${fenced}${after}`;
+    return merged.endsWith("\n") ? merged : `${merged}\n`;
+  }
+
+  const trimmed = existing.replace(/\s+$/u, "");
+  return `${trimmed}\n\n${fenced}\n`;
+}
+
+function parseTargets(
+  rawValues: readonly string[] | undefined,
+): McpInstallTarget[] {
+  if (!rawValues || rawValues.length === 0) {
+    return [...MCP_INSTALL_TARGETS];
+  }
+
+  const tokens = rawValues.flatMap((value) =>
+    value
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item.length > 0),
+  );
+
+  if (tokens.length === 0) {
+    return [...MCP_INSTALL_TARGETS];
+  }
+
+  const targets: McpInstallTarget[] = [];
+  for (const token of tokens) {
+    if (!isMcpInstallTarget(token)) {
+      throw new CliError(
+        `Invalid target "${token}". Allowed targets: ${MCP_INSTALL_TARGETS.join(", ")}.`,
+      );
+    }
+    if (!targets.includes(token)) {
+      targets.push(token);
+    }
+  }
+  return targets;
+}
+
+function buildHarnessInstructions(options: {
+  kbId?: string;
+  workspaceId: string;
+}): string {
+  const scopeLines = [
+    ...(options.kbId ? [`- Knowledge Base: \`${options.kbId}\``] : []),
+    `- Workspace: \`${options.workspaceId}\``,
+  ];
+  const kbFlag = options.kbId ? ` --kb ${options.kbId}` : "";
+
+  return [
+    "## OKF Knowledge Base Workflow",
+    "",
+    ...scopeLines,
+    "",
+    "Before editing unfamiliar modules or reviewing changes, orient with the OKF knowledge base:",
+    "",
+    "1. **Token-budgeted context**: Call MCP tool `kb_context` with `activeFiles`, `gitDiff`, or `query` (or pipe `okfkb context --diff" +
+      kbFlag +
+      "` into your prompt).",
+    "2. **Targeted section reads**: Use `kb_read_batch` to read multiple OKF pages/H2 anchors within one token budget, or `kb_search` for BM25/exact lookup.",
+    "3. **Browse structure via MCP Resources**: Read `okf://kbs/{kbId}/index`, `okf://kbs/{kbId}/pages/{path}`, `okf://kbs/{kbId}/graph`, and `okf://kbs/{kbId}/claims/{path}`.",
+    "4. **Safe documentation updates**: Inspect grounded claims and provenance before modifying KB pages; check `stale`/`unresolved` drift warnings and avoid blindly overwriting verified pages.",
+    "5. See `.agents/skills/okf-kb/SKILL.md` for detailed tool parameters and workflows.",
+  ].join("\n");
+}
+
+function buildCursorRuleBody(options: {
+  kbId?: string;
+  workspaceId: string;
+}): string {
+  return buildHarnessInstructions(options);
+}
+
+function buildSkillBody(options: {
+  kbId?: string;
+  workspaceId: string;
+}): string {
+  const kbIdLabel = options.kbId ?? "<kbId>";
+  const kbFlag = options.kbId ? ` --kb ${options.kbId}` : "";
+
+  return [
+    "# OKF Knowledge Base Skill",
+    "",
+    `Workspace: \`${options.workspaceId}\`${options.kbId ? ` | Default KB: \`${options.kbId}\`` : ""}`,
+    "",
+    "## Core Retrieval Workflow",
+    "",
+    "1. **Start with `kb_context` (preferred)**",
+    "   - Pass `activeFiles`, `gitDiff`, and/or `query` with `maxTokens` (default `6000`).",
+    "   - Returns progressive Markdown (index summary -> matched H2 sections -> 1-hop graph neighbors -> provenance/drift warnings).",
+    "2. **Deep-dive with `kb_read_batch`**",
+    "   - Batch multiple `{ kbId, page, sections, includeProvenance }` items in one call with a shared `maxTokens` cap.",
+    "3. **Targeted lookup with `kb_search`**",
+    '   - Use `mode: "bm25"` (default, supports CJK trigram) or `mode: "exact"` with `paths` hints to boost pages citing touched files.',
+    "",
+    "## MCP Resources & Prompts",
+    "",
+    `- \`okf://kbs/${kbIdLabel}/index\` — KB table of contents / overview`,
+    `- \`okf://kbs/${kbIdLabel}/pages/{path}\` — Full OKF Markdown page`,
+    `- \`okf://kbs/${kbIdLabel}/graph\` — Page link graph (\`nodes\` and \`edges\`)`,
+    `- \`okf://kbs/${kbIdLabel}/claims/{path}\` — Grounded claims and drift summary`,
+    "- Prompts: `kb-orient-task`, `kb-review-diff`, `kb-debug-trace`, `kb-update-docs`",
+    "",
+    "## Local CLI Context Piping",
+    "",
+    "```bash",
+    `okfkb context --diff${kbFlag}`,
+    `okfkb context "auth middleware" --files src/auth.ts${kbFlag}`,
+    "```",
+    "",
+    "- Stdout outputs pure `packedMarkdown` ready to pipe into agent prompts; stderr prints token budget and drift warnings.",
+    "",
+    "## Safe Documentation Updates",
+    "",
+    "- Inspect `okf://kbs/{kbId}/claims/{path}` or `kb_read_batch` with `includeProvenance: true` before updating existing docs.",
+    "- Treat `verified` / `stable` pages carefully: preserve grounded claim IDs and evidence references, and resolve `stale` or `unresolved` drift warnings explicitly.",
+  ].join("\n");
+}
+
+async function upsertManagedFile(
+  filePath: string,
+  blockBody: string,
+  dryRun: boolean,
+  defaultPrefix = "",
+): Promise<ManagedFileResult> {
+  const existing = await readOptionalFile(filePath);
+  const nextContent = mergeMarkerBlock(existing, blockBody, defaultPrefix);
+  const changed = existing !== nextContent;
+  const written = !dryRun && changed;
+
+  if (written) {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFile(filePath, nextContent, "utf8");
+  }
+
+  return {
+    path: filePath,
+    existed: existing !== null,
+    changed,
+    written,
+  };
+}
+
+function formatFileStatus(result: ManagedFileResult, dryRun: boolean): string {
+  if (!result.changed) return "unchanged";
+  if (dryRun) return result.existed ? "would update" : "would create";
+  return result.existed ? "updated" : "created";
+}
+
+function formatMcpStatus(result: McpInstallResult, dryRun: boolean): string {
+  if (!result.changed) return "unchanged";
+  if (dryRun) return result.existed ? "would update" : "would create";
+  return result.existed ? "updated" : "created";
+}
+
+export async function initCommand(argv: readonly string[]): Promise<void> {
+  const parsed = parseCliArgs(argv, {
+    kb: { type: "string" },
+    workspace: { type: "string", short: "w" },
+    targets: { type: "string", multiple: true, short: "t" },
+    dir: { type: "string", short: "d" },
+    "no-mcp": { type: "boolean" },
+    "dry-run": { type: "boolean" },
+    json: { type: "boolean" },
+    help: { type: "boolean", short: "h" },
+  });
+
+  if (parsed.booleans.help) {
+    process.stdout.write(`${INIT_USAGE}\n`);
+    return;
+  }
+
+  const config = await loadConfig();
+  const targetDir = path.resolve(parsed.strings.dir?.trim() || ".");
+  const kbId = parsed.strings.kb?.trim() || config.defaultKbId || undefined;
+  const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
+  const targets = parseTargets(parsed.multiStrings.targets);
+  const noMcp = Boolean(parsed.booleans["no-mcp"]);
+  const dryRun = Boolean(parsed.booleans["dry-run"]);
+
+  const instructionsBody = buildHarnessInstructions({
+    ...(kbId ? { kbId } : {}),
+    workspaceId,
+  });
+
+  const filePlans: Array<{
+    filePath: string;
+    body: string;
+    prefix?: string;
+  }> = [
+    {
+      filePath: path.join(targetDir, "AGENTS.md"),
+      body: instructionsBody,
+    },
+    {
+      filePath: path.join(targetDir, "CLAUDE.md"),
+      body: instructionsBody,
+    },
+    ...(targets.includes("cursor")
+      ? [
+          {
+            filePath: path.join(targetDir, ".cursor", "rules", "okf-kb.mdc"),
+            body: buildCursorRuleBody({
+              ...(kbId ? { kbId } : {}),
+              workspaceId,
+            }),
+            prefix: [
+              "---",
+              "description: OKF Knowledge Base coding-agent context and update workflow",
+              "alwaysApply: true",
+              "---",
+            ].join("\n"),
+          },
+        ]
+      : []),
+    {
+      filePath: path.join(targetDir, ".agents", "skills", "okf-kb", "SKILL.md"),
+      body: buildSkillBody({
+        ...(kbId ? { kbId } : {}),
+        workspaceId,
+      }),
+      prefix: [
+        "---",
+        "name: okf-kb",
+        "description: Query token-budgeted OKF knowledge base context (kb_context, kb_read_batch, kb_search, okf:// resources, okfkb context --diff) and safely update documentation.",
+        "---",
+      ].join("\n"),
+    },
+  ];
+
+  const fileResults: ManagedFileResult[] = [];
+  for (const plan of filePlans) {
+    fileResults.push(
+      await upsertManagedFile(
+        plan.filePath,
+        plan.body,
+        dryRun,
+        plan.prefix ?? "",
+      ),
+    );
+  }
+
+  const mcpResults: McpInstallResult[] = [];
+  if (!noMcp) {
+    for (const target of targets) {
+      mcpResults.push(
+        await installMcpConfig(
+          target,
+          { serverUrl: config.serverUrl, apiKey: config.apiKey },
+          {
+            dryRun,
+            project: targetDir,
+            ...(kbId ? { kbId } : {}),
+          },
+        ),
+      );
+    }
+  }
+
+  if (parsed.booleans.json) {
+    printJson({
+      dryRun,
+      dir: targetDir,
+      ...(kbId ? { kbId } : {}),
+      workspaceId,
+      targets,
+      mcpEnabled: !noMcp,
+      files: fileResults,
+      mcp: mcpResults.map((item) => ({
+        target: item.target,
+        displayName: item.displayName,
+        format: item.format,
+        configPath: item.configPath,
+        endpointUrl: item.endpointUrl,
+        serverName: item.serverName,
+        ...(item.kbId ? { kbId: item.kbId } : {}),
+        existed: item.existed,
+        changed: item.changed,
+        written: item.written,
+      })),
+    });
+    return;
+  }
+
+  const header = dryRun
+    ? `[dry-run] OKF-KB harness bootstrap preview (${targetDir})`
+    : `OKF-KB harness bootstrap complete (${targetDir})`;
+
+  const lines = [
+    header,
+    ...(kbId ? [`  KB Scope:  ${kbId}`] : []),
+    `  Workspace: ${workspaceId}`,
+    `  Targets:   ${targets.join(", ")}`,
+    "",
+    "Harness files:",
+    ...fileResults.map(
+      (item) => `  - [${formatFileStatus(item, dryRun)}] ${item.path}`,
+    ),
+  ];
+
+  if (noMcp) {
+    lines.push("", "MCP configs: skipped (--no-mcp)");
+  } else {
+    lines.push(
+      "",
+      "MCP configs:",
+      ...mcpResults.map(
+        (item) =>
+          `  - [${formatMcpStatus(item, dryRun)}] ${item.displayName}: ${item.configPath}`,
+      ),
+    );
+  }
+
+  process.stdout.write(`${lines.join("\n")}\n`);
+}

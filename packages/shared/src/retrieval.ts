@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ClaimEvidenceSchema } from "./claims.js";
+import { ClaimEvidenceSchema, InspectedClaimSchema } from "./claims.js";
 import { OkfSourceSchema } from "./okf.js";
 
 export const RETRIEVAL_LIMITS = Object.freeze({
@@ -170,3 +170,111 @@ export const KbAskStreamEventSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type KbAskStreamEvent = z.infer<typeof KbAskStreamEventSchema>;
+
+export const BatchReadItemInputSchema = z.object({
+  kbId: z.string().min(1),
+  page: z.string().min(1).max(RETRIEVAL_LIMITS.pageCharacters),
+  sections: z
+    .array(z.string().min(1).max(RETRIEVAL_LIMITS.sectionAnchorCharacters))
+    .max(RETRIEVAL_LIMITS.sectionAnchors)
+    .optional(),
+  includeProvenance: z.boolean().optional(),
+});
+export type BatchReadItemInput = z.infer<typeof BatchReadItemInputSchema>;
+
+export const BatchReadRequestSchema = z.object({
+  items: z.array(BatchReadItemInputSchema).min(1).max(30),
+  maxTokens: z.number().int().min(200).max(32_000).optional(),
+});
+export type BatchReadRequest = z.infer<typeof BatchReadRequestSchema>;
+
+export const BatchReadItemResultSchema = z.object({
+  kbId: z.string().min(1),
+  kbName: z.string().min(1),
+  page: z.string().min(1),
+  title: z.string(),
+  section: z.string().min(1).optional(),
+  heading: z.string().optional(),
+  content: z.string(),
+  tokens: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  trustStatus: CitationTrustStatusSchema.optional(),
+  sources: z.array(z.string().min(1)).optional(),
+  claims: z.array(InspectedClaimSchema).optional(),
+});
+export type BatchReadItemResult = z.infer<typeof BatchReadItemResultSchema>;
+
+export const BatchReadResponseSchema = z.object({
+  items: z.array(BatchReadItemResultSchema),
+  totalTokens: z.number().int().nonnegative(),
+  maxTokens: z.number().int().positive(),
+  truncated: z.boolean(),
+  omittedCount: z.number().int().nonnegative(),
+});
+export type BatchReadResponse = z.infer<typeof BatchReadResponseSchema>;
+
+export const ContextPackMatchReasonSchema = z.enum([
+  "file_match",
+  "search_match",
+  "neighbor",
+]);
+export type ContextPackMatchReason = z.infer<
+  typeof ContextPackMatchReasonSchema
+>;
+
+export const ContextPackRequestSchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  kbId: z.string().min(1).optional(),
+  kbIds: z.array(z.string().min(1)).optional(),
+  query: z.string().max(RETRIEVAL_LIMITS.queryCharacters).optional(),
+  activeFiles: z
+    .array(z.string().min(1).max(RETRIEVAL_LIMITS.sourcePathCharacters))
+    .max(100)
+    .optional(),
+  gitDiff: z.string().max(200_000).optional(),
+  maxTokens: z.number().int().min(200).max(32_000).optional(),
+  includeGraphNeighbors: z.boolean().optional(),
+  includeProvenance: z.boolean().optional(),
+});
+export type ContextPackRequest = z.infer<typeof ContextPackRequestSchema>;
+
+export const ContextPackBudgetSchema = z.object({
+  maxTokens: z.number().int().positive(),
+  usedTokens: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type ContextPackBudget = z.infer<typeof ContextPackBudgetSchema>;
+
+export const ContextPackMatchedPageSchema = z.object({
+  kbId: z.string().min(1),
+  kbName: z.string().min(1),
+  page: z.string().min(1),
+  title: z.string(),
+  reason: ContextPackMatchReasonSchema,
+  score: z.number(),
+  sections: z.array(z.string().min(1)),
+  trustStatus: CitationTrustStatusSchema.optional(),
+});
+export type ContextPackMatchedPage = z.infer<
+  typeof ContextPackMatchedPageSchema
+>;
+
+export const ContextPackNeighborPageSchema = z.object({
+  kbId: z.string().min(1),
+  page: z.string().min(1),
+  title: z.string(),
+  description: z.string().optional(),
+});
+export type ContextPackNeighborPage = z.infer<
+  typeof ContextPackNeighborPageSchema
+>;
+
+export const ContextPackResponseSchema = z.object({
+  packedMarkdown: z.string(),
+  budget: ContextPackBudgetSchema,
+  matchedPages: z.array(ContextPackMatchedPageSchema),
+  neighborPages: z.array(ContextPackNeighborPageSchema),
+  citations: z.array(KbCitationSchema),
+  warnings: z.array(z.string()),
+});
+export type ContextPackResponse = z.infer<typeof ContextPackResponseSchema>;

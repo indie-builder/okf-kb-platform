@@ -4,9 +4,11 @@ import {
   streamKbQaAgent,
 } from "@okf-kb/agent-runtime";
 import {
+  BatchReadRequestSchema,
   type ChatMetaDataPart,
   type ChatProfileDataPart,
   type ChatSessionDataPart,
+  ContextPackRequestSchema,
   type KbAskMessage,
   KbAskMessageSchema,
   type KbAskStreamEvent,
@@ -142,6 +144,26 @@ export function createRetrievalRoutes(
     const body = await parseJsonBody(c.req.raw);
     const parsed = KbReadRequestSchema.parse(body);
     const response = await kbService.readSections(
+      c.get("principal") ?? c.get("auth"),
+      parsed,
+    );
+    return c.json(response);
+  });
+
+  routes.post("/read/batch", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = BatchReadRequestSchema.parse(body);
+    const response = await kbService.readBatch(
+      c.get("principal") ?? c.get("auth"),
+      parsed,
+    );
+    return c.json(response);
+  });
+
+  routes.post("/context/pack", async (c) => {
+    const body = await parseJsonBody(c.req.raw);
+    const parsed = ContextPackRequestSchema.parse(body);
+    const response = await kbService.packContext(
       c.get("principal") ?? c.get("auth"),
       parsed,
     );

@@ -2,16 +2,15 @@ import { CliError, parseCliArgs, printJson } from "../args.js";
 import { loadConfig, normalizeServerUrl } from "../config.js";
 import { runMcpStdioBridge } from "../mcp-bridge.js";
 import {
-  applyMcpInstall,
+  installMcpConfig,
   isMcpInstallTarget,
   MCP_INSTALL_TARGETS,
-  planMcpInstall,
 } from "../mcp-install.js";
 
 const MCP_USAGE = `Usage: okfkb mcp <subcommand> [options]
 
 Subcommands:
-  install <claude|cursor|codex|antigravity> [--kb <kbId>] [--dry-run] [--project <path>] [--name <id>] [--server <url>] [--api-key <key>] [--json]
+  install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--dry-run] [--project <path>] [--name <id>] [--server <url>] [--api-key <key>] [--json]
       Generates or merges remote Streamable HTTP MCP config for the target client.
   serve [--kb <kbId>] [--server <url>] [--api-key <key>]
       Starts a local stdio-to-Remote-HTTP MCP bridge forwarding to <serverUrl>/mcp.`;
@@ -55,7 +54,7 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
     const kbId = parsed.strings.kb?.trim() || undefined;
     const dryRun = Boolean(parsed.booleans["dry-run"]);
 
-    const plan = await planMcpInstall(
+    const plan = await installMcpConfig(
       rawTarget,
       { serverUrl, apiKey },
       {
@@ -66,14 +65,10 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
       },
     );
 
-    if (!dryRun && plan.changed) {
-      await applyMcpInstall(plan);
-    }
-
     if (parsed.booleans.json) {
       printJson({
         dryRun,
-        written: !dryRun && plan.changed,
+        written: plan.written,
         target: plan.target,
         displayName: plan.displayName,
         format: plan.format,

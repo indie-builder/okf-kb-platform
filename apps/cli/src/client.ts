@@ -2,10 +2,12 @@ import {
   ApiKeySchema,
   AuthMeResponseSchema,
   AuthStatusSchema,
+  BatchReadResponseSchema,
   BrowseSyncResourcesResponseSchema,
   ClaimSchema,
   CompileJobSchema,
   ConnectorPluginListResponseSchema,
+  ContextPackResponseSchema,
   CreateApiKeyResponseSchema,
   DataSourceSchema,
   ExternalSyncConnectionSchema,
@@ -29,10 +31,14 @@ import {
   type ApiKey,
   type AuthMeResponse,
   type AuthStatus,
+  type BatchReadRequest,
+  type BatchReadResponse,
   type BrowseSyncResourcesInput,
   type Claim,
   type CompileJob,
   type ConnectorPluginManifest,
+  type ContextPackRequest,
+  type ContextPackResponse,
   type CreateApiKeyInput,
   type CreateApiKeyResponse,
   type CreateDataSourceInput,
@@ -1297,6 +1303,22 @@ export class OkfKbClient {
 
   async read(input: KbReadRequest): Promise<KbReadResponse> {
     return this.requestJson("/api/v1/read", KbReadResponseSchema, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  }
+
+  async readBatch(input: BatchReadRequest): Promise<BatchReadResponse> {
+    return this.requestJson("/api/v1/read/batch", BatchReadResponseSchema, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  }
+
+  async packContext(input: ContextPackRequest): Promise<ContextPackResponse> {
+    return this.requestJson("/api/v1/context/pack", ContextPackResponseSchema, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
