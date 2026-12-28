@@ -161,17 +161,8 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
       workspaceId: config.workspaceId,
       checks,
       healthReady: readyReport,
-      capabilities: readyReport?.capabilities,
     });
   } else {
-    const caps = readyReport?.capabilities;
-    const hyb = caps
-      ? caps.hybridSearch
-        ? caps.embeddingModel
-          ? `enabled (${caps.embeddingModel})`
-          : "enabled"
-        : "disabled (pure OKF BM25)"
-      : "";
     A.outLines(
       `OKF-KB Doctor (${config.serverUrl})`,
       "",
@@ -179,9 +170,6 @@ export async function doctorCommand(argv: readonly string[]): Promise<void> {
         (c) =>
           `  ${`[${c.status.toUpperCase()}]`.padEnd(6)} ${c.name.padEnd(13)} ${c.detail}${c.latencyMs !== undefined ? ` (${c.latencyMs}ms)` : ""}`,
       ),
-      caps && "",
-      caps &&
-        `  Hybrid search: ${hyb} | Rerank: ${caps.rerank ? "enabled" : "disabled"}`,
       "",
       `Summary: ${ok ? "ALL CRITICAL CHECKS PASSED" : "CRITICAL CHECKS FAILED"}`,
     );

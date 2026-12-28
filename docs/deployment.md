@@ -118,29 +118,11 @@ To scale API replicas behind a reverse proxy/load balancer while keeping dedicat
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --scale api=2 --scale worker=2
 ```
 
-### Opt-In Hybrid Semantic Search & Rerank
+### Zero-Vector Pure OKF v0.3 Retrieval & Knowledge Compiler
 
-By default, OKF-KB runs zero-vector OKF H2 section BM25 + CJK trigram search with zero external embedding dependencies. To enable hybrid dense+BM25 retrieval and optional cross-encoder reranking, add to `.env` and restart `api` + `worker`:
+OKF-KB runs a 100% zero-vector OKF v0.3 Knowledge Compiler stack with zero external embedding or rerank dependencies. Retrieval combines multi-field BM25 (covering bilingual `aliases`, titles, headings, and body) + CJK trigram matching with 1-hop typed epistemic graph expansion (`SUPERSEDES` replacement promotion, `CONTRADICTS` `epistemicAlerts`, `viaEdges`, `graphBoost`, and `trustTier`), plus `<untrusted-snippet>` fencing for optional raw source chunks.
 
-```dotenv
-EMBEDDING_PROVIDER=openai-compatible
-EMBEDDING_API_URL=https://api.openai.com/v1/embeddings
-EMBEDDING_API_KEY=sk-...
-EMBEDDING_MODEL=text-embedding-3-small
-EMBEDDING_DIMENSIONS=1536
-
-RERANK_API_URL=https://api.cohere.com/v2/rerank
-RERANK_API_KEY=...
-RERANK_MODEL=rerank-v3.5
-```
-
-Then backfill embeddings for existing knowledge bases:
-
-```bash
-okfkb kb reindex --kb <kbId>
-```
-
-Check `GET /health/ready` (`capabilities.hybridSearch` / `capabilities.rerank`) to confirm active providers.
+Check `GET /health/ready` (`capabilities: { okfVersion: "0.3", epistemicGraph: true, bm25: true }`) to confirm active runtime capabilities.
 
 ### `okfkb` CLI Quickstart
 
@@ -149,8 +131,12 @@ okfkb login --server http://localhost:8080 --email admin@company.com
 okfkb doctor
 okfkb kb create "Platform Docs" --mode hybrid --use
 okfkb push ./docs --compile
-okfkb search "deployment" --mode hybrid
+okfkb search "deployment" --mode graph
 okfkb ask "How do we rotate API keys?"
+okfkb kb verify <kbId> guides/new-path.md --note "Approved by SRE"
+okfkb kb migrate-v03 <kbId> --portable-links
+okfkb kb share-pattern <kbId> patterns/deploy-runbook.md --target-kb <sharedKbId>
+okfkb kb pull-patterns <targetKbId> --from <sharedKbId>
 okfkb page move old/path.md guides/new-path.md
 okfkb init --profile agent --ci github
 ```
@@ -185,15 +171,7 @@ okfkb init --profile agent --ci github
 | `DOCREADER_WORKERS`             | `1`                       | Number of `uvicorn` worker processes inside `services/docreader` (default `2` in `docker-compose.prod.yml`).                                                                        |
 | `DOCREADER_MAX_UPLOAD_BYTES`    | `26214400`                | Maximum upload payload accepted by `docreader` (25 MiB; larger files return `413`).                                                                                                 |
 | `COMPILE_JOB_STALE_SEC`         | `900`                     | Seconds before an orphaned `running` compile job is automatically recovered to `failed` (`60`–`86400`).                                                                             |
-| `EMBEDDING_PROVIDER`            | —                         | Opt-in hybrid vector provider: `openai-compatible` or `local-hash` (unset keeps pure BM25 + trigram search).                                                                        |
-| `EMBEDDING_API_URL`             | —                         | OpenAI-compatible embeddings endpoint URL (e.g. `https://api.openai.com/v1/embeddings`).                                                                                            |
-| `EMBEDDING_API_KEY`             | —                         | API key for `EMBEDDING_API_URL`.                                                                                                                                                    |
-| `EMBEDDING_MODEL`               | `text-embedding-3-small`  | Embedding model identifier (defaults to `local-hash` when `EMBEDDING_PROVIDER=local-hash`).                                                                                         |
-| `EMBEDDING_DIMENSIONS`          | `1536`                    | Vector dimension (`32`–`4096`; defaults to `256` for `local-hash`).                                                                                                                 |
-| `RERANK_API_URL`                | —                         | Optional reranker endpoint URL (Cohere/Jina/OpenAI-compatible `/rerank`).                                                                                                           |
-| `RERANK_API_KEY`                | —                         | API key for `RERANK_API_URL`.                                                                                                                                                       |
-| `RERANK_MODEL`                  | —                         | Reranker model name.                                                                                                                                                                |
-| `WORKSPACE_MONTHLY_TOKEN_QUOTA` | `0`                       | Per-workspace monthly token quota across compile/Q&A/embedding (`0` disables quota enforcement; exceeded returns `429`).                                                            |
+| `WORKSPACE_MONTHLY_TOKEN_QUOTA` | `0`                       | Per-workspace monthly token quota across compile/Q&A (`0` disables quota enforcement; exceeded returns `429`).                                                                      |
 | `KB_MAX_PAGES`                  | `0`                       | Maximum OKF pages allowed per knowledge base (`0` disables limit; exceeded returns `422`).                                                                                          |
 | `MAX_GIT_FILES`                 | `2000`                    | Maximum text/code files indexed per ingested Git repository (`50`–`10000`).                                                                                                         |
 | `ANTHROPIC_API_KEY`             | —                         | Enables live `@anthropic-ai/claude-agent-sdk` Q&A and compilation agents (falls back deterministically when unset).                                                                 |

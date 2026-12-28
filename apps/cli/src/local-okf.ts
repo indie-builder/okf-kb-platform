@@ -5,8 +5,6 @@ import * as S from "@okf-kb/shared";
 import { CliError } from "./args.js";
 const EXCL = new Set(["index.md", "log.md", "INSTRUCTIONS.md"]);
 const BOILER = /^(related (pages|reading|links)|see also|navigation)$/iu;
-const CJK =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
 const DIFF_RE = /^(?:diff --git a\/(.+?) b\/(.+)|(?:\+\+\+ b|--- a)\/(.+))$/u;
 type Rel = C.EpistemicRelation | "link";
 const r6 = (n: number) => Number(n.toFixed(6));
@@ -16,6 +14,8 @@ const lm = (st?: string) =>
   C.isDemotedOkfStatus(st) ? C.LIFECYCLE_DEMOTION_MULTIPLIER : 1;
 const sf = (v: unknown) => (C.isNonEmpty(v) ? v.trim() : undefined);
 const lc = (s: string) => s.toLowerCase();
+const isRawPath = (p: string) =>
+  p.replaceAll("\\", "/").replace(/^\/+/u, "").toLowerCase().startsWith("raw/");
 const np = (r: string) => {
   const s = r
     .trim()
@@ -33,15 +33,6 @@ const atOf = (v: unknown) =>
   C.asRecArr(v)
     .map((x) => sf(x.at))
     .findLast(Boolean);
-const cjk = (t: string) =>
-  [...t.matchAll(CJK)].flatMap((m) => {
-    const c = [...m[0]];
-    return c.length === 1 ? c : c.slice(0, -1).map((x, i) => x + c[i + 1]);
-  });
-const tok = (t: string) => [
-  ...(lc(C.normalizeSearchText(t)).match(/[a-z0-9]+/gu) ?? []),
-  ...cjk(t),
-];
 const uniq = (a: string[]) => [...new Set(a.filter(Boolean))];
 async function loadBundle(dir: string) {
   const rootDir = path.resolve(dir);
@@ -52,10 +43,11 @@ async function loadBundle(dir: string) {
     throw new CliError(`Local OKF path is not a directory: ${rootDir}`);
   const st = new C.FsOkfStorage(rootDir);
   const name = path.basename(rootDir) || "local";
-  const g = await C.buildGraphFromStorage(st, { rootName: name });
+  const graph = await C.buildGraphFromStorage(st, { rootName: name });
   const pages = [];
   const units: C.WikiSearchUnit[] = [];
-  for (const n of g.nodes) {
+  const firstUnitByPage = new Map<string, C.WikiSearchUnit>();
+  for (const n of graph.nodes) {
     const rel = `${n.id}.md`;
     const status = n.status?.toLowerCase();
     if (
@@ -73,22 +65,25 @@ async function loadBundle(dir: string) {
       ...C.asRecArr(f.sources).map((x) => sf(x.resource) ?? ""),
     ]);
     const sp = uniq(srcs.map(np));
-    const sa = sf(f.stale_after);
-    const ver = Array.isArray(f.verified)
-      ? f.verified.length > 0
-      : f.verified !== undefined;
-    const trust: S.CitationTrustStatus =
-      sa && Date.parse(sa) < Date.now()
-        ? "stale"
-        : ver
-          ? "verified"
-          : "generated";
+    const trust: S.CitationTrustStatus = n.isStale
+      ? "stale"
+      : n.trustTier !== "unverified"
+        ? "verified"
+        : "generated";
     for (const u of C.splitH2Sections(raw, rel, { includeNonCurrent: true })) {
       u.title = n.title;
       u.description = n.description;
+      u.aliases = n.aliases;
+      u.tags = n.tags;
+      u.noteType = n.type;
+      u.status = n.status;
+      u.supersededBy = n.supersededBy;
+      u.trustTier = n.trustTier;
+      u.isStale = n.isStale;
       u.sourcePaths = sp;
-      u.identifiers = [rel, ...n.tags, ...sp].join(" ");
+      u.identifiers = [rel, ...n.aliases, ...n.tags, ...sp].join(" ");
       units.push(u);
+      if (!firstUnitByPage.has(rel)) firstUnitByPage.set(rel, u);
     }
     pages.push({
       n,
@@ -103,7 +98,7 @@ async function loadBundle(dir: string) {
     });
   }
   const byPath = new Map(pages.map((p) => [p.rel, p]));
-  for (const e of g.edges) {
+  for (const e of graph.edges) {
     const s = byPath.get(`${e.source}.md`);
     const d = byPath.get(`${e.target}.md`);
     if (!s || !d || s === d) continue;
@@ -125,10 +120,55 @@ async function loadBundle(dir: string) {
     )
       d.n.supersededBy = s.n.id;
   }
-  return { rootDir, name, pages, units, byPath };
+  return { rootDir, name, graph, pages, units, byPath, firstUnitByPage };
 }
 type Bundle = Awaited<ReturnType<typeof loadBundle>>;
 type Page = Bundle["pages"][number];
+function buildSearchResult(
+  b: Bundle,
+  u: C.WikiSearchUnit,
+  score: number,
+  extra?: {
+    bm25Score?: number;
+    graphBoost?: number;
+    graphExpanded?: boolean;
+    viaEdges?: S.SearchViaEdge[];
+    epistemicAlerts?: S.SearchEpistemicAlert[];
+  },
+): S.KbSearchResult {
+  const pg = b.byPath.get(u.page);
+  const srcs = pg?.srcs ?? [];
+  const raw = isRawPath(u.page);
+  const content = raw ? C.formatUntrustedSnippet(u.page, u.prose) : u.prose;
+  return {
+    kind: "section",
+    kbId: "local",
+    kbName: b.name,
+    page: u.page,
+    section: u.section,
+    ref: [u.ref],
+    title: u.title,
+    heading: u.heading || undefined,
+    description: u.description || undefined,
+    content,
+    score: r6(score),
+    sources: srcs.length ? srcs : undefined,
+    status: u.status,
+    supersededBy: u.supersededBy,
+    aliases: u.aliases.length ? u.aliases : undefined,
+    tags: u.tags.length ? u.tags : undefined,
+    trustTier: u.trustTier,
+    isStale: u.isStale,
+    bm25Score: extra?.bm25Score,
+    graphBoost: extra?.graphBoost,
+    graphExpanded: extra?.graphExpanded,
+    viaEdges: extra?.viaEdges?.length ? extra.viaEdges : undefined,
+    epistemicAlerts: extra?.epistemicAlerts?.length
+      ? extra.epistemicAlerts
+      : undefined,
+    untrusted: raw ? true : undefined,
+  };
+}
 function scoreUnits(
   b: Bundle,
   o: {
@@ -136,60 +176,73 @@ function scoreUnits(
     paths?: readonly string[];
     limit?: number;
     mode?: S.KbSearchMode;
+    expandHops?: 0 | 1;
+    includeRaw?: boolean;
   },
 ): S.KbSearchResponse {
   const q = o.query.trim();
+  const mode: S.KbSearchMode = o.mode ?? "graph";
+  const expandHops = o.expandHops ?? (mode === "graph" ? 1 : 0);
+  const includeRaw = Boolean(o.includeRaw);
   const RL = S.RETRIEVAL_LIMITS;
   const lim = Math.min(
     RL.searchResults,
     Math.max(1, o.limit ?? RL.defaultSearchResults),
   );
   const hints = (o.paths ?? []).map(np).filter(Boolean);
-  if (!q || !b.units.length) return { results: [], total: 0 };
-  const boost = (u: C.WikiSearchUnit, s: number) => {
+  const activeUnits = includeRaw
+    ? b.units
+    : b.units.filter((u) => !isRawPath(u.page));
+  if (!q || !activeUnits.length) return { results: [], total: 0, expandHops };
+  const multOf = (u: C.WikiSearchUnit, s: number) => {
     const h = hints.filter(
       (x) => pm(np(u.page), x) || u.sourcePaths.some((p) => pm(p, x)),
     ).length;
-    return r6(
-      (h ? s * (1 + 0.35 * h) + 1.5 * h : s) *
-        lm(b.byPath.get(u.page)?.n.status),
+    const withHints = h ? s * (1 + 0.35 * h) + 1.5 * h : s;
+    const docMult = C.computeOkfDocumentMultiplier(
+      u.page,
+      u.noteType,
+      u.status,
+      isRawPath(u.page),
     );
+    return r6(withHints * docMult);
   };
   const ql = q.toLowerCase();
   const res: Array<[C.WikiSearchUnit, number]> = [];
-  const flds = (u: C.WikiSearchUnit) => [
-    u.prose,
-    u.title,
-    u.heading,
-    u.description,
-    u.identifiers,
+  const fieldPairs = (u: C.WikiSearchUnit): ReadonlyArray<[string, number]> => [
+    [u.title, C.OKF_FIELD_WEIGHTS.title],
+    [u.aliases.join(" "), C.OKF_FIELD_WEIGHTS.aliases],
+    [[...u.tags, u.page, ...u.sourcePaths].join(" "), C.OKF_FIELD_WEIGHTS.tags],
+    [
+      [u.heading, u.description].filter(Boolean).join(" "),
+      C.OKF_FIELD_WEIGHTS.headings,
+    ],
+    [u.prose, C.OKF_FIELD_WEIGHTS.body],
   ];
-  if ((o.mode ?? "bm25") === "exact") {
-    const ws = [1, 3, 2.5, 1.5, 2];
-    for (const u of b.units) {
-      const sc = flds(u).reduce(
-        (a, t, i) => a + (t.toLowerCase().split(ql).length - 1) * ws[i],
+  if (mode === "exact") {
+    for (const u of activeUnits) {
+      const sc = fieldPairs(u).reduce(
+        (a, [txt, w]) => a + (txt.toLowerCase().split(ql).length - 1) * w,
         0,
       );
-      if (sc) res.push([u, boost(u, sc)]);
+      if (sc > 0) res.push([u, multOf(u, sc)]);
     }
   } else {
-    const terms = uniq([
-      ...C.extractQueryTerms(q, 256).filter((x) => /^\w+$/u.test(x)),
-      ...cjk(q),
-    ]);
-    if (!terms.length) return { results: [], total: 0 };
-    const ws = [1, 2.5, 2.5, 1.5, 1.5];
+    const rawTerms = C.tokenizeOkfBm25(q);
+    const terms = uniq(
+      rawTerms.length ? rawTerms : C.extractQueryTerms(q, 256),
+    );
+    if (!terms.length) return { results: [], total: 0, expandHops };
     const df = new Map<string, number>();
-    const docs = b.units.map((u) => {
+    const docs = activeUnits.map((u) => {
       const tf = new Map<string, number>();
       let len = 0;
-      flds(u).forEach((txt, i) => {
-        for (const t of tok(txt)) {
-          tf.set(t, (tf.get(t) ?? 0) + ws[i]);
-          len += ws[i];
+      for (const [txt, w] of fieldPairs(u)) {
+        for (const t of C.tokenizeOkfBm25(txt)) {
+          tf.set(t, (tf.get(t) ?? 0) + w);
+          len += w;
         }
-      });
+      }
       for (const t of terms) if (tf.has(t)) df.set(t, (df.get(t) ?? 0) + 1);
       return [u, tf, len] as const;
     });
@@ -206,8 +259,13 @@ function scoreUnits(
             ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * (len / avg))));
       }
       if (bm <= 0) continue;
-      if (lc(u.title).includes(ql) || lc(u.heading).includes(ql)) bm *= 1.25;
-      res.push([u, boost(u, bm)]);
+      if (
+        lc(u.title).includes(ql) ||
+        lc(u.heading).includes(ql) ||
+        u.aliases.some((a) => lc(a).includes(ql))
+      )
+        bm *= 1.25;
+      res.push([u, multOf(u, bm)]);
     }
   }
   res.sort(
@@ -216,25 +274,79 @@ function scoreUnits(
       C.cmp(a[0].page, z[0].page) ||
       C.cmp(a[0].section, z[0].section),
   );
+  if (expandHops >= 1 && res.length) {
+    const baseHits = res
+      .slice(0, Math.min(RL.searchResults, lim * 2))
+      .map(([u, score]) => ({
+        page: u.page,
+        score,
+        bm25Score: score,
+        status: u.status,
+        unit: u,
+      }));
+    const expanded = C.expandHitsWithEpistemicGraph(baseHits, b.graph, {
+      limit: lim,
+      includeRaw,
+    });
+    const results: S.KbSearchResult[] = [];
+    for (const eh of expanded.hits) {
+      const unit = eh.hit?.unit ?? b.firstUnitByPage.get(eh.page);
+      if (unit) {
+        results.push(
+          buildSearchResult(b, unit, eh.score, {
+            bm25Score: eh.bm25Score,
+            graphBoost: eh.graphBoost,
+            graphExpanded: eh.graphExpanded,
+            viaEdges: eh.viaEdges,
+            epistemicAlerts: eh.epistemicAlerts,
+          }),
+        );
+      } else if (eh.node) {
+        const raw = isRawPath(eh.page);
+        const body = eh.node.body.trim().slice(0, RL.excerptCharacters);
+        results.push({
+          kind: "section",
+          kbId: "local",
+          kbName: b.name,
+          page: eh.page,
+          section: "overview",
+          ref: [`${eh.page}#overview`],
+          title: eh.node.title,
+          description: eh.node.description || undefined,
+          content: raw ? C.formatUntrustedSnippet(eh.page, body) : body,
+          score: eh.score,
+          status: eh.status,
+          supersededBy: eh.node.supersededBy,
+          aliases: eh.node.aliases.length ? eh.node.aliases : undefined,
+          tags: eh.node.tags.length ? eh.node.tags : undefined,
+          trustTier: eh.node.trustTier,
+          isStale: eh.node.isStale,
+          bm25Score: eh.bm25Score,
+          graphBoost: eh.graphBoost,
+          graphExpanded: eh.graphExpanded,
+          viaEdges: eh.viaEdges.length ? eh.viaEdges : undefined,
+          epistemicAlerts: eh.epistemicAlerts.length
+            ? eh.epistemicAlerts
+            : undefined,
+          untrusted: raw ? true : undefined,
+        });
+      }
+    }
+    return {
+      total: results.length,
+      expandHops,
+      results,
+      epistemicAlerts: expanded.epistemicAlerts.length
+        ? expanded.epistemicAlerts
+        : undefined,
+    };
+  }
   return {
     total: res.length,
-    results: res.slice(0, lim).map(([u, s]): S.KbSearchResult => {
-      const srcs = b.byPath.get(u.page)!.srcs;
-      return {
-        kind: "section",
-        kbId: "local",
-        kbName: b.name,
-        page: u.page,
-        section: u.section,
-        ref: [u.ref],
-        title: u.title,
-        heading: u.heading || undefined,
-        description: u.description || undefined,
-        content: u.prose,
-        score: s,
-        sources: srcs.length ? srcs : undefined,
-      };
-    }),
+    expandHops,
+    results: res
+      .slice(0, lim)
+      .map(([u, s]) => buildSearchResult(b, u, s, { bm25Score: s })),
   };
 }
 export const searchLocalOkfBundle = async (
@@ -324,6 +436,7 @@ export async function packLocalOkfContext(
       paths: tgts,
       limit: S.RETRIEVAL_LIMITS.searchResults,
       mode: "bm25",
+      expandHops: 0,
     }).results;
     for (const h of hits) {
       const p = b.byPath.get(h.page);

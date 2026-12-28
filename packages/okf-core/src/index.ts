@@ -12,3 +12,4 @@ export * from "./frontmatter.js";
 export * from "./claims.js";
 export * from "./markdown.js";
 export * from "./linter.js";
+export * from "./sanitize.js";

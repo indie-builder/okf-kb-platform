@@ -1,16 +1,22 @@
-import { E, arr as a, dUni, ew, lit, lo, n, o, s1, uni } from "./_z.js";
+import { z } from "zod";
+import { E, arr as a, dUni, ew, lit, lo, n, o, s, s1, uni } from "./_z.js";
 import type { I } from "./_z.js";
 
 export const [OKF_STATUSES, OkfStatusSchema] = E("draft stable deprecated");
 export type OkfStatus = I<typeof OkfStatusSchema>;
+export const [OKF_TRUST_TIERS, OkfTrustTierSchema] = E(
+  "unverified machine-confirmed human-reviewed",
+);
+export type OkfTrustTier = I<typeof OkfTrustTierSchema>;
 export const OkfActorEventSchema = o("by:s1 at:s1? note:page?");
 export type OkfActorEvent = I<typeof OkfActorEventSchema>;
 export const OkfSourceSchema = lo("id:s1? resource:s1 label:s1?");
 export type OkfSource = I<typeof OkfSourceSchema>;
 export const OkfPageSchema = o(
-  "path:s1 title:s1 type:s1 description:s? tags:s1A markdown:s versionHash:s1",
+  "path:s1 title:s1 type:s1 description:s? tags:s1A aliases:s1A? isStale:b? supersededBy:s1? markdown:s versionHash:s1",
   {
     status: uni([OkfStatusSchema, s1]).optional(),
+    trustTier: OkfTrustTierSchema.optional(),
     sources: a(OkfSourceSchema),
     verified: a(OkfActorEventSchema),
     generated: OkfActorEventSchema.optional(),
@@ -56,6 +62,48 @@ export const MoveOkfPageResponseSchema = o(
   "kbId:s1 fromPath:s1 toPath:s1 rewrittenPages:sA commitSha:s~",
 );
 export type MoveOkfPageResponse = I<typeof MoveOkfPageResponseSchema>;
+export const VerifyPageInputSchema = o(
+  "humanId:s1? note:d1000? commitMessage:msg?",
+);
+export type VerifyPageInput = I<typeof VerifyPageInputSchema>;
+export const VerifyPageResponseSchema = o(
+  "kbId:s1 page:s1 verifiedBy:s1 verifiedAt:s1 commitSha:s~",
+  { trustTier: OkfTrustTierSchema },
+);
+export type VerifyPageResponse = I<typeof VerifyPageResponseSchema>;
+export const MigrateOkfV03InputSchema = o(
+  "dryRun:b? portableLinks:b? commitMessage:msg?",
+);
+export type MigrateOkfV03Input = I<typeof MigrateOkfV03InputSchema>;
+export const MigrateOkfV03ResponseSchema = o(
+  "kbId:s1 dryRun:b migratedPages:sA portableLinksConverted:nni warnings:sA commitSha:s~",
+);
+export type MigrateOkfV03Response = I<typeof MigrateOkfV03ResponseSchema>;
+export const SharePatternInputSchema = o(
+  "page:page targetKbId:s1? targetPath:page? customDenylist:s1A? allowedDomains:s1A? dryRun:b?",
+  { entityReplacements: z.record(s, s).optional() },
+);
+export type SharePatternInput = I<typeof SharePatternInputSchema>;
+export const SharePatternResponseSchema = o(
+  "sourceKbId:s1 sourcePage:s1 targetKbId:s1? targetPath:s1? dryRun:b blocked:b findings:sA replacementsApplied:nni sanitizedMarkdown:s commitSha:s~?",
+);
+export type SharePatternResponse = I<typeof SharePatternResponseSchema>;
+export const PullPatternsInputSchema = o(
+  "sourceKbId:s1 prefix:s? dryRun:b? overwrite:b?",
+);
+export type PullPatternsInput = I<typeof PullPatternsInputSchema>;
+export const PullPatternSkippedSchema = o("page:s1 reason:s1");
+export type PullPatternSkipped = I<typeof PullPatternSkippedSchema>;
+export const PullPatternBlockedSchema = o("page:s1 findings:sA");
+export type PullPatternBlocked = I<typeof PullPatternBlockedSchema>;
+export const PullPatternsResponseSchema = o(
+  "targetKbId:s1 sourceKbId:s1 dryRun:b pulled:sA commitSha:s~?",
+  {
+    skippedDuplicates: a(PullPatternSkippedSchema),
+    blocked: a(PullPatternBlockedSchema),
+  },
+);
+export type PullPatternsResponse = I<typeof PullPatternsResponseSchema>;
 
 export const ClaimEvidenceSchema = o("resource:s1 version:s1");
 export type ClaimEvidence = I<typeof ClaimEvidenceSchema>;

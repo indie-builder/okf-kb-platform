@@ -109,7 +109,7 @@ export interface SectionSearchQuery {
   terms: string[];
   paths?: string[];
   limit: number;
-  mode: S.KbSearchMode;
+  mode: "bm25" | "exact";
 }
 
 export interface IndexedSectionHit {
@@ -133,7 +133,7 @@ export interface SourceChunkSearchQuery {
   query: string;
   terms: string[];
   limit: number;
-  mode: S.KbSearchMode;
+  mode: "bm25" | "exact";
 }
 
 export interface IndexedSourceChunkHit {
@@ -211,22 +211,6 @@ export interface StoredSyncConnection {
 export interface StoredKbProposalRecord {
   proposal: S.KbProposal;
   claimOps: S.ClaimOperation[] | null;
-}
-
-export type KbEmbeddingTargetKind = "section" | "source_chunk";
-
-export interface KbEmbeddingRecord {
-  id: string;
-  kbId: string;
-  targetKind: KbEmbeddingTargetKind;
-  targetId: string;
-  pagePath: string;
-  sectionAnchor: string;
-  model: string;
-  dimensions: number;
-  contentHash: string;
-  vectorBlob: Uint8Array;
-  updatedAt: string;
 }
 
 export interface UsageEventRecord {
@@ -654,16 +638,6 @@ export interface DatabaseStore {
     },
   ): Promise<S.KbProposal | null>;
   countOpenKbProposals(kbId: string): Promise<number>;
-
-  upsertKbEmbeddingsBatch(records: readonly KbEmbeddingRecord[]): Promise<void>;
-  deleteKbEmbeddingsByPage(kbId: string, pagePath: string): Promise<void>;
-  deleteKbEmbeddingsBySource(kbId: string, sourceId: string): Promise<void>;
-  listKbEmbeddings(params: {
-    kbIds: readonly string[];
-    model: string;
-    targetKind?: KbEmbeddingTargetKind;
-  }): Promise<KbEmbeddingRecord[]>;
-  countKbEmbeddings(kbId: string, model?: string): Promise<number>;
 
   createKbFaq(faq: S.KbFaq): Promise<S.KbFaq>;
   getKbFaq(kbId: string, faqId: string): Promise<S.KbFaq | null>;

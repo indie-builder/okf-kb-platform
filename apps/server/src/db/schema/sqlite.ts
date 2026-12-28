@@ -1,5 +1,4 @@
 import {
-  blob,
   index as ix,
   integer,
   primaryKey,
@@ -438,27 +437,6 @@ export const kbProposals = sqliteTable(
   ],
 );
 
-export const kbEmbeddings = sqliteTable(
-  "kb_embeddings",
-  {
-    id: pk(),
-    kbId: kbFk(),
-    targetKind: req("target_kind"),
-    targetId: req("target_id"),
-    pagePath: req("page_path"),
-    sectionAnchor: req("section_anchor"),
-    model: req("model"),
-    dimensions: integer("dimensions").notNull(),
-    contentHash: req("content_hash"),
-    vectorBlob: blob("vector_blob", { mode: "buffer" }).notNull(),
-    updatedAt: req("updated_at"),
-  },
-  (t) => [
-    ix("idx_kb_embeddings_kb_model").on(t.kbId, t.model),
-    ix("idx_kb_embeddings_kb_page").on(t.kbId, t.pagePath),
-  ],
-);
-
 export const kbFaqs = sqliteTable(
   "kb_faqs",
   {
@@ -520,7 +498,6 @@ export const sqliteSchema = {
   chatMessages,
   chatFeedback,
   kbProposals,
-  kbEmbeddings,
   kbFaqs,
   usageEvents,
 };

@@ -28,11 +28,11 @@ const DEV_KEY = "okf_dev_e2e_key";
 const WS = "/api/v1/workspaces/ws-default";
 const kb = (id: string, sub = "") => `/api/v1/kbs/${id}${sub}`;
 const MIGRATIONS =
-  "0001_initial 0002_audit_logs 0003_audit_trace_id 0004_performance_indexes 0005_external_sync 0006_pure_okf_sections 0007_users_auth_rbac 0008_chat_and_qa_profile 0009_kb_proposals 0010_hybrid_embeddings 0011_faq_usage".split(
+  "0001_initial 0002_audit_logs 0003_audit_trace_id 0004_performance_indexes 0005_external_sync 0006_pure_okf_sections 0007_users_auth_rbac 0008_chat_and_qa_profile 0009_kb_proposals 0010_hybrid_embeddings 0011_faq_usage 0012_drop_embeddings".split(
     " ",
   );
 const MCP_TOOLS =
-  "kb_ask kb_begin kb_check_diff kb_check_duplicate kb_compile_status kb_context kb_fact_sweep kb_finish kb_ingest_source kb_inspect_page_claims kb_list_faqs kb_list_kbs kb_list_proposals kb_list_workspaces kb_next_page kb_propose_page kb_read kb_read_batch kb_search kb_submit_page kb_submit_plan".split(
+  "kb_ask kb_begin kb_check_diff kb_check_duplicate kb_compile_status kb_context kb_fact_sweep kb_finish kb_ingest_source kb_inspect_page_claims kb_list_faqs kb_list_kbs kb_list_proposals kb_list_workspaces kb_migrate_v03 kb_next_page kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_verify_page".split(
     " ",
   );
 

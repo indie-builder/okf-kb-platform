@@ -15,6 +15,10 @@ import {
   ContextPackRequestSchema,
   CreateProposalInputSchema,
   MCP_TOOL_SCHEMAS,
+  MigrateOkfV03InputSchema,
+  PullPatternsInputSchema,
+  SharePatternInputSchema,
+  VerifyPageInputSchema,
 } from "@okf-kb/shared";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -128,6 +132,7 @@ const TOOL_SCHEMAS = {
     path: s1.max(1000).optional(),
     title: z.string().trim().min(1).max(500),
     markdown: z.string(),
+    aliases: z.array(s1).max(50).optional(),
     threshold: z.number().min(0).max(1).optional(),
     limit: intOpt(50),
   }),
@@ -136,16 +141,24 @@ const TOOL_SCHEMAS = {
     staleClaim: s1.max(2000),
     newFact: s1.max(2000),
     applyAsProposals: boolOpt,
+    replaceRestatementsWithLink: boolOpt,
     summary: sOpt(400),
   }),
   kb_list_faqs: kbObj({ enabledOnly: boolOpt, q: sOpt(500), ...pageArgs }),
+  kb_verify_page: VerifyPageInputSchema.extend({
+    kbId: s1,
+    page: s1.max(1000),
+  }),
+  kb_migrate_v03: MigrateOkfV03InputSchema.extend({ kbId: s1 }),
+  kb_share_pattern: SharePatternInputSchema.extend({ kbId: s1 }),
+  kb_pull_patterns: PullPatternsInputSchema.extend({ kbId: s1 }),
 };
 
 const TOOL_DESC: Record<string, string> = Object.fromEntries(
   [
     "kb_list_workspaces: List workspaces accessible to the authenticated API key.",
     "kb_list_kbs: List OKF knowledge bases in a workspace or across accessible workspaces.",
-    "kb_search: BM25 + CJK trigram (or hybrid vector + RRF) search over indexed OKF v0.3 H2 sections with source-path boosting, returning compact refs and excerpts.",
+    "kb_search: Pure OKF v0.3 multi-field BM25 + 1-hop typed epistemic graph search (modes: graph | bm25 | exact, optional expandHops 0|1 and includeRaw), returning trust tiers, viaEdges, epistemicAlerts, and fenced untrusted snippets.",
     "kb_read: Read exact H2 sections from an OKF wiki page, optionally including OKF sources and claim provenance.",
     "kb_read_batch: Read multiple OKF pages or H2 sections in a single token-budgeted call with deduplication and optional provenance.",
     "kb_context: Assemble a token-budgeted coding-agent context pack (packedMarkdown + matched pages, 1-hop graph neighbors, citations, and drift warnings) from a query, active files, and/or unified git diff.",
@@ -161,9 +174,13 @@ const TOOL_DESC: Record<string, string> = Object.fromEntries(
     "kb_propose_page: Submit a draft OKF page revision proposal with unified diff, lint report, and optional claim operations for human review and approval.",
     "kb_list_proposals: List page revision proposals for a knowledge base filtered by status (open, approved, rejected, superseded, all).",
     "kb_check_diff: Check a unified git diff or list of changed files against KB grounded claims and page sources to detect documentation drift and optionally generate a repair prompt.",
-    "kb_check_duplicate: Check a candidate OKF page title and Markdown draft against existing KB pages to detect near-duplicates before writing.",
-    "kb_fact_sweep: Plan or apply a tri-state fact sweep updating an authoritative page and restatement pages while strictly preserving historical records (dry-run by default; set applyAsProposals: true to create proposals).",
+    "kb_check_duplicate: Check a candidate OKF page title, aliases, and Markdown draft against existing KB pages with createSafety (exists | probable | unknown) before writing.",
+    "kb_fact_sweep: Plan or apply a tri-state fact sweep updating an authoritative page and restatement pages (optionally replacing restatements with relative links) while strictly preserving historical records.",
     "kb_list_faqs: List curated FAQ standard Q&A entries for a knowledge base with optional search filter and pagination.",
+    "kb_verify_page: Stamp an OKF v0.3 human verification event (human:<id>) on a page, commit to Git, reindex, and prepend log.md.",
+    "kb_migrate_v03: Migrate a knowledge base bundle to OKF v0.3 (frontmatter sources, epistemic keys, newest-first log.md, optional RFC-3986 portable links; supports dryRun).",
+    "kb_share_pattern: Sanitize and anonymize a pattern page with DLP checks and optionally publish it into a target knowledge base.",
+    "kb_pull_patterns: Pull sanitized, non-blocked, duplicate-safe pattern pages from a source knowledge base into a target knowledge base.",
   ].map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)]),
 );
 const RES_META: Record<string, string[]> = Object.fromEntries(
@@ -277,7 +294,13 @@ export function createScopedMcpServer(
   const wrap = (k: string, p: Promise<unknown>) => p.then((v) => ({ [k]: v }));
   add("kb_list_workspaces", () => wrap("workspaces", s.listWorkspaces(auth)));
   add("kb_list_kbs", ({ workspaceId }) => wrap("kbs", listKbs(workspaceId)));
-  add("kb_search", (a) => s.search(auth, { ...a, kbId: a.kbId ?? kb0 }));
+  add("kb_search", (a) =>
+    s.search(auth, {
+      ...a,
+      kbId: a.kbId ?? kb0,
+      expandHops: a.expandHops === 0 ? 0 : a.expandHops === 1 ? 1 : undefined,
+    }),
+  );
   skb("kb_read", (kbId, a) => s.readSections(auth, { ...a, kbId }));
   add(
     "kb_read_batch",
@@ -328,6 +351,10 @@ export function createScopedMcpServer(
   skb("kb_check_duplicate", (k, i) => s.checkDuplicatePages(auth, k, i));
   skb("kb_fact_sweep", (k, i) => s.runFactSweep(auth, k, i));
   skb("kb_list_faqs", (k, i) => s.listFaqs(auth, k, i));
+  skb("kb_verify_page", (k, i) => s.verifyPage(auth, k, i));
+  skb("kb_migrate_v03", (k, i) => s.migrateOkfV03(auth, k, i));
+  skb("kb_share_pattern", (k, i) => s.sharePattern(auth, k, i));
+  skb("kb_pull_patterns", (k, i) => s.pullPatterns(auth, k, i));
   const reqKb = (v: Vars) =>
     decodeVar(v.kbId).trim() || fail("kbId is required.");
   const reqKbPath = (v: Vars) => {

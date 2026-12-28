@@ -286,7 +286,11 @@ export async function runFactSweepImpl(
   i: FactSweepInput,
 ): Promise<FactSweepResponse> {
   const apply = Boolean(i.applyAsProposals);
-  await s.requireKbPermission(a, kbId, apply ? "page:write" : "kb:read");
+  const perm = await s.requireKbPermission(
+    a,
+    kbId,
+    apply ? "page:write" : "kb:read",
+  );
   const targetPath = u.normalizePagePath(i.targetPath);
   if (!i.staleClaim.trim()) throw badRequest("staleClaim must not be empty.");
   if (!i.newFact.trim()) throw badRequest("newFact must not be empty.");
@@ -306,6 +310,7 @@ export async function runFactSweepImpl(
     staleClaim: i.staleClaim,
     newFact: i.newFact,
     pages,
+    replaceRestatementsWithLink: i.replaceRestatementsWithLink,
   });
   const toEdit = (
     e: NonNullable<typeof plan.authoritative>,
@@ -341,6 +346,19 @@ export async function runFactSweepImpl(
       );
       createdProposals.push({ ...proposal, classification: e.classification });
     }
+    if (createdProposals.length > 0) {
+      await s._commitWikiBatch(
+        perm.kb,
+        `Log fact sweep for ${plan.targetPath} (${createdProposals.length} proposal(s))`,
+        { authorName: a.actorName },
+        (fs) =>
+          u.prependKbLogEntry(fs, {
+            action: "fact-sweep",
+            summary: `Swept \`${plan.targetPath}\`: "${plan.staleClaim}" -> "${plan.newFact}" (${createdProposals.length} proposal(s), ${plan.historicalPreserved.length} historical preserved)`,
+          }),
+        false,
+      );
+    }
   }
   return {
     kbId,
@@ -357,6 +375,363 @@ export async function runFactSweepImpl(
     historicalPreserved: plan.historicalPreserved,
     createdProposals,
   };
+}
+
+export async function migrateOkfV03Impl(
+  s: KbService,
+  a: AuthActor,
+  kbId: string,
+  i: S.MigrateOkfV03Input = {},
+): Promise<S.MigrateOkfV03Response> {
+  const r = await s.requireKbPermission(a, kbId, "kb:update");
+  const { kb } = r;
+  const dryRun = Boolean(i.dryRun);
+  const portableLinks = Boolean(i.portableLinks);
+  const st = await s.storageManager.initializeKbStorage(kbId);
+  if (dryRun) {
+    const res = await okf.migrateBundleToOkfV03(st, {
+      dryRun: true,
+      portableLinks,
+      rootPath: "/",
+    });
+    return {
+      kbId,
+      dryRun: true,
+      migratedPages: res.migratedPages,
+      portableLinksConverted: res.portableLinksConverted,
+      warnings: res.warnings,
+      commitSha: null,
+    };
+  }
+  let res: okf.OkfV03MigrationResult = {
+    dryRun: false,
+    migratedPages: [],
+    portableLinksConverted: 0,
+    warnings: [],
+  };
+  const msg =
+    i.commitMessage?.trim() ||
+    `Migrate OKF bundle to v0.3${portableLinks ? " (portable links)" : ""}`;
+  const { commitSha } = await s._commitWikiBatch(
+    kb,
+    msg,
+    { authorName: a.actorName },
+    async (fs) => {
+      res = await okf.migrateBundleToOkfV03(fs, {
+        dryRun: false,
+        portableLinks,
+        rootPath: "/",
+      });
+      await u.prependKbLogEntry(fs, {
+        action: "migrate-v03",
+        summary: `Migrated ${res.migratedPages.length} page(s) to OKF v0.3 (${res.portableLinksConverted} portable link(s) converted)`,
+      });
+    },
+    false,
+  );
+  const { pageCount } = await s.indexer.reindexKnowledgeBase(kb, st);
+  await s.db.updateKnowledgeBase(kbId, {
+    pageCount,
+    updatedAt: u.nextUpdatedAt(kb.updatedAt),
+  });
+  await s._invalidateKbMeta(kbId, kb.workspaceId);
+  await s._invalidatePageClaims(kbId);
+  await s._audit(
+    a,
+    kb.workspaceId,
+    "kb.migrate_v03",
+    "knowledge_base",
+    kbId,
+    {
+      kbId,
+      portableLinks,
+      migratedPagesCount: res.migratedPages.length,
+      portableLinksConverted: res.portableLinksConverted,
+      commitSha,
+    },
+    r,
+  );
+  return {
+    kbId,
+    dryRun: false,
+    migratedPages: res.migratedPages,
+    portableLinksConverted: res.portableLinksConverted,
+    warnings: res.warnings,
+    commitSha,
+  };
+}
+
+export async function sharePatternImpl(
+  s: KbService,
+  a: AuthActor,
+  sourceKbId: string,
+  i: S.SharePatternInput,
+): Promise<S.SharePatternResponse> {
+  await s.requireKbPermission(a, sourceKbId, "kb:read");
+  const sourcePage = u.normalizePagePath(i.page);
+  const dryRun = Boolean(i.dryRun);
+  const targetKbId = i.targetKbId?.trim() || undefined;
+  const targetPath = i.targetPath
+    ? u.normalizePagePath(i.targetPath)
+    : `patterns/${path.posix.basename(sourcePage)}`;
+  const srcSt = s.storageManager.getKbStorage(sourceKbId);
+  if (!(await srcSt.exists(sourcePage))) {
+    throw notFound(
+      `Page "${sourcePage}" not found in knowledge base "${sourceKbId}".`,
+    );
+  }
+  const targetPerm =
+    targetKbId && !dryRun
+      ? await s.requireKbPermission(a, targetKbId, "kb:update")
+      : null;
+  const rawMarkdown = await srcSt.read(sourcePage);
+  const report = okf.sanitizePatternMarkdown(rawMarkdown, {
+    entityReplacements: i.entityReplacements,
+    customDenylist: i.customDenylist,
+    allowedDomains: i.allowedDomains,
+  });
+  let commitSha: string | null | undefined;
+  if (!report.blocked && !dryRun && targetPerm) {
+    const targetKb = targetPerm.kb;
+    const targetSt = await s.storageManager.initializeKbStorage(targetKb.id);
+    const exists = await targetSt.exists(targetPath);
+    s._assertKbPageLimit(targetKb, exists);
+    const candPage = u.buildOkfPage(targetPath, report.sanitizedMarkdown);
+    const dupRes = okf.checkDuplicateSafety(
+      {
+        path: targetPath,
+        title: candPage.title,
+        markdown: report.sanitizedMarkdown,
+        aliases: candPage.aliases,
+      },
+      await s._getCachedDuplicateIndexForKb(targetKb),
+    );
+    if (dupRes.createSafety === "exists" && dupRes.matches.length > 0) {
+      const top = dupRes.matches[0]!;
+      throw conflict(
+        `Target KB "${targetKb.id}" already contains a duplicate pattern at "${top.path}" ("${top.title}").`,
+      );
+    }
+    const finalMd = okf.repairOkfFrontmatter(
+      report.sanitizedMarkdown,
+      targetPath,
+      okf.resolveConceptTypeLabel(targetKb.language),
+    ).content;
+    const committed = await s._commitWikiBatch(
+      targetKb,
+      `Share sanitized pattern ${sourcePage} -> ${targetPath}`,
+      { authorName: a.actorName },
+      async (fs) => {
+        await fs.write(targetPath, finalMd);
+        await u.prependKbLogEntry(fs, {
+          action: "share-pattern",
+          summary: `Shared sanitized pattern \`${targetPath}\` from \`${sourceKbId}/${sourcePage}\` (${report.replacementsApplied} replacement(s))`,
+        });
+      },
+    );
+    commitSha = committed.commitSha;
+    const { pageCount } = await s.indexer.reindexKnowledgeBase(
+      targetKb,
+      targetSt,
+    );
+    await s.db.updateKnowledgeBase(targetKb.id, {
+      pageCount,
+      updatedAt: u.nextUpdatedAt(targetKb.updatedAt),
+    });
+    await s._invalidateKbMeta(targetKb.id, targetKb.workspaceId);
+    await s._invalidatePageClaims(targetKb.id);
+    await s._audit(
+      a,
+      targetKb.workspaceId,
+      "pattern.share",
+      "okf_page",
+      `${targetKb.id}:${targetPath}`,
+      {
+        sourceKbId,
+        sourcePage,
+        targetKbId: targetKb.id,
+        targetPath,
+        replacementsApplied: report.replacementsApplied,
+        commitSha,
+      },
+      targetPerm,
+    );
+  }
+  return u.clean({
+    sourceKbId,
+    sourcePage,
+    targetKbId,
+    targetPath: targetKbId || i.targetPath ? targetPath : undefined,
+    dryRun,
+    blocked: report.blocked,
+    findings: report.findings,
+    replacementsApplied: report.replacementsApplied,
+    sanitizedMarkdown: report.sanitizedMarkdown,
+    commitSha,
+  });
+}
+
+export async function pullPatternsImpl(
+  s: KbService,
+  a: AuthActor,
+  targetKbId: string,
+  i: S.PullPatternsInput,
+): Promise<S.PullPatternsResponse> {
+  const targetPerm = await s.requireKbPermission(a, targetKbId, "kb:update");
+  const sourcePerm = await s.requireKbPermission(a, i.sourceKbId, "kb:read");
+  const targetKb = targetPerm.kb;
+  const sourceKb = sourcePerm.kb;
+  const dryRun = Boolean(i.dryRun);
+  const overwrite = Boolean(i.overwrite);
+  const allSourcePages = await s.listPagesForKb(sourceKb);
+  const rawPrefix = i.prefix === undefined ? "patterns/" : i.prefix.trim();
+  const candidates = allSourcePages.filter((p) => {
+    if (!rawPrefix) {
+      const low = p.path.toLowerCase();
+      const t = p.type.toLowerCase();
+      return (
+        low.startsWith("patterns/") ||
+        low.startsWith("concepts/") ||
+        low.startsWith("wiki/patterns/") ||
+        low.startsWith("wiki/concepts/") ||
+        t === "pattern" ||
+        t === "concept"
+      );
+    }
+    const norm = rawPrefix.replaceAll("\\", "/").replace(/^\/+/u, "");
+    const dir = norm.endsWith("/") ? norm : `${norm}/`;
+    return p.path === norm || p.path.startsWith(dir);
+  });
+  const sourceSt = s.storageManager.getKbStorage(sourceKb.id);
+  const targetSt = await s.storageManager.initializeKbStorage(targetKb.id);
+  const existingTargetPaths = new Set(
+    (await okf.listWikiConceptPaths(targetSt, "/")).map((p) =>
+      p.replace(/^\/+/u, ""),
+    ),
+  );
+  const activeDupIndex = [...(await s._getCachedDuplicateIndexForKb(targetKb))];
+  const pulled: string[] = [];
+  const skippedDuplicates: S.PullPatternSkipped[] = [];
+  const blocked: S.PullPatternBlocked[] = [];
+  const toWrite: Array<{ path: string; content: string }> = [];
+  for (const cand of candidates) {
+    const rawMd = await sourceSt.read(cand.path);
+    const report = okf.sanitizePatternMarkdown(rawMd);
+    if (report.blocked) {
+      blocked.push({ page: cand.path, findings: report.findings });
+      continue;
+    }
+    if (!overwrite && existingTargetPaths.has(cand.path)) {
+      skippedDuplicates.push({
+        page: cand.path,
+        reason: "exists (target path already exists)",
+      });
+      continue;
+    }
+    const parsedPage = u.buildOkfPage(cand.path, report.sanitizedMarkdown);
+    const dupRes = okf.checkDuplicateSafety(
+      {
+        path: cand.path,
+        title: parsedPage.title,
+        markdown: report.sanitizedMarkdown,
+        aliases: parsedPage.aliases,
+      },
+      activeDupIndex,
+    );
+    if (!overwrite && dupRes.createSafety === "exists") {
+      const top = dupRes.matches[0];
+      skippedDuplicates.push({
+        page: cand.path,
+        reason: top ? `exists (matches ${top.path})` : "exists",
+      });
+      continue;
+    }
+    const finalMd = okf.repairOkfFrontmatter(
+      report.sanitizedMarkdown,
+      cand.path,
+      okf.resolveConceptTypeLabel(targetKb.language),
+    ).content;
+    toWrite.push({ path: cand.path, content: finalMd });
+    pulled.push(cand.path);
+    activeDupIndex.push(
+      okf.prepareDuplicateEntry({
+        path: cand.path,
+        title: parsedPage.title,
+        description: parsedPage.description,
+        tags: parsedPage.tags,
+        aliases: parsedPage.aliases,
+        body: okf.splitFrontmatter(finalMd).body,
+      }),
+    );
+  }
+  let commitSha: string | null | undefined;
+  if (!dryRun && toWrite.length > 0) {
+    const newCount = toWrite.filter(
+      (e) => !existingTargetPaths.has(e.path),
+    ).length;
+    const projected = existingTargetPaths.size + newCount;
+    if (s.config.kbMaxPages > 0 && projected > s.config.kbMaxPages) {
+      throw new AppError(
+        422,
+        "unprocessable_entity",
+        "Knowledge base page limit reached",
+        {
+          kbId: targetKb.id,
+          pageCount: projected,
+          maxPages: s.config.kbMaxPages,
+        },
+      );
+    }
+    const committed = await s._commitWikiBatch(
+      targetKb,
+      `Pull ${pulled.length} sanitized pattern(s) from ${sourceKb.id}`,
+      { authorName: a.actorName },
+      async (fs) => {
+        for (const item of toWrite) await fs.write(item.path, item.content);
+        await u.prependKbLogEntry(fs, {
+          action: "pull-patterns",
+          summary: `Pulled ${pulled.length} pattern(s) from \`${sourceKb.id}\` (${skippedDuplicates.length} skipped, ${blocked.length} blocked)`,
+        });
+      },
+    );
+    commitSha = committed.commitSha;
+    const { pageCount } = await s.indexer.reindexKnowledgeBase(
+      targetKb,
+      targetSt,
+    );
+    await s.db.updateKnowledgeBase(targetKb.id, {
+      pageCount,
+      updatedAt: u.nextUpdatedAt(targetKb.updatedAt),
+    });
+    await s._invalidateKbMeta(targetKb.id, targetKb.workspaceId);
+    await s._invalidatePageClaims(targetKb.id);
+    await s._audit(
+      a,
+      targetKb.workspaceId,
+      "pattern.pull",
+      "knowledge_base",
+      targetKb.id,
+      {
+        targetKbId: targetKb.id,
+        sourceKbId: sourceKb.id,
+        prefix: rawPrefix,
+        pulledCount: pulled.length,
+        skippedCount: skippedDuplicates.length,
+        blockedCount: blocked.length,
+        commitSha,
+      },
+      targetPerm,
+    );
+  }
+  return u.clean({
+    targetKbId: targetKb.id,
+    sourceKbId: sourceKb.id,
+    dryRun,
+    pulled,
+    skippedDuplicates,
+    blocked,
+    commitSha,
+  });
 }
 
 export async function createProposalImpl(

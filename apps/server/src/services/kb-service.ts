@@ -20,7 +20,6 @@ import {
   paginateItems,
   type ParsedPaginationQuery,
 } from "../lib/pagination.js";
-import { EmbeddingService } from "../rag/embeddings.js";
 import type { SectionIndexer } from "../rag/indexer.js";
 import { splitSourceText } from "../rag/splitter.js";
 import {
@@ -122,7 +121,6 @@ export class KbService {
   readonly authService: AuthService;
   readonly storageManager: StorageManager;
   readonly indexer: SectionIndexer;
-  readonly embeddingService: EmbeddingService;
   readonly claimsService: ClaimsService;
   readonly jobQueue: JobQueue;
   readonly cache: TieredCache;
@@ -138,7 +136,6 @@ export class KbService {
     authService: AuthService;
     storageManager: StorageManager;
     indexer: SectionIndexer;
-    embeddingService?: EmbeddingService;
     claimsService: ClaimsService;
     jobQueue: JobQueue;
     cache?: TieredCache;
@@ -150,8 +147,6 @@ export class KbService {
     this.authService = deps.authService;
     this.storageManager = deps.storageManager;
     this.indexer = deps.indexer;
-    this.embeddingService =
-      deps.embeddingService ?? new EmbeddingService(deps.config);
     this.claimsService = deps.claimsService;
     this.jobQueue = deps.jobQueue;
     this.cache =
@@ -162,7 +157,6 @@ export class KbService {
       });
     this.logger = deps.logger ?? createLogger(deps.config.logLevel);
     this.metrics = deps.metrics;
-    this.indexer.setEmbeddingService(this.embeddingService, this.logger);
   }
 
   _warn(event: string, data: Record<string, unknown>) {
@@ -1524,59 +1518,70 @@ export class KbService {
   async verifyPage(
     auth: AuthActor,
     kbId: string,
-    input: { path: string; note?: string },
-  ) {
-    const r = await this.requireKbPermission(auth, kbId, "page:write");
+    input: S.VerifyPageInput & { page?: string; path?: string },
+  ): Promise<S.VerifyPageResponse> {
+    const r = await this.requireKbPermission(auth, kbId, "kb:update");
     const { kb } = r;
-    const rel = u.normalizePagePath(input.path);
+    const rawPage = input.page ?? input.path ?? "";
+    const rel = u.normalizePagePath(rawPage);
     const st = await this.storageManager.initializeKbStorage(kbId);
     if (!(await st.exists(rel))) throw notFound(`Page "${rel}" not found.`);
-    const now = new Date().toISOString();
-    const actor = u.resolveHumanVerifierActor(auth.actorName);
+    const p = toPrincipal(auth);
+    const humanId = u.resolveHumanVerifierId(
+      input.humanId,
+      p.email ?? p.userId ?? auth.actorName,
+    );
+    const verifiedAt = new Date().toISOString().replace(/\.\d{3}Z$/u, "Z");
     const note = input.note?.trim() || undefined;
-    const verified: S.OkfActorEvent = u.clean({ by: actor, at: now, note });
     const rawMd = await st.read(rel);
-    const prevVer = u
-      .extractActorEvents(okf.parseFrontmatterFields(rawMd)?.verified)
-      .filter((e) => e.by !== actor)
-      .map((e) => u.clean({ by: e.by, at: e.at, note: e.note }));
-    const nextVer: Record<string, unknown>[] = [
-      ...prevVer,
-      u.clean({ by: verified.by, at: verified.at, note: verified.note }),
-    ];
-    const updatedMd = okf.repairOkfFrontmatter(
-      okf.setOkfVerified(rawMd, nextVer),
+    const baseMd = okf.repairOkfFrontmatter(
+      rawMd,
       rel,
       okf.resolveConceptTypeLabel(kb.language),
     ).content;
-    const msg = note ? `Verify ${rel}: ${note}` : `Verify ${rel}`;
-    await this._commitWikiBatch(
+    let stampedMd: string;
+    try {
+      stampedMd = okf.stampHumanVerification(baseMd, humanId, verifiedAt);
+    } catch (err) {
+      throw badRequest(errorMessage(err));
+    }
+    const verifiedBy = humanId.startsWith("human:")
+      ? humanId
+      : `human:${humanId}`;
+    const msg =
+      input.commitMessage?.trim() ||
+      (note ? `Verify ${rel}: ${note}` : `Verify ${rel}`);
+    const { commitSha } = await this._commitWikiBatch(
       kb,
       msg,
       { authorName: auth.actorName },
       async (fs) => {
-        await fs.write(rel, updatedMd);
-        await u.appendKbLogEntry(fs, {
-          at: now,
+        await fs.write(rel, stampedMd);
+        await u.prependKbLogEntry(fs, {
+          at: verifiedAt,
           action: "verify",
-          summary: `Verified \`${rel}\` by \`${actor}\`${note ? ` — ${note}` : ""}`,
+          summary: `Verified \`${rel}\` by \`${verifiedBy}\`${note ? ` — ${note}` : ""}`,
         });
       },
     );
     const storedMd = await st.read(rel);
-    await this.afterPageWrite(kb, rel, storedMd, now);
+    await this.afterPageWrite(kb, rel, storedMd, verifiedAt);
+    const trustTier = okf.deriveTrustTier(okf.parseFrontmatterFields(storedMd));
     await this.auditKb(
       auth,
       r,
       "page.verify",
       "okf_page",
       `${kbId}:${rel}`,
-      u.clean({ kbId, path: rel, by: actor, note }),
+      u.clean({ kbId, path: rel, verifiedBy, trustTier, note, commitSha }),
     );
     return {
-      page: u.buildOkfPage(rel, storedMd),
-      validation: okf.validateOkfFrontmatter(updatedMd),
-      verified,
+      kbId: kb.id,
+      page: rel,
+      verifiedBy,
+      verifiedAt,
+      trustTier,
+      commitSha,
     };
   }
 
@@ -1613,7 +1618,7 @@ export class KbService {
           verByPage,
         );
         const summary = `Updated claims for \`${rel}\` (${opCount} operation(s), ${record.claims.length} total claim(s), ${inspected.issues.length} issue(s))`;
-        await u.appendKbLogEntry(fs, { at: now, action: "claims", summary });
+        await u.prependKbLogEntry(fs, { at: now, action: "claims", summary });
       },
     );
     const storedMd = await st.read(rel);
@@ -1846,7 +1851,7 @@ export class KbService {
     );
   }
 
-  private async getCachedDuplicateIndexForKb(
+  async _getCachedDuplicateIndexForKb(
     kb: S.KnowledgeBase,
   ): Promise<okf.PreparedDuplicateEntry[]> {
     const key = `dup-index:${kb.id}:${await this.getKbVersionTag(kb)}`;
@@ -1859,6 +1864,7 @@ export class KbService {
             title: n.title,
             description: n.description,
             tags: n.tags,
+            aliases: n.aliases,
             body: n.body,
           }),
         );
@@ -1879,18 +1885,39 @@ export class KbService {
       path: input.path ? u.normalizePagePath(input.path) : undefined,
       title: input.title,
       markdown: input.markdown,
+      aliases: input.aliases,
     });
     const opts = u.clean({ threshold: input.threshold, limit: input.limit });
-    const candidates = okf.detectDuplicatePagesPrepared(
+    const { createSafety, matches: candidates } = okf.checkDuplicateSafety(
       target,
-      await this.getCachedDuplicateIndexForKb(kb),
+      await this._getCachedDuplicateIndexForKb(kb),
       opts,
     );
-    return { kbId, hasDuplicates: candidates.length > 0, candidates };
+    const hasDuplicates = candidates.length > 0;
+    return {
+      kbId,
+      createSafety,
+      hasDuplicates,
+      hasPotentialDuplicates: hasDuplicates,
+      candidates,
+    };
   }
 
   runFactSweep(auth: AuthActor, kbId: string, input: FactSweepInput) {
     return gov.runFactSweepImpl(this, auth, kbId, input);
+  }
+  migrateOkfV03(
+    auth: AuthActor,
+    kbId: string,
+    input: S.MigrateOkfV03Input = {},
+  ) {
+    return gov.migrateOkfV03Impl(this, auth, kbId, input);
+  }
+  sharePattern(auth: AuthActor, kbId: string, input: S.SharePatternInput) {
+    return gov.sharePatternImpl(this, auth, kbId, input);
+  }
+  pullPatterns(auth: AuthActor, kbId: string, input: S.PullPatternsInput) {
+    return gov.pullPatternsImpl(this, auth, kbId, input);
   }
 
   async exportOkfBundle(auth: AuthActor, kbId: string) {
@@ -2129,12 +2156,6 @@ export class KbService {
       metadata: c.metadata,
     }));
     await this.db.replaceSourceChunks(kbId, sourceId, records);
-    await this.indexer.syncSourceChunkEmbeddings(
-      kbId,
-      sourceId,
-      sourceName,
-      records,
-    );
     return chunks.length;
   }
 
@@ -2311,7 +2332,7 @@ export class KbService {
       kb,
       `Log source sync for ${existing.name}`,
       { authorName: auth.actorName },
-      (fs) => u.appendKbLogEntry(fs, { at: now, action: "sync", summary }),
+      (fs) => u.prependKbLogEntry(fs, { at: now, action: "sync", summary }),
       false,
     );
     await this.auditKb(auth, r, "source.sync", "data_source", sourceId, {
@@ -2325,7 +2346,6 @@ export class KbService {
     const r = await this.requireKbPermission(auth, kbId, "source:write");
     if (!(await this.db.deleteDataSource(kbId, sourceId)))
       throw notFound(`Data source "${sourceId}" not found.`);
-    await this.indexer.deleteSourceChunkEmbeddings(kbId, sourceId);
     await this.storageManager.deleteSourceDocument(kbId, sourceId);
     await this._invalidatePageClaims(kbId);
     await this.auditKb(auth, r, "source.delete", "data_source", sourceId, {
@@ -2337,19 +2357,10 @@ export class KbService {
     const r = await this.requireKbPermission(auth, kbId, "page:write");
     const { kb } = r;
     const st = await this.storageManager.initializeKbStorage(kb.id);
-    const [{ pageCount, sectionCount }, { sourceChunkCount }] =
-      await Promise.all([
-        this.indexer.reindexKnowledgeBase(kb, st),
-        this.indexer.reindexSourceChunkEmbeddings(kb.id),
-      ]);
-    const hybridEnabled = this.embeddingService.isEnabled();
-    const rerankEnabled = this.embeddingService.isRerankEnabled();
-    const embeddingModel = hybridEnabled
-      ? this.embeddingService.getModelId()
-      : undefined;
-    const embeddingCount = embeddingModel
-      ? await this.db.countKbEmbeddings(kb.id, embeddingModel)
-      : 0;
+    const { pageCount, sectionCount } = await this.indexer.reindexKnowledgeBase(
+      kb,
+      st,
+    );
     const headSha = await st.getHeadSha();
     if (headSha) this.storageManager.setHeadSha(kb.id, headSha);
     await this.db.updateKnowledgeBase(kb.id, {
@@ -2358,17 +2369,9 @@ export class KbService {
     });
     await this._invalidateKbMeta(kb.id, kb.workspaceId);
     await this._invalidatePageClaims(kb.id);
-    const summary = u.clean({
-      pageCount,
-      sectionCount,
-      sourceChunkCount,
-      embeddingCount,
-      hybridEnabled,
-      rerankEnabled,
-      embeddingModel,
-    });
+    const summary = { pageCount, sectionCount };
     await this.auditKb(auth, r, "kb.reindex", "knowledge_base", kb.id, summary);
-    return { kbId: kb.id, ...summary };
+    return { kbId: kb.id, pageCount, sectionCount };
   }
 
   async triggerCompile(

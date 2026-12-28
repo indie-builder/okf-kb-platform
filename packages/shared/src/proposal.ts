@@ -15,6 +15,9 @@ export const OKF_LINT_WARNING_CODES = [
   "stale_verification",
   "dlp_leak",
   "table_escaped_pipe",
+  "dangling_footnote",
+  "invalid_attested_computation",
+  "reserved_file_frontmatter",
 ] as const;
 export const OkfLintWarningCodeSchema = en(OKF_LINT_WARNING_CODES);
 export type OkfLintWarningCode = I<typeof OkfLintWarningCodeSchema>;

@@ -450,11 +450,25 @@ const sumTxt = (t: string, m: number) =>
       .trim(),
     m,
   );
-const mkFm = (type: string, title: string, desc: string, tags: string[]) => {
+const mkFm = (
+  type: string,
+  title: string,
+  desc: string,
+  tags: string[],
+  aliases: string[] = [],
+  sources: Array<{ id: string; resource: string }> = [],
+) => {
   const u = [
     ...new Set(tags.map((t) => dash(t, /[^\p{L}\p{N}_-]+/gu)).filter(Boolean)),
   ].slice(0, 8);
-  return `---\ntype: ${yStr(type)}\ntitle: ${yStr(title)}\ndescription: ${yStr(desc)}\ntags: [${u.map(yStr).join(", ")}]\n---`;
+  const al = [...new Set(aliases.map((x) => x.trim()).filter(Boolean))].slice(
+    0,
+    6,
+  );
+  const srcYaml = sources.length
+    ? `\nsources:\n${sources.map((s) => `  - id: ${yStr(s.id)}\n    resource: ${yStr(s.resource)}`).join("\n")}`
+    : "";
+  return `---\ntype: ${yStr(type)}\ntitle: ${yStr(title)}\ndescription: ${yStr(desc)}\ntags: [${u.map(yStr).join(", ")}]${al.length ? `\naliases: [${al.map(yStr).join(", ")}]` : ""}${srcYaml}\n---`;
 };
 const mkClaim = (
   statement: string,
@@ -563,7 +577,7 @@ async function runCompile(
     });
     const mp = o.maxPages ?? 12;
     const sys = U.joinLines([
-      `You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.\nInspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.\nFor Git repository sources (especially large repositories), use list_repo_files to discover the directory structure and read_repo_file (with line ranges) to inspect key files on demand instead of reading huge concatenated source blobs.\n${isInc ? `This is an INCREMENTAL compilation run (at most ${mp} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.` : `Design a clean, non-overlapping concept graph of Markdown pages (at most ${mp} pages) that always includes quickstart.md as the top-level orientation-guide.`}\nOrganize topic pages under concise category folders such as architecture/, concepts/, workflows/, guides/, or topics/.\nAssign every planned page concrete seedSourceIds and relatedPages for cross-linking.\nYou are strictly read-only over pages. Call submit_plan exactly once when your plan is ready.`,
+      `You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.\nInspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.\nFor Git repository sources (especially large repositories), use list_repo_files to discover the directory structure and read_repo_file (with line ranges) to inspect key files on demand instead of reading huge concatenated source blobs.\n${isInc ? `This is an INCREMENTAL compilation run (at most ${mp} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.` : `Design a clean, non-overlapping concept graph of Markdown pages (at most ${mp} pages) that always includes quickstart.md as the top-level orientation-guide.`}\nOrganize topic pages under concise category folders such as architecture/, concepts/, workflows/, guides/, or topics/.\nNever plan reserved bundle files (subdir \`index.md\` or \`log.md\`) as frontmattered topic pages — they must remain free of YAML frontmatter.\nAssign every planned page concrete seedSourceIds and relatedPages for cross-linking (including epistemic relationships where newer docs supersede or contradict older ones).\nYou are strictly read-only over pages. Call submit_plan exactly once when your plan is ready.`,
       prot.size > 0 &&
         `Do NOT plan or overwrite these human-verified pages: ${[...prot].join(", ")}.`,
       o.language &&
@@ -759,7 +773,7 @@ async function runCompile(
           .map((c) => `- ${c.path} (${c.title})`)
           .join("\n");
         const sys = U.joinLines([
-          `You are an OKF v0.3 Wiki Page Author working in a strict single-page sandbox.\nYour ONLY writable page path is: ${p.path}\nWorkflow:\n1. Call inspect_claims for your assigned page to review any existing claims.\n2. Read relevant ingested sources with read_source (and any related wiki pages with read_page). For Git repositories, use list_repo_files and read_repo_file with line ranges on demand instead of reading huge concatenated repository blobs.\n3. Author complete OKF v0.3 Markdown and save it via write_page with path strictly equal to your assigned path.\n4. If write_page returns lintWarnings (e.g. invalid_mermaid, dlp_leak, broken_link, table_escaped_pipe), fix all reported warnings and re-run write_page before calling submit_page.\n5. Submit grounded claims via submit_page.\n\nOKF v0.3 Markdown requirements:\n- Begin with YAML frontmatter containing: type, title, description, and tags (YAML list).\n- Use clear H1/H2 structure and concise, verifiable technical prose.\n- Include relative Markdown links to related concept pages.\n- Every substantive factual claim submitted via submit_page MUST cite concrete evidence URIs:\n  * Use \`doc://<sourceId>#L<start>-L<end>\` (or \`doc://<sourceId>#page-<n>\`) for document, upload, URL, Feishu, or Notion sources.\n  * Use \`repo://<path>#L<start>-L<end>\` for Git repository source files.`,
+          `You are an OKF v0.3 Wiki Page Author working in a strict single-page sandbox.\nYour ONLY writable page path is: ${p.path}\nWorkflow:\n1. Call inspect_claims for your assigned page to review any existing claims.\n2. Read relevant ingested sources with read_source (and any related wiki pages with read_page). For Git repositories, use list_repo_files and read_repo_file with line ranges on demand instead of reading huge concatenated repository blobs.\n3. Author complete OKF v0.3 Markdown and save it via write_page with path strictly equal to your assigned path.\n4. If write_page returns lintWarnings (e.g. invalid_mermaid, dlp_leak, broken_link, table_escaped_pipe, dangling_footnote, invalid_attested_computation, reserved_file_frontmatter), fix all reported warnings and re-run write_page before calling submit_page.\n5. Submit grounded claims via submit_page.\n\nOKF v0.3 Markdown requirements:\n- Begin with strict YAML frontmatter (no anchors/aliases/merge keys/tabs) containing: type, title, description, tags (YAML list), and bilingual ZH/EN \`aliases\` (3-6 synonyms, acronyms, and cross-lingual terms so zero-vector BM25 achieves strong cross-lingual and synonym recall).\n- OMIT \`verified:\` completely on agent-authored notes (trust-tier integrity OKF §5.3 — human verification is stamped only by humans).\n- Emit typed epistemic frontmatter link lists when applicable (\`supersedes\`, \`contradicts\`, \`corroborates\`, \`extends\`, \`complements\`, \`superseded_by\`) pointing to related relative \`.md\` pages.\n- Declare structured \`sources:\` entries with \`id\` and \`resource\` in frontmatter, and cite them inline in body prose using \`[^source-id]\` footnotes matching \`sources[].id\` (never leave dangling footnotes).\n- Use clear H1/H2 structure and concise, verifiable technical prose.\n- Include standard RFC-3986 relative Markdown links to related concept pages; NEVER escape \`\\|\` in table wikilinks.\n- Keep subdir \`index.md\` and \`log.md\` free of YAML frontmatter.\n- Every substantive factual claim submitted via submit_page MUST cite concrete evidence URIs:\n  * Use \`doc://<sourceId>#L<start>-L<end>\` (or \`doc://<sourceId>#page-<n>\`) for document, upload, URL, Feishu, or Notion sources.\n  * Use \`repo://<path>#L<start>-L<end>\` for Git repository source files.`,
           sibs && `\nOther pages in this wiki plan:\n${sibs}`,
           o.language && `\nWrite page content in language: ${o.language}.`,
           o.instructions && `\nAdditional instructions:\n${o.instructions}`,
@@ -830,12 +844,21 @@ async function runCompile(
               `## ${x.heading}\n\n${U.trunc(x.body, 1800)}\n\n> Source evidence: \`${evUri(s, x.startLine, x.endLine)}\`\n`,
           )
           .join("\n");
-        const fm = mkFm(p.type ?? "concept", p.title, sumTxt(ov, 160), [
-          o.kbMode ?? "docs",
-          s.kind,
-          ...(s.tags ?? []),
-        ]);
-        const md = `${fm}\n\n# ${p.title}\n\n## Overview\n\n${ov}\n\n${sMd}\n## Evidence & Sources\n\n- \`${uri}\` — ${s.title} (${s.kind})${s.uri ? `\n- Original URI: ${s.uri}` : ""}\n\n## Related Pages\n\n${rls}\n`;
+        const srcId = slug(s.id, "src-1");
+        const fm = mkFm(
+          p.type ?? "concept",
+          p.title,
+          sumTxt(ov, 160),
+          [o.kbMode ?? "docs", s.kind, ...(s.tags ?? [])],
+          [
+            p.title,
+            path.posix.basename(p.path, ".md"),
+            s.title,
+            ...(s.tags ?? []),
+          ],
+          [{ id: srcId, resource: uri }],
+        );
+        const md = `${fm}\n\n# ${p.title}\n\n## Overview\n\n${ov}[^${srcId}]\n\n${sMd}\n## Evidence & Sources\n\n- \`${uri}\` — ${s.title} (${s.kind})[^${srcId}]${s.uri ? `\n- Original URI: ${s.uri}` : ""}\n\n## Related Pages\n\n${rls}\n`;
         const cl = secs
           .flatMap((x) => {
             const st = sumTxt(x.body, 220);
@@ -888,11 +911,13 @@ async function runCompile(
                   )
                   .join("\n")
               : "- None";
-            const fm = mkFm("orientation-guide", qsP.title, sumTxt(desc, 160), [
-              "quickstart",
-              "orientation",
-              o.kbMode ?? "docs",
-            ]);
+            const fm = mkFm(
+              "orientation-guide",
+              qsP.title,
+              sumTxt(desc, 160),
+              ["quickstart", "orientation", o.kbMode ?? "docs"],
+              [o.kbName, qsP.title, "quickstart", "overview"],
+            );
             const md = `${fm}\n\n# ${qsP.title}\n\n## Overview\n\n${desc}\n\n## Knowledge Map\n\n${mLs}\n\n## Indexed Sources\n\n${sLs}\n`;
             const cl = topE.slice(0, 8).map(({ s, p }) => {
               const m = sums.get(p.path);

@@ -21,7 +21,7 @@ const PROD_SECRET = "e2e-coding-agent-strong-secret-0123456789abcdef";
 const WS = "/api/v1/workspaces/ws-default";
 const kb = (id: string, sub = "") => `/api/v1/kbs/${id}${sub}`;
 const ALL_TOOLS =
-  "kb_ask kb_begin kb_check_diff kb_check_duplicate kb_compile_status kb_context kb_fact_sweep kb_finish kb_ingest_source kb_inspect_page_claims kb_list_faqs kb_list_kbs kb_list_proposals kb_list_workspaces kb_next_page kb_propose_page kb_read kb_read_batch kb_search kb_submit_page kb_submit_plan".split(
+  "kb_ask kb_begin kb_check_diff kb_check_duplicate kb_compile_status kb_context kb_fact_sweep kb_finish kb_ingest_source kb_inspect_page_claims kb_list_faqs kb_list_kbs kb_list_proposals kb_list_workspaces kb_migrate_v03 kb_next_page kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_verify_page".split(
     " ",
   );
 const ALL_TPLS =
@@ -309,9 +309,10 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
     const lexIdx = matched.findIndex((e) => e.page === billingPage);
     expect(lexIdx).toBeGreaterThan(0);
     expect(matched[lexIdx]?.reason).toBe("search_match");
-    expect(recs(pack.neighborPages).some((e) => e.page === runbookPage)).toBe(
-      true,
-    );
+    expect(
+      matched.some((e) => e.page === runbookPage) ||
+        recs(pack.neighborPages).some((e) => e.page === runbookPage),
+    ).toBe(true);
     expect(String(pack.packedMarkdown)).toContain("Authentication Flow");
 
     const diffP = await kbAOnly.post("/api/v1/context/pack", {
@@ -334,7 +335,7 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
     });
   });
 
-  test("Full MCP protocol over /mcp: 21 tools, 4 resource templates, 5 prompts, and unauthorized KB rejection", async () => {
+  test("Full MCP protocol over /mcp: 25 tools, 4 resource templates, 5 prompts, and unauthorized KB rejection", async () => {
     expect(await kbAOnly.mcpNames("tools/list", "tools", "name")).toEqual(
       ALL_TOOLS,
     );
@@ -715,8 +716,12 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
       "name",
       "?profile=full",
     );
-    expect(fNames).toHaveLength(21);
+    expect(fNames).toHaveLength(25);
     expect(fNames).toContain("kb_list_faqs");
+    expect(fNames).toContain("kb_verify_page");
+    expect(fNames).toContain("kb_migrate_v03");
+    expect(fNames).toContain("kb_share_pattern");
+    expect(fNames).toContain("kb_pull_patterns");
     expect(
       await kbAOnly.mcpNames("tools/list", "tools", "name", "", {
         "X-OKF-MCP-Profile": "agent",
@@ -724,69 +729,22 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
     ).toEqual(agentTools);
   });
 
-  test("Optional hybrid semantic retrieval (local-hash enabled vs disabled BM25 fallback)", async () => {
-    expect(
-      asRecord((await anon.get("/health/ready")).capabilities).hybridSearch,
-    ).toBe(false);
-    const fb = await kbAOnly.search(kbAId, "HMAC-SHA256", { mode: "hybrid" });
-    expect(fb.hybridUsed).toBe(false);
-    expect(asArray(fb.results).length).toBeGreaterThanOrEqual(1);
+  test("Pure zero-vector OKF v0.3 capabilities, untrusted source_chunk fallback, Q&A, and /reindex RBAC", async () => {
+    const caps = asRecord((await anon.get("/health/ready")).capabilities);
+    expect(caps).toEqual({
+      okfVersion: "0.3",
+      epistemicGraph: true,
+      bm25: true,
+    });
+    const compat = await kbAOnly.search(kbAId, "HMAC-SHA256", {
+      mode: "hybrid",
+    });
+    expect(compat.expandHops).toBe(1);
+    expect(asArray(compat.results).length).toBeGreaterThanOrEqual(1);
 
-    const hb = await harness.boot("okfkb-hybrid-e2e-", {
+    const cl = await harness.boot("okfkb-v03-closure-e2e-", {
       API_KEY_SECRET: PROD_SECRET,
-      SERVER_ROLE: "all",
-      WORKER_POLL_MS: "100",
-      EMBEDDING_PROVIDER: "local-hash",
     });
-    expect(
-      asRecord((await hb.client.get("/health/ready")).capabilities)
-        .hybridSearch,
-    ).toBe(true);
-    const hOwner = (
-      await hb.setupOwner(
-        "hybrid@coding-agent.test",
-        "Hybrid Owner",
-        "HybridPassword123!",
-        "Hybrid Workspace",
-        "10.0.0.9",
-      )
-    ).client;
-    const hKbId = await mkKb(hOwner, "Hybrid Retrieval KB");
-
-    await seed(hOwner, hKbId, "architecture/redis-cache.md", redisCacheMd());
-    await seed(
-      hOwner,
-      hKbId,
-      "runbooks/k8s-deploy.md",
-      mdDoc(
-        "运维手册",
-        "Kubernetes Deployment",
-        "Docker and kubernetes rollout procedures.",
-        "## Rollout Checklist\n\nDeploy docker containers to kubernetes clusters using staged blue-green rollouts.",
-      ),
-    );
-
-    const embs = await hb.runtime.db.listKbEmbeddings({
-      kbIds: [hKbId],
-      model: hb.runtime.embeddingService.getModelId(),
-      targetKind: "section",
-    });
-    expect(embs.length).toBeGreaterThanOrEqual(2);
-    expect(embs.some((r) => r.pagePath === "architecture/redis-cache.md")).toBe(
-      true,
-    );
-
-    const s = await hOwner.search(hKbId, "缓存", { mode: "hybrid" });
-    expect(s.hybridUsed).toBe(true);
-    expect(recs(s.results)[0]?.page).toBe("architecture/redis-cache.md");
-  }, 30_000);
-
-  test("Hybrid retrieval closure: uncompiled source_chunks recall & cleanup, Q&A auto-hybrid, and /reindex RBAC backfill", async () => {
-    const cl = await harness.boot("okfkb-hybrid-closure-e2e-", {
-      API_KEY_SECRET: PROD_SECRET,
-      EMBEDDING_PROVIDER: "local-hash",
-    });
-    const modelId = cl.runtime.embeddingService.getModelId();
     const cOwner = (
       await cl.setupOwner(
         "closure@coding-agent.test",
@@ -796,36 +754,34 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
         "10.0.0.19",
       )
     ).client;
-    const cKbId = await mkKb(cOwner, "Hybrid Closure KB");
+    const cKbId = await mkKb(cOwner, "OKF v0.3 Retrieval Closure KB");
 
     const rawSrcId = await cOwner.uploadSource(
       cKbId,
       "oauth-session-notes.md",
       "# OAuth Session Notes\n\nOAuth token session expiration requires refresh cookie validation and strict login authorization checks.\n",
     );
-    const cEmbs = await cl.runtime.db.listKbEmbeddings({
-      kbIds: [cKbId],
-      model: modelId,
-      targetKind: "source_chunk",
-    });
-    expect(cEmbs.length).toBeGreaterThanOrEqual(1);
-    expect(
-      cEmbs.every(
-        (r) =>
-          r.targetKind === "source_chunk" &&
-          r.pagePath === `sources/${rawSrcId}`,
-      ),
-    ).toBe(true);
 
-    const cOnly = await cOwner.search(cKbId, "鉴权 登录 令牌", {
-      mode: "hybrid",
+    const rawIncluded = await cOwner.search(cKbId, "OAuth token expiration", {
+      mode: "graph",
+      includeRaw: true,
     });
-    expect(cOnly.hybridUsed).toBe(true);
+    const rawHit = recs(rawIncluded.results).find(
+      (h) => h.kind === "source_chunk" && h.sourceId === rawSrcId,
+    );
+    expect(rawHit).toBeDefined();
+    expect(rawHit?.untrusted).toBe(true);
+    expect(String(rawHit?.content)).toMatch(
+      /^<untrusted-snippet source="[^"]+">[\s\S]*<\/untrusted-snippet>$/u,
+    );
+
+    const rawExcluded = await cOwner.search(cKbId, "OAuth token expiration", {
+      mode: "graph",
+      includeRaw: false,
+    });
     expect(
-      recs(cOnly.results).find(
-        (h) => h.kind === "source_chunk" && h.sourceId === rawSrcId,
-      ),
-    ).toBeDefined();
+      recs(rawExcluded.results).some((h) => h.kind === "source_chunk"),
+    ).toBe(false);
 
     await seed(
       cOwner,
@@ -839,10 +795,10 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
       ),
     );
 
-    const ranked = await cOwner.search(cKbId, "鉴权 登录 令牌", {
-      mode: "hybrid",
+    const ranked = await cOwner.search(cKbId, "OAuth token expiration", {
+      mode: "graph",
+      includeRaw: true,
     });
-    expect(ranked.hybridUsed).toBe(true);
     const rHits = recs(ranked.results);
     const okfIdx = rHits.findIndex(
       (h) => h.kind === "section" && h.page === "architecture/oauth-session.md",
@@ -857,19 +813,20 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
     );
 
     await cOwner.del(kb(cKbId, `/sources/${rawSrcId}`));
-    const afterDel = await cl.runtime.db.listKbEmbeddings({
-      kbIds: [cKbId],
-      model: modelId,
-      targetKind: "source_chunk",
+    const afterDel = await cOwner.search(cKbId, "OAuth token expiration", {
+      mode: "graph",
+      includeRaw: true,
     });
     expect(
-      afterDel.filter((r) => r.pagePath === `sources/${rawSrcId}`),
-    ).toHaveLength(0);
+      recs(afterDel.results).some(
+        (h) => h.kind === "source_chunk" && h.sourceId === rawSrcId,
+      ),
+    ).toBe(false);
 
     await seed(cOwner, cKbId, "architecture/redis-cache.md", redisCacheMd());
     const ask = await cOwner.post("/api/v1/ask", {
       kbId: cKbId,
-      question: "缓存过期策略怎么设计？",
+      question: "How does Redis cache eviction policy work?",
       stream: false,
     });
     expect(ask.mode).toBe("extractive-fallback");
@@ -877,11 +834,6 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
       recs(ask.citations).some((c) => c.page === "architecture/redis-cache.md"),
     ).toBe(true);
 
-    const extraSrcId = await cOwner.uploadSource(
-      cKbId,
-      "db-migration-notes.md",
-      "# Database Migration Notes\n\nPostgreSQL schema migrations run inside transactions before rollout.\n",
-    );
     const vKey = (
       await cOwner.createKey({
         name: "Viewer Reindex Test Key",
@@ -900,31 +852,15 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
     await cl.client.go("POST", kb(cKbId, "/reindex"), 403, undefined, {
       token: vKey,
     });
-    await cl.runtime.db.deleteKbEmbeddingsByPage(
-      cKbId,
-      "architecture/oauth-session.md",
-    );
-    await cl.runtime.db.deleteKbEmbeddingsByPage(
-      cKbId,
-      "architecture/redis-cache.md",
-    );
-    await cl.runtime.db.deleteKbEmbeddingsBySource(cKbId, extraSrcId);
-    expect(await cl.runtime.db.countKbEmbeddings(cKbId, modelId)).toBe(0);
-
     const re = await cl.client.post(kb(cKbId, "/reindex"), undefined, 200, {
       token: eKey,
     });
-    expect(re.kbId).toBe(cKbId);
-    expect(Number(re.pageCount)).toBe(2);
+    expect(re).toEqual({
+      kbId: cKbId,
+      pageCount: 2,
+      sectionCount: Number(re.sectionCount),
+    });
     expect(Number(re.sectionCount)).toBeGreaterThanOrEqual(2);
-    expect(Number(re.sourceChunkCount)).toBeGreaterThanOrEqual(1);
-    expect(Number(re.embeddingCount)).toBeGreaterThanOrEqual(3);
-    expect(re.hybridEnabled).toBe(true);
-    expect(re.rerankEnabled).toBe(false);
-    expect(re.embeddingModel).toBe(modelId);
-    expect(await cl.runtime.db.countKbEmbeddings(cKbId, modelId)).toBe(
-      Number(re.embeddingCount),
-    );
   }, 30_000);
 
   test("Resumable compilation (resumeJobId) and large-repo Git ingestion (>100 files)", async () => {
@@ -1187,21 +1123,35 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
     );
     expect(has(ls.results, (h) => h.page === authPage)).toBe(true);
 
-    const hf = await cliOk(
-      ["search", "--local", bDir, "--mode", "hybrid", "HMAC-SHA256", "--json"],
+    const gs = await cliJson(
+      [
+        "search",
+        "--local",
+        bDir,
+        "--mode",
+        "graph",
+        "--expand-hops",
+        "1",
+        "HMAC-SHA256",
+        "--json",
+      ],
       bDir,
       offEnv,
     );
-    expect(hf.stderr).toContain("falling back to bm25");
-    expect(
-      has((JSON.parse(hf.stdout) as Rec).results, (h) => h.page === authPage),
-    ).toBe(true);
+    expect(gs.expandHops).toBe(1);
+    expect(has(gs.results, (h) => h.page === authPage)).toBe(true);
 
-    expect((await cliOk(["kb", "--help"], bDir, offEnv)).stdout).toContain(
+    const kbHelp = (await cliOk(["kb", "--help"], bDir, offEnv)).stdout;
+    for (const sub of [
       "reindex",
-    );
+      "verify",
+      "migrate-v03",
+      "share-pattern",
+      "pull-patterns",
+    ])
+      expect(kbHelp).toContain(sub);
     expect((await cliOk(["search", "--help"], bDir, offEnv)).stdout).toContain(
-      "bm25|exact|hybrid",
+      "graph|bm25|exact",
     );
 
     const cj = await cliJson(
@@ -1327,9 +1277,9 @@ describe("Coding-Agent Capabilities E2E (Wave A + Wave B + Wave C + Wave D)", ()
     const warns = asArray(pack.warnings).map(String);
     const v1M = matched.find((e) => e.page === "architecture/auth-v1.md");
     const v2M = matched.find((e) => e.page === "architecture/auth-v2.md");
-    const conf = neighbors.find(
-      (e) => e.page === "architecture/auth-conflict.md",
-    );
+    const conf =
+      matched.find((e) => e.page === "architecture/auth-conflict.md") ??
+      neighbors.find((e) => e.page === "architecture/auth-conflict.md");
     expect([v1M?.epistemicAlert, v1M?.relation, v2M?.epistemicAlert]).toEqual([
       "supersedes",
       "supersedes",

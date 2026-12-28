@@ -14,7 +14,7 @@ import { badRequest } from "../errors.js";
 const EXT_RE = /^[a-z][a-z0-9+.-]*:/iu;
 const FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})/u;
 const LINK_RE = /(`+)(?:(?!\1)[^\n])+\1|(!?\[[^\]\n]*\]\()([^)\n]+)(\))/gu;
-const MGD_RE = /^(?:okf-kb|openwiki)\//u;
+const MGD_RE = /^okf-kb\//u;
 const CJK_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
 const CJK_RUN =
@@ -39,9 +39,14 @@ export const FORBIDDEN_REPO_SEGMENTS = new Set([
   ".",
 ]);
 
-export interface PageLifecycleMeta {
+export interface PageEnrichMeta {
+  aliases: string[];
+  tags: string[];
+  noteType: string;
   status?: string;
   supersededBy?: string;
+  trustTier: okf.OkfTrustTier;
+  isStale: boolean;
 }
 export interface CompileCheckpoint {
   plan?: WikiPlan;
@@ -145,19 +150,8 @@ export class InMemorySnapshotBackend implements okf.OkfStorageBackend {
   }
 }
 
-export async function extractPageLifecycleMeta(
-  md: string,
-  cleanPath: string,
-  nodeId: string,
-  exists: (vp: string) => Promise<boolean>,
-): Promise<PageLifecycleMeta> {
-  const f = okf.parseFrontmatterFields(md) ?? {};
-  const status = nonEmpty(f.status);
-  const refs = [
-    f.superseded_by,
-    f["x-kc-superseded_by"],
-    f["x-kc-superseded-by"],
-  ]
+function extractSupersededByRefs(f: Record<string, unknown>): string[] {
+  return [f.superseded_by, f["x-kc-superseded_by"], f["x-kc-superseded-by"]]
     .flatMap((v) => (typeof v === "string" ? [v] : Array.isArray(v) ? v : []))
     .filter((i): i is string => typeof i === "string")
     .map((s) => {
@@ -168,7 +162,23 @@ export async function extractPageLifecycleMeta(
         : t;
     })
     .filter(Boolean);
-  const supersededBy = refs[0];
+}
+
+export async function extractPageEnrichMeta(
+  md: string,
+  cleanPath: string,
+  nodeId: string,
+  exists: (vp: string) => Promise<boolean>,
+): Promise<PageEnrichMeta> {
+  const f = okf.parseFrontmatterFields(md) ?? {};
+  const status = nonEmpty(f.status);
+  const aliases = okf.readAliases(f.aliases);
+  const tags = okf.readTags(f.tags, true);
+  const noteType = nonEmpty(f.type) ?? "Reference";
+  const trustTier = okf.deriveTrustTier(f);
+  const isStale = okf.isStaleOkf(f);
+  const refs = extractSupersededByRefs(f);
+  let supersededBy = refs[0];
   const fileDir = path.posix.dirname(`/${cleanPath}`);
   for (const r of refs) {
     if (EXT_RE.test(r)) continue;
@@ -187,11 +197,29 @@ export async function extractPageLifecycleMeta(
       rel.replace(/^\/+/u, "").replace(/\.md$/iu, ""),
       dec.replace(/^\/+/u, "").replace(/\.md$/iu, ""),
     ])) {
-      if (id && id !== nodeId && (await exists(`${id}.md`)))
-        return clean({ status, supersededBy: id });
+      if (id && id !== nodeId && (await exists(`${id}.md`))) {
+        supersededBy = id;
+        return clean({
+          aliases,
+          tags,
+          noteType,
+          status,
+          supersededBy,
+          trustTier,
+          isStale,
+        });
+      }
     }
   }
-  return clean({ status, supersededBy });
+  return clean({
+    aliases,
+    tags,
+    noteType,
+    status,
+    supersededBy,
+    trustTier,
+    isStale,
+  });
 }
 
 export const extractFaqPageId = (p: string) =>
@@ -402,8 +430,9 @@ export const rewriteReferencingPageLinks = (
         : path.posix.relative(path.posix.dirname(`/${refP}`), `/${toP}`),
   );
 
-export const normalizeSearchMode = (m?: S.KbSearchMode): S.KbSearchMode =>
-  m === "exact" || m === "hybrid" ? m : "bm25";
+export const normalizeSearchMode = (
+  m?: S.KbSearchMode | string,
+): S.KbSearchMode => (m === "bm25" || m === "exact" ? m : "graph");
 export const slugify = (v: string, fb: string) =>
   v
     .toLowerCase()
@@ -446,13 +475,19 @@ export function buildOkfPage(rawPath: string, markdown: string): S.OkfPage {
   const tags = Array.isArray(f.tags)
     ? f.tags.filter((t): t is string => Boolean(nonEmpty(t)))
     : [];
+  const aliases = okf.readAliases(f.aliases);
+  const supersededBy = extractSupersededByRefs(f)[0];
   return clean({
     path: p,
     title: nonEmpty(f.title) ?? path.posix.basename(p, ".md"),
     type: nonEmpty(f.type) ?? "Reference",
     description: nonEmpty(f.description),
     tags,
+    aliases,
     status: nonEmpty(f.status),
+    trustTier: okf.deriveTrustTier(f),
+    isStale: okf.isStaleOkf(f),
+    supersededBy,
     sources: extractOkfSources(f.sources),
     verified: extractActorEvents(f.verified),
     generated: extractSingleActorEvent(f.generated),
@@ -463,8 +498,17 @@ export function buildOkfPage(rawPath: string, markdown: string): S.OkfPage {
 
 export const hasHumanVerification = (ev: readonly S.OkfActorEvent[]) =>
   ev.some((e) => !MGD_RE.test(e.by));
-export const resolveHumanVerifierActor = (n: string) =>
-  n.trim() && !MGD_RE.test(n.trim()) ? n.trim() : "human/reviewer";
+export const resolveHumanVerifierId = (
+  explicit?: string,
+  fallback?: string,
+) => {
+  if (explicit?.trim()) return explicit.trim();
+  const base = (fallback ?? "").trim().replace(/^human:/u, "");
+  const sanitized = base
+    .replace(/[^A-Za-z0-9._@-]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  return sanitized || "reviewer";
+};
 
 export function matchesIfMatchHeader(
   header: string,
@@ -486,16 +530,15 @@ export function matchesIfMatchHeader(
   });
 }
 
-export async function appendKbLogEntry(
+export async function prependKbLogEntry(
   fs: okf.OkfStorageBackend,
-  entry: { at: string; action: string; summary: string },
+  entry: { at?: string; action: string; summary: string },
 ) {
-  const cur = (await fs.exists("/log.md"))
-    ? await fs.read("/log.md")
-    : "# Activity Log\n";
+  const cur = (await fs.exists("/log.md")) ? await fs.read("/log.md") : "";
+  const date = (entry.at ?? new Date().toISOString()).slice(0, 10);
   await fs.write(
     "/log.md",
-    `${cur.endsWith("\n") ? cur : `${cur}\n`}- **${entry.at}** \`[${entry.action}]\` ${entry.summary}\n`,
+    okf.prependOkfLogEntry(cur, entry.action, entry.summary, date),
   );
 }
 

@@ -453,12 +453,10 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     setU({ reindexing: true });
     await guard(async () => {
       const r = await api.reindexKnowledgeBase(config, kb.id);
-      const msg = r.hybridEnabled
-        ? `已重建 ${r.sectionCount} 个章节索引与 ${r.embeddingCount} 条向量`
-        : `已重建 ${r.pageCount} 篇文档、${r.sectionCount} 个章节索引`;
+      const msg = `已重建 ${r.pageCount} 篇文档、${r.sectionCount} 个章节的 OKF 索引`;
       setU({ reindexMsg: msg });
       onNotify(msg, "success");
-    }, "重建索引失败");
+    }, "重建 OKF 索引失败");
     setU({ reindexing: false });
   };
 
@@ -575,6 +573,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
       <SourcesJobsView
         key={kb.id}
         {...shared}
+        kbs={props.kbs}
         section={activeView}
         focusSync={activeView === "sources" ? props.focusSync : undefined}
         highlightFeedbackId={
@@ -767,8 +766,8 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
             )}
             {canWrite && (
               <Row
-                label="检索与向量索引"
-                description="重建全部 OKF 章节与原文的检索及向量索引（开启或切换向量模型后执行）"
+                label="OKF 索引"
+                description="重建全部 OKF 文档章节的多字段 BM25 与图谱索引"
               >
                 <div className="flex flex-wrap items-center gap-3">
                   <Button
@@ -778,7 +777,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     disabled={ui.reindexing}
                     onClick={() => void onReindex()}
                   >
-                    {ui.reindexing ? "重建中…" : "重建索引"}
+                    {ui.reindexing ? "重建中…" : "重建 OKF 索引"}
                   </Button>
                   {ui.reindexMsg && (
                     <span className="text-[12px] text-[#6B7280]">

@@ -504,9 +504,7 @@ function UsageRows({ s }: { s: State }) {
   const kinds: [string, number][] = [
     ["编译", m.get("compile") ?? 0],
     ["问答", m.get("qa") ?? 0],
-    ["向量", m.get("embedding") ?? 0],
   ];
-  if ((m.get("rerank") ?? 0) > 0) kinds.push(["重排", m.get("rerank") ?? 0]);
   const sep = (t: string) => (
     <span className="text-[#D1D5DB]" aria-hidden>
       {t}
@@ -517,7 +515,7 @@ function UsageRows({ s }: { s: State }) {
     <>
       <Row
         label="调用与 Token 消耗"
-        description="包含知识编译、智能问答与向量检索产生的累计调用与 Token。"
+        description="包含知识编译与智能问答产生的累计调用与 Token。"
       >
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-[#0F0F10]">
           <span className={fm}>{num(u.totalEvents)} 次调用</span>
@@ -555,10 +553,7 @@ function UsageRows({ s }: { s: State }) {
           )}
         </div>
       </Row>
-      <Row
-        label="类型分布"
-        description="按编译、问答与向量分别汇总 Token 消耗。"
-      >
+      <Row label="类型分布" description="按编译与问答分别汇总 Token 消耗。">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[12.5px] tabular-nums text-[#4B5563]">
           {kinds.map(([l, tok], i) => (
             <span key={l} className="inline-flex items-center gap-2">

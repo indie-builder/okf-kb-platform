@@ -22,7 +22,6 @@ import {
   createSecurityHeadersMiddleware,
 } from "./middleware/security.js";
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
-import { EmbeddingService } from "./rag/embeddings.js";
 import { SectionIndexer } from "./rag/indexer.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { createChatRoutes } from "./routes/chat.js";
@@ -52,17 +51,12 @@ export interface HealthCheckStatus {
   detail?: string;
 }
 
-export interface CreateServerRuntimeOptions {
-  embeddingService?: EmbeddingService;
-}
-
 export interface ServerRuntime {
   app: Hono<{ Variables: AppVariables }>;
   config: ServerConfig;
   logger: Logger;
   metrics: MetricsRegistry;
   db: DatabaseStore;
-  embeddingService: EmbeddingService;
   kbService: KbService;
   chatService: ChatService;
   syncService: SyncService;
@@ -73,7 +67,6 @@ export interface ServerRuntime {
 
 export async function createServerRuntime(
   config: ServerConfig = loadConfig(),
-  options: CreateServerRuntimeOptions = {},
 ): Promise<ServerRuntime> {
   const logger = createLogger({
     level: config.logLevel,
@@ -121,19 +114,7 @@ export async function createServerRuntime(
     defaultTtlSec: config.cacheTtlSec,
     getRedis: () => jobQueue.getRedisClient(),
   });
-  const embeddingService =
-    options.embeddingService ??
-    new EmbeddingService({
-      embeddingProvider: config.embeddingProvider,
-      embeddingApiUrl: config.embeddingApiUrl,
-      embeddingApiKey: config.embeddingApiKey,
-      embeddingModel: config.embeddingModel,
-      embeddingDimensions: config.embeddingDimensions,
-      rerankApiUrl: config.rerankApiUrl,
-      rerankApiKey: config.rerankApiKey,
-      rerankModel: config.rerankModel,
-    });
-  const indexer = new SectionIndexer(db, { embeddingService, logger });
+  const indexer = new SectionIndexer(db, { logger });
   const claimsService = new ClaimsService(db, storageManager);
 
   const kbService = new KbService({
@@ -142,7 +123,6 @@ export async function createServerRuntime(
     authService,
     storageManager,
     indexer,
-    embeddingService,
     claimsService,
     jobQueue,
     cache,
@@ -363,11 +343,9 @@ export async function createServerRuntime(
           objectStore: objectStoreCheck,
         },
         capabilities: {
-          hybridSearch: embeddingService.isEnabled(),
-          rerank: embeddingService.isRerankEnabled(),
-          ...(embeddingService.isEnabled()
-            ? { embeddingModel: embeddingService.getModelId() }
-            : {}),
+          okfVersion: "0.3",
+          epistemicGraph: true,
+          bm25: true,
         },
       },
       httpStatus,
@@ -462,7 +440,6 @@ export async function createServerRuntime(
     logger,
     metrics,
     db,
-    embeddingService,
     kbService,
     chatService,
     syncService,

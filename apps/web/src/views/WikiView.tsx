@@ -38,7 +38,7 @@ import { Textarea } from "@/components/ui/textarea";
 import * as Tip from "@/components/ui/tooltip";
 import * as Tr from "@/components/ui/tree";
 import { WikiHistoryDrawer } from "@/components/WikiHistoryDrawer";
-import { usePermissions } from "@/lib/auth-context";
+import { useAuth, usePermissions } from "@/lib/auth-context";
 import { lintOkfClientDraft } from "@/lib/okf-client-lint";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
@@ -99,6 +99,30 @@ const STATUS_MAP: Record<string, string> = {
   draft: "草稿",
   deprecated: "已废弃",
   stable: "正式版",
+};
+const TRUST_META: Record<
+  T.OkfTrustTier,
+  [string, "success" | "accent" | "secondary"]
+> = {
+  "human-reviewed": ["人工核验", "success"],
+  "machine-confirmed": ["机器确认", "accent"],
+  unverified: ["未核验", "secondary"],
+};
+const SAFETY_META: Record<
+  T.DuplicateCreateSafety,
+  [string, "destructive" | "warning" | "success", string]
+> = {
+  exists: [
+    "exists · 已存在高度重合文档",
+    "destructive",
+    "建议直接编辑现有文档，避免重复创建",
+  ],
+  probable: [
+    "probable · 检测到疑似重复文档",
+    "warning",
+    "建议先核对相似文档再决定是否新建",
+  ],
+  unknown: ["unknown · 未发现重复文档", "success", "可安全创建新文档"],
 };
 const EDIT_MODES: [EditLayout, string, IconComp][] = [
   ["edit", "编辑", I.FileCode2],
@@ -185,6 +209,11 @@ const INIT_D = {
   cUseCustom: false,
   cType: "Reference",
   dups: [] as T.DuplicatePageCandidate[],
+  dupSafety: undefined as T.DuplicateCreateSafety | undefined,
+  vOpen: false,
+  vHumanId: "",
+  vNote: "",
+  vCommitMsg: "",
   mOpen: false,
   mTarget: "",
   mRewrite: true,
@@ -535,6 +564,7 @@ export function WikiView({
   onSearchFullText,
   onNotify,
 }: WikiViewProps) {
+  const { user } = useAuth();
   const canWrite = usePermissions(kb.workspaceId).hasPermission("page:write");
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined"
@@ -955,14 +985,36 @@ export function WikiView({
     return () => window.removeEventListener("keydown", h);
   }, [isEditing, handleSave]);
 
-  const handleVerify = async () => {
+  const openVerifyDialog = () => {
     if (!pg) return;
+    const defaultHuman =
+      user?.email?.trim() || user?.name?.trim() || user?.id?.trim() || "";
+    setD({
+      vOpen: true,
+      vHumanId: defaultHuman,
+      vNote: "",
+      vCommitMsg: "",
+    });
+  };
+
+  const handleVerifySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pg || s.verifying) return;
     set({ verifying: true });
     await runNotify(async () => {
-      await api.verifyPage(config, kb.id, { path: pg.path });
-      onNotify(`已确认「${pg.title}」`, "success");
+      const res = await api.verifyPage(config, kb.id, {
+        page: pg.path,
+        ...(d.vHumanId.trim() ? { humanId: d.vHumanId.trim() } : {}),
+        ...(d.vNote.trim() ? { note: d.vNote.trim() } : {}),
+        ...(d.vCommitMsg.trim() ? { commitMessage: d.vCommitMsg.trim() } : {}),
+      });
+      setD({ vOpen: false, vNote: "", vCommitMsg: "" });
+      onNotify(
+        `已完成「${pg.title}」人工核验签章（${res.verifiedBy}）`,
+        "success",
+      );
       await Promise.all([loadPageDetail(pg.path), loadPagesList()]);
-    }, "确认文档失败");
+    }, "人工核验签章失败");
     set({ verifying: false });
   };
 
@@ -1024,7 +1076,8 @@ export function WikiView({
 
   useEffect(() => {
     const trimmed = d.cTitle.trim();
-    if (!d.cOpen || trimmed.length < 3) return setD({ dups: [] });
+    if (!d.cOpen || trimmed.length < 3)
+      return setD({ dups: [], dupSafety: undefined });
     const ctrl = new AbortController();
     const t = window.setTimeout(() => {
       void api
@@ -1039,8 +1092,15 @@ export function WikiView({
           },
           ctrl.signal,
         )
-        .then((r) => !ctrl.signal.aborted && setD({ dups: r.candidates }))
-        .catch(() => !ctrl.signal.aborted && setD({ dups: [] }));
+        .then(
+          (r) =>
+            !ctrl.signal.aborted &&
+            setD({ dups: r.candidates, dupSafety: r.createSafety }),
+        )
+        .catch(
+          () =>
+            !ctrl.signal.aborted && setD({ dups: [], dupSafety: undefined }),
+        );
     }, 400);
     return () => {
       window.clearTimeout(t);
@@ -1474,14 +1534,8 @@ export function WikiView({
                 v="ghost"
                 cls={C.ver}
                 dis={s.verifying}
-                onClick={() => void handleVerify()}
-                label={
-                  s.verifying
-                    ? "确认中..."
-                    : pg.verified.length
-                      ? "重新确认"
-                      : "确认本页"
-                }
+                onClick={openVerifyDialog}
+                label={s.verifying ? "签章中..." : "人工核验签章"}
               />
             )}
           </div>
@@ -1683,15 +1737,49 @@ export function WikiView({
       {pg && (
         <article className="mx-auto max-w-[74ch]">
           <header className="mb-7 border-b border-[#EAECEF] pb-5">
-            <h1 className="m-0 text-[28px] font-bold leading-[1.25] tracking-[-0.025em] text-[#0F0F10]">
-              {pg.title}
-            </h1>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h1 className="m-0 text-[28px] font-bold leading-[1.25] tracking-[-0.025em] text-[#0F0F10]">
+                  {pg.title}
+                </h1>
+              </div>
+              {canWrite && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={s.verifying}
+                  onClick={openVerifyDialog}
+                  className="mt-1 shrink-0 bg-white"
+                >
+                  <I.ShieldCheck size={12} aria-hidden />
+                  人工核验签章
+                </Button>
+              )}
+            </div>
             {pg.description && !hideDupDesc && (
               <p className="m-0 mt-2.5 text-[15px] leading-relaxed text-[#4B5563]">
                 {pg.description}
               </p>
             )}
-            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[#6B7280]">
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[12px] text-[#6B7280]">
+              {(() => {
+                const tier: T.OkfTrustTier =
+                  pg.trustTier ??
+                  (pg.verified.length ? "human-reviewed" : "unverified");
+                const [lbl, variant] = TRUST_META[tier];
+                return (
+                  <Badge variant={variant} className="px-2 py-0 text-[11px]">
+                    {lbl}
+                  </Badge>
+                );
+              })()}
+              {pg.isStale && (
+                <Badge variant="warning" className="px-2 py-0 text-[11px]">
+                  <I.AlertTriangle size={11} aria-hidden />
+                  内容已过期，建议核验更新
+                </Badge>
+              )}
               <span>{md.localizeOkfType(pg.type)}</span>
               {pg.status && pg.status !== "stable" && (
                 <>
@@ -1735,6 +1823,32 @@ export function WikiView({
                 </>
               )}
             </div>
+            {pg.supersededBy && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2 text-[12px] text-[#9A4A00]">
+                <I.AlertTriangle size={12} className="shrink-0" aria-hidden />
+                <span>该文档已被替代，推荐查看最新权威页：</span>
+                <button
+                  type="button"
+                  onClick={() => nav(pg.supersededBy ?? "")}
+                  className="cursor-pointer font-mono font-medium text-[#1B5FD6] hover:underline"
+                >
+                  {pg.supersededBy}
+                </button>
+              </div>
+            )}
+            {pg.aliases && pg.aliases.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px] text-[#6B7280]">别名：</span>
+                {pg.aliases.map((al) => (
+                  <span
+                    key={al}
+                    className="rounded-md border border-[#EAECEF] bg-[#FAFAFB] px-2 py-0.5 text-[11.5px] text-[#4B5563]"
+                  >
+                    {al}
+                  </span>
+                ))}
+              </div>
+            )}
           </header>
           {valMsgs.length > 0 && (
             <div className="mb-5 rounded-xl border border-[#fcd99b] bg-[#FFF7E6] px-4 py-2.5 text-[13px] text-[#9A4A00]">
@@ -1992,8 +2106,8 @@ export function WikiView({
         [
           canWrite,
           I.ShieldCheck,
-          pg.verified.length ? "重新确认文档" : "确认文档",
-          () => void handleVerify(),
+          "人工核验签章",
+          openVerifyDialog,
           s.verifying,
         ],
         [true, I.Link2, `查看引用依据 (${displayClaims.length})`, openProv],
@@ -2388,28 +2502,94 @@ export function WikiView({
               />
             </div>
           )}
-          {d.dups.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[12px] text-[#6B7280]">
-              <span>检测到相似文档：</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = d.dups[0].path;
-                  setD({ cOpen: false, dups: [] });
-                  nav(target);
-                }}
-                className="cursor-pointer font-mono text-[11.5px] text-[#1B5FD6] hover:underline"
-              >
-                {d.dups[0].path}
-              </button>
-              {d.dups.length > 1 && (
-                <span className="font-mono text-[11px] text-[#9CA3AF]">
-                  等 {d.dups.length} 篇
-                </span>
+          {(d.dups.length > 0 || d.dupSafety) && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#4B5563]">
+              {d.dupSafety && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={SAFETY_META[d.dupSafety][1]}
+                    className="px-1.5 py-0 font-mono text-[10.5px]"
+                  >
+                    {SAFETY_META[d.dupSafety][0]}
+                  </Badge>
+                  <span className="text-[11.5px] text-[#6B7280]">
+                    {SAFETY_META[d.dupSafety][2]}
+                  </span>
+                </div>
               )}
-              <span>，建议先查看避免重复</span>
+              {d.dups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                  <span>相似文档：</span>
+                  {d.dups.map((cand, idx) => (
+                    <span
+                      key={cand.path}
+                      className="inline-flex items-center gap-1"
+                    >
+                      {idx > 0 && <span className="text-[#D1D5DB]">·</span>}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setD({
+                            cOpen: false,
+                            dups: [],
+                            dupSafety: undefined,
+                          });
+                          nav(cand.path);
+                        }}
+                        className="cursor-pointer font-mono text-[11.5px] text-[#1B5FD6] hover:underline"
+                      >
+                        {cand.path}
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
+        </ModalForm>
+
+        <ModalForm
+          open={d.vOpen}
+          onOpenChange={(vOpen) => !s.verifying && setD({ vOpen })}
+          maxW="max-w-md"
+          title="人工核验签章"
+          desc={`为文档「${pg?.title ?? ""}」写入 OKF v0.3 human-reviewed 核验签章并提交版本记录。`}
+          closeAria="关闭人工核验签章弹窗"
+          onSubmit={handleVerifySubmit}
+          cancelDis={s.verifying}
+          onCancel={() => setD({ vOpen: false })}
+          subDis={s.verifying}
+          subLabel={s.verifying ? "签章中..." : "确认签章"}
+        >
+          <Field name="verifyHumanId">
+            <FieldLabel>核验人标识（humanId，可选）</FieldLabel>
+            <Inp.Input
+              className="font-mono text-xs"
+              value={d.vHumanId}
+              disabled={s.verifying}
+              onValueChange={(vHumanId) => setD({ vHumanId })}
+              placeholder="例如：alice@company.com（留空默认当前登录账号）"
+            />
+          </Field>
+          <Field name="verifyNote">
+            <FieldLabel>核验备注（可选）</FieldLabel>
+            <Textarea
+              rows={2}
+              value={d.vNote}
+              disabled={s.verifying}
+              onValueChange={(vNote) => setD({ vNote })}
+              placeholder="例如：已核对最新生产配置与接口契约"
+            />
+          </Field>
+          <Field name="verifyCommitMsg">
+            <FieldLabel>提交说明（可选）</FieldLabel>
+            <Inp.Input
+              value={d.vCommitMsg}
+              disabled={s.verifying}
+              onValueChange={(vCommitMsg) => setD({ vCommitMsg })}
+              placeholder="留空则自动生成核验提交记录"
+            />
+          </Field>
         </ModalForm>
 
         <ModalForm

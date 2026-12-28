@@ -595,7 +595,7 @@ export class SqliteDatabaseStore extends BaseDatabaseStore {
       try {
         const rows = raw
           .query<DbRow, SQLQueryBindings[]>(
-            `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt, bm25(${t}, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0, 6.0, 4.0, 3.0, 1.0, 0.0, 0.0) AS rank
+            `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt, bm25(${t}, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 1.5, 1.5, 2.5, 1.0, 0.0, 0.0) AS rank
              FROM ${t} WHERE ${[`${t} MATCH ?`, ...filters].join(" AND ")} ORDER BY rank ASC LIMIT ?`,
           )
           .all(mq, ...params, lim);
@@ -604,8 +604,31 @@ export class SqliteDatabaseStore extends BaseDatabaseStore {
         return null;
       }
     };
+    const mergeHits = (
+      primary: T.IndexedSectionHit[],
+      extra: T.IndexedSectionHit[] | null,
+    ) => {
+      if (!extra?.length) return primary;
+      const byKey = new Map(
+        primary.map((h) => [`${h.kbId}\0${h.page}\0${h.section}`, h]),
+      );
+      for (const h of extra) {
+        const k = `${h.kbId}\0${h.page}\0${h.section}`;
+        const cur = byKey.get(k);
+        if (cur) byKey.set(k, { ...cur, score: cur.score + h.score });
+        else byKey.set(k, h);
+      }
+      return [...byKey.values()]
+        .sort((a, b) => b.score - a.score)
+        .slice(0, lim);
+    };
+    const nonCjkTerms = s.terms.filter((t) => !CJK_CHAR_RE.test(t));
     const tri = runFts("sections_trigram_fts", buildTrigramQ(s.query, s.terms));
-    if (tri) return tri;
+    if (tri) {
+      return nonCjkTerms.length
+        ? mergeHits(tri, runFts("sections_fts", buildFtsQ(nonCjkTerms)))
+        : tri;
+    }
     const biQ = buildBigramQ(s.query, s.terms);
     if (biQ) {
       const { filters, params } = this.scope(
@@ -616,12 +639,17 @@ export class SqliteDatabaseStore extends BaseDatabaseStore {
       try {
         const rows = raw
           .query<DbRow, SQLQueryBindings[]>(
-            `SELECT w.kb_id, w.workspace_id, w.page, w.section, w.ref, w.title, w.heading, w.description, w.prose, w.source_paths_json AS source_paths, w.excerpt, bm25(sections_cjk_bigram_fts, 0.0, 0.0, 0.0, 0.0, 8.0, 6.0, 4.0, 3.0, 1.0) AS rank
+            `SELECT w.kb_id, w.workspace_id, w.page, w.section, w.ref, w.title, w.heading, w.description, w.prose, w.source_paths_json AS source_paths, w.excerpt, bm25(sections_cjk_bigram_fts, 0.0, 0.0, 0.0, 0.0, 3.0, 1.5, 1.5, 2.5, 1.0) AS rank
              FROM sections_cjk_bigram_fts JOIN wiki_sections w ON w.kb_id = sections_cjk_bigram_fts.kb_id AND w.page = sections_cjk_bigram_fts.page AND w.section = sections_cjk_bigram_fts.section
              WHERE ${["sections_cjk_bigram_fts MATCH ?", ...filters].join(" AND ")} ORDER BY rank ASC LIMIT ?`,
           )
           .all(biQ, ...params, lim);
-        if (rows.length > 0) return rows.map((r) => M.mapSectionHit(r));
+        if (rows.length > 0) {
+          const biHits = rows.map((r) => M.mapSectionHit(r));
+          return nonCjkTerms.length
+            ? mergeHits(biHits, runFts("sections_fts", buildFtsQ(nonCjkTerms)))
+            : biHits;
+        }
       } catch {
         void 0;
       }
@@ -641,10 +669,10 @@ export class SqliteDatabaseStore extends BaseDatabaseStore {
     if (needles.length === 0) return [];
     const { filters, params } = this.scope(s);
     const cols: Array<[string, number]> = [
-      ["title", 8],
-      ["heading", 6],
-      ["description", 4],
-      ["identifiers", 3],
+      ["title", 3],
+      ["identifiers", 2.5],
+      ["heading", 1.5],
+      ["description", 1.5],
       ["prose", 1],
     ];
     const sp = needles.map(

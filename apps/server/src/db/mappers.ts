@@ -3,7 +3,7 @@ import type * as S from "@okf-kb/shared";
 import { API_KEY_SCOPES, USAGE_EVENT_KINDS } from "@okf-kb/shared";
 import type * as T from "./types.js";
 
-export type SqlParam = string | number | boolean | null | Uint8Array | Buffer;
+export type SqlParam = string | number | boolean | null;
 export type DbRow = Record<string, unknown>;
 
 export interface SqlExec {
@@ -91,23 +91,6 @@ export const asStringArray = (value: unknown): string[] => {
     ? p.filter((x): x is string => typeof x === "string")
     : [];
 };
-
-export const toUint8Array = (value: unknown): Uint8Array => {
-  if (value instanceof Uint8Array) {
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  }
-  if (typeof value === "string") {
-    const buf = Buffer.from(
-      value.startsWith("\\x") ? value.slice(2) : value,
-      "hex",
-    );
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  }
-  return new Uint8Array(0);
-};
-
-export const toBuffer = (bytes: Uint8Array): Buffer =>
-  Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 export const escapeLike = (v: string): string =>
   v.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
@@ -415,20 +398,6 @@ export const mapKbProposal = (r: DbRow): S.KbProposal => {
     },
   );
 };
-
-export const mapKbEmbedding = (r: DbRow): T.KbEmbeddingRecord =>
-  readRow(
-    r,
-    {
-      str: "id kbId targetId pagePath sectionAnchor model contentHash updatedAt",
-      num: "dimensions",
-    },
-    {
-      targetKind:
-        s(r, "target_kind") === "source_chunk" ? "source_chunk" : "section",
-      vectorBlob: toUint8Array(r.vector_blob),
-    },
-  );
 
 export const mapKbFaq = (r: DbRow): S.KbFaq =>
   readRow(

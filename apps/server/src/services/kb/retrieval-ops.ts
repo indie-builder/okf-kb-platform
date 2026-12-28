@@ -145,85 +145,252 @@ function matchSection(rp: ReadablePage, req: string) {
   );
 }
 
-export async function applyLifecycleDemotion(
+function nodeToEnrichMeta(n: okf.WikiNode): u.PageEnrichMeta {
+  return u.clean({
+    aliases: n.aliases,
+    tags: n.tags,
+    noteType: n.type,
+    status: n.status,
+    supersededBy: n.supersededBy,
+    trustTier: n.trustTier,
+    isStale: n.isStale,
+  });
+}
+
+function collectDeduplicatedAlerts(
+  hits: readonly S.KbSearchResult[],
+): S.SearchEpistemicAlert[] {
+  const out: S.SearchEpistemicAlert[] = [];
+  const seen = new Set<string>();
+  for (const hit of hits) {
+    for (const alert of hit.epistemicAlerts ?? []) {
+      const [p1, p2] =
+        alert.source < alert.related
+          ? [alert.source, alert.related]
+          : [alert.related, alert.source];
+      const key = `${alert.type}\0${p1}\0${p2}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(alert);
+    }
+  }
+  return out;
+}
+
+function synthesizeGraphNeighborHit(
+  kbId: string,
+  kbName: string | undefined,
+  eh: okf.ExpandedEpistemicHit<S.KbSearchResult>,
+  terms: readonly string[],
+): S.KbSearchResult | null {
+  const node = eh.node;
+  if (!node) return null;
+  const parsed = okf.parseMarkdownSections(node.body);
+  const picked = parsed.find((s) => s.depth === 2) ?? parsed[0];
+  const section = picked?.anchor ?? "section";
+  const heading = picked && picked.depth > 1 ? picked.heading : undefined;
+  const content =
+    okf.extractRelevantExcerpt(
+      picked?.raw ?? node.body,
+      terms,
+      RETRIEVAL_LIMITS.excerptCharacters,
+    ) ||
+    node.description ||
+    node.body.slice(0, RETRIEVAL_LIMITS.excerptCharacters);
+  return u.clean({
+    kind: "section" as const,
+    kbId,
+    kbName,
+    page: eh.page,
+    section,
+    ref: [eh.page, section] as [string, string],
+    title: node.title,
+    heading,
+    description: node.description || undefined,
+    content,
+    score: eh.score,
+    status: eh.status,
+    supersededBy: node.supersededBy,
+    aliases: node.aliases.length ? node.aliases : undefined,
+    tags: node.tags.length ? node.tags : undefined,
+    trustTier: node.trustTier,
+    isStale: node.isStale,
+    bm25Score: eh.bm25Score,
+    graphBoost: eh.graphBoost,
+    graphExpanded: eh.graphExpanded,
+    viaEdges: eh.viaEdges.length ? eh.viaEdges : undefined,
+    epistemicAlerts: eh.epistemicAlerts.length ? eh.epistemicAlerts : undefined,
+  });
+}
+
+async function enrichAndExpandSearchResults(
   svc: KbService,
   kbs: readonly S.KnowledgeBase[],
-  results: readonly S.KbSearchResult[],
-): Promise<S.KbSearchResult[]> {
+  rawResults: readonly S.KbSearchResult[],
+  options: {
+    query: string;
+    expandHops: 0 | 1;
+    includeRaw: boolean;
+    limit: number;
+    kbNameById: ReadonlyMap<string, string>;
+  },
+): Promise<{
+  results: S.KbSearchResult[];
+  epistemicAlerts: S.SearchEpistemicAlert[];
+}> {
   const kbById = new Map(kbs.map((kb) => [kb.id, kb]));
+  const sectionHits = rawResults.filter((h) => h.kind === "section");
+  const rawChunkHits = rawResults.filter((h) => h.kind !== "section");
   const pagesByKb = new Map<string, Set<string>>();
-  for (const h of results) {
-    if (h.kind !== "section" || !kbById.has(h.kbId)) continue;
+  for (const h of sectionHits) {
+    if (!kbById.has(h.kbId)) continue;
     (
       pagesByKb.get(h.kbId) ?? pagesByKb.set(h.kbId, new Set()).get(h.kbId)!
     ).add(h.page);
   }
-  if (!pagesByKb.size) return [...results];
+  if (!pagesByKb.size) {
+    return {
+      results: rawChunkHits.slice(0, options.limit),
+      epistemicAlerts: [],
+    };
+  }
 
-  const loadKbMeta = async ([kbId, pages]: [string, Set<string>]) => {
-    const kb = kbById.get(kbId)!;
-    const vt = await svc.getKbVersionTag(kb);
-    const map = new Map<string, u.PageLifecycleMeta>();
-    const g = await svc.cache.get<okf.WikiGraph>(`graph:${kb.id}:${vt}`);
-    if (g) {
-      for (const n of g.nodes) {
-        if (n.status || n.supersededBy)
-          map.set(
-            n.id,
-            u.clean({ status: n.status, supersededBy: n.supersededBy }),
-          );
+  const graphsByKb = new Map<string, okf.WikiGraph>();
+  const metaByKb = new Map<string, Map<string, u.PageEnrichMeta>>();
+  await Promise.all(
+    Array.from(pagesByKb.entries()).map(async ([kbId, pages]) => {
+      const kb = kbById.get(kbId)!;
+      const vt = await svc.getKbVersionTag(kb);
+      const map = new Map<string, u.PageEnrichMeta>();
+      const g =
+        options.expandHops >= 1
+          ? await svc.getGraphForKb(kb)
+          : await svc.cache.get<okf.WikiGraph>(`graph:${kb.id}:${vt}`);
+      if (g) {
+        graphsByKb.set(kbId, g);
+        for (const n of g.nodes) map.set(n.id, nodeToEnrichMeta(n));
+        metaByKb.set(kbId, map);
+        return;
       }
-      return [kbId, map] as const;
-    }
-    const snapRaw = await svc.cache.get<unknown>(`snapshot:${kb.id}:${vt}`);
-    const snap = snapRaw instanceof u.InMemorySnapshotBackend ? snapRaw : null;
-    const st = snap ? null : svc.storageManager.getKbStorage(kbId);
-    const exists = async (vp: string) =>
-      snap ? snap.exists(vp) : Boolean(st && (await st.exists(vp)));
-    await Promise.all(
-      Array.from(pages).map(async (rawPage) => {
-        const cleanPath = rawPage.replace(/^\/+/u, "");
-        const nid = cleanPath.replace(/\.md$/iu, "");
-        const meta = await svc.cache.getOrSet<u.PageLifecycleMeta | null>(
-          `page-meta:${kb.id}:${vt}:${cleanPath}`,
-          async () => {
-            const md = snap
-              ? snap.getFile(cleanPath)
-              : st && (await st.exists(cleanPath))
-                ? await st.read(cleanPath)
-                : undefined;
-            return md === undefined
-              ? null
-              : u.extractPageLifecycleMeta(md, cleanPath, nid, exists);
-          },
-        );
-        if (meta && (meta.status || meta.supersededBy)) map.set(nid, meta);
-      }),
-    );
-    return [kbId, map] as const;
-  };
-
-  const metaByKb = new Map(
-    await Promise.all(Array.from(pagesByKb.entries()).map(loadKbMeta)),
+      const snapRaw = await svc.cache.get<unknown>(`snapshot:${kb.id}:${vt}`);
+      const snap =
+        snapRaw instanceof u.InMemorySnapshotBackend ? snapRaw : null;
+      const st = snap ? null : svc.storageManager.getKbStorage(kbId);
+      const exists = async (vp: string) =>
+        snap ? snap.exists(vp) : Boolean(st && (await st.exists(vp)));
+      await Promise.all(
+        Array.from(pages).map(async (rawPage) => {
+          const cleanPath = rawPage.replace(/^\/+/u, "");
+          const nid = cleanPath.replace(/\.md$/iu, "");
+          const meta = await svc.cache.getOrSet<u.PageEnrichMeta | null>(
+            `page-enrich-meta:${kb.id}:${vt}:${cleanPath}`,
+            async () => {
+              const md = snap
+                ? snap.getFile(cleanPath)
+                : st && (await st.exists(cleanPath))
+                  ? await st.read(cleanPath)
+                  : undefined;
+              return md === undefined
+                ? null
+                : u.extractPageEnrichMeta(md, cleanPath, nid, exists);
+            },
+          );
+          if (meta) map.set(nid, meta);
+        }),
+      );
+      metaByKb.set(kbId, map);
+    }),
   );
-  return results
-    .map((h) => {
-      if (h.kind !== "section") return h;
+
+  const enrichedSections = sectionHits
+    .map((h): S.KbSearchResult => {
       const nid = h.page.replace(/^\/+/u, "").replace(/\.md$/iu, "");
       const meta = metaByKb.get(h.kbId)?.get(nid);
-      if (!meta) return h;
-      const mult = okf.isDemotedOkfStatus(meta.status)
-        ? okf.LIFECYCLE_DEMOTION_MULTIPLIER
-        : 1;
-      const score = mult === 1 ? h.score : Number((h.score * mult).toFixed(6));
+      const mult = okf.computeOkfDocumentMultiplier(
+        h.page,
+        meta?.noteType,
+        meta?.status,
+        false,
+      );
+      const bm25Score = Number((h.score * mult).toFixed(6));
       return u.clean({
         ...h,
-        score,
-        status: meta.status,
-        supersededBy: meta.supersededBy,
+        score: bm25Score,
+        bm25Score,
+        aliases: meta?.aliases.length ? meta.aliases : undefined,
+        tags: meta?.tags.length ? meta.tags : undefined,
+        status: meta?.status,
+        supersededBy: meta?.supersededBy,
+        trustTier: meta?.trustTier,
+        isStale: meta?.isStale,
       });
     })
     .sort((a, b) => b.score - a.score);
+
+  if (options.expandHops === 0) {
+    const results = [...enrichedSections, ...rawChunkHits]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, options.limit);
+    return { results, epistemicAlerts: [] };
+  }
+
+  const bm25Terms = okf.tokenizeOkfBm25(options.query);
+  const terms = bm25Terms.length
+    ? bm25Terms
+    : okf.extractQueryTerms(options.query, RETRIEVAL_LIMITS.queryTerms);
+  const hitsByKb = new Map<string, S.KbSearchResult[]>();
+  for (const hit of enrichedSections) {
+    (hitsByKb.get(hit.kbId) ?? hitsByKb.set(hit.kbId, []).get(hit.kbId)!).push(
+      hit,
+    );
+  }
+  const expandedSections: S.KbSearchResult[] = [];
+  for (const [kbId, kbHits] of hitsByKb) {
+    const graph = graphsByKb.get(kbId);
+    if (!graph) {
+      expandedSections.push(...kbHits);
+      continue;
+    }
+    const exp = okf.expandHitsWithEpistemicGraph(kbHits, graph, {
+      seedK: 3,
+      limit: Math.min(RETRIEVAL_LIMITS.searchResults, options.limit * 2),
+      includeRaw: options.includeRaw,
+    });
+    const kbName = options.kbNameById.get(kbId);
+    for (const eh of exp.hits) {
+      if (eh.hit) {
+        expandedSections.push(
+          u.clean({
+            ...eh.hit,
+            score: eh.score,
+            bm25Score: eh.bm25Score,
+            graphBoost: eh.graphBoost,
+            graphExpanded: eh.graphExpanded,
+            viaEdges: eh.viaEdges.length ? eh.viaEdges : undefined,
+            epistemicAlerts: eh.epistemicAlerts.length
+              ? eh.epistemicAlerts
+              : undefined,
+          }),
+        );
+      } else {
+        const synth = synthesizeGraphNeighborHit(kbId, kbName, eh, terms);
+        if (synth) expandedSections.push(synth);
+      }
+    }
+  }
+  const results = [...expandedSections, ...rawChunkHits]
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        (okf.isDemotedOkfStatus(a.status) ? 1 : 0) -
+          (okf.isDemotedOkfStatus(b.status) ? 1 : 0) ||
+        a.page.localeCompare(b.page),
+    )
+    .slice(0, options.limit);
+  return {
+    results,
+    epistemicAlerts: collectDeduplicatedAlerts(results),
+  };
 }
 
 export async function searchInner(
@@ -235,7 +402,11 @@ export async function searchInner(
     auth,
     params,
   );
-  if (!scopedKbIds.length) return { results: [], total: 0 };
+  const mode = u.normalizeSearchMode(params.mode);
+  const expandHops: 0 | 1 = params.expandHops ?? (mode === "graph" ? 1 : 0);
+  const includeRaw = Boolean(params.includeRaw);
+  if (!scopedKbIds.length)
+    return { results: [], total: 0, expandHops, epistemicAlerts: [] };
 
   const kbNameById = new Map(accessibleKbs.map((kb) => [kb.id, kb.name]));
   const sorted = [...accessibleKbs].sort((a, b) => a.id.localeCompare(b.id));
@@ -248,12 +419,6 @@ export async function searchInner(
       return `${kb.id}:${vt}:${sd}`;
     }),
   );
-  const mode = u.normalizeSearchMode(params.mode);
-  const emb = svc.embeddingService;
-  const eKey =
-    mode === "hybrid" && emb.isEnabled()
-      ? `${emb.getModelId()}:${emb.isRerankEnabled()}`
-      : "off";
   const qHash = u
     .sha256Hex(
       JSON.stringify({
@@ -261,7 +426,8 @@ export async function searchInner(
         p: params.paths ?? [],
         l: params.limit ?? null,
         m: mode,
-        e: eKey,
+        h: expandHops,
+        r: includeRaw,
       }),
     )
     .slice(0, 24);
@@ -279,31 +445,31 @@ export async function searchInner(
       paths: params.paths,
       limit: Math.min(RETRIEVAL_LIMITS.searchResults, effLimit * 2),
       mode,
+      includeRaw,
       kbNameById,
     });
-    const wsId = raw.hybridUsed
-      ? (params.workspaceId ?? accessibleKbs[0]?.workspaceId)
-      : undefined;
-    if (wsId) {
-      const targetKb = scopedKbIds.length === 1 ? scopedKbIds[0] : null;
-      void svc.recordUsageBestEffort(
-        wsId,
-        targetKb,
-        "embedding",
-        Math.max(1, u.estimateTokens(params.query)),
-        0,
-        emb.getModelId(),
-        { mode },
-      );
-    }
-    const results = (
-      await applyLifecycleDemotion(svc, accessibleKbs, raw.results)
-    ).slice(0, effLimit);
-    return { ...raw, results, total: results.length };
+    const expanded = await enrichAndExpandSearchResults(
+      svc,
+      accessibleKbs,
+      raw.results,
+      {
+        query: params.query,
+        expandHops,
+        includeRaw,
+        limit: effLimit,
+        kbNameById,
+      },
+    );
+    return {
+      results: expanded.results,
+      total: expanded.results.length,
+      expandHops,
+      epistemicAlerts: expanded.epistemicAlerts,
+    };
   });
 
   const faqs = await svc._getEnabledFaqs(scopedKbIds);
-  let finalRes = base;
+  let finalRes: S.KbSearchResponse = base;
   if (faqs.length) {
     const matched = faqs
       .map((faq) => ({ faq, score: u.scoreFaqMatch(params.query, faq) }))
@@ -335,14 +501,15 @@ export async function searchInner(
         });
       });
       const results = [...faqHits, ...base.results].slice(0, effLimit);
-      finalRes = { ...base, results, total: results.length };
+      finalRes = {
+        ...base,
+        results,
+        total: results.length,
+        epistemicAlerts: collectDeduplicatedAlerts(results),
+      };
     }
   }
-  svc.metrics?.recordSearch(
-    mode,
-    Boolean(finalRes.hybridUsed),
-    Boolean(finalRes.reranked),
-  );
+  svc.metrics?.recordSearch(mode, expandHops > 0);
   return finalRes;
 }
 
@@ -569,24 +736,33 @@ async function collectPackCandidates(
       }),
     );
   }
+  let searchAlerts: S.SearchEpistemicAlert[] = [];
   if (effectiveQuery) {
     const hints = extractedPaths.length
       ? extractedPaths.slice(0, RETRIEVAL_LIMITS.sourcePathHints)
       : undefined;
-    const mode = svc.embeddingService.isEnabled() ? "hybrid" : "bm25";
     const res = await svc.indexer.search({
       kbIds: [...scopedKbIds],
       query: effectiveQuery,
       paths: hints,
       limit: RETRIEVAL_LIMITS.searchResults,
-      mode,
+      mode: "graph",
       kbNameById,
     });
-    for (const h of await applyLifecycleDemotion(
+    const expanded = await enrichAndExpandSearchResults(
       svc,
       accessibleKbs,
       res.results,
-    )) {
+      {
+        query: effectiveQuery,
+        expandHops: 1,
+        includeRaw: true,
+        limit: RETRIEVAL_LIMITS.searchResults,
+        kbNameById,
+      },
+    );
+    searchAlerts = expanded.epistemicAlerts;
+    for (const h of expanded.results) {
       const kb = kbById.get(h.kbId);
       if (!kb) continue;
       const key = `${kb.id}\0${h.page}`;
@@ -597,6 +773,10 @@ async function collectPackCandidates(
           cur.preferredSections.push(h.section);
       } else {
         const isChunk = h.kind !== "section";
+        const fencedChunk =
+          isChunk && !h.content.startsWith("<untrusted-snippet")
+            ? okf.formatUntrustedSnippet(h.sources?.[0] ?? h.page, h.content)
+            : h.content;
         map.set(
           key,
           u.clean({
@@ -607,7 +787,7 @@ async function collectPackCandidates(
             reason: "search_match" as const,
             score: h.score,
             preferredSections: [h.section],
-            chunkContent: isChunk ? h.content : undefined,
+            chunkContent: isChunk ? fencedChunk : undefined,
             chunkHeading: isChunk ? h.heading : undefined,
             chunkRef: isChunk ? h.sources?.[0] : undefined,
           }),
@@ -633,17 +813,20 @@ async function collectPackCandidates(
       }
     }
   }
-  return Array.from(map.values())
-    .sort((a, b) =>
-      a.reason !== b.reason
-        ? a.reason === "file_match"
-          ? -1
-          : 1
-        : b.score - a.score ||
-          a.kb.id.localeCompare(b.kb.id) ||
-          a.page.localeCompare(b.page),
-    )
-    .slice(0, 12);
+  return {
+    candidates: Array.from(map.values())
+      .sort((a, b) =>
+        a.reason !== b.reason
+          ? a.reason === "file_match"
+            ? -1
+            : 1
+          : b.score - a.score ||
+            a.kb.id.localeCompare(b.kb.id) ||
+            a.page.localeCompare(b.page),
+      )
+      .slice(0, 12),
+    epistemicAlerts: searchAlerts,
+  };
 }
 
 async function applyGraphToPack(
@@ -849,13 +1032,14 @@ export async function packContextInner(
   const trimmedQuery = input.query?.trim() ?? "";
   const effectiveQuery =
     trimmedQuery || d.deriveContextQuery(extractedPaths, input.gitDiff);
-  const ranked = await collectPackCandidates(
-    svc,
-    accessibleKbs,
-    scopedKbIds,
-    extractedPaths,
-    effectiveQuery,
-  );
+  const { candidates: ranked, epistemicAlerts: searchAlerts } =
+    await collectPackCandidates(
+      svc,
+      accessibleKbs,
+      scopedKbIds,
+      extractedPaths,
+      effectiveQuery,
+    );
 
   const details: PackDetail[] = [];
   const warnings: string[] = [];
@@ -956,6 +1140,19 @@ export async function packContextInner(
   const neighborCands = details.length
     ? await applyGraphToPack(svc, kbById, details, warnings, includeNeighbors)
     : [];
+  for (const alert of searchAlerts) {
+    const label = `[${alert.type}] \`${alert.source}\` <-> \`${alert.related}\`${alert.relatedStatus ? ` (${alert.relatedStatus})` : ""}`;
+    if (
+      !warnings.some(
+        (w) =>
+          w.includes(`[${alert.type}]`) &&
+          w.includes(alert.source) &&
+          w.includes(alert.related),
+      )
+    ) {
+      warnings.push(label);
+    }
+  }
   const warnBlock = warnings.length
     ? `## Provenance & Drift Warnings\n\n${warnings.map((w) => `- ${w}`).join("\n")}`
     : "";
@@ -1185,14 +1382,13 @@ export function buildQaSearchPort(
         kbId: input.kbId ?? scope.kbId,
         kbIds: input.kbIds ?? scope.kbIds,
       };
-      const mode = svc.embeddingService.isEnabled() ? "hybrid" : "bm25";
       const [res, val] = await Promise.all([
         svc.search(auth, {
           ...target,
           query: input.query,
           paths: input.paths,
           limit: input.limit,
-          mode,
+          mode: "graph",
         }),
         svc.validateRetrievalScope(auth, target),
       ]);
@@ -1223,6 +1419,16 @@ export function buildQaSearchPort(
         ? rp.sections.filter((s) => wanted.has(s.anchor.toLowerCase()))
         : rp.sections;
       const active = rp.kind === "source" && !sel.length ? rp.sections : sel;
+      const srcRef = rp.sourceResources[0] ?? rp.page;
+      const fenceRaw = (text: string) =>
+        rp.kind === "source" && !text.startsWith("<untrusted-snippet")
+          ? okf.formatUntrustedSnippet(srcRef, text)
+          : text;
+      const mappedSections = active.map((s) => ({
+        anchor: s.anchor,
+        heading: s.heading ?? "",
+        content: fenceRaw(s.content),
+      }));
       return u.clean({
         kbId: kb.id,
         kbName: kb.name,
@@ -1241,14 +1447,10 @@ export function buildQaSearchPort(
         unresolvedIssueCount: rp.unresolvedIssueCount,
         availableAnchors: rp.sections.map((s) => s.anchor),
         content:
-          wanted && active.length
-            ? active.map((s) => s.content).join("\n\n")
-            : rp.fullText,
-        sections: active.map((s) => ({
-          anchor: s.anchor,
-          heading: s.heading ?? "",
-          content: s.content,
-        })),
+          wanted && mappedSections.length
+            ? mappedSections.map((s) => s.content).join("\n\n")
+            : fenceRaw(rp.fullText),
+        sections: mappedSections,
       });
     },
     listKbs: async () =>

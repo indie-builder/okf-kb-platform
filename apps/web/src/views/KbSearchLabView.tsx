@@ -16,6 +16,7 @@ import {
   SourceChunkDrawer,
   type SourceChunkHighlight,
 } from "@/components/SourceChunkDrawer";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import * as Col from "@/components/ui/collapsible";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
@@ -24,6 +25,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import * as Sel from "@/components/ui/select";
 import * as Sh from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { usePermissions } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 import {
@@ -43,13 +46,32 @@ interface KbSearchLabViewProps {
 }
 
 const MODES: Array<{ value: T.KbSearchMode; label: string }> = [
-  { value: "hybrid", label: "混合检索" },
-  { value: "bm25", label: "智能匹配" },
-  { value: "exact", label: "精确匹配" },
+  { value: "graph", label: "图谱增强 (Graph)" },
+  { value: "bm25", label: "多字段 BM25" },
+  { value: "exact", label: "精确匹配 (Exact)" },
 ];
+const TRUST_META: Record<
+  T.OkfTrustTier,
+  [string, "success" | "accent" | "secondary"]
+> = {
+  "human-reviewed": ["人工核验", "success"],
+  "machine-confirmed": ["机器确认", "accent"],
+  unverified: ["未核验", "secondary"],
+};
+const EDGE_META: Record<
+  T.EpistemicEdgeType,
+  [string, "warning" | "destructive" | "success" | "accent" | "secondary"]
+> = {
+  supersedes: ["SUPERSEDES", "warning"],
+  contradicts: ["CONTRADICTS", "destructive"],
+  corroborates: ["CORROBORATES", "success"],
+  extends: ["EXTENDS", "accent"],
+  complements: ["COMPLEMENTS", "accent"],
+  links_to: ["LINKS_TO", "secondary"],
+};
 const LIMITS = ["5", "10", "20"].map((v) => ({ value: v, label: `${v} 条` }));
 const STOP = new Set(
-  "upload git url feishu lark notion github gitlab overview quickstart orientation hybrid docs code index readme okf markdown md json".split(
+  "upload git url feishu lark notion github gitlab overview quickstart orientation docs code index readme okf markdown md json".split(
     " ",
   ),
 );
@@ -58,7 +80,8 @@ const EMPTY_SEARCH = {
   searching: false,
   results: [] as T.KbSearchResult[],
   total: null as number | null,
-  meta: null as { hybridUsed: boolean; reranked: boolean } | null,
+  expandHops: null as number | null,
+  epistemicAlerts: [] as T.SearchEpistemicAlert[],
   error: null as string | null,
 };
 const EMPTY_PREVIEW = {
@@ -129,6 +152,12 @@ function deriveStarters(pages: T.OkfPageSummary[]) {
 function sanitizePlain(raw: string, map: Map<string, SourceDisplayInfo>) {
   return raw
     .replace(/\r\n/g, "\n")
+    .replace(/<\/?untrusted-snippet[^>]*>/gi, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
     .replace(/^---[\s\S]*?\n---\n*/m, "")
     .replace(/```[\s\S]*?```/g, (b) =>
       b.replace(/^```[^\n]*\n?/, "").replace(/```$/, ""),
@@ -315,14 +344,18 @@ export function KbSearchLabView({
   onQueryExecuted,
   onOpenInWiki,
 }: KbSearchLabViewProps) {
+  const { hasPermission } = usePermissions(kb.workspaceId);
+  const canWrite = hasPermission("page:write");
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined"
       ? window.matchMedia("(min-width: 960px)").matches
       : true,
   );
   const [query, setQuery] = useState(() => initialQuery?.trim() ?? "");
-  const [searchMode, setSearchMode] = useState<T.KbSearchMode>("bm25");
-  const [caps, setCaps] = useState<T.ServerCapabilities | null>(null);
+  const [searchMode, setSearchMode] = useState<T.KbSearchMode>("graph");
+  const [includeRaw, setIncludeRaw] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexMsg, setReindexMsg] = useState<string | null>(null);
   const [limit, setLimit] = useState(10);
   const [search, setSearch] = useState(EMPTY_SEARCH);
   const [preview, setPreview] = useState(EMPTY_PREVIEW);
@@ -340,19 +373,6 @@ export function KbSearchLabView({
   const pSeq = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const initRef = useRef("");
-  const userMode = useRef(false);
-
-  useEffect(() => {
-    let ok = true;
-    void api.fetchServerCapabilities(config).then((cap) => {
-      if (!ok) return;
-      setCaps(cap);
-      if (cap.hybridSearch && !userMode.current) setSearchMode("hybrid");
-    });
-    return () => {
-      ok = false;
-    };
-  }, [config]);
 
   useEffect(() => {
     const m = window.matchMedia("(min-width: 960px)");
@@ -418,9 +438,25 @@ export function KbSearchLabView({
         hitKey: `${hit.page}#${hit.section}`,
         claimsOpen: false,
         mobileOpen: openMobile && !isDesktop ? true : p.mobileOpen,
-        loading: true,
+        loading: hit.kind !== "source_chunk",
         error: null,
+        data:
+          hit.kind === "source_chunk"
+            ? {
+                kbId: hit.kbId,
+                page: hit.page,
+                title: hit.title,
+                sections: [
+                  {
+                    section: hit.section,
+                    heading: hit.heading,
+                    content: sanitizePlain(hit.content, sourceMap),
+                  },
+                ],
+              }
+            : p.data,
       }));
+      if (hit.kind === "source_chunk") return;
       try {
         const data = await api.readKbSections(config, {
           kbId: kb.id,
@@ -441,11 +477,14 @@ export function KbSearchLabView({
           }));
       }
     },
-    [config, isDesktop, kb.id],
+    [config, isDesktop, kb.id, sourceMap],
   );
 
   const runSearch = useCallback(
-    async (raw: string, opts?: { mode?: T.KbSearchMode; limit?: number }) => {
+    async (
+      raw: string,
+      opts?: { mode?: T.KbSearchMode; limit?: number; includeRaw?: boolean },
+    ) => {
       const trimmed = raw.trim();
       if (!trimmed) {
         reset();
@@ -458,6 +497,8 @@ export function KbSearchLabView({
       const ctrl = new AbortController();
       sAbort.current = ctrl;
       const seq = ++sSeq.current;
+      const effMode = opts?.mode ?? searchMode;
+      const effIncludeRaw = opts?.includeRaw ?? includeRaw;
       setRecent((prev) => {
         const next = [
           trimmed,
@@ -475,7 +516,9 @@ export function KbSearchLabView({
       try {
         const res = await api.searchKb(config, {
           query: trimmed,
-          mode: opts?.mode ?? searchMode,
+          mode: effMode,
+          expandHops: effMode === "graph" ? 1 : 0,
+          includeRaw: effIncludeRaw,
           workspaceId: workspace?.id,
           kbId: kb.id,
           limit: opts?.limit ?? limit,
@@ -487,10 +530,8 @@ export function KbSearchLabView({
           searching: false,
           results: res.results,
           total: res.total,
-          meta: {
-            hybridUsed: Boolean(res.hybridUsed),
-            reranked: Boolean(res.reranked),
-          },
+          expandHops: res.expandHops ?? (effMode === "graph" ? 1 : 0),
+          epistemicAlerts: res.epistemicAlerts ?? [],
           error: null,
         });
         if (res.results.length) void loadPreview(res.results[0], false);
@@ -510,6 +551,7 @@ export function KbSearchLabView({
       kb.id,
       workspace?.id,
       searchMode,
+      includeRaw,
       limit,
       loadPreview,
       onQueryExecuted,
@@ -588,10 +630,28 @@ export function KbSearchLabView({
   }, [search.results, selIdx, selHit, loadPreview, onOpenInWiki]);
 
   const setMode = (v: string, rerun: boolean) => {
-    if (v !== "hybrid" && v !== "bm25" && v !== "exact") return;
-    userMode.current = true;
+    if (v !== "graph" && v !== "bm25" && v !== "exact") return;
     setSearchMode(v);
     if (rerun && query.trim()) void runSearch(query, { mode: v });
+  };
+  const toggleIncludeRaw = (checked: boolean, rerun: boolean) => {
+    setIncludeRaw(checked);
+    if (rerun && query.trim()) void runSearch(query, { includeRaw: checked });
+  };
+  const handleReindex = async () => {
+    if (!canWrite || reindexing) return;
+    setReindexing(true);
+    setReindexMsg(null);
+    try {
+      const r = await api.reindexKnowledgeBase(config, kb.id);
+      setReindexMsg(
+        `已重建 ${r.pageCount} 篇文档、${r.sectionCount} 个章节索引`,
+      );
+    } catch (err) {
+      setReindexMsg(err instanceof Error ? err.message : "重建 OKF 索引失败");
+    } finally {
+      setReindexing(false);
+    }
   };
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -618,11 +678,13 @@ export function KbSearchLabView({
                 : `${search.results.length} 条`}
             </span>
           )}
-          {!search.searching && search.meta?.hybridUsed && (
-            <span className="font-sans font-normal text-[#6B7280]">
-              {search.meta.reranked ? "· 混合检索 + 重排" : "· 混合检索"}
-            </span>
-          )}
+          {!search.searching &&
+            search.expandHops !== null &&
+            search.expandHops > 0 && (
+              <span className="font-sans font-normal text-[#6B7280]">
+                · 图谱 {search.expandHops}-hop
+              </span>
+            )}
         </span>
       </div>
       <ScrollArea className="min-h-0 flex-1">
@@ -639,6 +701,10 @@ export function KbSearchLabView({
                 const key = `${hit.page}#${hit.section}`;
                 const active = key === preview.hitKey;
                 const snippet = sanitizePlain(hit.content, sourceMap);
+                const trust = hit.trustTier ? TRUST_META[hit.trustTier] : null;
+                const edges = hit.viaEdges ?? [];
+                const showBoost =
+                  typeof hit.graphBoost === "number" && hit.graphBoost > 0;
                 return (
                   <Button
                     key={key}
@@ -665,6 +731,63 @@ export function KbSearchLabView({
                           : hit.page}
                       </div>
                     </div>
+                    {(trust ||
+                      hit.isStale ||
+                      hit.untrusted ||
+                      showBoost ||
+                      hit.graphExpanded ||
+                      edges.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {trust && (
+                          <Badge
+                            variant={trust[1]}
+                            className="px-1.5 py-0 text-[10.5px]"
+                          >
+                            {trust[0]}
+                          </Badge>
+                        )}
+                        {hit.isStale && (
+                          <Badge
+                            variant="warning"
+                            className="px-1.5 py-0 text-[10.5px]"
+                          >
+                            已过期
+                          </Badge>
+                        )}
+                        {hit.untrusted && (
+                          <Badge
+                            variant="warning"
+                            className="px-1.5 py-0 text-[10.5px]"
+                          >
+                            <L.ShieldAlert size={10} aria-hidden />
+                            原始资料（未核验）
+                          </Badge>
+                        )}
+                        {(showBoost || hit.graphExpanded) && (
+                          <Badge
+                            variant="accent"
+                            className="px-1.5 py-0 font-mono text-[10.5px] tabular-nums"
+                          >
+                            {showBoost
+                              ? `图谱 +${hit.graphBoost?.toFixed(2)}`
+                              : "图谱扩展"}
+                          </Badge>
+                        )}
+                        {edges.map((ed, ei) => {
+                          const [lbl, variant] = EDGE_META[ed.type];
+                          return (
+                            <Badge
+                              key={`${ed.type}-${ed.from}-${ei}`}
+                              variant={variant}
+                              title={`${ed.direction === "inbound" ? "入边" : "出边"} ← ${ed.from}`}
+                              className="px-1.5 py-0 font-mono text-[10px]"
+                            >
+                              {lbl}
+                            </Badge>
+                          );
+                        })}
+                      </div>
+                    )}
                     {snippet && (
                       <p className="m-0 line-clamp-2 text-[12.5px] font-normal leading-relaxed text-[#4B5563]">
                         {highlight(snippet, search.executedQuery)}
@@ -718,10 +841,26 @@ export function KbSearchLabView({
               ) : pData ? (
                 <div className="mx-auto flex max-w-[72ch] flex-col gap-6">
                   <div className="border-b border-[#EAECEF] pb-4">
-                    <h2 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
-                      {pData.title ?? pData.page}
-                      {selHit.heading ? ` · ${selHit.heading}` : ""}
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
+                        {pData.title ?? pData.page}
+                        {selHit.heading ? ` · ${selHit.heading}` : ""}
+                      </h2>
+                      {selHit.trustTier && (
+                        <Badge variant={TRUST_META[selHit.trustTier][1]}>
+                          {TRUST_META[selHit.trustTier][0]}
+                        </Badge>
+                      )}
+                      {selHit.isStale && (
+                        <Badge variant="warning">已过期</Badge>
+                      )}
+                      {selHit.untrusted && (
+                        <Badge variant="warning">
+                          <L.ShieldAlert size={11} aria-hidden />
+                          未编译原始资料（不可信数据）
+                        </Badge>
+                      )}
+                    </div>
                     {selHit.description && (
                       <p className="m-0 mt-1.5 text-[13.5px] leading-relaxed text-[#4B5563]">
                         {selHit.description}
@@ -831,8 +970,17 @@ export function KbSearchLabView({
   );
 
   const hasSearch = search.executedQuery.length > 0;
-  const fallback =
-    searchMode === "hybrid" && caps !== null && !caps.hybridSearch;
+  const rawToggle = (rerun: boolean) => (
+    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[#4B5563] select-none">
+      <Switch
+        size="sm"
+        checked={includeRaw}
+        onCheckedChange={(checked) => toggleIncludeRaw(Boolean(checked), rerun)}
+        aria-label="包含未编译原始资料"
+      />
+      <span>包含未编译原始资料</span>
+    </label>
+  );
 
   return (
     <P.PageShell>
@@ -857,11 +1005,34 @@ export function KbSearchLabView({
           </>
         }
         actions={
-          modeSwitcher ? (
-            <span className="hidden max-[640px]:inline-flex">
-              {modeSwitcher}
-            </span>
-          ) : undefined
+          <div className="flex items-center gap-2">
+            {reindexMsg && (
+              <span className="hidden text-[12px] text-[#6B7280] md:inline">
+                {reindexMsg}
+              </span>
+            )}
+            {canWrite && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={reindexing}
+                onClick={() => void handleReindex()}
+              >
+                <L.RefreshCw
+                  size={12}
+                  className={cn(reindexing && "animate-spin")}
+                  aria-hidden
+                />
+                {reindexing ? "重建中…" : "重建 OKF 索引"}
+              </Button>
+            )}
+            {modeSwitcher && (
+              <span className="hidden max-[640px]:inline-flex">
+                {modeSwitcher}
+              </span>
+            )}
+          </div>
         }
       />
 
@@ -881,12 +1052,13 @@ export function KbSearchLabView({
             />
           }
           right={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {rawToggle(true)}
               <MiniSelect
                 aria="匹配模式"
                 items={MODES}
                 val={searchMode}
-                cls="h-7 w-[108px] bg-white text-[12.5px]"
+                cls="h-7 w-[144px] bg-white text-[12.5px]"
                 set={(v) => setMode(v, true)}
               />
               <MiniSelect
@@ -907,9 +1079,61 @@ export function KbSearchLabView({
         />
       )}
 
-      {hasSearch && fallback && (
-        <div className="shrink-0 border-b border-[#EAECEF] bg-white px-6 py-1.5 text-[12px] text-[#6B7280] max-[860px]:px-4">
-          未配置向量模型，将自动回退词法检索
+      {hasSearch && !search.searching && search.epistemicAlerts.length > 0 && (
+        <div
+          role="status"
+          className="shrink-0 border-b border-[#FCD99B] bg-[#FFF7E6] px-6 py-2.5 text-[12.5px] text-[#9A4A00] max-[860px]:px-4"
+        >
+          <div className="flex items-center gap-1.5 font-semibold">
+            <L.AlertTriangle size={13} className="shrink-0" aria-hidden />
+            <span>
+              认识论告警：检测到 {search.epistemicAlerts.length}{" "}
+              项文档替代或冲突关系
+            </span>
+          </div>
+          <div className="mt-1.5 flex flex-col gap-1">
+            {search.epistemicAlerts.map((al, i) => (
+              <div
+                key={`${al.type}-${al.source}-${al.related}-${i}`}
+                className="flex flex-wrap items-center gap-1.5 text-[12px]"
+              >
+                <Badge
+                  variant={
+                    al.type === "contradicts" ? "destructive" : "warning"
+                  }
+                  className="px-1.5 py-0 font-mono text-[10px]"
+                >
+                  {al.type === "contradicts" ? "CONTRADICTS" : "SUPERSEDES"}
+                </Badge>
+                <button
+                  type="button"
+                  onClick={() => onOpenInWiki(al.source)}
+                  className="cursor-pointer font-mono text-[11.5px] font-medium text-[#1B5FD6] hover:underline"
+                >
+                  {al.source}
+                </button>
+                <span className="text-[#9A4A00]">
+                  {al.type === "contradicts"
+                    ? "与以下文档存在冲突："
+                    : "关联替代文档："}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenInWiki(al.related)}
+                  className="cursor-pointer font-medium text-[#1B5FD6] hover:underline"
+                >
+                  {al.relatedTitle
+                    ? `${al.relatedTitle} (${al.related})`
+                    : al.related}
+                </button>
+                {al.relatedStatus && (
+                  <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10.5px] text-[#6B7280]">
+                    {al.relatedStatus}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {search.error && (
@@ -927,7 +1151,8 @@ export function KbSearchLabView({
                   搜索知识库文档
                 </h2>
                 <p className="m-0 text-[13px] text-[#6B7280]">
-                  在「{kb.name}」中按章节查找文档与原文依据
+                  在「{kb.name}」中按多字段 BM25 与 1-hop
+                  知识图谱查找文档与原文依据
                 </p>
               </div>
               <SearchBox
@@ -943,16 +1168,14 @@ export function KbSearchLabView({
                     aria="匹配模式"
                     items={MODES}
                     val={searchMode}
-                    cls="h-11 w-[108px] shrink-0 rounded-xl bg-white text-[12.5px]"
+                    cls="h-11 w-[144px] shrink-0 rounded-xl bg-white text-[12.5px]"
                     set={(v) => setMode(v, false)}
                   />
                 }
               />
-              {fallback && (
-                <p className="m-0 -mt-3.5 text-[12px] text-[#6B7280]">
-                  未配置向量模型，将自动回退词法检索
-                </p>
-              )}
+              <div className="-mt-3 flex items-center justify-between gap-2">
+                {rawToggle(false)}
+              </div>
               {starters.length > 0 && (
                 <div className="flex flex-col gap-2">
                   <span className="text-[12px] font-medium text-[#6B7280]">
@@ -1016,7 +1239,7 @@ export function KbSearchLabView({
               未找到与「{search.executedQuery}」相关的文档
             </div>
             <p className="m-0 text-[12.5px] text-[#6B7280]">
-              尝试更换更简洁的关键词，或切换为「智能匹配」重新搜索
+              尝试更换更简洁的关键词，或切换为「图谱增强 (Graph)」重新搜索
             </p>
             <Button
               variant="outline"

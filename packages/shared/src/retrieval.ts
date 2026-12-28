@@ -23,6 +23,7 @@ import {
   CreateDataSourceInputSchema,
   InspectedClaimSchema,
   OkfSourceSchema,
+  OkfTrustTierSchema,
 } from "./okf.js";
 
 export const RETRIEVAL_LIMITS = Object.freeze({
@@ -40,23 +41,50 @@ export const RETRIEVAL_LIMITS = Object.freeze({
 });
 const secArr = a(sMax(500)).max(20);
 const maxTokO = n.int().min(200).max(32_000).optional();
-const epAlertO = ew("supersedes contradicts").optional();
+const epAlertType = ew("supersedes contradicts");
+const epAlertO = epAlertType.optional();
+const edgeDir = ew("outbound inbound");
 
-export const KbSearchModeSchema = ew("bm25 exact hybrid");
+export const [KB_SEARCH_MODES, KbSearchModeSchema] = E("graph bm25 exact");
 export type KbSearchMode = I<typeof KbSearchModeSchema>;
-export const KbSearchRequestSchema = o("kbId:s1? workspaceId:s1? query:t2000", {
-  paths: a(sMax(500)).max(20).optional(),
-  limit: pi.max(20).optional(),
-  mode: KbSearchModeSchema.optional(),
+export const EpistemicEdgeTypeSchema = ew(
+  "supersedes contradicts corroborates extends complements links_to",
+);
+export type EpistemicEdgeType = I<typeof EpistemicEdgeTypeSchema>;
+export const SearchViaEdgeSchema = o("from:s1", {
+  type: EpistemicEdgeTypeSchema,
+  direction: edgeDir,
 });
+export type SearchViaEdge = I<typeof SearchViaEdgeSchema>;
+export const SearchEpistemicAlertSchema = o(
+  "source:s1 related:s1 relatedTitle:s? relatedStatus:s?",
+  { type: epAlertType, direction: edgeDir.optional() },
+);
+export type SearchEpistemicAlert = I<typeof SearchEpistemicAlertSchema>;
+export const KbSearchRequestSchema = o(
+  "kbId:s1? workspaceId:s1? query:t2000 includeRaw:b?",
+  {
+    paths: a(sMax(500)).max(20).optional(),
+    limit: pi.max(20).optional(),
+    mode: KbSearchModeSchema.optional(),
+    expandHops: n.int().min(0).max(1).optional(),
+  },
+);
 export type KbSearchRequest = I<typeof KbSearchRequestSchema>;
 export const KbSearchResultSchema = o(
-  "kbId:s1 kbName:s1? page:s1 section:s1 title:s heading:s? description:s? content:s score:n sources:s1A? sourceId:s1? chunkIndex:nni? status:s1? supersededBy:s1?",
-  { kind: ew("section source_chunk"), ref: s1A.min(1) },
+  "kbId:s1 kbName:s1? page:s1 section:s1 title:s heading:s? description:s? content:s score:n sources:s1A? sourceId:s1? chunkIndex:nni? status:s1? supersededBy:s1? aliases:s1A? tags:s1A? isStale:b? bm25Score:n? graphBoost:n? graphExpanded:b? untrusted:b?",
+  {
+    kind: ew("section source_chunk"),
+    ref: s1A.min(1),
+    trustTier: OkfTrustTierSchema.optional(),
+    viaEdges: a(SearchViaEdgeSchema).optional(),
+    epistemicAlerts: a(SearchEpistemicAlertSchema).optional(),
+  },
 );
 export type KbSearchResult = I<typeof KbSearchResultSchema>;
-export const KbSearchResponseSchema = o("total:nni hybridUsed:b? reranked:b?", {
+export const KbSearchResponseSchema = o("total:nni expandHops:nni?", {
   results: a(KbSearchResultSchema),
+  epistemicAlerts: a(SearchEpistemicAlertSchema).optional(),
 });
 export type KbSearchResponse = I<typeof KbSearchResponseSchema>;
 export const KbReadRequestSchema = o(

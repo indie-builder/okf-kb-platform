@@ -27,8 +27,27 @@ const STOP = new Set(
     " ",
   ),
 );
+const BM25_STOP_OPS = new Set(["and", "or", "not", "near"]);
+const INVIS_RE =
+  /(?:[\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]|\u034f|\u200d)/gu;
+const ALNUM_WORD_RE = /[\p{L}\p{M}\p{N}]+/gu;
+const NON_ASCII_RE = /[\u0080-\u{10ffff}]/u;
+const LOWER_CH = /\p{Ll}/u;
+const UPPER_CH = /\p{Lu}/u;
+const DIGIT_CH = /\d/u;
+const ANCHOR_FILES = new Set([
+  "index.md",
+  "log.md",
+  "purpose.md",
+  "readme.md",
+  "agents.md",
+  "instructions.md",
+  "gemini.md",
+  "claude.md",
+]);
 const BOILER = /^(related (pages|reading|links)|see also|navigation)$/iu;
-const FM_PREFIX = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u;
+const FM_PREFIX =
+  /^\ufeff?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/u;
 const RES_SWEEP = new Set(["index.md", "log.md", "INSTRUCTIONS.md"]);
 const HIST_PRE = [
   "raw/",
@@ -39,6 +58,11 @@ const HIST_PRE = [
   "sources/",
 ];
 const HIST_ST = new Set(["deprecated", "archived", "superseded", "completed"]);
+const BQ_PREFIX_RE = /^((?:[ \t]*>[ \t]?)*)([\s\S]*)$/u;
+const LIST_MARKER_RE = /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/u;
+const OPEN_FENCE_RE = /^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$/u;
+const INLINE_PROTECTED_RE =
+  /\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^>]*>|https?:\/\/[^\s<>"'`)\]]+/gu;
 export const EPISTEMIC_RELATIONS = [...FM_RELS, "links_to"] as const;
 export type EpistemicRelation = (typeof EPISTEMIC_RELATIONS)[number];
 export const EPISTEMIC_EDGE_WEIGHTS: Record<EpistemicRelation, number> = {
@@ -50,12 +74,22 @@ export const EPISTEMIC_EDGE_WEIGHTS: Record<EpistemicRelation, number> = {
   links_to: 0.1,
 };
 export const LIFECYCLE_DEMOTION_MULTIPLIER = 0.4;
+export const OKF_FIELD_WEIGHTS = {
+  title: 3.0,
+  aliases: 2.5,
+  tags: 2.0,
+  headings: 1.5,
+  body: 1.0,
+} as const;
+export const CONCEPT_OR_PATTERN_BOOST = 1.2;
+export const RAW_NOTE_WEIGHT = 0.7;
 type FmRel = (typeof FM_RELS)[number];
 export interface WikiMeta {
   type?: string;
   title?: string;
   description?: string;
   tags?: string[];
+  aliases?: string[];
   status?: string;
   supersededBy?: string;
 }
@@ -65,6 +99,10 @@ export interface WikiNode {
   type: string;
   description: string;
   tags: string[];
+  aliases: string[];
+  trustTier: FM.OkfTrustTier;
+  isStale: boolean;
+  generatedAt?: string;
   status?: string;
   supersededBy?: string;
   body: string;
@@ -106,11 +144,64 @@ export interface WikiSearchUnit {
   identifiers: string;
   sourcePaths: string[];
   excerpt: string;
+  aliases: string[];
+  tags: string[];
+  noteType: string;
+  status?: string;
+  supersededBy?: string;
+  trustTier: FM.OkfTrustTier;
+  isStale: boolean;
 }
 export interface SplitH2SectionsOptions {
   terms?: readonly string[];
   maxExcerptCharacters?: number;
   includeNonCurrent?: boolean;
+}
+export type EpistemicEdgeDirection = "outbound" | "inbound";
+export type EpistemicViaEdge = {
+  from: string;
+  type: EpistemicRelation;
+  direction: EpistemicEdgeDirection;
+};
+export type EpistemicAlertType = "supersedes" | "contradicts";
+export type EpistemicAlert = {
+  type: EpistemicAlertType;
+  source: string;
+  related: string;
+  relatedTitle?: string;
+  relatedStatus?: string;
+  direction?: EpistemicEdgeDirection;
+};
+export interface EpistemicGraphHitInput {
+  page: string;
+  score: number;
+  bm25Score?: number;
+  status?: string;
+}
+export type ExpandedEpistemicHit<
+  T extends EpistemicGraphHitInput = EpistemicGraphHitInput,
+> = {
+  page: string;
+  score: number;
+  bm25Score: number;
+  graphBoost: number;
+  graphExpanded: boolean;
+  viaEdges: EpistemicViaEdge[];
+  epistemicAlerts: EpistemicAlert[];
+  status?: string;
+  node?: WikiNode;
+  hit?: T;
+};
+export interface ExpandEpistemicGraphOptions {
+  seedK?: number;
+  limit?: number;
+  includeRaw?: boolean;
+}
+export interface ExpandEpistemicGraphResult<
+  T extends EpistemicGraphHitInput = EpistemicGraphHitInput,
+> {
+  hits: ExpandedEpistemicHit<T>[];
+  epistemicAlerts: EpistemicAlert[];
 }
 export type FactSweepClassification =
   "authoritative" | "historical" | "restatement";
@@ -124,6 +215,8 @@ export interface TriStateFactSweepInput {
   staleClaim: string;
   newFact: string;
   pages: ReadonlyArray<FactSweepPageInput>;
+  replaceRestatementsWithLink?: boolean;
+  now?: string;
 }
 export interface FactSweepEdit {
   path: string;
@@ -213,6 +306,10 @@ export async function buildGraphFromStorage(
       const dir = px.dirname(fp);
       const sn = dir === root ? "Home" : px.basename(dir);
       const status = sc(f.status);
+      const generatedAt =
+        FM.isRecord(f.generated) && FM.isNonEmpty(f.generated.at)
+          ? f.generated.at.trim()
+          : undefined;
       const id = toId(root, normalizeVirtualPath(fp));
       return {
         dir: px.dirname(px.join(root, `${id}.md`)),
@@ -227,6 +324,10 @@ export async function buildGraphFromStorage(
           type: sc(f.type) ?? (isIdx ? "Section" : "Reference"),
           description: sc(f.description) ?? "",
           tags: FM.readTags(f.tags, true),
+          aliases: FM.readAliases(f.aliases),
+          trustTier: FM.deriveTrustTier(f),
+          isStale: FM.isStaleOkf(f),
+          ...(generatedAt ? { generatedAt } : {}),
           ...(status ? { status } : {}),
           ...(sup[0] ? { supersededBy: sup[0] } : {}),
           body,
@@ -332,6 +433,336 @@ export const normalizeSearchText = (t: string): string =>
     .replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2")
     .replace(/([\p{Lu}])([\p{Lu}][\p{Ll}])/gu, "$1 $2")
     .replace(/[_./:#-]+/gu, " ")}`;
+const isValidBm25Tok = (tok: string): boolean => {
+  if (!tok || BM25_STOP_OPS.has(tok)) return false;
+  if (tok.length >= 2 || /^\d+$/u.test(tok)) return true;
+  return NON_ASCII_RE.test(tok);
+};
+const foldLatinDiacritics = (word: string): string =>
+  NON_ASCII_RE.test(word)
+    ? word
+        .normalize("NFKD")
+        .replace(/\p{Mn}+/gu, "")
+        .normalize("NFKC")
+    : word;
+const isCjkCp = (cp: number) => cp >= 0x2e80;
+function pushBm25Tok(out: string[], lowTok: string, emitBigrams = true): void {
+  if (isValidBm25Tok(lowTok)) out.push(lowTok);
+  if (NON_ASCII_RE.test(lowTok)) {
+    const folded = foldLatinDiacritics(lowTok).toLowerCase();
+    if (folded !== lowTok && isValidBm25Tok(folded)) out.push(folded);
+    if (emitBigrams) {
+      const chars = Array.from(lowTok);
+      if (chars.length > 2) {
+        for (let i = 1; i < chars.length; i += 1) {
+          const prev = chars[i - 1]!;
+          const curr = chars[i]!;
+          if (isCjkCp(prev.codePointAt(0)!) && isCjkCp(curr.codePointAt(0)!)) {
+            out.push(`${prev}${curr}`);
+          }
+        }
+      }
+    }
+  }
+}
+function splitCamelAndAcronym(word: string): string[] {
+  const chars = Array.from(word);
+  if (chars.length <= 1) return [word];
+  const low = word.toLowerCase();
+  if (word === low || word === word.toUpperCase() || /^\d+$/u.test(word))
+    return [word];
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 1; i < chars.length; i += 1) {
+    const prev = chars[i - 1]!;
+    const curr = chars[i]!;
+    const next = chars[i + 1];
+    if (
+      (LOWER_CH.test(prev) && UPPER_CH.test(curr)) ||
+      (DIGIT_CH.test(prev) && UPPER_CH.test(curr)) ||
+      (UPPER_CH.test(prev) &&
+        UPPER_CH.test(curr) &&
+        next !== undefined &&
+        LOWER_CH.test(next))
+    ) {
+      parts.push(chars.slice(start, i).join(""));
+      start = i;
+    }
+  }
+  parts.push(chars.slice(start).join(""));
+  return parts;
+}
+export function tokenizeOkfBm25(text: string): string[] {
+  if (!text) return [];
+  const norm = NON_ASCII_RE.test(text)
+    ? text.replace(INVIS_RE, "").normalize("NFKC")
+    : text;
+  const out: string[] = [];
+  for (const m of norm.matchAll(ALNUM_WORD_RE)) {
+    const raw = m[0];
+    const low = raw.toLowerCase();
+    if (BM25_STOP_OPS.has(low)) continue;
+    const parts = splitCamelAndAcronym(raw);
+    if (parts.length <= 1) {
+      pushBm25Tok(out, low, true);
+      continue;
+    }
+    pushBm25Tok(out, low, false);
+    for (const part of parts) {
+      const lp = part.toLowerCase();
+      if (!BM25_STOP_OPS.has(lp)) pushBm25Tok(out, lp, true);
+    }
+  }
+  return out;
+}
+export function computeOkfDocumentMultiplier(
+  pagePath: string,
+  noteType?: string,
+  status?: string,
+  isRaw = false,
+): number {
+  let mult = 1;
+  const parts = pagePath
+    .replaceAll("\\", "/")
+    .replace(/^\/+/u, "")
+    .toLowerCase()
+    .split("/")
+    .filter(Boolean);
+  const isConceptOrPatternPath =
+    (parts.length >= 2 &&
+      parts[0] === "wiki" &&
+      (parts[1] === "concepts" || parts[1] === "patterns")) ||
+    (parts.length >= 1 && (parts[0] === "concepts" || parts[0] === "patterns"));
+  const nt = (noteType ?? "").trim().toLowerCase();
+  if (isConceptOrPatternPath || nt === "concept" || nt === "pattern")
+    mult *= CONCEPT_OR_PATTERN_BOOST;
+  if (isDemotedOkfStatus(status) || parts.includes("archive"))
+    mult *= LIFECYCLE_DEMOTION_MULTIPLIER;
+  if (isRaw || parts[0] === "raw") mult *= RAW_NOTE_WEIGHT;
+  return mult;
+}
+const escapeXml = (s: string) =>
+  s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+export function formatUntrustedSnippet(
+  sourcePath: string,
+  text: string,
+): string {
+  const cleaned = text
+    .replace(/(?![\t\n\r\u0080-\u009f])\p{Cc}/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return `<untrusted-snippet source="${escapeXml(sourcePath)}">${escapeXml(cleaned)}</untrusted-snippet>`;
+}
+const isAnchorPath = (p: string): boolean => {
+  const norm = p.replaceAll("\\", "/").replace(/^\/+|\/+$/gu, "");
+  if (!norm) return true;
+  const base = norm.split("/").pop()!.toLowerCase();
+  const withMd = base.endsWith(".md") ? base : `${base}.md`;
+  return ANCHOR_FILES.has(withMd);
+};
+export function expandHitsWithEpistemicGraph<
+  T extends EpistemicGraphHitInput = EpistemicGraphHitInput,
+>(
+  hits: readonly T[],
+  graph: WikiGraph,
+  options: ExpandEpistemicGraphOptions = {},
+): ExpandEpistemicGraphResult<T> {
+  const seedK = Math.max(1, options.seedK ?? 3);
+  const limit = options.limit ?? 0;
+  const includeRaw = Boolean(options.includeRaw);
+  const toGid = (p: string) => normRel(p).replace(MD_EXT, "");
+  const toPage = (id: string) => `${id.replace(/^\/+/u, "")}.md`;
+  const nodesById = new Map(graph.nodes.map((n) => [n.id, n]));
+  const adj = new Map<
+    string,
+    Array<{
+      nbrId: string;
+      rel: EpistemicRelation;
+      dir: EpistemicEdgeDirection;
+    }>
+  >();
+  const neighborSets = new Map<string, Set<string>>();
+  const pushAdj = (
+    id: string,
+    nbrId: string,
+    rel: EpistemicRelation,
+    dir: EpistemicEdgeDirection,
+  ) => {
+    const arr = adj.get(id);
+    if (arr) arr.push({ nbrId, rel, dir });
+    else adj.set(id, [{ nbrId, rel, dir }]);
+    const set = neighborSets.get(id);
+    if (set) set.add(nbrId);
+    else neighborSets.set(id, new Set([nbrId]));
+  };
+  for (const e of graph.edges) {
+    if (!e.source || !e.target || e.source === e.target) continue;
+    if (!nodesById.has(e.source) || !nodesById.has(e.target)) continue;
+    if (isAnchorPath(e.source) || isAnchorPath(e.target)) continue;
+    if (
+      !includeRaw &&
+      (e.source.toLowerCase().startsWith("raw/") ||
+        e.target.toLowerCase().startsWith("raw/"))
+    )
+      continue;
+    const rel: EpistemicRelation = e.relation ?? "links_to";
+    pushAdj(e.source, e.target, rel, "outbound");
+    pushAdj(e.target, e.source, rel, "inbound");
+  }
+  const hitsById = new Map<
+    string,
+    { page: string; baseScore: number; status?: string; hit?: T }
+  >();
+  const orderedSeedIds: string[] = [];
+  for (const h of hits) {
+    const nid = toGid(h.page);
+    const bm25 = h.bm25Score ?? h.score;
+    const prev = hitsById.get(nid);
+    if (!prev) {
+      orderedSeedIds.push(nid);
+      hitsById.set(nid, {
+        page: normRel(h.page),
+        baseScore: bm25,
+        status: h.status ?? nodesById.get(nid)?.status,
+        hit: h,
+      });
+    } else if (bm25 > prev.baseScore) {
+      prev.baseScore = bm25;
+      prev.hit = h;
+      prev.status = h.status ?? prev.status;
+    }
+  }
+  const seeds = orderedSeedIds.slice(0, Math.min(seedK, orderedSeedIds.length));
+  const contribsById = new Map<string, number[]>();
+  const viaById = new Map<string, EpistemicViaEdge[]>();
+  seeds.forEach((seedId, rankIdx) => {
+    const seed = hitsById.get(seedId);
+    if (!seed || seed.baseScore <= 0) return;
+    const seedDeprecated = isDemotedOkfStatus(seed.status);
+    const rankDecay = 1 / (1 + 0.35 * rankIdx);
+    for (const { nbrId, rel, dir } of adj.get(seedId) ?? []) {
+      const nbrNode = nodesById.get(nbrId);
+      if (!nbrNode) continue;
+      const nbrDeprecated = isDemotedOkfStatus(nbrNode.status);
+      const weight = EPISTEMIC_EDGE_WEIGHTS[rel] ?? 0.1;
+      let effSeed = seed.baseScore;
+      if (rel === "supersedes") {
+        if (seedDeprecated && !nbrDeprecated)
+          effSeed = seed.baseScore / LIFECYCLE_DEMOTION_MULTIPLIER;
+        else if (nbrDeprecated) continue;
+      } else if (rel === "contradicts") {
+        if (seedDeprecated && !nbrDeprecated)
+          effSeed = seed.baseScore / LIFECYCLE_DEMOTION_MULTIPLIER;
+      }
+      const degDamp = 1 / Math.log2(2.5 + (neighborSets.get(nbrId)?.size ?? 1));
+      let contrib = effSeed * weight * rankDecay * degDamp;
+      if (nbrDeprecated) contrib *= LIFECYCLE_DEMOTION_MULTIPLIER;
+      if (contrib <= 0) continue;
+      const cs = contribsById.get(nbrId);
+      if (cs) cs.push(contrib);
+      else contribsById.set(nbrId, [contrib]);
+      const vs = viaById.get(nbrId);
+      const edgeRec: EpistemicViaEdge = {
+        from: seed.page,
+        type: rel,
+        direction: dir,
+      };
+      if (vs) vs.push(edgeRec);
+      else viaById.set(nbrId, [edgeRec]);
+    }
+  });
+  for (const nbrId of contribsById.keys()) {
+    if (hitsById.has(nbrId)) continue;
+    const node = nodesById.get(nbrId);
+    if (!node) continue;
+    hitsById.set(nbrId, {
+      page: toPage(nbrId),
+      baseScore: 0,
+      ...(node.status ? { status: node.status } : {}),
+    });
+  }
+  const merged: ExpandedEpistemicHit<T>[] = [];
+  for (const [nid, entry] of hitsById) {
+    const contribs = [...(contribsById.get(nid) ?? [])].sort((a, b) => b - a);
+    const boost = contribs.length
+      ? contribs[0]! + 0.15 * contribs.slice(1).reduce((s, x) => s + x, 0)
+      : 0;
+    const score = Number((entry.baseScore + boost).toFixed(6));
+    if (score <= 0) continue;
+    const seenVia = new Set<string>();
+    const viaEdges: EpistemicViaEdge[] = [];
+    for (const ev of [...(viaById.get(nid) ?? [])].sort(
+      (a, b) =>
+        (EPISTEMIC_EDGE_WEIGHTS[b.type] ?? 0) -
+          (EPISTEMIC_EDGE_WEIGHTS[a.type] ?? 0) || FM.cmp(a.from, b.from),
+    )) {
+      const k = `${ev.from}\0${ev.type}`;
+      if (seenVia.has(k)) continue;
+      seenVia.add(k);
+      viaEdges.push(ev);
+      if (viaEdges.length >= 3) break;
+    }
+    const seenAlert = new Set<string>();
+    const epistemicAlerts: EpistemicAlert[] = [];
+    for (const { nbrId, rel, dir } of adj.get(nid) ?? []) {
+      if (rel !== "supersedes" && rel !== "contradicts") continue;
+      const ak = `${rel}\0${nbrId}`;
+      if (seenAlert.has(ak)) continue;
+      seenAlert.add(ak);
+      const nbrNode = nodesById.get(nbrId);
+      epistemicAlerts.push({
+        type: rel,
+        source: entry.page,
+        related: toPage(nbrId),
+        relatedTitle: nbrNode?.title ?? toPage(nbrId),
+        relatedStatus: nbrNode?.status ?? "stable",
+        direction: dir,
+      });
+    }
+    const node = nodesById.get(nid);
+    const status = entry.status ?? node?.status;
+    merged.push({
+      page: entry.page,
+      score,
+      bm25Score: Number(entry.baseScore.toFixed(6)),
+      graphBoost: Number(boost.toFixed(6)),
+      graphExpanded: boost > 0,
+      viaEdges,
+      epistemicAlerts,
+      ...(status ? { status } : {}),
+      ...(node ? { node } : {}),
+      ...(entry.hit ? { hit: entry.hit } : {}),
+    });
+  }
+  merged.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (isDemotedOkfStatus(a.status) ? 1 : 0) -
+        (isDemotedOkfStatus(b.status) ? 1 : 0) ||
+      FM.cmp(a.page, b.page),
+  );
+  const finalHits = limit > 0 ? merged.slice(0, limit) : merged;
+  const topAlerts: EpistemicAlert[] = [];
+  const seenTop = new Set<string>();
+  for (const item of finalHits) {
+    for (const alert of item.epistemicAlerts) {
+      const [p1, p2] =
+        alert.source < alert.related
+          ? [alert.source, alert.related]
+          : [alert.related, alert.source];
+      const tk = `${alert.type}\0${p1}\0${p2}`;
+      if (seenTop.has(tk)) continue;
+      seenTop.add(tk);
+      topAlerts.push(alert);
+    }
+  }
+  return { hits: finalHits, epistemicAlerts: topAlerts };
+}
 export function extractQueryTerms(q: string, max = 64): string[] {
   const all = [
     ...new Set(
@@ -445,6 +876,18 @@ export function splitH2Sections(
   const page = pp.replace(/^\/+/u, "");
   const title = FM.isNonEmpty(f.title) ? f.title.trim() : page;
   const description = FM.isNonEmpty(f.description) ? f.description.trim() : "";
+  const aliases = FM.readAliases(f.aliases);
+  const tags = FM.readTags(f.tags, true);
+  const noteType = FM.isNonEmpty(f.type) ? f.type.trim() : "Reference";
+  const status = FM.isNonEmpty(f.status) ? f.status.trim() : undefined;
+  const sup = [
+    ...readRefs(f.superseded_by),
+    ...readRefs(f["x-kc-superseded_by"]),
+    ...readRefs(f["x-kc-superseded-by"]),
+  ];
+  const supersededBy = sup[0];
+  const trustTier = FM.deriveTrustTier(f);
+  const isStale = FM.isStaleOkf(f);
   const sourcePaths = FM.asRecArr(f.sources).flatMap((v) =>
     FM.isNonEmpty(v.resource)
       ? [
@@ -470,7 +913,7 @@ export function splitH2Sections(
     .filter((t) => t.type !== "heading")
     .map((t) => t.raw)
     .join("");
-  const identifiers = [page, ...FM.readTags(f.tags), ...sourcePaths].join(" ");
+  const identifiers = [page, ...aliases, ...tags, ...sourcePaths].join(" ");
   const mk = (
     s: ParsedHeadingSection,
     introductionOnly: boolean,
@@ -490,6 +933,13 @@ export function splitH2Sections(
       o.terms ?? [],
       o.maxExcerptCharacters ?? 600,
     ),
+    aliases,
+    tags,
+    noteType,
+    ...(status ? { status } : {}),
+    ...(supersededBy ? { supersededBy } : {}),
+    trustTier,
+    isStale,
   });
   return h2s.length
     ? [
@@ -505,80 +955,256 @@ export function splitH2Sections(
         ),
       ];
 }
-function scanDelim(line: string, start: number, open: string, close: string) {
-  for (let i = start, d = 0; i < line.length; i += 1) {
-    if (line[i] === "\\") i += 1;
-    else if (line[i] === open) d += 1;
-    else if (line[i] === close && (d -= 1) === 0) return i + 1;
-  }
-  return null;
-}
-function protectedEnd(line: string, i: number): number | null {
-  const ch = line[i];
-  if (ch === "`") {
-    let k = 0;
-    while (line[i + k] === "`") k += 1;
-    for (let c = i + k; c < line.length;) {
-      if (line[c] === "`") {
-        let r = 0;
-        while (line[c + r] === "`") r += 1;
-        if (r === k) return c + r;
-        c += r;
-      } else c += 1;
-    }
-    return i + k;
-  }
-  const m =
-    /^(?:\[\[.*?\]\]|<https?:\/\/[^>]*>|https?:\/\/[^\s<>"'`)\]]+)/u.exec(
-      line.slice(i),
-    );
-  if (m) return i + m[0].length;
-  if (ch === "[" || (ch === "!" && line[i + 1] === "[")) {
-    const b = scanDelim(line, ch === "!" ? i + 1 : i, "[", "]");
-    return b !== null && line[b] === "(" ? scanDelim(line, b, "(", ")") : null;
-  }
-  return null;
-}
-function replaceProse(md: string, needle: string, repl: string) {
-  const fm = FM_PREFIX.exec(md)?.[0] ?? "";
-  const parts = md.slice(fm.length).split(/(\r?\n)/u);
-  let fn: [string, number] | null = null;
-  let mc = 0;
-  for (let idx = 0; idx < parts.length; idx += 2) {
-    const line = parts[idx]!;
-    if (fn) {
-      const cl = /^[ \t]*(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
-      if (cl && cl[0] === fn[0] && cl.length >= fn[1]) fn = null;
-      continue;
-    }
-    const o = /^[ \t]*(`{3,}|~{3,})/u.exec(line)?.[1];
-    if (o) {
-      fn = [o[0]!, o.length];
-      continue;
-    }
-    let [out, st] = ["", 0];
-    const flush = (e: number) => {
-      if (e <= st) return;
-      const seg = line.slice(st, e);
-      if (!needle || !seg.includes(needle)) out += seg;
-      else {
-        const sp = seg.split(needle);
-        mc += sp.length - 1;
-        out += sp.join(repl);
+function pickSentinel(text: string): [string, string, number] {
+  for (const base of [0xe000, 0xe200, 0xe400, 0xf0000]) {
+    const o = String.fromCodePoint(base);
+    const c = String.fromCodePoint(base + 1);
+    const d = base + 0x10;
+    let clash = false;
+    for (const ch of text) {
+      const cp = ch.codePointAt(0)!;
+      if (cp === base || cp === base + 1 || (cp >= d && cp <= d + 15)) {
+        clash = true;
+        break;
       }
-    };
-    for (let i = 0; i < line.length;) {
-      const e = protectedEnd(line, i);
-      if (e !== null) {
-        flush(i);
-        out += line.slice(i, e);
-        i = st = e;
-      } else i += 1;
     }
-    flush(line.length);
-    parts[idx] = out;
+    if (!clash) return [o, c, d];
   }
-  return { markdown: `${fm}${parts.join("")}`, matchCount: mc };
+  return ["\u{10f000}", "\u{10f001}", 0x10f010];
+}
+function maskHtmlCommentsLinear(
+  text: string,
+  encode: (s: string) => string,
+): string {
+  if (!text.includes("<!--")) return text;
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf("<!--", pos);
+    if (start < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    const end = text.indexOf("-->", start + 4);
+    if (end < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    out += text.slice(pos, start) + encode(text.slice(start, end + 3));
+    pos = end + 3;
+  }
+  return out;
+}
+function maskFencesLinear(body: string, encode: (s: string) => string): string {
+  if (!body.includes("```") && !body.includes("~~~")) return body;
+  const rawLines = body.match(/[^\r\n]*(?:\r?\n|$)/gu) ?? [];
+  const lines =
+    rawLines[rawLines.length - 1] === "" ? rawLines.slice(0, -1) : rawLines;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i]!;
+    const noNl = line.replace(/\r?\n$/u, "");
+    const bq = BQ_PREFIX_RE.exec(noNl);
+    const bqDepth = (bq?.[1] ?? "").split(">").length - 1;
+    const inner = bq?.[2] ?? noNl;
+    let mOpen = OPEN_FENCE_RE.exec(inner);
+    if (!mOpen) {
+      const mList = LIST_MARKER_RE.exec(inner);
+      if (mList) mOpen = OPEN_FENCE_RE.exec(inner.slice(mList[0].length));
+    }
+    if (mOpen) {
+      const fenceSeq = mOpen[2]!;
+      const info = mOpen[3] ?? "";
+      const fCh = fenceSeq[0]!;
+      const fLen = fenceSeq.length;
+      if (fCh === "`" && info.includes("`")) {
+        out.push(line);
+        i += 1;
+        continue;
+      }
+      const closeRe = new RegExp(
+        `^[ \\t]*${fCh === "`" ? "`" : "~"}{${fLen},}[ \\t]*$`,
+        "u",
+      );
+      let closedIdx = -1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const jNoNl = lines[j]!.replace(/\r?\n$/u, "");
+        const jBq = BQ_PREFIX_RE.exec(jNoNl);
+        const jDepth = (jBq?.[1] ?? "").split(">").length - 1;
+        if (jDepth < bqDepth) break;
+        if (closeRe.test(jBq?.[2] ?? jNoNl)) {
+          closedIdx = j;
+          break;
+        }
+      }
+      const endExcl = closedIdx === -1 ? lines.length : closedIdx + 1;
+      const block = lines.slice(i, endExcl).join("");
+      const trailNl = block.endsWith("\r\n")
+        ? "\r\n"
+        : block.endsWith("\n")
+          ? "\n"
+          : "";
+      const core = trailNl ? block.slice(0, -trailNl.length) : block;
+      out.push(encode(core) + trailNl);
+      i = endExcl;
+      continue;
+    }
+    out.push(line);
+    i += 1;
+  }
+  return out.join("");
+}
+function maskInlineCodeLinear(
+  text: string,
+  encode: (s: string) => string,
+): string {
+  if (!text.includes("`")) return text;
+  const chunks = text.split(/((?:\r?\n){2,})/u);
+  for (let ci = 0; ci < chunks.length; ci += 2) {
+    const chunk = chunks[ci]!;
+    if (!chunk || !chunk.includes("`")) continue;
+    const runs: Array<{ s: number; e: number; len: number }> = [];
+    const byLen = new Map<number, number[]>();
+    for (let i = 0; i < chunk.length;) {
+      const pos = chunk.indexOf("`", i);
+      if (pos < 0) break;
+      let end = pos + 1;
+      while (end < chunk.length && chunk[end] === "`") end += 1;
+      const len = end - pos;
+      const rIdx = runs.length;
+      runs.push({ s: pos, e: end, len });
+      const list = byLen.get(len);
+      if (list) list.push(rIdx);
+      else byLen.set(len, [rIdx]);
+      i = end;
+    }
+    const ptrs = new Map<number, number>();
+    let out = "";
+    let cursor = 0;
+    for (let rIdx = 0; rIdx < runs.length;) {
+      const run = runs[rIdx]!;
+      if (run.s < cursor) {
+        rIdx += 1;
+        continue;
+      }
+      const idxs = byLen.get(run.len)!;
+      let p = ptrs.get(run.len) ?? 0;
+      while (p < idxs.length && idxs[p]! <= rIdx) p += 1;
+      ptrs.set(run.len, p);
+      if (p < idxs.length) {
+        const closeIdx = idxs[p]!;
+        const closeEnd = runs[closeIdx]!.e;
+        ptrs.set(run.len, p + 1);
+        out +=
+          chunk.slice(cursor, run.s) + encode(chunk.slice(run.s, closeEnd));
+        cursor = closeEnd;
+        rIdx = closeIdx + 1;
+      } else {
+        rIdx += 1;
+      }
+    }
+    if (cursor < chunk.length) out += chunk.slice(cursor);
+    chunks[ci] = out;
+  }
+  return chunks.join("");
+}
+export function maskMarkdownCodeAndComments(body: string): {
+  masked: string;
+  restore: (updated: string) => string;
+} {
+  const [openCh, closeCh, digitBase] = pickSentinel(body);
+  const tokens: string[] = [];
+  const placeholders: string[] = [];
+  const encode = (raw: string) => {
+    const idx = tokens.length;
+    tokens.push(raw);
+    const enc = idx
+      .toString(16)
+      .split("")
+      .map((h) => String.fromCodePoint(digitBase + Number.parseInt(h, 16)))
+      .join("");
+    const ph = `${openCh}${enc}${closeCh}`;
+    placeholders.push(ph);
+    return ph;
+  };
+  let masked = maskHtmlCommentsLinear(body, encode);
+  masked = maskFencesLinear(masked, encode);
+  masked = maskInlineCodeLinear(masked, encode);
+  const restore = (updated: string) => {
+    let out = updated;
+    for (let i = placeholders.length - 1; i >= 0; i -= 1) {
+      out = out.replace(placeholders[i]!, () => tokens[i]!);
+    }
+    return out;
+  };
+  return { masked, restore };
+}
+function replaceProse(
+  md: string,
+  needle: string,
+  repl: string,
+  sentenceLinkRepl?: string,
+) {
+  const fm = FM_PREFIX.exec(md)?.[0] ?? "";
+  const body = md.slice(fm.length);
+  if (!needle) return { markdown: md, matchCount: 0 };
+  const { masked: codeMasked, restore: restoreCode } =
+    maskMarkdownCodeAndComments(body);
+  const [openCh, closeCh, digitBase] = pickSentinel(codeMasked);
+  const linkTokens: string[] = [];
+  const linkPlaceholders: string[] = [];
+  const encodeLink = (raw: string) => {
+    const idx = linkTokens.length;
+    linkTokens.push(raw);
+    const enc = idx
+      .toString(16)
+      .split("")
+      .map((h) => String.fromCodePoint(digitBase + Number.parseInt(h, 16)))
+      .join("");
+    const ph = `${openCh}${enc}${closeCh}`;
+    linkPlaceholders.push(ph);
+    return ph;
+  };
+  const masked = codeMasked.replace(INLINE_PROTECTED_RE, (m) => encodeLink(m));
+  let mc = 0;
+  let replaced: string;
+  if (sentenceLinkRepl !== undefined) {
+    const parts = masked.split(/(\r?\n)/u);
+    for (let idx = 0; idx < parts.length; idx += 2) {
+      const line = parts[idx]!;
+      if (!line.includes(needle)) continue;
+      if (line.trimStart().startsWith("|")) {
+        const sp = line.split(needle);
+        mc += sp.length - 1;
+        parts[idx] = sp.join(repl);
+        continue;
+      }
+      const prefixM =
+        /^(?:[ \t]*>[ \t]?)*(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/u.exec(
+          line,
+        );
+      const prefix = prefixM?.[0] ?? "";
+      const rest = line.slice(prefix.length);
+      const segs = rest.split(/(?<=[.!?。！？])(\s+)/u);
+      for (let si = 0; si < segs.length; si += 2) {
+        const seg = segs[si]!;
+        if (!seg.includes(needle)) continue;
+        mc += seg.split(needle).length - 1;
+        segs[si] = sentenceLinkRepl;
+      }
+      parts[idx] = `${prefix}${segs.join("")}`;
+    }
+    replaced = parts.join("");
+  } else {
+    const sp = masked.split(needle);
+    mc = sp.length - 1;
+    replaced = mc > 0 ? sp.join(repl) : masked;
+  }
+  let restored = replaced;
+  for (let i = linkPlaceholders.length - 1; i >= 0; i -= 1) {
+    restored = restored.replace(linkPlaceholders[i]!, () => linkTokens[i]!);
+  }
+  return { markdown: `${fm}${restoreCode(restored)}`, matchCount: mc };
 }
 function historicalReason(norm: string, md: string): string | null {
   const base = px.basename(norm);
@@ -623,7 +1249,7 @@ export function planTriStateFactSweep(
           ? { baseVersionHash: page.versionHash }
           : {}),
         beforeMarkdown: page.markdown,
-        afterMarkdown: r.markdown,
+        afterMarkdown: FM.bumpGeneratedAt(r.markdown, input.now),
       });
       if (p === targetPath) {
         const r = replaceProse(page.markdown, staleClaim, newFact);
@@ -641,11 +1267,18 @@ export function planTriStateFactSweep(
           const rel =
             px.relative(px.dirname(`/${p}`), `/${targetPath}`) ||
             px.basename(targetPath);
-          const r = replaceProse(
-            page.markdown,
-            staleClaim,
-            `${newFact} (see [${targetTitle}](${rel}))`,
-          );
+          const r = input.replaceRestatementsWithLink
+            ? replaceProse(
+                page.markdown,
+                staleClaim,
+                `[${targetTitle}](${rel})`,
+                `See [${targetTitle}](${rel}).`,
+              )
+            : replaceProse(
+                page.markdown,
+                staleClaim,
+                `${newFact} (see [${targetTitle}](${rel}))`,
+              );
           if (r.matchCount) restatements.push(mkE("restatement", r));
         }
       }

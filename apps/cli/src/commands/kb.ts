@@ -17,7 +17,7 @@ const IMPORT_SC = z.looseObject({
 const EXCL_DIRS = new Set([".git", "node_modules"]);
 const EXCL_FILES = new Set(["index.md", "log.md"]);
 const LINT_ORDER =
-  "dlp_leak stale_verification invalid_mermaid broken_link orphan_page expired_stale_after table_escaped_pipe".split(
+  "dlp_leak stale_verification invalid_mermaid broken_link orphan_page expired_stale_after table_escaped_pipe dangling_footnote invalid_attested_computation reserved_file_frontmatter".split(
     " ",
   );
 async function collectMd(
@@ -51,7 +51,11 @@ Subcommands:
   delete [kbId] [--kb <kbId>] [--json]  |  use <kbId> [--workspace <wsId>] [--json]
   pages [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
   claims | graph | lint | reindex [--kb <kbId>] [--json]
-  import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--message <msg>] [--json]`;
+  import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--message <msg>] [--json]
+  verify <kbId> <page> [--human-id <id>] [--note <note>] [--message <msg>] [--json]
+  migrate-v03 <kbId> [--dry-run] [--portable-links] [--message <msg>] [--json]
+  share-pattern <kbId> <page> [--target-kb <id>] [--target-path <path>] [--dry-run] [--json]
+  pull-patterns <kbId> --from <sourceKbId> [--prefix <prefix>] [--dry-run] [--overwrite] [--json]`;
 const MODES = ["docs", "code", "hybrid"] as const;
 export async function kbCommand(argv: readonly string[]): Promise<void> {
   const m = A.matchSub(argv, USAGE, "kb", {
@@ -68,6 +72,12 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     lint: A.KB_OPT_SPEC,
     reindex: A.KB_OPT_SPEC,
     import: "kb:s mode:s:m message:s json:b help:b:h",
+    verify: "kb:s human-id:s note:s message:s:m json:b help:b:h",
+    "migrate-v03":
+      "kb:s dry-run:b portable-links:b message:s:m json:b help:b:h",
+    "share-pattern": "kb:s target-kb:s target-path:s dry-run:b json:b help:b:h",
+    "pull-patterns":
+      "kb:s from:s prefix:s dry-run:b overwrite:b json:b help:b:h",
   });
   if (!m) return;
   const { sub, p, s, b, pos } = m;
@@ -150,9 +160,99 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       `Default KB set to ${match.name} (${match.id}) in workspace ${wsId}`,
     );
   }
+  if (sub === "verify" || sub === "share-pattern") {
+    const kbArg = pos.length >= 2 ? pos[0] : s.kb;
+    const page = (pos.length >= 2 ? pos[1] : pos[0])?.trim();
+    if (!page)
+      throw new A.CliError(`Missing <kbId> <page> arguments.\n\n${USAGE}`);
+    const { client, kbId } = await createKbClient(kbArg);
+    if (sub === "verify") {
+      const res = await client.verifyPage(kbId, {
+        page,
+        humanId: s["human-id"]?.trim() || undefined,
+        note: s.note?.trim() || undefined,
+        commitMessage: s.message?.trim() || undefined,
+      });
+      return done(
+        res,
+        `Verified ${res.page} in KB ${res.kbId} [trust: ${res.trustTier}] by ${res.verifiedBy} at ${res.verifiedAt} (commit: ${res.commitSha ?? "(none)"})`,
+      );
+    }
+    const res = await client.sharePattern(kbId, {
+      page,
+      targetKbId: s["target-kb"]?.trim() || undefined,
+      targetPath: s["target-path"]?.trim() || undefined,
+      dryRun: Boolean(b["dry-run"]),
+    });
+    if (b.json) return A.printJson(res);
+    A.outLines(
+      `Share Pattern [${res.dryRun ? "dry-run" : res.blocked ? "blocked" : "shared"}] — ${res.sourceKbId}:${res.sourcePage}`,
+      res.targetKbId
+        ? `Target: ${res.targetKbId}:${res.targetPath ?? res.sourcePage}`
+        : false,
+      `Blocked: ${res.blocked ? "yes" : "no"} | Replacements: ${res.replacementsApplied} | Findings: ${res.findings.length}${res.commitSha ? ` | Commit: ${res.commitSha}` : ""}`,
+      res.findings.length
+        ? `\nFindings:\n${res.findings.map((f) => `  - ${f}`).join("\n")}`
+        : false,
+    );
+    return;
+  }
   const { client, kbId } = await createKbClient(
     sub === "import" ? s.kb : (pos[0] ?? s.kb),
   );
+  if (sub === "migrate-v03") {
+    const res = await client.migrateOkfV03(kbId, {
+      dryRun: Boolean(b["dry-run"]),
+      portableLinks: Boolean(b["portable-links"]),
+      commitMessage: s.message?.trim() || undefined,
+    });
+    if (b.json) return A.printJson(res);
+    A.outLines(
+      `Migrate OKF v0.3 [${res.dryRun ? "dry-run" : "applied"}] — KB ${res.kbId}`,
+      `Migrated pages: ${res.migratedPages.length} | Portable links converted: ${res.portableLinksConverted} | Warnings: ${res.warnings.length} | Commit: ${res.commitSha ?? "(none)"}`,
+      res.migratedPages.length
+        ? `\nPages:\n${res.migratedPages.map((pg) => `  - ${pg}`).join("\n")}`
+        : false,
+      res.warnings.length
+        ? `\nWarnings:\n${res.warnings.map((w) => `  - ${w}`).join("\n")}`
+        : false,
+    );
+    return;
+  }
+  if (sub === "pull-patterns") {
+    const sourceKbId = s.from?.trim();
+    if (!sourceKbId)
+      throw new A.CliError(
+        `Option --from <sourceKbId> is required.\n\n${USAGE}`,
+      );
+    const res = await client.pullPatterns(kbId, {
+      sourceKbId,
+      prefix: s.prefix?.trim() || undefined,
+      dryRun: Boolean(b["dry-run"]),
+      overwrite: Boolean(b.overwrite),
+    });
+    if (b.json) return A.printJson(res);
+    A.outLines(
+      `Pull Patterns [${res.dryRun ? "dry-run" : "applied"}] — ${res.sourceKbId} -> ${res.targetKbId}`,
+      `Pulled: ${res.pulled.length} | Skipped duplicates: ${res.skippedDuplicates.length} | Blocked: ${res.blocked.length}${res.commitSha ? ` | Commit: ${res.commitSha}` : ""}`,
+      res.pulled.length
+        ? `\nPulled:\n${res.pulled.map((pg) => `  - ${pg}`).join("\n")}`
+        : false,
+      res.skippedDuplicates.length
+        ? `\nSkipped Duplicates:\n${A.formatTable(
+            "PAGE|REASON",
+            res.skippedDuplicates.map((d) => [d.page, d.reason]),
+          )}`
+        : false,
+      res.blocked.length
+        ? `\nBlocked:\n${A.formatTable(
+            "PAGE|FINDINGS",
+            res.blocked.map((x) => [x.page, x.findings.join("; ")]),
+          )}`
+        : false,
+    );
+    return;
+  }
   if (sub === "update") {
     const patch = {
       ...(s.name?.trim() ? { name: s.name.trim() } : {}),
@@ -318,20 +418,10 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       kbId: string;
       pageCount: number;
       sectionCount: number;
-      sourceChunkCount: number;
-      embeddingCount: number;
-      hybridEnabled: boolean;
-      rerankEnabled: boolean;
-      embeddingModel?: string;
     }>(K(kbId, "/reindex"), undefined, {});
-    const hyb = r.hybridEnabled
-      ? r.embeddingModel
-        ? `enabled (${r.embeddingModel})`
-        : "enabled"
-      : "disabled";
     return done(
       r,
-      `Reindexed KB ${r.kbId}: ${r.pageCount} page(s), ${r.sectionCount} section(s), ${r.sourceChunkCount} source chunk(s), ${r.embeddingCount} embedding(s)\nHybrid search: ${hyb} | Rerank: ${r.rerankEnabled ? "enabled" : "disabled"}`,
+      `Reindexed KB ${r.kbId}: ${r.pageCount} page(s), ${r.sectionCount} section(s)`,
     );
   }
   const target = A.reqPos(

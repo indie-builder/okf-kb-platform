@@ -1,6 +1,7 @@
 import type { KbQaMessage } from "@okf-kb/agent-runtime";
 import type {
   DuplicateCandidate,
+  DuplicateCreateSafety,
   FactSweepHistoricalRecord,
 } from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
@@ -77,6 +78,8 @@ export interface SearchParams {
   paths?: string[];
   limit?: number;
   mode?: S.KbSearchMode;
+  expandHops?: 0 | 1;
+  includeRaw?: boolean;
 }
 
 export interface AskParams {
@@ -118,13 +121,16 @@ export interface CheckDuplicatePagesInput {
   path?: string;
   title: string;
   markdown: string;
+  aliases?: string[];
   threshold?: number;
   limit?: number;
 }
 
 export interface CheckDuplicatePagesResponse {
   kbId: string;
+  createSafety: DuplicateCreateSafety;
   hasDuplicates: boolean;
+  hasPotentialDuplicates: boolean;
   candidates: DuplicateCandidate[];
 }
 
@@ -133,6 +139,7 @@ export interface FactSweepInput {
   staleClaim: string;
   newFact: string;
   applyAsProposals?: boolean;
+  replaceRestatementsWithLink?: boolean;
   summary?: string;
 }
 

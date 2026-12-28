@@ -55,6 +55,9 @@ export interface WikiNode {
   type: string;
   description: string;
   tags: string[];
+  aliases?: string[];
+  trustTier?: S.OkfTrustTier;
+  isStale?: boolean;
   body: string;
   size: number;
   links: string[];
@@ -99,10 +102,7 @@ export interface UpsertPageResponse {
   repaired?: boolean;
 }
 
-export interface VerifyPageResponse {
-  page: S.OkfPage;
-  verified?: S.OkfActorEvent;
-}
+export type SearchMode = S.KbSearchMode;
 
 export interface ReconcilePageClaimsResponse {
   page?: S.OkfPage;
@@ -238,9 +238,12 @@ export interface DuplicatePageCandidate {
   reasons: string[];
 }
 
+export type DuplicateCreateSafety = "exists" | "probable" | "unknown";
+
 export interface CheckDuplicatePagesResponse {
   kbId: string;
   hasDuplicates: boolean;
+  createSafety?: DuplicateCreateSafety;
   candidates: DuplicatePageCandidate[];
 }
 
@@ -249,6 +252,7 @@ export interface FactSweepInput {
   staleClaim: string;
   newFact: string;
   applyAsProposals?: boolean;
+  replaceRestatementsWithLink?: boolean;
   summary?: string;
 }
 
@@ -303,21 +307,10 @@ export interface HealthCheckStatus {
   detail?: string;
 }
 
-export interface ServerCapabilities {
-  hybridSearch: boolean;
-  rerank: boolean;
-  embeddingModel?: string;
-}
-
 export interface KbReindexResult {
   kbId: string;
   pageCount: number;
   sectionCount: number;
-  sourceChunkCount: number;
-  embeddingCount: number;
-  hybridEnabled: boolean;
-  rerankEnabled: boolean;
-  embeddingModel?: string;
 }
 
 export interface HealthReadyResponse {
@@ -332,7 +325,6 @@ export interface HealthReadyResponse {
     docreader?: HealthCheckStatus;
     objectStore?: HealthCheckStatus;
   };
-  capabilities?: ServerCapabilities;
 }
 
 export interface KbStats {

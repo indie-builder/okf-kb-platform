@@ -27,11 +27,54 @@ export type CitationTrustStatus =
   "verified" | "generated" | "stale" | "unresolved";
 export type KbSummary = R<"id" | "name"> &
   P<"workspaceId" | "slug" | "description"> & { mode?: Mode; pageCount?: N };
-export type SearchInput = { query: S; kbId?: S; limit?: N } & P<
-  "kbIds" | "paths",
-  SA
->;
-export type SearchHit = Ref & Sec & { excerpt: S; score: N; tags?: SA };
+export type SearchMode = "graph" | "bm25" | "exact";
+export type OkfTrustTier =
+  "unverified" | "machine-confirmed" | "human-reviewed";
+export type EpistemicEdgeType =
+  | "supersedes"
+  | "contradicts"
+  | "corroborates"
+  | "extends"
+  | "complements"
+  | "links_to";
+export type SearchViaEdge = {
+  from: S;
+  type: EpistemicEdgeType;
+  direction: "outbound" | "inbound";
+};
+export type SearchEpistemicAlert = {
+  type: "supersedes" | "contradicts";
+  source: S;
+  related: S;
+  relatedTitle?: S;
+  relatedStatus?: S;
+  direction?: "outbound" | "inbound";
+};
+export type SearchInput = {
+  query: S;
+  kbId?: S;
+  limit?: N;
+  mode?: SearchMode;
+  expandHops?: N;
+  includeRaw?: B;
+} & P<"kbIds" | "paths", SA>;
+export type SearchHit = Ref &
+  Sec & {
+    excerpt: S;
+    score: N;
+    tags?: SA;
+    aliases?: SA;
+    status?: S;
+    supersededBy?: S;
+    trustTier?: OkfTrustTier;
+    isStale?: B;
+    bm25Score?: N;
+    graphBoost?: N;
+    graphExpanded?: B;
+    viaEdges?: SearchViaEdge[];
+    epistemicAlerts?: SearchEpistemicAlert[];
+    untrusted?: B;
+  };
 export type ReadSectionInput = Key & { sections?: SA };
 export type ReadSectionChunk = R<"anchor" | "heading" | "content">;
 export type ReadSectionResult = Ref &

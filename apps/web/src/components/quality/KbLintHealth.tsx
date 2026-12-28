@@ -12,7 +12,18 @@ import * as Q from "./QualitySectionShell";
 const WARNING_META: Record<OkfLintWarningCode, [string, string, string]> = {
   dlp_leak: ["敏感信息风险", "bg-red-600", "text-red-700"],
   invalid_mermaid: ["Mermaid 语法错误", "bg-red-600", "text-red-700"],
+  invalid_attested_computation: [
+    "可验证计算格式错误",
+    "bg-red-600",
+    "text-red-700",
+  ],
   broken_link: ["失效内部链接", "bg-amber-500", "text-amber-800"],
+  dangling_footnote: ["悬空脚注引用", "bg-amber-500", "text-amber-800"],
+  reserved_file_frontmatter: [
+    "保留文件含 Frontmatter",
+    "bg-amber-500",
+    "text-amber-800",
+  ],
   expired_stale_after: ["内容已过有效期", "bg-amber-500", "text-amber-800"],
   stale_verification: ["验证记录过期", "bg-amber-500", "text-amber-800"],
   orphan_page: ["孤立文档", "bg-slate-400", "text-slate-600"],
@@ -150,7 +161,10 @@ export function KbLintHealth(p: KbLintHealthProps) {
   }
 
   const hasCritical = warnings.some(
-    (w) => w.code === "dlp_leak" || w.code === "invalid_mermaid",
+    (w) =>
+      w.code === "dlp_leak" ||
+      w.code === "invalid_mermaid" ||
+      w.code === "invalid_attested_computation",
   );
   const summary = [
     warnings.length > 0 && `${warnings.length} 项规范提醒`,

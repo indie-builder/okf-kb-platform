@@ -1,7 +1,6 @@
 import {
   bigserial,
   boolean,
-  customType,
   doublePrecision,
   index as ix,
   integer,
@@ -11,7 +10,6 @@ import {
   text,
   uniqueIndex as uix,
 } from "drizzle-orm/pg-core";
-import { toBuffer, toUint8Array } from "../mappers.js";
 
 const CAS = { onDelete: "cascade" } as const;
 const NUL = { onDelete: "set null" } as const;
@@ -29,15 +27,6 @@ const jbArr = <T = unknown>(n: string) =>
 const ts = () => ({
   createdAt: req("created_at"),
   updatedAt: req("updated_at"),
-});
-
-const bytea = customType<{
-  data: Uint8Array;
-  driverData: Buffer | Uint8Array | string;
-}>({
-  dataType: () => "bytea",
-  toDriver: toBuffer,
-  fromDriver: toUint8Array,
 });
 
 export const workspaces = pgTable("workspaces", {
@@ -468,27 +457,6 @@ export const kbProposals = pgTable(
   ],
 );
 
-export const kbEmbeddings = pgTable(
-  "kb_embeddings",
-  {
-    id: pk(),
-    kbId: kbFk(),
-    targetKind: req("target_kind"),
-    targetId: req("target_id"),
-    pagePath: req("page_path"),
-    sectionAnchor: req("section_anchor"),
-    model: req("model"),
-    dimensions: integer("dimensions").notNull(),
-    contentHash: req("content_hash"),
-    vectorBlob: bytea("vector_blob").notNull(),
-    updatedAt: req("updated_at"),
-  },
-  (t) => [
-    ix("idx_kb_embeddings_kb_model").on(t.kbId, t.model),
-    ix("idx_kb_embeddings_kb_page").on(t.kbId, t.pagePath),
-  ],
-);
-
 export const kbFaqs = pgTable(
   "kb_faqs",
   {
@@ -550,7 +518,6 @@ export const postgresSchema = {
   chatMessages,
   chatFeedback,
   kbProposals,
-  kbEmbeddings,
   kbFaqs,
   usageEvents,
 };

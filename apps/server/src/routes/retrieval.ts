@@ -61,7 +61,14 @@ const SearchBody = z.object({
   query: t1(L.queryCharacters),
   paths: optPaths,
   limit: intMax(L.searchResults),
-  mode: S.KbSearchModeSchema.optional(),
+  mode: z
+    .preprocess(
+      (v) => (v === "hybrid" ? "graph" : v),
+      S.KbSearchModeSchema.optional(),
+    )
+    .optional(),
+  expandHops: z.union([z.literal(0), z.literal(1)]).optional(),
+  includeRaw: ob,
 });
 const AskBody = z.object({
   ...Scope,

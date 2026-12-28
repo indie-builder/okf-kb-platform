@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml, stringify } from "yaml";
 import {
   normalizeVirtualPath,
+  normRel,
   type OkfFileEntry,
   type OkfStorageBackend,
 } from "./storage.js";
@@ -21,10 +22,33 @@ const OPT_STR = ["description", "resource", "timestamp"] as const;
 const ISO_DT =
   /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))$/u;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/u;
-const FM_BLOCK = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
+const FM_BLOCK =
+  /^\ufeff?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/u;
+const BLOCK_SCALAR_HDR = /^[|>](?:[-+][1-9]?|[1-9][-+]*|[0-9]*)$/u;
+const ACTOR_RE = /^([^\s/:]+\/\S+|[A-Za-z][A-Za-z0-9+.-]*:\S+)$/u;
+const HUMAN_ID_RE = /^[A-Za-z0-9._@-]+$/u;
+const CTRL_CHAR_RE =
+  /(?:(?![\u0080-\u0084\u0086-\u009f])\p{Cc}|[\u2028\u2029])/u;
+const PATH_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/u;
+const LOG_OPEN_FENCE = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u;
+const LOG_H2 = /^[ \t]{0,3}##[ \t]+(.+?)[ \t]*$/u;
+const LOG_DATE_HEADING =
+  /^(?:\[(\d{4}-\d{2}-\d{2})\]|(\d{4}-\d{2}-\d{2}))(?=$|[ \t|—\-:])/u;
+const YAML_RESERVED_SLUGS = new Set([
+  "null",
+  "true",
+  "false",
+  "yes",
+  "no",
+  "on",
+  "off",
+  "y",
+  "n",
+]);
 const TS_DESC =
   "an ISO 8601 datetime with an explicit UTC offset or a `YYYY-MM-DD` date";
 const INDEX_FILE = "index.md";
+const RESERVED_BUNDLE = new Set([INDEX_FILE, "log.md"]);
 const EXCLUDED = new Set([INDEX_FILE, "log.md", "INSTRUCTIONS.md"]);
 const bunYaml = (() => {
   const b = (globalThis as { Bun?: { YAML?: { parse?: unknown } } }).Bun;
@@ -33,9 +57,16 @@ const bunYaml = (() => {
     : undefined;
 })();
 export const OKF_VERSION = "0.3";
-export const OPENWIKI_GENERATED_FIELD = "openwiki_generated";
-export const OPENWIKI_TRANSLATION_PENDING_FIELD =
-  "openwiki_translation_pending";
+export const MAX_FRONTMATTER_BYTES = 16 * 1024;
+export const MAX_YAML_NESTING_DEPTH = 64;
+export const OKF_TRUST_TIERS = [
+  "unverified",
+  "machine-confirmed",
+  "human-reviewed",
+] as const;
+export type OkfTrustTier = (typeof OKF_TRUST_TIERS)[number];
+export const OKF_GENERATED_FIELD = "okf_generated";
+export const OKF_TRANSLATION_PENDING_FIELD = "okf_translation_pending";
 export const ENGLISH_INDEX_LABELS: IndexLabels = {
   files: "Files",
   directories: "Directories",
@@ -69,10 +100,346 @@ export const readTags = (v: unknown, trim = false): string[] =>
       : typeof v === "string" && v.trim()
         ? [v]
         : [];
+export const readAliases = (v: unknown): string[] =>
+  Array.isArray(v)
+    ? v.filter(isNonEmpty).map((x) => x.trim())
+    : isNonEmpty(v)
+      ? [v.trim()]
+      : [];
 export const asRecArr = (v: unknown): Record<string, unknown>[] =>
   (Array.isArray(v) ? v : isRecord(v) ? [v] : []).filter(isRecord);
+export const isValidOkfActor = (actor: unknown): actor is string => {
+  if (typeof actor !== "string") return false;
+  const s = actor.trim();
+  return Boolean(s && ACTOR_RE.test(s));
+};
+export const isReservedBundleFile = (filePath: string): boolean => {
+  if (!filePath) return false;
+  const leaf = filePath
+    .replaceAll("\\", "/")
+    .replace(/\/+$/u, "")
+    .split("/")
+    .pop()
+    ?.trim()
+    .toLowerCase();
+  return Boolean(leaf && RESERVED_BUNDLE.has(leaf));
+};
+const leadingSpaces = (line: string): number => {
+  let n = 0;
+  while (n < line.length && line[n] === " ") n += 1;
+  return n;
+};
+const stripBlockHdrComment = (tail: string): string => {
+  for (let i = 0; i < tail.length; i += 1) {
+    if (
+      tail[i] === "#" &&
+      (i === 0 || tail[i - 1] === " " || tail[i - 1] === "\t")
+    )
+      return tail.slice(0, i).trim();
+  }
+  return tail.trim();
+};
+function assertSafeYamlFrontmatter(block: string, strict: boolean): void {
+  if (Buffer.byteLength(block, "utf8") > MAX_FRONTMATTER_BYTES) {
+    throw new Error(
+      `YAML frontmatter exceeds maximum allowed size (${MAX_FRONTMATTER_BYTES} bytes).`,
+    );
+  }
+  let inBlockScalar = false;
+  let blockParentIndent = 0;
+  let blockBaseIndent: number | null = null;
+  let inQuote: '"' | "'" | null = null;
+  let escaped = false;
+  const flowStack: string[] = [];
+  const blockIndentStack: number[] = [];
+  let atNodeStart = true;
+  let inPlainScalar = false;
+  let justClosedQuote = false;
+  const lines = block.split(/\r?\n/u);
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const rawLine = lines[idx]!;
+    const lineNo = idx + 1;
+    if (inBlockScalar) {
+      if (!rawLine.trim()) continue;
+      const sp = leadingSpaces(rawLine);
+      if (
+        sp > blockParentIndent &&
+        (blockBaseIndent === null || sp >= blockBaseIndent)
+      ) {
+        if (blockBaseIndent === null) blockBaseIndent = sp;
+        continue;
+      }
+      inBlockScalar = false;
+      blockBaseIndent = null;
+    }
+    if (inQuote === null) {
+      if (!rawLine.trim()) {
+        if (flowStack.length === 0) {
+          atNodeStart = true;
+          inPlainScalar = false;
+          justClosedQuote = false;
+        }
+        continue;
+      }
+      if (/^ *\t/u.test(rawLine)) {
+        throw new Error(
+          `Tab indentation is not allowed in YAML frontmatter (line ${lineNo}).`,
+        );
+      }
+      if (flowStack.length === 0) {
+        const trimmed = rawLine.trim();
+        if (
+          leadingSpaces(rawLine) === 0 &&
+          (trimmed === "..." ||
+            trimmed.startsWith("... ") ||
+            trimmed.startsWith("...\t") ||
+            trimmed.startsWith("...#"))
+        ) {
+          break;
+        }
+        atNodeStart = true;
+        inPlainScalar = false;
+        justClosedQuote = false;
+      }
+    }
+    const lineIndent = leadingSpaces(rawLine);
+    if (flowStack.length === 0 && inQuote === null) {
+      while (
+        blockIndentStack.length > 0 &&
+        blockIndentStack[blockIndentStack.length - 1]! >= lineIndent
+      ) {
+        blockIndentStack.pop();
+      }
+      if (lineIndent > 0) blockIndentStack.push(lineIndent);
+      if (
+        blockIndentStack.length > MAX_YAML_NESTING_DEPTH ||
+        lineIndent > MAX_YAML_NESTING_DEPTH * 2
+      ) {
+        throw new Error(
+          `YAML block indentation depth exceeds maximum allowed limit (${MAX_YAML_NESTING_DEPTH}) at line ${lineNo}.`,
+        );
+      }
+    }
+    let currentKeyCol = lineIndent;
+    let sawColonOnLine = false;
+    let pendingNodeCol: number | null = null;
+    for (let i = 0; i < rawLine.length; i += 1) {
+      const ch = rawLine[i]!;
+      if (inQuote === '"') {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') {
+          inQuote = null;
+          atNodeStart = false;
+          inPlainScalar = false;
+          justClosedQuote = true;
+        }
+        continue;
+      }
+      if (inQuote === "'") {
+        if (ch === "'") {
+          if (i + 1 < rawLine.length && rawLine[i + 1] === "'") {
+            i += 1;
+            continue;
+          }
+          inQuote = null;
+          atNodeStart = false;
+          inPlainScalar = false;
+          justClosedQuote = true;
+        }
+        continue;
+      }
+      if (
+        ch === "#" &&
+        (i === 0 || rawLine[i - 1] === " " || rawLine[i - 1] === "\t")
+      ) {
+        break;
+      }
+      if (ch === " " || ch === "\t") {
+        if (
+          strict &&
+          ch === "\t" &&
+          inPlainScalar &&
+          flowStack.length === 0 &&
+          rawLine.slice(i).trim() === ""
+        ) {
+          throw new Error(
+            `Trailing tab character after plain scalar is not allowed in YAML (line ${lineNo}).`,
+          );
+        }
+        continue;
+      }
+      if (atNodeStart) {
+        if (
+          flowStack.length === 0 &&
+          (ch === "-" || ch === "?") &&
+          (i + 1 === rawLine.length ||
+            rawLine[i + 1] === " " ||
+            rawLine[i + 1] === "\t")
+        ) {
+          atNodeStart = true;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          pendingNodeCol = null;
+          continue;
+        }
+        if (pendingNodeCol === null && !sawColonOnLine) pendingNodeCol = i;
+        if (
+          rawLine.startsWith("<<", i) &&
+          /^<<[ \t]*:(?:[ \t,\]]|[}]|$)/u.test(rawLine.slice(i))
+        ) {
+          throw new Error(
+            `YAML merge keys ('<<:') are forbidden in OKF frontmatter (line ${lineNo}).`,
+          );
+        }
+        if (ch === "&" || ch === "*") {
+          throw new Error(
+            `YAML ${ch === "&" ? "anchor" : "alias"} is forbidden in OKF frontmatter (line ${lineNo}).`,
+          );
+        }
+        if (ch === "!") {
+          while (
+            i + 1 < rawLine.length &&
+            !" \t,]}".includes(rawLine[i + 1]!)
+          ) {
+            i += 1;
+          }
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          inQuote = ch;
+          escaped = false;
+          atNodeStart = false;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+        if (ch === "[" || ch === "{") {
+          flowStack.push(ch === "[" ? "]" : "}");
+          if (flowStack.length > MAX_YAML_NESTING_DEPTH) {
+            throw new Error(
+              `YAML flow collection nesting depth exceeds maximum allowed limit (${MAX_YAML_NESTING_DEPTH}) at line ${lineNo}.`,
+            );
+          }
+          atNodeStart = true;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+        if ((ch === "]" || ch === "}") && flowStack.length > 0) {
+          if (flowStack[flowStack.length - 1] !== ch) {
+            if (strict)
+              throw new Error(
+                `Mismatched closing bracket '${ch}' in YAML frontmatter (line ${lineNo}).`,
+              );
+          } else {
+            flowStack.pop();
+          }
+          atNodeStart = false;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+        if (ch === "," && flowStack.length > 0) {
+          atNodeStart = true;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+        if (flowStack.length === 0 && (ch === "|" || ch === ">")) {
+          const hdr = stripBlockHdrComment(rawLine.slice(i));
+          if (BLOCK_SCALAR_HDR.test(hdr)) {
+            inBlockScalar = true;
+            blockParentIndent = sawColonOnLine ? currentKeyCol : lineIndent;
+            const dMatch = /[1-9]/u.exec(hdr.slice(1));
+            blockBaseIndent = dMatch ? blockParentIndent + +dMatch[0] : null;
+            break;
+          }
+        }
+        if (
+          ch === ":" &&
+          (i + 1 === rawLine.length ||
+            rawLine[i + 1] === " " ||
+            rawLine[i + 1] === "\t")
+        ) {
+          sawColonOnLine = true;
+          currentKeyCol = pendingNodeCol ?? lineIndent;
+          atNodeStart = true;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+        if (strict && (ch === "@" || ch === "`")) {
+          throw new Error(
+            `Reserved YAML indicator '${ch}' cannot start a plain scalar (line ${lineNo}).`,
+          );
+        }
+        atNodeStart = false;
+        inPlainScalar = true;
+        justClosedQuote = false;
+        continue;
+      }
+      if (ch === ":") {
+        const isMapColon =
+          i + 1 === rawLine.length ||
+          rawLine[i + 1] === " " ||
+          rawLine[i + 1] === "\t" ||
+          justClosedQuote ||
+          (flowStack.length > 0 && ",]}".includes(rawLine[i + 1]!));
+        if (isMapColon) {
+          if (!sawColonOnLine && flowStack.length === 0) {
+            sawColonOnLine = true;
+            currentKeyCol = pendingNodeCol ?? lineIndent;
+          }
+          atNodeStart = true;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+      }
+      if (flowStack.length > 0) {
+        if (ch === ",") {
+          atNodeStart = true;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+        if (ch === "]" || ch === "}") {
+          if (flowStack[flowStack.length - 1] !== ch) {
+            if (strict)
+              throw new Error(
+                `Mismatched closing bracket '${ch}' in YAML frontmatter (line ${lineNo}).`,
+              );
+          } else {
+            flowStack.pop();
+          }
+          atNodeStart = false;
+          inPlainScalar = false;
+          justClosedQuote = false;
+          continue;
+        }
+      }
+      if (strict && justClosedQuote && flowStack.length === 0) {
+        throw new Error(
+          `Unexpected trailing characters after quoted YAML scalar (line ${lineNo}).`,
+        );
+      }
+      justClosedQuote = false;
+    }
+  }
+  if (strict && inQuote !== null)
+    throw new Error("Unclosed quoted string in YAML frontmatter.");
+  if (strict && flowStack.length > 0)
+    throw new Error("Unclosed flow collection in YAML frontmatter.");
+}
 function canFastYaml(block: string, allowNested: boolean): boolean {
-  if (block.includes("*")) return false;
+  if (
+    block.includes("*") ||
+    block.includes("&") ||
+    block.includes("<<") ||
+    block.includes("\t")
+  )
+    return false;
   const seen = new Set<string>();
   for (const l of block.split(/\r?\n/u)) {
     if (!l.trim() || /^\s*#/u.test(l)) continue;
@@ -96,14 +463,17 @@ function canFastYaml(block: string, allowNested: boolean): boolean {
   }
   return true;
 }
-export const parseYamlFast = (block: string, strict = false): unknown =>
-  bunYaml && canFastYaml(block, !strict)
+export const parseYamlFast = (block: string, strict = false): unknown => {
+  assertSafeYamlFrontmatter(block, strict);
+  return bunYaml && canFastYaml(block, !strict)
     ? bunYaml(block)
     : parseYaml(`\n${block}`, {
-        maxAliasCount: 100,
+        maxAliasCount: 0,
+        merge: false,
         schema: "core",
         uniqueKeys: true,
       });
+};
 export const parseFrontmatterBlock = (
   block?: string,
 ): Record<string, unknown> | undefined => {
@@ -194,42 +564,121 @@ const okDate = (y: number, m: number, d: number) =>
           ? 3
           : 2
         : ((m - 1) % 7) % 2);
+function parseOkfTimestampMs(v: unknown): number | null {
+  if (v instanceof Date) {
+    const ms = v.getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof v !== "string" || CTRL_CHAR_RE.test(v)) return null;
+  const s = v.trim();
+  if (!s) return null;
+  const dm = ISO_DATE.exec(s);
+  if (dm) {
+    const [y, m, d] = [+dm[1]!, +dm[2]!, +dm[3]!];
+    return okDate(y, m, d) ? Date.UTC(y, m - 1, d, 0, 0, 0) : null;
+  }
+  const dt = ISO_DT.exec(s);
+  if (
+    !dt ||
+    !okDate(+dt[1]!, +dt[2]!, +dt[3]!) ||
+    +dt[4]! > 23 ||
+    +dt[5]! > 59 ||
+    +dt[6]! > 60 ||
+    (dt[7] !== undefined && +dt[7] > 23) ||
+    (dt[8] !== undefined && +dt[8] > 59)
+  )
+    return null;
+  const ms = Date.parse(s);
+  return Number.isNaN(ms) ? null : ms;
+}
 function isTs(v: unknown): v is string {
-  if (typeof v !== "string") return false;
-  const dm = ISO_DATE.exec(v);
-  if (dm) return okDate(+dm[1]!, +dm[2]!, +dm[3]!);
-  const dt = ISO_DT.exec(v);
-  return Boolean(
-    dt &&
-    okDate(+dt[1]!, +dt[2]!, +dt[3]!) &&
-    +dt[4]! <= 23 &&
-    +dt[5]! <= 59 &&
-    +dt[6]! <= 60 &&
-    (dt[7] === undefined || +dt[7] <= 23) &&
-    (dt[8] === undefined || +dt[8] <= 59),
-  );
+  return typeof v === "string" && parseOkfTimestampMs(v) !== null;
 }
 const isActor = (v: unknown) =>
-  isRecord(v) && isNonEmpty(v.by) && (!has(v, "at") || isTs(v.at));
+  isRecord(v) &&
+  isNonEmpty(v.by) &&
+  v.by.trim() !== "human:" &&
+  (!has(v, "at") || isTs(v.at));
 export const isCurrentOkfStatus = (v: unknown) =>
   v === undefined || isAbsent(v) || v === "draft" || v === "stable";
+export function hasStaleVerifications(
+  fm: Record<string, unknown> | undefined,
+): boolean {
+  if (!fm || !isRecord(fm) || !isRecord(fm.generated)) return false;
+  const genMs = parseOkfTimestampMs(fm.generated.at);
+  if (genMs === null) return false;
+  const dated: number[] = [];
+  for (const e of asRecArr(fm.verified)) {
+    if (!isNonEmpty(e.by)) continue;
+    const ms = parseOkfTimestampMs(e.at);
+    if (ms !== null) dated.push(ms);
+  }
+  return dated.length > 0 && dated.every((ms) => ms < genMs);
+}
+export function deriveTrustTier(
+  fm: Record<string, unknown> | undefined,
+): OkfTrustTier {
+  if (!fm || !isRecord(fm)) return "unverified";
+  const genMs = isRecord(fm.generated)
+    ? parseOkfTimestampMs(fm.generated.at)
+    : null;
+  let hasMachine = false;
+  for (const e of asRecArr(fm.verified)) {
+    if (!isNonEmpty(e.by)) continue;
+    const by = e.by.trim();
+    if (genMs !== null) {
+      const verMs = parseOkfTimestampMs(e.at);
+      if (verMs === null || verMs < genMs) continue;
+    }
+    if (by.startsWith("human:")) {
+      if (by.slice(6).trim()) return "human-reviewed";
+    } else {
+      hasMachine = true;
+    }
+  }
+  return hasMachine ? "machine-confirmed" : "unverified";
+}
+export function isStaleOkf(
+  fm: Record<string, unknown> | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!fm || !isRecord(fm)) return false;
+  const raw = fm.stale_after;
+  if (
+    raw === undefined ||
+    raw === null ||
+    (typeof raw === "string" && !raw.trim())
+  )
+    return false;
+  const staleMs = parseOkfTimestampMs(raw);
+  if (staleMs === null) return true;
+  const nowMs = now.getTime();
+  return Number.isNaN(nowMs) ? true : nowMs >= staleMs;
+}
 export function validateOkfFrontmatter(content: string): FrontmatterValidation {
-  const ls = content.split(/\r?\n/u);
-  if (ls[0] !== "---")
+  const clean = content.startsWith("\ufeff") ? content.slice(1) : content;
+  const ls = clean.split(/\r?\n/u);
+  if (ls[0]?.trimEnd() !== "---")
     return mkInvalid(
       "missing_opening_delimiter",
       "File must begin with `---`.",
       1,
     );
-  const close = ls.indexOf("---", 1);
+  const close = ls.findIndex((l, i) => i > 0 && l.trimEnd() === "---");
   if (close === -1)
     return mkInvalid(
       "missing_closing_delimiter",
       "Opening front matter has no closing `---` delimiter.",
     );
+  const rawBlock = ls.slice(1, close).join("\n");
+  if (Buffer.byteLength(rawBlock, "utf8") > MAX_FRONTMATTER_BYTES)
+    return mkInvalid(
+      "frontmatter_too_large",
+      `Front matter exceeds ${MAX_FRONTMATTER_BYTES} bytes.`,
+    );
   let f: unknown;
   try {
-    f = parseYamlFast(ls.slice(1, close).join("\n"), true);
+    f = parseYamlFast(rawBlock, true);
   } catch (e) {
     return mkInvalid("invalid_yaml", errMsg(e));
   }
@@ -254,6 +703,11 @@ export function validateOkfFrontmatter(content: string): FrontmatterValidation {
       "tags",
       (v) => !Array.isArray(v) || v.some((t) => !isNonEmpty(t)),
       "Field `tags` must be a YAML list of non-empty strings.",
+    ],
+    [
+      "aliases",
+      (v) => !Array.isArray(v) || v.some((a) => !isNonEmpty(a)),
+      "Field `aliases` must be a YAML list of non-empty strings.",
     ],
     [
       "generated",
@@ -331,7 +785,7 @@ export async function repairPersistedFile(
 }
 export function splitFrontmatter(c: string): { block?: string; body: string } {
   const m = FM_BLOCK.exec(c);
-  return m ? { block: m[1], body: c.slice(m[0].length) } : { body: c };
+  return m ? { block: m[1] ?? "", body: c.slice(m[0].length) } : { body: c };
 }
 export const parseFrontmatterFields = (c: string) =>
   parseFrontmatterBlock(splitFrontmatter(c).block);
@@ -346,7 +800,7 @@ function replaceBlock(c: string, key: string, repl: readonly string[]): string {
   const { block, body } = splitFrontmatter(c);
   if (block === undefined)
     return repl.length ? `---\n${repl.join("\n")}\n---\n\n${c}` : c;
-  const ls = block.split("\n");
+  const ls = block ? block.split(/\r?\n/u) : [];
   const start = ls.findIndex((l) =>
     new RegExp(
       `^${key.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\s*:`,
@@ -406,6 +860,300 @@ export const setOkfVerified = (
 ) => setList(c, "verified", e);
 export const removeFrontmatterField = (c: string, k: string) =>
   replaceBlock(c, k, []);
+export function stampHumanVerification(
+  markdown: string,
+  humanId: string,
+  at?: string,
+): string {
+  if (typeof humanId !== "string" || CTRL_CHAR_RE.test(humanId))
+    throw new Error(`Invalid human verification actor: ${String(humanId)}`);
+  const trimmed = humanId.trim();
+  if (!trimmed) throw new Error("Human verification actor cannot be empty.");
+  if (trimmed.includes(":") && !trimmed.startsWith("human:"))
+    throw new Error(
+      `Human verification actor must use 'human:<id>' namespace, got ${trimmed}.`,
+    );
+  const cleanId = (
+    trimmed.startsWith("human:") ? trimmed.slice(6) : trimmed
+  ).trim();
+  if (!cleanId || !HUMAN_ID_RE.test(cleanId))
+    throw new Error(`Invalid human verification actor ID: ${cleanId}`);
+  const actor = `human:${cleanId}`;
+  const timestamp =
+    at === undefined
+      ? new Date().toISOString().replace(/\.\d{3}Z$/u, "Z")
+      : at.trim();
+  if (CTRL_CHAR_RE.test(timestamp) || parseOkfTimestampMs(timestamp) === null)
+    throw new Error(`Invalid ISO-8601 verification timestamp: ${timestamp}`);
+  const { block } = splitFrontmatter(markdown);
+  if (block === undefined)
+    throw new Error(
+      "Cannot stamp human verification on document without valid YAML frontmatter.",
+    );
+  const parsed = parseYamlFast(block, true);
+  if (!isRecord(parsed)) throw new Error("Frontmatter must be a YAML mapping.");
+  const existing = asRecArr(parsed.verified);
+  let matched = false;
+  const next = existing.map((entry) => {
+    const copy = { ...entry };
+    if (typeof copy.by === "string" && copy.by.trim() === actor) {
+      copy.by = actor;
+      copy.at = timestamp;
+      matched = true;
+    }
+    return copy;
+  });
+  if (!matched) next.push({ by: actor, at: timestamp });
+  return setOkfVerified(markdown, next);
+}
+export function bumpGeneratedAt(markdown: string, at?: string): string {
+  const { block } = splitFrontmatter(markdown);
+  if (block === undefined) return markdown;
+  const fm = parseFrontmatterBlock(block) ?? {};
+  let ts: string;
+  if (at !== undefined) {
+    const clean = at.trim();
+    if (CTRL_CHAR_RE.test(clean) || parseOkfTimestampMs(clean) === null)
+      throw new Error(`Invalid ISO-8601 timestamp for generated.at: ${at}`);
+    ts = clean;
+  } else {
+    const verSecs = new Set<number>();
+    for (const e of asRecArr(fm.verified)) {
+      const ms = parseOkfTimestampMs(e.at);
+      if (ms !== null) verSecs.add(Math.floor(ms / 1000));
+    }
+    let sec = Math.floor(Date.now() / 1000);
+    while (verSecs.has(sec)) sec += 1;
+    ts = new Date(sec * 1000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+  }
+  const gen = isRecord(fm.generated) ? fm.generated : undefined;
+  const by = gen && isNonEmpty(gen.by) ? gen.by.trim() : "process:okf-update";
+  const extraKeys = gen
+    ? Object.keys(gen).filter((k) => k !== "by" && k !== "at")
+    : [];
+  if (extraKeys.length === 0) return setGeneratedEvent(markdown, by, ts);
+  return setVal(markdown, "generated", { ...gen, by, at: ts });
+}
+function resolveRelPosixChecked(baseDir: string, rel: string): string | null {
+  const segs = [
+    ...(baseDir ? baseDir.split("/").filter(Boolean) : []),
+    ...rel.split("/"),
+  ];
+  const out: string[] = [];
+  for (const s of segs) {
+    if (!s || s === ".") continue;
+    if (s === "..") {
+      if (!out.length) return null;
+      out.pop();
+    } else {
+      out.push(s);
+    }
+  }
+  return out.join("/");
+}
+export function resolveOkfPath(
+  rawPath: string,
+  pagePath: string,
+  isV03 = true,
+  existingPaths?: ReadonlySet<string>,
+): string | null {
+  if (typeof rawPath !== "string") return null;
+  const raw = rawPath.trim();
+  if (!raw || PATH_SCHEME_RE.test(raw) || raw.startsWith("//")) return null;
+  const noFrag = raw.split("#", 1)[0]?.split("?", 1)[0] ?? "";
+  const clean = decodeSafe(noFrag).replaceAll("\\", "/");
+  const normPage = normRel(pagePath);
+  if (!clean) return normPage;
+  if (clean.startsWith("/")) return resolveRelPosixChecked("", clean.slice(1));
+  const pageDir = px.dirname(`/${normPage}`).replace(/^\/+/u, "");
+  const fromDir = resolveRelPosixChecked(pageDir, clean);
+  if (existingPaths) {
+    if (fromDir !== null && existingPaths.has(fromDir)) return fromDir;
+    if (!isV03) {
+      const fromRoot = resolveRelPosixChecked("", clean);
+      if (fromRoot !== null && existingPaths.has(fromRoot)) return fromRoot;
+    }
+    return fromDir;
+  }
+  if (!isV03 && !clean.startsWith("./") && !clean.startsWith("../")) {
+    return resolveRelPosixChecked("", clean);
+  }
+  return fromDir;
+}
+export function prependOkfLogEntry(
+  existingLog: string,
+  operation: string,
+  summary: string,
+  date?: string,
+): string {
+  const op = operation.trim();
+  const sum = summary.replace(/\r?\n/gu, " ").trim();
+  const entryLine = op
+    ? sum
+      ? `- **${op}** | ${sum}`
+      : `- **${op}**`
+    : sum
+      ? `- ${sum}`
+      : "";
+  const day = (date ?? new Date().toISOString().slice(0, 10)).trim();
+  const dm = ISO_DATE.exec(day);
+  if (!dm || !okDate(+dm[1]!, +dm[2]!, +dm[3]!))
+    throw new Error(`Invalid ISO date for log entry: ${day}`);
+  const noBom = existingLog.startsWith("\ufeff")
+    ? existingLog.slice(1)
+    : existingLog;
+  const nl = noBom.includes("\r\n") ? "\r\n" : "\n";
+  const workText = splitFrontmatter(noBom).body;
+  if (!entryLine) return workText;
+  if (!workText.trim())
+    return `# Activity Log${nl}${nl}## ${day}${nl}${entryLine}${nl}`;
+  const lines = workText.split(/\r?\n/u);
+  const todayHeading = `## ${day}`;
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+  let insertIdx: number | null = null;
+  let firstNonDateH2: number | null = null;
+  let sawAnyDateH2 = false;
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!;
+    if (fenceChar === null) {
+      const fm = LOG_OPEN_FENCE.exec(line);
+      if (fm) {
+        const marker = fm[1]!;
+        const info = fm[2] ?? "";
+        if (!(marker[0] === "`" && info.includes("`"))) {
+          fenceChar = marker[0]!;
+          fenceLen = marker.length;
+          continue;
+        }
+      }
+    } else {
+      const strippedL = line.replace(/^[ \t]+/u, "");
+      const indentLen = line.length - strippedL.length;
+      const strippedAll = strippedL.replace(/[ \t]+$/u, "");
+      if (
+        indentLen <= 3 &&
+        strippedAll.length >= fenceLen &&
+        [...strippedAll].every((c) => c === fenceChar)
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const h2 = LOG_H2.exec(line);
+    if (!h2) continue;
+    const rest = h2[1]!
+      .trim()
+      .replace(/[ \t]+#+[ \t]*$/u, "")
+      .trim();
+    if (rest === day) {
+      let at = idx + 1;
+      if (
+        at < lines.length &&
+        !lines[at]!.trim() &&
+        at + 1 < lines.length &&
+        lines[at + 1]!.trim() &&
+        !LOG_H2.test(lines[at + 1]!)
+      ) {
+        at += 1;
+      }
+      lines.splice(at, 0, entryLine);
+      return `${lines.join(nl).replace(/(?:\r?\n)+$/u, "")}${nl}`;
+    }
+    const hd = LOG_DATE_HEADING.exec(rest);
+    if (hd) {
+      const headingDate = hd[1] ?? hd[2]!;
+      const hdm = ISO_DATE.exec(headingDate);
+      if (!hdm || !okDate(+hdm[1]!, +hdm[2]!, +hdm[3]!)) {
+        if (firstNonDateH2 === null) firstNonDateH2 = idx;
+        continue;
+      }
+      sawAnyDateH2 = true;
+      if (headingDate <= day && insertIdx === null) {
+        insertIdx = idx;
+        break;
+      }
+    } else if (firstNonDateH2 === null) {
+      firstNonDateH2 = idx;
+    }
+  }
+  if (insertIdx === null && !sawAnyDateH2) insertIdx = firstNonDateH2;
+  if (insertIdx !== null) {
+    const block = [todayHeading, entryLine, ""];
+    if (insertIdx > 0 && lines[insertIdx - 1]!.trim()) block.unshift("");
+    lines.splice(insertIdx, 0, ...block);
+    return `${lines.join(nl).replace(/(?:\r?\n)+$/u, "")}${nl}`;
+  }
+  const base = workText.replace(/(?:\r?\n)+$/u, "");
+  return `${base}${nl}${nl}${todayHeading}${nl}${entryLine}${nl}`;
+}
+function deriveUniqueSourceId(
+  resource: string,
+  usedIds: Set<string>,
+  index: number,
+): string {
+  let cleaned = resource.trim();
+  if (cleaned.startsWith("[[") && cleaned.endsWith("]]"))
+    cleaned = cleaned.slice(2, -2).split("|", 1)[0]!.trim();
+  cleaned = cleaned
+    .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//u, "")
+    .split("?", 1)[0]!
+    .split("#", 1)[0]!
+    .replace(/\/+$/u, "");
+  const parts = cleaned.split("/").filter(Boolean);
+  const rawCand = (parts[parts.length - 1] ?? `src-${index + 1}`).replace(
+    /\.(?:md|pptx|pdf|docx|xlsx|html|mhtml|txt|json|yaml|yml|csv)$/iu,
+    "",
+  );
+  let slug = rawCand
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  if (!slug || /^\d/u.test(slug) || YAML_RESERVED_SLUGS.has(slug))
+    slug = slug ? `src-${slug}` : `src-${index + 1}`;
+  slug = slug.slice(0, 32).replace(/-+$/u, "") || `src-${index + 1}`;
+  const base = slug;
+  let counter = 2;
+  while (usedIds.has(slug)) {
+    slug = `${base}-${counter}`;
+    counter += 1;
+  }
+  usedIds.add(slug);
+  return slug;
+}
+export function migrateLegacySourcesInFrontmatter(
+  markdown: string,
+): FrontmatterRepair {
+  const { block } = splitFrontmatter(markdown);
+  if (block === undefined) return { changed: false, content: markdown };
+  const fm = parseFrontmatterBlock(block);
+  if (!fm || !Array.isArray(fm.sources))
+    return { changed: false, content: markdown };
+  const hasLegacy = fm.sources.some(
+    (item) => typeof item === "string" && item.trim() !== "",
+  );
+  if (!hasLegacy) return { changed: false, content: markdown };
+  const usedIds = new Set<string>();
+  for (const item of fm.sources) {
+    if (isRecord(item) && isNonEmpty(item.id)) usedIds.add(item.id.trim());
+  }
+  const migrated: Record<string, unknown>[] = [];
+  fm.sources.forEach((item, idx) => {
+    if (typeof item === "string") {
+      const res = item.trim();
+      if (!res) return;
+      migrated.push({
+        id: deriveUniqueSourceId(res, usedIds, idx),
+        resource: res,
+      });
+    } else if (isRecord(item)) {
+      migrated.push({ ...item });
+    }
+  });
+  const next = setOkfSources(markdown, migrated);
+  return { changed: next !== markdown, content: next };
+}
 export function deriveMinimalFrontmatter(
   body: string,
   fp: string,
@@ -420,7 +1168,7 @@ export function deriveMinimalFrontmatter(
   };
 }
 export const renderFrontmatter = (f: Derived, o: { generated: boolean }) =>
-  `---\ntype: ${JSON.stringify(f.type)}\ntitle: ${JSON.stringify(f.title)}${o.generated ? `\n${OPENWIKI_GENERATED_FIELD}: true` : ""}\n---\n\n`;
+  `---\ntype: ${JSON.stringify(f.type)}\ntitle: ${JSON.stringify(f.title)}${o.generated ? `\n${OKF_GENERATED_FIELD}: true` : ""}\n---\n\n`;
 export const normalizeConceptContent = (
   c: string,
   p: string,
@@ -445,7 +1193,7 @@ export function repairOkfFrontmatter(
   if (noType)
     r = setVal(
       setFrontmatterField(r, "type", d.type),
-      OPENWIKI_GENERATED_FIELD,
+      OKF_GENERATED_FIELD,
       true,
     );
   if ((noType && !has(f, "title")) || (has(f, "title") && !isNonEmpty(f.title)))
@@ -466,6 +1214,12 @@ export function repairOkfFrontmatter(
     r = tags.length
       ? setVal(r, "tags", tags)
       : removeFrontmatterField(r, "tags");
+  }
+  if (has(f, "aliases")) {
+    const aliases = readAliases(f.aliases);
+    r = aliases.length
+      ? setVal(r, "aliases", aliases)
+      : removeFrontmatterField(r, "aliases");
   }
   if (has(f, "verified"))
     r = setOkfVerified(r, asRecArr(f.verified).filter(isActor));
@@ -583,8 +1337,7 @@ export async function synchronizeWikiIndexes(
         d,
       ]);
       const rel = px.relative(root, fp);
-      if (f?.[OPENWIKI_GENERATED_FIELD] === true)
-        report.generatedPages.push(rel);
+      if (f?.[OKF_GENERATED_FIELD] === true) report.generatedPages.push(rel);
       if (d === undefined) report.missingDescriptionPages.push(rel);
     }
     const idx = px.join(dir.path, INDEX_FILE);
@@ -713,7 +1466,7 @@ export async function synchronizeClaimsVerification(
   o: SynchronizeClaimsVerificationOptions = {},
 ): Promise<ClaimsVerificationChanges> {
   const excl = o.excludedPages ?? new Set<string>();
-  const re = o.managedActorPattern ?? /^(?:okf-kb|openwiki)\//u;
+  const re = o.managedActorPattern ?? /^okf-kb\//u;
   const changes = new Map<string, string>();
   for (const p of await store.discoverPages()) {
     if (excl.has(p)) continue;

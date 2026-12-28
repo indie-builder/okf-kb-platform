@@ -2,6 +2,7 @@ import { Check, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { runFactSweep } from "@/api";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { DialogClose } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import type { ApiConfig, FactSweepResponse, OkfPageSummary } from "@/types";
@@ -28,6 +29,7 @@ const SUMMARY: Q.FieldSpec[] = [
 export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
   const { config, kbId, pages, onNotify, onOpenChange } = p;
   const [form, setForm] = useState<Record<string, string>>({});
+  const [replaceWithLink, setReplaceWithLink] = useState(false);
   const [phase, runBusy] = Q.useBusy(onNotify);
   const [preview, setPreview] = useState<FactSweepResponse | null>(null);
   const busy = phase !== null;
@@ -57,6 +59,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
           staleClaim,
           newFact,
           applyAsProposals: apply,
+          ...(replaceWithLink ? { replaceRestatementsWithLink: true } : {}),
           ...(summary ? { summary } : {}),
         });
         if (!apply) return setPreview(res);
@@ -67,6 +70,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
         );
         setPreview(null);
         setForm({});
+        setReplaceWithLink(false);
         onOpenChange(false);
       },
       apply ? "提交审批提案失败" : "预览事实纠偏失败",
@@ -174,6 +178,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
         onOpenChange(false);
         setPreview(null);
         setForm({});
+        setReplaceWithLink(false);
       }}
       title="事实纠偏（三态传播）"
       desc="指定权威文档并替换过时表述，自动区分权威页更新、关联页重构与历史记录保留。"
@@ -202,6 +207,17 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
           {Q.fields(CLAIMS, form, setField, busy)}
         </div>
         {Q.fields(SUMMARY, form, setField, busy)}
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+          <Checkbox
+            checked={replaceWithLink}
+            disabled={busy}
+            onCheckedChange={(checked) => {
+              setReplaceWithLink(Boolean(checked));
+              setPreview(null);
+            }}
+          />
+          <span>将冗余复述自动替换为权威页相对链接</span>
+        </label>
         {preview && renderPreview(preview)}
         <div className="mt-1 flex items-center justify-between gap-2 border-t border-slate-200 pt-3">
           <Button

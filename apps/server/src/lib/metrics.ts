@@ -11,8 +11,7 @@ const PROM_SPECS = [
   "compile_job_latency_p50_ms|gauge|P50 compile job duration in milliseconds.",
   "compile_job_latency_p95_ms|gauge|P95 compile job duration in milliseconds.",
   "search_requests_total|counter|Total search requests by mode.",
-  "search_hybrid_used_total|counter|Total search requests that used hybrid retrieval.",
-  "search_reranked_total|counter|Total search requests that ran reranking.",
+  "search_graph_expanded_total|counter|Total search requests that ran epistemic graph expansion.",
   "usage_tokens_total|counter|Total metered tokens by kind.",
 ] as const;
 
@@ -25,7 +24,7 @@ type RouteCounts = {
 type RouteBucket = RouteCounts & { latencies: number[] };
 type RouteMetricSummary = RouteCounts & { p50Ms: number; p95Ms: number };
 
-export type SearchMetricMode = "bm25" | "exact" | "hybrid";
+export type SearchMetricMode = "graph" | "bm25" | "exact";
 
 export interface MetricsSnapshot {
   event: "metrics_snapshot";
@@ -39,9 +38,8 @@ export interface MetricsSnapshot {
     p95Ms: number;
   };
   search: {
-    byMode: Record<SearchMetricMode, number>;
-    hybridUsed: number;
-    reranked: number;
+    byMode: Record<string, number>;
+    graphExpanded: number;
   };
   tokens: Record<string, number>;
 }
@@ -55,12 +53,8 @@ export class MetricsRegistry {
     latencies: [] as number[],
   };
   private readonly search = {
-    byMode: { bm25: 0, exact: 0, hybrid: 0 } as Record<
-      SearchMetricMode,
-      number
-    >,
-    hybridUsed: 0,
-    reranked: 0,
+    byMode: { graph: 0, bm25: 0, exact: 0 } as Record<string, number>,
+    graphExpanded: 0,
   };
   private readonly tokensByKind = new Map<string, number>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -96,10 +90,10 @@ export class MetricsRegistry {
     pushBounded(this.jobs.latencies, durationMs);
   }
 
-  recordSearch(mode: SearchMetricMode, hybridUsed: boolean, reranked: boolean) {
-    this.search.byMode[mode] += 1;
-    if (hybridUsed) this.search.hybridUsed += 1;
-    if (reranked) this.search.reranked += 1;
+  recordSearch(mode: string, graphExpanded = false) {
+    const key = mode.trim().toLowerCase() || "bm25";
+    this.search.byMode[key] = (this.search.byMode[key] ?? 0) + 1;
+    if (graphExpanded) this.search.graphExpanded += 1;
   }
 
   recordTokens(kind: string, tokens: number) {
@@ -162,8 +156,7 @@ export class MetricsRegistry {
       s.jobs.p50Ms,
       s.jobs.p95Ms,
       byKey("okf_search_requests_total", "mode", s.search.byMode),
-      s.search.hybridUsed,
-      s.search.reranked,
+      s.search.graphExpanded,
       byKey("okf_usage_tokens_total", "kind", s.tokens),
     ];
     const lines = PROM_SPECS.flatMap((spec, i) => {

@@ -115,8 +115,8 @@ Knowledge Bases | OKF v0.3 knowledge bases
 OKF Pages | Git-versioned OKF pages, history, diff, rollback, graph, claims & export
 Sources & Compile | Document/Git/URL/Feishu/Notion ingestion and async agentic compilation
 External Sync | Pluggable external platform connectors (GitHub, GitLab, Feishu, Lark & custom plugins) with incremental sync-to-OKF compilation
-Retrieval & Q&A | OKF H2 section BM25 + CJK trigram / hybrid vector + rerank search, exact section read & Claude Agent SDK Q&A
-MCP | Remote Streamable HTTP Model Context Protocol endpoint (21 tools with agent, read, and full profiles, 4 resources, and 5 prompts)
+Retrieval & Q&A | Pure OKF v0.3 H2 section multi-field BM25 + 1-hop typed epistemic graph search, exact section read & Claude Agent SDK Q&A
+MCP | Remote Streamable HTTP Model Context Protocol endpoint (25 tools with agent, read, and full profiles, 4 resources, and 5 prompts)
 `
   .trim()
   .split("\n")
@@ -166,8 +166,8 @@ const SCHEMAS: Record<string, Schema> = {
         "database:#HealthCheckStatus redis:#HealthCheckStatus docreader:#HealthCheckStatus",
       ),
       capabilities: model(
-        "hybridSearch:bool rerank:bool embeddingModel",
-        "hybridSearch rerank",
+        "okfVersion epistemicGraph:bool bm25:bool",
+        "okfVersion epistemicGraph bm25",
       ),
     },
   ),
@@ -212,9 +212,41 @@ const SCHEMAS: Record<string, Schema> = {
       wantedPages: arr(model("target count:int referencedBy:str[]", "*")),
     },
   ),
-  CheckDuplicateResponse: model("kbId hasDuplicates:bool candidates:$", "*", {
-    candidates: arr(model("path title score:num reasons:str[]", "*")),
-  }),
+  CheckDuplicateResponse: model(
+    "kbId createSafety:exists|probable|unknown hasDuplicates:bool hasPotentialDuplicates:bool candidates:$",
+    "*",
+    {
+      candidates: arr(model("path title score:num reasons:str[]", "*")),
+    },
+  ),
+  VerifyPageResponse: model(
+    "kbId page verifiedBy verifiedAt trustTier:unverified|machine-confirmed|human-reviewed commitSha:str?",
+    "*",
+  ),
+  MigrateOkfV03Response: model(
+    "kbId dryRun:bool migratedPages:str[] portableLinksConverted:int0 warnings:str[] commitSha:str?",
+    "*",
+  ),
+  SharePatternResponse: model(
+    "sourceKbId sourcePage targetKbId targetPath dryRun:bool blocked:bool findings:str[] replacementsApplied:int0 sanitizedMarkdown commitSha:str?",
+    "sourceKbId sourcePage dryRun blocked findings replacementsApplied sanitizedMarkdown",
+  ),
+  PullPatternsResponse: model(
+    "targetKbId sourceKbId dryRun:bool pulled:str[] skippedDuplicates:$ blocked:$ commitSha:str?",
+    "targetKbId sourceKbId dryRun pulled skippedDuplicates blocked",
+    {
+      skippedDuplicates: arr(model("page reason", "*")),
+      blocked: arr(model("page findings:str[]", "*")),
+    },
+  ),
+  SearchEpistemicAlert: model(
+    "type:supersedes|contradicts source related relatedTitle relatedStatus direction:outbound|inbound",
+    "type source related",
+  ),
+  KbSearchResponse: model(
+    "results:obj[] total:int0 expandHops:int0 epistemicAlerts:#SearchEpistemicAlert[]",
+    "results total",
+  ),
   ImportOkfBundleResponse: model(
     "kbId mode:merge|replace importedFiles:int0 removedFiles:int0 pageCount:int0 sectionCount:int0 commitSha:str?",
     "*",
@@ -289,8 +321,11 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     qp("from", STR, true),
     qp("to", { type: "string", default: "HEAD" }),
   ],
+  "POST /api/v1/kbs/{kbId}/pages/verify": body(
+    "page path humanId note commitMessage",
+  ),
   "POST /api/v1/kbs/{kbId}/pages/check-duplicate": body(
-    "path title markdown threshold:$ limit:$",
+    "path title markdown aliases:str[] threshold:$ limit:$",
     "title markdown",
     {
       threshold: { type: "number", minimum: 0, maximum: 1 },
@@ -302,8 +337,22 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     "fromPath toPath",
   ),
   "POST /api/v1/kbs/{kbId}/facts/sweep": body(
-    "targetPath staleClaim newFact applyAsProposals:bool summary",
+    "targetPath staleClaim newFact applyAsProposals:bool replaceRestatementsWithLink:bool summary",
     "targetPath staleClaim newFact",
+  ),
+  "POST /api/v1/kbs/{kbId}/migrate-v03": body(
+    "dryRun:bool portableLinks:bool commitMessage",
+    undefined,
+    undefined,
+    false,
+  ),
+  "POST /api/v1/kbs/{kbId}/patterns/share": body(
+    "page targetKbId targetPath entityReplacements:obj* customDenylist:str[] allowedDomains:str[] dryRun:bool",
+    "page",
+  ),
+  "POST /api/v1/kbs/{kbId}/patterns/pull": body(
+    "sourceKbId prefix dryRun:bool overwrite:bool",
+    "sourceKbId",
   ),
   "POST /api/v1/kbs/{kbId}/import/okf": body(
     "files:$ mode:$ commitMessage",
@@ -359,20 +408,18 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
   "POST /api/v1/kbs/{kbId}/reindex": {
     responses: {
       "200": jsonResp(
-        "Reindex & embedding backfill summary",
-        model(
-          "kbId pageCount:int sectionCount:int sourceChunkCount:int embeddingCount:int hybridEnabled:bool rerankEnabled:bool embeddingModel",
-          "kbId pageCount sectionCount sourceChunkCount embeddingCount hybridEnabled rerankEnabled",
-        ),
+        "OKF section reindex summary",
+        model("kbId pageCount:int sectionCount:int", "*"),
       ),
     },
   },
   "POST /api/v1/search": body(
-    "kbId kbIds:str[] workspaceId query paths:str[] limit:$ mode:$",
+    "kbId kbIds:str[] workspaceId query paths:str[] limit:$ mode:$ expandHops:$ includeRaw:bool",
     "query",
     {
       limit: int({ minimum: 1, maximum: 20 }),
-      mode: enm("bm25 exact hybrid", { default: "bm25" }),
+      mode: enm("graph bm25 exact", { default: "graph" }),
+      expandHops: int({ minimum: 0, maximum: 1 }),
     },
   ),
   "POST /api/v1/read/batch": body("items:$ maxTokens:$", "items", {
@@ -474,14 +521,17 @@ PUT /api/v1/kbs/{kbId}/pages/content | Upsert OKF page with repair, Git commit, 
 DELETE /api/v1/kbs/{kbId}/pages/content | Delete OKF page | Deleted
 GET /api/v1/kbs/{kbId}/pages/history | Git revision history for KB or page | Revisions
 GET /api/v1/kbs/{kbId}/pages/diff | Unified Git diff between two revisions | Unified diff
-POST /api/v1/kbs/{kbId}/pages/verify | Record human verification event on OKF page (page:write, editor+) | Verified page | 403
+POST /api/v1/kbs/{kbId}/pages/verify | Stamp OKF v0.3 human verification event on page (kb:update, editor+) | 200:#VerifyPageResponse:Verified page stamp | 400,403,404
 POST /api/v1/kbs/{kbId}/pages/claims | Apply grounded claim mutations to OKF page (page:write, editor+) | Updated page claims | 403
-POST /api/v1/kbs/{kbId}/pages/check-duplicate | Pre-write duplicate guard checking candidate page title and Markdown against existing KB pages (kb:read) | 200:#CheckDuplicateResponse:Duplicate check candidates | 400,403
+POST /api/v1/kbs/{kbId}/pages/check-duplicate | Pre-write duplicate guard checking candidate title, aliases, and Markdown against existing KB pages with createSafety (kb:read) | 200:#CheckDuplicateResponse:Duplicate check candidates | 400,403
 POST /api/v1/kbs/{kbId}/pages/rollback | Rollback OKF page to prior Git revision | Rolled back page
 POST /api/v1/kbs/{kbId}/pages/move | Move/rename an OKF page atomically with relative Markdown link rewriting and claims migration (page:write, editor+) | 200:#MoveOkfPageResponse:Page moved and links rewritten | 400,403,404,409
 GET /api/v1/kbs/{kbId}/graph | Knowledge graph nodes and typed epistemic edges | WikiGraph
-GET /api/v1/kbs/{kbId}/lint | Run strict OKF bundle linter returning warnings (DLP, stale verification, Mermaid, broken links, orphans, escaped table pipes) and wantedPages | 200:#OkfBundleLintReport:OKF bundle lint report
+GET /api/v1/kbs/{kbId}/lint | Run strict OKF v0.3 bundle linter returning warnings across all 10 OKF v0.3 lint codes and wantedPages | 200:#OkfBundleLintReport:OKF bundle lint report
 POST /api/v1/kbs/{kbId}/facts/sweep | Plan or apply a tri-state fact sweep across authoritative and restatement pages while preserving historical pages (kb:read for dry-run, page:write for applyAsProposals: true) | 200:#FactSweepResponse:Dry-run fact sweep plan; 201:#FactSweepResponse:Fact sweep applied and proposals created | 400,403
+POST /api/v1/kbs/{kbId}/migrate-v03 | Migrate knowledge base bundle to OKF v0.3 with optional RFC-3986 portable link conversion (kb:update, editor+) | 200:#MigrateOkfV03Response:OKF v0.3 migration result | 400,403,404
+POST /api/v1/kbs/{kbId}/patterns/share | Sanitize and anonymize a pattern page with DLP guard and optionally publish into targetKbId (kb:read on source, kb:update on target when writing) | 200:#SharePatternResponse:Pattern sanitization and share report | 400,403,404,409
+POST /api/v1/kbs/{kbId}/patterns/pull | Pull sanitized, non-blocked, duplicate-safe pattern pages from sourceKbId into this KB (kb:update on target, kb:read on source) | 200:#PullPatternsResponse:Pattern pull report | 400,403,404,422
 GET /api/v1/kbs/{kbId}/export/okf | Export complete OKF v0.3 markdown bundle | OKF bundle files
 POST /api/v1/kbs/{kbId}/import/okf | Import an OKF v0.3 markdown bundle in merge or replace mode with atomic Git commit and full reindex (page:write, editor+) | 200:#ImportOkfBundleResponse:OKF bundle imported and reindexed | 400,403,404,422
 GET /api/v1/kbs/{kbId}/claims | Inspect grounded claims and evidence drift | Claims and grounding issues
@@ -498,11 +548,11 @@ GET /api/v1/kbs/{kbId}/sources/{sourceId}/chunks | List paginated source chunks 
 POST /api/v1/kbs/{kbId}/sources/{sourceId}/sync | Sync data source and run claims drift preflight | Synced source and driftIssues
 DELETE /api/v1/kbs/{kbId}/sources/{sourceId} | Delete data source | Deleted
 POST /api/v1/kbs/{kbId}/compile | Enqueue async OKF wiki compile job (supports resumeJobId checkpoint resume) | 202:Compile job queued
-POST /api/v1/kbs/{kbId}/reindex | Rebuild KB OKF section index and backfill section & source_chunk vector embeddings (editor+) |  | 403,404
+POST /api/v1/kbs/{kbId}/reindex | Rebuild KB OKF H2 section index (editor+) |  | 403,404
 GET /api/v1/kbs/{kbId}/jobs | List compile jobs for KB | Compile jobs
 GET /api/v1/jobs/{jobId} | Get compile job status | Compile job | 404
 @Retrieval & Q&A
-POST /api/v1/search | BM25 + CJK trigram, exact, or hybrid semantic + RRF (+ optional rerank) search over OKF H2 sections | Ranked H2 section hits (with optional hybridUsed and reranked flags)
+POST /api/v1/search | Pure OKF v0.3 multi-field BM25 + 1-hop typed epistemic graph search (graph, bm25, or exact) over OKF H2 sections | 200:#KbSearchResponse:Ranked H2 section hits with graphBoost, viaEdges, trustTier, and epistemicAlerts
 POST /api/v1/read | Read exact H2 sections with optional OKF source & claim provenance | Section content and provenance
 POST /api/v1/read/batch | Batch-read multiple OKF pages/sections with deduplication and maxTokens budget trimming | Token-budgeted batch section items and totals | 400,403,404
 POST /api/v1/context/pack | Assemble progressive L0-L3 token-budgeted OKF context from activeFiles, gitDiff, and/or query | Packed Markdown context with budget stats, matchedPages, neighborPages, citations, and drift warnings | 400,403

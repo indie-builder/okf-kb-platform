@@ -43,11 +43,6 @@ export type HealthReadyResponse = {
   checks: Record<"database" | "redis" | "docreader", HealthCheckStatus> & {
     objectStore?: HealthCheckStatus;
   };
-  capabilities?: {
-    hybridSearch: boolean;
-    rerank: boolean;
-    embeddingModel?: string;
-  };
 };
 const so = (x: unknown) => (typeof x === "string" && x ? x : undefined);
 const normCits = (v: unknown): S.KbCitation[] =>
@@ -295,6 +290,20 @@ export class OkfKbClient {
     this.u("GET", `/api/v1/jobs/${enc(id)}`, "job", S.CompileJobSchema);
   compileKb = (id: string, b: Record<string, unknown> = {}) =>
     this.u("POST", K(id, "/compile"), "job", S.CompileJobSchema, b);
+  verifyPage = (
+    id: string,
+    body: S.VerifyPageInput & { page: string; path?: string },
+  ) =>
+    this.p(K(id, "/pages/verify"), S.VerifyPageResponseSchema, {
+      ...body,
+      path: body.path ?? body.page,
+    });
+  migrateOkfV03 = (id: string, body: S.MigrateOkfV03Input = {}) =>
+    this.p(K(id, "/migrate-v03"), S.MigrateOkfV03ResponseSchema, body);
+  sharePattern = (id: string, body: S.SharePatternInput) =>
+    this.p(K(id, "/patterns/share"), S.SharePatternResponseSchema, body);
+  pullPatterns = (id: string, body: S.PullPatternsInput) =>
+    this.p(K(id, "/patterns/pull"), S.PullPatternsResponseSchema, body);
   getPageContent = (id: string, path: string) =>
     this.g<{
       page: S.OkfPage;

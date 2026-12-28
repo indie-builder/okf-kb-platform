@@ -350,20 +350,6 @@ export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
   throw new ApiClientError(res.status, info.message, info);
 }
 
-export const fetchServerCapabilities = (c: C): Promise<T.ServerCapabilities> =>
-  getHealthReady(c)
-    .then(({ capabilities: cap }): T.ServerCapabilities => ({
-      hybridSearch: Boolean(cap?.hybridSearch),
-      rerank: Boolean(cap?.rerank),
-      ...(typeof cap?.embeddingModel === "string" && cap.embeddingModel
-        ? { embeddingModel: cap.embeddingModel }
-        : {}),
-    }))
-    .catch((): T.ServerCapabilities => ({
-      hybridSearch: false,
-      rerank: false,
-    }));
-
 export const getAuthStatus = (c: C) => get<T.AuthStatus>(c, authP("status"));
 export const setupAdmin = authPost<T.SetupResponse, T.SetupInput>("setup");
 export const login = authPost<T.LoginResponse, T.LoginInput>("login");
@@ -514,9 +500,29 @@ export const savePageContent = (
       ? { "If-Match": `"${b.expectedVersionHash}"` }
       : undefined,
   });
-export const verifyPage = kbPost<T.VerifyPageResponse, { path: S; note?: S }>(
-  "/pages/verify",
-);
+export const verifyPage = (
+  c: C,
+  id: S,
+  b: { page: S; humanId?: S; note?: S; commitMessage?: S },
+) =>
+  post<T.VerifyPageResponse>(
+    c,
+    kbP(id, "/pages/verify"),
+    { ...b, path: b.page },
+    { clear: true },
+  );
+export const migrateOkfV03 = (c: C, id: S, b: T.MigrateOkfV03Input = {}) =>
+  post<T.MigrateOkfV03Response>(c, kbP(id, "/migrate-v03"), b, {
+    clear: !b.dryRun,
+  });
+export const sharePattern = (c: C, id: S, b: T.SharePatternInput) =>
+  post<T.SharePatternResponse>(c, kbP(id, "/patterns/share"), b, {
+    clear: !b.dryRun,
+  });
+export const pullPatterns = (c: C, id: S, b: T.PullPatternsInput) =>
+  post<T.PullPatternsResponse>(c, kbP(id, "/patterns/pull"), b, {
+    clear: !b.dryRun,
+  });
 export const reconcilePageClaims = kbPost<
   T.ReconcilePageClaimsResponse,
   { path: S; operations: T.ClaimOperation[] }
@@ -619,13 +625,17 @@ export const searchKb = (
     kbId,
     limit = 10,
     query,
-    mode,
+    mode = "graph",
+    expandHops,
+    includeRaw,
   }: {
     query: S;
     workspaceId?: S;
     kbId?: S;
     limit?: number;
-    mode: T.KbSearchMode;
+    mode?: T.KbSearchMode;
+    expandHops?: 0 | 1;
+    includeRaw?: boolean;
     signal?: AbortSignal;
   },
 ) =>
@@ -636,6 +646,8 @@ export const searchKb = (
       query,
       mode,
       limit,
+      ...(expandHops !== undefined && { expandHops }),
+      ...(includeRaw !== undefined && { includeRaw }),
       ...(workspaceId && { workspaceId }),
       ...(kbId && { kbId, kbIds: [kbId] }),
     },

@@ -42,7 +42,7 @@ Commands:
   audit      [--workspace <wsId>] [--limit <n>] [--json]
   workspace  list | create <name> | use <wsId> | usage [wsId] | api-key <list|create|revoke>
   api-key    list | create <name> | revoke <keyId>
-  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | lint [kbId] | reindex [kbId] | import <bundleJsonOrDir>
+  kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | lint [kbId] | reindex [kbId] | import <bundleJsonOrDir> | verify <kbId> <page> | migrate-v03 <kbId> | share-pattern <kbId> <page> | pull-patterns <kbId> --from <sourceKbId>
   faq        list | add --question <q> --answer <a> | delete <faqId>
   source     list | sync <sourceId> | chunks <sourceId> | delete <sourceId>
   page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path> | move <fromPath> <toPath>
@@ -51,7 +51,7 @@ Commands:
   verify     --diff [range] [--kb <kbId>] [--files <csv>] [--fail-on-drift] [--prompt] [--json]
   push       <fileOrDir> [--kb <kbId>] [--max-size <size>] [--concurrency <n>] [--dry-run] [--compile]
   compile    [status <jobId> | jobs] [--kb <kbId>] [--mode init|update] [--compiler-mode ...] [--wait]
-  search     <query> [--local <dir>] [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode bm25|exact|hybrid] [--json]
+  search     <query> [--local <dir>] [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode graph|bm25|exact] [--expand-hops 0|1] [--include-raw] [--json]
   read       <page> [--section <anchor>] [--kb <kbId>] [--provenance] [--json]
   context    [query] [--local <dir>] [--kb <kbId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]
   ask        [<question>] [--stdin] [--kb <kbId>] [--max-turns <n>] [--no-stream]

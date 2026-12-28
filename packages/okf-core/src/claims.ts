@@ -31,7 +31,7 @@ const LINE_RE = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/u;
 const SHA_RE = /^[0-9a-f]{64}$/u;
 const CTX = 3;
 const LINE_PRE = "repo-lines-v1:sha256:";
-const MANAGED = ["okf-source-", "openwiki-source-"];
+const MANAGED_SOURCE_PREFIX = "okf-source-";
 export class ClaimsError extends Error {
   override name = "ClaimsError";
 }
@@ -234,10 +234,8 @@ export function parseRepositoryEvidenceResource(
     /^[a-z]:\//iu.test(norm)
   )
     rErr(`Evidence path must remain inside the repository: ${res}`);
-  if (/^(?:\.git|openwiki)(?:\/|$)/iu.test(norm))
-    rErr(
-      `Evidence cannot reference Git metadata or generated wiki output: ${res}`,
-    );
+  if (/^(?:\.git|\.okf-kb)(?:\/|$)/iu.test(norm))
+    rErr(`Evidence cannot reference Git metadata or OKF KB metadata: ${res}`);
   if (frag === undefined) return { path: norm };
   const m = LINE_RE.exec(frag);
   if (!m)
@@ -364,8 +362,7 @@ export async function synchronizeClaimSources(
     );
     const kept = cur.filter(
       (e) =>
-        typeof e.id !== "string" ||
-        !MANAGED.some((x) => (e.id as string).startsWith(x)),
+        typeof e.id !== "string" || !e.id.startsWith(MANAGED_SOURCE_PREFIX),
     );
     const seen = new Set(kept.map((e) => e.resource));
     const next = [
@@ -374,7 +371,7 @@ export async function synchronizeClaimSources(
         .sort(FM.cmp)
         .filter((r) => !seen.has(r))
         .map((resource) => ({
-          id: `okf-source-${FM.sha256(resource).slice(0, 24)}`,
+          id: `${MANAGED_SOURCE_PREFIX}${FM.sha256(resource).slice(0, 24)}`,
           resource,
         })),
     ];

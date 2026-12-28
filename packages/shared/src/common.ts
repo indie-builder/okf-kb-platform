@@ -108,9 +108,7 @@ export const KbFaqListResponseSchema = obj({
   pagination: PaginationMetaSchema,
 });
 export type KbFaqListResponse = I<typeof KbFaqListResponseSchema>;
-export const [USAGE_EVENT_KINDS, UsageEventKindSchema] = E(
-  "compile qa embedding rerank",
-);
+export const [USAGE_EVENT_KINDS, UsageEventKindSchema] = E("compile qa");
 export type UsageEventKind = I<typeof UsageEventKindSchema>;
 export const UsageKindBreakdownSchema = o(
   "count:nni inputTokens:nni outputTokens:nni totalTokens:nni",

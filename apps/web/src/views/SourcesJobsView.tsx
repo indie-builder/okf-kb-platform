@@ -21,6 +21,8 @@ import { KbFactSweepDialog } from "@/components/quality/KbFactSweepDialog";
 import { KbFaqManager } from "@/components/quality/KbFaqManager";
 import { KbFeedbackQueue } from "@/components/quality/KbFeedbackQueue";
 import { KbLintHealth } from "@/components/quality/KbLintHealth";
+import { KbOkfMigrationPanel } from "@/components/quality/KbOkfMigrationPanel";
+import { KbPatternFederationPanel } from "@/components/quality/KbPatternFederationPanel";
 import { KbProposalQueue } from "@/components/quality/KbProposalQueue";
 import * as Ch from "@/components/SourceChunkDrawer";
 import * as H from "@/components/sync/sync-helpers";
@@ -54,6 +56,7 @@ const ExternalSyncPanel = lazy(() =>
 interface SourcesJobsViewProps {
   config: T.ApiConfig;
   kb: T.KnowledgeBase;
+  kbs?: T.KnowledgeBase[];
   section: "sources" | "quality" | "sync" | "jobs";
   focusSync?: boolean;
   highlightFeedbackId?: string | null;
@@ -1833,6 +1836,34 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               pageTitleMap={titleMap}
               onNavigateWiki={(path) => goWiki(path, false)}
               onCreatePage={p.onCreatePageFromLint}
+            />
+            <KbOkfMigrationPanel
+              config={config}
+              kbId={kb.id}
+              canWritePages={canGovern}
+              onNavigateWiki={(path) => goWiki(path, false)}
+              onMigrated={() => {
+                void loadAll();
+                bump("lint");
+                onKbUpdated();
+                onBadgesChanged?.();
+              }}
+              onNotify={onNotify}
+            />
+            <KbPatternFederationPanel
+              config={config}
+              kbId={kb.id}
+              pages={s.pages}
+              kbs={p.kbs ?? []}
+              canWritePages={canGovern}
+              onNavigateWiki={(path) => goWiki(path, false)}
+              onPulled={() => {
+                void loadAll();
+                bump("lint");
+                onKbUpdated();
+                onBadgesChanged?.();
+              }}
+              onNotify={onNotify}
             />
             <KbFeedbackQueue
               {...qBase}

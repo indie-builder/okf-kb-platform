@@ -46,7 +46,12 @@ const CompileBody = z.object({
   sourceIds: z.array(s1).max(200).optional(),
   resumeJobId: s1.optional(),
 });
-const VerifyBody = z.object({ path: str(1000), note: ostr(1000) });
+const VerifyBody = S.VerifyPageInputSchema.extend({
+  page: ostr(1000),
+  path: ostr(1000),
+}).refine((d) => Boolean(d.page || d.path), {
+  message: "Either page or path is required.",
+});
 const ClaimsBody = z.object({
   path: str(1000),
   operations: z.array(S.ClaimOperationSchema).min(1),
@@ -55,6 +60,7 @@ const DupBody = z.object({
   path: ostr(1000),
   title: tstr(500),
   markdown: z.string(),
+  aliases: z.array(s1).max(50).optional(),
   threshold: z.number().min(0).max(1).optional(),
   limit: intMax(50),
 });
@@ -64,6 +70,7 @@ const SweepBody = z.object({
   staleClaim: str(2000),
   newFact: str(2000),
   applyAsProposals: ob,
+  replaceRestatementsWithLink: ob,
   summary: z.string().max(400).optional(),
 });
 const FaqFbBody = z.object({
@@ -199,6 +206,9 @@ export function createKbRoutes(s: KbService) {
     const res = await s.runFactSweep(a, id, d);
     return c.json(res, res.createdProposals.length > 0 ? 201 : 200);
   });
+  oj("/migrate-v03", S.MigrateOkfV03InputSchema, s.migrateOkfV03.bind(s));
+  pj("/patterns/share", S.SharePatternInputSchema, s.sharePattern.bind(s));
+  pj("/patterns/pull", S.PullPatternsInputSchema, s.pullPatterns.bind(s));
   cached("/export/okf", "export", s.exportOkfBundleForKb.bind(s));
   pj("/import/okf", S.ImportOkfBundleInputSchema, s.importOkfBundle.bind(s));
   g("/claims", s.getClaims.bind(s));

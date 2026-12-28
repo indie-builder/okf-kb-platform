@@ -97,7 +97,7 @@ export async function finalizeKbBundle(
       const rep = await okf.lintOkfBundle(fs, { rootPath: "/" });
       lintWarnings = rep.warnings;
       const summary = `${o.logSummary ?? o.commitMessage} — ${rep.pageCount} total page(s), ${lintWarnings.length} lint warning(s)`;
-      await u.appendKbLogEntry(fs, {
+      await u.prependKbLogEntry(fs, {
         at: now,
         action: o.logAction ?? "finalize",
         summary,

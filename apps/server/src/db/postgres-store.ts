@@ -329,7 +329,7 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
       params.push(`%${M.escapeLike(needle)}%`);
       const p = `$${params.length}`;
       scoreParts.push(
-        `(CASE WHEN title ILIKE ${p} ESCAPE '\\' THEN 8 ELSE 0 END + CASE WHEN heading ILIKE ${p} ESCAPE '\\' THEN 6 ELSE 0 END + CASE WHEN description ILIKE ${p} ESCAPE '\\' THEN 4 ELSE 0 END + CASE WHEN identifiers ILIKE ${p} ESCAPE '\\' THEN 3 ELSE 0 END + CASE WHEN prose ILIKE ${p} ESCAPE '\\' THEN 1 ELSE 0 END)`,
+        `(CASE WHEN title ILIKE ${p} ESCAPE '\\' THEN 3 ELSE 0 END + CASE WHEN identifiers ILIKE ${p} ESCAPE '\\' THEN 2.5 ELSE 0 END + CASE WHEN heading ILIKE ${p} ESCAPE '\\' THEN 1.5 ELSE 0 END + CASE WHEN description ILIKE ${p} ESCAPE '\\' THEN 1.5 ELSE 0 END + CASE WHEN prose ILIKE ${p} ESCAPE '\\' THEN 1 ELSE 0 END)`,
       );
       matchParts.push(
         `((title || ' ' || heading || ' ' || description || ' ' || identifiers || ' ' || prose) ILIKE ${p} ESCAPE '\\')`,
@@ -360,7 +360,7 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
         const filters: string[] = [];
         this.appendScope(search, params, filters);
         params.push(
-          `title:(${escaped})^8 OR heading:(${escaped})^6 OR description:(${escaped})^4 OR identifiers:(${escaped})^3 OR prose:(${escaped})`,
+          `title:(${escaped})^3 OR identifiers:(${escaped})^2.5 OR heading:(${escaped})^1.5 OR description:(${escaped})^1.5 OR prose:(${escaped})`,
         );
         const qParam = `$${params.length}`;
         params.push(limit);
@@ -387,8 +387,9 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
       const rows = await this.sqlClient.unsafe<DbRow[]>(
         `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
                 ts_rank_cd(
-                  setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', heading), 'A') ||
-                  setweight(to_tsvector('simple', description), 'B') || setweight(to_tsvector('simple', identifiers), 'C') ||
+                  '{1.0, 1.5, 2.5, 3.0}'::float4[],
+                  setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', identifiers), 'B') ||
+                  setweight(to_tsvector('simple', heading), 'C') || setweight(to_tsvector('simple', description), 'C') ||
                   setweight(to_tsvector('simple', prose), 'D'), plainto_tsquery('simple', $1)
                 ) AS score
          FROM wiki_sections
