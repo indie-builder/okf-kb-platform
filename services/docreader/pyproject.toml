@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "okf-kb-docreader"
 version = "0.1.0"
 description = "Document parsing microservice for OKF-KB Platform"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
@@ -17,7 +17,6 @@ dependencies = [
 
 [project.optional-dependencies]
 parsers = [
-    "pymupdf>=1.24.0",
     "pypdf>=5.0.0",
     "beautifulsoup4>=4.12.0",
     "python-docx>=1.1.0",
@@ -30,6 +29,9 @@ dev = [
     "pytest>=8.0.0",
     "httpx>=0.27.0",
 ]
+
+[tool.uv]
+package = false
 
 [tool.setuptools.packages.find]
 include = ["app*"]

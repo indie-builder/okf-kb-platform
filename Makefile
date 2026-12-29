@@ -54,15 +54,7 @@ dev-web:
 	bun run dev:web
 
 dev-docreader:
-	cd services/docreader && uv run --no-project \
-		--with fastapi \
-		--with uvicorn \
-		--with python-multipart \
-		--with beautifulsoup4 \
-		--with python-docx \
-		--with openpyxl \
-		--with python-pptx \
-		--with pypdf \
+	cd services/docreader && uv run --locked --extra parsers \
 		uvicorn app.main:app --host 0.0.0.0 --port 8090 --reload
 
 dev-portless:

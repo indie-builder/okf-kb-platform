@@ -1,4 +1,5 @@
-FROM python:3.12-slim
+FROM ghcr.io/astral-sh/uv:0.12.15 AS uv
+FROM python:3.14.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -15,8 +16,9 @@ RUN apt-get update \
         tesseract-ocr-chi-sim \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt pyproject.toml ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY --from=uv /uv /usr/local/bin/uv
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --locked --no-cache --no-python-downloads --extra parsers
 
 COPY app ./app
 
@@ -28,4 +30,4 @@ EXPOSE 8090
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=3)"]
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8090}\" --workers \"${DOCREADER_WORKERS:-1}\""]
+CMD ["sh", "-c", "exec .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-8090}\" --workers \"${DOCREADER_WORKERS:-1}\""]

@@ -1,13 +1,11 @@
 import {
-  McpServer,
-  ResourceTemplate,
-} from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import {
   type CallToolResult,
-  ErrorCode,
-  McpError,
-} from "@modelcontextprotocol/sdk/types.js";
+  McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+  ResourceTemplate,
+  WebStandardStreamableHTTPServerTransport,
+} from "@modelcontextprotocol/server";
 import {
   BatchReadItemInputSchema,
   BatchReadRequestSchema,
@@ -71,16 +69,17 @@ async function runResource<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (e) {
-    if (e instanceof McpError) throw e;
+    if (e instanceof ProtocolError) throw e;
     if (!(e instanceof HttpError))
-      throw new McpError(ErrorCode.InternalError, errorMessage(e));
+      throw new ProtocolError(ProtocolErrorCode.InternalError, errorMessage(e));
     const code =
-      e.status === 404
-        ? -32002
-        : e.status >= 400 && e.status < 500
-          ? ErrorCode.InvalidParams
-          : ErrorCode.InternalError;
-    throw new McpError(code, e.message, { code: e.code, status: e.status });
+      e.status >= 400 && e.status < 500
+        ? ProtocolErrorCode.InvalidParams
+        : ProtocolErrorCode.InternalError;
+    throw new ProtocolError(code, e.message, {
+      code: e.code,
+      status: e.status,
+    });
   }
 }
 
@@ -422,7 +421,7 @@ export function createScopedMcpServer(
     };
     server.registerPrompt(
       m[0]!,
-      { title: m[1], description: m[2], argsSchema },
+      { title: m[1], description: m[2], argsSchema: z.object(argsSchema) },
       (a) => buildCtxPrompt(m, a, kb0),
     );
   }
@@ -436,7 +435,7 @@ export function createScopedMcpServer(
       title: "Review Diff Against Knowledge Base",
       description:
         "Review a git diff for architectural drift, contract violations, and stale documentation.",
-      argsSchema: diffArgs,
+      argsSchema: z.object(diffArgs),
     },
     ({ diff, kbId }) => {
       const k = kbOf(kbId);
@@ -462,7 +461,7 @@ export function createScopedMcpServer(
       title: "Distill Session Findings into OKF",
       description:
         "Distill verified engineering findings into OKF knowledge base proposals with duplicate guard, contradiction/fact-sweep check, and DLP hygiene.",
-      argsSchema: distillArgs,
+      argsSchema: z.object(distillArgs),
     },
     (args) => {
       const k = kbOf(args.kbId);

@@ -27,6 +27,8 @@ bun --cwd apps/cli run start -- doctor
 
 Interactive OpenAPI documentation is available at `http://localhost:3100/docs` (spec at `/openapi.json`).
 
+The Docreader uses Python 3.14 and installs dependencies from `services/docreader/uv.lock` in development, CI, and Docker.
+
 ### Portless Named `.localhost` Dev Workflow
 
 The repository ships a root `portless.json` mapping stable `.localhost` hostnames via `portless` (`0.19.0+`):
@@ -61,7 +63,7 @@ PORTLESS=0 bun run dev:portless
 
 ## 2. Docker Compose — Default Single-Process Stack
 
-Both `docker/server.Dockerfile` and `docker/web.Dockerfile` (builder stage) use **`oven/bun:1.5`**. The default compose stack launches ParadeDB (`paradedb/paradedb:latest` with `pg_search` BM25 + `pg_trgm`), Redis 7, Python `docreader`, Bun `server` (`SERVER_ROLE=all`, non-root `bun` user), and Nginx-served Web UI (`:8080`):
+Both `docker/server.Dockerfile` and `docker/web.Dockerfile` (builder stage) use **`oven/bun:1.5.0`**. The default compose stack launches ParadeDB (`paradedb/paradedb:latest` with `pg_search` BM25 + `pg_trgm`), Redis 7.4.12, Python `docreader`, Bun `server` (`SERVER_ROLE=all`, non-root `bun` user), and Nginx-served Web UI (`:8080`):
 
 ```bash
 cp .env.example .env
@@ -270,13 +272,23 @@ okfkb kb import ./kb-backup.json --kb <targetKbId> --mode replace --message "DR 
 3. Extract the `kbs/` archive into `${DATA_DIR}/kbs`.
 4. Run `make migrate`, restart services, and verify `/health/ready` returns HTTP `200` with `"status": "ok"`.
 
+### Move the bundled MinIO bucket to a maintained S3 backend
+
+If you deploy with the `s3` profile, prepare a private bucket on a maintained S3-compatible service and give the API and worker credentials for that bucket. The [MinIO community repository](https://github.com/minio/minio) has been archived.
+
+1. Stop writes from the API and worker. Keep a database backup and a snapshot of the original bucket.
+2. Copy the bucket to the destination, preserving object keys and content types. Compare the inventories and verify object contents before cutover.
+3. Set `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` for the API and worker. Start the application with the `s3` profile disabled and keep traffic paused.
+4. Check `/health/ready`, then retrieve an existing source and exercise ingest and compile on a test knowledge base. Resume traffic after those checks pass.
+5. Stop the old MinIO service and keep its bucket and volume through the rollback window. To roll back after accepting writes, pause writes again and synchronize the destination back before restoring the previous S3 settings.
+
 ## 8. Production Security Checklist
 
 - [ ] Set `AUTH_REQUIRED=true` and replace `API_KEY_SECRET` with a 32+ byte random secret.
 - [ ] Set `DOCREADER_AUTH_TOKEN` on `docreader`, `api`/`server`, and `worker`, and set `METRICS_TOKEN` when exposing `/metrics`.
 - [ ] Configure `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` (or complete `/setup`) and revoke or avoid seeding `DEV_API_KEY` in production environments; issue least-privilege scoped keys (`viewer` / `editor` / `admin`).
 - [ ] Terminate TLS in front of Nginx/API and restrict direct container ports (`postgres`, `redis`, `docreader`) to the internal Docker network.
-- [ ] Keep `docker/server.Dockerfile` (`oven/bun:1.5`) and `services/docreader/Dockerfile` running as non-root users (`bun` / `docreader`).
+- [ ] Keep `docker/server.Dockerfile` (`oven/bun:1.5.0`) and `services/docreader/Dockerfile` running as non-root users (`bun` / `docreader`).
 - [ ] Configure `RATE_LIMIT_RPM`, `WORKSPACE_MONTHLY_TOKEN_QUOTA`, `KB_MAX_PAGES`, and `REDIS_URL` so limits apply consistently across horizontally scaled API replicas.
 - [ ] Enforce `DOCREADER_MAX_UPLOAD_BYTES` appropriate for expected document sizes.
 - [ ] Monitor `GET /health/live`, `GET /health/ready`, `GET /metrics`, structured JSON logs, and `/api/v1/workspaces/:wsId/audit-logs`.

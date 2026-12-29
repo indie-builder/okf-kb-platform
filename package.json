@@ -29,7 +29,7 @@
     "dev:portless": "bun run scripts/dev-portless.ts",
     "dev:portless:server": "portless api.okf-kb bun --cwd apps/server run dev",
     "dev:portless:web": "sh -c 'OKF_API_URL=\"$(portless get api.okf-kb)\" portless okf-kb bun --cwd apps/web run dev'",
-    "dev:portless:docreader": "sh -c 'cd services/docreader && portless docreader.okf-kb sh -c \"exec uv run --no-project --with fastapi --with uvicorn --with python-multipart --with beautifulsoup4 --with python-docx --with openpyxl --with python-pptx --with pypdf uvicorn app.main:app --host \\\"\\${HOST:-127.0.0.1}\\\" --port \\\"\\${PORT:-8090}\\\" --reload\"'",
+    "dev:portless:docreader": "sh -c 'cd services/docreader && portless docreader.okf-kb sh -c \"exec uv run --locked --extra parsers uvicorn app.main:app --host \\\"\\${HOST:-127.0.0.1}\\\" --port \\\"\\${PORT:-8090}\\\" --reload\"'",
     "test": "bun run test:e2e",
     "test:e2e": "bun test tests/e2e",
     "bench": "bun run scripts/bench.ts",
@@ -37,6 +37,6 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   }
 }
