@@ -2,10 +2,9 @@ import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const BYPASS = process.env.PORTLESS === "0" || process.env.PORTLESS === "skip";
-const UV_ARGS =
-  "uv run --no-project --with fastapi --with uvicorn --with python-multipart --with beautifulsoup4 --with python-docx --with openpyxl --with python-pptx --with pypdf uvicorn app.main:app".split(
-    " ",
-  );
+const UV_ARGS = "uv run --locked --extra parsers uvicorn app.main:app".split(
+  " ",
+);
 
 const runPortless = (...args: string[]) =>
   Bun.spawnSync(["portless", ...args], {

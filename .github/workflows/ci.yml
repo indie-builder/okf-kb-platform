@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Bun 1.5.0
         uses: oven-sh/setup-bun@v2
@@ -22,7 +22,9 @@ jobs:
           bun-version: "1.5.0"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.15"
 
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
@@ -47,17 +49,7 @@ jobs:
 
       - name: Test Python docreader service
         working-directory: services/docreader
-        run: |
-          uv run --no-project \
-            --with fastapi \
-            --with httpx \
-            --with python-multipart \
-            --with beautifulsoup4 \
-            --with python-docx \
-            --with openpyxl \
-            --with python-pptx \
-            --with pypdf \
-            python -m unittest discover -s tests -v
+        run: uv run --locked --extra parsers --extra dev python -m unittest discover -s tests -v
 
       - name: Run E2E tests
         run: bun run test:e2e
@@ -66,7 +58,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Validate default Docker Compose topology
         run: docker compose config --quiet

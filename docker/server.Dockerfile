@@ -1,4 +1,4 @@
-FROM oven/bun:1.5 AS builder
+FROM oven/bun:1.5.0 AS builder
 
 WORKDIR /app
 
@@ -6,10 +6,10 @@ COPY package.json bunfig.toml* bun.lock* tsconfig.base.json ./
 COPY packages ./packages
 COPY apps/server ./apps/server
 
-RUN bun install \
+RUN bun install --frozen-lockfile \
     && bun run --filter '@okf-kb/*' --if-present build
 
-FROM oven/bun:1.5 AS runner
+FROM oven/bun:1.5.0 AS runner
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git curl ca-certificates \

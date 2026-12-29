@@ -22,7 +22,7 @@ okf-kb-platform/
 │   └── cli/             # @okf-kb/cli — okfkb CLI & bun compile standalone binary (push, compile, search, read, ask, pull, doctor, audit, mcp)
 ├── services/
 │   └── docreader/       # Python FastAPI + PyMuPDF document parser (PDF, DOCX, XLSX, PPTX, HTML, CSV, Markdown, OCR)
-├── docker/              # Non-root multi-stage oven/bun:1.5 Dockerfiles, Nginx proxy, ParadeDB init SQL
+├── docker/              # Non-root multi-stage Bun Dockerfiles, Nginx proxy, ParadeDB init SQL
 ├── docs/                # Architecture, API/MCP, and deployment guides
 ├── bunfig.toml          # Bun 1.5 workspace formatter, linter, and installer config
 ├── portless.json        # Named .localhost dev routing (okf-kb, api.okf-kb, docreader.okf-kb)

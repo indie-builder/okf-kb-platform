@@ -237,6 +237,8 @@ Stateless Streamable HTTP MCP endpoint compatible with Claude Code, Cursor, Code
 - `read`: registers 4 read-only tools (`kb_context`, `kb_search`, `kb_read`, `kb_read_batch`) + all 4 resources & 5 prompts.
 - `full` (default): registers all 25 tools + all 4 resources & 5 prompts.
 
+The HTTP endpoint and CLI bridge use MCP TypeScript SDK v2 with the 2025-era initialization handshake. When an application resource lookup returns 404, the JSON-RPC error uses `-32602` and includes `error.data.status: 404`.
+
 ### Retrieval & Operations Tools (12)
 
 | Tool                 | Purpose                                                                                                                                                                                                                                   |
