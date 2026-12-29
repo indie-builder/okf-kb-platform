@@ -1,152 +1,98 @@
-import type { KbSearchMode } from "@okf-kb/shared";
-import {
-  CliError,
-  parseCliArgs,
-  parsePositiveInt,
-  printJson,
-} from "../args.js";
-import { OkfKbClient, type SearchPayload } from "../client.js";
-import { loadConfig } from "../config.js";
+import * as S from "@okf-kb/shared";
+import * as A from "../args.js";
+import { createClient } from "../client.js";
 import { searchLocalOkfBundle } from "../local-okf.js";
-
-const SEARCH_USAGE = `Usage: okfkb search <query> [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode bm25|exact|hybrid] [--json]
-
-Searches OKF v0.3 knowledge base H2 sections with BM25 + CJK ranking, exact substring matching, or hybrid semantic retrieval.
-
-Options:
-  --local <dir>        Search a local OKF markdown directory completely offline
-  --kb <kbId>          Filter to knowledge base ID (repeatable; defaults to defaultKbId)
-  --workspace <wsId>   Scope search to workspace ID (ignores defaultKbId unless --kb is set)
-  --path <hint>        Boost results citing source path hint (repeatable)
-  --limit <n>          Maximum number of results (1-20)
-  --mode <mode>        Search mode: bm25 | exact | hybrid (default: bm25)
-  --json               Output raw JSON`;
-
-const SEARCH_MODE_MAP: Record<string, KbSearchMode> = {
-  bm25: "bm25",
-  exact: "exact",
-  hybrid: "hybrid",
+const SEARCH_USAGE = `Usage: okfkb search <query> [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode graph|bm25|exact] [--expand-hops 0|1] [--include-raw] [--json]
+Search OKF v0.3 knowledge base H2 sections with 1-hop epistemic graph, multi-field BM25, or exact retrieval (supports offline --local <dir>).`;
+const MODES: readonly S.KbSearchMode[] = ["graph", "bm25", "exact"];
+const parseExpandHops = (raw: string | undefined): 0 | 1 | undefined => {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "0") return 0;
+  if (trimmed === "1") return 1;
+  throw new A.CliError(`Invalid --expand-hops "${raw}". Expected 0 or 1.`);
 };
-
 export async function searchCommand(argv: readonly string[]): Promise<void> {
-  const parsed = parseCliArgs(argv, {
-    local: { type: "string" },
-    kb: { type: "string", multiple: true },
-    workspace: { type: "string", short: "w" },
-    path: { type: "string", multiple: true, short: "p" },
-    limit: { type: "string", short: "n" },
-    mode: { type: "string", short: "m" },
-    json: { type: "boolean" },
-    help: { type: "boolean", short: "h" },
-  });
-
-  if (parsed.booleans.help) {
-    process.stdout.write(`${SEARCH_USAGE}\n`);
-    return;
-  }
-
-  const query = parsed.positionals.join(" ").trim();
-  if (!query) {
-    throw new CliError(`Missing <query> argument.\n\n${SEARCH_USAGE}`);
-  }
-
-  let mode: KbSearchMode | undefined;
-  if (parsed.strings.mode) {
-    mode = SEARCH_MODE_MAP[parsed.strings.mode.toLowerCase()];
-    if (!mode) {
-      throw new CliError(
-        `Invalid --mode "${parsed.strings.mode}". Expected --mode bm25|exact|hybrid.`,
-      );
-    }
-  }
-
-  const limit = parsed.strings.limit
-    ? parsePositiveInt(parsed.strings.limit, "limit")
-    : undefined;
-  const paths = parsed.multiStrings.path;
-  const localDir = parsed.strings.local?.trim();
-
-  let localMode = mode;
-  if (localDir && mode === "hybrid") {
-    process.stderr.write(
-      "Local offline search does not use remote embeddings; falling back to bm25.\n",
-    );
-    localMode = "bm25";
-  }
-
-  const response = localDir
+  const p = A.parseOrHelp(
+    argv,
+    "local:s kb:m workspace:s:w path:m:p limit:s:n mode:s:m expand-hops:s include-raw:b json:b help:b:h",
+    SEARCH_USAGE,
+  );
+  if (!p) return;
+  const query = p.positionals.join(" ").trim();
+  if (!query)
+    throw new A.CliError(`Missing <query> argument.\n\n${SEARCH_USAGE}`);
+  const mode = A.parseOptEnum(p.strings.mode, MODES, "--mode") ?? "graph";
+  const expandHops = parseExpandHops(p.strings["expand-hops"]);
+  const includeRaw = p.booleans["include-raw"] ? true : undefined;
+  const limit = A.parseOptInt(p.strings.limit, "limit");
+  const paths = p.multiStrings.path?.length ? p.multiStrings.path : undefined;
+  const localDir = p.strings.local?.trim();
+  const res = localDir
     ? await searchLocalOkfBundle(localDir, {
         query,
-        ...(paths && paths.length > 0 ? { paths } : {}),
-        ...(limit !== undefined ? { limit } : {}),
-        ...(localMode ? { mode: localMode } : {}),
+        paths,
+        limit,
+        mode,
+        expandHops,
+        includeRaw,
       })
     : await (async () => {
-        const config = await loadConfig();
-        const explicitKbs = parsed.multiStrings.kb ?? [];
-        const explicitWorkspace = parsed.strings.workspace?.trim();
-        const effectiveKbs =
-          explicitKbs.length > 0
-            ? explicitKbs
-            : !explicitWorkspace && config.defaultKbId
-              ? [config.defaultKbId]
-              : [];
-        const workspaceId = explicitWorkspace || config.workspaceId;
-
-        const payload: SearchPayload = {
+        const { config, client } = await createClient();
+        return client.p("/api/v1/search", S.KbSearchResponseSchema, {
           query,
-          workspaceId,
-          ...(effectiveKbs.length === 1
-            ? { kbId: effectiveKbs[0], kbIds: effectiveKbs }
-            : effectiveKbs.length > 1
-              ? { kbIds: effectiveKbs }
-              : {}),
-          ...(paths && paths.length > 0 ? { paths } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-          ...(mode ? { mode } : {}),
-        };
-
-        const client = new OkfKbClient(config);
-        return client.search(payload);
+          ...A.resolveKbScope(p, config),
+          paths,
+          limit,
+          mode,
+          expandHops,
+          includeRaw,
+        });
       })();
-
-  if (parsed.booleans.json) {
-    printJson(response);
-    return;
-  }
-
-  const hybridBadge = response.hybridUsed
-    ? response.reranked
-      ? " [hybrid+rerank]"
-      : " [hybrid]"
-    : "";
-
-  if (response.results.length === 0) {
-    process.stdout.write(
-      `No matching sections found for "${query}"${hybridBadge}.\n`,
-    );
-    return;
-  }
-
-  process.stdout.write(
-    `Found ${response.total} result(s) (showing ${response.results.length})${hybridBadge}:\n\n`,
+  if (p.booleans.json) return A.printJson(res);
+  const hopsTag = res.expandHops !== undefined ? ` hops=${res.expandHops}` : "";
+  const badge = ` [${mode}${hopsTag}]`;
+  if (!res.results.length)
+    return A.out(`No matching sections found for "${query}"${badge}.`);
+  A.out(
+    `Found ${res.total} result(s) (showing ${res.results.length})${badge}:\n`,
   );
-
-  for (let i = 0; i < response.results.length; i += 1) {
-    const hit = response.results[i];
-    const ref = `${hit.page}#${hit.section}`;
-    const kbLabel = hit.kbName ? `${hit.kbName} (${hit.kbId})` : hit.kbId;
-    const excerpt = hit.content.replace(/\s+/gu, " ").trim().slice(0, 260);
-    const lines = [
-      `${i + 1}. ${ref}  [score: ${hit.score.toFixed(3)}]  [kb: ${kbLabel}]`,
-      `   ${hit.title}${hit.heading ? ` > ${hit.heading}` : ""}`,
-      ...(excerpt
-        ? [`   ${excerpt}${hit.content.length > 260 ? "..." : ""}`]
-        : []),
-      ...(hit.sources && hit.sources.length > 0
-        ? [`   sources: ${hit.sources.join(", ")}`]
-        : []),
-    ];
-    process.stdout.write(`${lines.join("\n")}\n\n`);
+  if (res.epistemicAlerts?.length) {
+    A.out("Epistemic Alerts:");
+    for (const a of res.epistemicAlerts) {
+      const relInfo = a.relatedTitle
+        ? `${a.related} (${a.relatedTitle}${a.relatedStatus ? `, ${a.relatedStatus}` : ""})`
+        : a.related;
+      A.out(
+        `  [${a.type.toUpperCase()}] ${a.source} ${a.direction === "inbound" ? "<-" : "->"} ${relInfo}`,
+      );
+    }
+    A.out("");
   }
+  res.results.forEach((h, i) => {
+    const excerpt = h.content.replace(/\s+/gu, " ").trim().slice(0, 260);
+    const flags = [
+      h.trustTier && `trust: ${h.trustTier}`,
+      h.isStale && "stale",
+      h.status && h.status !== "stable" && `status: ${h.status}`,
+      h.graphBoost !== undefined &&
+        h.graphBoost > 0 &&
+        `graph +${h.graphBoost.toFixed(3)}`,
+      h.untrusted && "UNTRUSTED",
+    ]
+      .filter(Boolean)
+      .map((f) => `[${f}]`)
+      .join(" ");
+    const viaLine = h.viaEdges?.length
+      ? `   via: ${h.viaEdges.map((e) => `${e.type.toUpperCase()}(${e.direction}) <- ${e.from}`).join("; ")}`
+      : false;
+    A.outLines(
+      `${i + 1}. ${h.page}#${h.section}  [score: ${h.score.toFixed(3)}]  [kb: ${h.kbName ? `${h.kbName} (${h.kbId})` : h.kbId}]${flags ? `  ${flags}` : ""}`,
+      `   ${h.title}${h.heading ? ` > ${h.heading}` : ""}`,
+      viaLine,
+      excerpt && `   ${excerpt}${h.content.length > 260 ? "..." : ""}`,
+      h.sources?.length ? `   sources: ${h.sources.join(", ")}` : false,
+      "",
+    );
+  });
 }

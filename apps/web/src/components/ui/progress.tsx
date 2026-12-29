@@ -8,64 +8,43 @@ import {
 import type * as React from "react";
 import { cn } from "@/lib/utils";
 
-type ProgressProps = Omit<
-  React.ComponentProps<typeof UiProgress>,
+type P<T extends React.ElementType> = Omit<
+  React.ComponentProps<T>,
   "className"
-> & {
-  className?: string;
-};
+> & { className?: string };
 
-function Progress({ className, ...props }: ProgressProps) {
-  return (
-    <UiProgress
-      className={cn("flex w-full flex-col gap-1", className)}
-      {...props}
-    />
-  );
-}
+export const ProgressLabel = UiProgressLabel;
+export const ProgressValue = UiProgressValue;
 
-type ProgressTrackProps = Omit<
-  React.ComponentProps<typeof UiProgressTrack>,
-  "className"
-> & {
-  className?: string;
-};
+export const Progress = ({ className, ...props }: P<typeof UiProgress>) => (
+  <UiProgress
+    className={cn("flex w-full flex-col gap-1", className)}
+    {...props}
+  />
+);
 
-function ProgressTrack({ className, ...props }: ProgressTrackProps) {
-  return (
-    <UiProgressTrack
-      className={cn(
-        "h-1.5 w-full overflow-hidden rounded-full bg-border",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+export const ProgressTrack = ({
+  className,
+  ...props
+}: P<typeof UiProgressTrack>) => (
+  <UiProgressTrack
+    className={cn(
+      "h-1.5 w-full overflow-hidden rounded-full bg-border",
+      className,
+    )}
+    {...props}
+  />
+);
 
-type ProgressIndicatorProps = Omit<
-  React.ComponentProps<typeof UiProgressIndicator>,
-  "className"
-> & {
-  className?: string;
-};
-
-function ProgressIndicator({ className, ...props }: ProgressIndicatorProps) {
-  return (
-    <UiProgressIndicator
-      className={cn(
-        "h-full bg-primary transition-[width] duration-200 ease-out",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export {
-  Progress,
-  ProgressIndicator,
-  ProgressTrack,
-  UiProgressLabel as ProgressLabel,
-  UiProgressValue as ProgressValue,
-};
+export const ProgressIndicator = ({
+  className,
+  ...props
+}: P<typeof UiProgressIndicator>) => (
+  <UiProgressIndicator
+    className={cn(
+      "h-full bg-primary transition-[width] duration-200 ease-out",
+      className,
+    )}
+    {...props}
+  />
+);

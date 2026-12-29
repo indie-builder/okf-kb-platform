@@ -3,150 +3,107 @@ import type { KbService } from "../services/kb-service.js";
 import type { SyncService } from "../services/sync-service.js";
 import type { JobQueue } from "./queue.js";
 
-const SCHEDULE_CHECK_INTERVAL_MS = 30_000;
-const STALE_RECOVERY_INTERVAL_MS = 60_000;
-const DEFAULT_COMPILE_JOB_STALE_SEC = 900;
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class CompileWorker {
-  private readonly kbService: KbService;
-  private readonly syncService?: SyncService;
-  private readonly jobQueue: JobQueue;
-  private readonly logger: Logger;
-  private readonly pollMs: number;
-  private readonly compileJobStaleSec: number;
-  private readonly onRecoverStaleJobs?: (
-    staleBeforeIso: string,
-  ) => Promise<number>;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private scheduleTimer: ReturnType<typeof setInterval> | null = null;
-  private staleRecoveryTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly staleSec: number;
+  private readonly recover?: (staleBeforeIso: string) => Promise<number>;
+  private timers: Array<ReturnType<typeof setInterval>> = [];
   private running = false;
   private polling = false;
 
-  constructor(deps: {
-    kbService: KbService;
-    syncService?: SyncService;
-    jobQueue: JobQueue;
-    logger: Logger;
-    pollMs: number;
-    compileJobStaleSec?: number;
-    onRecoverStaleJobs?: (staleBeforeIso: string) => Promise<number>;
-    recoverStaleRunningJobs?: (staleBeforeIso: string) => Promise<number>;
-  }) {
-    this.kbService = deps.kbService;
-    this.syncService = deps.syncService;
-    this.jobQueue = deps.jobQueue;
-    this.logger = deps.logger;
-    this.pollMs = deps.pollMs;
-    this.compileJobStaleSec =
-      deps.compileJobStaleSec ?? DEFAULT_COMPILE_JOB_STALE_SEC;
-    this.onRecoverStaleJobs =
-      deps.onRecoverStaleJobs ?? deps.recoverStaleRunningJobs;
+  constructor(
+    private readonly deps: {
+      kbService: KbService;
+      syncService?: SyncService;
+      jobQueue: JobQueue;
+      logger: Logger;
+      pollMs: number;
+      compileJobStaleSec?: number;
+      onRecoverStaleJobs?: (staleBeforeIso: string) => Promise<number>;
+      recoverStaleRunningJobs?: (staleBeforeIso: string) => Promise<number>;
+    },
+  ) {
+    this.staleSec = deps.compileJobStaleSec ?? 900;
+    this.recover = deps.onRecoverStaleJobs ?? deps.recoverStaleRunningJobs;
   }
 
-  async start(): Promise<void> {
+  async start() {
     if (this.running) return;
     this.running = true;
-
-    if (this.onRecoverStaleJobs) {
+    const every = (fn: () => Promise<unknown>, ms: number) =>
+      this.timers.push(setInterval(() => void fn(), ms));
+    if (this.recover) {
       await this.recoverStaleJobsOnce();
-      this.staleRecoveryTimer = setInterval(() => {
-        void this.recoverStaleJobsOnce();
-      }, STALE_RECOVERY_INTERVAL_MS);
+      every(() => this.recoverStaleJobsOnce(), 60_000);
     }
-
-    await this.jobQueue.subscribeWorkerWakeup(() => {
-      void this.pollOnce();
-    });
-
-    this.timer = setInterval(() => {
-      void this.pollOnce();
-    }, this.pollMs);
-
-    if (this.syncService) {
-      this.scheduleTimer = setInterval(() => {
-        void this.tickSchedules();
-      }, SCHEDULE_CHECK_INTERVAL_MS);
-    }
-
+    await this.deps.jobQueue.subscribeWorkerWakeup(() => void this.pollOnce());
+    every(() => this.pollOnce(), this.deps.pollMs);
+    if (this.deps.syncService) every(() => this.tickSchedules(), 30_000);
     void this.pollOnce();
-    this.logger.info("compile_worker_started", { pollMs: this.pollMs });
+    this.deps.logger.info("compile_worker_started", {
+      pollMs: this.deps.pollMs,
+    });
   }
 
-  async stop(timeoutMs = 10_000): Promise<void> {
+  async stop(timeoutMs = 10_000) {
     this.running = false;
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
-    if (this.scheduleTimer) {
-      clearInterval(this.scheduleTimer);
-      this.scheduleTimer = null;
-    }
-    if (this.staleRecoveryTimer) {
-      clearInterval(this.staleRecoveryTimer);
-      this.staleRecoveryTimer = null;
-    }
-    await this.jobQueue.drain(timeoutMs);
-    this.logger.info("compile_worker_stopped");
+    this.timers.forEach(clearInterval);
+    this.timers = [];
+    await this.deps.jobQueue.drain(timeoutMs);
+    this.deps.logger.info("compile_worker_stopped");
   }
 
   async recoverStaleJobsOnce(): Promise<number> {
-    if (!this.running || !this.onRecoverStaleJobs) return 0;
+    if (!this.running || !this.recover) return 0;
     try {
       const staleBeforeIso = new Date(
-        Date.now() - this.compileJobStaleSec * 1_000,
+        Date.now() - this.staleSec * 1e3,
       ).toISOString();
-      const count = await this.onRecoverStaleJobs(staleBeforeIso);
+      const count = await this.recover(staleBeforeIso);
       if (count > 0) {
-        this.logger.warn("compile_jobs_recovered", {
+        this.deps.logger.warn("compile_jobs_recovered", {
           count,
-          staleSec: this.compileJobStaleSec,
+          staleSec: this.staleSec,
           staleBeforeIso,
         });
       }
       return count;
-    } catch (error) {
-      this.logger.error("compile_jobs_recovery_error", {
-        error: error instanceof Error ? error.message : String(error),
+    } catch (e) {
+      this.deps.logger.error("compile_jobs_recovery_error", {
+        error: errMsg(e),
       });
       return 0;
     }
   }
 
-  private async tickSchedules(): Promise<void> {
-    if (!this.running || !this.syncService) return;
+  private async tickSchedules() {
+    if (!this.running || !this.deps.syncService) return;
     try {
-      await this.syncService.tickScheduledSyncs();
-    } catch (error) {
-      this.logger.error("sync_scheduler_tick_error", {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      await this.deps.syncService.tickScheduledSyncs();
+    } catch (e) {
+      this.deps.logger.error("sync_scheduler_tick_error", { error: errMsg(e) });
     }
   }
 
-  async pollOnce(): Promise<void> {
+  async pollOnce() {
     if (!this.running || this.polling) return;
     this.polling = true;
     try {
       while (this.running) {
-        const claimed = await this.kbService.claimNextPendingJob();
+        const claimed = await this.deps.kbService.claimNextPendingJob();
         if (!claimed) break;
-        this.logger.info("compile_job_claimed", {
-          jobId: claimed.job.id,
-          kbId: claimed.job.kbId,
+        const { job, options } = claimed;
+        this.deps.logger.info("compile_job_claimed", {
+          jobId: job.id,
+          kbId: job.kbId,
         });
-        this.jobQueue.enqueue(claimed.job.kbId, claimed.job.id, async () => {
-          await this.kbService.runClaimedCompileJob(
-            claimed.job,
-            claimed.options,
-          );
-        });
+        this.deps.jobQueue.enqueue(job.kbId, job.id, () =>
+          this.deps.kbService.runClaimedCompileJob(job, options),
+        );
       }
-    } catch (error) {
-      this.logger.error("compile_worker_poll_error", {
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch (e) {
+      this.deps.logger.error("compile_worker_poll_error", { error: errMsg(e) });
     } finally {
       this.polling = false;
     }

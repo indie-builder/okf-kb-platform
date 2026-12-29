@@ -12,15 +12,10 @@ export interface ObjectStoreHealth {
   latencyMs?: number;
   detail?: string;
 }
-
 export interface ObjectStore {
   readonly backend: "local" | "s3";
   readonly bucket?: string;
-  put(
-    key: string,
-    data: string | Uint8Array,
-    contentType?: string,
-  ): Promise<void>;
+  put(key: string, data: string | Uint8Array, ct?: string): Promise<void>;
   getText(key: string): Promise<string | null>;
   getBytes(key: string): Promise<Uint8Array | null>;
   exists(key: string): Promise<boolean>;
@@ -28,79 +23,6 @@ export interface ObjectStore {
   deletePrefix(prefix: string): Promise<void>;
   healthCheck(): ObjectStoreHealth | Promise<ObjectStoreHealth>;
 }
-
-function normalizeObjectKey(key: string): string {
-  const cleaned = path.posix
-    .normalize(key.replaceAll("\\", "/").replace(/^\/+/u, ""))
-    .replace(/^\/+/u, "");
-  if (!cleaned || cleaned === "." || cleaned.startsWith("../")) {
-    throw new Error(`Invalid object store key: ${key}`);
-  }
-  return cleaned;
-}
-
-export class LocalObjectStore implements ObjectStore {
-  readonly backend = "local" as const;
-  private readonly rootDir: string;
-
-  constructor(rootDir: string) {
-    this.rootDir = path.resolve(rootDir);
-  }
-
-  private resolvePath(key: string): string {
-    const clean = normalizeObjectKey(key);
-    const full = path.resolve(this.rootDir, clean);
-    const relative = path.relative(this.rootDir, full);
-    if (
-      relative === ".." ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    ) {
-      throw new Error(`Object store key escapes root: ${key}`);
-    }
-    return full;
-  }
-
-  async put(key: string, data: string | Uint8Array): Promise<void> {
-    const target = this.resolvePath(key);
-    await mkdir(path.dirname(target), { recursive: true });
-    await Bun.write(target, data);
-  }
-
-  async getText(key: string): Promise<string | null> {
-    const file = Bun.file(this.resolvePath(key));
-    if (!(await file.exists())) return null;
-    return file.text();
-  }
-
-  async getBytes(key: string): Promise<Uint8Array | null> {
-    const file = Bun.file(this.resolvePath(key));
-    if (!(await file.exists())) return null;
-    return file.bytes();
-  }
-
-  async exists(key: string): Promise<boolean> {
-    return Bun.file(this.resolvePath(key)).exists();
-  }
-
-  async delete(key: string): Promise<void> {
-    await rm(this.resolvePath(key), { force: true });
-  }
-
-  async deletePrefix(prefix: string): Promise<void> {
-    await rm(this.resolvePath(prefix), { recursive: true, force: true });
-  }
-
-  healthCheck(): ObjectStoreHealth {
-    return {
-      ok: true,
-      backend: "local",
-      configured: false,
-      detail: "local_filesystem",
-    };
-  }
-}
-
 export interface BunS3ObjectStoreOptions {
   bucket: string;
   endpoint?: string;
@@ -109,141 +31,141 @@ export interface BunS3ObjectStoreOptions {
   secretAccessKey?: string;
 }
 
+const normKey = (k: string) => {
+  const c = path.posix
+    .normalize(k.replaceAll("\\", "/").replace(/^\/+/u, ""))
+    .replace(/^\/+/u, "");
+  if (!c || c === "." || c.startsWith("../"))
+    throw new Error(`Invalid object store key: ${k}`);
+  return c;
+};
+type RFile = {
+  exists(): Promise<boolean>;
+  text(): Promise<string>;
+  bytes(): Promise<Uint8Array>;
+};
+const rText = async (f: RFile) => ((await f.exists()) ? f.text() : null);
+const rBytes = async (f: RFile) => ((await f.exists()) ? f.bytes() : null);
+const opt = <T extends object>(o: T) =>
+  Object.fromEntries(
+    Object.entries(o).filter(([, v]) => Boolean(v)),
+  ) as Partial<T>;
+
+export class LocalObjectStore implements ObjectStore {
+  readonly backend = "local" as const;
+  private readonly rootDir: string;
+  constructor(rootDir: string) {
+    this.rootDir = path.resolve(rootDir);
+  }
+  private res(k: string) {
+    const full = path.resolve(this.rootDir, normKey(k));
+    const rel = path.relative(this.rootDir, full);
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel))
+      throw new Error(`Object store key escapes root: ${k}`);
+    return full;
+  }
+  async put(k: string, d: string | Uint8Array) {
+    const t = this.res(k);
+    await mkdir(path.dirname(t), { recursive: true });
+    await Bun.write(t, d);
+  }
+  getText = (k: string) => rText(Bun.file(this.res(k)));
+  getBytes = (k: string) => rBytes(Bun.file(this.res(k)));
+  exists = (k: string) => Bun.file(this.res(k)).exists();
+  delete = async (k: string) => rm(this.res(k), { force: true });
+  deletePrefix = async (p: string) =>
+    rm(this.res(p), { recursive: true, force: true });
+  healthCheck = (): ObjectStoreHealth => ({
+    ok: true,
+    backend: "local",
+    configured: false,
+    detail: "local_filesystem",
+  });
+}
+
 export class BunS3ObjectStore implements ObjectStore {
   readonly backend = "s3" as const;
   readonly bucket: string;
   private readonly endpoint?: string;
   private readonly client: S3Client;
-
-  constructor(options: BunS3ObjectStoreOptions) {
-    this.bucket = options.bucket;
-    this.endpoint = options.endpoint;
-    this.client = new S3Client({
-      bucket: options.bucket,
-      ...(options.endpoint ? { endpoint: options.endpoint } : {}),
-      ...(options.region ? { region: options.region } : {}),
-      ...(options.accessKeyId ? { accessKeyId: options.accessKeyId } : {}),
-      ...(options.secretAccessKey
-        ? { secretAccessKey: options.secretAccessKey }
-        : {}),
-    });
+  constructor(o: BunS3ObjectStoreOptions) {
+    this.bucket = o.bucket;
+    this.endpoint = o.endpoint;
+    this.client = new S3Client(opt(o));
   }
-
-  async put(
-    key: string,
-    data: string | Uint8Array,
-    contentType?: string,
-  ): Promise<void> {
-    const clean = normalizeObjectKey(key);
-    await this.client.write(
-      clean,
-      data,
-      contentType ? { type: contentType } : undefined,
-    );
-  }
-
-  async getText(key: string): Promise<string | null> {
-    const clean = normalizeObjectKey(key);
-    const file = this.client.file(clean);
-    if (!(await file.exists())) return null;
-    return file.text();
-  }
-
-  async getBytes(key: string): Promise<Uint8Array | null> {
-    const clean = normalizeObjectKey(key);
-    const file = this.client.file(clean);
-    if (!(await file.exists())) return null;
-    return file.bytes();
-  }
-
-  async exists(key: string): Promise<boolean> {
-    return this.client.file(normalizeObjectKey(key)).exists();
-  }
-
-  async delete(key: string): Promise<void> {
-    await this.client.delete(normalizeObjectKey(key));
-  }
-
-  async deletePrefix(prefix: string): Promise<void> {
-    const clean = normalizeObjectKey(prefix);
-    const normalizedPrefix = clean.endsWith("/") ? clean : `${clean}/`;
-    const seenTokens = new Set<string>();
-    let continuationToken: string | undefined;
-    let startAfter: string | undefined;
-
+  put = async (k: string, d: string | Uint8Array, ct?: string) => {
+    await this.client.write(normKey(k), d, ct ? { type: ct } : undefined);
+  };
+  getText = (k: string) => rText(this.client.file(normKey(k)));
+  getBytes = (k: string) => rBytes(this.client.file(normKey(k)));
+  exists = (k: string) => this.client.file(normKey(k)).exists();
+  delete = async (k: string) => this.client.delete(normKey(k));
+  async deletePrefix(prefix: string) {
+    const c = normKey(prefix);
+    const p = c.endsWith("/") ? c : `${c}/`;
+    const seen = new Set<string>();
+    let tok: string | undefined;
+    let after: string | undefined;
     for (;;) {
-      const page = await this.client.list({
-        prefix: normalizedPrefix,
-        maxKeys: 1000,
-        ...(continuationToken ? { continuationToken } : {}),
-        ...(!continuationToken && startAfter ? { startAfter } : {}),
-      });
-      const keys = (page.contents ?? [])
-        .map((item) => item.key)
-        .filter(Boolean);
-      for (let i = 0; i < keys.length; i += 16) {
+      const q = tok
+        ? { continuationToken: tok }
+        : after
+          ? { startAfter: after }
+          : {};
+      const page = await this.client.list({ prefix: p, maxKeys: 1000, ...q });
+      const keys = (page.contents ?? []).map((x) => x.key).filter(Boolean);
+      for (let i = 0; i < keys.length; i += 16)
         await Promise.all(
-          keys.slice(i, i + 16).map((key) => this.client.delete(key)),
+          keys.slice(i, i + 16).map((k) => this.client.delete(k)),
         );
-      }
-      if (!page.isTruncated || keys.length === 0) break;
-      if (page.nextContinuationToken) {
-        if (seenTokens.has(page.nextContinuationToken)) break;
-        seenTokens.add(page.nextContinuationToken);
-        continuationToken = page.nextContinuationToken;
+      if (!page.isTruncated || !keys.length) break;
+      const next = page.nextContinuationToken;
+      if (next) {
+        if (seen.has(next)) break;
+        seen.add(next);
+        tok = next;
       } else {
-        const lastKey = keys[keys.length - 1];
-        if (!lastKey || lastKey === startAfter) break;
-        startAfter = lastKey;
+        const last = keys.at(-1);
+        if (!last || last === after) break;
+        after = last;
       }
     }
   }
-
   async healthCheck(): Promise<ObjectStoreHealth> {
-    const start = performance.now();
+    const t0 = performance.now();
+    const res = (ok: boolean, detail?: string): ObjectStoreHealth => ({
+      ok,
+      backend: "s3",
+      configured: true,
+      bucket: this.bucket,
+      latencyMs: Math.round((performance.now() - t0) * 100) / 100,
+      ...opt({ endpoint: this.endpoint, detail }),
+    });
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await Promise.race([
-        this.client.list({ maxKeys: 1 }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(new Error("S3 health probe timed out after 3000ms."));
-          }, 3_000);
-        }),
-      ]);
-      return {
-        ok: true,
-        backend: "s3",
-        configured: true,
-        bucket: this.bucket,
-        ...(this.endpoint ? { endpoint: this.endpoint } : {}),
-        latencyMs: Math.round((performance.now() - start) * 100) / 100,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        backend: "s3",
-        configured: true,
-        bucket: this.bucket,
-        ...(this.endpoint ? { endpoint: this.endpoint } : {}),
-        latencyMs: Math.round((performance.now() - start) * 100) / 100,
-        detail: error instanceof Error ? error.message : String(error),
-      };
+      const timeout = new Promise<never>((_, rej) => {
+        timer = setTimeout(
+          () => rej(new Error("S3 health probe timed out after 3000ms.")),
+          3000,
+        );
+      });
+      await Promise.race([this.client.list({ maxKeys: 1 }), timeout]);
+      return res(true);
+    } catch (e) {
+      return res(false, e instanceof Error ? e.message : String(e));
     } finally {
       if (timer) clearTimeout(timer);
     }
   }
 }
 
-export function createObjectStore(config: ServerConfig): ObjectStore {
-  if (config.s3Bucket) {
-    return new BunS3ObjectStore({
-      bucket: config.s3Bucket,
-      endpoint: config.s3Endpoint,
-      region: config.s3Region,
-      accessKeyId: config.s3AccessKeyId,
-      secretAccessKey: config.s3SecretAccessKey,
-    });
-  }
-  return new LocalObjectStore(path.join(config.dataDir, "objects"));
-}
+export const createObjectStore = (c: ServerConfig): ObjectStore =>
+  c.s3Bucket
+    ? new BunS3ObjectStore({
+        bucket: c.s3Bucket,
+        endpoint: c.s3Endpoint,
+        region: c.s3Region,
+        accessKeyId: c.s3AccessKeyId,
+        secretAccessKey: c.s3SecretAccessKey,
+      })
+    : new LocalObjectStore(path.join(c.dataDir, "objects"));

@@ -41,17 +41,15 @@ export interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-interface AuthProviderProps {
-  config: ApiConfig;
-  onUnauthorized?: () => void;
-  children: ReactNode;
-}
-
 export function AuthProvider({
   config,
   onUnauthorized,
   children,
-}: AuthProviderProps) {
+}: {
+  config: ApiConfig;
+  onUnauthorized?: () => void;
+  children: ReactNode;
+}) {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [principal, setPrincipal] = useState<AuthPrincipalInfo | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -65,6 +63,12 @@ export function AuthProvider({
   onUnauthorizedRef.current = onUnauthorized;
   const requestSeqRef = useRef(0);
 
+  const clearIdentity = useCallback(() => {
+    setPrincipal(null);
+    setUser(null);
+    setWorkspaces([]);
+  }, []);
+
   const refreshAuth = useCallback(async (): Promise<AuthMeResponse | null> => {
     const seq = ++requestSeqRef.current;
     setError(null);
@@ -72,15 +76,11 @@ export function AuthProvider({
       const nextStatus = await getAuthStatus(config);
       if (seq !== requestSeqRef.current) return null;
       setStatus(nextStatus);
-
       if (nextStatus.setupRequired) {
-        setPrincipal(null);
-        setUser(null);
-        setWorkspaces([]);
+        clearIdentity();
         setLoading(false);
         return null;
       }
-
       try {
         const me = await getAuthMe(config);
         if (seq !== requestSeqRef.current) return null;
@@ -91,14 +91,9 @@ export function AuthProvider({
         return me;
       } catch (err) {
         if (seq !== requestSeqRef.current) return null;
-        if (err instanceof ApiClientError && err.status === 401) {
-          setPrincipal(null);
-          setUser(null);
-          setWorkspaces([]);
-          setLoading(false);
-          return null;
-        }
-        setError(err instanceof Error ? err.message : "加载登录状态失败");
+        if (err instanceof ApiClientError && err.status === 401)
+          clearIdentity();
+        else setError(err instanceof Error ? err.message : "加载登录状态失败");
         setLoading(false);
         return null;
       }
@@ -108,23 +103,23 @@ export function AuthProvider({
       setLoading(false);
       return null;
     }
-  }, [config]);
+  }, [config, clearIdentity]);
 
   useEffect(() => {
     setLoading(true);
     void refreshAuth();
   }, [refreshAuth]);
 
-  useEffect(() => {
-    return onApiUnauthorized(() => {
-      if (!statusRef.current?.authRequired) return;
-      clearApiCaches();
-      setPrincipal(null);
-      setUser(null);
-      setWorkspaces([]);
-      onUnauthorizedRef.current?.();
-    });
-  }, []);
+  useEffect(
+    () =>
+      onApiUnauthorized(() => {
+        if (!statusRef.current?.authRequired) return;
+        clearApiCaches();
+        clearIdentity();
+        onUnauthorizedRef.current?.();
+      }),
+    [clearIdentity],
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -132,13 +127,9 @@ export function AuthProvider({
     } catch {
       clearApiCaches();
     }
-    setPrincipal(null);
-    setUser(null);
-    setWorkspaces([]);
+    clearIdentity();
     await refreshAuth();
-  }, [config, refreshAuth]);
-
-  const authenticated = principal !== null;
+  }, [config, clearIdentity, refreshAuth]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -147,22 +138,12 @@ export function AuthProvider({
       user,
       workspaces,
       loading,
-      authenticated,
+      authenticated: principal !== null,
       error,
       refreshAuth,
       logout,
     }),
-    [
-      status,
-      principal,
-      user,
-      workspaces,
-      loading,
-      authenticated,
-      error,
-      refreshAuth,
-      logout,
-    ],
+    [status, principal, user, workspaces, loading, error, refreshAuth, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -170,40 +151,30 @@ export function AuthProvider({
 
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error("useAuth must be used within AuthProvider");
-  }
+  if (!ctx) throw new Error("useAuth must be used within AuthProvider");
   return ctx;
 }
 
 export function usePermissions(wsId?: string | null) {
   const { status, principal, workspaces } = useAuth();
-
   return useMemo(() => {
     const matched = wsId ? workspaces.find((ws) => ws.id === wsId) : undefined;
     const role: RbacRole | null = matched?.role ?? null;
     const permissions: readonly Permission[] = matched?.permissions ?? [];
     const permissionSet = new Set<Permission>(permissions);
-
-    const hasPermission = (perm: Permission): boolean =>
-      permissionSet.has(perm);
-    const hasAnyPermission = (perms: readonly Permission[]): boolean =>
-      perms.some((perm) => permissionSet.has(perm));
-
-    const canCreateWorkspace = Boolean(
-      principal &&
-      (principal.kind === "dev_fallback" ||
-        principal.systemRole === "platform_admin" ||
-        (principal.kind === "session" &&
-          (status?.allowWorkspaceCreate ?? true))),
-    );
-
     return {
       role,
       permissions,
-      hasPermission,
-      hasAnyPermission,
-      canCreateWorkspace,
+      hasPermission: (perm: Permission) => permissionSet.has(perm),
+      hasAnyPermission: (perms: readonly Permission[]) =>
+        perms.some((p) => permissionSet.has(p)),
+      canCreateWorkspace: Boolean(
+        principal &&
+        (principal.kind === "dev_fallback" ||
+          principal.systemRole === "platform_admin" ||
+          (principal.kind === "session" &&
+            (status?.allowWorkspaceCreate ?? true))),
+      ),
     };
   }, [status, principal, workspaces, wsId]);
 }

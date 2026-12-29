@@ -7,109 +7,49 @@ export const ROLE_WEIGHT: Record<RbacRole, number> = {
   owner: 4,
 };
 
-const VIEWER_PERMISSIONS: readonly Permission[] = [
-  "workspace:read",
-  "kb:read",
-  "sync:read",
-];
-
-const EDITOR_PERMISSIONS: readonly Permission[] = [
-  ...VIEWER_PERMISSIONS,
-  "kb:create",
-  "kb:update",
-  "page:write",
-  "source:write",
-  "compile:run",
-  "sync:manage",
-];
-
-const ADMIN_PERMISSIONS: readonly Permission[] = [
-  ...EDITOR_PERMISSIONS,
-  "workspace:update",
-  "member:manage",
-  "apikey:manage",
-  "audit:read",
-  "kb:delete",
-];
-
-const OWNER_PERMISSIONS: readonly Permission[] = [
-  ...ADMIN_PERMISSIONS,
-  "workspace:delete",
-  "workspace:transfer",
-];
+const P = (
+  "workspace:read kb:read sync:read kb:create kb:update page:write " +
+  "source:write compile:run sync:manage workspace:update member:manage " +
+  "apikey:manage audit:read kb:delete workspace:delete workspace:transfer"
+).split(" ") as Permission[];
 
 export const ROLE_PERMISSIONS: Record<RbacRole, ReadonlySet<Permission>> = {
-  viewer: new Set(VIEWER_PERMISSIONS),
-  editor: new Set(EDITOR_PERMISSIONS),
-  admin: new Set(ADMIN_PERMISSIONS),
-  owner: new Set(OWNER_PERMISSIONS),
+  viewer: new Set(P.slice(0, 3)),
+  editor: new Set(P.slice(0, 9)),
+  admin: new Set(P.slice(0, 14)),
+  owner: new Set(P),
 };
 
 export const SCOPE_TO_PERMISSIONS: Record<ApiKeyScope, readonly Permission[]> =
   {
-    "kb:read": ["workspace:read", "kb:read", "sync:read"],
-    "kb:write": ["kb:create", "kb:update", "page:write", "source:write"],
-    "kb:compile": ["compile:run"],
-    "kb:admin": ["kb:delete"],
-    "sync:manage": ["sync:read", "sync:manage"],
-    "audit:read": ["audit:read"],
-    "workspace:admin": [
-      "workspace:update",
-      "member:manage",
-      "apikey:manage",
-      "audit:read",
-    ],
-    "workspace:owner": ["workspace:delete", "workspace:transfer"],
+    "kb:read": P.slice(0, 3),
+    "kb:write": P.slice(3, 7),
+    "kb:compile": [P[7]!],
+    "kb:admin": [P[13]!],
+    "sync:manage": [P[2]!, P[8]!],
+    "audit:read": [P[12]!],
+    "workspace:admin": P.slice(9, 13),
+    "workspace:owner": P.slice(14),
   };
 
-export function hasMinimumRole(role: RbacRole, minimum: RbacRole): boolean {
-  return ROLE_WEIGHT[role] >= ROLE_WEIGHT[minimum];
-}
-
-export function isRoleAtMost(role: RbacRole, ceiling: RbacRole): boolean {
-  return ROLE_WEIGHT[role] <= ROLE_WEIGHT[ceiling];
-}
-
-export function canManageRole(
-  callerRole: RbacRole,
-  targetCurrentRole: RbacRole,
-  targetNewRole?: RbacRole,
-): boolean {
-  if (!isRoleAtMost(targetCurrentRole, callerRole)) {
-    return false;
-  }
-  if (targetNewRole && !isRoleAtMost(targetNewRole, callerRole)) {
-    return false;
-  }
-  return true;
-}
-
-export function expandScopesToPermissions(
-  scopes: readonly ApiKeyScope[],
-): Set<Permission> {
-  return new Set(scopes.flatMap((scope) => SCOPE_TO_PERMISSIONS[scope]));
-}
-
+export const hasMinimumRole = (r: RbacRole, min: RbacRole) =>
+  ROLE_WEIGHT[r] >= ROLE_WEIGHT[min];
+export const isRoleAtMost = (r: RbacRole, max: RbacRole) =>
+  ROLE_WEIGHT[r] <= ROLE_WEIGHT[max];
+export const canManageRole = (c: RbacRole, cur: RbacRole, next?: RbacRole) =>
+  isRoleAtMost(cur, c) && (!next || isRoleAtMost(next, c));
+export const expandScopesToPermissions = (scopes: readonly ApiKeyScope[]) =>
+  new Set(scopes.flatMap((s) => SCOPE_TO_PERMISSIONS[s]));
 export function computeEffectivePermissions(
   role: RbacRole,
   scopes?: readonly ApiKeyScope[] | null,
 ): Set<Permission> {
-  const rolePerms = ROLE_PERMISSIONS[role];
-  if (scopes == null) {
-    return new Set(rolePerms);
-  }
-  const scopePerms = expandScopesToPermissions(scopes);
-  return new Set([...rolePerms].filter((perm) => scopePerms.has(perm)));
+  const base = ROLE_PERMISSIONS[role];
+  if (scopes == null) return new Set(base);
+  const allowed = expandScopesToPermissions(scopes);
+  return new Set([...base].filter((p) => allowed.has(p)));
 }
-
-export function canGrantPermissions(
-  callerPermissions: ReadonlySet<Permission>,
-  targetPermissions: ReadonlySet<Permission>,
-): boolean {
-  for (const perm of targetPermissions) {
-    if (!callerPermissions.has(perm)) {
-      return false;
-    }
-  }
-  return true;
-}
+export const canGrantPermissions = (
+  caller: ReadonlySet<Permission>,
+  target: ReadonlySet<Permission>,
+) => [...target].every((p) => caller.has(p));

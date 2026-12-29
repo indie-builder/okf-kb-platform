@@ -1,93 +1,69 @@
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { errMsg, isRecord } from "@okf-kb/okf-core";
+import { err } from "./args.js";
 import type { CliConfig } from "./config.js";
 import type { McpProfile } from "./mcp-install.js";
-
-function getRequestId(message: JSONRPCMessage): string | number | undefined {
-  if (
-    "id" in message &&
-    "method" in message &&
-    (typeof message.id === "string" || typeof message.id === "number")
-  ) {
-    return message.id;
-  }
-  return undefined;
-}
-
-function extractProtocolVersion(message: JSONRPCMessage): string | undefined {
-  if (!("result" in message)) return undefined;
-  const result = message.result;
-  if (typeof result !== "object" || result === null) return undefined;
-  const version = (result as Record<string, unknown>).protocolVersion;
-  return typeof version === "string" && version.trim() ? version : undefined;
-}
-
+const reqId = (m: JSONRPCMessage) =>
+  "id" in m &&
+  "method" in m &&
+  (typeof m.id === "string" || typeof m.id === "number")
+    ? m.id
+    : undefined;
 export async function runMcpStdioBridge(
-  config: Pick<CliConfig, "serverUrl" | "apiKey"> & {
+  cfg: Pick<CliConfig, "serverUrl" | "apiKey"> & {
     kbId?: string;
     profile?: McpProfile;
   },
-): Promise<void> {
-  const endpointUrl = new URL(`${config.serverUrl.replace(/\/+$/u, "")}/mcp`);
-  const kbId = config.kbId?.trim() || undefined;
-  const profile = config.profile;
-  if (kbId) {
-    endpointUrl.searchParams.set("kbId", kbId);
-  }
-  if (profile) {
-    endpointUrl.searchParams.set("profile", profile);
-  }
-
-  const headers: Record<string, string> = {
-    ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-    ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
-    ...(profile ? { "X-OKF-MCP-Profile": profile } : {}),
-  };
-
-  const remote = new StreamableHTTPClientTransport(endpointUrl, {
-    requestInit: { headers },
+) {
+  const url = new URL(`${cfg.serverUrl.replace(/\/+$/u, "")}/mcp`);
+  const kbId = cfg.kbId?.trim() || undefined;
+  if (kbId) url.searchParams.set("kbId", kbId);
+  if (cfg.profile) url.searchParams.set("profile", cfg.profile);
+  const remote = new StreamableHTTPClientTransport(url, {
+    requestInit: {
+      headers: {
+        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+        ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
+        ...(cfg.profile ? { "X-OKF-MCP-Profile": cfg.profile } : {}),
+      },
+    },
   });
   const stdio = new StdioServerTransport();
-
   let closing = false;
-  let resolveDone: (() => void) | undefined;
-  const done = new Promise<void>((resolve) => {
-    resolveDone = resolve;
+  let resolveDone!: () => void;
+  const done = new Promise<void>((r) => {
+    resolveDone = r;
   });
-
-  const shutdown = async (): Promise<void> => {
+  const shutdown = async () => {
     if (closing) return;
     closing = true;
     await Promise.allSettled([remote.close(), stdio.close()]);
-    resolveDone?.();
+    resolveDone();
   };
-
-  remote.onmessage = (message) => {
-    const protocolVersion = extractProtocolVersion(message);
-    if (protocolVersion) {
-      remote.setProtocolVersion(protocolVersion);
-    }
-    void stdio.send(message).catch((error: unknown) => {
-      const detail = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`[okfkb mcp serve] stdio send error: ${detail}\n`);
-    });
-  };
-
-  remote.onerror = (error) => {
-    process.stderr.write(
-      `[okfkb mcp serve] remote MCP error: ${error.message}\n`,
-    );
-  };
-
-  stdio.onmessage = (message) => {
-    void remote.send(message).catch((error: unknown) => {
-      const detail = error instanceof Error ? error.message : String(error);
-      process.stderr.write(
-        `[okfkb mcp serve] remote forward error: ${detail}\n`,
+  remote.onmessage = (msg) => {
+    if (
+      "result" in msg &&
+      isRecord(msg.result) &&
+      typeof msg.result.protocolVersion === "string" &&
+      msg.result.protocolVersion.trim()
+    )
+      remote.setProtocolVersion(msg.result.protocolVersion);
+    void stdio
+      .send(msg)
+      .catch((e: unknown) =>
+        err(`[okfkb mcp serve] stdio send error: ${errMsg(e)}`),
       );
-      const id = getRequestId(message);
-      if (id !== undefined) {
+  };
+  remote.onerror = (e) =>
+    err(`[okfkb mcp serve] remote MCP error: ${e.message}`);
+  stdio.onmessage = (msg) => {
+    void remote.send(msg).catch((e: unknown) => {
+      const detail = errMsg(e);
+      err(`[okfkb mcp serve] remote forward error: ${detail}`);
+      const id = reqId(msg);
+      if (id !== undefined)
         void stdio
           .send({
             jsonrpc: "2.0",
@@ -98,32 +74,17 @@ export async function runMcpStdioBridge(
             },
           })
           .catch(() => undefined);
-      }
     });
   };
-
-  stdio.onerror = (error) => {
-    process.stderr.write(`[okfkb mcp serve] stdio error: ${error.message}\n`);
-  };
-
-  stdio.onclose = () => {
-    void shutdown();
-  };
-
-  const onSignal = (): void => {
-    void shutdown();
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
-
+  stdio.onerror = (e) => err(`[okfkb mcp serve] stdio error: ${e.message}`);
+  stdio.onclose = () => void shutdown();
+  const onSig = () => void shutdown();
+  process.once("SIGINT", onSig);
+  process.once("SIGTERM", onSig);
   await remote.start();
   await stdio.start();
-
-  process.stderr.write(
-    `[okfkb mcp serve] stdio bridge active -> ${endpointUrl.toString()}\n`,
-  );
-
+  err(`[okfkb mcp serve] stdio bridge active -> ${url.toString()}`);
   await done;
-  process.off("SIGINT", onSignal);
-  process.off("SIGTERM", onSignal);
+  process.off("SIGINT", onSig);
+  process.off("SIGTERM", onSig);
 }

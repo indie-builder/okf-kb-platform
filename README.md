@@ -1,11 +1,11 @@
 # OKF Knowledge Base Platform
 
-Multi-tenant enterprise Knowledge Base & Wiki platform built natively on **Bun 1.5.0**, **OKF v0.3** (Open Knowledge Format), **Grounded Claims**, **Git-backed revision history**, pure OKF H2 section BM25/trigram retrieval, and **`@anthropic-ai/claude-agent-sdk`** autonomous agents.
+Multi-tenant enterprise Knowledge Base & Wiki platform built natively on **Bun 1.5.0**, **OKF v0.3** (Open Knowledge Format) Knowledge Compiler foundation, **Grounded Claims**, **Git-backed revision history**, zero-vector multi-field BM25 + 1-hop typed epistemic graph retrieval, and **`@anthropic-ai/claude-agent-sdk`** autonomous agents.
 
 ## Documentation
 
-- [System Architecture](docs/architecture.md) — package boundaries, Bun 1.5 native runtime (`Bun.serve`, **Drizzle ORM** via `drizzle-orm/bun-sqlite` & `drizzle-orm/bun-sql` over `Bun.SQL`, `Bun.RedisClient`, `Bun.S3Client`, `Bun.YAML`, multi-core `bun check`), pure OKF v0.3 zero-vector indexing & Claude Agent SDK runtime, Grounded Claims drift loop, and API/Worker split topology.
-- [API, Remote MCP & CLI Reference](docs/api-and-mcp.md) — REST `/api/v1/*`, `/health/live`, `/health/ready`, `/openapi.json`, `/docs`, RBAC matrix, all 13 Remote MCP tools, and `okfkb` CLI usage.
+- [System Architecture](docs/architecture.md) — package boundaries, Bun 1.5 native runtime (`Bun.serve`, **Drizzle ORM** via `drizzle-orm/bun-sqlite` & `drizzle-orm/bun-sql` over `Bun.SQL`, `Bun.RedisClient`, `Bun.S3Client`, `Bun.YAML`, multi-core `bun check`), pure zero-vector OKF v0.3 Knowledge Compiler architecture (multi-field BM25 + 1-hop epistemic graph, `<untrusted-snippet>` fencing, YAML security, 10-code linter, sanitized pattern federation), Grounded Claims drift loop, and API/Worker split topology.
+- [API, Remote MCP & CLI Reference](docs/api-and-mcp.md) — REST `/api/v1/*`, `/health/live`, `/health/ready`, `/openapi.json`, `/docs`, RBAC matrix, all 25 Remote MCP tools, and `okfkb` CLI usage.
 - [Deployment & Operations Guide](docs/deployment.md) — local Bun 1.5 mode, Docker Compose default & split production stack, migrations, backup/restore, and security checklist.
 
 ## Monorepo Layout
@@ -13,8 +13,8 @@ Multi-tenant enterprise Knowledge Base & Wiki platform built natively on **Bun 1
 ```text
 okf-kb-platform/
 ├── packages/
-│   ├── shared/          # @okf-kb/shared — Zod v4 DTOs, audit/health/error envelopes, 13 MCP schemas
-│   ├── okf-core/        # @okf-kb/okf-core — OKF v0.3 frontmatter (Bun.YAML fast path), provenance, Git storage, graph, sections, Claims
+│   ├── shared/          # @okf-kb/shared — Zod v4 DTOs, audit/health/error envelopes, OKF v0.3 & MCP schemas
+│   ├── okf-core/        # @okf-kb/okf-core — OKF v0.3 frontmatter (Bun.YAML fast path + YAML security), provenance, Git storage, epistemic graph, sections, 10-code linter, pattern sanitizer, Claims
 │   └── agent-runtime/   # @okf-kb/agent-runtime — @anthropic-ai/claude-agent-sdk Q&A & wiki compiler
 ├── apps/
 │   ├── server/          # @okf-kb/server — Bun 1.5 + Hono API, Drizzle ORM (bun-sqlite/bun-sql + drizzle-kit), Bun.RedisClient, Bun.S3Client, SQL migrations, audit logs, Remote MCP
@@ -93,13 +93,17 @@ make up-prod   # split api + worker (docker-compose.prod.yml)
 # Authenticate (password session or API key)
 okfkb login --server http://localhost:8080 --email admin@company.com
 
-# Create a KB, ingest docs, compile wiki, search & ask
+# Create a KB, ingest docs, compile wiki, search (1-hop epistemic graph + BM25) & ask
 okfkb kb create "Engineering Wiki" --mode hybrid --use
 okfkb push ./docs --compile
-okfkb search "authentication" --mode hybrid
+okfkb search "authentication" --mode graph
 okfkb ask "How does session rotation work?"
 
-# Move pages with automatic link rewriting & OKF backup/restore
+# Human verification, OKF v0.3 migration, sanitized pattern federation & backup/restore
+okfkb kb verify <kbId> guides/auth.md --note "Reviewed for release"
+okfkb kb migrate-v03 <kbId> --portable-links
+okfkb kb share-pattern <kbId> patterns/auth-pattern.md --target-kb <sharedKbId>
+okfkb kb pull-patterns <targetKbId> --from <sharedKbId>
 okfkb page move guides/old.md guides/new.md
 okfkb pull ./okf-backup
 okfkb kb import ./okf-backup --mode merge
@@ -108,9 +112,10 @@ okfkb kb import ./okf-backup --mode merge
 okfkb init --profile agent --ci github
 ```
 
-### Opt-In Production Add-Ons
+### Pure Zero-Vector OKF v0.3 Capabilities & Production Add-Ons
 
-- **Hybrid Embedding & Rerank**: Set `EMBEDDING_PROVIDER=openai-compatible`, `EMBEDDING_API_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` (and optional `RERANK_API_URL` / `RERANK_API_KEY` / `RERANK_MODEL`), then run `okfkb kb reindex`.
+- **Zero-Vector Multi-Field BM25 + 1-Hop Epistemic Graph**: No external embedding APIs or vector databases required. Search combines bilingual `aliases`/title/heading/body BM25 + CJK trigram matching with 1-hop typed epistemic graph expansion (`SUPERSEDES` replacement promotion, `CONTRADICTS` `epistemicAlerts`, `viaEdges`, `graphBoost`, `trustTier`) and `<untrusted-snippet>` fencing for raw source fallback.
+- **Human Verification, OKF v0.3 Migration & Pattern Federation**: Stamp `human-reviewed` trust tiers with newest-first `log.md` entries (`verify`), upgrade bundles with RFC-3986 portable relative `.md` links (`migrate-v03`), and exchange DLP-checked, entity-anonymized, link-defanged patterns across KBs (`patterns/share` and `patterns/pull`).
 - **Prometheus Monitoring**: Scrape `GET /metrics` with `Authorization: Bearer $METRICS_TOKEN` (see [Deployment Guide](docs/deployment.md#5-prometheus-metrics--observability)).
 - **OKF Disaster Recovery**: Export via `okfkb pull <dir>` or `GET /api/v1/kbs/:kbId/export/okf` and restore with `okfkb kb import <bundleJsonOrDir> --mode replace` (see [Deployment Guide](docs/deployment.md#7-backup-restore--okf-disaster-recovery)).
 

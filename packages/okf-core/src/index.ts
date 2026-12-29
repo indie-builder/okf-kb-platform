@@ -1,13 +1,15 @@
-export * from "./version.js";
+export type {
+  Claim,
+  ClaimEvidence,
+  ClaimOperation,
+  GroundingIssue,
+  GroundingIssueKind,
+  PageClaims,
+  ProposedClaimEvidence,
+} from "@okf-kb/shared";
 export * from "./storage.js";
 export * from "./frontmatter.js";
-export * from "./generated-provenance.js";
-export * from "./index-labels.js";
-export * from "./index-sync.js";
 export * from "./claims.js";
-export * from "./claim-sources.js";
-export * from "./claims-verification.js";
-export * from "./sections.js";
-export * from "./graph.js";
+export * from "./markdown.js";
 export * from "./linter.js";
-export * from "./fact-sweep.js";
+export * from "./sanitize.js";

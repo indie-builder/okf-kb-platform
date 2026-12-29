@@ -10,14 +10,7 @@ import {
   type StreamdownProps,
   type StreamdownTranslations,
 } from "streamdown";
-import {
-  isSafeUrl,
-  prepareMarkdownBody,
-  resolveRelativeWikiPath,
-  resolveSourceReference,
-  type SourceDisplayInfo,
-  slugifyHeading,
-} from "../utils/markdown";
+import * as md from "../utils/markdown";
 
 interface MarkdownViewProps {
   markdown: string;
@@ -26,7 +19,7 @@ interface MarkdownViewProps {
   compact?: boolean;
   omitLeadingTitle?: string;
   omitLeadingDescription?: string;
-  sourceMap?: Map<string, SourceDisplayInfo>;
+  sourceMap?: Map<string, md.SourceDisplayInfo>;
   onOpenSource?: (resource: string) => void;
   onNavigateWiki?: (path: string, section?: string) => void;
 }
@@ -39,189 +32,133 @@ interface HastNode {
   children?: HastNode[];
 }
 
-function extractHastText(node: HastNode): string {
-  if (node.type === "text") return node.value ?? "";
-  if (!node.children) return "";
-  return node.children.map(extractHastText).join("");
-}
-
-function rehypeHeadingSlugs() {
-  return (tree: HastNode) => {
-    const slugs = new Map<string, number>();
-    const walk = (node: HastNode) => {
-      if (
-        node.type === "element" &&
-        node.tagName &&
-        /^h[1-6]$/.test(node.tagName)
-      ) {
-        const depth = Number(node.tagName[1]);
-        const plain = extractHastText(node);
-        const base = slugifyHeading(plain) || `section-${depth}`;
-        const count = slugs.get(base) ?? 0;
-        slugs.set(base, count + 1);
-        const id = count === 0 ? base : `${base}-${count}`;
-        node.properties = { ...node.properties, id };
-      }
-      if (node.children) {
-        for (const child of node.children) walk(child);
-      }
-    };
-    walk(tree);
-  };
-}
-
-const DOC_URI_EXACT_RE = /^doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s]+)?$/i;
-const DOC_URI_INLINE_RE = /doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s`|)>,;]+)?/gi;
-const EMPTY_SOURCE_MAP = new Map<string, SourceDisplayInfo>();
-
-function formatDocUriLabel(
-  resource: string,
-  sourceMap?: Map<string, SourceDisplayInfo>,
-): string {
-  const resolved = resolveSourceReference(
-    resource,
-    sourceMap ?? EMPTY_SOURCE_MAP,
-  );
-  return resolved.detail
-    ? `${resolved.name} · ${resolved.detail}`
-    : resolved.name;
-}
-
-function createSourceLinkNode(
-  resource: string,
-  sourceMap?: Map<string, SourceDisplayInfo>,
-): HastNode {
-  return {
-    type: "element",
-    tagName: "a",
-    properties: { href: resource },
-    children: [{ type: "text", value: formatDocUriLabel(resource, sourceMap) }],
-  };
-}
-
-function createRehypeSourceRefs(sourceMap?: Map<string, SourceDisplayInfo>) {
-  return () => (tree: HastNode) => {
-    const transformChildren = (node: HastNode, insidePre: boolean) => {
-      if (!node.children || node.children.length === 0) return;
-      const nextInsidePre =
-        insidePre || (node.type === "element" && node.tagName === "pre");
-      const nextInsideLink = node.type === "element" && node.tagName === "a";
-      const updated: HastNode[] = [];
-
-      for (const child of node.children) {
-        if (
-          !nextInsidePre &&
-          !nextInsideLink &&
-          child.type === "element" &&
-          child.tagName === "code"
-        ) {
-          const text = extractHastText(child).trim();
-          if (DOC_URI_EXACT_RE.test(text)) {
-            updated.push(createSourceLinkNode(text, sourceMap));
-            continue;
-          }
-        }
-
-        if (
-          !nextInsidePre &&
-          !nextInsideLink &&
-          child.type === "text" &&
-          child.value &&
-          child.value.includes("doc://src_")
-        ) {
-          DOC_URI_INLINE_RE.lastIndex = 0;
-          let lastIdx = 0;
-          let matched = false;
-          for (const match of child.value.matchAll(DOC_URI_INLINE_RE)) {
-            const idx = match.index ?? 0;
-            if (idx > lastIdx) {
-              updated.push({
-                type: "text",
-                value: child.value.slice(lastIdx, idx),
-              });
-            }
-            updated.push(createSourceLinkNode(match[0], sourceMap));
-            lastIdx = idx + match[0].length;
-            matched = true;
-          }
-          if (matched) {
-            if (lastIdx < child.value.length) {
-              updated.push({
-                type: "text",
-                value: child.value.slice(lastIdx),
-              });
-            }
-            continue;
-          }
-        }
-
-        transformChildren(child, nextInsidePre);
-        updated.push(child);
-      }
-
-      node.children = updated;
-    };
-
-    transformChildren(tree, false);
-  };
-}
-
-function rewriteDocLinksInMarkdown(markdown: string): string {
-  const lines = markdown.split("\n");
-  let inFence = false;
-  return lines
-    .map((line) => {
-      if (/^\s*(```|~~~)/.test(line)) {
-        inFence = !inFence;
-        return line;
-      }
-      if (inFence) return line;
-      return line.replace(
-        /\[([^\]]+)\]\((doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^)\s]+)?)\)/gi,
-        (_full, _label, uri: string) => uri,
-      );
-    })
-    .join("\n");
-}
-
-const streamdownPlugins = { cjk, code, math, mermaid };
-
-const baseRehypePlugins: NonNullable<StreamdownProps["rehypePlugins"]> = [
+const DOC_EXACT = /^doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s]+)?$/i;
+const DOC_INLINE = /doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s`|)>,;]+)?/gi;
+const EMPTY_MAP = new Map<string, md.SourceDisplayInfo>();
+const PLUGINS = { cjk, code, math, mermaid };
+const TRANSLATIONS: Partial<StreamdownTranslations> = Object.fromEntries(
+  "close:关闭|copied:已复制|copyCode:复制代码|copyLink:复制链接|copyTable:复制表格|copyTableAsCsv:复制为 CSV|copyTableAsMarkdown:复制为 Markdown|copyTableAsTsv:复制为 TSV|downloadDiagram:下载图表|downloadFile:下载文件|downloadImage:下载图片|downloadTable:下载表格|errorMermaid:Mermaid 图表渲染失败|exitFullscreen:退出全屏|imageNotAvailable:图片加载失败|resetView:重置视图|viewFullscreen:全屏查看|zoomIn:放大|zoomOut:缩小"
+    .split("|")
+    .map((e) => e.split(":")),
+);
+const BASE_REHYPE: NonNullable<StreamdownProps["rehypePlugins"]> = [
   defaultRehypePlugins.sanitize,
   defaultRehypePlugins.undoubleClobberPrefix,
   defaultRehypePlugins.harden,
-  rehypeHeadingSlugs,
+  () => (tree: HastNode) => {
+    const counts = new Map<string, number>();
+    const walk = (n: HastNode) => {
+      if (n.type === "element" && n.tagName && /^h[1-6]$/.test(n.tagName)) {
+        const base =
+          md.slugifyHeading(hastText(n)) || `section-${n.tagName[1]}`;
+        const c = counts.get(base) ?? 0;
+        counts.set(base, c + 1);
+        n.properties = { ...n.properties, id: c ? `${base}-${c}` : base };
+      }
+      n.children?.forEach(walk);
+    };
+    walk(tree);
+  },
 ];
 
-const streamdownTranslations: Partial<StreamdownTranslations> = {
-  close: "关闭",
-  copied: "已复制",
-  copyCode: "复制代码",
-  copyLink: "复制链接",
-  copyTable: "复制表格",
-  copyTableAsCsv: "复制为 CSV",
-  copyTableAsMarkdown: "复制为 Markdown",
-  copyTableAsTsv: "复制为 TSV",
-  downloadDiagram: "下载图表",
-  downloadFile: "下载文件",
-  downloadImage: "下载图片",
-  downloadTable: "下载表格",
-  errorMermaid: "Mermaid 图表渲染失败",
-  exitFullscreen: "退出全屏",
-  imageNotAvailable: "图片加载失败",
-  resetView: "重置视图",
-  viewFullscreen: "全屏查看",
-  zoomIn: "放大",
-  zoomOut: "缩小",
+const hastText = (n: HastNode): string =>
+  n.type === "text"
+    ? (n.value ?? "")
+    : (n.children?.map(hastText).join("") ?? "");
+
+const docLabel = (uri: string, map?: Map<string, md.SourceDisplayInfo>) => {
+  const r = md.resolveSourceReference(uri, map ?? EMPTY_MAP);
+  return r.detail ? `${r.name} · ${r.detail}` : r.name;
 };
 
-function decodeHashSection(raw: string): string {
+const docNode = (
+  uri: string,
+  map?: Map<string, md.SourceDisplayInfo>,
+): HastNode => ({
+  type: "element",
+  tagName: "a",
+  properties: { href: uri },
+  children: [{ type: "text", value: docLabel(uri, map) }],
+});
+
+const rehypeSourceRefs =
+  (map?: Map<string, md.SourceDisplayInfo>) => () => (tree: HastNode) => {
+    const walk = (n: HastNode, inPre: boolean) => {
+      if (!n.children?.length) return;
+      const pre = inPre || (n.type === "element" && n.tagName === "pre");
+      const link = n.type === "element" && n.tagName === "a";
+      const out: HastNode[] = [];
+      for (const c of n.children) {
+        if (!pre && !link && c.type === "element" && c.tagName === "code") {
+          const t = hastText(c).trim();
+          if (DOC_EXACT.test(t)) {
+            out.push(docNode(t, map));
+            continue;
+          }
+        }
+        if (
+          !pre &&
+          !link &&
+          c.type === "text" &&
+          c.value?.includes("doc://src_")
+        ) {
+          DOC_INLINE.lastIndex = 0;
+          let last = 0;
+          for (const m of c.value.matchAll(DOC_INLINE)) {
+            const idx = m.index ?? 0;
+            if (idx > last)
+              out.push({ type: "text", value: c.value.slice(last, idx) });
+            out.push(docNode(m[0], map));
+            last = idx + m[0].length;
+          }
+          if (last > 0) {
+            if (last < c.value.length)
+              out.push({ type: "text", value: c.value.slice(last) });
+            continue;
+          }
+        }
+        walk(c, pre);
+        out.push(c);
+      }
+      n.children = out;
+    };
+    walk(tree, false);
+  };
+
+const rewriteDocLinks = (markdown: string) => {
+  let fence = false;
+  return markdown
+    .split("\n")
+    .map((line) =>
+      /^\s*(```|~~~)/.test(line)
+        ? ((fence = !fence), line)
+        : fence
+          ? line
+          : line.replace(
+              /\[([^\]]+)\]\((doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^)\s]+)?)\)/gi,
+              "$2",
+            ),
+    )
+    .join("\n");
+};
+
+const findHeading = (root: HTMLElement | null, id: string) =>
+  root?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) ??
+  root?.querySelector<HTMLElement>(
+    `[id="${CSS.escape(md.slugifyHeading(id))}"]`,
+  ) ??
+  null;
+
+const decodeHash = (raw: string) => {
   try {
     return decodeURIComponent(raw);
   } catch {
     return raw;
   }
-}
+};
+
+const DOC_CLS =
+  "inline-flex items-center rounded bg-[#F3F4F6] px-1.5 py-0.5 align-baseline text-[12px] font-medium";
 
 export function MarkdownView({
   markdown,
@@ -234,40 +171,33 @@ export function MarkdownView({
   onOpenSource,
   onNavigateWiki,
 }: MarkdownViewProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const preparedMarkdown = useMemo(
+  const ref = useRef<HTMLDivElement | null>(null);
+  const prepared = useMemo(
     () =>
-      rewriteDocLinksInMarkdown(
-        prepareMarkdownBody(markdown, {
+      rewriteDocLinks(
+        md.prepareMarkdownBody(markdown, {
           omitLeadingTitle,
           omitLeadingDescription,
         }),
       ),
     [markdown, omitLeadingTitle, omitLeadingDescription],
   );
-
   const rehypePlugins = useMemo<NonNullable<StreamdownProps["rehypePlugins"]>>(
-    () => [...baseRehypePlugins, createRehypeSourceRefs(sourceMap)],
+    () => [...BASE_REHYPE, rehypeSourceRefs(sourceMap)],
     [sourceMap],
   );
 
   useEffect(() => {
-    if (!activeSection || !containerRef.current) return;
-    const targetId = slugifyHeading(activeSection);
-    const root = containerRef.current;
-    const el =
-      root.querySelector<HTMLElement>(`[id="${CSS.escape(activeSection)}"]`) ??
-      root.querySelector<HTMLElement>(`[id="${CSS.escape(targetId)}"]`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.classList.add("md-anchor-highlight");
-      const timer = window.setTimeout(() => {
-        el.classList.remove("md-anchor-highlight");
-      }, 2200);
-      return () => window.clearTimeout(timer);
-    }
-    return undefined;
-  }, [activeSection, preparedMarkdown]);
+    const el = activeSection ? findHeading(ref.current, activeSection) : null;
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    el.classList.add("md-anchor-highlight");
+    const t = window.setTimeout(
+      () => el.classList.remove("md-anchor-highlight"),
+      2200,
+    );
+    return () => window.clearTimeout(t);
+  }, [activeSection, prepared]);
 
   const components = useMemo<StreamdownProps["components"]>(
     () => ({
@@ -275,39 +205,32 @@ export function MarkdownView({
         href,
         title,
         children,
-        node: _node,
-        target: _target,
-        rel: _rel,
-        className: _className,
+        node: _n,
+        target: _t,
+        rel: _r,
+        className: _c,
         ...rest
       }) => {
-        const safeHref = href ?? "";
-        if (!isSafeUrl(safeHref)) {
-          return <span>{children}</span>;
-        }
-        if (/^doc:\/\/src_/i.test(safeHref)) {
-          const label = formatDocUriLabel(safeHref, sourceMap);
-          if (onOpenSource) {
-            return (
-              <button
-                type="button"
-                onClick={() => onOpenSource(safeHref)}
-                className="inline-flex cursor-pointer items-center rounded bg-[#F3F4F6] px-1.5 py-0.5 align-baseline text-[12px] font-medium text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]"
-              >
-                {label}
-              </button>
-            );
-          }
-          return (
-            <span className="inline-flex items-center rounded bg-[#F3F4F6] px-1.5 py-0.5 align-baseline text-[12px] font-medium text-[#4B5563]">
+        const safe = href ?? "";
+        if (!md.isSafeUrl(safe)) return <span>{children}</span>;
+        if (/^doc:\/\/src_/i.test(safe)) {
+          const label = docLabel(safe, sourceMap);
+          return onOpenSource ? (
+            <button
+              type="button"
+              onClick={() => onOpenSource(safe)}
+              className={`${DOC_CLS} cursor-pointer text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]`}
+            >
               {label}
-            </span>
+            </button>
+          ) : (
+            <span className={`${DOC_CLS} text-[#4B5563]`}>{label}</span>
           );
         }
-        if (/^https?:\/\//i.test(safeHref)) {
+        if (/^https?:\/\//i.test(safe)) {
           return (
             <a
-              href={safeHref}
+              href={safe}
               title={title}
               target="_blank"
               rel="noopener noreferrer"
@@ -317,24 +240,18 @@ export function MarkdownView({
             </a>
           );
         }
-        if (safeHref.startsWith("#")) {
-          const sectionId = decodeHashSection(safeHref.slice(1));
+        if (safe.startsWith("#")) {
+          const id = decodeHash(safe.slice(1));
           return (
             <a
-              href={safeHref}
+              href={safe}
               title={title}
-              onClick={(event) => {
-                event.preventDefault();
-                const root = containerRef.current;
-                if (!root) return;
-                const target =
-                  root.querySelector<HTMLElement>(
-                    `[id="${CSS.escape(sectionId)}"]`,
-                  ) ??
-                  root.querySelector<HTMLElement>(
-                    `[id="${CSS.escape(slugifyHeading(sectionId))}"]`,
-                  );
-                target?.scrollIntoView({ behavior: "smooth", block: "start" });
+              onClick={(e) => {
+                e.preventDefault();
+                findHeading(ref.current, id)?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "start",
+                });
               }}
               {...rest}
             >
@@ -344,14 +261,14 @@ export function MarkdownView({
         }
         return (
           <a
-            href={safeHref}
+            href={safe}
             title={title}
             className="wiki-link"
-            onClick={(event) => {
+            onClick={(e) => {
               if (!onNavigateWiki) return;
-              event.preventDefault();
-              const resolved = resolveRelativeWikiPath(currentPath, safeHref);
-              onNavigateWiki(resolved.path, resolved.section);
+              e.preventDefault();
+              const r = md.resolveRelativeWikiPath(currentPath, safe);
+              onNavigateWiki(r.path, r.section);
             }}
             {...rest}
           >
@@ -359,41 +276,38 @@ export function MarkdownView({
           </a>
         );
       },
-      img: ({ src, alt, title, node, ...rest }) => {
-        const safeSrc = src ?? "";
-        if (!isSafeUrl(safeSrc)) {
-          return <>{alt ?? ""}</>;
-        }
-        return (
+      img: ({ src, alt, title, node, ...rest }) =>
+        md.isSafeUrl(src ?? "") ? (
           <defaultComponents.img
-            src={safeSrc}
+            src={src ?? ""}
             alt={alt}
             title={title}
             node={node}
             loading="lazy"
             {...rest}
           />
-        );
-      },
+        ) : (
+          <>{alt ?? ""}</>
+        ),
     }),
     [currentPath, onNavigateWiki, onOpenSource, sourceMap],
   );
 
   return (
     <div
-      ref={containerRef}
+      ref={ref}
       className={compact ? "md-prose md-prose-compact" : "md-prose"}
     >
       <Streamdown
         mode="static"
-        plugins={streamdownPlugins}
+        plugins={PLUGINS}
         rehypePlugins={rehypePlugins}
         linkSafety={{ enabled: false }}
         tableMaxHeight={0}
-        translations={streamdownTranslations}
+        translations={TRANSLATIONS}
         components={components}
       >
-        {preparedMarkdown}
+        {prepared}
       </Streamdown>
     </div>
   );

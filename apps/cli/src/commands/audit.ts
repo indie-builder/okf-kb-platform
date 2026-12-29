@@ -1,104 +1,38 @@
-import {
-  formatPaginationFooter,
-  formatTable,
-  parseCliArgs,
-  parsePositiveInt,
-  parseSortOrder,
-  printJson,
-} from "../args.js";
-import { OkfKbClient, type ListPaginationParams } from "../client.js";
-import { loadConfig } from "../config.js";
-
+import * as S from "@okf-kb/shared";
+import * as A from "../args.js";
+import { createClient, W } from "../client.js";
 const AUDIT_USAGE = `Usage: okfkb audit [--workspace <wsId>] [--limit <n>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]
-
-Displays recent workspace governance audit logs.
-
-Options:
-  --workspace <wsId>   Target workspace ID (defaults to active workspace)
-  --limit <n>          Maximum number of audit entries to fetch
-  --page <n>           Page number (1-based)
-  --page-size <n>      Items per page
-  --sort-order <dir>   Sort direction: asc | desc
-  --json               Output raw JSON`;
-
+Display recent workspace governance audit logs.`;
 export async function auditCommand(argv: readonly string[]): Promise<void> {
-  const parsed = parseCliArgs(argv, {
-    workspace: { type: "string", short: "w" },
-    limit: { type: "string", short: "n" },
-    page: { type: "string" },
-    "page-size": { type: "string" },
-    "sort-order": { type: "string" },
-    json: { type: "boolean" },
-    help: { type: "boolean", short: "h" },
-  });
-
-  if (parsed.booleans.help) {
-    process.stdout.write(`${AUDIT_USAGE}\n`);
-    return;
-  }
-
-  const page = parsed.strings.page
-    ? parsePositiveInt(parsed.strings.page, "page")
-    : undefined;
-  const pageSize = parsed.strings["page-size"]
-    ? parsePositiveInt(parsed.strings["page-size"], "page-size")
-    : undefined;
-  const sortOrder = parsed.strings["sort-order"]
-    ? parseSortOrder(parsed.strings["sort-order"])
-    : undefined;
-  const limit = parsed.strings.limit
-    ? parsePositiveInt(parsed.strings.limit, "limit")
-    : page === undefined && pageSize === undefined
-      ? 50
-      : undefined;
-
-  const params: ListPaginationParams & { limit?: number } = {
-    ...(page !== undefined ? { page } : {}),
-    ...(pageSize !== undefined ? { pageSize } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(sortOrder !== undefined ? { sortOrder } : {}),
-  };
-
-  const config = await loadConfig();
-  const workspaceId = parsed.strings.workspace?.trim() || config.workspaceId;
-  const client = new OkfKbClient(config);
-  const { logs, pagination } = await client.listAuditLogsPage(
-    workspaceId,
-    params,
+  const p = A.parseOrHelp(
+    argv,
+    `workspace:s:w limit:s:n ${A.PAGE_OPT_SPEC}`,
+    AUDIT_USAGE,
   );
-
-  if (parsed.booleans.json) {
-    printJson({
-      workspaceId,
-      ...(limit !== undefined ? { limit } : {}),
-      logs,
-      ...(pagination ? { pagination } : {}),
-    });
-    return;
-  }
-
-  if (logs.length === 0) {
-    process.stdout.write(`No audit logs found for workspace ${workspaceId}.\n`);
-    if (pagination) {
-      process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
-    }
-    return;
-  }
-
-  const rows = logs.map((entry) => [
-    entry.createdAt,
-    entry.action,
-    entry.resourceId
-      ? `${entry.resourceType}:${entry.resourceId}`
-      : entry.resourceType,
-    entry.actorRole,
-    entry.requestId ?? "-",
-  ]);
-
-  process.stdout.write(
-    `${formatTable(["TIMESTAMP", "ACTION", "RESOURCE", "ROLE", "REQUEST ID"], rows)}\n`,
+  if (!p) return;
+  const pg = A.parsePagination(p.strings);
+  const limit =
+    A.parseOptInt(p.strings.limit, "limit") ??
+    (pg.page === undefined && pg.pageSize === undefined ? 50 : undefined);
+  const { config, client } = await createClient();
+  const wsId = p.strings.workspace?.trim() || config.workspaceId;
+  const { logs, pagination } = await client.g(
+    W(wsId, "/audit-logs"),
+    S.AuditLogListResponseSchema,
+    { ...pg, limit },
   );
-  if (pagination) {
-    process.stdout.write(`${formatPaginationFooter(pagination)}\n`);
-  }
+  if (p.booleans.json)
+    return A.printJson({ workspaceId: wsId, limit, logs, pagination });
+  A.printTable(
+    "TIMESTAMP|ACTION|RESOURCE|ROLE|REQUEST ID",
+    logs.map((e) => [
+      e.createdAt,
+      e.action,
+      e.resourceId ? `${e.resourceType}:${e.resourceId}` : e.resourceType,
+      e.actorRole,
+      e.requestId ?? "-",
+    ]),
+    `No audit logs found for workspace ${wsId}.`,
+    pagination,
+  );
 }

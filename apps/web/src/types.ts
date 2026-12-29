@@ -1,144 +1,30 @@
-export type {
-  AcceptInvitationInput,
-  AddWorkspaceMemberInput,
-  ApiKey,
-  ApiKeyScope,
-  AuthMeResponse,
-  AuthMeWorkspace,
-  AuthPrincipalInfo,
-  AuthRegistrationMode,
-  AuthStatus,
-  AuthType,
-  BrowseSyncResourcesInput,
-  BrowseSyncResourcesResponse,
-  ChangePasswordInput,
-  ChatFeedback,
-  ChatFeedbackRating,
-  ChatFeedbackTag,
-  ChatGovernanceStatus,
-  ChatMessage,
-  ChatMessageRole,
-  ChatMetaDataPart,
-  ChatProfileBadge,
-  ChatProfileDataPart,
-  ChatRequestOptions,
-  ChatSession,
-  ChatSessionDataPart,
-  ChatToolHitSummary,
-  ChatToolOutput,
-  CitationTrustStatus,
-  Claim,
-  ClaimEvidence,
-  ClaimOperation,
-  CompileJob,
-  CompileJobStatus,
-  ConnectorConfigField,
-  ConnectorPluginCategory,
-  ConnectorPluginManifest,
-  CreateApiKeyInput,
-  CreateChatSessionInput,
-  CreateKbFaqInput,
-  CreateKnowledgeBaseInput,
-  CreateProposalInput,
-  CreateSyncConnectionInput,
-  CreateWorkspaceInput,
-  CreateWorkspaceInvitationInput,
-  DataSource,
-  DataSourceStatus,
-  DataSourceType,
-  EffectiveQaProfile,
-  ExternalResourceItem,
-  ExternalSyncConfigInput,
-  ExternalSyncConnection,
-  GroundingIssue,
-  ImportChatMessageInput,
-  ImportChatSessionEntry,
-  ImportChatSessionsInput,
-  ImportChatSessionsResponse,
-  InspectedClaim,
-  InvitationRole,
-  KbAskMessage,
-  KbAskStreamEvent,
-  KbCitation,
-  KbFaq,
-  KbFaqListResponse,
-  KbProposal,
-  KbProposalStatus,
-  KbQaConfig,
-  KbQaProfileMode,
-  KbQaProfileReadiness,
-  KbQaProfileResponse,
-  KbQaProfileSourceStats,
-  KbReadProvenance,
-  KbReadResponse,
-  KbSearchMode,
-  KbSearchResponse,
-  KbSearchResult,
-  KnowledgeBase,
-  KnowledgeBaseMode,
-  LoginInput,
-  OkfActorEvent,
-  OkfLintWarningCode,
-  OkfLintWarningDto,
-  OkfPage,
-  OkfPageSummary,
-  OkfSource,
-  PageClaims,
-  PageDiff,
-  PageRevision,
-  Permission,
-  RbacRole,
-  RegisterInput,
-  ReviewProposalInput,
-  SessionClientType,
-  SessionInfo,
-  SetupInput,
-  ShareChatSessionInput,
-  ShareChatSessionResponse,
-  SharedChatSession,
-  SharedChatSessionResponse,
-  SubmitChatFeedbackInput,
-  SyncConnectionListResponse,
-  SyncConnectionStatus,
-  SyncMode,
-  SyncRunLog,
-  SyncRunLogListResponse,
-  SyncRunStatus,
-  SystemRole,
-  TestSyncConnectionInput,
-  TestSyncConnectionResponse,
-  TransferOwnershipInput,
-  TriggerSyncRunInput,
-  UpdateChatFeedbackGovernanceInput,
-  UpdateChatSessionInput,
-  UpdateKbFaqInput,
-  UpdateKnowledgeBaseInput,
-  UpdateProfileInput,
-  UpdateSyncConnectionInput,
-  UpdateWorkspaceInput,
-  UsageEventKind,
-  UsageKbBreakdown,
-  UsageKindBreakdown,
-  User,
-  UserStatus,
-  Workspace,
-  WorkspaceInvitation,
-  WorkspaceMember,
-  WorkspaceUsageSummary,
-} from "@okf-kb/shared";
+import type * as S from "@okf-kb/shared";
+
+export type * from "@okf-kb/shared";
+
+export interface PaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  hasNext: boolean;
+  hasMore?: boolean;
+  hasPrev: boolean;
+  nextCursor: string | null;
+}
 
 export interface ChatSessionListResponse {
-  sessions: import("@okf-kb/shared").ChatSession[];
+  sessions: S.ChatSession[];
   pagination?: PaginationMeta;
 }
 
 export interface ChatSessionDetailResponse {
-  session: import("@okf-kb/shared").ChatSession;
-  messages: import("@okf-kb/shared").ChatMessage[];
+  session: S.ChatSession;
+  messages: S.ChatMessage[];
 }
 
 export interface KbFeedbackListResponse {
-  feedback: import("@okf-kb/shared").ChatFeedback[];
+  feedback: S.ChatFeedback[];
   pagination?: PaginationMeta;
 }
 
@@ -153,14 +39,14 @@ export interface CreateKbFaqFromFeedbackInput {
 }
 
 export interface KbProposalListResponse {
-  items: import("@okf-kb/shared").KbProposal[];
+  items: S.KbProposal[];
   pagination?: PaginationMeta;
   openCount?: number;
 }
 
 export interface TriggerSyncRunResponse {
-  syncRun: import("@okf-kb/shared").SyncRunLog;
-  compileJob?: import("@okf-kb/shared").CompileJob | null;
+  syncRun: S.SyncRunLog;
+  compileJob?: S.CompileJob | null;
 }
 
 export interface WikiNode {
@@ -169,6 +55,9 @@ export interface WikiNode {
   type: string;
   description: string;
   tags: string[];
+  aliases?: string[];
+  trustTier?: S.OkfTrustTier;
+  isStale?: boolean;
   body: string;
   size: number;
   links: string[];
@@ -202,30 +91,23 @@ export interface OkfValidationResult {
 }
 
 export interface PageContentResponse {
-  page: import("@okf-kb/shared").OkfPage;
-  claims?:
-    | import("@okf-kb/shared").PageClaims
-    | import("@okf-kb/shared").InspectedClaim[];
+  page: S.OkfPage;
+  claims?: S.PageClaims | S.InspectedClaim[];
   validation?: OkfValidationResult;
 }
 
 export interface UpsertPageResponse {
-  page: import("@okf-kb/shared").OkfPage;
+  page: S.OkfPage;
   validation?: OkfValidationResult;
   repaired?: boolean;
 }
 
-export interface VerifyPageResponse {
-  page: import("@okf-kb/shared").OkfPage;
-  verified?: import("@okf-kb/shared").OkfActorEvent;
-}
+export type SearchMode = S.KbSearchMode;
 
 export interface ReconcilePageClaimsResponse {
-  page?: import("@okf-kb/shared").OkfPage;
-  claims?:
-    | import("@okf-kb/shared").PageClaims
-    | import("@okf-kb/shared").InspectedClaim[];
-  issues?: import("@okf-kb/shared").GroundingIssue[];
+  page?: S.OkfPage;
+  claims?: S.PageClaims | S.InspectedClaim[];
+  issues?: S.GroundingIssue[];
 }
 
 export interface TriggerCompileOptions {
@@ -245,10 +127,10 @@ export interface KbClaimsPageEntry {
   claims?: Array<{
     id: string;
     statement: string;
-    evidence: Array<string | import("@okf-kb/shared").ClaimEvidence>;
+    evidence: Array<string | S.ClaimEvidence>;
   }>;
-  verification?: import("@okf-kb/shared").OkfActorEvent;
-  issues?: import("@okf-kb/shared").GroundingIssue[];
+  verification?: S.OkfActorEvent;
+  issues?: S.GroundingIssue[];
 }
 
 export interface SourceChunkLoc {
@@ -275,26 +157,25 @@ export interface SourceChunkItem {
 }
 
 export interface SourceChunkListResponse {
-  source: import("@okf-kb/shared").DataSource;
+  source: S.DataSource;
   chunks: SourceChunkItem[];
   pagination: PaginationMeta;
 }
 
 export interface KbClaimsResponse {
-  pages:
-    Record<string, import("@okf-kb/shared").PageClaims> | KbClaimsPageEntry[];
-  issues: import("@okf-kb/shared").GroundingIssue[];
-}
-
-export interface OkfExportResponse {
-  okfVersion: string;
-  kbId: string;
-  files: Array<{ path: string; content: string }>;
+  pages: Record<string, S.PageClaims> | KbClaimsPageEntry[];
+  issues: S.GroundingIssue[];
 }
 
 export interface ImportOkfFile {
   path: string;
   content: string;
+}
+
+export interface OkfExportResponse {
+  okfVersion: string;
+  kbId: string;
+  files: ImportOkfFile[];
 }
 
 export type ImportOkfBundleMode = "merge" | "replace";
@@ -338,7 +219,7 @@ export interface OkfWantedPage {
 
 export interface OkfLintReportResponse {
   pageCount: number;
-  warnings: import("@okf-kb/shared").OkfLintWarningDto[];
+  warnings: S.OkfLintWarningDto[];
   wantedPages: OkfWantedPage[];
 }
 
@@ -357,9 +238,12 @@ export interface DuplicatePageCandidate {
   reasons: string[];
 }
 
+export type DuplicateCreateSafety = "exists" | "probable" | "unknown";
+
 export interface CheckDuplicatePagesResponse {
   kbId: string;
   hasDuplicates: boolean;
+  createSafety?: DuplicateCreateSafety;
   candidates: DuplicatePageCandidate[];
 }
 
@@ -368,6 +252,7 @@ export interface FactSweepInput {
   staleClaim: string;
   newFact: string;
   applyAsProposals?: boolean;
+  replaceRestatementsWithLink?: boolean;
   summary?: string;
 }
 
@@ -385,7 +270,7 @@ export interface FactSweepHistoricalRecord {
   matchCount: number;
 }
 
-export type FactSweepCreatedProposal = import("@okf-kb/shared").KbProposal & {
+export type FactSweepCreatedProposal = S.KbProposal & {
   classification: "authoritative" | "restatement";
 };
 
@@ -422,21 +307,10 @@ export interface HealthCheckStatus {
   detail?: string;
 }
 
-export interface ServerCapabilities {
-  hybridSearch: boolean;
-  rerank: boolean;
-  embeddingModel?: string;
-}
-
 export interface KbReindexResult {
   kbId: string;
   pageCount: number;
   sectionCount: number;
-  sourceChunkCount: number;
-  embeddingCount: number;
-  hybridEnabled: boolean;
-  rerankEnabled: boolean;
-  embeddingModel?: string;
 }
 
 export interface HealthReadyResponse {
@@ -451,7 +325,6 @@ export interface HealthReadyResponse {
     docreader?: HealthCheckStatus;
     objectStore?: HealthCheckStatus;
   };
-  capabilities?: ServerCapabilities;
 }
 
 export interface KbStats {
@@ -462,9 +335,7 @@ export interface KbStats {
   lastCompiledAt: string | null;
 }
 
-export type KbWithStats = import("@okf-kb/shared").KnowledgeBase & {
-  stats: KbStats;
-};
+export type KbWithStats = S.KnowledgeBase & { stats: KbStats };
 
 export interface WorkspaceOverviewSummary {
   kbCount: number;
@@ -476,25 +347,14 @@ export interface WorkspaceOverviewSummary {
 }
 
 export interface WorkspaceOverview {
-  workspace: import("@okf-kb/shared").Workspace;
+  workspace: S.Workspace;
   summary: WorkspaceOverviewSummary;
   kbs: KbWithStats[];
 }
 
 export interface WorkspaceDetailResponse {
-  workspace: import("@okf-kb/shared").Workspace;
-  members: import("@okf-kb/shared").WorkspaceMember[];
-}
-
-export interface PaginationMeta {
-  page: number;
-  pageSize: number;
-  total: number;
-  totalPages: number;
-  hasNext: boolean;
-  hasMore?: boolean;
-  hasPrev: boolean;
-  nextCursor: string | null;
+  workspace: S.Workspace;
+  members: S.WorkspaceMember[];
 }
 
 export interface AuditLog {
@@ -503,8 +363,8 @@ export interface AuditLog {
   actorKeyId: string | null;
   actorUserId?: string | null;
   actorEmail?: string | null;
-  authType?: import("@okf-kb/shared").AuthType;
-  actorRole: import("@okf-kb/shared").RbacRole;
+  authType?: S.AuthType;
+  actorRole: S.RbacRole;
   action: string;
   resourceType: string;
   resourceId: string | null;
@@ -520,37 +380,37 @@ export interface AuditLogListResponse {
 }
 
 export interface SetupResponse {
-  user: import("@okf-kb/shared").User;
-  workspace: import("@okf-kb/shared").Workspace;
+  user: S.User;
+  workspace: S.Workspace;
 }
 
 export interface LoginResponse {
-  user: import("@okf-kb/shared").User;
-  workspaces: import("@okf-kb/shared").AuthMeWorkspace[];
+  user: S.User;
+  workspaces: S.AuthMeWorkspace[];
   token?: string;
 }
 
 export interface RegisterResponse {
-  user: import("@okf-kb/shared").User;
-  workspace: import("@okf-kb/shared").Workspace;
+  user: S.User;
+  workspace: S.Workspace;
 }
 
 export interface InvitationPreviewResponse {
   workspaceName: string;
-  role: import("@okf-kb/shared").InvitationRole;
+  role: S.InvitationRole;
   emailMasked: string;
   expiresAt: string;
   userExists: boolean;
 }
 
 export interface AcceptInvitationResponse {
-  user: import("@okf-kb/shared").User;
-  workspace: import("@okf-kb/shared").Workspace;
-  member: import("@okf-kb/shared").WorkspaceMember;
+  user: S.User;
+  workspace: S.Workspace;
+  member: S.WorkspaceMember;
 }
 
 export interface CreateInvitationResponse {
-  invitation: import("@okf-kb/shared").WorkspaceInvitation;
+  invitation: S.WorkspaceInvitation;
   inviteUrl: string;
 }
 

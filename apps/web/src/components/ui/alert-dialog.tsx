@@ -11,121 +11,75 @@ import type * as React from "react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-const AlertDialog = UiAlertDialog;
-const AlertDialogTrigger = UiAlertDialogTrigger;
-
-type AlertDialogBackdropProps = Omit<
-  React.ComponentProps<typeof UiAlertDialogBackdrop>,
+type P<T extends React.ElementType> = Omit<
+  React.ComponentProps<T>,
   "className"
-> & {
-  className?: string;
-};
+> & { className?: string };
 
-function AlertDialogBackdrop({
+export const AlertDialog = UiAlertDialog;
+export const AlertDialogTrigger = UiAlertDialogTrigger;
+
+export const AlertDialogBackdrop = ({
   className,
   ...props
-}: AlertDialogBackdropProps) {
-  return (
-    <UiAlertDialogBackdrop
-      className={cn(
-        "fixed inset-0 z-50 bg-[#0F0F10]/55 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+}: P<typeof UiAlertDialogBackdrop>) => (
+  <UiAlertDialogBackdrop
+    className={cn(
+      "fixed inset-0 z-50 bg-[#0F0F10]/55 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0",
+      className,
+    )}
+    {...props}
+  />
+);
 
-type AlertDialogContentProps = Omit<
-  React.ComponentProps<typeof UiAlertDialogContent>,
-  "className"
-> & {
-  className?: string;
-};
-
-function AlertDialogContent({ className, ...props }: AlertDialogContentProps) {
-  return (
-    <UiAlertDialogContent
-      className={cn(
-        "fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-6 text-card-foreground shadow-[0_20px_50px_-12px_rgba(15,15,16,0.28)] outline-none transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-type AlertDialogTitleProps = Omit<
-  React.ComponentProps<typeof UiAlertDialogTitle>,
-  "className"
-> & {
-  className?: string;
-};
-
-function AlertDialogTitle({ className, ...props }: AlertDialogTitleProps) {
-  return (
-    <UiAlertDialogTitle
-      className={cn("m-0 text-base font-bold text-foreground", className)}
-      {...props}
-    />
-  );
-}
-
-type AlertDialogDescriptionProps = Omit<
-  React.ComponentProps<typeof UiAlertDialogDescription>,
-  "className"
-> & {
-  className?: string;
-};
-
-function AlertDialogDescription({
+export const AlertDialogContent = ({
   className,
   ...props
-}: AlertDialogDescriptionProps) {
-  return (
-    <UiAlertDialogDescription
-      className={cn("m-0 text-[13px] text-muted-foreground", className)}
-      {...props}
-    />
-  );
-}
+}: P<typeof UiAlertDialogContent>) => (
+  <UiAlertDialogContent
+    className={cn(
+      "fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-6 text-card-foreground shadow-[0_20px_50px_-12px_rgba(15,15,16,0.28)] outline-none transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
+      className,
+    )}
+    {...props}
+  />
+);
 
-type AlertDialogCloseProps = Omit<
-  React.ComponentProps<typeof UiAlertDialogClose>,
-  "className"
-> & {
-  className?: string;
-  destructive?: boolean;
-};
+export const AlertDialogTitle = ({
+  className,
+  ...props
+}: P<typeof UiAlertDialogTitle>) => (
+  <UiAlertDialogTitle
+    className={cn("m-0 text-base font-bold text-foreground", className)}
+    {...props}
+  />
+);
 
-function AlertDialogClose({
+export const AlertDialogDescription = ({
+  className,
+  ...props
+}: P<typeof UiAlertDialogDescription>) => (
+  <UiAlertDialogDescription
+    className={cn("m-0 text-[13px] text-muted-foreground", className)}
+    {...props}
+  />
+);
+
+export const AlertDialogClose = ({
   className,
   destructive,
   value,
   ...props
-}: AlertDialogCloseProps) {
-  return (
-    <UiAlertDialogClose
-      value={value}
-      className={cn(
-        buttonVariants({
-          variant:
-            destructive || value === "confirm" ? "destructive" : "outline",
-          size: "sm",
-        }),
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export {
-  AlertDialog,
-  AlertDialogBackdrop,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-};
+}: P<typeof UiAlertDialogClose> & { destructive?: boolean }) => (
+  <UiAlertDialogClose
+    value={value}
+    className={cn(
+      buttonVariants({
+        variant: destructive || value === "confirm" ? "destructive" : "outline",
+        size: "sm",
+      }),
+      className,
+    )}
+    {...props}
+  />
+);

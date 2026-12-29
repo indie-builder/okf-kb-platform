@@ -16,16 +16,13 @@ export {
 export async function createConnectorPluginRegistry(
   extraModules: readonly string[] = [],
   logger?: Logger,
-): Promise<ConnectorPluginRegistry> {
-  const registry = new ConnectorPluginRegistry();
-  registry.register(githubConnectorPlugin);
-  registry.register(gitlabConnectorPlugin);
-  registry.register(feishuConnectorPlugin);
-  registry.register(larkConnectorPlugin);
-
-  if (extraModules.length > 0) {
-    await registry.loadExternalPluginModules(extraModules, logger);
-  }
-
-  return registry;
+) {
+  const r = new ConnectorPluginRegistry();
+  r.register(githubConnectorPlugin);
+  r.register(gitlabConnectorPlugin);
+  r.register(feishuConnectorPlugin);
+  r.register(larkConnectorPlugin);
+  if (extraModules.length)
+    await r.loadExternalPluginModules(extraModules, logger);
+  return r;
 }

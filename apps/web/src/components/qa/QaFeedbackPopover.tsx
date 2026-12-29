@@ -1,275 +1,219 @@
-import {
-  ArrowUpRight,
-  Check,
-  ThumbsDown,
-  ThumbsUp,
-  Wrench,
-} from "lucide-react";
+import * as I from "lucide-react";
 import { useEffect, useState } from "react";
 import { submitChatFeedback } from "@/api";
-import { MessageAction } from "@/components/ai-elements";
 import { Button } from "@/components/ui/button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import * as P from "@/components/ui/popover";
+import * as S from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  ChatFeedback,
-  ChatFeedbackTag,
-  KbCitation,
-} from "@/types";
+import type * as T from "@/types";
+import { msgAct } from "./OkfInlineCitationTag";
+import type { NotifyFn, WikiJumpFn } from "./qa-helpers";
 
-const FEEDBACK_TAG_OPTIONS: Array<{ value: ChatFeedbackTag; label: string }> = [
-  { value: "citation_inaccurate", label: "引用不准" },
-  { value: "content_stale", label: "内容已过期" },
-  { value: "incomplete", label: "回答不全" },
-  { value: "ungrounded", label: "缺少依据" },
-  { value: "unclear", label: "表达不清晰" },
-  { value: "other", label: "其他问题" },
+const TAGS: ReadonlyArray<[T.ChatFeedbackTag, string]> = [
+  ["citation_inaccurate", "引用不准"],
+  ["content_stale", "内容已过期"],
+  ["incomplete", "回答不全"],
+  ["ungrounded", "缺少依据"],
+  ["unclear", "表达不清晰"],
+  ["other", "其他问题"],
 ];
+const TAG_BASE =
+  "inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors";
 
-interface QaFeedbackPopoverProps {
-  config: ApiConfig;
+export function QaFeedbackPopover(p: {
+  config: T.ApiConfig;
   messageId: string | null;
-  citations: KbCitation[];
-  initialFeedback?: ChatFeedback | null;
+  citations: T.KbCitation[];
+  initialFeedback?: T.ChatFeedback | null;
   canGovern: boolean;
-  onFeedbackSaved?: (feedback: ChatFeedback) => void;
+  onFeedbackSaved?: (feedback: T.ChatFeedback) => void;
   onOpenKbJobs?: (kbId: string, feedbackId?: string) => void;
-  onOpenWikiPage?: (kbId: string, page: string, section?: string) => void;
-  onNotify: (message: string, tone?: "info" | "success" | "error") => void;
-}
-
-export function QaFeedbackPopover({
-  config,
-  messageId,
-  citations,
-  initialFeedback,
-  canGovern,
-  onFeedbackSaved,
-  onOpenKbJobs,
-  onOpenWikiPage,
-  onNotify,
-}: QaFeedbackPopoverProps) {
-  const [feedback, setFeedback] = useState<ChatFeedback | null>(
-    initialFeedback ?? null,
+  onOpenWikiPage?: WikiJumpFn;
+  onNotify: NotifyFn;
+}) {
+  const [fb, setFb] = useState<T.ChatFeedback | null>(
+    p.initialFeedback ?? null,
   );
   const [open, setOpen] = useState(false);
-  const [selectedTags, setSelectedTags] = useState<ChatFeedbackTag[]>(
-    initialFeedback?.tags ?? [],
+  const [tags, setTags] = useState<T.ChatFeedbackTag[]>(
+    p.initialFeedback?.tags ?? [],
   );
-  const [comment, setComment] = useState(initialFeedback?.comment ?? "");
+  const [comment, setComment] = useState(p.initialFeedback?.comment ?? "");
   const [targetRef, setTargetRef] = useState(() => {
-    if (initialFeedback?.targetKbId && initialFeedback?.targetPage) {
-      return `${initialFeedback.targetKbId}::${initialFeedback.targetPage}`;
-    }
-    const first = citations.find((c) => c.kbId);
-    return first?.kbId ? `${first.kbId}::${first.page}` : "";
+    const i = p.initialFeedback;
+    if (i?.targetKbId && i.targetPage)
+      return `${i.targetKbId}::${i.targetPage}`;
+    const c = p.citations.find((x) => x.kbId);
+    return c?.kbId ? `${c.kbId}::${c.page}` : "";
   });
-  const [submitting, setSubmitting] = useState(false);
-  const [submittedDown, setSubmittedDown] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [downOk, setDownOk] = useState(false);
 
   useEffect(() => {
-    setFeedback(initialFeedback ?? null);
-    setSelectedTags(initialFeedback?.tags ?? []);
-    setComment(initialFeedback?.comment ?? "");
-  }, [initialFeedback]);
+    setFb(p.initialFeedback ?? null);
+    setTags(p.initialFeedback?.tags ?? []);
+    setComment(p.initialFeedback?.comment ?? "");
+  }, [p.initialFeedback]);
 
-  const pageOptions = Array.from(
+  const opts = Array.from(
     new Map(
-      citations
-        .filter((c) => Boolean(c.kbId))
-        .map((c) => [
-          `${c.kbId}::${c.page}`,
-          {
-            value: `${c.kbId}::${c.page}`,
-            label: `${c.title ?? c.page}${c.kbName ? ` (${c.kbName})` : ""}`,
-            kbId: c.kbId as string,
-            page: c.page,
-            section: c.section,
-          },
-        ]),
+      p.citations
+        .filter((c): c is T.KbCitation & { kbId: string } => Boolean(c.kbId))
+        .map((c) => {
+          const value = `${c.kbId}::${c.page}`;
+          return [
+            value,
+            {
+              value,
+              label: `${c.title ?? c.page}${c.kbName ? ` (${c.kbName})` : ""}`,
+            },
+          ];
+        }),
     ).values(),
   );
+  const govTag =
+    tags.includes("content_stale") || tags.includes("citation_inaccurate");
+  const [refKb, refPg] = targetRef ? targetRef.split("::") : [];
+  const kbId = fb?.targetKbId ?? refKb ?? p.citations[0]?.kbId;
+  const page = fb?.targetPage ?? refPg ?? p.citations[0]?.page;
+  const close = () => setOpen(false);
 
-  const toggleTag = (tag: ChatFeedbackTag) => {
-    setSelectedTags((prev) =>
-      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
-    );
-  };
-
-  const handleThumbUp = async () => {
-    if (!messageId || submitting) return;
-    setSubmitting(true);
+  const submit = async (rating: "up" | "down") => {
+    if (!p.messageId || busy) return;
+    setBusy(true);
     try {
-      const saved = await submitChatFeedback(config, messageId, {
-        rating: "up",
-      });
-      setFeedback(saved);
-      setSubmittedDown(false);
-      onFeedbackSaved?.(saved);
-      onNotify("感谢反馈，已记录为有帮助的回答", "success");
+      const body =
+        rating === "up"
+          ? { rating }
+          : {
+              rating,
+              tags,
+              comment: comment.trim() || null,
+              targetKbId: refKb || null,
+              targetPage: refPg || null,
+            };
+      const saved = await submitChatFeedback(p.config, p.messageId, body);
+      setFb(saved);
+      setDownOk(rating === "down");
+      p.onFeedbackSaved?.(saved);
+      p.onNotify(
+        rating === "up"
+          ? "感谢反馈，已记录为有帮助的回答"
+          : "已提交问题反馈并同步至知识库治理记录",
+        "success",
+      );
+      if (rating === "down" && !(p.canGovern && govTag)) close();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "提交反馈失败", "error");
+      p.onNotify(err instanceof Error ? err.message : "提交反馈失败", "error");
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   };
 
-  const handleSubmitDown = async () => {
-    if (!messageId || submitting) return;
-    setSubmitting(true);
-    try {
-      const [targetKbId, targetPage] = targetRef
-        ? targetRef.split("::")
-        : [undefined, undefined];
-      const saved = await submitChatFeedback(config, messageId, {
-        rating: "down",
-        tags: selectedTags,
-        comment: comment.trim() || null,
-        targetKbId: targetKbId || null,
-        targetPage: targetPage || null,
-      });
-      setFeedback(saved);
-      setSubmittedDown(true);
-      onFeedbackSaved?.(saved);
-      onNotify("已提交问题反馈并同步至知识库治理记录", "success");
-      const needsGov =
-        canGovern &&
-        (selectedTags.includes("content_stale") ||
-          selectedTags.includes("citation_inaccurate"));
-      if (!needsGov) {
-        setOpen(false);
-      }
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "提交反馈失败", "error");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const resolvedKbId =
-    feedback?.targetKbId ??
-    (targetRef ? targetRef.split("::")[0] : undefined) ??
-    citations[0]?.kbId;
-  const resolvedPage =
-    feedback?.targetPage ??
-    (targetRef ? targetRef.split("::")[1] : undefined) ??
-    citations[0]?.page;
-
-  const showGovernanceActions =
-    submittedDown &&
-    canGovern &&
-    Boolean(resolvedKbId) &&
-    (selectedTags.includes("content_stale") ||
-      selectedTags.includes("citation_inaccurate"));
+  const upCls =
+    fb?.rating === "up"
+      ? "bg-[#E6F9EE] text-[#007A33] hover:bg-[#D5F4E2]"
+      : "text-[#9CA3AF] hover:text-[#0F0F10]";
+  const dnCls =
+    fb?.rating === "down"
+      ? "bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]"
+      : "text-[#9CA3AF] hover:text-[#0F0F10]";
+  const govActs = [
+    p.onOpenKbJobs &&
+      kbId && [
+        I.Wrench,
+        "前往更新与质量处置",
+        () => {
+          close();
+          p.onOpenKbJobs?.(kbId, fb?.id);
+        },
+      ],
+    p.onOpenWikiPage &&
+      kbId &&
+      page && [
+        I.ArrowUpRight,
+        "去 Wiki 修订",
+        () => {
+          close();
+          p.onOpenWikiPage?.(kbId, page);
+        },
+      ],
+  ].filter((x): x is [I.LucideIcon, string, () => void] => Boolean(x));
 
   return (
     <div className="inline-flex items-center gap-0.5">
-      <MessageAction
-        label="有帮助"
-        tooltip="有帮助"
-        disabled={!messageId || submitting}
-        className={cn(
-          feedback?.rating === "up"
-            ? "bg-[#E6F9EE] text-[#007A33] hover:bg-[#D5F4E2]"
-            : "text-[#9CA3AF] hover:text-[#0F0F10]",
-        )}
-        onClick={() => void handleThumbUp()}
-      >
-        <ThumbsUp size={13} aria-hidden="true" />
-      </MessageAction>
-
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={
-            <MessageAction
-              label="反馈问题"
-              tooltip="反馈问题与知识修订"
-              disabled={!messageId}
-              className={cn(
-                feedback?.rating === "down"
-                  ? "bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]"
-                  : "text-[#9CA3AF] hover:text-[#0F0F10]",
-              )}
-            >
-              <ThumbsDown size={13} aria-hidden="true" />
-            </MessageAction>
-          }
+      {msgAct(
+        "有帮助",
+        "有帮助",
+        <I.ThumbsUp size={13} aria-hidden />,
+        upCls,
+        () => void submit("up"),
+        !p.messageId || busy,
+      )}
+      <P.Popover open={open} onOpenChange={setOpen}>
+        <P.PopoverTrigger
+          render={msgAct(
+            "反馈问题",
+            "反馈问题与知识修订",
+            <I.ThumbsDown size={13} aria-hidden />,
+            dnCls,
+            undefined,
+            !p.messageId,
+          )}
         />
-        <PopoverContent align="start" side="top" className="w-[348px] p-4">
+        <P.PopoverContent align="start" side="top" className="w-[348px] p-4">
           <div className="flex flex-col gap-3">
             <div>
-              <PopoverTitle>反馈回答问题</PopoverTitle>
-              <PopoverDescription>
+              <P.PopoverTitle>反馈回答问题</P.PopoverTitle>
+              <P.PopoverDescription>
                 结构化反馈将沉淀至知识库治理队列，协助定位过期或偏差文档。
-              </PopoverDescription>
+              </P.PopoverDescription>
             </div>
-
             <div className="flex flex-wrap gap-1.5">
-              {FEEDBACK_TAG_OPTIONS.map((item) => {
-                const selected = selectedTags.includes(item.value);
+              {TAGS.map(([v, lbl]) => {
+                const on = tags.includes(v);
                 return (
                   <button
-                    key={item.value}
+                    key={v}
                     type="button"
-                    onClick={() => toggleTag(item.value)}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
-                      selected
-                        ? "border-[#B8D4FF] bg-[#E6F0FF] text-[#1B5FD6]"
-                        : "border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-[#F5F7FA]",
-                    )}
+                    className={`${TAG_BASE} ${on ? "border-[#B8D4FF] bg-[#E6F0FF] text-[#1B5FD6]" : "border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-[#F5F7FA]"}`}
+                    onClick={() =>
+                      setTags((c) =>
+                        c.includes(v) ? c.filter((x) => x !== v) : [...c, v],
+                      )
+                    }
                   >
-                    {selected && <Check size={11} aria-hidden="true" />}
-                    {item.label}
+                    {on && <I.Check size={11} aria-hidden />}
+                    {lbl}
                   </button>
                 );
               })}
             </div>
-
-            {pageOptions.length > 0 && (
+            {opts.length > 0 && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-[#374151]">
                   关联问题文档
                 </span>
-                <Select
-                  items={pageOptions.map((o) => ({
-                    value: o.value,
-                    label: o.label,
-                  }))}
-                  value={targetRef || pageOptions[0]?.value}
-                  onValueChange={(val) => {
-                    if (typeof val === "string") setTargetRef(val);
-                  }}
+                <S.Select
+                  items={opts}
+                  value={targetRef || opts[0]?.value}
+                  onValueChange={(v) =>
+                    typeof v === "string" && setTargetRef(v)
+                  }
                 >
-                  <SelectTrigger aria-label="选择关联问题文档">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {pageOptions.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
+                  <S.SelectTrigger aria-label="选择关联问题文档">
+                    <S.SelectValue />
+                  </S.SelectTrigger>
+                  <S.SelectContent>
+                    {opts.map((o) => (
+                      <S.SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </S.SelectItem>
                     ))}
-                  </SelectContent>
-                </Select>
+                  </S.SelectContent>
+                </S.Select>
               </div>
             )}
-
             <Textarea
               aria-label="补充问题说明"
               rows={2}
@@ -277,59 +221,42 @@ export function QaFeedbackPopover({
               onValueChange={setComment}
               placeholder="可选：补充期望的正确答案或过期段落..."
             />
-
-            {showGovernanceActions && resolvedKbId && (
+            {downOk && p.canGovern && kbId && govTag && (
               <div className="flex flex-col gap-2 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] p-2.5">
                 <div className="text-xs font-medium text-[#9A4A00]">
                   已记录治理项，可立即修订对应知识库：
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {onOpenKbJobs && (
+                  {govActs.map(([Ic, lbl, fn]) => (
                     <Button
+                      key={lbl}
                       variant="outline"
                       size="xs"
                       className="bg-white"
-                      onClick={() => {
-                        setOpen(false);
-                        onOpenKbJobs(resolvedKbId, feedback?.id);
-                      }}
+                      onClick={fn}
                     >
-                      <Wrench size={12} aria-hidden="true" />
-                      前往更新与质量处置
+                      <Ic size={12} aria-hidden />
+                      {lbl}
                     </Button>
-                  )}
-                  {onOpenWikiPage && resolvedPage && (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="bg-white"
-                      onClick={() => {
-                        setOpen(false);
-                        onOpenWikiPage(resolvedKbId, resolvedPage);
-                      }}
-                    >
-                      <ArrowUpRight size={12} aria-hidden="true" />去 Wiki 修订
-                    </Button>
-                  )}
+                  ))}
                 </div>
               </div>
             )}
-
             <div className="flex items-center justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
+              <Button variant="ghost" size="sm" onClick={close}>
                 关闭
               </Button>
               <Button
                 size="sm"
-                disabled={submitting}
-                onClick={() => void handleSubmitDown()}
+                disabled={busy}
+                onClick={() => void submit("down")}
               >
-                {submitting ? "提交中..." : "提交反馈"}
+                {busy ? "提交中..." : "提交反馈"}
               </Button>
             </div>
           </div>
-        </PopoverContent>
-      </Popover>
+        </P.PopoverContent>
+      </P.Popover>
     </div>
   );
 }

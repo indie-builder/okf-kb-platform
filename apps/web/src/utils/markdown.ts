@@ -11,28 +11,19 @@ export const OKF_TYPE_PALETTE = [
   "#EC4899",
 ] as const;
 
-const KNOWN_TYPE_COLORS: Record<string, string> = {
-  Section: "#4A7FF3",
+const TYPE_COLORS: Record<string, string> = {
   section: "#4A7FF3",
-  Overview: "#3782FF",
+  overview: "#3782FF",
   "orientation-guide": "#3782FF",
-  Reference: "#00C352",
   reference: "#00C352",
-  Guide: "#10B981",
   guide: "#10B981",
-  Concept: "#7C3AED",
   concept: "#7C3AED",
-  Architecture: "#256FE8",
   architecture: "#256FE8",
-  Tutorial: "#F59E0B",
   tutorial: "#F59E0B",
-  Runbook: "#D92D20",
   runbook: "#D92D20",
-  API: "#0EA5E9",
   api: "#0EA5E9",
 };
-
-const OKF_TYPE_LABELS: Record<string, string> = {
+const OKF_TYPES: Record<string, string> = {
   "orientation-guide": "导览指南",
   overview: "总览文档",
   concept: "概念文档",
@@ -44,8 +35,7 @@ const OKF_TYPE_LABELS: Record<string, string> = {
   tutorial: "上手教程",
   api: "接口文档",
 };
-
-const SOURCE_TYPE_LABELS: Record<string, string> = {
+const SRC_TYPES: Record<string, string> = {
   upload: "本地上传",
   git: "代码仓库",
   url: "网页抓取",
@@ -55,15 +45,21 @@ const SOURCE_TYPE_LABELS: Record<string, string> = {
   lark: "Lark 文档",
   notion: "Notion",
 };
-
-const SOURCE_STATUS_LABELS: Record<string, string> = {
+const SRC_STATUS: Record<string, string> = {
   ready: "已就绪",
   pending: "处理中",
   syncing: "同步中",
   error: "异常",
 };
-
-const AUDIT_ACTION_LABELS: Record<string, string> = {
+const JOB_STATUS: Record<string, string> = {
+  pending: "排队中",
+  planning: "内容规划",
+  generating: "文档合成",
+  finalizing: "图谱与索引",
+  complete: "已完成",
+  failed: "执行失败",
+};
+const AUDIT_ACTIONS: Record<string, string> = {
   "workspace.create": "创建项目空间",
   "kb.create": "新建知识库",
   "kb.update": "更新知识库配置",
@@ -88,71 +84,54 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "api_key.revoke": "吊销 API 密钥",
 };
 
-export function localizeOkfType(type: string): string {
-  const mapped = OKF_TYPE_LABELS[type.trim().toLowerCase()];
-  return mapped ?? type;
-}
-
-export function localizeSourceType(type: string): string {
-  return SOURCE_TYPE_LABELS[type.trim().toLowerCase()] ?? type;
-}
-
-export function localizeSourceStatus(status: string): string {
-  return SOURCE_STATUS_LABELS[status.trim().toLowerCase()] ?? status;
-}
-
-export function localizeAuditAction(action: string): string {
-  return AUDIT_ACTION_LABELS[action] ?? action;
-}
+const lookup = (m: Record<string, string>) => (v: string) =>
+  m[v.trim().toLowerCase()] ?? v;
+export const localizeOkfType = lookup(OKF_TYPES);
+export const localizeSourceType = lookup(SRC_TYPES);
+export const localizeSourceStatus = lookup(SRC_STATUS);
+export const localizeJobStatus = lookup(JOB_STATUS);
+export const localizeAuditAction = (a: string) => AUDIT_ACTIONS[a] ?? a;
 
 export function colorForType(
   type: string,
   allTypes?: readonly string[],
 ): string {
-  const known = KNOWN_TYPE_COLORS[type];
+  const known = TYPE_COLORS[type.toLowerCase()];
   if (known) return known;
-  if (allTypes) {
-    const idx = allTypes.indexOf(type);
-    if (idx >= 0) return OKF_TYPE_PALETTE[idx % OKF_TYPE_PALETTE.length];
-  }
-  let hash = 0;
-  for (let i = 0; i < type.length; i += 1) {
-    hash = (hash * 31 + type.charCodeAt(i)) >>> 0;
-  }
-  return OKF_TYPE_PALETTE[hash % OKF_TYPE_PALETTE.length];
+  const idx = allTypes?.indexOf(type) ?? -1;
+  if (idx >= 0) return OKF_TYPE_PALETTE[idx % OKF_TYPE_PALETTE.length];
+  let h = 0;
+  for (let i = 0; i < type.length; i += 1)
+    h = (h * 31 + type.charCodeAt(i)) >>> 0;
+  return OKF_TYPE_PALETTE[h % OKF_TYPE_PALETTE.length];
 }
 
 export function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  if (clean.length !== 6) return hex;
-  const r = Number.parseInt(clean.slice(0, 2), 16);
-  const g = Number.parseInt(clean.slice(2, 4), 16);
-  const b = Number.parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  const c = hex.replace("#", "");
+  if (c.length !== 6) return hex;
+  return `rgba(${Number.parseInt(c.slice(0, 2), 16)}, ${Number.parseInt(c.slice(2, 4), 16)}, ${Number.parseInt(c.slice(4, 6), 16)}, ${alpha})`;
 }
 
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+const ESC: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+export const escapeHtml = (v: string) => v.replace(/[&<>"']/g, (c) => ESC[c]);
+
+export function stripFrontmatter(md: string): string {
+  const norm = md.replace(/\r\n/g, "\n");
+  if (!norm.startsWith("---\n") && norm !== "---") return norm;
+  const end = norm.indexOf("\n---", 3);
+  if (end === -1) return norm;
+  const after = norm.indexOf("\n", end + 4);
+  return after === -1 ? "" : norm.slice(after + 1).replace(/^\n+/, "");
 }
 
-export function stripFrontmatter(markdown: string): string {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n") && normalized !== "---") {
-    return normalized;
-  }
-  const end = normalized.indexOf("\n---", 3);
-  if (end === -1) return normalized;
-  const after = normalized.indexOf("\n", end + 4);
-  return after === -1 ? "" : normalized.slice(after + 1).replace(/^\n+/, "");
-}
-
-export function slugifyHeading(text: string): string {
-  return text
+export const slugifyHeading = (text: string) =>
+  text
     .toLowerCase()
     .trim()
     .replace(/[`*_~[\]()]/g, "")
@@ -160,199 +139,143 @@ export function slugifyHeading(text: string): string {
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
-}
 
-export function isSafeUrl(href: string): boolean {
-  const trimmed = href.trim().toLowerCase();
-  if (!trimmed) return false;
-  if (
-    trimmed.startsWith("javascript:") ||
-    trimmed.startsWith("vbscript:") ||
-    trimmed.startsWith("data:")
-  ) {
-    return false;
-  }
-  return true;
-}
+export const isSafeUrl = (href: string) => {
+  const t = href.trim().toLowerCase();
+  return Boolean(t && !/^(?:javascript|vbscript|data):/.test(t));
+};
 
 export interface MarkdownTocItem {
   depth: 2 | 3;
   text: string;
   slug: string;
 }
-
-function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
-}
-
-let activeTocSlugs = new Map<string, number>();
-let activeTocItems: MarkdownTocItem[] = [];
-
-const tocRenderer = new Renderer();
-tocRenderer.heading = function ({ tokens, depth }) {
-  const html = this.parser.parseInline(tokens);
-  const plain = html.replace(/<[^>]+>/g, "");
-  const base = slugifyHeading(plain) || `section-${depth}`;
-  const count = activeTocSlugs.get(base) ?? 0;
-  activeTocSlugs.set(base, count + 1);
-  const slug = count === 0 ? base : `${base}-${count}`;
-  if (depth === 2 || depth === 3) {
-    activeTocItems.push({
-      depth,
-      text: decodeHtmlEntities(plain).trim(),
-      slug,
-    });
-  }
-  return "";
-};
-
-const sharedTocMarked = new Marked({
-  gfm: true,
-  breaks: false,
-  renderer: tocRenderer,
-});
-
-export function extractMarkdownToc(markdown: string): MarkdownTocItem[] {
-  const body = stripFrontmatter(markdown);
-  activeTocSlugs = new Map();
-  activeTocItems = [];
-  try {
-    sharedTocMarked.parse(body, { async: false });
-    return activeTocItems;
-  } finally {
-    activeTocSlugs = new Map();
-    activeTocItems = [];
-  }
-}
-
 export interface RenderMarkdownOptions {
   omitLeadingTitle?: string;
   omitLeadingDescription?: string;
 }
+export interface SourceDisplayInfo {
+  id: string;
+  name: string;
+  filename?: string;
+  type: string;
+}
 
-function normalizeComparableText(value: string): string {
-  return value
+const unescapeHtml = (v: string) =>
+  v.replace(
+    /&(amp|lt|gt|quot|#39);/g,
+    (m) =>
+      ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" })[
+        m
+      ] ?? m,
+  );
+const normCmp = (v: string) =>
+  v
     .replace(/[`*_~[\]()]/g, "")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
-}
-
-function stripDuplicateLeadingBlocks(
-  body: string,
-  options?: RenderMarkdownOptions,
-): string {
-  let working = body.replace(/^\n+/, "");
-  if (options?.omitLeadingTitle) {
-    const h1Match = /^#\s+([^\n]+)\n*/.exec(working);
-    if (
-      h1Match &&
-      normalizeComparableText(h1Match[1]) ===
-        normalizeComparableText(options.omitLeadingTitle)
-    ) {
-      working = working.slice(h1Match[0].length).replace(/^\n+/, "");
-    }
-  }
-  if (options?.omitLeadingDescription) {
-    const firstParaMatch = /^([^\n#>`*-][^\n]*(?:\n[^\n#>`*-][^\n]*)*)\n*/.exec(
-      working,
-    );
-    if (
-      firstParaMatch &&
-      normalizeComparableText(firstParaMatch[1]) ===
-        normalizeComparableText(options.omitLeadingDescription)
-    ) {
-      working = working.slice(firstParaMatch[0].length).replace(/^\n+/, "");
-    }
-  }
-  return working;
-}
-
-let activeHtmlSlugs = new Map<string, number>();
-
-const htmlRenderer = new Renderer();
-
-htmlRenderer.html = ({ text }) => escapeHtml(text);
-
-htmlRenderer.heading = function ({ tokens, depth }) {
-  const html = this.parser.parseInline(tokens);
-  const plain = html.replace(/<[^>]+>/g, "");
+const nextSlug = (m: Map<string, number>, plain: string, depth: number) => {
   const base = slugifyHeading(plain) || `section-${depth}`;
-  const count = activeHtmlSlugs.get(base) ?? 0;
-  activeHtmlSlugs.set(base, count + 1);
-  const id = count === 0 ? base : `${base}-${count}`;
-  return `<h${depth} id="${escapeHtml(id)}">${html}</h${depth}>\n`;
+  const n = m.get(base) ?? 0;
+  m.set(base, n + 1);
+  return n === 0 ? base : `${base}-${n}`;
 };
 
-htmlRenderer.link = function ({ href, title, tokens }) {
-  const label = this.parser.parseInline(tokens);
-  const safeHref = href ?? "";
-  if (!isSafeUrl(safeHref)) return label;
-  const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-  if (/^https?:\/\//i.test(safeHref)) {
-    return `<a href="${escapeHtml(safeHref)}"${titleAttr} target="_blank" rel="noopener noreferrer">${label}</a>`;
+let tocSlugs = new Map<string, number>();
+let tocItems: MarkdownTocItem[] = [];
+const tocR = new Renderer();
+tocR.heading = function ({ tokens, depth }) {
+  const plain = this.parser.parseInline(tokens).replace(/<[^>]+>/g, "");
+  const slug = nextSlug(tocSlugs, plain, depth);
+  if (depth === 2 || depth === 3)
+    tocItems.push({ depth, text: unescapeHtml(plain).trim(), slug });
+  return "";
+};
+const tocMarked = new Marked({ gfm: true, breaks: false, renderer: tocR });
+
+export function extractMarkdownToc(md: string): MarkdownTocItem[] {
+  tocSlugs = new Map();
+  tocItems = [];
+  try {
+    tocMarked.parse(stripFrontmatter(md), { async: false });
+    return tocItems;
+  } finally {
+    tocSlugs = new Map();
+    tocItems = [];
   }
-  if (safeHref.startsWith("#")) {
-    return `<a href="${escapeHtml(safeHref)}"${titleAttr} data-section-href="${escapeHtml(safeHref.slice(1))}">${label}</a>`;
-  }
-  return `<a href="${escapeHtml(safeHref)}"${titleAttr} class="wiki-link" data-wiki-href="${escapeHtml(safeHref)}">${label}</a>`;
-};
-
-htmlRenderer.image = ({ href, title, text }) => {
-  const safeHref = href ?? "";
-  if (!isSafeUrl(safeHref)) return escapeHtml(text || "");
-  const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-  return `<img src="${escapeHtml(safeHref)}" alt="${escapeHtml(text || "")}"${titleAttr} loading="lazy" />`;
-};
-
-htmlRenderer.code = ({ text, lang }) => {
-  const normalizedLang =
-    (lang ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-  if (normalizedLang === "mermaid") {
-    return `<div class="md-mermaid-block" data-mermaid-block data-show-source="false"><div class="md-mermaid-header"><span>mermaid</span><span class="md-code-actions"><button type="button" class="md-code-copy" data-toggle-mermaid>查看源码</button><button type="button" class="md-code-copy" data-copy-code>复制</button></span></div><div class="md-mermaid-diagram"></div><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
-  }
-  const langLabel = normalizedLang || "text";
-  const langClass = normalizedLang
-    ? ` class="language-${escapeHtml(normalizedLang)}"`
-    : "";
-  return `<div class="md-code-block"><div class="md-code-header"><span>${escapeHtml(langLabel)}</span><button type="button" class="md-code-copy" data-copy-code>复制</button></div><pre><code${langClass}>${escapeHtml(text)}</code></pre></div>\n`;
-};
-
-const sharedHtmlMarked = new Marked({
-  gfm: true,
-  breaks: false,
-  renderer: htmlRenderer,
-});
+}
 
 export function prepareMarkdownBody(
-  markdown: string,
-  options?: RenderMarkdownOptions,
+  md: string,
+  opts?: RenderMarkdownOptions,
 ): string {
-  return stripDuplicateLeadingBlocks(stripFrontmatter(markdown), options);
+  let out = stripFrontmatter(md).replace(/^\n+/, "");
+  const drop = (re: RegExp, target?: string) => {
+    if (!target) return;
+    const m = re.exec(out);
+    if (m && normCmp(m[1]) === normCmp(target))
+      out = out.slice(m[0].length).replace(/^\n+/, "");
+  };
+  drop(/^#\s+([^\n]+)\n*/, opts?.omitLeadingTitle);
+  drop(
+    /^([^\n#>`*-][^\n]*(?:\n[^\n#>`*-][^\n]*)*)\n*/,
+    opts?.omitLeadingDescription,
+  );
+  return out;
 }
 
+let htmlSlugs = new Map<string, number>();
+const htmlR = new Renderer();
+htmlR.html = ({ text }) => escapeHtml(text);
+htmlR.heading = function ({ tokens, depth }) {
+  const html = this.parser.parseInline(tokens);
+  return `<h${depth} id="${escapeHtml(nextSlug(htmlSlugs, html.replace(/<[^>]+>/g, ""), depth))}">${html}</h${depth}>\n`;
+};
+htmlR.link = function ({ href, title, tokens }) {
+  const label = this.parser.parseInline(tokens);
+  const h = href ?? "";
+  if (!isSafeUrl(h)) return label;
+  const t = title ? ` title="${escapeHtml(title)}"` : "";
+  const eh = escapeHtml(h);
+  if (/^https?:\/\//i.test(h))
+    return `<a href="${eh}"${t} target="_blank" rel="noopener noreferrer">${label}</a>`;
+  if (h.startsWith("#"))
+    return `<a href="${eh}"${t} data-section-href="${escapeHtml(h.slice(1))}">${label}</a>`;
+  return `<a href="${eh}"${t} class="wiki-link" data-wiki-href="${eh}">${label}</a>`;
+};
+htmlR.image = ({ href, title, text }) => {
+  const h = href ?? "";
+  if (!isSafeUrl(h)) return escapeHtml(text || "");
+  return `<img src="${escapeHtml(h)}" alt="${escapeHtml(text || "")}"${title ? ` title="${escapeHtml(title)}"` : ""} loading="lazy" />`;
+};
+htmlR.code = ({ text, lang }) => {
+  const nl = (lang ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  if (nl === "mermaid") {
+    return `<div class="md-mermaid-block" data-mermaid-block data-show-source="false"><div class="md-mermaid-header"><span>mermaid</span><span class="md-code-actions"><button type="button" class="md-code-copy" data-toggle-mermaid>查看源码</button><button type="button" class="md-code-copy" data-copy-code>复制</button></span></div><div class="md-mermaid-diagram"></div><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
+  }
+  const cls = nl ? ` class="language-${escapeHtml(nl)}"` : "";
+  return `<div class="md-code-block"><div class="md-code-header"><span>${escapeHtml(nl || "text")}</span><button type="button" class="md-code-copy" data-copy-code>复制</button></div><pre><code${cls}>${escapeHtml(text)}</code></pre></div>\n`;
+};
+const htmlMarked = new Marked({ gfm: true, breaks: false, renderer: htmlR });
+
 export function renderMarkdownHtml(
-  markdown: string,
-  options?: RenderMarkdownOptions,
+  md: string,
+  opts?: RenderMarkdownOptions,
 ): string {
-  const body = prepareMarkdownBody(markdown, options);
-  activeHtmlSlugs = new Map();
+  htmlSlugs = new Map();
   try {
-    const output = sharedHtmlMarked.parse(body, { async: false });
-    return typeof output === "string" ? output : "";
+    const out = htmlMarked.parse(prepareMarkdownBody(md, opts), {
+      async: false,
+    });
+    return typeof out === "string" ? out : "";
   } finally {
-    activeHtmlSlugs = new Map();
+    htmlSlugs = new Map();
   }
 }
 
-export function normalizeWikiPath(path: string): string {
-  return path.replace(/^\/+/, "").replace(/\/+/g, "/");
-}
+export const normalizeWikiPath = (p: string) =>
+  p.replace(/^\/+/, "").replace(/\/+/g, "/");
 
 export function resolveRelativeWikiPath(
   currentPath: string,
@@ -366,54 +289,34 @@ export function resolveRelativeWikiPath(
   } catch {
     decoded = rawTarget;
   }
-
-  const normalizedCurrent = normalizeWikiPath(currentPath);
-  const baseSegments = normalizedCurrent.includes("/")
-    ? normalizedCurrent.split("/").slice(0, -1)
-    : [];
-  const incoming = decoded.startsWith("/")
+  const norm = normalizeWikiPath(currentPath);
+  const base = norm.includes("/") ? norm.split("/").slice(0, -1) : [];
+  const res: string[] = [];
+  for (const seg of decoded.startsWith("/")
     ? decoded.slice(1).split("/")
-    : [...baseSegments, ...decoded.split("/")];
-
-  const resolved: string[] = [];
-  for (const segment of incoming) {
-    if (!segment || segment === ".") continue;
-    if (segment === "..") resolved.pop();
-    else resolved.push(segment);
+    : [...base, ...decoded.split("/")]) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") res.pop();
+    else res.push(seg);
   }
-
-  let joined = resolved.join("/");
-  if (joined && !joined.endsWith(".md")) {
-    joined = `${joined}.md`;
-  }
-  return { path: joined || normalizedCurrent, section };
+  let joined = res.join("/");
+  if (joined && !joined.endsWith(".md")) joined = `${joined}.md`;
+  return { path: joined || norm, section };
 }
 
 export function formatRelativeTime(iso?: string): string {
   if (!iso) return "从未";
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return iso;
-  const diffSec = Math.floor((Date.now() - time) / 1000);
-  if (diffSec < -10) {
-    const aheadSec = -diffSec;
-    if (aheadSec < 60) return "1 分钟内";
-    if (aheadSec < 3600) return `${Math.floor(aheadSec / 60)} 分钟后`;
-    if (aheadSec < 86400) return `${Math.floor(aheadSec / 3600)} 小时后`;
-    if (aheadSec < 86400 * 30) return `${Math.floor(aheadSec / 86400)} 天后`;
-    return new Date(time).toLocaleDateString("zh-CN");
-  }
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
-  return new Date(time).toLocaleDateString("zh-CN");
-}
-
-export interface SourceDisplayInfo {
-  id: string;
-  name: string;
-  filename?: string;
-  type: string;
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return iso;
+  const diff = Math.floor((Date.now() - t) / 1000);
+  const future = diff < -10;
+  const sec = future ? -diff : diff;
+  if (sec < 60) return future ? "1 分钟内" : "刚刚";
+  const suf = future ? "后" : "前";
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟${suf}`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时${suf}`;
+  if (sec < 86400 * 30) return `${Math.floor(sec / 86400)} 天${suf}`;
+  return new Date(t).toLocaleDateString("zh-CN");
 }
 
 export function buildSourceDisplayMap(
@@ -425,148 +328,107 @@ export function buildSourceDisplayMap(
     config?: Record<string, unknown>;
     metadata?: Record<string, unknown>;
   }>,
-): Map<string, SourceDisplayInfo> {
+) {
   const map = new Map<string, SourceDisplayInfo>();
-  for (const src of sources) {
-    const metaFilename =
-      typeof src.metadata?.filename === "string"
-        ? src.metadata.filename
-        : typeof src.config?.filename === "string"
-          ? src.config.filename
+  for (const s of sources) {
+    const filename =
+      typeof s.metadata?.filename === "string"
+        ? s.metadata.filename
+        : typeof s.config?.filename === "string"
+          ? s.config.filename
           : undefined;
     const info: SourceDisplayInfo = {
-      id: src.id,
-      name: src.name,
-      filename: metaFilename,
-      type: src.type,
+      id: s.id,
+      name: s.name,
+      filename,
+      type: s.type,
     };
-    map.set(src.id, info);
-    map.set(`doc://${src.id}`, info);
-    if (src.uri) map.set(src.uri, info);
+    map.set(s.id, info);
+    map.set(`doc://${s.id}`, info);
+    if (s.uri) map.set(s.uri, info);
   }
   return map;
 }
 
-export function formatSourceAnchor(anchor?: string): string | undefined {
-  if (!anchor) return undefined;
-  const lineRange = /^L(\d+)-L(\d+)$/i.exec(anchor);
-  if (lineRange) return `第 ${lineRange[1]}–${lineRange[2]} 行`;
-  const singleLine = /^L(\d+)$/i.exec(anchor);
-  if (singleLine) return `第 ${singleLine[1]} 行`;
-  const pageNum = /^page[-_]?(\d+)$/i.exec(anchor);
-  if (pageNum) return `第 ${pageNum[1]} 页`;
-  return anchor;
+export function formatSourceAnchor(a?: string): string | undefined {
+  if (!a) return undefined;
+  const r = /^L(\d+)-L(\d+)$/i.exec(a);
+  if (r) return `第 ${r[1]}–${r[2]} 行`;
+  const l = /^L(\d+)$/i.exec(a);
+  if (l) return `第 ${l[1]} 行`;
+  const p = /^page[-_]?(\d+)$/i.exec(a);
+  return p ? `第 ${p[1]} 页` : a;
 }
 
 export function resolveSourceReference(
   resource: string,
   sourceMap: Map<string, SourceDisplayInfo>,
-  fallbackLabel?: string,
+  fallback?: string,
 ): { name: string; detail?: string; sourceId?: string } {
-  const hashIdx = resource.indexOf("#");
-  const base = hashIdx >= 0 ? resource.slice(0, hashIdx) : resource;
-  const anchor = hashIdx >= 0 ? resource.slice(hashIdx + 1) : undefined;
-  const detail = formatSourceAnchor(anchor);
-
+  const hi = resource.indexOf("#");
+  const base = hi >= 0 ? resource.slice(0, hi) : resource;
+  const detail = formatSourceAnchor(
+    hi >= 0 ? resource.slice(hi + 1) : undefined,
+  );
   const byBase = sourceMap.get(base);
-  if (byBase) {
-    return { name: byBase.name, detail, sourceId: byBase.id };
+  if (byBase) return { name: byBase.name, detail, sourceId: byBase.id };
+  const doc = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(base);
+  if (doc) {
+    const m = sourceMap.get(doc[1]);
+    if (m) return { name: m.name, detail, sourceId: m.id };
+    return {
+      name:
+        fallback && !fallback.startsWith("doc://") ? fallback : "原始参考资料",
+      detail,
+    };
   }
-
-  const docPrefix = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(base);
-  if (docPrefix) {
-    const matched = sourceMap.get(docPrefix[1]);
-    if (matched) {
-      return { name: matched.name, detail, sourceId: matched.id };
-    }
-    if (fallbackLabel && !fallbackLabel.startsWith("doc://")) {
-      return { name: fallbackLabel, detail };
-    }
-    return { name: "原始参考资料", detail };
-  }
-
-  if (fallbackLabel && !fallbackLabel.startsWith("doc://")) {
-    return { name: fallbackLabel, detail };
-  }
-
-  if (base.startsWith("repo://")) {
-    return { name: base.slice("repo://".length), detail };
-  }
-  if (base.startsWith("web://")) {
-    return { name: base.slice("web://".length), detail };
-  }
+  if (fallback && !fallback.startsWith("doc://"))
+    return { name: fallback, detail };
+  if (base.startsWith("repo://")) return { name: base.slice(7), detail };
+  if (base.startsWith("web://")) return { name: base.slice(6), detail };
   if (/^https?:\/\//i.test(base)) {
     try {
-      const parsed = new URL(base);
+      const u = new URL(base);
       return {
-        name: `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`,
+        name: `${u.host}${u.pathname === "/" ? "" : u.pathname}`,
         detail,
       };
     } catch {
       return { name: base, detail };
     }
   }
-
   return { name: base, detail };
 }
 
 export function humanizeGenerator(by?: string): string {
-  if (!by) return "人工编纂";
-  const lower = by.trim().toLowerCase();
-  if (!lower || lower === "manual" || lower.includes("human")) {
-    return "人工编纂";
-  }
-  if (lower.includes("template-fallback") || lower.includes("template")) {
-    return "标准模板整理";
-  }
-  if (lower.includes("claude") || lower.includes("agent")) {
-    return "AI 智能编译";
-  }
-  if (lower.includes("compiler") || lower.includes("okf-kb")) {
-    return "自动编译引擎";
-  }
-  return by.replace(/^okf-kb\//i, "");
-}
-
-const JOB_STATUS_LABELS: Record<string, string> = {
-  pending: "排队中",
-  planning: "内容规划",
-  generating: "文档合成",
-  finalizing: "图谱与索引",
-  complete: "已完成",
-  failed: "执行失败",
-};
-
-export function localizeJobStatus(status: string): string {
-  return JOB_STATUS_LABELS[status.trim().toLowerCase()] ?? status;
+  const l = by?.trim().toLowerCase() ?? "";
+  if (!l || l === "manual" || l.includes("human")) return "人工编纂";
+  if (l.includes("template")) return "标准模板整理";
+  if (l.includes("claude") || l.includes("agent")) return "AI 智能编译";
+  if (l.includes("compiler") || l.includes("okf-kb")) return "自动编译引擎";
+  return (by ?? "").replace(/^okf-kb\//i, "");
 }
 
 export function localizeJobStep(step?: string, status?: string): string {
   const raw = step?.trim();
   if (!raw) return status ? localizeJobStatus(status) : "";
-  const lower = raw.toLowerCase();
-  if (lower in JOB_STATUS_LABELS) {
-    return JOB_STATUS_LABELS[lower];
+  const l = raw.toLowerCase();
+  if (l in JOB_STATUS) return JOB_STATUS[l];
+  if (l === "queued" || l === "pending") return "等待调度";
+  if (l.startsWith("compiled")) {
+    const n = /(\d+)/.exec(raw)?.[1];
+    return n ? `已生成 ${n} 篇知识文档` : "文档编译完成";
   }
-  if (lower === "queued" || lower === "pending") return "等待调度";
-  if (lower.startsWith("compiled")) {
-    const countMatch = /(\d+)/.exec(raw);
-    return countMatch ? `已生成 ${countMatch[1]} 篇知识文档` : "文档编译完成";
-  }
-  if (lower.includes("indexing") || lower.includes("index")) {
-    return "更新检索索引与图谱";
-  }
-  if (lower.includes("planning")) return "规划知识目录结构";
-  if (lower.includes("generating")) return "合成结构化文档";
-  if (lower.includes("verifying") || lower.includes("verify")) {
-    return "校验文档溯源声明";
-  }
+  if (l.includes("index")) return "更新检索索引与图谱";
+  if (l.includes("planning")) return "规划知识目录结构";
+  if (l.includes("generating")) return "合成结构化文档";
+  if (l.includes("verify")) return "校验文档溯源声明";
   return raw;
 }
 
-export function formatCompactCharCount(chars: number): string {
-  if (!Number.isFinite(chars) || chars <= 0) return "0 字";
-  if (chars < 1000) return `${Math.round(chars)} 字`;
-  if (chars < 10000) return `${(chars / 1000).toFixed(1)}k 字`;
-  return `${(chars / 1000).toFixed(1)}k 字`;
-}
+export const formatCompactCharCount = (n: number) =>
+  !Number.isFinite(n) || n <= 0
+    ? "0 字"
+    : n < 1000
+      ? `${Math.round(n)} 字`
+      : `${(n / 1000).toFixed(1)}k 字`;

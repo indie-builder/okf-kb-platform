@@ -32,11 +32,11 @@ import {
 } from "react";
 import { Streamdown } from "streamdown";
 
-export type MessageProps = HTMLAttributes<HTMLDivElement> & {
-  from: UIMessage["role"];
-};
-
-export const Message = ({ className, from, ...props }: MessageProps) => (
+export const Message = ({
+  className,
+  from,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & { from: UIMessage["role"] }) => (
   <div
     className={cn(
       "group flex w-full max-w-[95%] flex-col gap-2",
@@ -47,13 +47,10 @@ export const Message = ({ className, from, ...props }: MessageProps) => (
   />
 );
 
-export type MessageContentProps = HTMLAttributes<HTMLDivElement>;
-
 export const MessageContent = ({
-  children,
   className,
   ...props
-}: MessageContentProps) => (
+}: HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
       "is-user:dark flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden text-sm",
@@ -62,31 +59,15 @@ export const MessageContent = ({
       className,
     )}
     {...props}
-  >
-    {children}
-  </div>
+  />
 );
-
-export type MessageActionsProps = ComponentProps<"div">;
 
 export const MessageActions = ({
   className,
-  children,
   ...props
-}: MessageActionsProps) => (
-  <div className={cn("flex items-center gap-1", className)} {...props}>
-    {children}
-  </div>
+}: ComponentProps<"div">) => (
+  <div className={cn("flex items-center gap-1", className)} {...props} />
 );
-
-export type MessageActionProps = Omit<
-  ComponentProps<typeof Button>,
-  "children"
-> & {
-  children?: ReactNode;
-  tooltip?: string;
-  label?: string;
-};
 
 export const MessageAction = ({
   tooltip,
@@ -95,28 +76,28 @@ export const MessageAction = ({
   variant = "ghost",
   size = "icon-sm",
   ...props
-}: MessageActionProps) => {
+}: Omit<ComponentProps<typeof Button>, "children"> & {
+  children?: ReactNode;
+  tooltip?: string;
+  label?: string;
+}) => {
   const button = (
     <Button size={size} type="button" variant={variant} {...props}>
       {children}
       <span className="sr-only">{label || tooltip}</span>
     </Button>
   );
-
-  if (tooltip) {
-    return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger render={button} />
-          <TooltipContent>
-            <p>{tooltip}</p>
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    );
-  }
-
-  return button;
+  if (!tooltip) return button;
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger render={button} />
+        <TooltipContent>
+          <p>{tooltip}</p>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
 };
 
 interface MessageBranchContextType {
@@ -131,22 +112,13 @@ interface MessageBranchContextType {
 const MessageBranchContext = createContext<MessageBranchContextType | null>(
   null,
 );
-
 const useMessageBranch = () => {
-  const context = useContext(MessageBranchContext);
-
-  if (!context) {
+  const ctx = useContext(MessageBranchContext);
+  if (!ctx)
     throw new Error(
       "MessageBranch components must be used within MessageBranch",
     );
-  }
-
-  return context;
-};
-
-export type MessageBranchProps = HTMLAttributes<HTMLDivElement> & {
-  defaultBranch?: number;
-  onBranchChange?: (branchIndex: number) => void;
+  return ctx;
 };
 
 export const MessageBranch = ({
@@ -154,31 +126,35 @@ export const MessageBranch = ({
   onBranchChange,
   className,
   ...props
-}: MessageBranchProps) => {
+}: HTMLAttributes<HTMLDivElement> & {
+  defaultBranch?: number;
+  onBranchChange?: (branchIndex: number) => void;
+}) => {
   const [currentBranch, setCurrentBranch] = useState(defaultBranch);
   const [branches, setBranches] = useState<ReactElement[]>([]);
 
   const handleBranchChange = useCallback(
-    (newBranch: number) => {
-      setCurrentBranch(newBranch);
-      onBranchChange?.(newBranch);
+    (next: number) => {
+      setCurrentBranch(next);
+      onBranchChange?.(next);
     },
     [onBranchChange],
   );
-
-  const goToPrevious = useCallback(() => {
-    const newBranch =
-      currentBranch > 0 ? currentBranch - 1 : branches.length - 1;
-    handleBranchChange(newBranch);
-  }, [currentBranch, branches.length, handleBranchChange]);
-
-  const goToNext = useCallback(() => {
-    const newBranch =
-      currentBranch < branches.length - 1 ? currentBranch + 1 : 0;
-    handleBranchChange(newBranch);
-  }, [currentBranch, branches.length, handleBranchChange]);
-
-  const contextValue = useMemo<MessageBranchContextType>(
+  const goToPrevious = useCallback(
+    () =>
+      handleBranchChange(
+        currentBranch > 0 ? currentBranch - 1 : branches.length - 1,
+      ),
+    [currentBranch, branches.length, handleBranchChange],
+  );
+  const goToNext = useCallback(
+    () =>
+      handleBranchChange(
+        currentBranch < branches.length - 1 ? currentBranch + 1 : 0,
+      ),
+    [currentBranch, branches.length, handleBranchChange],
+  );
+  const value = useMemo(
     () => ({
       branches,
       currentBranch,
@@ -191,7 +167,7 @@ export const MessageBranch = ({
   );
 
   return (
-    <MessageBranchContext.Provider value={contextValue}>
+    <MessageBranchContext.Provider value={value}>
       <div
         className={cn("grid w-full gap-2 [&>div]:pb-0", className)}
         {...props}
@@ -200,23 +176,18 @@ export const MessageBranch = ({
   );
 };
 
-export type MessageBranchContentProps = HTMLAttributes<HTMLDivElement>;
-
 export const MessageBranchContent = ({
   children,
   ...props
-}: MessageBranchContentProps) => {
+}: HTMLAttributes<HTMLDivElement>) => {
   const { currentBranch, setBranches, branches } = useMessageBranch();
   const childrenArray = useMemo(
     () => (Array.isArray(children) ? children : [children]),
     [children],
   );
 
-  // Use useEffect to update branches when they change
   useEffect(() => {
-    if (branches.length !== childrenArray.length) {
-      setBranches(childrenArray);
-    }
+    if (branches.length !== childrenArray.length) setBranches(childrenArray);
   }, [childrenArray, branches, setBranches]);
 
   return childrenArray.map((branch, index) => (
@@ -233,19 +204,12 @@ export const MessageBranchContent = ({
   ));
 };
 
-export type MessageBranchSelectorProps = ComponentProps<typeof ButtonGroup>;
-
 export const MessageBranchSelector = ({
   className,
   ...props
-}: MessageBranchSelectorProps) => {
+}: ComponentProps<typeof ButtonGroup>) => {
   const { totalBranches } = useMessageBranch();
-
-  // Don't render if there's only one branch
-  if (totalBranches <= 1) {
-    return null;
-  }
-
+  if (totalBranches <= 1) return null;
   return (
     <ButtonGroup
       className={cn(
@@ -258,14 +222,11 @@ export const MessageBranchSelector = ({
   );
 };
 
-export type MessageBranchPreviousProps = ComponentProps<typeof Button>;
-
 export const MessageBranchPrevious = ({
   children,
   ...props
-}: MessageBranchPreviousProps) => {
+}: ComponentProps<typeof Button>) => {
   const { goToPrevious, totalBranches } = useMessageBranch();
-
   return (
     <Button
       aria-label="Previous branch"
@@ -281,14 +242,11 @@ export const MessageBranchPrevious = ({
   );
 };
 
-export type MessageBranchNextProps = ComponentProps<typeof Button>;
-
 export const MessageBranchNext = ({
   children,
   ...props
-}: MessageBranchNextProps) => {
+}: ComponentProps<typeof Button>) => {
   const { goToNext, totalBranches } = useMessageBranch();
-
   return (
     <Button
       aria-label="Next branch"
@@ -304,14 +262,11 @@ export const MessageBranchNext = ({
   );
 };
 
-export type MessageBranchPageProps = HTMLAttributes<HTMLSpanElement>;
-
 export const MessageBranchPage = ({
   className,
   ...props
-}: MessageBranchPageProps) => {
+}: HTMLAttributes<HTMLSpanElement>) => {
   const { currentBranch, totalBranches } = useMessageBranch();
-
   return (
     <ButtonGroupText
       className={cn(
@@ -325,12 +280,10 @@ export const MessageBranchPage = ({
   );
 };
 
-export type MessageResponseProps = ComponentProps<typeof Streamdown>;
-
 const streamdownPlugins = { cjk, code, math, mermaid };
 
 export const MessageResponse = memo(
-  ({ className, ...props }: MessageResponseProps) => (
+  ({ className, ...props }: ComponentProps<typeof Streamdown>) => (
     <Streamdown
       className={cn(
         "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
@@ -340,27 +293,7 @@ export const MessageResponse = memo(
       {...props}
     />
   ),
-  (prevProps, nextProps) =>
-    prevProps.children === nextProps.children &&
-    nextProps.isAnimating === prevProps.isAnimating,
+  (prev, next) =>
+    prev.children === next.children && next.isAnimating === prev.isAnimating,
 );
-
 MessageResponse.displayName = "MessageResponse";
-
-export type MessageToolbarProps = ComponentProps<"div">;
-
-export const MessageToolbar = ({
-  className,
-  children,
-  ...props
-}: MessageToolbarProps) => (
-  <div
-    className={cn(
-      "mt-4 flex w-full items-center justify-between gap-4",
-      className,
-    )}
-    {...props}
-  >
-    {children}
-  </div>
-);

@@ -1,66 +1,15 @@
+import * as I from "lucide-react";
 import {
-  AlertTriangle,
-  ArrowDownLeft,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUpRight,
-  BookOpen,
-  Check,
-  ChevronRight,
-  Columns2,
-  Copy,
-  Download,
-  Edit3,
-  Eye,
-  FileCode2,
-  FilePlus2,
-  FileText,
-  Folder,
-  FolderInput,
-  History,
-  Link2,
-  ListTree,
-  Maximize2,
-  Minimize2,
-  MoreHorizontal,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
-  Plus,
-  RefreshCw,
-  Save,
-  Search,
-  ShieldCheck,
-  Trash2,
-  X,
-} from "lucide-react";
-import {
+  type FormEvent,
   type ReactNode,
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
-import {
-  ApiClientError,
-  checkDuplicatePages,
-  deletePage,
-  exportOkf,
-  getClaims,
-  getGraph,
-  getPageContent,
-  getPageDiff,
-  getPageHistory,
-  listPages,
-  listSources,
-  moveOkfPage,
-  reconcilePageClaims,
-  rollbackPage,
-  savePageContent,
-  verifyPage,
-} from "@/api";
+import * as api from "@/api";
 import { PageHeader, PageShell } from "@/components/layout/PageShell";
 import { MarkdownView } from "@/components/MarkdownView";
 import {
@@ -68,113 +17,36 @@ import {
   SourceChunkDrawer,
   type SourceChunkHighlight,
 } from "@/components/SourceChunkDrawer";
-import {
-  AlertDialog,
-  AlertDialogBackdrop,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import * as AlertDlg from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Collapsible,
-  CollapsiblePanel,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import * as Col from "@/components/ui/collapsible";
+import * as Dlg from "@/components/ui/dialog";
+import * as Menu from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Input, InputClear, InputGroup } from "@/components/ui/input";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
+import * as Inp from "@/components/ui/input";
+import * as Resiz from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@/components/ui/segmented-control";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import * as Seg from "@/components/ui/segmented-control";
+import * as Sel from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import * as Sht from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+import * as Tab from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import {
-  Tree,
-  TreeGroup,
-  TreeItem,
-  TreeItemIndicator,
-  TreeItemLabel,
-} from "@/components/ui/tree";
+import * as Tip from "@/components/ui/tooltip";
+import * as Tr from "@/components/ui/tree";
 import { WikiHistoryDrawer } from "@/components/WikiHistoryDrawer";
-import { usePermissions } from "@/lib/auth-context";
+import { useAuth, usePermissions } from "@/lib/auth-context";
 import { lintOkfClientDraft } from "@/lib/okf-client-lint";
 import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  Claim,
-  DataSource,
-  DuplicatePageCandidate,
-  GroundingIssue,
-  InspectedClaim,
-  KnowledgeBase,
-  OkfPage,
-  OkfPageSummary,
-  OkfValidationResult,
-  PageClaims,
-  PageDiff,
-  PageRevision,
-  WikiNode,
-} from "@/types";
-import {
-  buildSourceDisplayMap,
-  extractMarkdownToc,
-  formatRelativeTime,
-  humanizeGenerator,
-  localizeOkfType,
-  normalizeWikiPath,
-  resolveSourceReference,
-  stripFrontmatter,
-} from "@/utils/markdown";
+import type * as T from "@/types";
+import * as md from "@/utils/markdown";
 
 interface WikiViewProps {
-  config: ApiConfig;
-  kb: KnowledgeBase;
+  config: T.ApiConfig;
+  kb: T.KnowledgeBase;
   requestedPath?: string;
   requestedSection?: string;
   initialCreatePath?: string | null;
@@ -192,230 +64,489 @@ interface TreeFolder {
   name: string;
   fullPath: string;
   folders: TreeFolder[];
-  pages: OkfPageSummary[];
+  pages: T.OkfPageSummary[];
 }
 
-interface DisplayClaim {
-  id: string;
-  statement: string;
-  evidence: string[];
-  issue?: GroundingIssue;
+interface ConfirmState {
+  title: string;
+  description: string;
+  cancelLabel: string;
+  confirmLabel: string;
+  agentConfirm?: string;
+  onConfirm: () => void;
 }
 
-type InspectorTab = "outline" | "provenance";
-type EditLayoutMode = "edit" | "split" | "preview";
+type EditLayout = "edit" | "split" | "preview";
+type IconComp = typeof I.Plus;
 
-const OKF_PAGE_TYPES = [
+const patch = <S extends object>(s: S, p: Partial<S>): S => ({ ...s, ...p });
+const norm = md.normalizeWikiPath;
+const ensureMd = (p: string) => (p.endsWith(".md") ? p : `${p}.md`);
+const errMsg = (e: unknown, fb: string) =>
+  e instanceof Error ? e.message : fb;
+
+const PAGE_TYPES = [
   "Reference",
   "Guide",
   "Overview",
   "Architecture",
   "Concept",
   "Runbook",
-].map((t) => ({ value: t, label: localizeOkfType(t) }));
-
-const DEFAULT_PAGE_DIRS = ["architecture", "guides", "reference", "operations"];
+].map((t) => ({ value: t, label: md.localizeOkfType(t) }));
+const DEFAULT_DIRS = ["architecture", "guides", "reference", "operations"];
 const COMMIT_PRESETS = ["更新文档内容", "补充架构说明", "修正细节错误"];
+const STATUS_MAP: Record<string, string> = {
+  draft: "草稿",
+  deprecated: "已废弃",
+  stable: "正式版",
+};
+const TRUST_META: Record<
+  T.OkfTrustTier,
+  [string, "success" | "accent" | "secondary"]
+> = {
+  "human-reviewed": ["人工核验", "success"],
+  "machine-confirmed": ["机器确认", "accent"],
+  unverified: ["未核验", "secondary"],
+};
+const SAFETY_META: Record<
+  T.DuplicateCreateSafety,
+  [string, "destructive" | "warning" | "success", string]
+> = {
+  exists: [
+    "exists · 已存在高度重合文档",
+    "destructive",
+    "建议直接编辑现有文档，避免重复创建",
+  ],
+  probable: [
+    "probable · 检测到疑似重复文档",
+    "warning",
+    "建议先核对相似文档再决定是否新建",
+  ],
+  unknown: ["unknown · 未发现重复文档", "success", "可安全创建新文档"],
+};
+const EDIT_MODES: [EditLayout, string, IconComp][] = [
+  ["edit", "编辑", I.FileCode2],
+  ["split", "分屏", I.Columns2],
+  ["preview", "预览", I.Eye],
+];
 
-function slugifyPageFilename(title: string): string {
-  const cleaned = title
+const C = {
+  blueG: "h-6 gap-1 px-2 text-[11.5px] text-[#1B5FD6] hover:bg-[#E6F0FF]",
+  blueSm: "h-6 px-1.5 text-[11.5px] text-[#1B5FD6] hover:bg-[#E6F0FF]",
+  toc: "h-auto w-full justify-start rounded-lg px-2 py-1.5 text-left text-[12px] leading-snug font-normal whitespace-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#0F0F10]",
+  tocOn:
+    "bg-[#E6F0FF] font-semibold text-[#1B5FD6] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]",
+  rel: "h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-[12px] font-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#1B5FD6]",
+  ver: "h-6 px-1.5 text-[11.5px] font-medium text-[#4B5563] hover:bg-[#ECEFF4] hover:text-[#0F0F10]",
+  cAct: "flex shrink-0 items-center gap-0.5 opacity-0 pointer-events-none transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 max-lg:pointer-events-auto max-lg:opacity-100",
+  nav: "h-auto flex-col gap-1 rounded-xl border-[#EAECEF] bg-white px-4 py-3 hover:border-[#3782FF]/50 hover:bg-[#FAFAFB]",
+  ta: "min-h-0 flex-1 resize-none rounded-none border-0 font-mono text-[13px] leading-relaxed shadow-none focus:border-0 focus:shadow-none",
+  xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+  paneH:
+    "border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-xs font-medium text-[#6B7280]",
+  row: "flex items-center gap-2 py-2 text-[12px]",
+  rowC: "w-full cursor-pointer text-left text-[#1B5FD6] transition-colors hover:text-[#256FE8]",
+  chip: "inline-flex max-w-full items-center gap-1 rounded-md border border-[#EAECEF] bg-white px-1.5 py-0.5 text-[11px]",
+  chipC:
+    "cursor-pointer text-[#1B5FD6] transition-colors hover:border-[#b8d4ff] hover:bg-[#E6F0FF]/50",
+  fullS:
+    "h-auto w-full justify-between gap-1.5 rounded-lg px-2.5 py-2 text-left text-[12px] font-medium text-[#1B5FD6] hover:bg-[#E6F0FF]",
+  lintT:
+    "justify-between px-4 py-1.5 text-[12px] font-normal text-[#9A4A00] hover:bg-[#FEF3C7]/40",
+  cBar: "flex flex-wrap items-center justify-between gap-3 border-b border-[#FECDCA] bg-[#FEF3F2] px-4 py-2.5 text-[12.5px] text-[#B42318]",
+  mLnk: "cursor-pointer bg-transparent p-0 text-[12px] text-[#6B7280] transition-colors hover:text-[#1B5FD6]",
+  dLnk: "inline-flex cursor-pointer items-center gap-1 bg-transparent p-0 text-[12px] font-medium text-[#9A4A00] hover:underline",
+  okBtn: "h-5 px-1.5 text-[11px] text-[#007A33] hover:bg-[#E6F9EE]",
+  rmBtn: "h-5 px-1.5 text-[11px] text-[#B42318] hover:bg-[#FEF3F2]",
+};
+
+const INIT_S = {
+  pages: [] as T.OkfPageSummary[],
+  sources: [] as T.DataSource[],
+  graphNodes: new Map<string, T.WikiNode>(),
+  issues: [] as T.GroundingIssue[],
+  loadingPages: true,
+  tree: true,
+  inspector: true,
+  mobileTree: false,
+  mobileInspector: false,
+  tab: "outline" as "outline" | "provenance",
+  filter: "",
+  expandedDirs: [] as string[],
+  path: "",
+  scrollTarget: undefined as string | undefined,
+  spy: undefined as string | undefined,
+  page: null as T.OkfPage | null,
+  claims: undefined as T.PageClaims | T.InspectedClaim[] | undefined,
+  validation: undefined as T.OkfValidationResult | undefined,
+  loadingPage: false,
+  pageError: null as string | null,
+  mode: "read" as "read" | "edit",
+  layout: "split" as EditLayout,
+  draft: "",
+  debounced: "",
+  lintOpen: false,
+  commitMsg: "",
+  saving: false,
+  conflict: null as { message: string; currentVersionHash?: string } | null,
+  verifying: false,
+  claimBusy: null as string | null,
+  claimOpen: false,
+  claimStmt: "",
+  claimRes: "",
+  confirm: null as ConfirmState | null,
+  chunk: null as {
+    sourceId: string;
+    highlightLines: SourceChunkHighlight | null;
+  } | null,
+};
+
+const INIT_D = {
+  cOpen: false,
+  cTitle: "",
+  cDir: "__root__",
+  cCustomPath: "",
+  cUseCustom: false,
+  cType: "Reference",
+  dups: [] as T.DuplicatePageCandidate[],
+  dupSafety: undefined as T.DuplicateCreateSafety | undefined,
+  vOpen: false,
+  vHumanId: "",
+  vNote: "",
+  vCommitMsg: "",
+  mOpen: false,
+  mTarget: "",
+  mRewrite: true,
+  mBusy: false,
+  hOpen: false,
+  revisions: [] as T.PageRevision[],
+  hLoading: false,
+  fromSha: "",
+  toSha: "",
+  diff: null as T.PageDiff | null,
+  diffError: null as string | null,
+  loadingDiff: false,
+  rollingBack: false,
+};
+
+const slugFile = (t: string) =>
+  t
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return cleaned || `page-${Date.now().toString(36).slice(-5)}`;
-}
+    .slice(0, 48) || `page-${Date.now().toString(36).slice(-5)}`;
+const newPageTpl = (title: string, type: string) =>
+  `---\ntype: ${type}\ntitle: ${title}\ndescription: ${title} 的简要概述。\ntags:\n  - ${type.toLowerCase()}\nstatus: draft\n---\n\n# ${title}\n\n## 概述\n\n在此描述核心概念、系统架构或操作规范。\n\n## 详细说明\n\n补充可验证的来源引用与相关概念页链接。\n`;
 
-function buildPageTree(pages: OkfPageSummary[]): TreeFolder {
+function buildPageTree(pages: T.OkfPageSummary[]): TreeFolder {
   const root: TreeFolder = { name: "", fullPath: "", folders: [], pages: [] };
-  const folderMap = new Map<string, TreeFolder>([["", root]]);
-
-  const ensureFolder = (folderPath: string): TreeFolder => {
-    const existing = folderMap.get(folderPath);
-    if (existing) return existing;
-    const parts = folderPath.split("/");
-    const name = parts[parts.length - 1];
-    const parentPath = parts.slice(0, -1).join("/");
-    const parent = ensureFolder(parentPath);
-    const created: TreeFolder = {
-      name,
-      fullPath: folderPath,
+  const map = new Map([["", root]]);
+  const ensure = (dir: string): TreeFolder => {
+    const hit = map.get(dir);
+    if (hit) return hit;
+    const parts = dir.split("/");
+    const node: TreeFolder = {
+      name: parts[parts.length - 1],
+      fullPath: dir,
       folders: [],
       pages: [],
     };
-    parent.folders.push(created);
-    folderMap.set(folderPath, created);
-    return created;
+    ensure(parts.slice(0, -1).join("/")).folders.push(node);
+    map.set(dir, node);
+    return node;
   };
-
-  for (const page of pages) {
-    const clean = normalizeWikiPath(page.path);
-    const slash = clean.lastIndexOf("/");
-    const dir = slash === -1 ? "" : clean.slice(0, slash);
-    ensureFolder(dir).pages.push(page);
+  for (const p of pages) {
+    const c = norm(p.path);
+    const i = c.lastIndexOf("/");
+    ensure(i === -1 ? "" : c.slice(0, i)).pages.push(p);
   }
-
-  const sortTree = (node: TreeFolder) => {
-    node.folders.sort((a, b) => a.name.localeCompare(b.name));
-    node.pages.sort((a, b) => {
-      const aRoot = a.path === "quickstart.md" || a.path === "index.md" ? 0 : 1;
-      const bRoot = b.path === "quickstart.md" || b.path === "index.md" ? 0 : 1;
-      if (aRoot !== bRoot) return aRoot - bRoot;
-      return a.path.localeCompare(b.path);
+  const sort = (n: TreeFolder) => {
+    n.folders.sort((a, b) => a.name.localeCompare(b.name));
+    n.pages.sort((a, b) => {
+      const r = (x: T.OkfPageSummary) =>
+        x.path === "quickstart.md" || x.path === "index.md" ? 0 : 1;
+      return r(a) - r(b) || a.path.localeCompare(b.path);
     });
-    node.folders.forEach(sortTree);
+    n.folders.forEach(sort);
   };
-  sortTree(root);
+  sort(root);
   return root;
 }
 
-function collectFolderIds(folder: TreeFolder): string[] {
-  const out: string[] = [];
-  for (const sub of folder.folders) {
-    out.push(`dir:${sub.fullPath}`);
-    out.push(...collectFolderIds(sub));
-  }
-  return out;
-}
-
-function flattenOrderedPages(folder: TreeFolder): OkfPageSummary[] {
-  const out: OkfPageSummary[] = [...folder.pages];
-  for (const sub of folder.folders) {
-    out.push(...flattenOrderedPages(sub));
-  }
-  return out;
-}
-
-function localizePageStatus(status?: string): string {
-  if (!status) return "";
-  const lower = status.trim().toLowerCase();
-  if (lower === "draft") return "草稿";
-  if (lower === "deprecated") return "已废弃";
-  if (lower === "stable") return "正式版";
-  return status;
-}
-
-function normalizeComparableSummary(value: string): string {
-  return value
+const collectDirs = (f: TreeFolder): string[] =>
+  f.folders.flatMap((s) => [`dir:${s.fullPath}`, ...collectDirs(s)]);
+const flattenTree = (f: TreeFolder): T.OkfPageSummary[] => [
+  ...f.pages,
+  ...f.folders.flatMap(flattenTree),
+];
+const normText = (v: string) =>
+  v
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/[`*_~[\]()]/g, "")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
-}
 
-function isDescriptionDuplicatedInBody(
-  markdown: string,
-  title: string,
-  description?: string,
-): boolean {
-  const normDesc = normalizeComparableSummary(description ?? "");
-  if (!normDesc) return false;
-
-  let working = stripFrontmatter(markdown).replace(/^\n+/, "");
-  const h1Match = /^#\s+([^\n]+)\n*/.exec(working);
-  if (
-    h1Match &&
-    normalizeComparableSummary(h1Match[1]) === normalizeComparableSummary(title)
-  ) {
-    working = working.slice(h1Match[0].length).replace(/^\n+/, "");
-  }
-
-  const checkParagraph = (text: string): boolean => {
-    const paraMatch = /^([^\n#>`*|-][^\n]*(?:\n[^\n#>`*|-][^\n]*)*)/.exec(text);
-    if (!paraMatch) return false;
-    const normPara = normalizeComparableSummary(paraMatch[1]);
-    if (!normPara) return false;
-    if (normPara === normDesc) return true;
-    if (normDesc.length >= 12 && normPara.length >= 12) {
-      return normPara.startsWith(normDesc) || normDesc.startsWith(normPara);
-    }
-    return false;
+function isDescDupInBody(markdown: string, title: string, desc?: string) {
+  const d = normText(desc ?? "");
+  if (!d) return false;
+  let s = md.stripFrontmatter(markdown).replace(/^\n+/, "");
+  const h1 = /^#\s+([^\n]+)\n*/.exec(s);
+  if (h1 && normText(h1[1]) === normText(title))
+    s = s.slice(h1[0].length).replace(/^\n+/, "");
+  const hit = (txt: string) => {
+    const m = /^([^\n#>`*|-][^\n]*(?:\n[^\n#>`*|-][^\n]*)*)/.exec(txt);
+    const p = m ? normText(m[1]) : "";
+    return Boolean(
+      p &&
+      (p === d ||
+        (d.length >= 12 &&
+          p.length >= 12 &&
+          (p.startsWith(d) || d.startsWith(p)))),
+    );
   };
-
-  if (checkParagraph(working)) return true;
-
-  const headingMatch = /^#{2,3}\s+[^\n]+\n+/.exec(working);
-  if (headingMatch) {
-    const afterHeading = working
-      .slice(headingMatch[0].length)
-      .replace(/^\n+/, "");
-    return checkParagraph(afterHeading);
-  }
-
-  return false;
+  if (hit(s)) return true;
+  const h2 = /^#{2,3}\s+[^\n]+\n+/.exec(s);
+  return h2 ? hit(s.slice(h2[0].length).replace(/^\n+/, "")) : false;
 }
 
-function sanitizeClaimStatement(statement: string): string {
-  return statement
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/[*_`~]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function normalizeDisplayClaims(
-  raw: PageClaims | InspectedClaim[] | undefined,
-  issues: GroundingIssue[],
+function normalizeClaims(
+  raw: T.PageClaims | T.InspectedClaim[] | undefined,
+  issues: T.GroundingIssue[],
   pagePath: string,
-): DisplayClaim[] {
-  const cleanTarget = normalizeWikiPath(pagePath);
-  const issueByClaim = new Map<string, GroundingIssue>();
-  for (const issue of issues) {
-    if (normalizeWikiPath(issue.page) === cleanTarget) {
-      issueByClaim.set(issue.claimId, issue);
-    }
-  }
-
+) {
   if (!raw) return [];
+  const target = norm(pagePath);
+  const byId = new Map(
+    issues.filter((i) => norm(i.page) === target).map((i) => [i.claimId, i]),
+  );
   if (Array.isArray(raw)) {
-    return raw.map((item) => ({
-      id: item.id,
-      statement: item.statement,
-      evidence: item.evidence,
+    return raw.map((c) => ({
+      id: c.id,
+      statement: c.statement,
+      evidence: c.evidence,
       issue:
-        issueByClaim.get(item.id) ??
-        (item.issue
-          ? {
-              page: cleanTarget,
-              kind: item.issue.kind,
-              claimId: item.id,
-              resources: item.issue.resources,
-            }
-          : undefined),
+        byId.get(c.id) ??
+        (c.issue ? { page: target, claimId: c.id, ...c.issue } : undefined),
     }));
   }
-
-  return (raw.claims ?? []).map((claim: Claim) => ({
-    id: claim.id,
-    statement: claim.statement,
-    evidence: claim.evidence.map((ev) => ev.resource),
-    issue: issueByClaim.get(claim.id),
+  return (raw.claims ?? []).map((c: T.Claim) => ({
+    id: c.id,
+    statement: c.statement,
+    evidence: c.evidence.map((ev) => ev.resource),
+    issue: byId.get(c.id),
   }));
 }
 
-function createNewPageTemplate(title: string, type: string): string {
-  return `---
-type: ${type}
-title: ${title}
-description: ${title} 的简要概述。
-tags:
-  - ${type.toLowerCase()}
-status: draft
----
+function IconBtn(p: {
+  icon?: IconComp;
+  sz?: number;
+  label?: ReactNode;
+  v?: "ghost" | "outline" | "secondary" | "destructive";
+  s?: "xs" | "sm" | "icon-sm";
+  cls?: string;
+  aria?: string;
+  dis?: boolean;
+  type?: "button" | "submit";
+  onClick?: () => void;
+}) {
+  const Ic = p.icon;
+  return (
+    <Button
+      type={p.type}
+      variant={p.v}
+      size={p.s ?? "xs"}
+      className={p.cls}
+      aria-label={p.aria}
+      disabled={p.dis}
+      onClick={p.onClick}
+    >
+      {Ic && <Ic size={p.sz ?? 12} aria-hidden />}
+      {p.label}
+    </Button>
+  );
+}
 
-# ${title}
+function SourceRef(p: {
+  resource: string;
+  label?: string;
+  sourceMap: Map<string, md.SourceDisplayInfo>;
+  onOpen: (r: string) => void;
+  row?: boolean;
+}) {
+  const r = md.resolveSourceReference(p.resource, p.sourceMap, p.label);
+  const click = Boolean(r.sourceId) || /^doc:\/\/src_/i.test(p.resource);
+  const body = (
+    <>
+      <I.FileText
+        size={p.row ? 12 : 10.5}
+        className={cn("shrink-0", click ? "text-[#3782FF]" : "text-[#6B7280]")}
+        aria-hidden
+      />
+      <span
+        className={cn(
+          "truncate font-medium",
+          p.row && "min-w-0 flex-1",
+          !click && "text-[#0F0F10]",
+        )}
+      >
+        {r.name}
+      </span>
+      {r.detail && (
+        <span className="shrink-0 text-[11px] text-[#6B7280]">
+          {p.row ? r.detail : `· ${r.detail}`}
+        </span>
+      )}
+    </>
+  );
+  const cls = p.row
+    ? cn(C.row, click ? C.rowC : "text-[#4B5563]")
+    : cn(C.chip, click ? C.chipC : "text-[#4B5563]");
+  return click ? (
+    <button
+      type="button"
+      onClick={() => p.onOpen(p.resource)}
+      title={
+        p.row
+          ? undefined
+          : `查看原文：${r.name}${r.detail ? ` (${r.detail})` : ""}`
+      }
+      className={cls}
+    >
+      {body}
+    </button>
+  ) : (
+    <span className={cls}>{body}</span>
+  );
+}
 
-## 概述
+function ToggleTip(p: {
+  active: boolean;
+  onClick: () => void;
+  label: string;
+  tip: string;
+  Icon: IconComp;
+}) {
+  return (
+    <Tip.Tooltip>
+      <Tip.TooltipTrigger
+        render={
+          <Button
+            variant={p.active ? "secondary" : "ghost"}
+            size="icon-sm"
+            onClick={p.onClick}
+            aria-pressed={p.active}
+            aria-label={p.label}
+          >
+            <p.Icon size={14} aria-hidden />
+          </Button>
+        }
+      />
+      <Tip.TooltipContent>{p.tip}</Tip.TooltipContent>
+    </Tip.Tooltip>
+  );
+}
 
-在此描述核心概念、系统架构或操作规范。
+function SelectField(p: {
+  name: string;
+  label: string;
+  items: { value: string; label: string }[];
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <Field name={p.name}>
+      <FieldLabel>{p.label}</FieldLabel>
+      <Sel.Select
+        items={p.items}
+        value={p.value}
+        onValueChange={(v) => typeof v === "string" && v && p.onChange(v)}
+      >
+        <Sel.SelectTrigger>
+          <Sel.SelectValue />
+        </Sel.SelectTrigger>
+        <Sel.SelectContent>
+          {p.items.map((o) => (
+            <Sel.SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </Sel.SelectItem>
+          ))}
+        </Sel.SelectContent>
+      </Sel.Select>
+    </Field>
+  );
+}
 
-## 详细说明
+function MobileSheet(p: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  side: "left" | "right";
+  cls: string;
+  title: string;
+  desc: string;
+  children: ReactNode;
+}) {
+  return (
+    <Sht.Sheet open={p.open} onOpenChange={p.onOpenChange}>
+      <Sht.SheetContent side={p.side} showCloseButton={false} className={p.cls}>
+        <Sht.SheetHeader className="sr-only">
+          <Sht.SheetTitle>{p.title}</Sht.SheetTitle>
+          <Sht.SheetDescription>{p.desc}</Sht.SheetDescription>
+        </Sht.SheetHeader>
+        {p.children}
+      </Sht.SheetContent>
+    </Sht.Sheet>
+  );
+}
 
-补充可验证的来源引用与相关概念页链接。
-`;
+function ModalForm(p: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  maxW: string;
+  title: string;
+  desc: string;
+  closeAria: string;
+  onSubmit: (e: FormEvent) => void;
+  cancelDis?: boolean;
+  subDis?: boolean;
+  subLabel: string;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Dlg.Dialog open={p.open} onOpenChange={p.onOpenChange}>
+      <Dlg.DialogBackdrop />
+      <Dlg.DialogContent className={p.maxW}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <Dlg.DialogTitle>{p.title}</Dlg.DialogTitle>
+            <Dlg.DialogDescription className="mt-1">
+              {p.desc}
+            </Dlg.DialogDescription>
+          </div>
+          <Dlg.DialogClose aria-label={p.closeAria} className={C.xBtn}>
+            <I.X size={15} aria-hidden />
+          </Dlg.DialogClose>
+        </div>
+        <form className="flex flex-col gap-4" onSubmit={p.onSubmit}>
+          {p.children}
+          <div className="flex justify-end gap-2 pt-1">
+            <IconBtn
+              type="button"
+              v="outline"
+              s="sm"
+              dis={p.cancelDis}
+              onClick={p.onCancel}
+              label="取消"
+            />
+            <IconBtn type="submit" s="sm" dis={p.subDis} label={p.subLabel} />
+          </div>
+        </form>
+      </Dlg.DialogContent>
+    </Dlg.Dialog>
+  );
 }
 
 export function WikiView({
@@ -433,202 +564,113 @@ export function WikiView({
   onSearchFullText,
   onNotify,
 }: WikiViewProps) {
-  const { hasPermission } = usePermissions(kb.workspaceId);
-  const canWritePage = hasPermission("page:write");
-
+  const { user } = useAuth();
+  const canWrite = usePermissions(kb.workspaceId).hasPermission("page:write");
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined"
       ? window.matchMedia("(min-width: 1024px)").matches
       : true,
   );
-  const [pages, setPages] = useState<OkfPageSummary[]>([]);
-  const [sources, setSources] = useState<DataSource[]>([]);
-  const [graphNodes, setGraphNodes] = useState<Map<string, WikiNode>>(
-    () => new Map(),
-  );
-  const [loadingPages, setLoadingPages] = useState(true);
-  const [treeFilter, setTreeFilter] = useState("");
-  const [treeOpen, setTreeOpen] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
-  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("outline");
-  const [expandedDirs, setExpandedDirs] = useState<string[]>([]);
+  const [s, set] = useReducer(patch<typeof INIT_S>, INIT_S);
+  const [d, setD] = useReducer(patch<typeof INIT_D>, INIT_D);
 
-  const [selectedPath, setSelectedPath] = useState<string>("");
-  const [scrollTargetSection, setScrollTargetSection] = useState<
-    string | undefined
-  >(undefined);
-  const [spySection, setSpySection] = useState<string | undefined>(undefined);
-  const [currentPage, setCurrentPage] = useState<OkfPage | null>(null);
-  const [pageClaims, setPageClaims] = useState<
-    PageClaims | InspectedClaim[] | undefined
-  >(undefined);
-  const [kbIssues, setKbIssues] = useState<GroundingIssue[]>([]);
-  const [validation, setValidation] = useState<OkfValidationResult | undefined>(
-    undefined,
-  );
-  const [loadingPage, setLoadingPage] = useState(false);
-  const [pageError, setPageError] = useState<string | null>(null);
+  const readerRef = useRef<HTMLDivElement | null>(null);
+  const reqPathRef = useRef(requestedPath);
+  reqPathRef.current = requestedPath;
+  const curPathRef = useRef(s.path);
+  curPathRef.current = s.path;
 
-  const [mode, setMode] = useState<"read" | "edit">("read");
-  const [editLayoutMode, setEditLayoutMode] = useState<EditLayoutMode>("split");
-  const [draftMarkdown, setDraftMarkdown] = useState("");
-  const [debouncedDraft, setDebouncedDraft] = useState("");
-  const [draftLintOpen, setDraftLintOpen] = useState(false);
-  const [commitMessage, setCommitMessage] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [saveConflict, setSaveConflict] = useState<{
-    message: string;
-    currentVersionHash?: string;
-  } | null>(null);
-  const [pendingDiscardAction, setPendingDiscardAction] = useState<
-    (() => void) | null
-  >(null);
-
-  const [verifyingPage, setVerifyingPage] = useState(false);
-  const [claimBusyId, setClaimBusyId] = useState<string | null>(null);
-  const [addingClaimOpen, setAddingClaimOpen] = useState(false);
-  const [newClaimStatement, setNewClaimStatement] = useState("");
-  const [newClaimResource, setNewClaimResource] = useState("");
-  const [chunkTarget, setChunkTarget] = useState<{
-    sourceId: string;
-    highlightLines: SourceChunkHighlight | null;
-  } | null>(null);
-
-  const [creatingPage, setCreatingPage] = useState(false);
-  const [newPageTitle, setNewPageTitle] = useState("");
-  const [newPageDir, setNewPageDir] = useState("__root__");
-  const [newPageCustomPath, setNewPageCustomPath] = useState("");
-  const [useCustomPath, setUseCustomPath] = useState(false);
-  const [newPageType, setNewPageType] = useState("Reference");
-  const [duplicateCandidates, setDuplicateCandidates] = useState<
-    DuplicatePageCandidate[]
-  >([]);
-
-  const [moveDialogOpen, setMoveDialogOpen] = useState(false);
-  const [moveTargetPath, setMoveTargetPath] = useState("");
-  const [moveRewriteLinks, setMoveRewriteLinks] = useState(true);
-  const [movingPage, setMovingPage] = useState(false);
-
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [revisions, setRevisions] = useState<PageRevision[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [fromSha, setFromSha] = useState("");
-  const [toSha, setToSha] = useState("");
-  const [diff, setDiff] = useState<PageDiff | null>(null);
-  const [diffError, setDiffError] = useState<string | null>(null);
-  const [loadingDiff, setLoadingDiff] = useState(false);
-  const [rollingBack, setRollingBack] = useState(false);
-  const [confirmDeletePageOpen, setConfirmDeletePageOpen] = useState(false);
-  const [pendingRollbackRev, setPendingRollbackRev] =
-    useState<PageRevision | null>(null);
-
-  const readerScrollRef = useRef<HTMLDivElement | null>(null);
-  const requestedPathRef = useRef(requestedPath);
-  requestedPathRef.current = requestedPath;
+  const runNotify = async (fn: () => Promise<void>, fb: string) => {
+    try {
+      await fn();
+    } catch (e) {
+      onNotify(errMsg(e, fb), "error");
+    }
+  };
 
   useEffect(() => {
-    const media = window.matchMedia("(min-width: 1024px)");
-    const onChange = (event: MediaQueryListEvent) => {
-      setIsDesktop(event.matches);
-      if (event.matches) {
-        setMobileTreeOpen(false);
-        setMobileInspectorOpen(false);
-      }
+    const m = window.matchMedia("(min-width: 1024px)");
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsDesktop(e.matches);
+      if (e.matches) set({ mobileTree: false, mobileInspector: false });
     };
-    setIsDesktop(media.matches);
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
+    setIsDesktop(m.matches);
+    m.addEventListener("change", onChange);
+    return () => m.removeEventListener("change", onChange);
   }, []);
 
-  const isEditing = mode === "edit";
+  const pg = s.page;
+  const isEditing = s.mode === "edit";
   const draftWarnings = useMemo(
-    () => (isEditing ? lintOkfClientDraft(draftMarkdown) : []),
-    [isEditing, draftMarkdown],
+    () => (isEditing ? lintOkfClientDraft(s.draft) : []),
+    [isEditing, s.draft],
   );
+  const isDirty = isEditing && pg !== null && s.draft !== pg.markdown;
 
-  const isDirty =
-    isEditing && currentPage !== null && draftMarkdown !== currentPage.markdown;
-
-  const runWithDirtyGuard = useCallback(
-    (action: () => void) => {
-      if (isDirty) {
-        setPendingDiscardAction(() => action);
-        return;
-      }
-      action();
-    },
-    [isDirty],
-  );
+  const withDirtyGuard = (action: () => void) => {
+    if (!isDirty) return action();
+    set({
+      confirm: {
+        title: "放弃未保存的文档修改？",
+        description: `当前正在编辑「${pg?.title ?? ""}」，继续操作将丢失尚未提交的 Markdown 变更。`,
+        cancelLabel: "继续编辑",
+        confirmLabel: "放弃修改",
+        onConfirm: action,
+      },
+    });
+  };
 
   useEffect(() => {
-    if (mode !== "edit") {
-      setDebouncedDraft(draftMarkdown);
-      return undefined;
-    }
-    const timer = window.setTimeout(() => {
-      setDebouncedDraft(draftMarkdown);
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [draftMarkdown, mode]);
+    if (!isEditing) return set({ debounced: s.draft });
+    const t = window.setTimeout(() => set({ debounced: s.draft }), 200);
+    return () => window.clearTimeout(t);
+  }, [s.draft, isEditing]);
 
   useEffect(() => {
-    if (!isDirty) return undefined;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
+    if (!isDirty) return;
+    const h = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
     };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
   }, [isDirty]);
 
   const loadPagesList = useCallback(async () => {
-    setLoadingPages(true);
+    set({ loadingPages: true });
     try {
-      const [pageList, claimsData, graphData, sourceList] = await Promise.all([
-        listPages(config, kb.id),
-        getClaims(config, kb.id).catch(() => ({ pages: {}, issues: [] })),
-        getGraph(config, kb.id).catch(() => null),
-        listSources(config, kb.id).catch((): DataSource[] => []),
+      const [pages, claimsData, graphData, sources] = await Promise.all([
+        api.listPages(config, kb.id),
+        api.getClaims(config, kb.id).catch(() => ({ pages: {}, issues: [] })),
+        api.getGraph(config, kb.id).catch(() => null),
+        api.listSources(config, kb.id).catch((): T.DataSource[] => []),
       ]);
-      setPages(pageList);
-      setSources(sourceList);
-      setKbIssues(claimsData.issues ?? []);
-      setGraphNodes(
-        new Map((graphData?.nodes ?? []).map((node) => [node.id, node])),
-      );
-      setExpandedDirs(collectFolderIds(buildPageTree(pageList)));
-      const initialRequested = requestedPathRef.current;
-      setSelectedPath((prev) => {
-        if (
-          initialRequested &&
-          pageList.some(
-            (p) =>
-              normalizeWikiPath(p.path) === normalizeWikiPath(initialRequested),
-          )
-        ) {
-          return (
-            pageList.find(
-              (p) =>
-                normalizeWikiPath(p.path) ===
-                normalizeWikiPath(initialRequested),
-            )?.path ?? prev
-          );
-        }
-        if (prev && pageList.some((p) => p.path === prev)) return prev;
-        const quickstart = pageList.find(
-          (p) => p.path === "quickstart.md" || p.path === "index.md",
-        );
-        return quickstart?.path ?? pageList[0]?.path ?? "";
+      const req = reqPathRef.current;
+      const cur = curPathRef.current;
+      const hit = req
+        ? pages.find((p) => norm(p.path) === norm(req))
+        : undefined;
+      const nextPath =
+        hit?.path ??
+        (cur && pages.some((p) => p.path === cur)
+          ? cur
+          : (pages.find(
+              (p) => p.path === "quickstart.md" || p.path === "index.md",
+            )?.path ??
+            pages[0]?.path ??
+            ""));
+      set({
+        pages,
+        sources,
+        issues: claimsData.issues ?? [],
+        graphNodes: new Map((graphData?.nodes ?? []).map((n) => [n.id, n])),
+        expandedDirs: collectDirs(buildPageTree(pages)),
+        loadingPages: false,
+        ...(nextPath !== cur ? { path: nextPath } : {}),
       });
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "加载文档列表失败",
-        "error",
-      );
-    } finally {
-      setLoadingPages(false);
+    } catch (e) {
+      onNotify(errMsg(e, "加载文档列表失败"), "error");
+      set({ loadingPages: false });
     }
   }, [config, kb.id, onNotify]);
 
@@ -638,1065 +680,831 @@ export function WikiView({
 
   useEffect(() => {
     if (!requestedPath) return;
-    const target = normalizeWikiPath(requestedPath);
-    const matched = pages.find((p) => normalizeWikiPath(p.path) === target);
-    const nextPath = matched ? matched.path : requestedPath;
-    setSelectedPath((prev) => (prev === nextPath ? prev : nextPath));
-    setScrollTargetSection(requestedSection);
-    setSpySection(requestedSection);
-    setMode((prev) => (prev === "edit" ? prev : "read"));
-  }, [requestedPath, requestedSection, pages]);
+    const target = norm(requestedPath);
+    const next =
+      s.pages.find((p) => norm(p.path) === target)?.path ?? requestedPath;
+    set({
+      path: next,
+      scrollTarget: requestedSection,
+      spy: requestedSection,
+      ...(s.mode !== "edit" ? { mode: "read" } : {}),
+    });
+  }, [requestedPath, requestedSection, s.pages, s.mode]);
 
   useEffect(() => {
-    if (!openProvenance) return;
-    setInspectorTab("provenance");
-    if (isDesktop) {
-      setInspectorOpen(true);
-    } else {
-      setMobileInspectorOpen(true);
-    }
+    if (openProvenance)
+      set(
+        isDesktop
+          ? { tab: "provenance", inspector: true }
+          : { tab: "provenance", mobileInspector: true },
+      );
   }, [openProvenance, requestedPath, isDesktop]);
 
   const loadPageDetail = useCallback(
     async (pagePath: string) => {
-      if (!pagePath) {
-        setCurrentPage(null);
-        setPageClaims(undefined);
-        return;
-      }
-      setLoadingPage(true);
-      setPageError(null);
-      setSaveConflict(null);
+      if (!pagePath) return set({ page: null, claims: undefined });
+      set({ loadingPage: true, pageError: null, conflict: null });
       try {
-        const res = await getPageContent(config, kb.id, pagePath);
-        setCurrentPage(res.page);
-        setDraftMarkdown(res.page.markdown);
-        setDebouncedDraft(res.page.markdown);
-        setPageClaims(res.claims);
-        setValidation(res.validation);
+        const res = await api.getPageContent(config, kb.id, pagePath);
+        set({
+          page: res.page,
+          claims: res.claims,
+          validation: res.validation,
+          draft: res.page.markdown,
+          debounced: res.page.markdown,
+          conflict: null,
+          loadingPage: false,
+        });
         onPathChange?.(res.page.path);
-      } catch (err) {
-        setPageError(err instanceof Error ? err.message : "加载文档内容失败");
-        setCurrentPage(null);
-      } finally {
-        setLoadingPage(false);
+      } catch (e) {
+        set({
+          pageError: errMsg(e, "加载文档内容失败"),
+          page: null,
+          loadingPage: false,
+        });
       }
     },
     [config, kb.id, onPathChange],
   );
 
   useEffect(() => {
-    void loadPageDetail(selectedPath);
-  }, [loadPageDetail, selectedPath]);
+    void loadPageDetail(s.path);
+  }, [loadPageDetail, s.path]);
 
-  const filteredPages = useMemo(() => {
-    const q = treeFilter.trim().toLowerCase();
-    if (!q) return pages;
-    return pages.filter((p) =>
-      `${p.title} ${p.path} ${p.type} ${p.tags.join(" ")}`
-        .toLowerCase()
-        .includes(q),
-    );
-  }, [pages, treeFilter]);
-
-  const tree = useMemo(() => buildPageTree(filteredPages), [filteredPages]);
-
-  const orderedPages = useMemo(
-    () => flattenOrderedPages(buildPageTree(pages)),
-    [pages],
+  const qFilter = s.filter.trim().toLowerCase();
+  const filteredPages = qFilter
+    ? s.pages.filter((p) =>
+        `${p.title} ${p.path} ${p.type} ${p.tags.join(" ")}`
+          .toLowerCase()
+          .includes(qFilter),
+      )
+    : s.pages;
+  const tree = buildPageTree(filteredPages);
+  const orderedPages = flattenTree(buildPageTree(s.pages));
+  const sourceMap = useMemo(
+    () => md.buildSourceDisplayMap(s.sources),
+    [s.sources],
   );
 
-  const sourceMap = useMemo(() => buildSourceDisplayMap(sources), [sources]);
-
-  const { prevPage, nextPage } = useMemo(() => {
-    if (!currentPage) return { prevPage: null, nextPage: null };
-    const idx = orderedPages.findIndex((p) => p.path === currentPage.path);
-    if (idx === -1) return { prevPage: null, nextPage: null };
-    return {
-      prevPage: idx > 0 ? orderedPages[idx - 1] : null,
-      nextPage: idx < orderedPages.length - 1 ? orderedPages[idx + 1] : null,
-    };
-  }, [orderedPages, currentPage]);
-
+  const curIdx = pg ? orderedPages.findIndex((p) => p.path === pg.path) : -1;
+  const prevPage = curIdx > 0 ? orderedPages[curIdx - 1] : null;
+  const nextPage =
+    curIdx >= 0 && curIdx < orderedPages.length - 1
+      ? orderedPages[curIdx + 1]
+      : null;
   const tocItems = useMemo(
-    () => (currentPage ? extractMarkdownToc(currentPage.markdown) : []),
-    [currentPage],
+    () => (pg ? md.extractMarkdownToc(pg.markdown) : []),
+    [pg],
   );
+  const hideDupDesc = pg
+    ? isDescDupInBody(pg.markdown, pg.title, pg.description)
+    : false;
 
-  const hideDuplicateDescription = useMemo(
-    () =>
-      currentPage
-        ? isDescriptionDuplicatedInBody(
-            currentPage.markdown,
-            currentPage.title,
-            currentPage.description,
-          )
-        : false,
-    [currentPage],
-  );
-
-  const currentPagePath = currentPage?.path;
+  const pgPath = pg?.path;
+  useEffect(() => {
+    if (pgPath && !s.scrollTarget) readerRef.current?.scrollTo({ top: 0 });
+  }, [pgPath, s.scrollTarget]);
 
   useEffect(() => {
-    if (!currentPagePath || scrollTargetSection) return;
-    readerScrollRef.current?.scrollTo({ top: 0 });
-  }, [currentPagePath, scrollTargetSection]);
-
-  useEffect(() => {
-    if (mode !== "read" || !currentPage || tocItems.length === 0) {
-      setSpySection(undefined);
-      return undefined;
-    }
-    const root = readerScrollRef.current;
-    if (!root) return undefined;
-
-    const getHeadings = () =>
+    if (isEditing || !pg || !tocItems.length) return set({ spy: undefined });
+    const root = readerRef.current;
+    if (!root) return;
+    const getEls = () =>
       tocItems
-        .map((item) =>
-          root.querySelector<HTMLElement>(`[id="${CSS.escape(item.slug)}"]`),
+        .map((i) =>
+          root.querySelector<HTMLElement>(`[id="${CSS.escape(i.slug)}"]`),
         )
         .filter((el): el is HTMLElement => el !== null);
-
-    let rafId: number | null = null;
-    const updateActiveHeading = () => {
-      rafId = null;
-      const headingElements = getHeadings();
-      if (headingElements.length === 0) return;
-
-      if (root.scrollTop <= 16) {
-        setSpySection(headingElements[0].id);
-        return;
+    let raf: number | null = null;
+    const update = () => {
+      raf = null;
+      const els = getEls();
+      if (!els.length) return;
+      const rr = root.getBoundingClientRect();
+      if (root.scrollTop <= 16 || !rr.height) return set({ spy: els[0].id });
+      let active = els[0].id;
+      for (const el of els) {
+        const r = el.getBoundingClientRect();
+        if (!r.height && !r.top) continue;
+        if (r.top - rr.top <= 108) active = el.id;
+        else break;
       }
-
-      const rootRect = root.getBoundingClientRect();
-      if (rootRect.height === 0) {
-        setSpySection(headingElements[0].id);
-        return;
-      }
-
-      let active = headingElements[0].id;
-      for (const el of headingElements) {
-        const rect = el.getBoundingClientRect();
-        if (rect.height === 0 && rect.top === 0) continue;
-        if (rect.top - rootRect.top <= 108) {
-          active = el.id;
-        } else {
-          break;
-        }
-      }
-      setSpySection(active);
+      set({ spy: active });
     };
-
-    const scheduleUpdate = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(updateActiveHeading);
+    const schedule = () => {
+      if (raf === null) raf = window.requestAnimationFrame(update);
     };
-
-    const initialHeadings = getHeadings();
-    setSpySection(
-      scrollTargetSection &&
-        tocItems.some((item) => item.slug === scrollTargetSection)
-        ? scrollTargetSection
-        : (initialHeadings[0]?.id ?? tocItems[0]?.slug),
-    );
-    scheduleUpdate();
-
-    root.addEventListener("scroll", scheduleUpdate, { passive: true });
-    const observer = new IntersectionObserver(scheduleUpdate, {
-      root,
-      threshold: 0,
+    const init = getEls();
+    set({
+      spy:
+        s.scrollTarget && tocItems.some((i) => i.slug === s.scrollTarget)
+          ? s.scrollTarget
+          : (init[0]?.id ?? tocItems[0]?.slug),
     });
-    for (const el of initialHeadings) {
-      observer.observe(el);
-    }
-
+    schedule();
+    root.addEventListener("scroll", schedule, { passive: true });
+    const obs = new IntersectionObserver(schedule, { root, threshold: 0 });
+    init.forEach((el) => obs.observe(el));
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      root.removeEventListener("scroll", scheduleUpdate);
-      observer.disconnect();
+      if (raf !== null) window.cancelAnimationFrame(raf);
+      root.removeEventListener("scroll", schedule);
+      obs.disconnect();
     };
-  }, [mode, currentPage, tocItems, isDesktop, scrollTargetSection]);
+  }, [isEditing, pg, tocItems, isDesktop, s.scrollTarget]);
 
-  const driftPagePaths = useMemo(
-    () => new Set(kbIssues.map((issue) => normalizeWikiPath(issue.page))),
-    [kbIssues],
-  );
+  const driftPaths = new Set(s.issues.map((i) => norm(i.page)));
+  const displayClaims = pg ? normalizeClaims(s.claims, s.issues, pg.path) : [];
+  const pageDriftCount = pg
+    ? s.issues.filter((i) => norm(i.page) === norm(pg.path)).length
+    : 0;
 
-  const displayClaims = useMemo(
-    () =>
-      currentPage
-        ? normalizeDisplayClaims(pageClaims, kbIssues, currentPage.path)
-        : [],
-    [currentPage, pageClaims, kbIssues],
-  );
-
-  const pageDriftCount = useMemo(
-    () =>
-      currentPage
-        ? kbIssues.filter(
-            (i) =>
-              normalizeWikiPath(i.page) === normalizeWikiPath(currentPage.path),
-          ).length
-        : 0,
-    [currentPage, kbIssues],
-  );
-
-  const { relatedLinks, relatedBacklinks } = useMemo(() => {
-    if (!currentPage) return { relatedLinks: [], relatedBacklinks: [] };
-    const cleanId = normalizeWikiPath(currentPage.path).replace(/\.md$/i, "");
-    const node = graphNodes.get(cleanId);
-    if (!node) return { relatedLinks: [], relatedBacklinks: [] };
-    const toLinkItem = (id: string) => ({
-      id,
-      title: graphNodes.get(id)?.title ?? id,
-      path: id.endsWith(".md") ? id : `${id}.md`,
-    });
-    return {
-      relatedLinks: node.links.map(toLinkItem),
-      relatedBacklinks: node.backlinks.map(toLinkItem),
-    };
-  }, [currentPage, graphNodes]);
+  const curNode = pg
+    ? s.graphNodes.get(norm(pg.path).replace(/\.md$/i, ""))
+    : undefined;
+  const toRel = (id: string) => ({
+    id,
+    title: s.graphNodes.get(id)?.title ?? id,
+    path: ensureMd(id),
+  });
+  const relatedGroups = curNode
+    ? [
+        [
+          "links",
+          "关联文档",
+          curNode.links.map(toRel),
+          <I.ArrowUpRight
+            key="l"
+            size={12}
+            className="text-[#3782FF]"
+            aria-hidden
+          />,
+        ] as const,
+        [
+          "backlinks",
+          "反向引用",
+          curNode.backlinks.map(toRel),
+          <I.ArrowDownLeft
+            key="b"
+            size={12}
+            className="text-[#00C352]"
+            aria-hidden
+          />,
+        ] as const,
+      ].filter((g) => g[2].length > 0)
+    : [];
 
   const scrollToHeading = (slug: string) => {
-    setSpySection(slug);
-    setScrollTargetSection(slug);
-    setMobileInspectorOpen(false);
-    const root = readerScrollRef.current;
-    if (!root) return;
-    const el = root.querySelector<HTMLElement>(`[id="${CSS.escape(slug)}"]`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.classList.add("md-anchor-highlight");
-      window.setTimeout(() => {
-        el.classList.remove("md-anchor-highlight");
-      }, 1800);
-    }
+    set({ spy: slug, scrollTarget: slug, mobileInspector: false });
+    const el = readerRef.current?.querySelector<HTMLElement>(
+      `[id="${CSS.escape(slug)}"]`,
+    );
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    el.classList.add("md-anchor-highlight");
+    window.setTimeout(() => el.classList.remove("md-anchor-highlight"), 1800);
   };
 
-  const openProvenanceTab = () => {
-    setInspectorTab("provenance");
-    if (isDesktop) {
-      setInspectorOpen(true);
-    } else {
-      setMobileInspectorOpen(true);
-    }
-  };
-
-  const navigateToRelatedPage = (targetPath: string) => {
-    runWithDirtyGuard(() => {
-      const clean = normalizeWikiPath(targetPath);
-      const found = pages.find((p) => normalizeWikiPath(p.path) === clean);
-      setSelectedPath(found ? found.path : clean);
-      setScrollTargetSection(undefined);
-      setSpySection(undefined);
-      setMode("read");
-      setSaveConflict(null);
-      setMobileTreeOpen(false);
-      setMobileInspectorOpen(false);
-      readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-    });
-  };
-
-  const openEvidenceSource = useCallback(
-    (resource: string) => {
-      const resolved = resolveSourceReference(resource, sourceMap);
-      const directMatch = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(
-        resource.split("#")[0] ?? "",
-      );
-      const sourceId = resolved.sourceId ?? directMatch?.[1];
-      if (!sourceId) return;
-      setChunkTarget({
-        sourceId,
-        highlightLines: parseEvidenceLineRange(resource),
+  const openProv = () =>
+    set(
+      isDesktop
+        ? { tab: "provenance", inspector: true }
+        : { tab: "provenance", mobileInspector: true },
+    );
+  const nav = (targetPath: string, section?: string) =>
+    withDirtyGuard(() => {
+      const clean = norm(targetPath);
+      const found = s.pages.find((p) => norm(p.path) === clean);
+      set({
+        path: found ? found.path : clean,
+        scrollTarget: section,
+        spy: section,
+        mode: "read",
+        conflict: null,
+        mobileTree: false,
+        mobileInspector: false,
       });
+      if (!section) readerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+  const openEvidence = useCallback(
+    (resource: string) => {
+      const r = md.resolveSourceReference(resource, sourceMap);
+      const id =
+        r.sourceId ??
+        /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(resource.split("#")[0] ?? "")?.[1];
+      if (id)
+        set({
+          chunk: {
+            sourceId: id,
+            highlightLines: parseEvidenceLineRange(resource),
+          },
+        });
     },
     [sourceMap],
   );
 
   const handleSave = useCallback(
-    async (forceOverwrite = false) => {
-      if (!currentPage || saving) return;
-      setSaving(true);
-      setSaveConflict(null);
+    async (force = false) => {
+      if (!pg || s.saving) return;
+      set({ saving: true, conflict: null });
       try {
-        const res = await savePageContent(config, kb.id, {
-          path: currentPage.path,
-          markdown: draftMarkdown,
-          commitMessage: commitMessage.trim() || `Update ${currentPage.path}`,
-          ...(forceOverwrite
-            ? {}
-            : { expectedVersionHash: currentPage.versionHash }),
+        const res = await api.savePageContent(config, kb.id, {
+          path: pg.path,
+          markdown: s.draft,
+          commitMessage: s.commitMsg.trim() || `Update ${pg.path}`,
+          ...(force ? {} : { expectedVersionHash: pg.versionHash }),
         });
-        setCurrentPage(res.page);
-        setDraftMarkdown(res.page.markdown);
-        setDebouncedDraft(res.page.markdown);
-        setValidation(res.validation);
-        setCommitMessage("");
-        setMode("read");
+        set({
+          page: res.page,
+          validation: res.validation,
+          draft: res.page.markdown,
+          debounced: res.page.markdown,
+          commitMsg: "",
+          mode: "read",
+          conflict: null,
+        });
         onNotify(
           res.repaired ? "已保存并自动修正文档格式" : "文档已保存",
           "success",
         );
         await loadPagesList();
-      } catch (err) {
+      } catch (e) {
         if (
-          err instanceof ApiClientError &&
-          (err.status === 409 ||
-            err.status === 412 ||
-            err.code === "version_conflict")
+          e instanceof api.ApiClientError &&
+          (e.status === 409 ||
+            e.status === 412 ||
+            e.code === "version_conflict")
         ) {
-          const detailsObj =
-            err.details && typeof err.details === "object"
-              ? (err.details as Record<string, unknown>)
+          const det =
+            e.details && typeof e.details === "object"
+              ? (e.details as Record<string, unknown>)
               : null;
-          const nestedErr =
-            detailsObj?.error && typeof detailsObj.error === "object"
-              ? (detailsObj.error as Record<string, unknown>)
-              : detailsObj;
-          const currentVersionHash =
-            typeof nestedErr?.currentVersionHash === "string"
-              ? nestedErr.currentVersionHash
-              : undefined;
-          setSaveConflict({
-            message:
-              err.message ||
-              "该文档在你编辑期间已被其他协作方或自动编译更新，请重新加载最新版本或强制覆盖保存。",
-            currentVersionHash,
+          const n =
+            det?.error && typeof det.error === "object"
+              ? (det.error as Record<string, unknown>)
+              : det;
+          set({
+            conflict: {
+              message:
+                e.message ||
+                "该文档在你编辑期间已被其他协作方或自动编译更新，请重新加载最新版本或强制覆盖保存。",
+              currentVersionHash:
+                typeof n?.currentVersionHash === "string"
+                  ? n.currentVersionHash
+                  : undefined,
+            },
           });
         } else {
-          onNotify(
-            err instanceof Error ? err.message : "保存文档失败",
-            "error",
-          );
+          onNotify(errMsg(e, "保存文档失败"), "error");
         }
       } finally {
-        setSaving(false);
+        set({ saving: false });
       }
     },
     [
-      commitMessage,
       config,
-      currentPage,
-      draftMarkdown,
       kb.id,
+      pg,
+      s.saving,
+      s.draft,
+      s.commitMsg,
       loadPagesList,
       onNotify,
-      saving,
     ],
   );
 
   useEffect(() => {
-    if (mode !== "edit") return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
+    if (!isEditing) return;
+    const h = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
         void handleSave(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, handleSave]);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [isEditing, handleSave]);
 
-  const handleVerifyCurrentPage = async () => {
-    if (!currentPage) return;
-    setVerifyingPage(true);
-    try {
-      await verifyPage(config, kb.id, { path: currentPage.path });
-      onNotify(`已确认「${currentPage.title}」`, "success");
-      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "确认文档失败", "error");
-    } finally {
-      setVerifyingPage(false);
-    }
+  const openVerifyDialog = () => {
+    if (!pg) return;
+    const defaultHuman =
+      user?.email?.trim() || user?.name?.trim() || user?.id?.trim() || "";
+    setD({
+      vOpen: true,
+      vHumanId: defaultHuman,
+      vNote: "",
+      vCommitMsg: "",
+    });
   };
 
-  const handleConfirmClaim = async (claimId: string) => {
-    if (!currentPage) return;
-    setClaimBusyId(claimId);
-    try {
-      await reconcilePageClaims(config, kb.id, {
-        path: currentPage.path,
-        operations: [{ op: "confirm", id: claimId }],
+  const handleVerifySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pg || s.verifying) return;
+    set({ verifying: true });
+    await runNotify(async () => {
+      const res = await api.verifyPage(config, kb.id, {
+        page: pg.path,
+        ...(d.vHumanId.trim() ? { humanId: d.vHumanId.trim() } : {}),
+        ...(d.vNote.trim() ? { note: d.vNote.trim() } : {}),
+        ...(d.vCommitMsg.trim() ? { commitMessage: d.vCommitMsg.trim() } : {}),
       });
-      onNotify("已确认该条依据", "success");
-      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "确认依据失败", "error");
-    } finally {
-      setClaimBusyId(null);
-    }
+      setD({ vOpen: false, vNote: "", vCommitMsg: "" });
+      onNotify(
+        `已完成「${pg.title}」人工核验签章（${res.verifiedBy}）`,
+        "success",
+      );
+      await Promise.all([loadPageDetail(pg.path), loadPagesList()]);
+    }, "人工核验签章失败");
+    set({ verifying: false });
   };
 
-  const handleRetractClaim = async (claimId: string) => {
-    if (!currentPage) return;
-    setClaimBusyId(claimId);
-    try {
-      await reconcilePageClaims(config, kb.id, {
-        path: currentPage.path,
-        operations: [{ op: "retract", id: claimId }],
+  const mutateClaims = async (
+    claimBusy: string,
+    operations: Parameters<typeof api.reconcilePageClaims>[2]["operations"],
+    okMsg: string,
+    failMsg: string,
+    tone: "info" | "success" = "success",
+    onOk?: () => void,
+  ) => {
+    if (!pg) return;
+    set({ claimBusy });
+    await runNotify(async () => {
+      await api.reconcilePageClaims(config, kb.id, {
+        path: pg.path,
+        operations,
       });
-      onNotify("已撤回该条依据", "info");
-      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "撤回依据失败", "error");
-    } finally {
-      setClaimBusyId(null);
-    }
+      onOk?.();
+      onNotify(okMsg, tone);
+      await Promise.all([loadPageDetail(pg.path), loadPagesList()]);
+    }, failMsg);
+    set({ claimBusy: null });
   };
 
-  const handleAddClaim = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!currentPage || !newClaimStatement.trim() || !newClaimResource.trim()) {
-      return;
-    }
-    setClaimBusyId("__add__");
-    try {
-      await reconcilePageClaims(config, kb.id, {
-        path: currentPage.path,
-        operations: [
-          {
-            op: "add",
-            statement: newClaimStatement.trim(),
-            evidence: [{ resource: newClaimResource.trim() }],
-          },
-        ],
-      });
-      setNewClaimStatement("");
-      setNewClaimResource("");
-      setAddingClaimOpen(false);
-      onNotify("已新增引用依据", "success");
-      await Promise.all([loadPageDetail(currentPage.path), loadPagesList()]);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "新增依据失败", "error");
-    } finally {
-      setClaimBusyId(null);
-    }
-  };
-
-  const pageDirOptions = useMemo(() => {
-    const dirSet = new Set<string>(DEFAULT_PAGE_DIRS);
-    for (const p of pages) {
-      const parts = p.path.split("/");
-      if (parts.length > 1) {
-        const prefix = parts.slice(0, -1).join("/");
-        if (prefix) dirSet.add(prefix);
-      }
-    }
-    return [
-      { value: "__root__", label: "根目录" },
-      ...Array.from(dirSet)
-        .sort()
-        .map((dir) => ({ value: dir, label: dir })),
-    ];
-  }, [pages]);
-
-  const computedNewPagePath = useMemo(() => {
-    if (useCustomPath && newPageCustomPath.trim()) {
-      const clean = normalizeWikiPath(newPageCustomPath.trim());
-      return clean.endsWith(".md") ? clean : `${clean}.md`;
-    }
-    if (!newPageTitle.trim()) return "";
-    const slug = slugifyPageFilename(newPageTitle);
-    const prefix = newPageDir === "__root__" ? "" : `${newPageDir}/`;
-    return `${prefix}${slug}.md`;
-  }, [useCustomPath, newPageCustomPath, newPageTitle, newPageDir]);
+  const dirSet = new Set<string>(DEFAULT_DIRS);
+  for (const p of s.pages) {
+    const idx = p.path.lastIndexOf("/");
+    if (idx > 0) dirSet.add(p.path.slice(0, idx));
+  }
+  const dirOptions = [
+    { value: "__root__", label: "根目录" },
+    ...Array.from(dirSet)
+      .sort()
+      .map((x) => ({ value: x, label: x })),
+  ];
+  const computedPath =
+    d.cUseCustom && d.cCustomPath.trim()
+      ? ensureMd(norm(d.cCustomPath.trim()))
+      : d.cTitle.trim()
+        ? `${d.cDir === "__root__" ? "" : `${d.cDir}/`}${slugFile(d.cTitle)}.md`
+        : "";
 
   useEffect(() => {
-    if (!initialCreatePath || !canWritePage) return;
-    const clean = normalizeWikiPath(initialCreatePath.trim());
-    if (!clean) {
-      onInitialCreatePathConsumed?.();
-      return;
+    if (!initialCreatePath || !canWrite) return;
+    const clean = norm(initialCreatePath.trim());
+    if (clean) {
+      const fp = ensureMd(clean);
+      const base = fp.split("/").pop()?.replace(/\.md$/iu, "") ?? fp;
+      setD({
+        cOpen: true,
+        cTitle: base.replace(/[-_]+/g, " "),
+        cCustomPath: fp,
+        cUseCustom: true,
+      });
     }
-    const finalPath = clean.endsWith(".md") ? clean : `${clean}.md`;
-    const baseName =
-      finalPath.split("/").pop()?.replace(/\.md$/iu, "") ?? finalPath;
-    setNewPageTitle(baseName.replace(/[-_]+/g, " "));
-    setNewPageCustomPath(finalPath);
-    setUseCustomPath(true);
-    setCreatingPage(true);
     onInitialCreatePathConsumed?.();
-  }, [initialCreatePath, canWritePage, onInitialCreatePathConsumed]);
+  }, [initialCreatePath, canWrite, onInitialCreatePathConsumed]);
 
   useEffect(() => {
-    if (!creatingPage) {
-      setDuplicateCandidates([]);
-      return undefined;
-    }
-    const trimmedTitle = newPageTitle.trim();
-    if (trimmedTitle.length < 3) {
-      setDuplicateCandidates([]);
-      return undefined;
-    }
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      const template = createNewPageTemplate(trimmedTitle, newPageType);
-      void checkDuplicatePages(
-        config,
-        kb.id,
-        {
-          ...(computedNewPagePath ? { path: computedNewPagePath } : {}),
-          title: trimmedTitle,
-          markdown: template,
-          limit: 3,
-        },
-        controller.signal,
-      )
-        .then((res) => {
-          if (!controller.signal.aborted) {
-            setDuplicateCandidates(res.candidates);
-          }
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) {
-            setDuplicateCandidates([]);
-          }
-        });
+    const trimmed = d.cTitle.trim();
+    if (!d.cOpen || trimmed.length < 3)
+      return setD({ dups: [], dupSafety: undefined });
+    const ctrl = new AbortController();
+    const t = window.setTimeout(() => {
+      void api
+        .checkDuplicatePages(
+          config,
+          kb.id,
+          {
+            ...(computedPath ? { path: computedPath } : {}),
+            title: trimmed,
+            markdown: newPageTpl(trimmed, d.cType),
+            limit: 3,
+          },
+          ctrl.signal,
+        )
+        .then(
+          (r) =>
+            !ctrl.signal.aborted &&
+            setD({ dups: r.candidates, dupSafety: r.createSafety }),
+        )
+        .catch(
+          () =>
+            !ctrl.signal.aborted && setD({ dups: [], dupSafety: undefined }),
+        );
     }, 400);
     return () => {
-      window.clearTimeout(timer);
-      controller.abort();
+      window.clearTimeout(t);
+      ctrl.abort();
     };
-  }, [
-    creatingPage,
-    newPageTitle,
-    newPageType,
-    computedNewPagePath,
-    config,
-    kb.id,
-  ]);
+  }, [d.cOpen, d.cTitle, d.cType, computedPath, config, kb.id]);
 
-  const handleMovePage = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!currentPage || movingPage) return;
-    const clean = normalizeWikiPath(moveTargetPath.trim());
+  const handleMove = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pg || d.mBusy) return;
+    const clean = norm(d.mTarget.trim());
     if (!clean) return;
-    const finalToPath = clean.endsWith(".md") ? clean : `${clean}.md`;
-    if (finalToPath === normalizeWikiPath(currentPage.path)) {
-      onNotify("目标路径与当前路径相同", "info");
-      return;
-    }
-    setMovingPage(true);
-    try {
-      const res = await moveOkfPage(config, kb.id, {
-        fromPath: currentPage.path,
-        toPath: finalToPath,
-        rewriteLinks: moveRewriteLinks,
+    const toPath = ensureMd(clean);
+    if (toPath === norm(pg.path))
+      return onNotify("目标路径与当前路径相同", "info");
+    setD({ mBusy: true });
+    await runNotify(async () => {
+      const res = await api.moveOkfPage(config, kb.id, {
+        fromPath: pg.path,
+        toPath,
+        rewriteLinks: d.mRewrite,
       });
-      setMoveDialogOpen(false);
-      setSelectedPath(res.toPath);
+      setD({ mOpen: false });
+      set({ path: res.toPath });
       onPathChange?.(res.toPath);
       await loadPagesList();
       onNotify(
-        res.rewrittenPages.length > 0
+        res.rewrittenPages.length
           ? `已移动至 ${res.toPath}，同步更新 ${res.rewrittenPages.length} 篇文档的引用链接`
           : `已移动至 ${res.toPath}`,
         "success",
       );
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "移动或重命名文档失败",
-        "error",
-      );
-    } finally {
-      setMovingPage(false);
-    }
+    }, "移动或重命名文档失败");
+    setD({ mBusy: false });
   };
 
-  const handleCreatePage = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const title = newPageTitle.trim();
-    if (!title) return;
-    const rawTarget =
-      useCustomPath && newPageCustomPath.trim()
-        ? newPageCustomPath.trim()
-        : computedNewPagePath;
-    const clean = normalizeWikiPath(rawTarget);
-    if (!clean) return;
-    const finalPath = clean.endsWith(".md") ? clean : `${clean}.md`;
-    setSaving(true);
-    try {
-      const markdown = createNewPageTemplate(title, newPageType);
-      const res = await savePageContent(config, kb.id, {
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    const title = d.cTitle.trim();
+    const clean = norm(
+      d.cUseCustom && d.cCustomPath.trim()
+        ? d.cCustomPath.trim()
+        : computedPath,
+    );
+    if (!title || !clean) return;
+    const finalPath = ensureMd(clean);
+    set({ saving: true });
+    await runNotify(async () => {
+      const res = await api.savePageContent(config, kb.id, {
         path: finalPath,
-        markdown,
+        markdown: newPageTpl(title, d.cType),
         commitMessage: `Create ${finalPath}`,
       });
-      setCreatingPage(false);
-      setNewPageTitle("");
-      setNewPageCustomPath("");
-      setUseCustomPath(false);
-      setMobileTreeOpen(false);
+      setD({ cOpen: false, cTitle: "", cCustomPath: "", cUseCustom: false });
       await loadPagesList();
-      setSelectedPath(res.page.path);
-      setCurrentPage(res.page);
-      setDraftMarkdown(res.page.markdown);
-      setEditLayoutMode(isDesktop ? "split" : "edit");
-      setMode("edit");
+      set({
+        path: res.page.path,
+        page: res.page,
+        draft: res.page.markdown,
+        layout: isDesktop ? "split" : "edit",
+        mode: "edit",
+        mobileTree: false,
+      });
       onNotify(`已新建文档 ${res.page.path}`, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "创建页面失败", "error");
-    } finally {
-      setSaving(false);
-    }
+    }, "创建页面失败");
+    set({ saving: false });
   };
 
-  const handleDeletePage = async () => {
-    if (!currentPage) return;
-    try {
-      await deletePage(config, kb.id, currentPage.path);
-      onNotify(`已删除页面 ${currentPage.path}`, "info");
-      setSelectedPath("");
-      setCurrentPage(null);
-      await loadPagesList();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "删除页面失败", "error");
-    }
-  };
-
-  const openHistoryDrawer = async () => {
-    if (!currentPage) return;
-    setHistoryOpen(true);
-    setLoadingHistory(true);
-    setDiff(null);
-    setDiffError(null);
-    try {
-      const list = await getPageHistory(config, kb.id, currentPage.path);
-      setRevisions(list);
-      if (list.length >= 2) {
-        setToSha(list[0].sha);
-        setFromSha(list[1].sha);
-      } else if (list.length === 1) {
-        setToSha(list[0].sha);
-        setFromSha(list[0].parentSha ?? list[0].sha);
-      } else {
-        setToSha("");
-        setFromSha("");
-      }
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "加载 Git 历史失败",
-        "error",
-      );
-    } finally {
-      setLoadingHistory(false);
-    }
+  const openHistory = async () => {
+    if (!pg) return;
+    setD({ hOpen: true, hLoading: true, diff: null, diffError: null });
+    await runNotify(async () => {
+      const list = await api.getPageHistory(config, kb.id, pg.path);
+      setD({
+        revisions: list,
+        toSha: list[0]?.sha ?? "",
+        fromSha:
+          list.length >= 2
+            ? list[1].sha
+            : (list[0]?.parentSha ?? list[0]?.sha ?? ""),
+      });
+    }, "加载 Git 历史失败");
+    setD({ hLoading: false });
   };
 
   useEffect(() => {
-    if (!historyOpen || !currentPage || !fromSha || !toSha) return;
-    let active = true;
-    setLoadingDiff(true);
-    setDiffError(null);
-    getPageDiff(config, kb.id, currentPage.path, fromSha, toSha)
-      .then((result) => {
-        if (active) {
-          setDiff(result);
-          setDiffError(null);
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setDiff(null);
-          setDiffError(
-            err instanceof Error ? err.message : "获取版本差异失败，请重试",
-          );
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingDiff(false);
-      });
+    if (!d.hOpen || !pg || !d.fromSha || !d.toSha) return;
+    let live = true;
+    setD({ loadingDiff: true, diffError: null });
+    api
+      .getPageDiff(config, kb.id, pg.path, d.fromSha, d.toSha)
+      .then((diff) => live && setD({ diff, diffError: null }))
+      .catch(
+        (e) =>
+          live &&
+          setD({
+            diff: null,
+            diffError: errMsg(e, "获取版本差异失败，请重试"),
+          }),
+      )
+      .finally(() => live && setD({ loadingDiff: false }));
     return () => {
-      active = false;
+      live = false;
     };
-  }, [config, kb.id, currentPage, historyOpen, fromSha, toSha]);
+  }, [config, kb.id, pg, d.hOpen, d.fromSha, d.toSha]);
 
   const handleRollback = async (sha: string) => {
-    if (!currentPage) return;
-    setRollingBack(true);
-    try {
-      const restored = await rollbackPage(
+    if (!pg) return;
+    setD({ rollingBack: true });
+    await runNotify(async () => {
+      const restored = await api.rollbackPage(
         config,
         kb.id,
-        currentPage.path,
+        pg.path,
         sha,
-        `Rollback ${currentPage.path} to ${sha.slice(0, 8)}`,
+        `Rollback ${pg.path} to ${sha.slice(0, 8)}`,
       );
-      setCurrentPage(restored);
-      setDraftMarkdown(restored.markdown);
-      setMode("read");
+      set({ page: restored, draft: restored.markdown, mode: "read" });
       onNotify(`已回滚至版本 ${sha.slice(0, 8)}`, "success");
       await loadPagesList();
-      await openHistoryDrawer();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "回滚版本失败", "error");
-    } finally {
-      setRollingBack(false);
-    }
+      await openHistory();
+    }, "回滚版本失败");
+    setD({ rollingBack: false });
   };
 
-  const handleCopyPath = async () => {
-    if (!currentPage) return;
-    try {
-      await navigator.clipboard.writeText(currentPage.path);
-      onNotify(`已复制文档路径：${currentPage.path}`, "success");
-    } catch {
-      onNotify("复制失败，请检查剪贴板权限", "error");
-    }
-  };
-
-  const handleExportOkf = async () => {
-    try {
-      const bundle = await exportOkf(config, kb.id);
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${kb.slug || kb.id}-knowledge-bundle.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      onNotify(`已导出知识包（共 ${bundle.files.length} 个文件）`, "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "导出知识包失败", "error");
-    }
-  };
-
-  const renderTreeItems = (folder: TreeFolder): React.ReactNode => (
+  const renderTree = (folder: TreeFolder): ReactNode => (
     <>
-      {folder.pages.map((page) => {
-        const isRootDoc =
-          page.path === "quickstart.md" ||
-          page.path === "index.md" ||
-          page.type.toLowerCase() === "orientation-guide" ||
-          page.type.toLowerCase() === "overview";
-        const isActive = page.path === selectedPath;
-        const hasDrift = driftPagePaths.has(normalizeWikiPath(page.path));
-        const isDraft = page.status === "draft";
-        const isDeprecated = page.status === "deprecated";
+      {folder.pages.map((p) => {
+        const Icon =
+          p.path === "quickstart.md" ||
+          p.path === "index.md" ||
+          ["orientation-guide", "overview"].includes(p.type.toLowerCase())
+            ? I.BookOpen
+            : I.FileText;
+        const drift = driftPaths.has(norm(p.path));
         return (
-          <TreeItem key={page.path} value={page.path}>
-            <TreeItemLabel>
-              {isRootDoc ? (
-                <BookOpen
-                  size={14}
-                  className={cn(
-                    "shrink-0",
-                    isActive ? "text-[#3782FF]" : "text-[#6B7280]",
-                  )}
-                  aria-hidden="true"
-                />
-              ) : (
-                <FileText
-                  size={14}
-                  className={cn(
-                    "shrink-0",
-                    isActive ? "text-[#3782FF]" : "text-[#6B7280]",
-                  )}
-                  aria-hidden="true"
-                />
-              )}
-              <span className="min-w-0 flex-1 truncate">{page.title}</span>
-              {isDeprecated ? (
+          <Tr.TreeItem key={p.path} value={p.path}>
+            <Tr.TreeItemLabel>
+              <Icon
+                size={14}
+                className={cn(
+                  "shrink-0",
+                  p.path === s.path ? "text-[#3782FF]" : "text-[#6B7280]",
+                )}
+                aria-hidden
+              />
+              <span className="min-w-0 flex-1 truncate">{p.title}</span>
+              {p.status === "deprecated" ? (
                 <span className="shrink-0 rounded bg-[#FEF3F2] px-1.5 py-0.5 text-[10.5px] font-medium text-[#B42318]">
                   已废弃
                 </span>
-              ) : hasDrift || isDraft ? (
+              ) : drift || p.status === "draft" ? (
                 <span
                   className="size-1.5 shrink-0 rounded-full bg-[#F59E0B]"
-                  title={hasDrift ? "来源已变更" : "草稿"}
-                  aria-hidden="true"
+                  title={drift ? "来源已变更" : "草稿"}
+                  aria-hidden
                 />
               ) : null}
-            </TreeItemLabel>
-          </TreeItem>
+            </Tr.TreeItemLabel>
+          </Tr.TreeItem>
         );
       })}
       {folder.folders.map((sub) => (
-        <TreeItem key={`dir:${sub.fullPath}`} value={`dir:${sub.fullPath}`}>
-          <TreeItemLabel className="font-semibold text-[#4B5563]">
-            <TreeItemIndicator>
-              <ChevronRight size={13} aria-hidden="true" />
-            </TreeItemIndicator>
-            <Folder
+        <Tr.TreeItem key={`dir:${sub.fullPath}`} value={`dir:${sub.fullPath}`}>
+          <Tr.TreeItemLabel className="font-semibold text-[#4B5563]">
+            <Tr.TreeItemIndicator>
+              <I.ChevronRight size={13} aria-hidden />
+            </Tr.TreeItemIndicator>
+            <I.Folder
               size={14}
               className="shrink-0 text-[#6B7280]"
-              aria-hidden="true"
+              aria-hidden
             />
             <span className="truncate">{sub.name}</span>
-          </TreeItemLabel>
-          <TreeGroup>{renderTreeItems(sub)}</TreeGroup>
-        </TreeItem>
+          </Tr.TreeItemLabel>
+          <Tr.TreeGroup>{renderTree(sub)}</Tr.TreeGroup>
+        </Tr.TreeItem>
       ))}
     </>
   );
 
-  const treePanelContent = (
+  const treePanel = (
     <div className="flex h-full min-h-0 flex-col bg-[#FAFAFB]">
       <div className="flex flex-col gap-2 border-b border-[#EAECEF] px-3 pt-3 pb-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[12px] font-semibold text-[#4B5563]">
-            全部文档 ({pages.length})
+            全部文档 ({s.pages.length})
           </span>
-          {canWritePage && (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="h-6 gap-1 px-2 text-[11.5px] text-[#1B5FD6] hover:bg-[#E6F0FF]"
-              onClick={() => setCreatingPage(true)}
-              aria-label="新建知识文档"
-            >
-              <Plus size={12} aria-hidden="true" />
-              新建
-            </Button>
+          {canWrite && (
+            <IconBtn
+              v="ghost"
+              cls={C.blueG}
+              icon={I.Plus}
+              label="新建"
+              aria="新建知识文档"
+              onClick={() => setD({ cOpen: true })}
+            />
           )}
         </div>
-        <InputGroup className="h-8 bg-white">
-          <Search
-            size={13}
-            className="shrink-0 text-[#6B7280]"
-            aria-hidden="true"
-          />
-          <Input
+        <Inp.InputGroup className="h-8 bg-white">
+          <I.Search size={13} className="shrink-0 text-[#6B7280]" aria-hidden />
+          <Inp.Input
             aria-label="筛选知识文档"
-            value={treeFilter}
-            onValueChange={setTreeFilter}
+            value={s.filter}
+            onValueChange={(filter) => set({ filter })}
             placeholder="搜索文档..."
           />
-          <InputClear aria-label="清空文档筛选">
-            <X size={12} aria-hidden="true" />
-          </InputClear>
-        </InputGroup>
+          <Inp.InputClear aria-label="清空文档筛选">
+            <I.X size={12} aria-hidden />
+          </Inp.InputClear>
+        </Inp.InputGroup>
       </div>
-
       <ScrollArea className="min-h-0 flex-1">
         <div className="px-1.5 pt-2 pb-5">
-          {loadingPages ? (
+          {s.loadingPages ? (
             <div className="flex flex-col gap-2 px-2 py-2">
-              <Skeleton className="h-6 w-4/5" />
-              <Skeleton className="h-6 w-3/4" />
-              <Skeleton className="h-6 w-5/6" />
-              <Skeleton className="h-6 w-2/3" />
-              <Skeleton className="h-6 w-4/5" />
+              {["w-4/5", "w-3/4", "w-5/6", "w-2/3", "w-4/5"].map((w, i) => (
+                <Skeleton key={i} className={`h-6 ${w}`} />
+              ))}
             </div>
-          ) : filteredPages.length === 0 ? (
+          ) : !filteredPages.length ? (
             <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-[#6B7280]">
-              <FileText size={20} aria-hidden="true" />
+              <I.FileText size={20} aria-hidden />
               <p className="m-0 text-[13px]">
-                {treeFilter.trim() ? "未匹配到相关文档" : "当前知识库尚无文档"}
+                {qFilter ? "未匹配到相关文档" : "当前知识库尚无文档"}
               </p>
-              {!treeFilter.trim() && canWritePage && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => setCreatingPage(true)}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  新建页面
-                </Button>
+              {!qFilter && canWrite && (
+                <IconBtn
+                  v="outline"
+                  icon={I.Plus}
+                  label="新建页面"
+                  onClick={() => setD({ cOpen: true })}
+                />
               )}
             </div>
           ) : (
-            <Tree
+            <Tr.Tree
               aria-label="知识文档目录树"
-              value={selectedPath || null}
-              expanded={expandedDirs}
-              onExpandedChange={setExpandedDirs}
-              onValueChange={(val) => {
-                if (
-                  typeof val === "string" &&
-                  val &&
-                  !val.startsWith("dir:") &&
-                  val !== selectedPath
-                ) {
-                  runWithDirtyGuard(() => {
-                    setSelectedPath(val);
-                    setScrollTargetSection(undefined);
-                    setSpySection(undefined);
-                    setSaveConflict(null);
-                    setMode("read");
-                    setMobileTreeOpen(false);
-                  });
-                }
-              }}
+              value={s.path || null}
+              expanded={s.expandedDirs}
+              onExpandedChange={(expandedDirs) => set({ expandedDirs })}
+              onValueChange={(v) =>
+                typeof v === "string" &&
+                v &&
+                !v.startsWith("dir:") &&
+                v !== s.path &&
+                nav(v)
+              }
             >
-              {renderTreeItems(tree)}
-            </Tree>
+              {renderTree(tree)}
+            </Tr.Tree>
           )}
         </div>
       </ScrollArea>
-
-      {treeFilter.trim() && onSearchFullText && (
+      {qFilter && onSearchFullText && (
         <div className="shrink-0 border-t border-[#EAECEF] bg-white p-2">
           <Button
             variant="ghost"
             size="xs"
-            className="h-auto w-full justify-between gap-1.5 rounded-lg px-2.5 py-2 text-left text-[12px] font-medium text-[#1B5FD6] hover:bg-[#E6F0FF]"
+            className={C.fullS}
             onClick={() => {
-              const q = treeFilter.trim();
-              setMobileTreeOpen(false);
-              runWithDirtyGuard(() => onSearchFullText(q));
+              const q = s.filter.trim();
+              set({ mobileTree: false });
+              withDirtyGuard(() => onSearchFullText(q));
             }}
           >
             <span className="truncate">
-              在全文章节中精准搜索「{treeFilter.trim()}」
+              在全文章节中精准搜索「{s.filter.trim()}」
             </span>
-            <ArrowRight size={12} className="shrink-0" aria-hidden="true" />
+            <I.ArrowRight size={12} className="shrink-0" aria-hidden />
           </Button>
         </div>
       )}
     </div>
   );
 
-  const inspectorPanelContent = currentPage ? (
-    <Tabs
-      value={inspectorTab}
-      onValueChange={(val) => {
-        if (val === "outline" || val === "provenance") {
-          setInspectorTab(val);
-        }
-      }}
+  const [provDot, provTxt, provLabel] = pageDriftCount
+    ? [
+        "bg-[#F59E0B]",
+        "font-medium text-[#9A4A00]",
+        `${pageDriftCount} 项待更新`,
+      ]
+    : pg?.verified.length
+      ? ["bg-[#00C352]", "text-[#4B5563]", "已确认"]
+      : ["bg-[#D1D5DB]", "text-[#6B7280]", "待确认"];
+
+  const inspectorPanel = pg ? (
+    <Tab.Tabs
+      value={s.tab}
+      onValueChange={(v) =>
+        (v === "outline" || v === "provenance") && set({ tab: v })
+      }
       className="flex h-full min-h-0 flex-col bg-[#FAFAFB]"
     >
       <div className="flex h-10 shrink-0 items-center border-b border-[#EAECEF] px-3">
-        <TabsList variant="underline" className="gap-1">
-          <TabsTab variant="underline" value="outline" className="px-2 text-xs">
-            <ListTree size={12} aria-hidden="true" />
+        <Tab.TabsList variant="underline" className="gap-1">
+          <Tab.TabsTab
+            variant="underline"
+            value="outline"
+            className="px-2 text-xs"
+          >
+            <I.ListTree size={12} aria-hidden />
             大纲
-          </TabsTab>
-          <TabsTab
+          </Tab.TabsTab>
+          <Tab.TabsTab
             variant="underline"
             value="provenance"
             className="px-2 text-xs"
           >
-            <ShieldCheck size={12} aria-hidden="true" />
+            <I.ShieldCheck size={12} aria-hidden />
             <span>依据</span>
-            {(displayClaims.length > 0 || currentPage.sources.length > 0) && (
+            {(displayClaims.length > 0 || pg.sources.length > 0) && (
               <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
-                {displayClaims.length || currentPage.sources.length}
+                {displayClaims.length || pg.sources.length}
               </span>
             )}
             {pageDriftCount > 0 && (
               <span
                 className="size-1.5 rounded-full bg-[#F59E0B]"
-                aria-hidden="true"
+                aria-hidden
               />
             )}
-          </TabsTab>
-        </TabsList>
+          </Tab.TabsTab>
+        </Tab.TabsList>
       </div>
-
       <ScrollArea className="min-h-0 flex-1">
-        <TabsPanel value="outline" className="flex flex-col gap-5 px-4 py-4">
+        <Tab.TabsPanel
+          value="outline"
+          className="flex flex-col gap-5 px-4 py-4"
+        >
           <div className="flex flex-col gap-1.5">
             <div className="text-[11.5px] font-semibold text-[#4B5563]">
               本页目录
             </div>
-            {tocItems.length === 0 ? (
+            {!tocItems.length ? (
               <p className="m-0 text-xs text-[#6B7280]">暂无章节标题</p>
             ) : (
               <nav aria-label="文档章节大纲" className="flex flex-col gap-0.5">
-                {tocItems.map((item) => {
-                  const active = spySection === item.slug;
-                  return (
-                    <Button
-                      key={item.slug}
-                      variant="ghost"
-                      className={cn(
-                        "h-auto w-full justify-start rounded-lg px-2 py-1.5 text-left text-[12px] leading-snug font-normal whitespace-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#0F0F10]",
-                        item.depth === 3 && "pl-4 text-[11.5px]",
-                        active &&
-                          "bg-[#E6F0FF] font-semibold text-[#1B5FD6] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]",
-                      )}
-                      onClick={() => scrollToHeading(item.slug)}
-                    >
-                      <span className="line-clamp-2">{item.text}</span>
-                    </Button>
-                  );
-                })}
+                {tocItems.map((item) => (
+                  <Button
+                    key={item.slug}
+                    variant="ghost"
+                    className={cn(
+                      C.toc,
+                      item.depth === 3 && "pl-4 text-[11.5px]",
+                      s.spy === item.slug && C.tocOn,
+                    )}
+                    onClick={() => scrollToHeading(item.slug)}
+                  >
+                    <span className="line-clamp-2">{item.text}</span>
+                  </Button>
+                ))}
               </nav>
             )}
           </div>
-
-          {(relatedLinks.length > 0 || relatedBacklinks.length > 0) && (
+          {relatedGroups.length > 0 && (
             <>
               <Separator />
               <div className="flex flex-col gap-3">
-                {relatedLinks.length > 0 && (
-                  <div className="flex flex-col gap-1">
+                {relatedGroups.map(([key, label, items, icon]) => (
+                  <div key={key} className="flex flex-col gap-1">
                     <div className="flex items-center gap-1 text-[11.5px] font-semibold text-[#4B5563]">
-                      <ArrowUpRight
-                        size={12}
-                        className="text-[#3782FF]"
-                        aria-hidden="true"
-                      />
-                      <span>关联文档 ({relatedLinks.length})</span>
+                      {icon}
+                      <span>
+                        {label} ({items.length})
+                      </span>
                     </div>
                     <div className="flex flex-col gap-0.5">
-                      {relatedLinks.map((item) => (
+                      {items.map((item) => (
                         <Button
                           key={item.id}
                           variant="ghost"
-                          className="h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-[12px] font-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#1B5FD6]"
-                          onClick={() => navigateToRelatedPage(item.path)}
+                          className={C.rel}
+                          onClick={() => nav(item.path)}
                         >
                           <span className="truncate">{item.title}</span>
                         </Button>
                       ))}
                     </div>
                   </div>
-                )}
-
-                {relatedBacklinks.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-1 text-[11.5px] font-semibold text-[#4B5563]">
-                      <ArrowDownLeft
-                        size={12}
-                        className="text-[#00C352]"
-                        aria-hidden="true"
-                      />
-                      <span>反向引用 ({relatedBacklinks.length})</span>
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      {relatedBacklinks.map((item) => (
-                        <Button
-                          key={item.id}
-                          variant="ghost"
-                          className="h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-[12px] font-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#1B5FD6]"
-                          onClick={() => navigateToRelatedPage(item.path)}
-                        >
-                          <span className="truncate">{item.title}</span>
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                ))}
               </div>
             </>
           )}
-
           <Separator />
-
           <div className="flex flex-col gap-2 text-[12px]">
-            <div className="flex items-center justify-between text-[#6B7280]">
-              <span>整理方式</span>
-              <span className="font-medium text-[#0F0F10]">
-                {humanizeGenerator(currentPage.generated?.by)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[#6B7280]">
-              <span>最近更新</span>
-              <span className="font-medium text-[#0F0F10]">
-                {formatRelativeTime(
-                  currentPage.generated?.at ?? currentPage.verified[0]?.at,
-                )}
-              </span>
-            </div>
-            {currentPage.tags.length > 0 && (
+            {[
+              ["整理方式", md.humanizeGenerator(pg.generated?.by)],
+              [
+                "最近更新",
+                md.formatRelativeTime(pg.generated?.at ?? pg.verified[0]?.at),
+              ],
+            ].map(([k, v]) => (
+              <div
+                key={k}
+                className="flex items-center justify-between text-[#6B7280]"
+              >
+                <span>{k}</span>
+                <span className="font-medium text-[#0F0F10]">{v}</span>
+              </div>
+            ))}
+            {pg.tags.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1.5">
-                {currentPage.tags.map((tag) => (
+                {pg.tags.map((tag) => (
                   <span
                     key={tag}
                     className="rounded-md bg-[#F3F4F6] px-1.5 py-0.5 text-[11px] text-[#6B7280]"
@@ -1707,295 +1515,197 @@ export function WikiView({
               </div>
             )}
           </div>
-        </TabsPanel>
+        </Tab.TabsPanel>
 
-        <TabsPanel value="provenance" className="flex flex-col gap-4 px-4 py-4">
+        <Tab.TabsPanel
+          value="provenance"
+          className="flex flex-col gap-4 px-4 py-4"
+        >
           <div className="flex items-center justify-between gap-2 border-b border-[#EAECEF] pb-3">
             <div className="flex items-center gap-1.5 text-[12px]">
-              {pageDriftCount > 0 ? (
-                <>
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-[#F59E0B]"
-                    aria-hidden="true"
-                  />
-                  <span className="font-medium text-[#9A4A00]">
-                    {pageDriftCount} 项待更新
-                  </span>
-                </>
-              ) : currentPage.verified.length > 0 ? (
-                <>
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-[#00C352]"
-                    aria-hidden="true"
-                  />
-                  <span className="text-[#4B5563]">已确认</span>
-                </>
-              ) : (
-                <>
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-[#D1D5DB]"
-                    aria-hidden="true"
-                  />
-                  <span className="text-[#6B7280]">待确认</span>
-                </>
-              )}
+              <span
+                className={cn("size-1.5 shrink-0 rounded-full", provDot)}
+                aria-hidden
+              />
+              <span className={provTxt}>{provLabel}</span>
             </div>
-
-            {canWritePage && (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="h-6 px-1.5 text-[11.5px] font-medium text-[#4B5563] hover:bg-[#ECEFF4] hover:text-[#0F0F10]"
-                disabled={verifyingPage}
-                onClick={() => void handleVerifyCurrentPage()}
-              >
-                {verifyingPage
-                  ? "确认中..."
-                  : currentPage.verified.length > 0
-                    ? "重新确认"
-                    : "确认本页"}
-              </Button>
+            {canWrite && (
+              <IconBtn
+                v="ghost"
+                cls={C.ver}
+                dis={s.verifying}
+                onClick={openVerifyDialog}
+                label={s.verifying ? "签章中..." : "人工核验签章"}
+              />
             )}
           </div>
-
-          {currentPage.sources.length > 0 && (
+          {pg.sources.length > 0 && (
             <div className="flex flex-col gap-2 border-b border-[#EAECEF] pb-3.5">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F0F10]">
-                <Link2
-                  size={12}
-                  className="text-[#3782FF]"
-                  aria-hidden="true"
-                />
-                <span>引用原始资料 ({currentPage.sources.length})</span>
+                <I.Link2 size={12} className="text-[#3782FF]" aria-hidden />
+                <span>引用原始资料 ({pg.sources.length})</span>
               </div>
               <div className="flex flex-col divide-y divide-[#ECEEF2]">
-                {currentPage.sources.map((src) => {
-                  const resolved = resolveSourceReference(
-                    src.resource,
-                    sourceMap,
-                    src.label,
-                  );
-                  const clickable =
-                    Boolean(resolved.sourceId) ||
-                    /^doc:\/\/src_/i.test(src.resource);
-                  if (clickable) {
-                    return (
-                      <button
-                        key={`${src.id ?? ""}-${src.resource}`}
-                        type="button"
-                        onClick={() => openEvidenceSource(src.resource)}
-                        className="flex w-full cursor-pointer items-center gap-2 py-2 text-left text-[12px] text-[#1B5FD6] transition-colors hover:text-[#256FE8]"
-                      >
-                        <FileText
-                          size={12}
-                          className="shrink-0 text-[#3782FF]"
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0 flex-1 truncate font-medium">
-                          {resolved.name}
-                        </span>
-                        {resolved.detail && (
-                          <span className="shrink-0 text-[11px] text-[#6B7280]">
-                            {resolved.detail}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  }
-                  return (
-                    <div
-                      key={`${src.id ?? ""}-${src.resource}`}
-                      className="flex items-center gap-2 py-2 text-[12px] text-[#4B5563]"
-                    >
-                      <FileText
-                        size={12}
-                        className="shrink-0 text-[#6B7280]"
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0 flex-1 truncate font-medium text-[#0F0F10]">
-                        {resolved.name}
-                      </span>
-                      {resolved.detail && (
-                        <span className="shrink-0 text-[11px] text-[#6B7280]">
-                          {resolved.detail}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
+                {pg.sources.map((src) => (
+                  <SourceRef
+                    key={`${src.id ?? ""}-${src.resource}`}
+                    resource={src.resource}
+                    label={src.label}
+                    sourceMap={sourceMap}
+                    onOpen={openEvidence}
+                    row
+                  />
+                ))}
               </div>
             </div>
           )}
-
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-semibold text-[#0F0F10]">
                 引用依据 ({displayClaims.length})
               </span>
-              {canWritePage && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 px-1.5 text-[11.5px] text-[#1B5FD6] hover:bg-[#E6F0FF]"
-                  onClick={() => setAddingClaimOpen((prev) => !prev)}
-                >
-                  <Plus size={11} aria-hidden="true" />
-                  新增
-                </Button>
+              {canWrite && (
+                <IconBtn
+                  v="ghost"
+                  cls={C.blueSm}
+                  icon={I.Plus}
+                  sz={11}
+                  label="新增"
+                  onClick={() => set({ claimOpen: !s.claimOpen })}
+                />
               )}
             </div>
-
-            {canWritePage && addingClaimOpen && (
+            {canWrite && s.claimOpen && (
               <form
                 className="flex flex-col gap-2 rounded-lg border border-[#EAECEF] bg-white p-2.5"
-                onSubmit={handleAddClaim}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!s.claimStmt.trim() || !s.claimRes.trim()) return;
+                  void mutateClaims(
+                    "__add__",
+                    [
+                      {
+                        op: "add",
+                        statement: s.claimStmt.trim(),
+                        evidence: [{ resource: s.claimRes.trim() }],
+                      },
+                    ],
+                    "已新增引用依据",
+                    "新增依据失败",
+                    "success",
+                    () =>
+                      set({ claimStmt: "", claimRes: "", claimOpen: false }),
+                  );
+                }}
               >
-                <Input
+                <Inp.Input
                   aria-label="依据内容"
                   className="text-[12px]"
-                  value={newClaimStatement}
-                  onValueChange={setNewClaimStatement}
+                  value={s.claimStmt}
+                  onValueChange={(claimStmt) => set({ claimStmt })}
                   placeholder="输入可核验的要点内容..."
                   required
                 />
-                <Input
+                <Inp.Input
                   aria-label="来源定位"
                   className="font-mono text-[11.5px]"
-                  value={newClaimResource}
-                  onValueChange={setNewClaimResource}
+                  value={s.claimRes}
+                  onValueChange={(claimRes) => set({ claimRes })}
                   placeholder="输入来源链接或定位标识"
                   required
                 />
                 <div className="flex justify-end gap-1.5">
-                  <Button
+                  <IconBtn
                     type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setAddingClaimOpen(false)}
-                  >
-                    取消
-                  </Button>
-                  <Button
+                    v="ghost"
+                    onClick={() => set({ claimOpen: false })}
+                    label="取消"
+                  />
+                  <IconBtn
                     type="submit"
-                    size="xs"
-                    disabled={claimBusyId === "__add__"}
-                  >
-                    {claimBusyId === "__add__" ? "提交中..." : "保存"}
-                  </Button>
+                    dis={s.claimBusy === "__add__"}
+                    label={s.claimBusy === "__add__" ? "提交中..." : "保存"}
+                  />
                 </div>
               </form>
             )}
-
-            {displayClaims.length === 0 ? (
+            {!displayClaims.length ? (
               <p className="m-0 text-[12px] leading-relaxed text-[#6B7280]">
                 当前文档尚无引用依据，可点击右上角新增或通过更新文档自动生成。
               </p>
             ) : (
               <div className="flex flex-col divide-y divide-[#EAECEF]">
-                {displayClaims.map((claim) => (
+                {displayClaims.map((c) => (
                   <div
-                    key={claim.id}
+                    key={c.id}
                     className="group flex flex-col gap-2 py-3 first:pt-1"
                   >
                     <p className="m-0 text-[12.5px] leading-relaxed text-[#0F0F10]">
-                      {sanitizeClaimStatement(claim.statement)}
+                      {c.statement
+                        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+                        .replace(/[*_`~]+/g, "")
+                        .replace(/\s+/g, " ")
+                        .trim()}
                     </p>
-
-                    {claim.issue && (
+                    {c.issue && (
                       <div>
                         <Badge
                           variant={
-                            claim.issue.kind === "unresolved"
+                            c.issue.kind === "unresolved"
                               ? "destructive"
                               : "warning"
                           }
                         >
-                          {claim.issue.kind === "unresolved"
+                          {c.issue.kind === "unresolved"
                             ? "引用失效"
                             : "来源已变更"}
                         </Badge>
                       </div>
                     )}
-
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex min-w-0 flex-wrap gap-1.5">
-                        {claim.evidence.map((ref) => {
-                          const resolved = resolveSourceReference(
-                            ref,
-                            sourceMap,
-                          );
-                          const clickable =
-                            Boolean(resolved.sourceId) ||
-                            /^doc:\/\/src_/i.test(ref);
-                          if (clickable) {
-                            return (
-                              <button
-                                key={ref}
-                                type="button"
-                                onClick={() => openEvidenceSource(ref)}
-                                title={`查看原文：${resolved.name}${resolved.detail ? ` (${resolved.detail})` : ""}`}
-                                className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-[#EAECEF] bg-white px-1.5 py-0.5 text-[11px] text-[#1B5FD6] transition-colors hover:border-[#b8d4ff] hover:bg-[#E6F0FF]/50"
-                              >
-                                <FileText
-                                  size={10.5}
-                                  className="shrink-0 text-[#3782FF]"
-                                  aria-hidden="true"
-                                />
-                                <span className="truncate font-medium">
-                                  {resolved.name}
-                                </span>
-                                {resolved.detail && (
-                                  <span className="shrink-0 text-[#6B7280]">
-                                    · {resolved.detail}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          }
-                          return (
-                            <span
-                              key={ref}
-                              className="inline-flex max-w-full items-center gap-1 rounded-md border border-[#EAECEF] bg-white px-1.5 py-0.5 text-[11px] text-[#4B5563]"
-                            >
-                              <FileText
-                                size={10.5}
-                                className="shrink-0 text-[#6B7280]"
-                                aria-hidden="true"
-                              />
-                              <span className="truncate font-medium text-[#0F0F10]">
-                                {resolved.name}
-                              </span>
-                              {resolved.detail && (
-                                <span className="shrink-0 text-[#6B7280]">
-                                  · {resolved.detail}
-                                </span>
-                              )}
-                            </span>
-                          );
-                        })}
+                        {c.evidence.map((ref) => (
+                          <SourceRef
+                            key={ref}
+                            resource={ref}
+                            sourceMap={sourceMap}
+                            onOpen={openEvidence}
+                          />
+                        ))}
                       </div>
-
-                      {canWritePage && (
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 pointer-events-none transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 max-lg:pointer-events-auto max-lg:opacity-100">
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            className="h-5 px-1.5 text-[11px] text-[#007A33] hover:bg-[#E6F9EE]"
-                            disabled={claimBusyId === claim.id}
-                            onClick={() => void handleConfirmClaim(claim.id)}
-                          >
-                            <Check size={10.5} aria-hidden="true" />
-                            确认
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            className="h-5 px-1.5 text-[11px] text-[#B42318] hover:bg-[#FEF3F2]"
-                            disabled={claimBusyId === claim.id}
-                            onClick={() => void handleRetractClaim(claim.id)}
-                          >
-                            撤回
-                          </Button>
+                      {canWrite && (
+                        <div className={C.cAct}>
+                          <IconBtn
+                            v="ghost"
+                            cls={C.okBtn}
+                            icon={I.Check}
+                            sz={10.5}
+                            label="确认"
+                            dis={s.claimBusy === c.id}
+                            onClick={() =>
+                              void mutateClaims(
+                                c.id,
+                                [{ op: "confirm", id: c.id }],
+                                "已确认该条依据",
+                                "确认依据失败",
+                              )
+                            }
+                          />
+                          <IconBtn
+                            v="ghost"
+                            cls={C.rmBtn}
+                            label="撤回"
+                            dis={s.claimBusy === c.id}
+                            onClick={() =>
+                              void mutateClaims(
+                                c.id,
+                                [{ op: "retract", id: c.id }],
+                                "已撤回该条依据",
+                                "撤回依据失败",
+                                "info",
+                              )
+                            }
+                          />
                         </div>
                       )}
                     </div>
@@ -2004,162 +1714,187 @@ export function WikiView({
               </div>
             )}
           </div>
-        </TabsPanel>
+        </Tab.TabsPanel>
       </ScrollArea>
-    </Tabs>
+    </Tab.Tabs>
   ) : null;
 
-  const readerArticleContent = (
+  const valMsgs = s.validation
+    ? [
+        ...(s.validation.issues?.map((i) =>
+          i.line ? `L${i.line}: ${i.message}` : i.message,
+        ) ?? []),
+        ...(s.validation.errors ?? []),
+        ...(s.validation.warnings ?? []),
+      ]
+    : [];
+
+  const readerArticle = (
     <div
-      ref={readerScrollRef}
+      ref={readerRef}
       className="h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-white px-10 pt-8 pb-20 max-[860px]:px-5"
     >
-      {currentPage && (
+      {pg && (
         <article className="mx-auto max-w-[74ch]">
           <header className="mb-7 border-b border-[#EAECEF] pb-5">
-            <h1 className="m-0 text-[28px] font-bold leading-[1.25] tracking-[-0.025em] text-[#0F0F10]">
-              {currentPage.title}
-            </h1>
-
-            {currentPage.description && !hideDuplicateDescription && (
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h1 className="m-0 text-[28px] font-bold leading-[1.25] tracking-[-0.025em] text-[#0F0F10]">
+                  {pg.title}
+                </h1>
+              </div>
+              {canWrite && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={s.verifying}
+                  onClick={openVerifyDialog}
+                  className="mt-1 shrink-0 bg-white"
+                >
+                  <I.ShieldCheck size={12} aria-hidden />
+                  人工核验签章
+                </Button>
+              )}
+            </div>
+            {pg.description && !hideDupDesc && (
               <p className="m-0 mt-2.5 text-[15px] leading-relaxed text-[#4B5563]">
-                {currentPage.description}
+                {pg.description}
               </p>
             )}
-
-            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[#6B7280]">
-              <span>{localizeOkfType(currentPage.type)}</span>
-              {currentPage.status && currentPage.status !== "stable" && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[12px] text-[#6B7280]">
+              {(() => {
+                const tier: T.OkfTrustTier =
+                  pg.trustTier ??
+                  (pg.verified.length ? "human-reviewed" : "unverified");
+                const [lbl, variant] = TRUST_META[tier];
+                return (
+                  <Badge variant={variant} className="px-2 py-0 text-[11px]">
+                    {lbl}
+                  </Badge>
+                );
+              })()}
+              {pg.isStale && (
+                <Badge variant="warning" className="px-2 py-0 text-[11px]">
+                  <I.AlertTriangle size={11} aria-hidden />
+                  内容已过期，建议核验更新
+                </Badge>
+              )}
+              <span>{md.localizeOkfType(pg.type)}</span>
+              {pg.status && pg.status !== "stable" && (
                 <>
                   <span className="text-[#D1D5DB]">·</span>
                   <span
                     className={
-                      currentPage.status === "deprecated"
+                      pg.status === "deprecated"
                         ? "text-[#B42318]"
                         : "text-[#9A4A00]"
                     }
                   >
-                    {localizePageStatus(currentPage.status)}
+                    {STATUS_MAP[pg.status.trim().toLowerCase()] ?? pg.status}
                   </span>
                 </>
               )}
               <span className="text-[#D1D5DB]">·</span>
               <span>
                 更新于{" "}
-                {formatRelativeTime(
-                  currentPage.generated?.at ?? currentPage.verified[0]?.at,
-                )}
+                {md.formatRelativeTime(pg.generated?.at ?? pg.verified[0]?.at)}
               </span>
-              {(displayClaims.length > 0 || currentPage.sources.length > 0) && (
+              {(displayClaims.length > 0 || pg.sources.length > 0) && (
                 <>
                   <span className="text-[#D1D5DB]">·</span>
-                  <button
-                    type="button"
-                    onClick={openProvenanceTab}
-                    className="cursor-pointer bg-transparent p-0 text-[12px] text-[#6B7280] transition-colors hover:text-[#1B5FD6]"
-                  >
-                    {displayClaims.length > 0
+                  <button type="button" onClick={openProv} className={C.mLnk}>
+                    {displayClaims.length
                       ? `${displayClaims.length} 条依据`
-                      : `${currentPage.sources.length} 份参考资料`}
+                      : `${pg.sources.length} 份参考资料`}
                   </button>
                 </>
               )}
               {pageDriftCount > 0 && (
                 <>
                   <span className="text-[#D1D5DB]">·</span>
-                  <button
-                    type="button"
-                    onClick={openProvenanceTab}
-                    className="inline-flex cursor-pointer items-center gap-1 bg-transparent p-0 text-[12px] font-medium text-[#9A4A00] hover:underline"
-                  >
+                  <button type="button" onClick={openProv} className={C.dLnk}>
                     <span
                       className="size-1.5 rounded-full bg-[#F59E0B]"
-                      aria-hidden="true"
+                      aria-hidden
                     />
                     {pageDriftCount} 项待更新
                   </button>
                 </>
               )}
             </div>
-          </header>
-
-          {validation &&
-            ((validation.issues && validation.issues.length > 0) ||
-              (validation.errors && validation.errors.length > 0) ||
-              (validation.warnings && validation.warnings.length > 0)) && (
-              <div className="mb-5 rounded-xl border border-[#fcd99b] bg-[#FFF7E6] px-4 py-2.5 text-[13px] text-[#9A4A00]">
-                <strong>格式校验提示：</strong>{" "}
-                {[
-                  ...(validation.issues?.map((i) =>
-                    i.line ? `L${i.line}: ${i.message}` : i.message,
-                  ) ?? []),
-                  ...(validation.errors ?? []),
-                  ...(validation.warnings ?? []),
-                ].join(" | ")}
+            {pg.supersededBy && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2 text-[12px] text-[#9A4A00]">
+                <I.AlertTriangle size={12} className="shrink-0" aria-hidden />
+                <span>该文档已被替代，推荐查看最新权威页：</span>
+                <button
+                  type="button"
+                  onClick={() => nav(pg.supersededBy ?? "")}
+                  className="cursor-pointer font-mono font-medium text-[#1B5FD6] hover:underline"
+                >
+                  {pg.supersededBy}
+                </button>
               </div>
             )}
-
+            {pg.aliases && pg.aliases.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px] text-[#6B7280]">别名：</span>
+                {pg.aliases.map((al) => (
+                  <span
+                    key={al}
+                    className="rounded-md border border-[#EAECEF] bg-[#FAFAFB] px-2 py-0.5 text-[11.5px] text-[#4B5563]"
+                  >
+                    {al}
+                  </span>
+                ))}
+              </div>
+            )}
+          </header>
+          {valMsgs.length > 0 && (
+            <div className="mb-5 rounded-xl border border-[#fcd99b] bg-[#FFF7E6] px-4 py-2.5 text-[13px] text-[#9A4A00]">
+              <strong>格式校验提示：</strong> {valMsgs.join(" | ")}
+            </div>
+          )}
           <MarkdownView
-            markdown={currentPage.markdown}
-            currentPath={currentPage.path}
-            activeSection={scrollTargetSection}
-            omitLeadingTitle={currentPage.title}
-            omitLeadingDescription={
-              hideDuplicateDescription ? undefined : currentPage.description
-            }
+            markdown={pg.markdown}
+            currentPath={pg.path}
+            activeSection={s.scrollTarget}
+            omitLeadingTitle={pg.title}
+            omitLeadingDescription={hideDupDesc ? undefined : pg.description}
             sourceMap={sourceMap}
-            onOpenSource={openEvidenceSource}
-            onNavigateWiki={(targetPath, targetSection) => {
-              runWithDirtyGuard(() => {
-                const clean = normalizeWikiPath(targetPath);
-                const found = pages.find(
-                  (p) => normalizeWikiPath(p.path) === clean,
-                );
-                setSelectedPath(found ? found.path : clean);
-                setScrollTargetSection(targetSection);
-                setSpySection(targetSection);
-              });
-            }}
+            onOpenSource={openEvidence}
+            onNavigateWiki={nav}
           />
-
           {(prevPage || nextPage) && (
             <nav
               aria-label="上下篇文档导航"
               className="mt-12 grid grid-cols-2 gap-3 border-t border-[#EAECEF] pt-6 max-[640px]:grid-cols-1"
             >
-              {prevPage ? (
-                <Button
-                  variant="outline"
-                  className="h-auto flex-col items-start gap-1 rounded-xl border-[#EAECEF] bg-white px-4 py-3 text-left hover:border-[#3782FF]/50 hover:bg-[#FAFAFB]"
-                  onClick={() => navigateToRelatedPage(prevPage.path)}
-                >
-                  <span className="inline-flex items-center gap-1 text-[11.5px] font-normal text-[#6B7280]">
-                    <ArrowLeft size={12} aria-hidden="true" />
-                    上一篇
-                  </span>
-                  <span className="w-full truncate text-[13.5px] font-semibold text-[#0F0F10]">
-                    {prevPage.title}
-                  </span>
-                </Button>
-              ) : (
-                <div />
-              )}
-              {nextPage ? (
-                <Button
-                  variant="outline"
-                  className="h-auto flex-col items-end gap-1 rounded-xl border-[#EAECEF] bg-white px-4 py-3 text-right hover:border-[#3782FF]/50 hover:bg-[#FAFAFB]"
-                  onClick={() => navigateToRelatedPage(nextPage.path)}
-                >
-                  <span className="inline-flex items-center gap-1 text-[11.5px] font-normal text-[#6B7280]">
-                    下一篇
-                    <ArrowRight size={12} aria-hidden="true" />
-                  </span>
-                  <span className="w-full truncate text-[13.5px] font-semibold text-[#0F0F10]">
-                    {nextPage.title}
-                  </span>
-                </Button>
-              ) : (
-                <div />
+              {[prevPage, nextPage].map((page, i) =>
+                page ? (
+                  <Button
+                    key={i}
+                    variant="outline"
+                    className={cn(
+                      C.nav,
+                      i === 0
+                        ? "items-start text-left"
+                        : "items-end text-right",
+                    )}
+                    onClick={() => nav(page.path)}
+                  >
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-normal text-[#6B7280]">
+                      {i === 0 && <I.ArrowLeft size={12} aria-hidden />}
+                      {i === 0 ? "上一篇" : "下一篇"}
+                      {i === 1 && <I.ArrowRight size={12} aria-hidden />}
+                    </span>
+                    <span className="w-full truncate text-[13.5px] font-semibold text-[#0F0F10]">
+                      {page.title}
+                    </span>
+                  </Button>
+                ) : (
+                  <div key={i} />
+                ),
               )}
             </nav>
           )}
@@ -2168,57 +1903,294 @@ export function WikiView({
     </div>
   );
 
-  const activeTreeVisible = isDesktop ? treeOpen : mobileTreeOpen;
-  const activeInspectorVisible = isDesktop
-    ? inspectorOpen
-    : mobileInspectorOpen;
+  const editorArea = (pad: string) => (
+    <Textarea
+      aria-label="Markdown 源码"
+      className={cn(C.ta, pad)}
+      value={s.draft}
+      onValueChange={(draft) => set({ draft })}
+      spellCheck={false}
+    />
+  );
+  const editorPreview = pg && (
+    <div className="mx-auto max-w-[74ch]">
+      <MarkdownView
+        markdown={s.debounced}
+        currentPath={pg.path}
+        sourceMap={sourceMap}
+        onOpenSource={openEvidence}
+      />
+    </div>
+  );
+
+  const editorBody = pg && (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {s.conflict && (
+        <div className={C.cBar}>
+          <div className="flex min-w-0 items-center gap-2">
+            <I.AlertTriangle size={14} className="shrink-0" aria-hidden />
+            <span className="truncate">
+              版本冲突：{s.conflict.message}
+              {s.conflict.currentVersionHash
+                ? `（最新哈希 ${s.conflict.currentVersionHash.slice(0, 7)}）`
+                : ""}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <IconBtn
+              v="outline"
+              cls="bg-white"
+              icon={I.RefreshCw}
+              sz={11}
+              label="重新加载最新版本"
+              onClick={() => {
+                set({ conflict: null, mode: "read" });
+                void loadPageDetail(pg.path);
+              }}
+            />
+            <IconBtn
+              v="destructive"
+              dis={s.saving}
+              label="强制覆盖保存"
+              onClick={() => void handleSave(true)}
+            />
+          </div>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            {COMMIT_PRESETS.map((p) => (
+              <IconBtn
+                key={p}
+                v={s.commitMsg === p ? "secondary" : "outline"}
+                cls="h-6 rounded-full px-2.5 text-[11.5px] font-normal"
+                label={p}
+                onClick={() => set({ commitMsg: p })}
+              />
+            ))}
+          </div>
+          <Inp.Input
+            aria-label="版本变更说明"
+            className="h-7 min-w-[200px] flex-1 bg-white text-[12.5px]"
+            value={s.commitMsg}
+            onValueChange={(commitMsg) => set({ commitMsg })}
+            placeholder={`输入本次变更说明（留空默认记录：更新 ${pg.title}）`}
+          />
+        </div>
+        <Seg.SegmentedControl
+          aria-label="编辑器视图模式"
+          value={s.layout}
+          onValueChange={(v) =>
+            (v === "edit" || v === "split" || v === "preview") &&
+            set({ layout: v })
+          }
+        >
+          {EDIT_MODES.map(([val, label, Icon]) => (
+            <Seg.SegmentedControlItem key={val} value={val}>
+              <Icon size={12} aria-hidden />
+              {label}
+            </Seg.SegmentedControlItem>
+          ))}
+        </Seg.SegmentedControl>
+      </div>
+      {draftWarnings.length > 0 && (
+        <Col.Collapsible
+          open={s.lintOpen}
+          onOpenChange={(lintOpen) => set({ lintOpen })}
+          className="shrink-0 rounded-none border-x-0 border-t-0 border-b border-[#EAECEF] bg-[#FFFBEB]/60"
+        >
+          <Col.CollapsibleTrigger className={C.lintT}>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <I.AlertTriangle
+                size={12}
+                className="shrink-0 text-[#D97706]"
+                aria-hidden
+              />
+              <span className="truncate">
+                保存前校验：发现 {draftWarnings.length} 项待处理（DLP / Mermaid
+                / 格式）
+              </span>
+            </span>
+            <I.ChevronRight
+              size={13}
+              className={cn(
+                "shrink-0 text-[#B45309] transition-transform duration-150",
+                s.lintOpen && "rotate-90",
+              )}
+              aria-hidden
+            />
+          </Col.CollapsibleTrigger>
+          <Col.CollapsiblePanel className="max-h-[160px] overflow-y-auto border-t border-[#F3E8D2] bg-white px-4 py-2">
+            <ul className="m-0 flex list-none flex-col gap-1 p-0">
+              {draftWarnings.map((w, i) => (
+                <li
+                  key={`${w.code}-${i}`}
+                  className="flex items-start gap-2 text-[12px] leading-snug text-[#4B5563]"
+                >
+                  <span className="mt-0.5 shrink-0 rounded bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[10.5px] text-[#9A4A00]">
+                    {w.code}
+                  </span>
+                  <span>{w.message}</span>
+                </li>
+              ))}
+            </ul>
+          </Col.CollapsiblePanel>
+        </Col.Collapsible>
+      )}
+      {s.layout === "split" ? (
+        <Resiz.ResizablePanelGroup
+          orientation="horizontal"
+          className="min-h-0 flex-1"
+        >
+          <Resiz.ResizablePanel
+            id="wiki-editor-source"
+            defaultSize="50%"
+            minSize="28%"
+          >
+            <div className="flex h-full min-h-0 flex-col bg-white">
+              <div className={C.paneH}>Markdown 源码</div>
+              {editorArea("p-4")}
+            </div>
+          </Resiz.ResizablePanel>
+          <Resiz.ResizableHandle withHandle />
+          <Resiz.ResizablePanel
+            id="wiki-editor-preview"
+            defaultSize="50%"
+            minSize="28%"
+          >
+            <div className="flex h-full min-h-0 flex-col bg-white">
+              <div className={C.paneH}>实时渲染预览</div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5">
+                {editorPreview}
+              </div>
+            </div>
+          </Resiz.ResizablePanel>
+        </Resiz.ResizablePanelGroup>
+      ) : s.layout === "edit" ? (
+        <div className="flex min-h-0 flex-1 flex-col bg-white">
+          {editorArea("p-5")}
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto bg-white px-8 py-6">
+          {editorPreview}
+        </div>
+      )}
+    </div>
+  );
+
+  const treeVis = isDesktop ? s.tree : s.mobileTree;
+  const inspVis = isDesktop ? s.inspector : s.mobileInspector;
+
+  const menuActions: [boolean, IconComp, string, () => void, boolean?][] = pg
+    ? [
+        [canWrite, I.FilePlus2, "新建文档", () => setD({ cOpen: true })],
+        [
+          canWrite,
+          I.FolderInput,
+          "移动 / 重命名",
+          () =>
+            setD({
+              mOpen: true,
+              mTarget: pg.path,
+              mRewrite: true,
+              mBusy: false,
+            }),
+        ],
+        [
+          Boolean(onToggleImmersive),
+          immersive ? I.Minimize2 : I.Maximize2,
+          immersive ? "退出沉浸阅读" : "沉浸阅读",
+          () => onToggleImmersive?.(),
+        ],
+        [
+          canWrite,
+          I.ShieldCheck,
+          "人工核验签章",
+          openVerifyDialog,
+          s.verifying,
+        ],
+        [true, I.Link2, `查看引用依据 (${displayClaims.length})`, openProv],
+        [
+          true,
+          I.Copy,
+          "复制文档路径",
+          () =>
+            void navigator.clipboard
+              .writeText(pg.path)
+              .then(() => onNotify(`已复制文档路径：${pg.path}`, "success"))
+              .catch(() => onNotify("复制失败，请检查剪贴板权限", "error")),
+        ],
+        [
+          true,
+          I.Download,
+          "导出知识包",
+          () =>
+            void runNotify(async () => {
+              const b = await api.exportOkf(config, kb.id);
+              const u = URL.createObjectURL(
+                new Blob([JSON.stringify(b, null, 2)], {
+                  type: "application/json",
+                }),
+              );
+              const a = document.createElement("a");
+              a.href = u;
+              a.download = `${kb.slug || kb.id}-knowledge-bundle.json`;
+              a.click();
+              URL.revokeObjectURL(u);
+              onNotify(
+                `已导出知识包（共 ${b.files.length} 个文件）`,
+                "success",
+              );
+            }, "导出知识包失败"),
+        ],
+      ]
+    : [];
 
   return (
     <PageShell>
       <PageHeader
-        icon={<BookOpen size={16} />}
+        icon={<I.BookOpen size={16} />}
         title={immersive ? kb.name : "知识文档"}
         meta={
           <>
-            {!immersive && mode !== "edit" && modeSwitcher}
-            {currentPage && (!activeTreeVisible || immersive) ? (
+            {!immersive && !isEditing && modeSwitcher}
+            {pg && (!treeVis || immersive) ? (
               <>
                 <span className="text-[#D1D5DB]">/</span>
                 <span className="max-w-[260px] truncate text-[12.5px] text-[#6B7280]">
-                  {currentPage.path}
+                  {pg.path}
                 </span>
               </>
-            ) : !currentPage && !modeSwitcher ? (
+            ) : !pg && !modeSwitcher ? (
               <span className="text-[12px] text-[#6B7280]">{kb.name}</span>
             ) : null}
           </>
         }
         actions={
-          mode === "edit" && currentPage ? (
+          isEditing && pg ? (
             <>
               {isDirty && <Badge variant="warning">有未保存修改</Badge>}
-              <Button
-                variant="outline"
-                size="xs"
+              <IconBtn
+                v="outline"
+                label="取消编辑"
                 onClick={() =>
-                  runWithDirtyGuard(() => {
-                    setDraftMarkdown(currentPage.markdown);
-                    setDebouncedDraft(currentPage.markdown);
-                    setSaveConflict(null);
-                    setMode("read");
-                  })
+                  withDirtyGuard(() =>
+                    set({
+                      draft: pg.markdown,
+                      debounced: pg.markdown,
+                      conflict: null,
+                      mode: "read",
+                    }),
+                  )
                 }
-              >
-                取消编辑
-              </Button>
-              <Button
-                size="xs"
+              />
+              <IconBtn
+                icon={I.Save}
+                dis={s.saving}
+                label={s.saving ? "保存中..." : "保存 (⌘S)"}
                 onClick={() => void handleSave(false)}
-                disabled={saving}
-              >
-                <Save size={12} aria-hidden="true" />
-                {saving ? "保存中..." : "保存 (⌘S)"}
-              </Button>
+              />
             </>
           ) : (
             <>
@@ -2227,193 +2199,125 @@ export function WikiView({
                   {modeSwitcher}
                 </span>
               )}
-              {canWritePage && currentPage && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => {
-                    setDraftMarkdown(currentPage.markdown);
-                    setDebouncedDraft(currentPage.markdown);
-                    setSaveConflict(null);
-                    setEditLayoutMode(isDesktop ? "split" : "edit");
-                    setMode("edit");
-                  }}
-                >
-                  <Edit3 size={12} aria-hidden="true" />
-                  编辑
-                </Button>
-              )}
-
-              {currentPage && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="text-[#4B5563]"
-                  onClick={() => void openHistoryDrawer()}
-                  aria-label="查看历史版本"
-                >
-                  <History size={13} aria-hidden="true" />
-                  <span className="max-[640px]:hidden">历史</span>
-                </Button>
-              )}
-
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant={activeTreeVisible ? "secondary" : "ghost"}
-                      size="icon-sm"
-                      onClick={() => {
-                        if (isDesktop) {
-                          setTreeOpen((prev) => !prev);
-                        } else {
-                          setMobileTreeOpen((prev) => !prev);
-                        }
-                      }}
-                      aria-pressed={activeTreeVisible}
-                      aria-label={
-                        activeTreeVisible ? "收起文档目录" : "展开文档目录"
-                      }
-                    >
-                      {activeTreeVisible ? (
-                        <PanelLeftClose size={14} aria-hidden="true" />
-                      ) : (
-                        <PanelLeftOpen size={14} aria-hidden="true" />
-                      )}
-                    </Button>
+              {canWrite && pg && (
+                <IconBtn
+                  v="outline"
+                  icon={I.Edit3}
+                  label="编辑"
+                  onClick={() =>
+                    set({
+                      draft: pg.markdown,
+                      debounced: pg.markdown,
+                      conflict: null,
+                      layout: isDesktop ? "split" : "edit",
+                      mode: "edit",
+                    })
                   }
                 />
-                <TooltipContent>
-                  {activeTreeVisible ? "收起目录" : "展开目录"}
-                </TooltipContent>
-              </Tooltip>
-
-              {currentPage && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant={activeInspectorVisible ? "secondary" : "ghost"}
-                        size="icon-sm"
-                        onClick={() => {
-                          if (isDesktop) {
-                            setInspectorOpen((prev) => !prev);
-                          } else {
-                            setMobileInspectorOpen((prev) => !prev);
-                          }
-                        }}
-                        aria-pressed={activeInspectorVisible}
-                        aria-label={
-                          activeInspectorVisible
-                            ? "收起大纲与依据"
-                            : "展开大纲与依据"
-                        }
-                      >
-                        {activeInspectorVisible ? (
-                          <PanelRightClose size={14} aria-hidden="true" />
-                        ) : (
-                          <PanelRightOpen size={14} aria-hidden="true" />
-                        )}
-                      </Button>
-                    }
-                  />
-                  <TooltipContent>
-                    {activeInspectorVisible
-                      ? "收起大纲与依据"
-                      : "展开大纲与依据"}
-                  </TooltipContent>
-                </Tooltip>
               )}
-
+              {pg && (
+                <IconBtn
+                  v="ghost"
+                  cls="text-[#4B5563]"
+                  icon={I.History}
+                  sz={13}
+                  aria="查看历史版本"
+                  label={<span className="max-[640px]:hidden">历史</span>}
+                  onClick={() => void openHistory()}
+                />
+              )}
+              <ToggleTip
+                active={treeVis}
+                onClick={() =>
+                  set(
+                    isDesktop
+                      ? { tree: !s.tree }
+                      : { mobileTree: !s.mobileTree },
+                  )
+                }
+                label={treeVis ? "收起文档目录" : "展开文档目录"}
+                tip={treeVis ? "收起目录" : "展开目录"}
+                Icon={treeVis ? I.PanelLeftClose : I.PanelLeftOpen}
+              />
+              {pg && (
+                <ToggleTip
+                  active={inspVis}
+                  onClick={() =>
+                    set(
+                      isDesktop
+                        ? { inspector: !s.inspector }
+                        : { mobileInspector: !s.mobileInspector },
+                    )
+                  }
+                  label={inspVis ? "收起大纲与依据" : "展开大纲与依据"}
+                  tip={inspVis ? "收起大纲与依据" : "展开大纲与依据"}
+                  Icon={inspVis ? I.PanelRightClose : I.PanelRightOpen}
+                />
+              )}
               {immersive && onToggleImmersive && (
-                <Button
-                  variant="outline"
-                  size="xs"
+                <IconBtn
+                  v="outline"
+                  icon={I.Minimize2}
+                  label="退出沉浸"
+                  aria="退出沉浸阅读"
                   onClick={onToggleImmersive}
-                  aria-label="退出沉浸阅读"
-                >
-                  <Minimize2 size={12} aria-hidden="true" />
-                  退出沉浸
-                </Button>
+                />
               )}
-
-              {currentPage && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    aria-label={`更多文档操作 ${currentPage.title}`}
+              {pg && (
+                <Menu.DropdownMenu>
+                  <Menu.DropdownMenuTrigger
+                    aria-label={`更多文档操作 ${pg.title}`}
                   >
-                    <MoreHorizontal size={15} aria-hidden="true" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent>
-                    {canWritePage && (
-                      <DropdownMenuItem
-                        onSelect={() => {
-                          setCreatingPage(true);
-                        }}
-                      >
-                        <FilePlus2 size={13} aria-hidden="true" />
-                        新建文档
-                      </DropdownMenuItem>
-                    )}
-                    {canWritePage && (
-                      <DropdownMenuItem
-                        onSelect={() => {
-                          setMoveTargetPath(currentPage.path);
-                          setMoveRewriteLinks(true);
-                          setMoveDialogOpen(true);
-                        }}
-                      >
-                        <FolderInput size={13} aria-hidden="true" />
-                        移动 / 重命名
-                      </DropdownMenuItem>
-                    )}
-                    {onToggleImmersive && (
-                      <DropdownMenuItem onSelect={onToggleImmersive}>
-                        {immersive ? (
-                          <Minimize2 size={13} aria-hidden="true" />
-                        ) : (
-                          <Maximize2 size={13} aria-hidden="true" />
-                        )}
-                        {immersive ? "退出沉浸阅读" : "沉浸阅读"}
-                      </DropdownMenuItem>
-                    )}
-                    {canWritePage && (
-                      <DropdownMenuItem
-                        disabled={verifyingPage}
-                        onSelect={() => void handleVerifyCurrentPage()}
-                      >
-                        <ShieldCheck size={13} aria-hidden="true" />
-                        {currentPage.verified.length > 0
-                          ? "重新确认文档"
-                          : "确认文档"}
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem onSelect={openProvenanceTab}>
-                      <Link2 size={13} aria-hidden="true" />
-                      查看引用依据 ({displayClaims.length})
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void handleCopyPath()}>
-                      <Copy size={13} aria-hidden="true" />
-                      复制文档路径
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void handleExportOkf()}>
-                      <Download size={13} aria-hidden="true" />
-                      导出知识包
-                    </DropdownMenuItem>
-                    {canWritePage && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          destructive
-                          onSelect={() => setConfirmDeletePageOpen(true)}
+                    <I.MoreHorizontal size={15} aria-hidden />
+                  </Menu.DropdownMenuTrigger>
+                  <Menu.DropdownMenuContent>
+                    {menuActions
+                      .filter((x) => x[0])
+                      .map(([, Icon, label, onSelect, disabled]) => (
+                        <Menu.DropdownMenuItem
+                          key={label}
+                          disabled={disabled}
+                          onSelect={onSelect}
                         >
-                          <Trash2 size={13} aria-hidden="true" />
+                          <Icon size={13} aria-hidden />
+                          {label}
+                        </Menu.DropdownMenuItem>
+                      ))}
+                    {canWrite && (
+                      <>
+                        <Menu.DropdownMenuSeparator />
+                        <Menu.DropdownMenuItem
+                          destructive
+                          onSelect={() =>
+                            set({
+                              confirm: {
+                                title: `确认删除页面「${pg.path}」？`,
+                                description: `将从「${kb.name}」移除 ${pg.path}，并把删除变更提交至 Git 历史。`,
+                                cancelLabel: "取消",
+                                confirmLabel: "永久删除页面",
+                                agentConfirm: `删除知识库 ${kb.name} 中的页面 ${pg.path}`,
+                                onConfirm: () =>
+                                  void runNotify(async () => {
+                                    await api.deletePage(
+                                      config,
+                                      kb.id,
+                                      pg.path,
+                                    );
+                                    onNotify(`已删除页面 ${pg.path}`, "info");
+                                    set({ path: "", page: null });
+                                    await loadPagesList();
+                                  }, "删除页面失败"),
+                              },
+                            })
+                          }
+                        >
+                          <I.Trash2 size={13} aria-hidden />
                           删除文档
-                        </DropdownMenuItem>
+                        </Menu.DropdownMenuItem>
                       </>
                     )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  </Menu.DropdownMenuContent>
+                </Menu.DropdownMenu>
               )}
             </>
           )
@@ -2421,14 +2325,14 @@ export function WikiView({
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
-        {isDesktop && treeOpen && (
+        {isDesktop && s.tree && (
           <aside className="flex w-[256px] shrink-0 flex-col border-r border-[#EAECEF]">
-            {treePanelContent}
+            {treePanel}
           </aside>
         )}
 
         <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
-          {loadingPage ? (
+          {s.loadingPage ? (
             <div className="mx-auto flex w-full max-w-[74ch] flex-1 flex-col gap-4 px-10 py-10 max-[860px]:px-5">
               <Skeleton className="h-8 w-2/3" />
               <Skeleton className="h-4 w-5/6" />
@@ -2436,677 +2340,371 @@ export function WikiView({
                 <Skeleton className="h-5 w-16 rounded-full" />
                 <Skeleton className="h-5 w-24 rounded-full" />
               </div>
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-11/12" />
-              <Skeleton className="h-4 w-4/5" />
+              {["w-full", "w-11/12", "w-4/5"].map((w) => (
+                <Skeleton key={w} className={`h-4 ${w}`} />
+              ))}
               <Skeleton className="mt-4 h-36 w-full rounded-xl" />
             </div>
-          ) : pageError ? (
+          ) : s.pageError ? (
             <div className="p-6">
               <div className="rounded-xl border border-[#fecdca] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]">
-                {pageError}
+                {s.pageError}
               </div>
             </div>
-          ) : !currentPage ? (
+          ) : !pg ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-[#6B7280]">
-              <FileText size={28} aria-hidden="true" />
+              <I.FileText size={28} aria-hidden />
               <h3 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
                 选择或新建一篇文档
               </h3>
               <p className="m-0 max-w-md text-[13px]">
                 支持版本历史追踪、引用依据核验与章节目录导航。
               </p>
-              {canWritePage && (
-                <Button size="sm" onClick={() => setCreatingPage(true)}>
-                  <FilePlus2 size={14} aria-hidden="true" />
-                  新建文档
-                </Button>
+              {canWrite && (
+                <IconBtn
+                  s="sm"
+                  icon={I.FilePlus2}
+                  sz={14}
+                  label="新建文档"
+                  onClick={() => setD({ cOpen: true })}
+                />
               )}
             </div>
-          ) : mode === "read" ? (
+          ) : !isEditing ? (
             isDesktop ? (
-              <ResizablePanelGroup
+              <Resiz.ResizablePanelGroup
                 orientation="horizontal"
                 className="min-h-0 flex-1"
               >
-                <ResizablePanel id="wiki-article" minSize="50%">
-                  {readerArticleContent}
-                </ResizablePanel>
-                {inspectorOpen && (
+                <Resiz.ResizablePanel id="wiki-article" minSize="50%">
+                  {readerArticle}
+                </Resiz.ResizablePanel>
+                {s.inspector && (
                   <>
-                    <ResizableHandle />
-                    <ResizablePanel
+                    <Resiz.ResizableHandle />
+                    <Resiz.ResizablePanel
                       id="wiki-inspector"
                       defaultSize="284px"
                       minSize="240px"
                       maxSize="420px"
                     >
-                      {inspectorPanelContent}
-                    </ResizablePanel>
+                      {inspectorPanel}
+                    </Resiz.ResizablePanel>
                   </>
                 )}
-              </ResizablePanelGroup>
+              </Resiz.ResizablePanelGroup>
             ) : (
-              readerArticleContent
+              readerArticle
             )
           ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
-              {saveConflict && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#FECDCA] bg-[#FEF3F2] px-4 py-2.5 text-[12.5px] text-[#B42318]">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <AlertTriangle
-                      size={14}
-                      className="shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      版本冲突：{saveConflict.message}
-                      {saveConflict.currentVersionHash
-                        ? `（最新哈希 ${saveConflict.currentVersionHash.slice(0, 7)}）`
-                        : ""}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="bg-white"
-                      onClick={() => {
-                        setSaveConflict(null);
-                        setMode("read");
-                        void loadPageDetail(currentPage.path);
-                      }}
-                    >
-                      <RefreshCw size={11} aria-hidden="true" />
-                      重新加载最新版本
-                    </Button>
-                    <Button
-                      variant="destructive"
-                      size="xs"
-                      disabled={saving}
-                      onClick={() => void handleSave(true)}
-                    >
-                      强制覆盖保存
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1.5">
-                    {COMMIT_PRESETS.map((preset) => (
-                      <Button
-                        key={preset}
-                        variant={
-                          commitMessage === preset ? "secondary" : "outline"
-                        }
-                        size="xs"
-                        className="h-6 rounded-full px-2.5 text-[11.5px] font-normal"
-                        onClick={() => setCommitMessage(preset)}
-                      >
-                        {preset}
-                      </Button>
-                    ))}
-                  </div>
-                  <Input
-                    aria-label="版本变更说明"
-                    className="h-7 min-w-[200px] flex-1 bg-white text-[12.5px]"
-                    value={commitMessage}
-                    onValueChange={setCommitMessage}
-                    placeholder={`输入本次变更说明（留空默认记录：更新 ${currentPage.title}）`}
-                  />
-                </div>
-
-                <SegmentedControl
-                  aria-label="编辑器视图模式"
-                  value={editLayoutMode}
-                  onValueChange={(val) => {
-                    if (
-                      val === "edit" ||
-                      val === "split" ||
-                      val === "preview"
-                    ) {
-                      setEditLayoutMode(val);
-                    }
-                  }}
-                >
-                  <SegmentedControlItem value="edit">
-                    <FileCode2 size={12} aria-hidden="true" />
-                    编辑
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="split">
-                    <Columns2 size={12} aria-hidden="true" />
-                    分屏
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="preview">
-                    <Eye size={12} aria-hidden="true" />
-                    预览
-                  </SegmentedControlItem>
-                </SegmentedControl>
-              </div>
-
-              {draftWarnings.length > 0 && (
-                <Collapsible
-                  open={draftLintOpen}
-                  onOpenChange={setDraftLintOpen}
-                  className="shrink-0 rounded-none border-x-0 border-t-0 border-b border-[#EAECEF] bg-[#FFFBEB]/60"
-                >
-                  <CollapsibleTrigger className="justify-between px-4 py-1.5 text-[12px] font-normal text-[#9A4A00] hover:bg-[#FEF3C7]/40">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <AlertTriangle
-                        size={12}
-                        className="shrink-0 text-[#D97706]"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">
-                        保存前校验：发现 {draftWarnings.length} 项待处理（DLP /
-                        Mermaid / 格式）
-                      </span>
-                    </span>
-                    <ChevronRight
-                      size={13}
-                      className={cn(
-                        "shrink-0 text-[#B45309] transition-transform duration-150",
-                        draftLintOpen && "rotate-90",
-                      )}
-                      aria-hidden="true"
-                    />
-                  </CollapsibleTrigger>
-                  <CollapsiblePanel className="max-h-[160px] overflow-y-auto border-t border-[#F3E8D2] bg-white px-4 py-2">
-                    <ul className="m-0 flex list-none flex-col gap-1 p-0">
-                      {draftWarnings.map((warning, index) => (
-                        <li
-                          key={`${warning.code}-${index}`}
-                          className="flex items-start gap-2 text-[12px] leading-snug text-[#4B5563]"
-                        >
-                          <span className="mt-0.5 shrink-0 rounded bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-[10.5px] text-[#9A4A00]">
-                            {warning.code}
-                          </span>
-                          <span>{warning.message}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </CollapsiblePanel>
-                </Collapsible>
-              )}
-
-              {editLayoutMode === "split" ? (
-                <ResizablePanelGroup
-                  orientation="horizontal"
-                  className="min-h-0 flex-1"
-                >
-                  <ResizablePanel
-                    id="wiki-editor-source"
-                    defaultSize="50%"
-                    minSize="28%"
-                  >
-                    <div className="flex h-full min-h-0 flex-col bg-white">
-                      <div className="border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-xs font-medium text-[#6B7280]">
-                        Markdown 源码
-                      </div>
-                      <Textarea
-                        aria-label="Markdown 源码"
-                        className="min-h-0 flex-1 resize-none rounded-none border-0 p-4 font-mono text-[13px] leading-relaxed shadow-none focus:border-0 focus:shadow-none"
-                        value={draftMarkdown}
-                        onValueChange={setDraftMarkdown}
-                        spellCheck={false}
-                      />
-                    </div>
-                  </ResizablePanel>
-                  <ResizableHandle withHandle />
-                  <ResizablePanel
-                    id="wiki-editor-preview"
-                    defaultSize="50%"
-                    minSize="28%"
-                  >
-                    <div className="flex h-full min-h-0 flex-col bg-white">
-                      <div className="border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-xs font-medium text-[#6B7280]">
-                        实时渲染预览
-                      </div>
-                      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5">
-                        <div className="mx-auto max-w-[74ch]">
-                          <MarkdownView
-                            markdown={debouncedDraft}
-                            currentPath={currentPage.path}
-                            sourceMap={sourceMap}
-                            onOpenSource={openEvidenceSource}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </ResizablePanel>
-                </ResizablePanelGroup>
-              ) : editLayoutMode === "edit" ? (
-                <div className="flex min-h-0 flex-1 flex-col bg-white">
-                  <Textarea
-                    aria-label="Markdown 源码"
-                    className="min-h-0 flex-1 resize-none rounded-none border-0 p-5 font-mono text-[13px] leading-relaxed shadow-none focus:border-0 focus:shadow-none"
-                    value={draftMarkdown}
-                    onValueChange={setDraftMarkdown}
-                    spellCheck={false}
-                  />
-                </div>
-              ) : (
-                <div className="min-h-0 flex-1 overflow-y-auto bg-white px-8 py-6">
-                  <div className="mx-auto max-w-[74ch]">
-                    <MarkdownView
-                      markdown={debouncedDraft}
-                      currentPath={currentPage.path}
-                      sourceMap={sourceMap}
-                      onOpenSource={openEvidenceSource}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
+            editorBody
           )}
         </section>
 
         {!isDesktop && (
-          <Sheet open={mobileTreeOpen} onOpenChange={setMobileTreeOpen}>
-            <SheetContent
+          <>
+            <MobileSheet
+              open={s.mobileTree}
+              onOpenChange={(mobileTree) => set({ mobileTree })}
               side="left"
-              showCloseButton={false}
-              className="w-[290px] max-w-[85vw] gap-0 p-0"
+              cls="w-[290px] max-w-[85vw] gap-0 p-0"
+              title="文档目录树"
+              desc="选择或筛选当前知识库的文档"
             >
-              <SheetHeader className="sr-only">
-                <SheetTitle>文档目录树</SheetTitle>
-                <SheetDescription>选择或筛选当前知识库的文档</SheetDescription>
-              </SheetHeader>
-              {treePanelContent}
-            </SheetContent>
-          </Sheet>
-        )}
-
-        {!isDesktop && currentPage && (
-          <Sheet
-            open={mobileInspectorOpen}
-            onOpenChange={setMobileInspectorOpen}
-          >
-            <SheetContent
-              side="right"
-              showCloseButton={false}
-              className="w-[340px] max-w-[90vw] gap-0 p-0"
-            >
-              <SheetHeader className="sr-only">
-                <SheetTitle>大纲与依据</SheetTitle>
-                <SheetDescription>
-                  查看本页章节目录、关联文档与引用依据
-                </SheetDescription>
-              </SheetHeader>
-              {inspectorPanelContent}
-            </SheetContent>
-          </Sheet>
-        )}
-
-        <Dialog open={creatingPage} onOpenChange={setCreatingPage}>
-          <DialogBackdrop />
-          <DialogContent className="max-w-lg">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <DialogTitle>新建知识文档</DialogTitle>
-                <DialogDescription className="mt-1">
-                  创建新的 Markdown 文档并自动保存版本记录。
-                </DialogDescription>
-              </div>
-              <DialogClose
-                aria-label="关闭新建文档弹窗"
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+              {treePanel}
+            </MobileSheet>
+            {pg && (
+              <MobileSheet
+                open={s.mobileInspector}
+                onOpenChange={(mobileInspector) => set({ mobileInspector })}
+                side="right"
+                cls="w-[340px] max-w-[90vw] gap-0 p-0"
+                title="大纲与依据"
+                desc="查看本页章节目录、关联文档与引用依据"
               >
-                <X size={15} aria-hidden="true" />
-              </DialogClose>
-            </div>
+                {inspectorPanel}
+              </MobileSheet>
+            )}
+          </>
+        )}
 
-            <form className="flex flex-col gap-4" onSubmit={handleCreatePage}>
-              <Field name="newPageTitle">
-                <FieldLabel>页面标题</FieldLabel>
-                <Input
-                  value={newPageTitle}
-                  onValueChange={setNewPageTitle}
-                  placeholder="例如：认证与鉴权架构"
-                  required
-                />
-              </Field>
-
-              <div className="grid grid-cols-2 gap-3 max-[480px]:grid-cols-1">
-                <Field name="newPageDir">
-                  <FieldLabel>所属目录</FieldLabel>
-                  <Select
-                    items={pageDirOptions}
-                    value={newPageDir}
-                    onValueChange={(val) => {
-                      if (typeof val === "string" && val) setNewPageDir(val);
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {pageDirOptions.map((d) => (
-                        <SelectItem key={d.value} value={d.value}>
-                          {d.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-
-                <Field name="newPageType">
-                  <FieldLabel>文档类型</FieldLabel>
-                  <Select
-                    items={OKF_PAGE_TYPES}
-                    value={newPageType}
-                    onValueChange={(val) => {
-                      if (typeof val === "string" && val) setNewPageType(val);
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {OKF_PAGE_TYPES.map((t) => (
-                        <SelectItem key={t.value} value={t.value}>
-                          {t.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-
-              {useCustomPath ? (
-                <Field name="newPageCustomPath">
-                  <div className="flex items-center justify-between">
-                    <FieldLabel>自定义文件路径</FieldLabel>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="h-5 px-1.5 text-[11.5px] text-[#6B7280]"
-                      onClick={() => {
-                        setUseCustomPath(false);
-                        setNewPageCustomPath("");
-                      }}
-                    >
-                      恢复自动生成
-                    </Button>
-                  </div>
-                  <Input
-                    className="font-mono text-xs"
-                    value={newPageCustomPath}
-                    onValueChange={setNewPageCustomPath}
-                    placeholder="architecture/auth.md"
-                  />
-                </Field>
-              ) : (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#6B7280]">
-                  <span className="truncate font-mono">
-                    {computedNewPagePath
-                      ? `目标路径：${computedNewPagePath}`
-                      : "输入标题后将自动生成路径"}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 shrink-0 px-2 text-[11.5px] text-[#256FE8]"
-                    onClick={() => {
-                      setNewPageCustomPath(computedNewPagePath);
-                      setUseCustomPath(true);
-                    }}
-                  >
-                    自定义路径
-                  </Button>
-                </div>
-              )}
-
-              {duplicateCandidates.length > 0 && (
-                <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[12px] text-[#6B7280]">
-                  <span>检测到相似文档：</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = duplicateCandidates[0].path;
-                      setCreatingPage(false);
-                      setDuplicateCandidates([]);
-                      navigateToRelatedPage(target);
-                    }}
-                    className="cursor-pointer font-mono text-[11.5px] text-[#1B5FD6] hover:underline"
-                  >
-                    {duplicateCandidates[0].path}
-                  </button>
-                  {duplicateCandidates.length > 1 && (
-                    <span className="font-mono text-[11px] text-[#9CA3AF]">
-                      等 {duplicateCandidates.length} 篇
-                    </span>
-                  )}
-                  <span>，建议先查看避免重复</span>
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCreatingPage(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={saving || !newPageTitle.trim()}
-                >
-                  {saving ? "创建中..." : "创建并编辑"}
-                </Button>
-              </div>
-            </form>
-          </DialogContent>
-        </Dialog>
-
-        <Dialog
-          open={moveDialogOpen}
-          onOpenChange={(open) => {
-            if (!movingPage) setMoveDialogOpen(open);
-          }}
+        <ModalForm
+          open={d.cOpen}
+          onOpenChange={(cOpen) => setD({ cOpen })}
+          maxW="max-w-lg"
+          title="新建知识文档"
+          desc="创建新的 Markdown 文档并自动保存版本记录。"
+          closeAria="关闭新建文档弹窗"
+          onSubmit={handleCreate}
+          onCancel={() => setD({ cOpen: false })}
+          subDis={s.saving || !d.cTitle.trim()}
+          subLabel={s.saving ? "创建中..." : "创建并编辑"}
         >
-          <DialogBackdrop />
-          <DialogContent className="max-w-md">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <DialogTitle>移动 / 重命名文档</DialogTitle>
-                <DialogDescription className="mt-1">
-                  当前路径：{currentPage?.path ?? ""}
-                </DialogDescription>
-              </div>
-              <DialogClose
-                aria-label="关闭移动文档弹窗"
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
-              >
-                <X size={15} aria-hidden="true" />
-              </DialogClose>
-            </div>
-
-            <form className="flex flex-col gap-4" onSubmit={handleMovePage}>
-              <Field name="moveTargetPath">
-                <FieldLabel>目标路径</FieldLabel>
-                <Input
-                  className="font-mono text-xs"
-                  value={moveTargetPath}
-                  disabled={movingPage}
-                  onValueChange={setMoveTargetPath}
-                  placeholder="例如：guides/getting-started.md"
-                  required
-                />
-              </Field>
-
-              <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#4B5563]">
-                <Checkbox
-                  checked={moveRewriteLinks}
-                  disabled={movingPage}
-                  onCheckedChange={(checked) =>
-                    setMoveRewriteLinks(Boolean(checked))
-                  }
-                />
-                <span>自动更新其他文档的引用链接</span>
-              </label>
-
-              <div className="flex justify-end gap-2 pt-1">
-                <Button
+          <Field name="newPageTitle">
+            <FieldLabel>页面标题</FieldLabel>
+            <Inp.Input
+              value={d.cTitle}
+              onValueChange={(cTitle) => setD({ cTitle })}
+              placeholder="例如：认证与鉴权架构"
+              required
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-3 max-[480px]:grid-cols-1">
+            <SelectField
+              name="newPageDir"
+              label="所属目录"
+              items={dirOptions}
+              value={d.cDir}
+              onChange={(cDir) => setD({ cDir })}
+            />
+            <SelectField
+              name="newPageType"
+              label="文档类型"
+              items={PAGE_TYPES}
+              value={d.cType}
+              onChange={(cType) => setD({ cType })}
+            />
+          </div>
+          {d.cUseCustom ? (
+            <Field name="newPageCustomPath">
+              <div className="flex items-center justify-between">
+                <FieldLabel>自定义文件路径</FieldLabel>
+                <IconBtn
                   type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={movingPage}
-                  onClick={() => setMoveDialogOpen(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={
-                    movingPage ||
-                    !moveTargetPath.trim() ||
-                    normalizeWikiPath(moveTargetPath.trim()) ===
-                      normalizeWikiPath(currentPage?.path ?? "")
-                  }
-                >
-                  {movingPage ? "移动中..." : "确认移动"}
-                </Button>
+                  v="ghost"
+                  cls="h-5 px-1.5 text-[11.5px] text-[#6B7280]"
+                  label="恢复自动生成"
+                  onClick={() => setD({ cUseCustom: false, cCustomPath: "" })}
+                />
               </div>
-            </form>
-          </DialogContent>
-        </Dialog>
+              <Inp.Input
+                className="font-mono text-xs"
+                value={d.cCustomPath}
+                onValueChange={(cCustomPath) => setD({ cCustomPath })}
+                placeholder="architecture/auth.md"
+              />
+            </Field>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#6B7280]">
+              <span className="truncate font-mono">
+                {computedPath
+                  ? `目标路径：${computedPath}`
+                  : "输入标题后将自动生成路径"}
+              </span>
+              <IconBtn
+                type="button"
+                v="ghost"
+                cls="h-6 shrink-0 px-2 text-[11.5px] text-[#256FE8]"
+                label="自定义路径"
+                onClick={() =>
+                  setD({ cCustomPath: computedPath, cUseCustom: true })
+                }
+              />
+            </div>
+          )}
+          {(d.dups.length > 0 || d.dupSafety) && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#4B5563]">
+              {d.dupSafety && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={SAFETY_META[d.dupSafety][1]}
+                    className="px-1.5 py-0 font-mono text-[10.5px]"
+                  >
+                    {SAFETY_META[d.dupSafety][0]}
+                  </Badge>
+                  <span className="text-[11.5px] text-[#6B7280]">
+                    {SAFETY_META[d.dupSafety][2]}
+                  </span>
+                </div>
+              )}
+              {d.dups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                  <span>相似文档：</span>
+                  {d.dups.map((cand, idx) => (
+                    <span
+                      key={cand.path}
+                      className="inline-flex items-center gap-1"
+                    >
+                      {idx > 0 && <span className="text-[#D1D5DB]">·</span>}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setD({
+                            cOpen: false,
+                            dups: [],
+                            dupSafety: undefined,
+                          });
+                          nav(cand.path);
+                        }}
+                        className="cursor-pointer font-mono text-[11.5px] text-[#1B5FD6] hover:underline"
+                      >
+                        {cand.path}
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </ModalForm>
+
+        <ModalForm
+          open={d.vOpen}
+          onOpenChange={(vOpen) => !s.verifying && setD({ vOpen })}
+          maxW="max-w-md"
+          title="人工核验签章"
+          desc={`为文档「${pg?.title ?? ""}」写入 OKF v0.3 human-reviewed 核验签章并提交版本记录。`}
+          closeAria="关闭人工核验签章弹窗"
+          onSubmit={handleVerifySubmit}
+          cancelDis={s.verifying}
+          onCancel={() => setD({ vOpen: false })}
+          subDis={s.verifying}
+          subLabel={s.verifying ? "签章中..." : "确认签章"}
+        >
+          <Field name="verifyHumanId">
+            <FieldLabel>核验人标识（humanId，可选）</FieldLabel>
+            <Inp.Input
+              className="font-mono text-xs"
+              value={d.vHumanId}
+              disabled={s.verifying}
+              onValueChange={(vHumanId) => setD({ vHumanId })}
+              placeholder="例如：alice@company.com（留空默认当前登录账号）"
+            />
+          </Field>
+          <Field name="verifyNote">
+            <FieldLabel>核验备注（可选）</FieldLabel>
+            <Textarea
+              rows={2}
+              value={d.vNote}
+              disabled={s.verifying}
+              onValueChange={(vNote) => setD({ vNote })}
+              placeholder="例如：已核对最新生产配置与接口契约"
+            />
+          </Field>
+          <Field name="verifyCommitMsg">
+            <FieldLabel>提交说明（可选）</FieldLabel>
+            <Inp.Input
+              value={d.vCommitMsg}
+              disabled={s.verifying}
+              onValueChange={(vCommitMsg) => setD({ vCommitMsg })}
+              placeholder="留空则自动生成核验提交记录"
+            />
+          </Field>
+        </ModalForm>
+
+        <ModalForm
+          open={d.mOpen}
+          onOpenChange={(mOpen) => !d.mBusy && setD({ mOpen })}
+          maxW="max-w-md"
+          title="移动 / 重命名文档"
+          desc={`当前路径：${pg?.path ?? ""}`}
+          closeAria="关闭移动文档弹窗"
+          onSubmit={handleMove}
+          cancelDis={d.mBusy}
+          onCancel={() => setD({ mOpen: false })}
+          subDis={
+            d.mBusy ||
+            !d.mTarget.trim() ||
+            norm(d.mTarget.trim()) === norm(pg?.path ?? "")
+          }
+          subLabel={d.mBusy ? "移动中..." : "确认移动"}
+        >
+          <Field name="moveTargetPath">
+            <FieldLabel>目标路径</FieldLabel>
+            <Inp.Input
+              className="font-mono text-xs"
+              value={d.mTarget}
+              disabled={d.mBusy}
+              onValueChange={(mTarget) => setD({ mTarget })}
+              placeholder="例如：guides/getting-started.md"
+              required
+            />
+          </Field>
+          <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#4B5563]">
+            <Checkbox
+              checked={d.mRewrite}
+              disabled={d.mBusy}
+              onCheckedChange={(c) => setD({ mRewrite: Boolean(c) })}
+            />
+            <span>自动更新其他文档的引用链接</span>
+          </label>
+        </ModalForm>
 
         <WikiHistoryDrawer
-          open={historyOpen}
-          pagePath={currentPage?.path ?? ""}
-          revisions={revisions}
-          loadingHistory={loadingHistory}
-          fromSha={fromSha}
-          toSha={toSha}
-          diff={diff}
-          diffError={diffError}
-          loadingDiff={loadingDiff}
-          rollingBack={rollingBack}
-          canWrite={canWritePage}
-          onOpenChange={setHistoryOpen}
-          onSelectFromSha={setFromSha}
-          onSelectToSha={setToSha}
+          open={d.hOpen}
+          pagePath={pg?.path ?? ""}
+          revisions={d.revisions}
+          loadingHistory={d.hLoading}
+          fromSha={d.fromSha}
+          toSha={d.toSha}
+          diff={d.diff}
+          diffError={d.diffError}
+          loadingDiff={d.loadingDiff}
+          rollingBack={d.rollingBack}
+          canWrite={canWrite}
+          onOpenChange={(hOpen) => setD({ hOpen })}
+          onSelectFromSha={(fromSha) => setD({ fromSha })}
+          onSelectToSha={(toSha) => setD({ toSha })}
           onRequestRollback={(rev) => {
-            if (canWritePage) setPendingRollbackRev(rev);
+            if (!canWrite) return;
+            const sha = rev.sha.slice(0, 8);
+            set({
+              confirm: {
+                title: `确认回滚至版本 ${sha}？`,
+                description: `将把 ${pg?.path ?? ""} 恢复为提交 ${sha}（${rev.message}）的内容，并生成一条新的 Git 提交记录。`,
+                cancelLabel: "取消",
+                confirmLabel: "确认回滚",
+                agentConfirm: `将页面 ${pg?.path ?? ""} 回滚至版本 ${sha}`,
+                onConfirm: () => void handleRollback(rev.sha),
+              },
+            });
           }}
         />
 
         <SourceChunkDrawer
           config={config}
           kbId={kb.id}
-          sourceId={chunkTarget?.sourceId ?? null}
+          sourceId={s.chunk?.sourceId ?? null}
           initialSource={
-            chunkTarget
-              ? (sources.find((s) => s.id === chunkTarget.sourceId) ?? null)
+            s.chunk
+              ? (s.sources.find((x) => x.id === s.chunk?.sourceId) ?? null)
               : null
           }
-          highlightLines={chunkTarget?.highlightLines}
-          onClose={() => setChunkTarget(null)}
+          highlightLines={s.chunk?.highlightLines}
+          onClose={() => set({ chunk: null })}
         />
 
-        <AlertDialog
-          open={pendingDiscardAction !== null}
-          onOpenChange={(open) => {
-            if (!open) setPendingDiscardAction(null);
-          }}
+        <AlertDlg.AlertDialog
+          open={s.confirm !== null}
+          onOpenChange={(o) => !o && set({ confirm: null })}
         >
-          <AlertDialogBackdrop />
-          <AlertDialogContent>
-            <AlertDialogTitle>放弃未保存的文档修改？</AlertDialogTitle>
-            <AlertDialogDescription>
-              当前正在编辑「{currentPage?.title ?? ""}
-              」，继续操作将丢失尚未提交的 Markdown 变更。
-            </AlertDialogDescription>
+          <AlertDlg.AlertDialogBackdrop />
+          <AlertDlg.AlertDialogContent>
+            <AlertDlg.AlertDialogTitle>
+              {s.confirm?.title ?? ""}
+            </AlertDlg.AlertDialogTitle>
+            <AlertDlg.AlertDialogDescription>
+              {s.confirm?.description ?? ""}
+            </AlertDlg.AlertDialogDescription>
             <div className="flex justify-end gap-2">
-              <AlertDialogClose>继续编辑</AlertDialogClose>
-              <AlertDialogClose
+              <AlertDlg.AlertDialogClose>
+                {s.confirm?.cancelLabel ?? "取消"}
+              </AlertDlg.AlertDialogClose>
+              <AlertDlg.AlertDialogClose
                 value="confirm"
                 destructive
+                data-agent-confirm={s.confirm?.agentConfirm}
                 onClick={() => {
-                  const action = pendingDiscardAction;
-                  setPendingDiscardAction(null);
-                  action?.();
+                  const fn = s.confirm?.onConfirm;
+                  set({ confirm: null });
+                  fn?.();
                 }}
               >
-                放弃修改
-              </AlertDialogClose>
+                {s.confirm?.confirmLabel ?? "确认"}
+              </AlertDlg.AlertDialogClose>
             </div>
-          </AlertDialogContent>
-        </AlertDialog>
-
-        <AlertDialog
-          open={confirmDeletePageOpen}
-          onOpenChange={setConfirmDeletePageOpen}
-        >
-          <AlertDialogBackdrop />
-          <AlertDialogContent>
-            <AlertDialogTitle>
-              确认删除页面「{currentPage?.path ?? ""}」？
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              将从「{kb.name}」移除 {currentPage?.path ?? ""}
-              ，并把删除变更提交至 Git 历史。
-            </AlertDialogDescription>
-            <div className="flex justify-end gap-2">
-              <AlertDialogClose>取消</AlertDialogClose>
-              <AlertDialogClose
-                value="confirm"
-                destructive
-                data-agent-confirm={`删除知识库 ${kb.name} 中的页面 ${currentPage?.path ?? ""}`}
-                onClick={() => {
-                  setConfirmDeletePageOpen(false);
-                  void handleDeletePage();
-                }}
-              >
-                永久删除页面
-              </AlertDialogClose>
-            </div>
-          </AlertDialogContent>
-        </AlertDialog>
-
-        <AlertDialog
-          open={pendingRollbackRev !== null}
-          onOpenChange={(open) => {
-            if (!open) setPendingRollbackRev(null);
-          }}
-        >
-          <AlertDialogBackdrop />
-          <AlertDialogContent>
-            <AlertDialogTitle>
-              确认回滚至版本 {pendingRollbackRev?.sha.slice(0, 8) ?? ""}？
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              将把 {currentPage?.path ?? ""} 恢复为提交{" "}
-              {pendingRollbackRev?.sha.slice(0, 8) ?? ""}（
-              {pendingRollbackRev?.message ?? ""}）的内容，并生成一条新的 Git
-              提交记录。
-            </AlertDialogDescription>
-            <div className="flex justify-end gap-2">
-              <AlertDialogClose>取消</AlertDialogClose>
-              <AlertDialogClose
-                value="confirm"
-                destructive
-                data-agent-confirm={`将页面 ${currentPage?.path ?? ""} 回滚至版本 ${pendingRollbackRev?.sha.slice(0, 8) ?? ""}`}
-                onClick={() => {
-                  const target = pendingRollbackRev;
-                  setPendingRollbackRev(null);
-                  if (target) void handleRollback(target.sha);
-                }}
-              >
-                确认回滚
-              </AlertDialogClose>
-            </div>
-          </AlertDialogContent>
-        </AlertDialog>
+          </AlertDlg.AlertDialogContent>
+        </AlertDlg.AlertDialog>
       </div>
     </PageShell>
   );

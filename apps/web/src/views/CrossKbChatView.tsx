@@ -19,29 +19,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDefaultLayout, usePanelRef } from "react-resizable-panels";
-import {
-  createChatShare,
-  deleteChatSession,
-  getChatEndpointConfig,
-  getChatSession,
-  getKbQaProfile,
-  importChatSessions,
-  listChatSessions,
-  listPages,
-  revokeChatShare,
-  updateChatSession,
-} from "@/api";
-import {
-  Conversation,
-  ConversationContent,
-  ConversationScrollButton,
-  PromptInput,
-  PromptInputButton,
-  PromptInputFooter,
-  PromptInputSubmit,
-  PromptInputTextarea,
-  PromptInputTools,
-} from "@/components/ai-elements";
+import * as api from "@/api";
+import * as Conv from "@/components/ai-elements/conversation";
+import * as PI from "@/components/ai-elements/prompt-input";
 import { PageShell } from "@/components/layout/PageShell";
 import { KbAdaptiveEmptyHero } from "@/components/qa/KbAdaptiveEmptyHero";
 import { KbAdaptiveHeaderBar } from "@/components/qa/KbAdaptiveHeaderBar";
@@ -51,54 +31,22 @@ import { QaCitationInspectorContext } from "@/components/qa/OkfInlineCitationTag
 import { QaMessageItem } from "@/components/qa/QaMessageItem";
 import { QaSessionSidebar } from "@/components/qa/QaSessionSidebar";
 import { QaShareView } from "@/components/qa/QaShareView";
-import {
-  buildBranchPath,
-  buildLegacyImportPayload,
-  clearLegacyLocalSessions,
-  detectLegacyLocalSessions,
-  extractAllToolHits,
-  extractCitations,
-  extractMeta,
-  extractSessionData,
-  formatConversationMarkdown,
-  type OkfChatUIMessage,
-} from "@/components/qa/qa-helpers";
+import * as qa from "@/components/qa/qa-helpers";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverContent,
-  PopoverDescription,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
+import * as Pop from "@/components/ui/popover";
+import * as R from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { usePermissions } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  ChatFeedback,
-  ChatMessage,
-  ChatSession,
-  EffectiveQaProfile,
-  KbCitation,
-  KbQaProfileResponse,
-  KnowledgeBase,
-  OkfPageSummary,
-  Workspace,
-} from "@/types";
+import type * as T from "@/types";
 
 interface CrossKbChatViewProps {
-  config: ApiConfig;
-  workspace: Workspace | null;
-  kbs: KnowledgeBase[];
+  config: T.ApiConfig;
+  workspace: T.Workspace | null;
+  kbs: T.KnowledgeBase[];
   lockedKbId?: string;
   requestedKbId?: string;
   requestedSessionId?: string;
@@ -116,386 +64,364 @@ interface CrossKbChatViewProps {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
+type InnerProps = Omit<
+  CrossKbChatViewProps,
+  "workspace" | "shareToken" | "onExitSharedView"
+> & { wsId: string; canShare: boolean; canCreateKb: boolean };
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
-function getViewportMode(): ViewportMode {
-  if (typeof window === "undefined") return "desktop";
-  if (window.innerWidth >= 1280) return "desktop";
-  if (window.innerWidth >= 960) return "tablet";
-  return "mobile";
-}
+const PANEL_IDS = ["qa-sessions", "qa-main"];
+const S = {
+  input:
+    "[&_[data-slot=input-group]]:rounded-[20px] [&_[data-slot=input-group]]:border-[#E2E5EB] [&_[data-slot=input-group]]:bg-white [&_[data-slot=input-group]]:shadow-[0_4px_20px_-6px_rgba(15,15,16,0.08)] [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-150 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_6px_24px_-6px_rgba(55,130,255,0.16),inset_0_0_0_1px_#3782FF]",
+  kbRow:
+    "flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[#374151] hover:bg-[#F5F7FA]",
+  tBtn: "size-7 rounded-full text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10]",
+  chipB:
+    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium bg-[#EBF2FF] text-[#1B5FD6]",
+  chipM:
+    "inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-[11px] font-medium bg-[#EBF2FF] text-[#1B5FD6]",
+  chipG:
+    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium bg-[#E6F9EE] text-[#007A33]",
+  xB: "cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]",
+  xG: "cursor-pointer text-[#007A33]/70 hover:text-[#007A33]",
+};
+const PROFILE_META = {
+  code: { Icon: Code2, tone: "text-[#256FE8]", title: "代码库问答策略" },
+  docs: { Icon: FileText, tone: "text-[#1F2937]", title: "业务文档问答策略" },
+  "cross-kb": { Icon: Layers, tone: "text-[#6B7280]", title: "跨库协同策略" },
+} as const;
+const STRAT_DEFS = [
+  [
+    "code",
+    "mermaid",
+    "附 Mermaid 架构图",
+    "附架构图 (Mermaid)",
+    "Mermaid",
+    "关闭附 Mermaid 图",
+    Network,
+    false,
+  ],
+  [
+    "docs",
+    "strict",
+    "严格引用合规模式",
+    "严格引用合规模式",
+    "严格引用",
+    "关闭严格引用",
+    null,
+    false,
+  ],
+  [
+    "docs",
+    "verified",
+    "优先已校验文档",
+    "仅优先已校验文档",
+    "优先已校验",
+    "关闭优先已校验",
+    ShieldCheck,
+    true,
+  ],
+  [
+    "cross-kb",
+    "compare",
+    "跨库对比视角",
+    "跨库对比视角",
+    "跨库对比",
+    "关闭跨库对比视角",
+    GitCompare,
+    false,
+  ],
+] as const;
+
+const getViewport = (): ViewportMode =>
+  typeof window === "undefined" || window.innerWidth >= 1280
+    ? "desktop"
+    : window.innerWidth >= 960
+      ? "tablet"
+      : "mobile";
 
 export function CrossKbChatView({
-  config,
   workspace,
-  kbs,
-  lockedKbId,
-  requestedKbId,
-  requestedSessionId,
   shareToken,
-  onSyncChatRoute,
   onExitSharedView,
-  onExpandToCrossKb,
-  onJumpToCitation,
-  onJumpToKbJobs,
-  onJumpToKbSources,
-  onOpenCreateKb,
-  onNotify,
+  ...rest
 }: CrossKbChatViewProps) {
   const wsId = workspace?.id ?? "ws-default";
   const { hasPermission } = usePermissions(wsId);
-  const canShare = hasPermission("page:write");
-  const canCreateKb = hasPermission("kb:create");
-
   if (shareToken) {
     return (
       <QaShareView
-        config={config}
+        config={rest.config}
         shareToken={shareToken}
         onBackToChat={() => onExitSharedView?.()}
-        onJumpToCitation={onJumpToCitation}
-        onNotify={onNotify}
+        onJumpToCitation={rest.onJumpToCitation}
+        onNotify={rest.onNotify}
       />
     );
   }
-
   return (
     <QaWorkbenchInner
-      config={config}
+      {...rest}
       wsId={wsId}
-      kbs={kbs}
-      lockedKbId={lockedKbId}
-      requestedKbId={lockedKbId ?? requestedKbId}
-      requestedSessionId={requestedSessionId}
-      canShare={canShare}
-      canCreateKb={canCreateKb}
-      onSyncChatRoute={onSyncChatRoute}
-      onExpandToCrossKb={onExpandToCrossKb}
-      onJumpToCitation={onJumpToCitation}
-      onJumpToKbJobs={onJumpToKbJobs}
-      onJumpToKbSources={onJumpToKbSources}
-      onOpenCreateKb={onOpenCreateKb}
-      onNotify={onNotify}
+      requestedKbId={rest.lockedKbId ?? rest.requestedKbId}
+      canShare={hasPermission("page:write")}
+      canCreateKb={hasPermission("kb:create")}
     />
   );
 }
 
-interface QaWorkbenchInnerProps {
-  config: ApiConfig;
-  wsId: string;
-  kbs: KnowledgeBase[];
-  lockedKbId?: string;
-  requestedKbId?: string;
-  requestedSessionId?: string;
-  canShare: boolean;
-  canCreateKb: boolean;
-  onSyncChatRoute?: (
-    next: { kbId?: string; sessionId?: string },
-    replace?: boolean,
-  ) => void;
-  onExpandToCrossKb?: (kbId: string) => void;
-  onJumpToCitation: (kbId: string, page: string, section?: string) => void;
-  onJumpToKbJobs?: (kbId: string, feedbackId?: string) => void;
-  onJumpToKbSources?: (kbId: string) => void;
-  onOpenCreateKb?: () => void;
-  onNotify: (message: string, tone?: "info" | "success" | "error") => void;
-}
-
-const STABLE_PANEL_IDS = ["qa-sessions", "qa-main"];
-
-function QaWorkbenchInner({
-  config,
-  wsId,
-  kbs,
-  lockedKbId,
-  requestedKbId,
-  requestedSessionId,
-  canShare,
-  canCreateKb,
-  onSyncChatRoute,
-  onExpandToCrossKb,
-  onJumpToCitation,
-  onJumpToKbJobs,
-  onJumpToKbSources,
-  onOpenCreateKb,
-  onNotify,
-}: QaWorkbenchInnerProps) {
-  const [viewport, setViewport] = useState<ViewportMode>(getViewportMode);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(
+function QaWorkbenchInner(p: InnerProps) {
+  const {
+    config,
+    wsId,
+    kbs,
+    lockedKbId,
+    requestedKbId,
+    requestedSessionId,
+    onSyncChatRoute,
+    onNotify,
+  } = p;
+  const [viewport, setViewport] = useState(getViewport);
+  const [sessions, setSessions] = useState<T.ChatSession[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(
     requestedSessionId ?? null,
   );
-  const [chatInstanceKey, setChatInstanceKey] = useState(
+  const [chatKey, setChatKey] = useState(
     () => requestedSessionId ?? `draft-${Date.now()}`,
   );
-  const [serverMessages, setServerMessages] = useState<ChatMessage[]>([]);
-  const [branchSelection, setBranchSelection] = useState<
-    Record<string, number>
-  >({});
-
-  const [allKbsSelected, setAllKbsSelected] = useState(
-    lockedKbId ? false : !requestedKbId,
-  );
-  const [selectedKbIds, setSelectedKbIds] = useState<string[]>(
-    lockedKbId ? [lockedKbId] : requestedKbId ? [requestedKbId] : [],
-  );
-
-  const [singleKbProfile, setSingleKbProfile] =
-    useState<KbQaProfileResponse | null>(null);
-  const [singleKbPages, setSingleKbPages] = useState<OkfPageSummary[]>([]);
-
-  const [pathHints, setPathHints] = useState<string[]>([]);
-  const [pathHintDraft, setPathHintDraft] = useState("");
-  const [includeMermaid, setIncludeMermaid] = useState(false);
-  const [strictCitation, setStrictCitation] = useState(false);
-  const [verifiedOnly, setVerifiedOnly] = useState(false);
-  const [compareMode, setCompareMode] = useState(false);
-
-  const [input, setInput] = useState("");
-  const [mentionOpen, setMentionOpen] = useState(false);
-  const [sessionsSheetOpen, setSessionsSheetOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectedMessageId, setInspectedMessageId] = useState<string | null>(
-    null,
-  );
-  const [inspectedIndex, setInspectedIndex] = useState(0);
-
+  const [serverMsgs, setServerMsgs] = useState<T.ChatMessage[]>([]);
+  const [branches, setBranches] = useState<Record<string, number>>({});
+  const [scope, setScope] = useState({
+    all: lockedKbId ? false : !requestedKbId,
+    ids: lockedKbId ? [lockedKbId] : requestedKbId ? [requestedKbId] : [],
+  });
+  const [kbCtx, setKbCtx] = useState<{
+    profile: T.KbQaProfileResponse | null;
+    pages: T.OkfPageSummary[];
+  }>({ profile: null, pages: [] });
+  const [strat, setStrat] = useState({
+    hints: [] as string[],
+    draft: "",
+    mermaid: false,
+    strict: false,
+    verified: false,
+    compare: false,
+  });
+  const [ui, setUi] = useState({
+    search: "",
+    debounced: "",
+    input: "",
+    mention: false,
+    sheet: false,
+    collapsed: false,
+    inspector: false,
+    inspectedMsgId: null as string | null,
+    inspectedIdx: 0,
+    importing: false,
+    loading: false,
+  });
   const [legacyCount, setLegacyCount] = useState(
-    () => detectLegacyLocalSessions(wsId).length,
+    () => qa.detectLegacyLocalSessions(wsId).length,
   );
-  const [importingLegacy, setImportingLegacy] = useState(false);
 
-  const sidebarPanelRef = usePanelRef();
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const pendingParentMessageIdRef = useRef<string | null | undefined>(
-    undefined,
+  const patchUi = useCallback(
+    (n: Partial<typeof ui>) => setUi((s) => ({ ...s, ...n })),
+    [],
   );
-  const skipNextDetailLoadRef = useRef(false);
-  const lastAppliedRouteKbRef = useRef<string | undefined>(requestedKbId);
+  const patchStrat = (n: Partial<typeof strat>) =>
+    setStrat((s) => ({ ...s, ...n }));
+  const patchSession = (id: string, u: Partial<T.ChatSession>) =>
+    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, ...u } : s)));
+
+  const sidebarRef = usePanelRef();
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingParentRef = useRef<string | null | undefined>(undefined);
+  const skipDetailRef = useRef(false);
+  const lastRouteKbRef = useRef(requestedKbId);
+  const keyFnRef = useRef<(e: KeyboardEvent) => void>(() => {});
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "okf_kb_qa_layout_v2",
-    panelIds: STABLE_PANEL_IDS,
+    panelIds: PANEL_IDS,
   });
+  const syncRoute = useCallback(
+    (kbId: string | undefined, sid: string | undefined, replace = false) =>
+      onSyncChatRoute?.({ kbId, sessionId: sid }, replace),
+    [onSyncChatRoute],
+  );
+  const runAction = async <V,>(
+    fn: () => Promise<V>,
+    err: string,
+  ): Promise<V | null> => {
+    try {
+      return await fn();
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : err, "error");
+      return null;
+    }
+  };
+  const runVoid = async (fn: () => Promise<void>, err: string) => {
+    await runAction(fn, err);
+  };
 
   useEffect(() => {
-    const onResize = () => setViewport(getViewportMode());
+    const onResize = () => setViewport(getViewport());
+    const onKey = (e: KeyboardEvent) => keyFnRef.current(e);
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("keydown", onKey);
+    };
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDebouncedQuery(searchQuery.trim());
-    }, 220);
-    return () => window.clearTimeout(timer);
-  }, [searchQuery]);
+    const t = window.setTimeout(
+      () => patchUi({ debounced: ui.search.trim() }),
+      220,
+    );
+    return () => window.clearTimeout(t);
+  }, [ui.search, patchUi]);
 
   useEffect(() => {
-    if (lockedKbId) {
-      setAllKbsSelected(false);
-      setSelectedKbIds([lockedKbId]);
+    if (lockedKbId) setScope({ all: false, ids: [lockedKbId] });
+    else if (requestedKbId && requestedKbId !== lastRouteKbRef.current) {
+      lastRouteKbRef.current = requestedKbId;
+      setScope({ all: false, ids: [requestedKbId] });
+    }
+    if (requestedSessionId && requestedSessionId !== sessionId) {
+      setSessionId(requestedSessionId);
+      setChatKey(requestedSessionId);
+    }
+  }, [lockedKbId, requestedKbId, requestedSessionId, sessionId]);
+
+  const effectiveAll = lockedKbId ? false : scope.all;
+  const effectiveIds = lockedKbId ? [lockedKbId] : scope.ids;
+  const selectedKbs =
+    effectiveAll || !effectiveIds.length
+      ? kbs
+      : kbs.filter((kb) => effectiveIds.includes(kb.id));
+  const effectiveKbIds = lockedKbId
+    ? [lockedKbId]
+    : selectedKbs.map((kb) => kb.id);
+  const singleKbId = lockedKbId
+    ? lockedKbId
+    : !effectiveAll && effectiveIds.length === 1
+      ? (effectiveIds[0] ?? null)
+      : effectiveAll && kbs.length === 1
+        ? (kbs[0]?.id ?? null)
+        : null;
+  const singleKb = singleKbId
+    ? (kbs.find((k) => k.id === singleKbId) ?? null)
+    : null;
+  const activeProfile: T.EffectiveQaProfile =
+    singleKbId && kbCtx.profile?.kbId === singleKbId
+      ? kbCtx.profile.effectiveProfile
+      : singleKb?.mode === "code"
+        ? "code"
+        : singleKb?.mode === "docs"
+          ? "docs"
+          : "cross-kb";
+
+  useEffect(() => {
+    if (!singleKbId) {
+      setKbCtx({ profile: null, pages: [] });
       return;
     }
-    if (requestedKbId && requestedKbId !== lastAppliedRouteKbRef.current) {
-      lastAppliedRouteKbRef.current = requestedKbId;
-      setAllKbsSelected(false);
-      setSelectedKbIds([requestedKbId]);
-    }
-  }, [lockedKbId, requestedKbId]);
-
-  useEffect(() => {
-    if (requestedSessionId && requestedSessionId !== activeSessionId) {
-      setActiveSessionId(requestedSessionId);
-      setChatInstanceKey(requestedSessionId);
-    }
-  }, [requestedSessionId, activeSessionId]);
-
-  const effectiveAllKbs = lockedKbId ? false : allKbsSelected;
-  const effectiveSelectedIds = useMemo(
-    () => (lockedKbId ? [lockedKbId] : selectedKbIds),
-    [lockedKbId, selectedKbIds],
-  );
-
-  const effectiveKbIds = useMemo(() => {
-    if (lockedKbId) return [lockedKbId];
-    if (effectiveAllKbs || effectiveSelectedIds.length === 0) {
-      return kbs.map((kb) => kb.id);
-    }
-    return effectiveSelectedIds.filter((id) => kbs.some((kb) => kb.id === id));
-  }, [lockedKbId, effectiveAllKbs, effectiveSelectedIds, kbs]);
-
-  const selectedKbs = useMemo(
-    () =>
-      effectiveAllKbs || effectiveSelectedIds.length === 0
-        ? kbs
-        : kbs.filter((kb) => effectiveSelectedIds.includes(kb.id)),
-    [effectiveAllKbs, effectiveSelectedIds, kbs],
-  );
-
-  const singleSelectedKbId = useMemo(() => {
-    if (lockedKbId) return lockedKbId;
-    if (!effectiveAllKbs && effectiveSelectedIds.length === 1) {
-      return effectiveSelectedIds[0] ?? null;
-    }
-    if (effectiveAllKbs && kbs.length === 1) {
-      return kbs[0]?.id ?? null;
-    }
-    return null;
-  }, [lockedKbId, effectiveAllKbs, effectiveSelectedIds, kbs]);
-
-  const singleSelectedKb = useMemo(
-    () =>
-      singleSelectedKbId
-        ? (kbs.find((item) => item.id === singleSelectedKbId) ?? null)
-        : null,
-    [kbs, singleSelectedKbId],
-  );
-
-  const activeProfile: EffectiveQaProfile = useMemo(() => {
-    if (singleSelectedKbId && singleKbProfile?.kbId === singleSelectedKbId) {
-      return singleKbProfile.effectiveProfile;
-    }
-    if (singleSelectedKb) {
-      if (singleSelectedKb.mode === "code") return "code";
-      if (singleSelectedKb.mode === "docs") return "docs";
-    }
-    return "cross-kb";
-  }, [singleSelectedKbId, singleKbProfile, singleSelectedKb]);
-
-  useEffect(() => {
-    if (!singleSelectedKbId) {
-      setSingleKbProfile(null);
-      setSingleKbPages([]);
-      return;
-    }
-    let cancelled = false;
-    getKbQaProfile(config, singleSelectedKbId)
-      .then((profile) => {
-        if (cancelled) return;
-        setSingleKbProfile(profile);
-        if (profile.qaConfig.defaultStrictCitation !== undefined) {
-          setStrictCitation(profile.qaConfig.defaultStrictCitation);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setSingleKbProfile(null);
-      });
-
-    listPages(config, singleSelectedKbId)
-      .then((pages) => {
-        if (!cancelled) setSingleKbPages(pages);
-      })
-      .catch(() => {
-        if (!cancelled) setSingleKbPages([]);
-      });
-
+    let off = false;
+    void Promise.allSettled([
+      api.getKbQaProfile(config, singleKbId),
+      api.listPages(config, singleKbId),
+    ]).then(([pr, pg]) => {
+      if (off) return;
+      const profile = pr.status === "fulfilled" ? pr.value : null;
+      setKbCtx({ profile, pages: pg.status === "fulfilled" ? pg.value : [] });
+      if (profile?.qaConfig.defaultStrictCitation !== undefined) {
+        setStrat((s) => ({
+          ...s,
+          strict: profile.qaConfig.defaultStrictCitation ?? s.strict,
+        }));
+      }
+    });
     return () => {
-      cancelled = true;
+      off = true;
     };
-  }, [config, singleSelectedKbId]);
+  }, [config, singleKbId]);
 
-  const loadSessionsList = useCallback(async () => {
-    setSessionsLoading(true);
+  const loadSessions = useCallback(async () => {
+    patchUi({ loading: true });
     try {
-      const res = await listChatSessions(config, wsId, {
-        q: debouncedQuery || undefined,
+      const res = await api.listChatSessions(config, wsId, {
+        q: ui.debounced || undefined,
         kbId: lockedKbId,
         pageSize: 50,
       });
       setSessions(res.sessions);
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "加载历史会话失败",
-        "error",
-      );
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : "加载历史会话失败", "error");
     } finally {
-      setSessionsLoading(false);
+      patchUi({ loading: false });
     }
-  }, [config, wsId, debouncedQuery, lockedKbId, onNotify]);
+  }, [config, wsId, ui.debounced, lockedKbId, onNotify, patchUi]);
 
   useEffect(() => {
-    void loadSessionsList();
-  }, [loadSessionsList]);
-
+    void loadSessions();
+  }, [loadSessions]);
   useEffect(() => {
-    setLegacyCount(detectLegacyLocalSessions(wsId).length);
+    setLegacyCount(qa.detectLegacyLocalSessions(wsId).length);
   }, [wsId]);
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId],
-  );
+  const activeSession = sessions.find((s) => s.id === sessionId) ?? null;
 
-  const requestBodyRef = useRef<Record<string, unknown>>({});
-  requestBodyRef.current = {
+  const reqBodyRef = useRef<Record<string, unknown>>({});
+  reqBodyRef.current = {
     workspaceId: wsId,
-    ...(activeSessionId ? { sessionId: activeSessionId } : {}),
-    ...(pendingParentMessageIdRef.current !== undefined
-      ? { parentMessageId: pendingParentMessageIdRef.current }
+    ...(sessionId ? { sessionId } : {}),
+    ...(pendingParentRef.current !== undefined
+      ? { parentMessageId: pendingParentRef.current }
       : {}),
     kbIds: effectiveKbIds,
     ...(effectiveKbIds.length === 1 ? { kbId: effectiveKbIds[0] } : {}),
     ...(activeProfile === "code"
       ? {
-          includeMermaid,
-          ...(pathHints.length > 0 ? { pathHints } : {}),
+          includeMermaid: strat.mermaid,
+          ...(strat.hints.length > 0 ? { pathHints: strat.hints } : {}),
         }
-      : {}),
-    ...(activeProfile === "docs"
-      ? {
-          strictCitation,
-          verifiedOnly,
-        }
-      : {}),
-    ...(activeProfile === "cross-kb"
-      ? {
-          compareMode,
-        }
-      : {}),
+      : activeProfile === "docs"
+        ? { strictCitation: strat.strict, verifiedOnly: strat.verified }
+        : { compareMode: strat.compare }),
   };
 
   const configRef = useRef(config);
   configRef.current = config;
-
-  const chatApiUrl = useMemo(() => getChatEndpointConfig(config).api, [config]);
-
+  const chatApiUrl = useMemo(
+    () => api.getChatEndpointConfig(config).api,
+    [config],
+  );
   const transport = useMemo(
     () =>
-      new DefaultChatTransport<OkfChatUIMessage>({
+      new DefaultChatTransport<qa.OkfChatUIMessage>({
         api: chatApiUrl,
         credentials: "include",
-        headers: () => getChatEndpointConfig(configRef.current).headers,
-        body: () => requestBodyRef.current,
+        headers: () => api.getChatEndpointConfig(configRef.current).headers,
+        body: () => reqBodyRef.current,
       }),
     [chatApiUrl],
   );
 
-  const hydrateSessionDetail = useCallback(
-    async (sessionId: string, syncScope: boolean) => {
+  const hydrateSession = useCallback(
+    async (sid: string, syncScope: boolean) => {
       try {
-        const detail = await getChatSession(config, sessionId);
-        setServerMessages(detail.messages);
+        const detail = await api.getChatSession(config, sid);
+        setServerMsgs(detail.messages);
         if (syncScope) {
-          if (detail.session.kbIds.length === 0) {
-            setAllKbsSelected(true);
-            setSelectedKbIds([]);
-          } else {
-            setAllKbsSelected(false);
-            setSelectedKbIds(detail.session.kbIds);
-          }
+          const empty = detail.session.kbIds.length === 0;
+          setScope({ all: empty, ids: empty ? [] : detail.session.kbIds });
         }
         return detail;
-      } catch (err) {
-        onNotify(
-          err instanceof Error ? err.message : "加载会话消息失败",
-          "error",
-        );
+      } catch (e) {
+        onNotify(e instanceof Error ? e.message : "加载会话消息失败", "error");
         return null;
       }
     },
@@ -503,35 +429,31 @@ function QaWorkbenchInner({
   );
 
   const { messages, status, error, sendMessage, stop, setMessages } =
-    useChat<OkfChatUIMessage>({
-      id: chatInstanceKey,
+    useChat<qa.OkfChatUIMessage>({
+      id: chatKey,
       transport,
       onFinish: async ({ message }) => {
-        pendingParentMessageIdRef.current = undefined;
-        const sessionData = extractSessionData(message);
-        const resolvedSessionId = sessionData?.sessionId ?? activeSessionId;
-        if (resolvedSessionId) {
-          if (resolvedSessionId !== activeSessionId) {
-            skipNextDetailLoadRef.current = true;
-            setActiveSessionId(resolvedSessionId);
-            onSyncChatRoute?.(
-              {
-                kbId: singleSelectedKbId ?? undefined,
-                sessionId: resolvedSessionId,
-              },
-              true,
+        pendingParentRef.current = undefined;
+        const resolvedId =
+          qa.extractSessionData(message)?.sessionId ?? sessionId;
+        if (resolvedId) {
+          if (resolvedId !== sessionId) {
+            skipDetailRef.current = true;
+            setSessionId(resolvedId);
+            syncRoute(singleKbId ?? undefined, resolvedId, true);
+          }
+          const detail = await hydrateSession(resolvedId, false);
+          if (detail)
+            setMessages(
+              qa
+                .buildBranchPath(detail.messages, branches)
+                .map((n) => n.uiMessage),
             );
-          }
-          const detail = await hydrateSessionDetail(resolvedSessionId, false);
-          if (detail) {
-            const nextPath = buildBranchPath(detail.messages, branchSelection);
-            setMessages(nextPath.map((node) => node.uiMessage));
-          }
         }
-        void loadSessionsList();
+        void loadSessions();
       },
       onError: (err) => {
-        pendingParentMessageIdRef.current = undefined;
+        pendingParentRef.current = undefined;
         onNotify(err.message || "智能问答请求失败", "error");
       },
     });
@@ -539,629 +461,709 @@ function QaWorkbenchInner({
   const isBusy = status === "submitted" || status === "streaming";
 
   useEffect(() => {
-    if (!isBusy || activeSessionId) return;
-    const latestAssistant = [...messages]
-      .reverse()
-      .find((m) => m.role === "assistant");
-    if (!latestAssistant) return;
-    const sessionData = extractSessionData(latestAssistant);
-    if (!sessionData?.sessionId) return;
-    skipNextDetailLoadRef.current = true;
-    setActiveSessionId(sessionData.sessionId);
-    onSyncChatRoute?.(
-      {
-        kbId: singleSelectedKbId ?? undefined,
-        sessionId: sessionData.sessionId,
-      },
-      true,
-    );
-  }, [isBusy, activeSessionId, messages, onSyncChatRoute, singleSelectedKbId]);
+    if (!isBusy || sessionId) return;
+    const latest = messages.findLast((m) => m.role === "assistant");
+    const sid = latest ? qa.extractSessionData(latest)?.sessionId : null;
+    if (!sid) return;
+    skipDetailRef.current = true;
+    setSessionId(sid);
+    syncRoute(singleKbId ?? undefined, sid, true);
+  }, [isBusy, sessionId, messages, syncRoute, singleKbId]);
 
   useEffect(() => {
-    if (!activeSessionId) {
-      setServerMessages([]);
-      setBranchSelection({});
+    if (!sessionId) {
+      setServerMsgs([]);
+      setBranches({});
       return;
     }
-    if (skipNextDetailLoadRef.current) {
-      skipNextDetailLoadRef.current = false;
+    if (skipDetailRef.current) {
+      skipDetailRef.current = false;
       return;
     }
-    let cancelled = false;
-    void hydrateSessionDetail(
-      activeSessionId,
-      !lockedKbId && !requestedKbId,
-    ).then((detail) => {
-      if (cancelled || !detail) return;
-      const nextSelection: Record<string, number> = {};
-      setBranchSelection(nextSelection);
-      const path = buildBranchPath(detail.messages, nextSelection);
-      setMessages(path.map((node) => node.uiMessage));
-    });
+    let off = false;
+    void hydrateSession(sessionId, !lockedKbId && !requestedKbId).then(
+      (detail) => {
+        if (off || !detail) return;
+        setBranches({});
+        setMessages(
+          qa.buildBranchPath(detail.messages, {}).map((n) => n.uiMessage),
+        );
+      },
+    );
     return () => {
-      cancelled = true;
+      off = true;
     };
-  }, [
-    activeSessionId,
-    hydrateSessionDetail,
-    lockedKbId,
-    requestedKbId,
-    setMessages,
-  ]);
+  }, [sessionId, hydrateSession, lockedKbId, requestedKbId, setMessages]);
 
   const branchNodes = useMemo(
-    () => buildBranchPath(serverMessages, branchSelection),
-    [serverMessages, branchSelection],
+    () => qa.buildBranchPath(serverMsgs, branches),
+    [serverMsgs, branches],
   );
-
-  const branchByMessageId = useMemo(
-    () => new Map(branchNodes.map((node) => [node.message.id, node])),
+  const branchByMsgId = useMemo(
+    () => new Map(branchNodes.map((n) => [n.message.id, n])),
     [branchNodes],
   );
+  const lastAssistant =
+    messages.findLast((m) => m.role === "assistant") ?? null;
+  const inspectedMsg =
+    (ui.inspectedMsgId
+      ? messages.find((m) => m.id === ui.inspectedMsgId)
+      : null) ?? lastAssistant;
+  const inspectedCites = inspectedMsg ? qa.extractCitations(inspectedMsg) : [];
+  const inspectedHits = inspectedMsg ? qa.extractAllToolHits(inspectedMsg) : [];
+  const inspectedMeta = inspectedMsg ? qa.extractMeta(inspectedMsg) : null;
+  const latestCiteCount = lastAssistant
+    ? qa.extractCitations(lastAssistant).length
+    : 0;
 
-  const lastAssistantId = useMemo(
-    () =>
-      [...messages].reverse().find((m) => m.role === "assistant")?.id ?? null,
-    [messages],
-  );
-
-  const inspectedMessage = useMemo(() => {
-    if (inspectedMessageId) {
-      return messages.find((m) => m.id === inspectedMessageId) ?? null;
-    }
-    return [...messages].reverse().find((m) => m.role === "assistant") ?? null;
-  }, [messages, inspectedMessageId]);
-
-  const inspectedCitations = useMemo(
-    () => (inspectedMessage ? extractCitations(inspectedMessage) : []),
-    [inspectedMessage],
-  );
-
-  const inspectedHits = useMemo(
-    () => (inspectedMessage ? extractAllToolHits(inspectedMessage) : []),
-    [inspectedMessage],
-  );
-
-  const inspectedMeta = useMemo(
-    () => (inspectedMessage ? extractMeta(inspectedMessage) : null),
-    [inspectedMessage],
-  );
-
-  const totalLatestCitations = useMemo(() => {
-    const lastAssistant = [...messages]
-      .reverse()
-      .find((m) => m.role === "assistant");
-    return lastAssistant ? extractCitations(lastAssistant).length : 0;
-  }, [messages]);
-
-  const handleToggleSidebar = useCallback(() => {
-    const panel = sidebarPanelRef.current;
-    if (!panel) return;
-    if (panel.isCollapsed()) {
-      panel.expand();
-      setSidebarCollapsed(false);
-    } else {
-      panel.collapse();
-      setSidebarCollapsed(true);
-    }
-  }, [sidebarPanelRef]);
-
-  const handleNewSession = useCallback(() => {
+  const newSession = () => {
     if (isBusy) return;
-    setActiveSessionId(null);
-    setChatInstanceKey(`draft-${Date.now()}`);
-    setServerMessages([]);
-    setBranchSelection({});
+    setSessionId(null);
+    setChatKey(`draft-${Date.now()}`);
+    setServerMsgs([]);
+    setBranches({});
     setMessages([]);
-    setInput("");
-    setInspectedMessageId(null);
-    setInspectedIndex(0);
-    onSyncChatRoute?.(
-      { kbId: singleSelectedKbId ?? undefined, sessionId: undefined },
-      false,
-    );
-    setSessionsSheetOpen(false);
-  }, [isBusy, onSyncChatRoute, setMessages, singleSelectedKbId]);
+    patchUi({ input: "", inspectedMsgId: null, inspectedIdx: 0, sheet: false });
+    syncRoute(singleKbId ?? undefined, undefined, false);
+  };
 
-  const handleSelectSession = useCallback(
-    (session: ChatSession) => {
-      if (isBusy) return;
-      setActiveSessionId(session.id);
-      setChatInstanceKey(session.id);
-      setInspectedMessageId(null);
-      setInspectedIndex(0);
-      setSessionsSheetOpen(false);
-      onSyncChatRoute?.(
-        {
-          kbId: session.kbIds.length === 1 ? session.kbIds[0] : undefined,
-          sessionId: session.id,
-        },
-        false,
-      );
-    },
-    [isBusy, onSyncChatRoute],
-  );
-
-  const handleSelectBranch = useCallback(
-    (branchKey: string, nextIndex: number) => {
-      if (isBusy) return;
-      const nextSelection = { ...branchSelection, [branchKey]: nextIndex };
-      setBranchSelection(nextSelection);
-      const path = buildBranchPath(serverMessages, nextSelection);
-      setMessages(path.map((node) => node.uiMessage));
-    },
-    [isBusy, branchSelection, serverMessages, setMessages],
-  );
-
-  const handleSubmitText = useCallback(
-    (rawText: string) => {
-      const trimmed = rawText.trim();
-      if (!trimmed || isBusy) return;
-      if (kbs.length === 0) {
-        onNotify("当前项目暂无知识库，请先创建并编译知识库", "error");
-        return;
-      }
-      pendingParentMessageIdRef.current =
-        branchNodes[branchNodes.length - 1]?.message.id ?? undefined;
-      setInput("");
-      setMentionOpen(false);
-      void sendMessage({ text: trimmed });
-    },
-    [isBusy, kbs.length, onNotify, branchNodes, sendMessage],
-  );
-
-  const handleEditAndBranch = useCallback(
-    (parentMessageId: string | null, editedText: string) => {
-      if (!editedText.trim() || isBusy) return;
-      const prefix: OkfChatUIMessage[] = [];
-      if (parentMessageId) {
-        for (const node of branchNodes) {
-          prefix.push(node.uiMessage);
-          if (node.message.id === parentMessageId) break;
-        }
-      }
-      setMessages(prefix);
-      pendingParentMessageIdRef.current = parentMessageId;
-      void sendMessage({ text: editedText.trim() });
-    },
-    [isBusy, branchNodes, setMessages, sendMessage],
-  );
-
-  const handleRegenerateForAssistant = useCallback(
-    (assistantIndex: number) => {
-      if (isBusy) return;
-      let userIndex = -1;
-      for (let i = assistantIndex - 1; i >= 0; i -= 1) {
-        if (messages[i]?.role === "user") {
-          userIndex = i;
-          break;
-        }
-      }
-      if (userIndex < 0) return;
-      const userUiMsg = messages[userIndex];
-      if (!userUiMsg) return;
-      const userServerMsg = branchByMessageId.get(userUiMsg.id)?.message;
-      const userText = userUiMsg.parts
-        .filter((p) => p.type === "text")
-        .map((p) => p.text)
-        .join("")
-        .trim();
-      if (!userText) return;
-      handleEditAndBranch(userServerMsg?.parentMessageId ?? null, userText);
-    },
-    [isBusy, messages, branchByMessageId, handleEditAndBranch],
-  );
-
-  const handleInspectCitation = useCallback(
-    (messageId: string, citations: KbCitation[], target: KbCitation) => {
-      const idx = citations.findIndex(
-        (c) => c.ref === target.ref && c.kbId === target.kbId,
-      );
-      setInspectedMessageId(messageId);
-      setInspectedIndex(idx >= 0 ? idx : 0);
-      setInspectorOpen(true);
-    },
-    [],
-  );
-
-  const handleTogglePin = async (session: ChatSession) => {
-    try {
-      const updated = await updateChatSession(config, session.id, {
-        pinned: !session.pinned,
+  keyFnRef.current = (e) => {
+    const t = e.target as HTMLElement | null;
+    const editable =
+      /^(INPUT|TEXTAREA)$/.test(t?.tagName ?? "") ||
+      Boolean(t?.isContentEditable);
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      newSession();
+    } else if ((e.metaKey || e.ctrlKey) && e.key === "/") {
+      e.preventDefault();
+      textareaRef.current?.focus();
+    } else if (e.key === "Escape") {
+      if (ui.mention) patchUi({ mention: false });
+      else if (isBusy) void stop();
+      else if (ui.inspector) patchUi({ inspector: false });
+    } else if (
+      !editable &&
+      ui.inspector &&
+      inspectedCites.length > 1 &&
+      (e.key === "[" || e.key === "]")
+    ) {
+      e.preventDefault();
+      const len = inspectedCites.length;
+      patchUi({
+        inspectedIdx: (ui.inspectedIdx + (e.key === "]" ? 1 : len - 1)) % len,
       });
-      setSessions((prev) =>
-        prev.map((item) => (item.id === updated.id ? updated : item)),
-      );
-      onNotify(updated.pinned ? "已置顶该会话" : "已取消置顶", "success");
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "更新置顶状态失败",
-        "error",
-      );
     }
   };
 
-  const handleRenameSession = async (session: ChatSession, title: string) => {
-    try {
-      const updated = await updateChatSession(config, session.id, { title });
-      setSessions((prev) =>
-        prev.map((item) => (item.id === updated.id ? updated : item)),
-      );
-      onNotify("已重命名会话", "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "重命名失败", "error");
+  const sendText = (
+    raw: string,
+    parentId?: string | null,
+    branchFromParent = false,
+  ) => {
+    const text = raw.trim();
+    if (!text || isBusy) return;
+    if (!branchFromParent && !kbs.length) {
+      onNotify("当前项目暂无知识库，请先创建并编译知识库", "error");
+      return;
     }
+    if (branchFromParent) {
+      const prefix: qa.OkfChatUIMessage[] = [];
+      if (parentId)
+        for (const n of branchNodes) {
+          prefix.push(n.uiMessage);
+          if (n.message.id === parentId) break;
+        }
+      setMessages(prefix);
+      pendingParentRef.current = parentId ?? null;
+    } else {
+      pendingParentRef.current = branchNodes.at(-1)?.message.id ?? undefined;
+      patchUi({ input: "", mention: false });
+    }
+    void sendMessage({ text });
   };
 
-  const handleDeleteSession = async (session: ChatSession) => {
-    try {
-      await deleteChatSession(config, session.id);
-      setSessions((prev) => prev.filter((item) => item.id !== session.id));
-      if (activeSessionId === session.id) {
-        handleNewSession();
-      }
-      onNotify("已删除会话", "info");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "删除会话失败", "error");
-    }
+  const regenerateAt = (idx: number) => {
+    if (isBusy) return;
+    const u = messages.slice(0, idx).findLast((m) => m.role === "user");
+    const text = u?.parts
+      .filter((pt) => pt.type === "text")
+      .map((pt) => pt.text)
+      .join("")
+      .trim();
+    if (u && text)
+      sendText(
+        text,
+        branchByMsgId.get(u.id)?.message.parentMessageId ?? null,
+        true,
+      );
   };
 
-  const handleImportLegacy = async () => {
-    const legacy = detectLegacyLocalSessions(wsId);
-    if (legacy.length === 0) return;
-    setImportingLegacy(true);
-    try {
-      const payload = buildLegacyImportPayload(legacy);
-      if (payload.sessions.length === 0) {
-        clearLegacyLocalSessions(wsId);
-        setLegacyCount(0);
-        return;
-      }
-      const res = await importChatSessions(config, wsId, payload);
-      clearLegacyLocalSessions(wsId);
-      setLegacyCount(0);
-      await loadSessionsList();
-      onNotify(`已成功导入 ${res.importedCount} 条历史会话至服务端`, "success");
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "导入本地历史会话失败",
-        "error",
+  const toggleKb = (kbId: string, checked: boolean) =>
+    setScope((prev) => {
+      const base = prev.all ? [] : prev.ids;
+      const next = checked
+        ? base.includes(kbId)
+          ? base
+          : [...base, kbId]
+        : base.filter((id) => id !== kbId);
+      const empty = !next.length;
+      syncRoute(
+        empty || next.length !== 1 ? undefined : next[0],
+        sessionId ?? undefined,
+        true,
       );
-    } finally {
-      setImportingLegacy(false);
-    }
+      return { all: empty, ids: next };
+    });
+
+  const addPathHint = () => {
+    const t = strat.draft.trim();
+    if (t)
+      patchStrat({
+        hints: strat.hints.includes(t) ? strat.hints : [...strat.hints, t],
+        draft: "",
+      });
   };
 
-  const handleCreateShare = async (): Promise<string | null> => {
-    if (!activeSessionId) return null;
-    try {
-      const res = await createChatShare(config, activeSessionId, {});
-      setSessions((prev) =>
-        prev.map((item) =>
-          item.id === activeSessionId
-            ? {
-                ...item,
-                shareToken: res.shareToken,
-                shareExpiresAt: res.shareExpiresAt,
-              }
-            : item,
-        ),
-      );
-      onNotify("已生成只读分享链接并复制到剪贴板", "success");
-      return res.shareToken;
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "生成分享链接失败",
-        "error",
-      );
-      return null;
-    }
+  const appendMention = (token: string) => {
+    setUi((s) => ({
+      ...s,
+      input: `${s.input.endsWith("@") ? s.input.slice(0, -1) : s.input}${token} `,
+    }));
+    textareaRef.current?.focus();
   };
 
-  const handleRevokeShare = async () => {
-    if (!activeSessionId) return;
-    try {
-      await revokeChatShare(config, activeSessionId);
-      setSessions((prev) =>
-        prev.map((item) =>
-          item.id === activeSessionId
-            ? { ...item, shareToken: null, shareExpiresAt: null }
-            : item,
-        ),
-      );
-      onNotify("已吊销只读分享链接", "info");
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "吊销分享链接失败",
-        "error",
-      );
-    }
+  const selectBranch = (key: string, nextIdx: number) => {
+    if (isBusy) return;
+    const next = { ...branches, [key]: nextIdx };
+    setBranches(next);
+    setMessages(qa.buildBranchPath(serverMsgs, next).map((n) => n.uiMessage));
   };
 
-  const handleExportMarkdown = () => {
-    if (messages.length === 0) return;
+  const inspectCite = (
+    msgId: string,
+    cites: T.KbCitation[],
+    target: T.KbCitation,
+  ) => {
+    const idx = cites.findIndex(
+      (c) => c.ref === target.ref && c.kbId === target.kbId,
+    );
+    patchUi({
+      inspectedMsgId: msgId,
+      inspectedIdx: idx >= 0 ? idx : 0,
+      inspector: true,
+    });
+  };
+
+  const updateSess = (
+    s: T.ChatSession,
+    data: T.UpdateChatSessionInput,
+    okMsg: string,
+    errMsg: string,
+  ) =>
+    runVoid(async () => {
+      patchSession(s.id, await api.updateChatSession(config, s.id, data));
+      onNotify(okMsg, "success");
+    }, errMsg);
+
+  const onExportMd = () => {
+    if (!messages.length) return;
     const title = activeSession?.title ?? "OKF-KB 智能问答";
-    const md = formatConversationMarkdown(title, messages);
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${title.slice(0, 40) || "okf-qa"}.md`;
-    a.click();
+    const url = URL.createObjectURL(
+      new Blob([qa.formatConversationMarkdown(title, messages)], {
+        type: "text/markdown;charset=utf-8",
+      }),
+    );
+    Object.assign(document.createElement("a"), {
+      href: url,
+      download: `${title.slice(0, 40) || "okf-qa"}.md`,
+    }).click();
     URL.revokeObjectURL(url);
     onNotify("已导出 Markdown 对话文件", "success");
   };
 
-  const handleToggleKb = (kbId: string, checked: boolean) => {
-    setAllKbsSelected(false);
-    setSelectedKbIds((prev) => {
-      const next = checked
-        ? prev.includes(kbId)
-          ? prev
-          : [...prev, kbId]
-        : prev.filter((id) => id !== kbId);
-      if (next.length === 0) {
-        setAllKbsSelected(true);
-        onSyncChatRoute?.(
-          { kbId: undefined, sessionId: activeSessionId ?? undefined },
-          true,
+  const onImportLegacy = async () => {
+    const legacy = qa.detectLegacyLocalSessions(wsId);
+    if (!legacy.length) return;
+    patchUi({ importing: true });
+    await runAction(async () => {
+      const payload = qa.buildLegacyImportPayload(legacy);
+      if (payload.sessions.length > 0) {
+        const res = await api.importChatSessions(config, wsId, payload);
+        await loadSessions();
+        onNotify(
+          `已成功导入 ${res.importedCount} 条历史会话至服务端`,
+          "success",
         );
-        return [];
       }
-      onSyncChatRoute?.(
-        {
-          kbId: next.length === 1 ? next[0] : undefined,
-          sessionId: activeSessionId ?? undefined,
-        },
-        true,
-      );
-      return next;
-    });
+      qa.clearLegacyLocalSessions(wsId);
+      setLegacyCount(0);
+    }, "导入本地历史会话失败");
+    patchUi({ importing: false });
   };
 
-  const handleSelectAllKbs = () => {
-    setAllKbsSelected(true);
-    setSelectedKbIds([]);
-    onSyncChatRoute?.(
-      { kbId: undefined, sessionId: activeSessionId ?? undefined },
-      true,
-    );
+  const onCreateShare = () =>
+    sessionId
+      ? runAction(async () => {
+          const res = await api.createChatShare(config, sessionId, {});
+          patchSession(sessionId, {
+            shareToken: res.shareToken,
+            shareExpiresAt: res.shareExpiresAt,
+          });
+          onNotify("已生成只读分享链接并复制到剪贴板", "success");
+          return res.shareToken;
+        }, "生成分享链接失败")
+      : Promise.resolve(null);
+
+  const onRevokeShare = () =>
+    runVoid(async () => {
+      if (!sessionId) return;
+      await api.revokeChatShare(config, sessionId);
+      patchSession(sessionId, { shareToken: null, shareExpiresAt: null });
+      onNotify("已吊销只读分享链接", "info");
+    }, "吊销分享链接失败");
+
+  const onToggleSidebar = () => {
+    const panel = sidebarRef.current;
+    if (!panel) return;
+    const c = panel.isCollapsed();
+    if (c) panel.expand();
+    else panel.collapse();
+    patchUi({ collapsed: !c });
   };
 
-  const handleFeedbackSaved = (messageId: string, feedback: ChatFeedback) => {
-    setServerMessages((prev) =>
-      prev.map((m) => (m.id === messageId ? { ...m, feedback } : m)),
-    );
-  };
-
-  const handleAddPathHint = () => {
-    const trimmed = pathHintDraft.trim();
-    if (!trimmed) return;
-    setPathHints((prev) =>
-      prev.includes(trimmed) ? prev : [...prev, trimmed],
-    );
-    setPathHintDraft("");
-  };
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const inEditable =
-        target?.tagName === "INPUT" ||
-        target?.tagName === "TEXTAREA" ||
-        target?.isContentEditable;
-
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        event.shiftKey &&
-        event.key.toLowerCase() === "o"
-      ) {
-        event.preventDefault();
-        handleNewSession();
-        return;
-      }
-
-      if ((event.metaKey || event.ctrlKey) && event.key === "/") {
-        event.preventDefault();
-        textareaRef.current?.focus();
-        return;
-      }
-
-      if (event.key === "Escape") {
-        if (mentionOpen) {
-          setMentionOpen(false);
-          return;
-        }
-        if (isBusy) {
-          void stop();
-          return;
-        }
-        if (inspectorOpen) {
-          setInspectorOpen(false);
-        }
-        return;
-      }
-
-      if (!inEditable && inspectorOpen && inspectedCitations.length > 1) {
-        if (event.key === "[") {
-          event.preventDefault();
-          setInspectedIndex(
-            (prev) =>
-              (prev - 1 + inspectedCitations.length) %
-              inspectedCitations.length,
-          );
-        } else if (event.key === "]") {
-          event.preventDefault();
-          setInspectedIndex((prev) => (prev + 1) % inspectedCitations.length);
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    handleNewSession,
-    mentionOpen,
-    isBusy,
-    stop,
-    inspectorOpen,
-    inspectedCitations.length,
-  ]);
-
-  const handleOpenKbQuality = useCallback(
-    (kbId: string, feedbackId?: string) => {
-      onJumpToKbJobs?.(kbId, feedbackId);
-    },
-    [onJumpToKbJobs],
-  );
-
-  const handleOpenUncompiledKb = useCallback(
-    (kbId: string) => {
-      const hasZeroSources =
-        singleKbProfile?.kbId === kbId &&
-        singleKbProfile.sourceStats.totalSources === 0;
-      if (hasZeroSources && onJumpToKbSources) {
-        onJumpToKbSources(kbId);
-        return;
-      }
-      onJumpToKbJobs?.(kbId);
-    },
-    [singleKbProfile, onJumpToKbSources, onJumpToKbJobs],
-  );
-
+  const {
+    Icon: ScopeIcon,
+    tone: scopeTone,
+    title: stratTitle,
+  } = PROFILE_META[activeProfile];
   const scopeLabel =
-    effectiveAllKbs || effectiveSelectedIds.length === 0
+    effectiveAll || !effectiveIds.length
       ? "全部知识库"
       : selectedKbs.length === 1
         ? (selectedKbs[0]?.name ?? "单库")
         : `已选 ${selectedKbs.length} 个库`;
+  const stratDefs = STRAT_DEFS.filter((d) => d[0] === activeProfile);
+  const chips = [
+    ...stratDefs
+      .filter((d) => strat[d[1]])
+      .map((d) => ({
+        key: d[1] as string,
+        label: d[4] as string,
+        aria: d[5] as string,
+        cls: d[7] ? S.chipG : S.chipB,
+        xCls: d[7] ? S.xG : S.xB,
+        onRemove: () => patchStrat({ [d[1]]: false }),
+      })),
+    ...(activeProfile === "code"
+      ? strat.hints.map((h) => ({
+          key: `h:${h}`,
+          label: h,
+          aria: `移除路径提权 ${h}`,
+          cls: S.chipM,
+          xCls: S.xB,
+          onRemove: () =>
+            patchStrat({ hints: strat.hints.filter((x) => x !== h) }),
+        }))
+      : []),
+  ];
 
-  const ScopeIcon =
-    activeProfile === "code"
-      ? Code2
-      : activeProfile === "docs"
-        ? FileText
-        : Layers;
-  const scopeIconTone =
-    activeProfile === "code"
-      ? "text-[#256FE8]"
-      : activeProfile === "docs"
-        ? "text-[#1F2937]"
-        : "text-[#6B7280]";
+  const scopePop = lockedKbId ? (
+    <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937]">
+      <ScopeIcon size={12} className={scopeTone} aria-hidden />
+      <span className="max-w-[160px] truncate">{scopeLabel}</span>
+    </span>
+  ) : (
+    <Pop.Popover>
+      <Pop.PopoverTrigger
+        render={
+          <PI.PromptInputButton
+            aria-label="选择检索知识库范围"
+            className="h-7 gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937] hover:bg-[#E9ECEF] hover:text-[#0F0F10]"
+          >
+            <ScopeIcon size={12} className={scopeTone} aria-hidden />
+            <span className="max-w-[150px] truncate">{scopeLabel}</span>
+            <ChevronDown size={11} className="text-[#6B7280]" aria-hidden />
+          </PI.PromptInputButton>
+        }
+      />
+      <Pop.PopoverContent align="start" side="top" className="w-[300px] p-3">
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <Pop.PopoverTitle>检索知识库范围</Pop.PopoverTitle>
+            <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+              {selectedKbs.length}/{kbs.length}
+            </span>
+          </div>
+          <Pop.PopoverDescription>
+            单选自动匹配专属问答策略，多选或全选进入跨库协同。
+          </Pop.PopoverDescription>
+          {!kbs.length ? (
+            <p className="m-0 py-2 text-xs text-[#6B7280]">
+              当前项目暂无知识库。
+            </p>
+          ) : (
+            <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto pt-1">
+              <label className={cn(S.kbRow, "font-medium text-[#0F0F10]")}>
+                <Checkbox
+                  checked={scope.all || !scope.ids.length}
+                  onCheckedChange={(c) => {
+                    if (c) {
+                      setScope({ all: true, ids: [] });
+                      syncRoute(undefined, sessionId ?? undefined, true);
+                    } else if (kbs[0]) toggleKb(kbs[0].id, true);
+                  }}
+                />
+                <span>全部知识库 ({kbs.length})</span>
+              </label>
+              {kbs.map((kb) => (
+                <label key={kb.id} className={S.kbRow}>
+                  <Checkbox
+                    checked={!scope.all && scope.ids.includes(kb.id)}
+                    onCheckedChange={(n) => toggleKb(kb.id, Boolean(n))}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{kb.name}</span>
+                  <span className="shrink-0 font-mono text-[10.5px] text-[#9CA3AF]">
+                    {kb.mode}
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+      </Pop.PopoverContent>
+    </Pop.Popover>
+  );
 
-  const activeStrategyCount =
-    activeProfile === "code"
-      ? (includeMermaid ? 1 : 0) + pathHints.length
-      : activeProfile === "docs"
-        ? (strictCitation ? 1 : 0) + (verifiedOnly ? 1 : 0)
-        : compareMode
-          ? 1
-          : 0;
+  const stratPop = (
+    <Pop.Popover>
+      <Pop.PopoverTrigger
+        render={
+          <PI.PromptInputButton
+            tooltip="问答策略与检索选项"
+            aria-label="问答策略与检索选项"
+            className={cn(
+              S.tBtn,
+              chips.length > 0 && "bg-[#EBF2FF] text-[#1B5FD6]",
+            )}
+          >
+            <SlidersHorizontal size={13.5} aria-hidden />
+          </PI.PromptInputButton>
+        }
+      />
+      <Pop.PopoverContent align="start" side="top" className="w-[310px] p-3.5">
+        <div className="flex flex-col gap-3">
+          <div>
+            <Pop.PopoverTitle>{stratTitle}</Pop.PopoverTitle>
+            <Pop.PopoverDescription>
+              按需微调检索权重与输出格式，仅在激活时显示于底栏。
+            </Pop.PopoverDescription>
+          </div>
+          <div className="flex flex-col gap-2">
+            {stratDefs.map(([, k, label, aria, , , Icon, green]) => (
+              <label
+                key={k}
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]"
+              >
+                {Icon ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Icon
+                      size={13.5}
+                      className={
+                        green && strat[k] ? "text-[#00C352]" : "text-[#6B7280]"
+                      }
+                      aria-hidden
+                    />
+                    <span>{label}</span>
+                  </span>
+                ) : (
+                  <span>{label}</span>
+                )}
+                <Switch
+                  size="sm"
+                  checked={strat[k]}
+                  onCheckedChange={(v) => patchStrat({ [k]: v })}
+                  aria-label={aria}
+                />
+              </label>
+            ))}
+          </div>
+          {activeProfile === "code" && (
+            <div className="flex flex-col gap-2 border-t border-[#F1F2F4] pt-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#374151]">
+                <FolderCode
+                  size={12.5}
+                  className="text-[#6B7280]"
+                  aria-hidden
+                />
+                <span>源码路径提权 (1.45x)</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  aria-label="新增路径提示"
+                  value={strat.draft}
+                  onValueChange={(draft) => patchStrat({ draft })}
+                  placeholder="如 packages/agent-runtime"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addPathHint();
+                    }
+                  }}
+                />
+                <Button size="sm" variant="outline" onClick={addPathHint}>
+                  <Plus size={13} aria-hidden />
+                  添加
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </Pop.PopoverContent>
+    </Pop.Popover>
+  );
 
-  const composerPlaceholder = singleSelectedKb
-    ? `向「${singleSelectedKb.name}」提问，输入 @ 定向文档...`
-    : "跨知识库提问，输入 @ 指定范围...";
+  const composerNode = (
+    <div className="relative z-10 -mt-5 w-full shrink-0 bg-gradient-to-t from-white via-white via-75% to-white/0 pt-5 pb-5">
+      <div className="mx-auto w-full max-w-[740px] px-6 max-[860px]:px-4">
+        <div className="relative">
+          <KbMentionCommand
+            open={ui.mention}
+            kbs={lockedKbId ? selectedKbs : kbs}
+            pages={kbCtx.pages}
+            onClose={() => patchUi({ mention: false })}
+            onSelectKb={(kb) => {
+              if (!lockedKbId)
+                setScope((s) => ({
+                  all: false,
+                  ids: s.ids.includes(kb.id) ? s.ids : [...s.ids, kb.id],
+                }));
+              appendMention(`@${kb.name}`);
+            }}
+            onSelectPage={(pg) => {
+              if (!strat.hints.includes(pg.path))
+                patchStrat({ hints: [...strat.hints, pg.path] });
+              appendMention(`「${pg.title}」`);
+            }}
+          />
+          <PI.PromptInput
+            onSubmit={(m) => sendText(m.text)}
+            className={S.input}
+          >
+            <PI.PromptInputTextarea
+              ref={textareaRef}
+              value={ui.input}
+              disabled={isBusy}
+              className="min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed placeholder:text-[#9CA3AF]"
+              aria-label="向智能问答 Agent 提问"
+              onChange={(e) => {
+                const v = e.target.value;
+                patchUi({
+                  input: v,
+                  ...(v.endsWith("@") && !ui.mention ? { mention: true } : {}),
+                });
+              }}
+              placeholder={
+                singleKb
+                  ? `向「${singleKb.name}」提问，输入 @ 定向文档...`
+                  : "跨知识库提问，输入 @ 指定范围..."
+              }
+            />
+            <PI.PromptInputFooter className="border-0 bg-transparent px-3 pt-1 pb-2.5">
+              <PI.PromptInputTools className="flex-wrap items-center gap-1.5">
+                {scopePop}
+                <PI.PromptInputButton
+                  tooltip={{ content: "提及知识库或文档页面", shortcut: "@" }}
+                  aria-label="提及知识库或文档页面"
+                  onClick={() => patchUi({ mention: !ui.mention })}
+                  className={cn(
+                    S.tBtn,
+                    ui.mention && "bg-[#EBF2FF] text-[#1B5FD6]",
+                  )}
+                >
+                  <AtSign size={14} aria-hidden />
+                </PI.PromptInputButton>
+                {stratPop}
+                {chips.map((c) => (
+                  <span key={c.key} className={c.cls}>
+                    <span
+                      className={
+                        c.cls === S.chipM ? "max-w-[120px] truncate" : undefined
+                      }
+                    >
+                      {c.label}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={c.aria}
+                      className={c.xCls}
+                      onClick={c.onRemove}
+                    >
+                      <X size={11} aria-hidden />
+                    </button>
+                  </span>
+                ))}
+              </PI.PromptInputTools>
+              <PI.PromptInputSubmit
+                status={status}
+                disabled={!isBusy && !ui.input.trim()}
+                onStop={() => void stop()}
+                className={cn(
+                  "size-8 rounded-full transition-colors duration-150",
+                  isBusy
+                    ? "bg-[#0F0F10] text-white hover:bg-[#27272A]"
+                    : ui.input.trim()
+                      ? "bg-[#256FE8] text-white hover:bg-[#1B5FD6]"
+                      : "bg-[#E5E7EB] text-[#9CA3AF] disabled:opacity-100",
+                )}
+              >
+                {isBusy ? (
+                  <Square size={11} className="fill-current" aria-hidden />
+                ) : (
+                  <ArrowUp size={15} aria-hidden />
+                )}
+              </PI.PromptInputSubmit>
+            </PI.PromptInputFooter>
+          </PI.PromptInput>
+        </div>
+      </div>
+    </div>
+  );
 
   const sidebarNode = (
     <QaSessionSidebar
       sessions={sessions}
-      loading={sessionsLoading}
-      activeSessionId={activeSessionId}
-      searchQuery={searchQuery}
+      loading={ui.loading}
+      activeSessionId={sessionId}
+      searchQuery={ui.search}
       kbs={kbs}
       legacySessionCount={legacyCount}
-      importingLegacy={importingLegacy}
+      importingLegacy={ui.importing}
       busy={isBusy}
-      onSearchChange={setSearchQuery}
-      onSelectSession={handleSelectSession}
-      onNewSession={handleNewSession}
-      onTogglePin={handleTogglePin}
-      onRenameSession={handleRenameSession}
-      onDeleteSession={handleDeleteSession}
-      onImportLegacy={handleImportLegacy}
+      onSearchChange={(search) => patchUi({ search })}
+      onSelectSession={(s) => {
+        if (isBusy) return;
+        setSessionId(s.id);
+        setChatKey(s.id);
+        patchUi({ inspectedMsgId: null, inspectedIdx: 0, sheet: false });
+        syncRoute(s.kbIds.length === 1 ? s.kbIds[0] : undefined, s.id, false);
+      }}
+      onNewSession={newSession}
+      onTogglePin={(s) =>
+        updateSess(
+          s,
+          { pinned: !s.pinned },
+          !s.pinned ? "已置顶该会话" : "已取消置顶",
+          "更新置顶状态失败",
+        )
+      }
+      onRenameSession={(s, title) =>
+        updateSess(s, { title }, "已重命名会话", "重命名失败")
+      }
+      onDeleteSession={(s) =>
+        runVoid(async () => {
+          await api.deleteChatSession(config, s.id);
+          setSessions((prev) => prev.filter((x) => x.id !== s.id));
+          if (sessionId === s.id) newSession();
+          onNotify("已删除会话", "info");
+        }, "删除会话失败")
+      }
+      onImportLegacy={onImportLegacy}
     />
   );
 
   const inspectorNode = (
     <OkfEvidenceInspector
       config={config}
-      citations={inspectedCitations}
-      activeIndex={inspectedIndex}
+      citations={inspectedCites}
+      activeIndex={ui.inspectedIdx}
       profile={activeProfile}
       toolHits={inspectedHits}
       meta={inspectedMeta}
-      fallbackKbId={singleSelectedKbId ?? effectiveKbIds[0]}
-      onSelectIndex={setInspectedIndex}
-      onClose={() => setInspectorOpen(false)}
-      onOpenInWiki={onJumpToCitation}
+      fallbackKbId={singleKbId ?? effectiveKbIds[0]}
+      onSelectIndex={(inspectedIdx) => patchUi({ inspectedIdx })}
+      onClose={() => patchUi({ inspector: false })}
+      onOpenInWiki={p.onJumpToCitation}
     />
   );
 
-  const centerConversationNode = (
+  const centerNode = (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-white">
-      <Conversation>
-        {messages.length === 0 ? (
+      <Conv.Conversation>
+        {!messages.length ? (
           <KbAdaptiveEmptyHero
             kbs={kbs}
             activeProfile={activeProfile}
-            singleKbProfile={singleKbProfile}
+            singleKbProfile={kbCtx.profile}
             busy={isBusy}
-            canCreateKb={canCreateKb}
-            onSelectPrompt={handleSubmitText}
-            onOpenCreateKb={onOpenCreateKb}
-            onOpenKbJobs={handleOpenUncompiledKb}
+            canCreateKb={p.canCreateKb}
+            onSelectPrompt={sendText}
+            onOpenCreateKb={p.onOpenCreateKb}
+            onOpenKbJobs={(kbId) =>
+              kbCtx.profile?.kbId === kbId &&
+              !kbCtx.profile.sourceStats.totalSources &&
+              p.onJumpToKbSources
+                ? p.onJumpToKbSources(kbId)
+                : p.onJumpToKbJobs?.(kbId)
+            }
           />
         ) : (
-          <ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-12 max-[860px]:px-4">
-            {messages.map((msg, msgIndex) => {
-              const isLast = msgIndex === messages.length - 1;
-              const isStreamingMsg =
-                isLast && msg.role === "assistant" && isBusy;
-              const branchNode = branchByMessageId.get(msg.id);
-              const activeCitationRef =
-                inspectorOpen && inspectedMessage?.id === msg.id
-                  ? (inspectedCitations[inspectedIndex]?.ref ?? null)
+          <Conv.ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-12 max-[860px]:px-4">
+            {messages.map((msg, i) => {
+              const b = branchByMsgId.get(msg.id);
+              const activeRef =
+                ui.inspector && inspectedMsg?.id === msg.id
+                  ? (inspectedCites[ui.inspectedIdx]?.ref ?? null)
                   : null;
-
               return (
                 <QaMessageItem
                   key={msg.id}
                   config={config}
                   message={msg}
-                  serverMessage={branchNode?.message}
+                  serverMessage={b?.message}
                   profile={activeProfile}
-                  isStreaming={isStreamingMsg}
-                  isLatestAssistant={msg.id === lastAssistantId}
-                  isBusy={isBusy}
-                  canGovern={canShare}
-                  branchInfo={
-                    branchNode
-                      ? {
-                          branchKey: branchNode.branchKey,
-                          siblings: branchNode.siblings,
-                          currentIndex: branchNode.currentIndex,
-                        }
-                      : undefined
+                  isStreaming={
+                    i === messages.length - 1 &&
+                    msg.role === "assistant" &&
+                    isBusy
                   }
-                  inspectedMessageId={inspectorOpen ? inspectedMessageId : null}
-                  inspectedCitationRef={activeCitationRef}
-                  onSelectBranch={handleSelectBranch}
-                  onInspectCitation={handleInspectCitation}
+                  isLatestAssistant={msg.id === lastAssistant?.id}
+                  isBusy={isBusy}
+                  canGovern={p.canShare}
+                  branchInfo={
+                    b && {
+                      branchKey: b.branchKey,
+                      siblings: b.siblings,
+                      currentIndex: b.currentIndex,
+                    }
+                  }
+                  inspectedMessageId={ui.inspector ? ui.inspectedMsgId : null}
+                  inspectedCitationRef={activeRef}
+                  onSelectBranch={selectBranch}
+                  onInspectCitation={inspectCite}
                   onRegenerate={
-                    msg.role === "assistant"
-                      ? () => handleRegenerateForAssistant(msgIndex)
-                      : undefined
+                    msg.role === "assistant" ? () => regenerateAt(i) : undefined
                   }
                   onEditAndBranch={
-                    msg.role === "user" ? handleEditAndBranch : undefined
+                    msg.role === "user"
+                      ? (pid, txt) => sendText(txt, pid, true)
+                      : undefined
                   }
-                  onFeedbackSaved={handleFeedbackSaved}
-                  onOpenKbJobs={handleOpenKbQuality}
-                  onOpenWikiPage={onJumpToCitation}
+                  onFeedbackSaved={(id, fb) =>
+                    setServerMsgs((prev) =>
+                      prev.map((m) =>
+                        m.id === id ? { ...m, feedback: fb } : m,
+                      ),
+                    )
+                  }
+                  onOpenKbJobs={(kbId: string, fid?: string) =>
+                    p.onJumpToKbJobs?.(kbId, fid)
+                  }
+                  onOpenWikiPage={p.onJumpToCitation}
                   onNotify={onNotify}
                 />
               );
             })}
-
             {error && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
                 <span className="min-w-0 flex-1">
@@ -1171,555 +1173,101 @@ function QaWorkbenchInner({
                   variant="outline"
                   size="xs"
                   className="border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
-                  onClick={() => {
-                    const lastAssistantIdx = messages.length - 1;
-                    if (lastAssistantIdx >= 0) {
-                      handleRegenerateForAssistant(lastAssistantIdx);
-                    }
-                  }}
+                  onClick={() =>
+                    messages.length > 0 && regenerateAt(messages.length - 1)
+                  }
                 >
-                  <RotateCcw size={12} aria-hidden="true" />
+                  <RotateCcw size={12} aria-hidden />
                   重试本轮
                 </Button>
               </div>
             )}
-          </ConversationContent>
+          </Conv.ConversationContent>
         )}
-        <ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
-      </Conversation>
-
-      <div className="relative z-10 -mt-5 w-full shrink-0 bg-gradient-to-t from-white via-white via-75% to-white/0 pt-5 pb-5">
-        <div className="mx-auto w-full max-w-[740px] px-6 max-[860px]:px-4">
-          <div className="relative">
-            <KbMentionCommand
-              open={mentionOpen}
-              kbs={lockedKbId ? selectedKbs : kbs}
-              pages={singleKbPages}
-              onClose={() => setMentionOpen(false)}
-              onSelectKb={(kb) => {
-                if (!lockedKbId) {
-                  setAllKbsSelected(false);
-                  setSelectedKbIds((prev) =>
-                    prev.includes(kb.id) ? prev : [...prev, kb.id],
-                  );
-                }
-                setInput((prev) => {
-                  const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
-                  return `${cleaned}@${kb.name} `;
-                });
-                textareaRef.current?.focus();
-              }}
-              onSelectPage={(page) => {
-                setPathHints((prev) =>
-                  prev.includes(page.path) ? prev : [...prev, page.path],
-                );
-                setInput((prev) => {
-                  const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
-                  return `${cleaned}「${page.title}」 `;
-                });
-                textareaRef.current?.focus();
-              }}
-            />
-
-            <PromptInput
-              onSubmit={(msg) => handleSubmitText(msg.text)}
-              className={cn(
-                "[&_[data-slot=input-group]]:rounded-[20px]",
-                "[&_[data-slot=input-group]]:border-[#E2E5EB]",
-                "[&_[data-slot=input-group]]:bg-white",
-                "[&_[data-slot=input-group]]:shadow-[0_4px_20px_-6px_rgba(15,15,16,0.08)]",
-                "[&_[data-slot=input-group]]:transition-[border-color,box-shadow]",
-                "[&_[data-slot=input-group]]:duration-150",
-                "[&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF]",
-                "[&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0",
-                "[&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_6px_24px_-6px_rgba(55,130,255,0.16),inset_0_0_0_1px_#3782FF]",
-              )}
-            >
-              <PromptInputTextarea
-                ref={textareaRef}
-                value={input}
-                onChange={(event) => {
-                  const val = event.target.value;
-                  setInput(val);
-                  if (val.endsWith("@") && !mentionOpen) {
-                    setMentionOpen(true);
-                  }
-                }}
-                placeholder={composerPlaceholder}
-                aria-label="向智能问答 Agent 提问"
-                disabled={isBusy}
-                className="min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed placeholder:text-[#9CA3AF]"
-              />
-
-              <PromptInputFooter className="border-0 bg-transparent px-3 pt-1 pb-2.5">
-                <PromptInputTools className="flex-wrap items-center gap-1.5">
-                  {lockedKbId ? (
-                    <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937]">
-                      <ScopeIcon
-                        size={12}
-                        className={scopeIconTone}
-                        aria-hidden="true"
-                      />
-                      <span className="max-w-[160px] truncate">
-                        {scopeLabel}
-                      </span>
-                    </span>
-                  ) : (
-                    <Popover>
-                      <PopoverTrigger
-                        render={
-                          <PromptInputButton
-                            aria-label="选择检索知识库范围"
-                            className="h-7 gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937] hover:bg-[#E9ECEF] hover:text-[#0F0F10]"
-                          >
-                            <ScopeIcon
-                              size={12}
-                              className={scopeIconTone}
-                              aria-hidden="true"
-                            />
-                            <span className="max-w-[150px] truncate">
-                              {scopeLabel}
-                            </span>
-                            <ChevronDown
-                              size={11}
-                              className="text-[#6B7280]"
-                              aria-hidden="true"
-                            />
-                          </PromptInputButton>
-                        }
-                      />
-                      <PopoverContent
-                        align="start"
-                        side="top"
-                        className="w-[300px] p-3"
-                      >
-                        <div className="flex flex-col gap-2">
-                          <div className="flex items-center justify-between">
-                            <PopoverTitle>检索知识库范围</PopoverTitle>
-                            <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
-                              {selectedKbs.length}/{kbs.length}
-                            </span>
-                          </div>
-                          <PopoverDescription>
-                            单选自动匹配专属问答策略，多选或全选进入跨库协同。
-                          </PopoverDescription>
-
-                          {kbs.length === 0 ? (
-                            <p className="m-0 py-2 text-xs text-[#6B7280]">
-                              当前项目暂无知识库。
-                            </p>
-                          ) : (
-                            <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto pt-1">
-                              <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-[#0F0F10] hover:bg-[#F5F7FA]">
-                                <Checkbox
-                                  checked={
-                                    allKbsSelected || selectedKbIds.length === 0
-                                  }
-                                  onCheckedChange={(checked) => {
-                                    if (checked) {
-                                      handleSelectAllKbs();
-                                    } else if (kbs[0]) {
-                                      handleToggleKb(kbs[0].id, true);
-                                    }
-                                  }}
-                                />
-                                <span>全部知识库 ({kbs.length})</span>
-                              </label>
-                              {kbs.map((kb) => {
-                                const checked =
-                                  !allKbsSelected &&
-                                  selectedKbIds.includes(kb.id);
-                                return (
-                                  <label
-                                    key={kb.id}
-                                    className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[#374151] hover:bg-[#F5F7FA]"
-                                  >
-                                    <Checkbox
-                                      checked={checked}
-                                      onCheckedChange={(next) =>
-                                        handleToggleKb(kb.id, Boolean(next))
-                                      }
-                                    />
-                                    <span className="min-w-0 flex-1 truncate">
-                                      {kb.name}
-                                    </span>
-                                    <span className="shrink-0 font-mono text-[10.5px] text-[#9CA3AF]">
-                                      {kb.mode}
-                                    </span>
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-                  )}
-
-                  <PromptInputButton
-                    tooltip={{ content: "提及知识库或文档页面", shortcut: "@" }}
-                    aria-label="提及知识库或文档页面"
-                    onClick={() => setMentionOpen((prev) => !prev)}
-                    className={cn(
-                      "size-7 rounded-full text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10]",
-                      mentionOpen && "bg-[#EBF2FF] text-[#1B5FD6]",
-                    )}
-                  >
-                    <AtSign size={14} aria-hidden="true" />
-                  </PromptInputButton>
-
-                  <Popover>
-                    <PopoverTrigger
-                      render={
-                        <PromptInputButton
-                          tooltip="问答策略与检索选项"
-                          aria-label="问答策略与检索选项"
-                          className={cn(
-                            "size-7 rounded-full text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10]",
-                            activeStrategyCount > 0 &&
-                              "bg-[#EBF2FF] text-[#1B5FD6]",
-                          )}
-                        >
-                          <SlidersHorizontal size={13.5} aria-hidden="true" />
-                        </PromptInputButton>
-                      }
-                    />
-                    <PopoverContent
-                      align="start"
-                      side="top"
-                      className="w-[310px] p-3.5"
-                    >
-                      <div className="flex flex-col gap-3">
-                        <div>
-                          <PopoverTitle>
-                            {activeProfile === "code"
-                              ? "代码库问答策略"
-                              : activeProfile === "docs"
-                                ? "业务文档问答策略"
-                                : "跨库协同策略"}
-                          </PopoverTitle>
-                          <PopoverDescription>
-                            按需微调检索权重与输出格式，仅在激活时显示于底栏。
-                          </PopoverDescription>
-                        </div>
-
-                        {activeProfile === "code" && (
-                          <>
-                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
-                              <span className="inline-flex items-center gap-2">
-                                <Network
-                                  size={13.5}
-                                  className="text-[#6B7280]"
-                                  aria-hidden="true"
-                                />
-                                <span>附 Mermaid 架构图</span>
-                              </span>
-                              <Switch
-                                size="sm"
-                                checked={includeMermaid}
-                                onCheckedChange={setIncludeMermaid}
-                                aria-label="附架构图 (Mermaid)"
-                              />
-                            </label>
-
-                            <div className="flex flex-col gap-2 border-t border-[#F1F2F4] pt-2.5">
-                              <div className="flex items-center gap-1.5 text-xs font-medium text-[#374151]">
-                                <FolderCode
-                                  size={12.5}
-                                  className="text-[#6B7280]"
-                                  aria-hidden="true"
-                                />
-                                <span>源码路径提权 (1.45x)</span>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <Input
-                                  aria-label="新增路径提示"
-                                  value={pathHintDraft}
-                                  onValueChange={setPathHintDraft}
-                                  placeholder="如 packages/agent-runtime"
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      handleAddPathHint();
-                                    }
-                                  }}
-                                />
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={handleAddPathHint}
-                                >
-                                  <Plus size={13} aria-hidden="true" />
-                                  添加
-                                </Button>
-                              </div>
-                            </div>
-                          </>
-                        )}
-
-                        {activeProfile === "docs" && (
-                          <div className="flex flex-col gap-2">
-                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
-                              <span>严格引用合规模式</span>
-                              <Switch
-                                size="sm"
-                                checked={strictCitation}
-                                onCheckedChange={setStrictCitation}
-                                aria-label="严格引用合规模式"
-                              />
-                            </label>
-
-                            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
-                              <span className="inline-flex items-center gap-2">
-                                <ShieldCheck
-                                  size={13.5}
-                                  className={
-                                    verifiedOnly
-                                      ? "text-[#00C352]"
-                                      : "text-[#6B7280]"
-                                  }
-                                  aria-hidden="true"
-                                />
-                                <span>优先已校验文档</span>
-                              </span>
-                              <Switch
-                                size="sm"
-                                checked={verifiedOnly}
-                                onCheckedChange={setVerifiedOnly}
-                                aria-label="仅优先已校验文档"
-                              />
-                            </label>
-                          </div>
-                        )}
-
-                        {activeProfile === "cross-kb" && (
-                          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]">
-                            <span className="inline-flex items-center gap-2">
-                              <GitCompare
-                                size={13.5}
-                                className="text-[#6B7280]"
-                                aria-hidden="true"
-                              />
-                              <span>跨库对比视角</span>
-                            </span>
-                            <Switch
-                              size="sm"
-                              checked={compareMode}
-                              onCheckedChange={setCompareMode}
-                              aria-label="跨库对比视角"
-                            />
-                          </label>
-                        )}
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-
-                  {activeProfile === "code" && includeMermaid && (
-                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 text-[11.5px] font-medium text-[#1B5FD6]">
-                      <span>Mermaid</span>
-                      <button
-                        type="button"
-                        aria-label="关闭附 Mermaid 图"
-                        className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
-                        onClick={() => setIncludeMermaid(false)}
-                      >
-                        <X size={11} aria-hidden="true" />
-                      </button>
-                    </span>
-                  )}
-
-                  {activeProfile === "code" &&
-                    pathHints.map((hint) => (
-                      <span
-                        key={hint}
-                        className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 font-mono text-[11px] font-medium text-[#1B5FD6]"
-                      >
-                        <span className="max-w-[120px] truncate">{hint}</span>
-                        <button
-                          type="button"
-                          aria-label={`移除路径提权 ${hint}`}
-                          className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
-                          onClick={() =>
-                            setPathHints((prev) =>
-                              prev.filter((p) => p !== hint),
-                            )
-                          }
-                        >
-                          <X size={11} aria-hidden="true" />
-                        </button>
-                      </span>
-                    ))}
-
-                  {activeProfile === "docs" && strictCitation && (
-                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 text-[11.5px] font-medium text-[#1B5FD6]">
-                      <span>严格引用</span>
-                      <button
-                        type="button"
-                        aria-label="关闭严格引用"
-                        className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
-                        onClick={() => setStrictCitation(false)}
-                      >
-                        <X size={11} aria-hidden="true" />
-                      </button>
-                    </span>
-                  )}
-
-                  {activeProfile === "docs" && verifiedOnly && (
-                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#E6F9EE] px-2 text-[11.5px] font-medium text-[#007A33]">
-                      <span>优先已校验</span>
-                      <button
-                        type="button"
-                        aria-label="关闭优先已校验"
-                        className="cursor-pointer text-[#007A33]/70 hover:text-[#007A33]"
-                        onClick={() => setVerifiedOnly(false)}
-                      >
-                        <X size={11} aria-hidden="true" />
-                      </button>
-                    </span>
-                  )}
-
-                  {activeProfile === "cross-kb" && compareMode && (
-                    <span className="inline-flex h-6 items-center gap-1 rounded-full bg-[#EBF2FF] px-2 text-[11.5px] font-medium text-[#1B5FD6]">
-                      <span>跨库对比</span>
-                      <button
-                        type="button"
-                        aria-label="关闭跨库对比视角"
-                        className="cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]"
-                        onClick={() => setCompareMode(false)}
-                      >
-                        <X size={11} aria-hidden="true" />
-                      </button>
-                    </span>
-                  )}
-                </PromptInputTools>
-
-                <PromptInputSubmit
-                  status={status}
-                  disabled={!isBusy && !input.trim()}
-                  onStop={() => void stop()}
-                  className={cn(
-                    "size-8 rounded-full transition-colors duration-150",
-                    isBusy
-                      ? "bg-[#0F0F10] text-white hover:bg-[#27272A]"
-                      : input.trim()
-                        ? "bg-[#256FE8] text-white hover:bg-[#1B5FD6]"
-                        : "bg-[#E5E7EB] text-[#9CA3AF] disabled:opacity-100",
-                  )}
-                >
-                  {isBusy ? (
-                    <Square
-                      size={11}
-                      className="fill-current"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <ArrowUp size={15} aria-hidden="true" />
-                  )}
-                </PromptInputSubmit>
-              </PromptInputFooter>
-            </PromptInput>
-          </div>
-        </div>
-      </div>
+        <Conv.ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
+      </Conv.Conversation>
+      {composerNode}
     </section>
   );
 
-  const inspectorContextValue = useMemo(
+  const inspectedRef = inspectedCites[ui.inspectedIdx]?.ref ?? null;
+  const inspectorCtx = useMemo(
     () => ({
-      messageId: inspectorOpen ? (inspectedMessage?.id ?? null) : null,
-      citationRef: inspectorOpen
-        ? (inspectedCitations[inspectedIndex]?.ref ?? null)
-        : null,
+      messageId: ui.inspector ? (inspectedMsg?.id ?? null) : null,
+      citationRef: ui.inspector ? inspectedRef : null,
     }),
-    [inspectorOpen, inspectedMessage?.id, inspectedCitations, inspectedIndex],
+    [ui.inspector, inspectedMsg?.id, inspectedRef],
   );
 
   return (
-    <QaCitationInspectorContext.Provider value={inspectorContextValue}>
+    <QaCitationInspectorContext.Provider value={inspectorCtx}>
       <PageShell>
         <KbAdaptiveHeaderBar
           workspaceId={wsId}
           lockedKbId={lockedKbId}
-          allKbsSelected={effectiveAllKbs}
+          allKbsSelected={effectiveAll}
           selectedKbCount={selectedKbs.length}
-          singleKbProfile={singleKbProfile}
+          singleKbProfile={kbCtx.profile}
           activeSession={activeSession}
           hasMessages={messages.length > 0}
           isBusy={isBusy}
-          canShare={canShare}
+          canShare={p.canShare}
           isMobile={viewport === "mobile"}
-          sidebarCollapsed={sidebarCollapsed}
-          inspectorOpen={inspectorOpen}
-          citationCount={totalLatestCitations}
-          onNewSession={handleNewSession}
-          onExportMarkdown={handleExportMarkdown}
-          onCreateShare={handleCreateShare}
-          onRevokeShare={handleRevokeShare}
-          onToggleSidebar={handleToggleSidebar}
-          onOpenSessionsSheet={() => setSessionsSheetOpen(true)}
-          onToggleInspector={() => setInspectorOpen((prev) => !prev)}
-          onOpenKbJobs={(kbId) => onJumpToKbJobs?.(kbId)}
-          onOpenKbSources={onJumpToKbSources}
-          onExpandToCrossKb={onExpandToCrossKb}
+          sidebarCollapsed={ui.collapsed}
+          inspectorOpen={ui.inspector}
+          citationCount={latestCiteCount}
+          onNewSession={newSession}
+          onExportMarkdown={onExportMd}
+          onCreateShare={onCreateShare}
+          onRevokeShare={onRevokeShare}
+          onToggleSidebar={onToggleSidebar}
+          onOpenSessionsSheet={() => patchUi({ sheet: true })}
+          onToggleInspector={() => patchUi({ inspector: !ui.inspector })}
+          onOpenKbJobs={(kbId) => p.onJumpToKbJobs?.(kbId)}
+          onOpenKbSources={p.onJumpToKbSources}
+          onExpandToCrossKb={p.onExpandToCrossKb}
           onNotify={onNotify}
         />
-
         <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
           {viewport !== "mobile" ? (
             <>
-              <ResizablePanelGroup
+              <R.ResizablePanelGroup
                 orientation="horizontal"
                 defaultLayout={defaultLayout}
                 onLayoutChanged={onLayoutChanged}
                 className="min-w-0 flex-1"
               >
-                <ResizablePanel
+                <R.ResizablePanel
                   id="qa-sessions"
-                  panelRef={sidebarPanelRef}
+                  panelRef={sidebarRef}
                   defaultSize="248px"
                   minSize="210px"
                   maxSize="320px"
                   collapsible
                   collapsedSize="0px"
-                  onResize={(size) => setSidebarCollapsed(size.inPixels <= 1)}
+                  onResize={(sz) => patchUi({ collapsed: sz.inPixels <= 1 })}
                 >
                   {sidebarNode}
-                </ResizablePanel>
-                <ResizableHandle
-                  className={cn(sidebarCollapsed && "w-0 bg-transparent")}
+                </R.ResizablePanel>
+                <R.ResizableHandle
+                  className={cn(ui.collapsed && "w-0 bg-transparent")}
                 />
-                <ResizablePanel id="qa-main" minSize="400px">
-                  {centerConversationNode}
-                </ResizablePanel>
-              </ResizablePanelGroup>
-
-              {viewport === "desktop" && inspectorOpen && (
+                <R.ResizablePanel id="qa-main" minSize="400px">
+                  {centerNode}
+                </R.ResizablePanel>
+              </R.ResizablePanelGroup>
+              {viewport === "desktop" && ui.inspector && (
                 <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#EAECEF] bg-white">
                   {inspectorNode}
                 </aside>
               )}
-
-              {viewport === "tablet" && (
-                <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
-                  <SheetContent
-                    side="right"
-                    showCloseButton={false}
-                    className="w-[400px] max-w-[92vw] p-0"
-                  >
-                    <SheetTitle className="sr-only">
-                      证据与溯源检查器
-                    </SheetTitle>
-                    {inspectorNode}
-                  </SheetContent>
-                </Sheet>
-              )}
             </>
           ) : (
             <>
-              {centerConversationNode}
+              {centerNode}
               <Sheet
-                open={sessionsSheetOpen}
-                onOpenChange={setSessionsSheetOpen}
+                open={ui.sheet}
+                onOpenChange={(sheet) => patchUi({ sheet })}
               >
                 <SheetContent
                   side="left"
@@ -1730,17 +1278,22 @@ function QaWorkbenchInner({
                   {sidebarNode}
                 </SheetContent>
               </Sheet>
-              <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
-                <SheetContent
-                  side="right"
-                  showCloseButton={false}
-                  className="w-[92vw] max-w-[400px] p-0"
-                >
-                  <SheetTitle className="sr-only">证据与溯源检查器</SheetTitle>
-                  {inspectorNode}
-                </SheetContent>
-              </Sheet>
             </>
+          )}
+          {viewport !== "desktop" && (
+            <Sheet
+              open={ui.inspector}
+              onOpenChange={(inspector) => patchUi({ inspector })}
+            >
+              <SheetContent
+                side="right"
+                showCloseButton={false}
+                className="w-[400px] max-w-[92vw] p-0"
+              >
+                <SheetTitle className="sr-only">证据与溯源检查器</SheetTitle>
+                {inspectorNode}
+              </SheetContent>
+            </Sheet>
           )}
         </div>
       </PageShell>

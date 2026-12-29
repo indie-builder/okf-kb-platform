@@ -1,13 +1,655 @@
-export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
-  const errorResponse = {
-    description: "Standard error envelope",
-    content: {
-      "application/json": {
-        schema: { $ref: "#/components/schemas/StandardErrorEnvelope" },
+type Schema = Record<string, unknown>;
+type Param = {
+  name: string;
+  in: "path" | "query" | "header";
+  required?: boolean;
+  schema: Schema;
+};
+type RouteExtra = {
+  params?: Param[];
+  body?: Record<string, unknown>;
+  responses?: Record<string, unknown>;
+};
+
+const STR: Schema = { type: "string" };
+const INT: Schema = { type: "integer" };
+const BOOL: Schema = { type: "boolean" };
+
+const TYPES: Record<string, Schema> = {
+  str: STR,
+  "str?": { type: ["string", "null"] },
+  int: INT,
+  int0: { type: "integer", minimum: 0 },
+  num: { type: "number" },
+  bool: BOOL,
+  "bool=true": { type: "boolean", default: true },
+  email: { type: "string", format: "email" },
+  dt: { type: "string", format: "date-time" },
+  "str[]": { type: "array", items: STR },
+  "obj[]": { type: "array", items: { type: "object" } },
+  "obj*": { type: "object", additionalProperties: true },
+  "obj?": { type: ["object", "null"] },
+  any: {},
+};
+
+const ref = (name: string): Schema => ({
+  $ref: `#/components/schemas/${name}`,
+});
+const enm = (values: string, extra?: Schema): Schema => ({
+  type: "string",
+  enum: values.split(" "),
+  ...extra,
+});
+const int = (extra?: Schema): Schema => ({ type: "integer", ...extra });
+const arr = (items: Schema, extra?: Schema): Schema => ({
+  type: "array",
+  ...extra,
+  items,
+});
+const obj = (props: Record<string, Schema>, req?: string): Schema => {
+  const required = req === "*" ? Object.keys(props) : req?.split(" ");
+  return required?.length
+    ? { type: "object", required, properties: props }
+    : { type: "object", properties: props };
+};
+const model = (
+  spec: string,
+  req?: string,
+  custom?: Record<string, Schema>,
+): Schema => {
+  const props: Record<string, Schema> = {};
+  for (const token of spec.split(" ")) {
+    const colon = token.indexOf(":");
+    const name = colon === -1 ? token : token.slice(0, colon);
+    const kind = colon === -1 ? "str" : token.slice(colon + 1);
+    if (kind === "$") {
+      props[name] = custom![name]!;
+    } else if (kind.includes("|")) {
+      props[name] = { type: "string", enum: kind.split("|") };
+    } else if (kind.startsWith("#") && kind.endsWith("[]")) {
+      props[name] = arr(ref(kind.slice(1, -2)));
+    } else if (kind.startsWith("#")) {
+      props[name] = ref(kind.slice(1));
+    } else {
+      props[name] = TYPES[kind]!;
+    }
+  }
+  return obj(props, req);
+};
+
+const qp = (name: string, schema: Schema = STR, required?: boolean): Param =>
+  required === undefined
+    ? { name, in: "query", schema }
+    : { name, in: "query", required, schema };
+const hp = (name: string, schema: Schema = STR, required?: boolean): Param =>
+  required === undefined
+    ? { name, in: "header", schema }
+    : { name, in: "header", required, schema };
+
+const body = (
+  spec: string,
+  req?: string,
+  custom?: Record<string, Schema>,
+  required = true,
+): RouteExtra => ({
+  body: {
+    required,
+    content: { "application/json": { schema: model(spec, req, custom) } },
+  },
+});
+const jsonResp = (description: string, schema: Schema) => ({
+  description,
+  content: { "application/json": { schema } },
+});
+const ERROR_RESPONSE = jsonResp(
+  "Standard error envelope",
+  ref("StandardErrorEnvelope"),
+);
+
+const TAGS = `
+Health | Liveness, readiness, and API docs
+Auth | First-run setup, email/password login, session lifecycle, invitations & user profile
+Admin | Platform administrator user management
+Workspaces | Multi-tenant workspaces, invitations, RBAC, scoped API keys & audit logs
+Knowledge Bases | OKF v0.3 knowledge bases
+OKF Pages | Git-versioned OKF pages, history, diff, rollback, graph, claims & export
+Sources & Compile | Document/Git/URL/Feishu/Notion ingestion and async agentic compilation
+External Sync | Pluggable external platform connectors (GitHub, GitLab, Feishu, Lark & custom plugins) with incremental sync-to-OKF compilation
+Retrieval & Q&A | Pure OKF v0.3 H2 section multi-field BM25 + 1-hop typed epistemic graph search, exact section read & Claude Agent SDK Q&A
+MCP | Remote Streamable HTTP Model Context Protocol endpoint (25 tools with agent, read, and full profiles, 4 resources, and 5 prompts)
+`
+  .trim()
+  .split("\n")
+  .map((line) => {
+    const [name = "", description = ""] = line.split(" | ");
+    return { name, description };
+  });
+
+const SECURITY_SCHEMES = {
+  cookieAuth: { type: "apiKey", in: "cookie", name: "okf_session" },
+  bearerAuth: {
+    type: "http",
+    scheme: "bearer",
+    bearerFormat: "Session Token or API Key",
+  },
+  apiKeyAuth: { type: "apiKey", in: "header", name: "X-API-Key" },
+};
+
+const SCHEMAS: Record<string, Schema> = {
+  ErrorCode: enm(
+    "bad_request validation_error unauthorized forbidden not_found conflict payload_too_large unprocessable_entity rate_limited bad_gateway service_unavailable gateway_timeout internal_error",
+  ),
+  StandardErrorEnvelope: obj(
+    {
+      error: model(
+        "code:#ErrorCode message requestId traceId details:any",
+        "code message",
+      ),
+    },
+    "*",
+  ),
+  PaginationMeta: model(
+    "page:$ pageSize:$ total:int0 totalPages:int0 hasNext:bool hasPrev:bool nextCursor:str?",
+    "*",
+    { page: int({ minimum: 1 }), pageSize: int({ minimum: 1, maximum: 100 }) },
+  ),
+  HealthCheckStatus: model(
+    "ok:bool configured:bool latencyMs:num url detail",
+    "ok",
+  ),
+  HealthReadyResponse: model(
+    "status:ok|degraded runtime:$ role:all|api|worker storageMode:sqlite|postgres version checks:$ capabilities:$",
+    "status runtime role storageMode version checks",
+    {
+      runtime: { type: "string", const: "bun" },
+      checks: model(
+        "database:#HealthCheckStatus redis:#HealthCheckStatus docreader:#HealthCheckStatus",
+      ),
+      capabilities: model(
+        "okfVersion epistemicGraph:bool bm25:bool",
+        "okfVersion epistemicGraph bm25",
+      ),
+    },
+  ),
+  AuditLog: model(
+    "id workspaceId actorKeyId:str? actorUserId:str? actorEmail:str? authType:session|api_key|dev_fallback|system actorRole:owner|admin|editor|viewer action resourceType resourceId:str? requestId:str? traceId:str? metadata:obj* createdAt:dt",
+    "id workspaceId actorKeyId actorRole action resourceType resourceId requestId metadata createdAt",
+  ),
+  User: model(
+    "id email:email name avatarUrl:str? systemRole:platform_admin|user status:active|disabled lastLoginAt:str? createdAt:dt updatedAt:dt",
+    "id email name systemRole status createdAt updatedAt",
+  ),
+  WorkspaceInvitation: model(
+    "id workspaceId email:email role:admin|editor|viewer invitedByUserId:str? expiresAt:dt acceptedAt:str? revokedAt:str? createdAt:dt",
+    "id workspaceId email role expiresAt createdAt",
+  ),
+  Workspace: model(
+    "id slug name description createdAt updatedAt",
+    "id slug name createdAt updatedAt",
+  ),
+  KnowledgeBase: model(
+    "id workspaceId slug name description mode:docs|code|hybrid language pageCount:int qaConfig:obj* protectStablePages:bool createdAt updatedAt",
+    "id workspaceId slug name mode language createdAt updatedAt",
+  ),
+  KbProposal: model(
+    "id kbId workspaceId path title summary status:open|approved|rejected|superseded baseVersionHash:str? proposedMarkdown diffText lintWarnings:obj[] preflightSummary:$ proposerUserId:str? proposerEmail:str? proposerKeyId:str? proposerKind reviewerUserId:str? reviewerEmail:str? reviewNote:str? appliedCommitSha:str? createdAt updatedAt reviewedAt:str?",
+    "*",
+    {
+      preflightSummary: {
+        type: ["object", "null"],
+        properties: { totalClaims: INT, staleCount: INT, unresolvedCount: INT },
       },
     },
-  };
+  ),
+  CheckDiffResponse: model(
+    "kbId kbName checkedFiles:str[] affectedPages:obj[] hasDrift:bool totalAffectedPages:int totalAffectedClaims:int repairPrompt",
+    "kbId kbName checkedFiles affectedPages hasDrift totalAffectedPages totalAffectedClaims",
+  ),
+  OkfBundleLintReport: model(
+    "pageCount:int warnings:obj[] wantedPages:$",
+    "*",
+    {
+      wantedPages: arr(model("target count:int referencedBy:str[]", "*")),
+    },
+  ),
+  CheckDuplicateResponse: model(
+    "kbId createSafety:exists|probable|unknown hasDuplicates:bool hasPotentialDuplicates:bool candidates:$",
+    "*",
+    {
+      candidates: arr(model("path title score:num reasons:str[]", "*")),
+    },
+  ),
+  VerifyPageResponse: model(
+    "kbId page verifiedBy verifiedAt trustTier:unverified|machine-confirmed|human-reviewed commitSha:str?",
+    "*",
+  ),
+  MigrateOkfV03Response: model(
+    "kbId dryRun:bool migratedPages:str[] portableLinksConverted:int0 warnings:str[] commitSha:str?",
+    "*",
+  ),
+  SharePatternResponse: model(
+    "sourceKbId sourcePage targetKbId targetPath dryRun:bool blocked:bool findings:str[] replacementsApplied:int0 sanitizedMarkdown commitSha:str?",
+    "sourceKbId sourcePage dryRun blocked findings replacementsApplied sanitizedMarkdown",
+  ),
+  PullPatternsResponse: model(
+    "targetKbId sourceKbId dryRun:bool pulled:str[] skippedDuplicates:$ blocked:$ commitSha:str?",
+    "targetKbId sourceKbId dryRun pulled skippedDuplicates blocked",
+    {
+      skippedDuplicates: arr(model("page reason", "*")),
+      blocked: arr(model("page findings:str[]", "*")),
+    },
+  ),
+  SearchEpistemicAlert: model(
+    "type:supersedes|contradicts source related relatedTitle relatedStatus direction:outbound|inbound",
+    "type source related",
+  ),
+  KbSearchResponse: model(
+    "results:obj[] total:int0 expandHops:int0 epistemicAlerts:#SearchEpistemicAlert[]",
+    "results total",
+  ),
+  ImportOkfBundleResponse: model(
+    "kbId mode:merge|replace importedFiles:int0 removedFiles:int0 pageCount:int0 sectionCount:int0 commitSha:str?",
+    "*",
+  ),
+  MoveOkfPageResponse: model(
+    "kbId fromPath toPath rewrittenPages:str[] commitSha:str?",
+    "*",
+  ),
+  FactSweepResponse: model(
+    "kbId applied:bool targetPath targetTitle staleClaim newFact totalScanned:int totalAffected:int authoritative:obj? restatements:obj[] plannedEdits:obj[] historicalPreserved:obj[] createdProposals:#KbProposal[]",
+    "*",
+  ),
+  ChatSession: model(
+    "id workspaceId title kbIds:str[] activeProfile:code|docs|cross-kb pinned:bool shareToken:str? shareExpiresAt:str? messageCount:int lastMessageAt:str? createdAt updatedAt",
+    "id workspaceId title kbIds activeProfile pinned messageCount createdAt updatedAt",
+  ),
+  ChatFeedback: model(
+    "id workspaceId sessionId messageId rating:up|down tags:str[] comment:str? targetKbId:str? targetPage:str? governanceStatus:open|triaged|resolved createdAt updatedAt",
+    "id workspaceId sessionId messageId rating tags governanceStatus createdAt",
+  ),
+  KbFaq: model(
+    "id kbId workspaceId question similarQuestions:str[] answer sourcePage:str? tags:str[] enabled:bool hitCount:int0 createdBy:str? createdAt updatedAt",
+    "id kbId workspaceId question similarQuestions answer tags enabled hitCount createdAt updatedAt",
+  ),
+  WorkspaceUsageSummary: model(
+    "workspaceId periodDays:$ totalEvents:int0 totalInputTokens:int0 totalOutputTokens:int0 totalTokens:int0 monthlyQuotaTokens:int0 quotaExceeded:bool byKind:obj[] byKb:obj[]",
+    "*",
+    { periodDays: int({ minimum: 1 }) },
+  ),
+};
 
+const MCP_PROFILE = enm("agent read full", { default: "full" });
+const PAGE_1 = int({ default: 1 });
+const PAGE_SIZE_20 = int({ default: 20, maximum: 100 });
+const PAGE_SIZE_50 = int({ default: 50, maximum: 100 });
+const MAX_TOKENS = int({ minimum: 200, maximum: 32000, default: 6000 });
+
+const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
+  "GET /metrics": {
+    responses: {
+      "200": {
+        description: "Prometheus text format metrics",
+        content: { "text/plain": { schema: STR } },
+      },
+    },
+  },
+  "GET /api/v1/workspaces": [
+    qp("page", PAGE_1),
+    qp("pageSize", PAGE_SIZE_20),
+    qp("cursor"),
+    qp("sortBy"),
+    qp("sortOrder", enm("asc desc")),
+    qp("q"),
+  ],
+  "POST /api/v1/workspaces": [hp("Idempotency-Key"), hp("traceparent")],
+  "GET /api/v1/workspaces/{wsId}/usage": [
+    qp("days", int({ minimum: 1, maximum: 365, default: 30 }), false),
+  ],
+  "GET /api/v1/workspaces/{wsId}/audit-logs": [
+    qp("page", PAGE_1),
+    qp("pageSize", PAGE_SIZE_50),
+    qp("limit", PAGE_SIZE_50),
+    qp("cursor"),
+    qp("sortOrder", enm("asc desc")),
+    qp("q"),
+  ],
+  "GET /api/v1/kbs/{kbId}/pages/content": [qp("path", STR, true)],
+  "DELETE /api/v1/kbs/{kbId}/pages/content": [qp("path", STR, true)],
+  "GET /api/v1/kbs/{kbId}/pages/history": [qp("path")],
+  "GET /api/v1/kbs/{kbId}/pages/diff": [
+    qp("path", STR, true),
+    qp("from", STR, true),
+    qp("to", { type: "string", default: "HEAD" }),
+  ],
+  "POST /api/v1/kbs/{kbId}/pages/verify": body(
+    "page path humanId note commitMessage",
+  ),
+  "POST /api/v1/kbs/{kbId}/pages/check-duplicate": body(
+    "path title markdown aliases:str[] threshold:$ limit:$",
+    "title markdown",
+    {
+      threshold: { type: "number", minimum: 0, maximum: 1 },
+      limit: int({ minimum: 1, maximum: 50 }),
+    },
+  ),
+  "POST /api/v1/kbs/{kbId}/pages/move": body(
+    "fromPath toPath rewriteLinks:bool=true commitMessage",
+    "fromPath toPath",
+  ),
+  "POST /api/v1/kbs/{kbId}/facts/sweep": body(
+    "targetPath staleClaim newFact applyAsProposals:bool replaceRestatementsWithLink:bool summary",
+    "targetPath staleClaim newFact",
+  ),
+  "POST /api/v1/kbs/{kbId}/migrate-v03": body(
+    "dryRun:bool portableLinks:bool commitMessage",
+    undefined,
+    undefined,
+    false,
+  ),
+  "POST /api/v1/kbs/{kbId}/patterns/share": body(
+    "page targetKbId targetPath entityReplacements:obj* customDenylist:str[] allowedDomains:str[] dryRun:bool",
+    "page",
+  ),
+  "POST /api/v1/kbs/{kbId}/patterns/pull": body(
+    "sourceKbId prefix dryRun:bool overwrite:bool",
+    "sourceKbId",
+  ),
+  "POST /api/v1/kbs/{kbId}/import/okf": body(
+    "files:$ mode:$ commitMessage",
+    "files",
+    {
+      files: arr(model("path content", "*"), { minItems: 1, maxItems: 2000 }),
+      mode: enm("merge replace", { default: "merge" }),
+    },
+  ),
+  "POST /api/v1/kbs/{kbId}/claims/check-diff": body(
+    "gitDiff changedFiles:$ includePrompt:bool",
+    undefined,
+    {
+      changedFiles: arr(
+        model("path deleted:bool hunks:$", "path", {
+          hunks: arr(model("start:int end:int", "*")),
+        }),
+      ),
+    },
+  ),
+  "GET /api/v1/kbs/{kbId}/proposals": [
+    qp("status", enm("open approved rejected superseded all"), false),
+    qp("page", INT, false),
+    qp("pageSize", INT, false),
+  ],
+  "POST /api/v1/kbs/{kbId}/proposals": body(
+    "path markdown summary baseVersionHash claimOps:obj[] blockOnDlp:bool",
+    "path markdown",
+  ),
+  "POST /api/v1/kbs/{kbId}/proposals/{proposalId}/approve": body(
+    "note force:bool",
+    undefined,
+    undefined,
+    false,
+  ),
+  "POST /api/v1/kbs/{kbId}/proposals/{proposalId}/reject": body(
+    "note",
+    undefined,
+    undefined,
+    false,
+  ),
+  "GET /api/v1/kbs/{kbId}/sources/{sourceId}/chunks": [
+    qp("page", PAGE_1),
+    qp("pageSize", PAGE_SIZE_20),
+    qp("q"),
+  ],
+  "POST /api/v1/kbs/{kbId}/compile": body(
+    "type:compile|sync|verify mode:full|incremental|init|update force:bool language compilerMode:auto|claude-agent-sdk|fallback instructions maxPages:$ sourceIds:str[] resumeJobId",
+    undefined,
+    { maxPages: int({ minimum: 1, maximum: 100 }) },
+    false,
+  ),
+  "POST /api/v1/kbs/{kbId}/reindex": {
+    responses: {
+      "200": jsonResp(
+        "OKF section reindex summary",
+        model("kbId pageCount:int sectionCount:int", "*"),
+      ),
+    },
+  },
+  "POST /api/v1/search": body(
+    "kbId kbIds:str[] workspaceId query paths:str[] limit:$ mode:$ expandHops:$ includeRaw:bool",
+    "query",
+    {
+      limit: int({ minimum: 1, maximum: 20 }),
+      mode: enm("graph bm25 exact", { default: "graph" }),
+      expandHops: int({ minimum: 0, maximum: 1 }),
+    },
+  ),
+  "POST /api/v1/read/batch": body("items:$ maxTokens:$", "items", {
+    items: arr(
+      model("kbId page sections:str[] includeProvenance:bool", "kbId page"),
+      {
+        minItems: 1,
+        maxItems: 30,
+      },
+    ),
+    maxTokens: MAX_TOKENS,
+  }),
+  "POST /api/v1/context/pack": body(
+    "workspaceId kbId kbIds:str[] query activeFiles:str[] gitDiff maxTokens:$ includeGraphNeighbors:bool=true includeProvenance:bool=true",
+    undefined,
+    { maxTokens: MAX_TOKENS },
+  ),
+  "POST /api/v1/kbs/{kbId}/sync-connections": [hp("Idempotency-Key")],
+  "GET /api/v1/workspaces/{wsId}/chat/sessions": [qp("kbId"), qp("q")],
+  "GET /api/v1/kbs/{kbId}/feedback": [
+    qp("status", enm("open triaged resolved")),
+    qp("rating", enm("up down")),
+  ],
+  "GET /api/v1/kbs/{kbId}/faqs": [
+    qp("enabledOnly", BOOL, false),
+    qp("q", STR, false),
+    qp("page", PAGE_1, false),
+    qp("pageSize", PAGE_SIZE_20, false),
+  ],
+  "POST /api/v1/kbs/{kbId}/faqs": body(
+    "question similarQuestions:str[] answer sourcePage:str? tags:str[] enabled:bool",
+    "question answer",
+  ),
+  "POST /api/v1/kbs/{kbId}/faqs/from-feedback": body(
+    "feedbackId question answer similarQuestions:str[] sourcePage tags:str[] resolveFeedback:bool=true",
+    "feedbackId answer",
+  ),
+  "POST /mcp": [
+    qp("kbId", STR, false),
+    qp("profile", MCP_PROFILE, false),
+    hp("X-OKF-MCP-Profile", MCP_PROFILE, false),
+  ],
+};
+
+const ROUTE_TABLE = `
+@Health
+!GET /health | Basic service health | Healthy
+!GET /health/live | Liveness probe | Process is alive
+!GET /health/ready | Readiness probe (DB, Redis, Docreader) | 200:#HealthReadyResponse:Database ready; 503:Database unavailable
+!GET /openapi.json | OpenAPI 3.1 JSON specification | OpenAPI document
+!GET /docs | Interactive API Explorer | HTML explorer
+!GET /metrics | Prometheus text exposition metrics (optional Bearer or X-Metrics-Token auth when METRICS_TOKEN is set) |  | 401
+@Auth
+!GET /api/v1/auth/status | Get authentication mode, setup state, and registration policy | Auth status
+!POST /api/v1/auth/setup | Complete one-time first-run platform admin setup | 201:Platform admin created and signed in | 403,429
+!POST /api/v1/auth/login | Authenticate with email and password (web sets okf_session cookie; cli returns bearer token) | Authenticated user and workspaces | 401,403,429
+!POST /api/v1/auth/register | Register a new user account (enabled when AUTH_REGISTRATION_MODE=open) | 201:User and personal workspace created | 403,409,429
+!GET /api/v1/auth/invitations/{token} | Inspect a pending workspace invitation by raw token | Masked invitation metadata | 404,409
+!POST /api/v1/auth/invitations/{token}/accept | Accept a workspace invitation and sign in | Invitation accepted | 401,404,409,429
+GET /api/v1/auth/me | Inspect active principal, user profile, and accessible workspaces with effective permissions | Principal, user, and workspaces | 401
+POST /api/v1/auth/logout | Revoke current session and clear okf_session cookie | Logged out
+POST /api/v1/auth/logout-all | Revoke all active sessions for the current user | Revoked session count | 403
+GET /api/v1/auth/sessions | List active sessions for the current user | Active sessions | 403
+DELETE /api/v1/auth/sessions/{sessionId} | Revoke a specific session owned by the current user | Session revoked | 404
+PATCH /api/v1/users/me | Update current user display name or avatar URL | Updated user | 403
+POST /api/v1/users/me/password | Change current user password and revoke all other active sessions | Password updated | 401,403
+@Admin
+GET /api/v1/admin/users | List all users (platform_admin only, paginated) | Users list with pagination | 403
+PATCH /api/v1/admin/users/{userId} | Update user status or systemRole (platform_admin only; protects sole admin and sole workspace owner) | Updated user | 403,404,409
+@Workspaces
+GET /api/v1/workspaces | List accessible workspaces (paginated) | Workspaces list with pagination | 401
+POST /api/v1/workspaces | Create workspace (human session respecting ALLOW_USER_WORKSPACE_CREATE or platform_admin; forbidden for workspace-scoped API keys; supports Idempotency-Key) | 201:Workspace created | 400,403,409
+GET /api/v1/workspaces/{wsId} | Get workspace with members (workspace:read) | Workspace and members | 404
+PATCH /api/v1/workspaces/{wsId} | Update workspace name or description (workspace:update, admin+) | Updated workspace | 403,404
+DELETE /api/v1/workspaces/{wsId} | Delete workspace and all associated KBs and storage (workspace:delete, owner only) | Workspace deleted | 403,404
+POST /api/v1/workspaces/{wsId}/transfer-ownership | Atomically transfer workspace ownership to another member (workspace:transfer, owner only) | Updated workspace members | 403,404,409
+GET /api/v1/workspaces/{wsId}/invitations | List pending workspace invitations (member:manage, admin+) | Pending invitations | 403
+POST /api/v1/workspaces/{wsId}/invitations | Create a 7-day workspace invitation link (member:manage, admin+; owner role disallowed) | 201:Invitation and one-time inviteUrl | 403,409
+DELETE /api/v1/workspaces/{wsId}/invitations/{inviteId} | Revoke a pending workspace invitation (member:manage, admin+) | Invitation revoked | 403,404
+GET /api/v1/workspaces/{wsId}/overview | Get workspace project overview with aggregated KPI summary and per-KB stats (viewer+) | Workspace overview with summary KPIs and KB stats | 403,404
+GET /api/v1/workspaces/{wsId}/usage | Get workspace token usage summary and monthly quota status (kb:read) | 200:#WorkspaceUsageSummary:Workspace usage summary | 403,404
+POST /api/v1/workspaces/{wsId}/members | Add workspace member (admin/owner) | 201:Member added | 403
+PATCH /api/v1/workspaces/{wsId}/members/{memberId} | Update workspace member RBAC role | Role updated | 404
+DELETE /api/v1/workspaces/{wsId}/members/{memberId} | Remove workspace member (admin/owner; prevents removing last owner) | Member removed | 403,404,409
+GET /api/v1/workspaces/{wsId}/api-keys | List active workspace API keys | API keys
+POST /api/v1/workspaces/{wsId}/api-keys | Create scoped workspace API key (apikey:manage, supports role, scopes, allowedKbIds & expiresAt with anti-escalation) | 201:API key and one-time secretKey | 403
+DELETE /api/v1/workspaces/{wsId}/api-keys/{keyId} | Revoke workspace API key | Revoked
+GET /api/v1/workspaces/{wsId}/audit-logs | List workspace audit logs (admin/owner, paginated) | Audit log list with pagination | 403
+@Knowledge Bases
+GET /api/v1/workspaces/{wsId}/kbs | List knowledge bases in workspace | Knowledge bases
+POST /api/v1/workspaces/{wsId}/kbs | Create OKF v0.3 knowledge base | 201:Knowledge base created
+GET /api/v1/kbs/{kbId} | Get knowledge base | Knowledge base
+PATCH /api/v1/kbs/{kbId} | Update knowledge base metadata | Updated knowledge base
+DELETE /api/v1/kbs/{kbId} | Delete knowledge base and Git storage (kb:delete, admin+) | Deleted | 403
+@OKF Pages
+GET /api/v1/kbs/{kbId}/pages | List OKF concept pages | Page summaries
+GET /api/v1/kbs/{kbId}/pages/content | Read OKF page markdown, claims, and validation | Page content
+PUT /api/v1/kbs/{kbId}/pages/content | Upsert OKF page with repair, Git commit, index sync, and H2 re-index | Saved page
+DELETE /api/v1/kbs/{kbId}/pages/content | Delete OKF page | Deleted
+GET /api/v1/kbs/{kbId}/pages/history | Git revision history for KB or page | Revisions
+GET /api/v1/kbs/{kbId}/pages/diff | Unified Git diff between two revisions | Unified diff
+POST /api/v1/kbs/{kbId}/pages/verify | Stamp OKF v0.3 human verification event on page (kb:update, editor+) | 200:#VerifyPageResponse:Verified page stamp | 400,403,404
+POST /api/v1/kbs/{kbId}/pages/claims | Apply grounded claim mutations to OKF page (page:write, editor+) | Updated page claims | 403
+POST /api/v1/kbs/{kbId}/pages/check-duplicate | Pre-write duplicate guard checking candidate title, aliases, and Markdown against existing KB pages with createSafety (kb:read) | 200:#CheckDuplicateResponse:Duplicate check candidates | 400,403
+POST /api/v1/kbs/{kbId}/pages/rollback | Rollback OKF page to prior Git revision | Rolled back page
+POST /api/v1/kbs/{kbId}/pages/move | Move/rename an OKF page atomically with relative Markdown link rewriting and claims migration (page:write, editor+) | 200:#MoveOkfPageResponse:Page moved and links rewritten | 400,403,404,409
+GET /api/v1/kbs/{kbId}/graph | Knowledge graph nodes and typed epistemic edges | WikiGraph
+GET /api/v1/kbs/{kbId}/lint | Run strict OKF v0.3 bundle linter returning warnings across all 10 OKF v0.3 lint codes and wantedPages | 200:#OkfBundleLintReport:OKF bundle lint report
+POST /api/v1/kbs/{kbId}/facts/sweep | Plan or apply a tri-state fact sweep across authoritative and restatement pages while preserving historical pages (kb:read for dry-run, page:write for applyAsProposals: true) | 200:#FactSweepResponse:Dry-run fact sweep plan; 201:#FactSweepResponse:Fact sweep applied and proposals created | 400,403
+POST /api/v1/kbs/{kbId}/migrate-v03 | Migrate knowledge base bundle to OKF v0.3 with optional RFC-3986 portable link conversion (kb:update, editor+) | 200:#MigrateOkfV03Response:OKF v0.3 migration result | 400,403,404
+POST /api/v1/kbs/{kbId}/patterns/share | Sanitize and anonymize a pattern page with DLP guard and optionally publish into targetKbId (kb:read on source, kb:update on target when writing) | 200:#SharePatternResponse:Pattern sanitization and share report | 400,403,404,409
+POST /api/v1/kbs/{kbId}/patterns/pull | Pull sanitized, non-blocked, duplicate-safe pattern pages from sourceKbId into this KB (kb:update on target, kb:read on source) | 200:#PullPatternsResponse:Pattern pull report | 400,403,404,422
+GET /api/v1/kbs/{kbId}/export/okf | Export complete OKF v0.3 markdown bundle | OKF bundle files
+POST /api/v1/kbs/{kbId}/import/okf | Import an OKF v0.3 markdown bundle in merge or replace mode with atomic Git commit and full reindex (page:write, editor+) | 200:#ImportOkfBundleResponse:OKF bundle imported and reindexed | 400,403,404,422
+GET /api/v1/kbs/{kbId}/claims | Inspect grounded claims and evidence drift | Claims and grounding issues
+POST /api/v1/kbs/{kbId}/claims/check-diff | Check a unified git diff or changed file list against KB claims and sources for drift | 200:#CheckDiffResponse:Drift gate report and optional repair prompt
+GET /api/v1/kbs/{kbId}/proposals | List page revision proposals for a knowledge base | Paginated proposals with openCount
+POST /api/v1/kbs/{kbId}/proposals | Create a draft OKF page revision proposal | 201:Proposal created | 422
+GET /api/v1/kbs/{kbId}/proposals/{proposalId} | Get a page revision proposal by ID | Proposal detail | 404
+POST /api/v1/kbs/{kbId}/proposals/{proposalId}/approve | Approve and merge an open page revision proposal into Git | Proposal approved and committed | 409
+POST /api/v1/kbs/{kbId}/proposals/{proposalId}/reject | Reject an open page revision proposal | Proposal rejected | 409
+@Sources & Compile
+GET /api/v1/kbs/{kbId}/sources | List ingested data sources | Data sources
+POST /api/v1/kbs/{kbId}/sources | Ingest source (multipart upload or JSON upload/url/git/feishu/notion) | 201:Source ingested
+GET /api/v1/kbs/{kbId}/sources/{sourceId}/chunks | List paginated source chunks with optional search filtering (viewer+) | Source metadata, chunks, and pagination | 404
+POST /api/v1/kbs/{kbId}/sources/{sourceId}/sync | Sync data source and run claims drift preflight | Synced source and driftIssues
+DELETE /api/v1/kbs/{kbId}/sources/{sourceId} | Delete data source | Deleted
+POST /api/v1/kbs/{kbId}/compile | Enqueue async OKF wiki compile job (supports resumeJobId checkpoint resume) | 202:Compile job queued
+POST /api/v1/kbs/{kbId}/reindex | Rebuild KB OKF H2 section index (editor+) |  | 403,404
+GET /api/v1/kbs/{kbId}/jobs | List compile jobs for KB | Compile jobs
+GET /api/v1/jobs/{jobId} | Get compile job status | Compile job | 404
+@Retrieval & Q&A
+POST /api/v1/search | Pure OKF v0.3 multi-field BM25 + 1-hop typed epistemic graph search (graph, bm25, or exact) over OKF H2 sections | 200:#KbSearchResponse:Ranked H2 section hits with graphBoost, viaEdges, trustTier, and epistemicAlerts
+POST /api/v1/read | Read exact H2 sections with optional OKF source & claim provenance | Section content and provenance
+POST /api/v1/read/batch | Batch-read multiple OKF pages/sections with deduplication and maxTokens budget trimming | Token-budgeted batch section items and totals | 400,403,404
+POST /api/v1/context/pack | Assemble progressive L0-L3 token-budgeted OKF context from activeFiles, gitDiff, and/or query | Packed Markdown context with budget stats, matchedPages, neighborPages, citations, and drift warnings | 400,403
+POST /api/v1/ask | Grounded Q&A powered by Claude Agent SDK (JSON or SSE stream) | Answer JSON or text/event-stream
+POST /api/v1/chat | Vercel AI SDK UI Message Stream chat endpoint wrapping Claude Agent SDK Q&A (viewer+) | SSE UI Message Stream (x-vercel-ai-ui-message-stream: v1) | 400,403
+@External Sync
+!POST /api/v1/webhooks/sync/{connId} | Receive GitHub (X-Hub-Signature-256) or GitLab (X-Gitlab-Token) push webhooks to trigger incremental sync | 200:Ping or ignored non-push event; 202:Webhook verified and incremental sync executed | 400,401,404
+GET /api/v1/connectors/plugins | List registered external connector plugins and their schema-driven configFields | Registered connector plugin manifests
+GET /api/v1/kbs/{kbId}/sync-connections | List external sync connections for a KB (paginated) | Masked sync connections and pagination | 404
+POST /api/v1/kbs/{kbId}/sync-connections | Create an external sync connection (editor+, credentials AES-256-GCM encrypted, Idempotency-Key supported) | 201:Sync connection created (secrets masked) | 400,403
+POST /api/v1/kbs/{kbId}/sync-connections/test | Test draft connector credentials before saving (editor+) | Connection test result
+POST /api/v1/kbs/{kbId}/sync-connections/browse | Browse remote resources using draft connector credentials (editor+) | Remote resources list
+PATCH /api/v1/kbs/{kbId}/sync-connections/{connId} | Update sync connection config, status, or schedule (editor+) | Updated sync connection | 404
+DELETE /api/v1/kbs/{kbId}/sync-connections/{connId} | Delete an external sync connection (editor+) | Deleted | 404
+POST /api/v1/kbs/{kbId}/sync-connections/{connId}/test | Test a saved external sync connection (editor+) | Connection test result | 404
+POST /api/v1/kbs/{kbId}/sync-connections/{connId}/browse | Browse remote resources for a saved connection (editor+) | Remote resources list | 404
+POST /api/v1/kbs/{kbId}/sync-connections/{connId}/run | Trigger an external sync run with automatic Claims drift check and OKF v0.3 compile (editor+) | Sync run log and optional spawned compileJob | 404
+GET /api/v1/kbs/{kbId}/sync-connections/{connId}/logs | List paginated run logs for an external sync connection | Sync run logs and pagination | 404
+@Knowledge Bases
+GET /api/v1/kbs/{kbId}/qa-profile | Get adaptive QA profile, source composition, readiness, and starter questions for a knowledge base | KB QA profile response | 403,404
+@Retrieval & Q&A
+GET /api/v1/workspaces/{wsId}/chat/sessions | List persisted chat sessions in a workspace (pinned first, searchable by title and message text) | Chat sessions and pagination | 403
+POST /api/v1/workspaces/{wsId}/chat/sessions | Create a new persisted chat session in a workspace | 201:Created chat session | 403
+POST /api/v1/workspaces/{wsId}/chat/sessions/import | Bulk import legacy localStorage chat sessions into server storage | 201:Import summary | 403
+GET /api/v1/chat/sessions/{sessionId} | Get a chat session and its full message tree with feedback | Session and messages | 404
+PATCH /api/v1/chat/sessions/{sessionId} | Update chat session title, pinned state, or KB scope | Updated chat session | 404
+DELETE /api/v1/chat/sessions/{sessionId} | Delete a chat session and cascade delete its messages and feedback | Deleted | 404
+POST /api/v1/chat/sessions/{sessionId}/share | Create a read-only share token for a chat session (editor+) | 201:Share token metadata | 403,404
+DELETE /api/v1/chat/sessions/{sessionId}/share | Revoke a chat session share token (editor+) | Share revoked | 403,404
+GET /api/v1/chat/shared/{shareToken} | Read a shared chat session snapshot (redacts actor credentials) | Shared chat session snapshot | 404
+POST /api/v1/chat/messages/{messageId}/feedback | Submit or update structured feedback on a chat message | 201:Saved chat feedback | 404
+@Knowledge Bases
+GET /api/v1/kbs/{kbId}/feedback | List Q&A feedback governance items targeting a knowledge base (editor+) | KB feedback list and pagination | 403
+PATCH /api/v1/kbs/{kbId}/feedback/{feedbackId} | Update governance status on a KB Q&A feedback item (editor+) | Updated feedback item | 403,404
+GET /api/v1/kbs/{kbId}/faqs | List curated FAQ entries for a knowledge base (kb:read) | Paginated FAQ list | 403,404
+POST /api/v1/kbs/{kbId}/faqs | Create a curated FAQ entry (page:write) | 201:FAQ created | 403,404
+PATCH /api/v1/kbs/{kbId}/faqs/{faqId} | Update a curated FAQ entry (page:write) | Updated FAQ | 403,404
+DELETE /api/v1/kbs/{kbId}/faqs/{faqId} | Delete a curated FAQ entry (page:write) | FAQ deleted | 403,404
+POST /api/v1/kbs/{kbId}/faqs/from-feedback | Convert a chat feedback item into a curated FAQ entry and optionally resolve the feedback (page:write) | 201:FAQ created from feedback | 403,404
+@MCP
+POST /mcp | Remote Streamable HTTP MCP JSON-RPC endpoint (supports ?profile=agent|read|full or X-OKF-MCP-Profile) | MCP JSON-RPC response
+`;
+
+function buildPaths(): Record<string, Record<string, unknown>> {
+  const paths: Record<string, Record<string, unknown>> = {};
+  let currentTag = "";
+  for (const rawLine of ROUTE_TABLE.trim().split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("@")) {
+      currentTag = line.slice(1);
+      continue;
+    }
+    const [head = "", summary = "", respPart = "", errPart = ""] =
+      line.split(" | ");
+    const isPublic = head.startsWith("!");
+    const key = isPublic ? head.slice(1) : head;
+    const [methodRaw = "", routePath = ""] = key.split(" ");
+    const rawExtra = ROUTE_EXTRAS[key];
+    const extra: RouteExtra = Array.isArray(rawExtra)
+      ? { params: rawExtra }
+      : (rawExtra ?? {});
+    const pathParams: Param[] = [...routePath.matchAll(/\{([^}]+)\}/gu)].map(
+      (match) => ({ name: match[1]!, in: "path", required: true, schema: STR }),
+    );
+    const parameters = [...pathParams, ...(extra.params ?? [])];
+    const responses: Record<string, unknown> = { ...(extra.responses ?? {}) };
+    if (respPart.trim()) {
+      for (const entry of respPart.trim().split("; ")) {
+        const refMatch = /^(\d{3}):#([^:]+):(.*)$/u.exec(entry);
+        if (refMatch) {
+          responses[refMatch[1]!] = jsonResp(refMatch[3]!, ref(refMatch[2]!));
+        } else if (/^\d{3}:/u.test(entry)) {
+          responses[entry.slice(0, 3)] = { description: entry.slice(4) };
+        } else {
+          responses["200"] = { description: entry };
+        }
+      }
+    }
+    if (errPart.trim()) {
+      for (const code of errPart.trim().split(",")) {
+        responses[code] = ERROR_RESPONSE;
+      }
+    }
+    const operation: Record<string, unknown> = { tags: [currentTag], summary };
+    if (isPublic) operation.security = [];
+    if (parameters.length) operation.parameters = parameters;
+    if (extra.body) operation.requestBody = extra.body;
+    operation.responses = responses;
+    (paths[routePath] ??= {})[methodRaw.toLowerCase()] = operation;
+  }
+  return paths;
+}
+
+const PATHS = buildPaths();
+
+export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
   return {
     openapi: "3.1.0",
     info: {
@@ -18,3170 +660,9 @@ export function buildOpenApiSpec(serverUrl = "http://localhost:3100") {
     },
     servers: [{ url: serverUrl }],
     security: [{ cookieAuth: [] }, { bearerAuth: [] }, { apiKeyAuth: [] }],
-    tags: [
-      { name: "Health", description: "Liveness, readiness, and API docs" },
-      {
-        name: "Auth",
-        description:
-          "First-run setup, email/password login, session lifecycle, invitations & user profile",
-      },
-      {
-        name: "Admin",
-        description: "Platform administrator user management",
-      },
-      {
-        name: "Workspaces",
-        description:
-          "Multi-tenant workspaces, invitations, RBAC, scoped API keys & audit logs",
-      },
-      { name: "Knowledge Bases", description: "OKF v0.3 knowledge bases" },
-      {
-        name: "OKF Pages",
-        description:
-          "Git-versioned OKF pages, history, diff, rollback, graph, claims & export",
-      },
-      {
-        name: "Sources & Compile",
-        description:
-          "Document/Git/URL/Feishu/Notion ingestion and async agentic compilation",
-      },
-      {
-        name: "External Sync",
-        description:
-          "Pluggable external platform connectors (GitHub, GitLab, Feishu, Lark & custom plugins) with incremental sync-to-OKF compilation",
-      },
-      {
-        name: "Retrieval & Q&A",
-        description:
-          "OKF H2 section BM25 + CJK trigram / hybrid vector + rerank search, exact section read & Claude Agent SDK Q&A",
-      },
-      {
-        name: "MCP",
-        description:
-          "Remote Streamable HTTP Model Context Protocol endpoint (21 tools with agent, read, and full profiles, 4 resources, and 5 prompts)",
-      },
-    ],
-    components: {
-      securitySchemes: {
-        cookieAuth: {
-          type: "apiKey",
-          in: "cookie",
-          name: "okf_session",
-        },
-        bearerAuth: {
-          type: "http",
-          scheme: "bearer",
-          bearerFormat: "Session Token or API Key",
-        },
-        apiKeyAuth: {
-          type: "apiKey",
-          in: "header",
-          name: "X-API-Key",
-        },
-      },
-      schemas: {
-        ErrorCode: {
-          type: "string",
-          enum: [
-            "bad_request",
-            "validation_error",
-            "unauthorized",
-            "forbidden",
-            "not_found",
-            "conflict",
-            "payload_too_large",
-            "unprocessable_entity",
-            "rate_limited",
-            "bad_gateway",
-            "service_unavailable",
-            "gateway_timeout",
-            "internal_error",
-          ],
-        },
-        StandardErrorEnvelope: {
-          type: "object",
-          required: ["error"],
-          properties: {
-            error: {
-              type: "object",
-              required: ["code", "message"],
-              properties: {
-                code: { $ref: "#/components/schemas/ErrorCode" },
-                message: { type: "string" },
-                requestId: { type: "string" },
-                traceId: { type: "string" },
-                details: {},
-              },
-            },
-          },
-        },
-        PaginationMeta: {
-          type: "object",
-          required: [
-            "page",
-            "pageSize",
-            "total",
-            "totalPages",
-            "hasNext",
-            "hasPrev",
-            "nextCursor",
-          ],
-          properties: {
-            page: { type: "integer", minimum: 1 },
-            pageSize: { type: "integer", minimum: 1, maximum: 100 },
-            total: { type: "integer", minimum: 0 },
-            totalPages: { type: "integer", minimum: 0 },
-            hasNext: { type: "boolean" },
-            hasPrev: { type: "boolean" },
-            nextCursor: { type: ["string", "null"] },
-          },
-        },
-        HealthCheckStatus: {
-          type: "object",
-          required: ["ok"],
-          properties: {
-            ok: { type: "boolean" },
-            configured: { type: "boolean" },
-            latencyMs: { type: "number" },
-            url: { type: "string" },
-            detail: { type: "string" },
-          },
-        },
-        HealthReadyResponse: {
-          type: "object",
-          required: [
-            "status",
-            "runtime",
-            "role",
-            "storageMode",
-            "version",
-            "checks",
-          ],
-          properties: {
-            status: { type: "string", enum: ["ok", "degraded"] },
-            runtime: { type: "string", const: "bun" },
-            role: { type: "string", enum: ["all", "api", "worker"] },
-            storageMode: { type: "string", enum: ["sqlite", "postgres"] },
-            version: { type: "string" },
-            checks: {
-              type: "object",
-              properties: {
-                database: { $ref: "#/components/schemas/HealthCheckStatus" },
-                redis: { $ref: "#/components/schemas/HealthCheckStatus" },
-                docreader: { $ref: "#/components/schemas/HealthCheckStatus" },
-              },
-            },
-            capabilities: {
-              type: "object",
-              required: ["hybridSearch", "rerank"],
-              properties: {
-                hybridSearch: { type: "boolean" },
-                rerank: { type: "boolean" },
-                embeddingModel: { type: "string" },
-              },
-            },
-          },
-        },
-        AuditLog: {
-          type: "object",
-          required: [
-            "id",
-            "workspaceId",
-            "actorKeyId",
-            "actorRole",
-            "action",
-            "resourceType",
-            "resourceId",
-            "requestId",
-            "metadata",
-            "createdAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            workspaceId: { type: "string" },
-            actorKeyId: { type: ["string", "null"] },
-            actorUserId: { type: ["string", "null"] },
-            actorEmail: { type: ["string", "null"] },
-            authType: {
-              type: "string",
-              enum: ["session", "api_key", "dev_fallback", "system"],
-            },
-            actorRole: {
-              type: "string",
-              enum: ["owner", "admin", "editor", "viewer"],
-            },
-            action: { type: "string" },
-            resourceType: { type: "string" },
-            resourceId: { type: ["string", "null"] },
-            requestId: { type: ["string", "null"] },
-            traceId: { type: ["string", "null"] },
-            metadata: { type: "object", additionalProperties: true },
-            createdAt: { type: "string", format: "date-time" },
-          },
-        },
-        User: {
-          type: "object",
-          required: [
-            "id",
-            "email",
-            "name",
-            "systemRole",
-            "status",
-            "createdAt",
-            "updatedAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            email: { type: "string", format: "email" },
-            name: { type: "string" },
-            avatarUrl: { type: ["string", "null"] },
-            systemRole: { type: "string", enum: ["platform_admin", "user"] },
-            status: { type: "string", enum: ["active", "disabled"] },
-            lastLoginAt: { type: ["string", "null"] },
-            createdAt: { type: "string", format: "date-time" },
-            updatedAt: { type: "string", format: "date-time" },
-          },
-        },
-        WorkspaceInvitation: {
-          type: "object",
-          required: [
-            "id",
-            "workspaceId",
-            "email",
-            "role",
-            "expiresAt",
-            "createdAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            workspaceId: { type: "string" },
-            email: { type: "string", format: "email" },
-            role: { type: "string", enum: ["admin", "editor", "viewer"] },
-            invitedByUserId: { type: ["string", "null"] },
-            expiresAt: { type: "string", format: "date-time" },
-            acceptedAt: { type: ["string", "null"] },
-            revokedAt: { type: ["string", "null"] },
-            createdAt: { type: "string", format: "date-time" },
-          },
-        },
-        Workspace: {
-          type: "object",
-          required: ["id", "slug", "name", "createdAt", "updatedAt"],
-          properties: {
-            id: { type: "string" },
-            slug: { type: "string" },
-            name: { type: "string" },
-            description: { type: "string" },
-            createdAt: { type: "string" },
-            updatedAt: { type: "string" },
-          },
-        },
-        KnowledgeBase: {
-          type: "object",
-          required: [
-            "id",
-            "workspaceId",
-            "slug",
-            "name",
-            "mode",
-            "language",
-            "createdAt",
-            "updatedAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            workspaceId: { type: "string" },
-            slug: { type: "string" },
-            name: { type: "string" },
-            description: { type: "string" },
-            mode: { type: "string", enum: ["docs", "code", "hybrid"] },
-            language: { type: "string" },
-            pageCount: { type: "integer" },
-            qaConfig: { type: "object", additionalProperties: true },
-            protectStablePages: { type: "boolean" },
-            createdAt: { type: "string" },
-            updatedAt: { type: "string" },
-          },
-        },
-        KbProposal: {
-          type: "object",
-          required: [
-            "id",
-            "kbId",
-            "workspaceId",
-            "path",
-            "title",
-            "summary",
-            "status",
-            "baseVersionHash",
-            "proposedMarkdown",
-            "diffText",
-            "lintWarnings",
-            "preflightSummary",
-            "proposerUserId",
-            "proposerEmail",
-            "proposerKeyId",
-            "proposerKind",
-            "reviewerUserId",
-            "reviewerEmail",
-            "reviewNote",
-            "appliedCommitSha",
-            "createdAt",
-            "updatedAt",
-            "reviewedAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            kbId: { type: "string" },
-            workspaceId: { type: "string" },
-            path: { type: "string" },
-            title: { type: "string" },
-            summary: { type: "string" },
-            status: {
-              type: "string",
-              enum: ["open", "approved", "rejected", "superseded"],
-            },
-            baseVersionHash: { type: ["string", "null"] },
-            proposedMarkdown: { type: "string" },
-            diffText: { type: "string" },
-            lintWarnings: { type: "array", items: { type: "object" } },
-            preflightSummary: {
-              type: ["object", "null"],
-              properties: {
-                totalClaims: { type: "integer" },
-                staleCount: { type: "integer" },
-                unresolvedCount: { type: "integer" },
-              },
-            },
-            proposerUserId: { type: ["string", "null"] },
-            proposerEmail: { type: ["string", "null"] },
-            proposerKeyId: { type: ["string", "null"] },
-            proposerKind: { type: "string" },
-            reviewerUserId: { type: ["string", "null"] },
-            reviewerEmail: { type: ["string", "null"] },
-            reviewNote: { type: ["string", "null"] },
-            appliedCommitSha: { type: ["string", "null"] },
-            createdAt: { type: "string" },
-            updatedAt: { type: "string" },
-            reviewedAt: { type: ["string", "null"] },
-          },
-        },
-        CheckDiffResponse: {
-          type: "object",
-          required: [
-            "kbId",
-            "kbName",
-            "checkedFiles",
-            "affectedPages",
-            "hasDrift",
-            "totalAffectedPages",
-            "totalAffectedClaims",
-          ],
-          properties: {
-            kbId: { type: "string" },
-            kbName: { type: "string" },
-            checkedFiles: { type: "array", items: { type: "string" } },
-            affectedPages: { type: "array", items: { type: "object" } },
-            hasDrift: { type: "boolean" },
-            totalAffectedPages: { type: "integer" },
-            totalAffectedClaims: { type: "integer" },
-            repairPrompt: { type: "string" },
-          },
-        },
-        OkfBundleLintReport: {
-          type: "object",
-          required: ["pageCount", "warnings", "wantedPages"],
-          properties: {
-            pageCount: { type: "integer" },
-            warnings: { type: "array", items: { type: "object" } },
-            wantedPages: {
-              type: "array",
-              items: {
-                type: "object",
-                required: ["target", "count", "referencedBy"],
-                properties: {
-                  target: { type: "string" },
-                  count: { type: "integer" },
-                  referencedBy: { type: "array", items: { type: "string" } },
-                },
-              },
-            },
-          },
-        },
-        CheckDuplicateResponse: {
-          type: "object",
-          required: ["kbId", "hasDuplicates", "candidates"],
-          properties: {
-            kbId: { type: "string" },
-            hasDuplicates: { type: "boolean" },
-            candidates: {
-              type: "array",
-              items: {
-                type: "object",
-                required: ["path", "title", "score", "reasons"],
-                properties: {
-                  path: { type: "string" },
-                  title: { type: "string" },
-                  score: { type: "number" },
-                  reasons: { type: "array", items: { type: "string" } },
-                },
-              },
-            },
-          },
-        },
-        ImportOkfBundleResponse: {
-          type: "object",
-          required: [
-            "kbId",
-            "mode",
-            "importedFiles",
-            "removedFiles",
-            "pageCount",
-            "sectionCount",
-            "commitSha",
-          ],
-          properties: {
-            kbId: { type: "string" },
-            mode: { type: "string", enum: ["merge", "replace"] },
-            importedFiles: { type: "integer", minimum: 0 },
-            removedFiles: { type: "integer", minimum: 0 },
-            pageCount: { type: "integer", minimum: 0 },
-            sectionCount: { type: "integer", minimum: 0 },
-            commitSha: { type: ["string", "null"] },
-          },
-        },
-        MoveOkfPageResponse: {
-          type: "object",
-          required: [
-            "kbId",
-            "fromPath",
-            "toPath",
-            "rewrittenPages",
-            "commitSha",
-          ],
-          properties: {
-            kbId: { type: "string" },
-            fromPath: { type: "string" },
-            toPath: { type: "string" },
-            rewrittenPages: { type: "array", items: { type: "string" } },
-            commitSha: { type: ["string", "null"] },
-          },
-        },
-        FactSweepResponse: {
-          type: "object",
-          required: [
-            "kbId",
-            "applied",
-            "targetPath",
-            "targetTitle",
-            "staleClaim",
-            "newFact",
-            "totalScanned",
-            "totalAffected",
-            "authoritative",
-            "restatements",
-            "plannedEdits",
-            "historicalPreserved",
-            "createdProposals",
-          ],
-          properties: {
-            kbId: { type: "string" },
-            applied: { type: "boolean" },
-            targetPath: { type: "string" },
-            targetTitle: { type: "string" },
-            staleClaim: { type: "string" },
-            newFact: { type: "string" },
-            totalScanned: { type: "integer" },
-            totalAffected: { type: "integer" },
-            authoritative: { type: ["object", "null"] },
-            restatements: { type: "array", items: { type: "object" } },
-            plannedEdits: { type: "array", items: { type: "object" } },
-            historicalPreserved: { type: "array", items: { type: "object" } },
-            createdProposals: {
-              type: "array",
-              items: { $ref: "#/components/schemas/KbProposal" },
-            },
-          },
-        },
-        ChatSession: {
-          type: "object",
-          required: [
-            "id",
-            "workspaceId",
-            "title",
-            "kbIds",
-            "activeProfile",
-            "pinned",
-            "messageCount",
-            "createdAt",
-            "updatedAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            workspaceId: { type: "string" },
-            title: { type: "string" },
-            kbIds: { type: "array", items: { type: "string" } },
-            activeProfile: {
-              type: "string",
-              enum: ["code", "docs", "cross-kb"],
-            },
-            pinned: { type: "boolean" },
-            shareToken: { type: ["string", "null"] },
-            shareExpiresAt: { type: ["string", "null"] },
-            messageCount: { type: "integer" },
-            lastMessageAt: { type: ["string", "null"] },
-            createdAt: { type: "string" },
-            updatedAt: { type: "string" },
-          },
-        },
-        ChatFeedback: {
-          type: "object",
-          required: [
-            "id",
-            "workspaceId",
-            "sessionId",
-            "messageId",
-            "rating",
-            "tags",
-            "governanceStatus",
-            "createdAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            workspaceId: { type: "string" },
-            sessionId: { type: "string" },
-            messageId: { type: "string" },
-            rating: { type: "string", enum: ["up", "down"] },
-            tags: { type: "array", items: { type: "string" } },
-            comment: { type: ["string", "null"] },
-            targetKbId: { type: ["string", "null"] },
-            targetPage: { type: ["string", "null"] },
-            governanceStatus: {
-              type: "string",
-              enum: ["open", "triaged", "resolved"],
-            },
-            createdAt: { type: "string" },
-            updatedAt: { type: "string" },
-          },
-        },
-        KbFaq: {
-          type: "object",
-          required: [
-            "id",
-            "kbId",
-            "workspaceId",
-            "question",
-            "similarQuestions",
-            "answer",
-            "tags",
-            "enabled",
-            "hitCount",
-            "createdAt",
-            "updatedAt",
-          ],
-          properties: {
-            id: { type: "string" },
-            kbId: { type: "string" },
-            workspaceId: { type: "string" },
-            question: { type: "string" },
-            similarQuestions: { type: "array", items: { type: "string" } },
-            answer: { type: "string" },
-            sourcePage: { type: ["string", "null"] },
-            tags: { type: "array", items: { type: "string" } },
-            enabled: { type: "boolean" },
-            hitCount: { type: "integer", minimum: 0 },
-            createdBy: { type: ["string", "null"] },
-            createdAt: { type: "string" },
-            updatedAt: { type: "string" },
-          },
-        },
-        WorkspaceUsageSummary: {
-          type: "object",
-          required: [
-            "workspaceId",
-            "periodDays",
-            "totalEvents",
-            "totalInputTokens",
-            "totalOutputTokens",
-            "totalTokens",
-            "monthlyQuotaTokens",
-            "quotaExceeded",
-            "byKind",
-            "byKb",
-          ],
-          properties: {
-            workspaceId: { type: "string" },
-            periodDays: { type: "integer", minimum: 1 },
-            totalEvents: { type: "integer", minimum: 0 },
-            totalInputTokens: { type: "integer", minimum: 0 },
-            totalOutputTokens: { type: "integer", minimum: 0 },
-            totalTokens: { type: "integer", minimum: 0 },
-            monthlyQuotaTokens: { type: "integer", minimum: 0 },
-            quotaExceeded: { type: "boolean" },
-            byKind: { type: "array", items: { type: "object" } },
-            byKb: { type: "array", items: { type: "object" } },
-          },
-        },
-      },
-    },
-    paths: {
-      "/health": {
-        get: {
-          tags: ["Health"],
-          summary: "Basic service health",
-          security: [],
-          responses: { "200": { description: "Healthy" } },
-        },
-      },
-      "/health/live": {
-        get: {
-          tags: ["Health"],
-          summary: "Liveness probe",
-          security: [],
-          responses: { "200": { description: "Process is alive" } },
-        },
-      },
-      "/health/ready": {
-        get: {
-          tags: ["Health"],
-          summary: "Readiness probe (DB, Redis, Docreader)",
-          security: [],
-          responses: {
-            "200": {
-              description: "Database ready",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/HealthReadyResponse" },
-                },
-              },
-            },
-            "503": { description: "Database unavailable" },
-          },
-        },
-      },
-      "/openapi.json": {
-        get: {
-          tags: ["Health"],
-          summary: "OpenAPI 3.1 JSON specification",
-          security: [],
-          responses: { "200": { description: "OpenAPI document" } },
-        },
-      },
-      "/docs": {
-        get: {
-          tags: ["Health"],
-          summary: "Interactive API Explorer",
-          security: [],
-          responses: { "200": { description: "HTML explorer" } },
-        },
-      },
-      "/metrics": {
-        get: {
-          tags: ["Health"],
-          summary:
-            "Prometheus text exposition metrics (optional Bearer or X-Metrics-Token auth when METRICS_TOKEN is set)",
-          security: [],
-          responses: {
-            "200": {
-              description: "Prometheus text format metrics",
-              content: {
-                "text/plain": {
-                  schema: { type: "string" },
-                },
-              },
-            },
-            "401": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/status": {
-        get: {
-          tags: ["Auth"],
-          summary:
-            "Get authentication mode, setup state, and registration policy",
-          security: [],
-          responses: { "200": { description: "Auth status" } },
-        },
-      },
-      "/api/v1/auth/setup": {
-        post: {
-          tags: ["Auth"],
-          summary: "Complete one-time first-run platform admin setup",
-          security: [],
-          responses: {
-            "201": { description: "Platform admin created and signed in" },
-            "403": errorResponse,
-            "429": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/login": {
-        post: {
-          tags: ["Auth"],
-          summary:
-            "Authenticate with email and password (web sets okf_session cookie; cli returns bearer token)",
-          security: [],
-          responses: {
-            "200": { description: "Authenticated user and workspaces" },
-            "401": errorResponse,
-            "403": errorResponse,
-            "429": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/register": {
-        post: {
-          tags: ["Auth"],
-          summary:
-            "Register a new user account (enabled when AUTH_REGISTRATION_MODE=open)",
-          security: [],
-          responses: {
-            "201": { description: "User and personal workspace created" },
-            "403": errorResponse,
-            "409": errorResponse,
-            "429": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/invitations/{token}": {
-        get: {
-          tags: ["Auth"],
-          summary: "Inspect a pending workspace invitation by raw token",
-          security: [],
-          parameters: [
-            {
-              name: "token",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Masked invitation metadata" },
-            "404": errorResponse,
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/invitations/{token}/accept": {
-        post: {
-          tags: ["Auth"],
-          summary: "Accept a workspace invitation and sign in",
-          security: [],
-          parameters: [
-            {
-              name: "token",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Invitation accepted" },
-            "401": errorResponse,
-            "404": errorResponse,
-            "409": errorResponse,
-            "429": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/me": {
-        get: {
-          tags: ["Auth"],
-          summary:
-            "Inspect active principal, user profile, and accessible workspaces with effective permissions",
-          responses: {
-            "200": { description: "Principal, user, and workspaces" },
-            "401": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/logout": {
-        post: {
-          tags: ["Auth"],
-          summary: "Revoke current session and clear okf_session cookie",
-          responses: { "200": { description: "Logged out" } },
-        },
-      },
-      "/api/v1/auth/logout-all": {
-        post: {
-          tags: ["Auth"],
-          summary: "Revoke all active sessions for the current user",
-          responses: {
-            "200": { description: "Revoked session count" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/sessions": {
-        get: {
-          tags: ["Auth"],
-          summary: "List active sessions for the current user",
-          responses: {
-            "200": { description: "Active sessions" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/auth/sessions/{sessionId}": {
-        delete: {
-          tags: ["Auth"],
-          summary: "Revoke a specific session owned by the current user",
-          parameters: [
-            {
-              name: "sessionId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Session revoked" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/users/me": {
-        patch: {
-          tags: ["Auth"],
-          summary: "Update current user display name or avatar URL",
-          responses: {
-            "200": { description: "Updated user" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/users/me/password": {
-        post: {
-          tags: ["Auth"],
-          summary:
-            "Change current user password and revoke all other active sessions",
-          responses: {
-            "200": { description: "Password updated" },
-            "401": errorResponse,
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/admin/users": {
-        get: {
-          tags: ["Admin"],
-          summary: "List all users (platform_admin only, paginated)",
-          responses: {
-            "200": { description: "Users list with pagination" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/admin/users/{userId}": {
-        patch: {
-          tags: ["Admin"],
-          summary:
-            "Update user status or systemRole (platform_admin only; protects sole admin and sole workspace owner)",
-          parameters: [
-            {
-              name: "userId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated user" },
-            "403": errorResponse,
-            "404": errorResponse,
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces": {
-        get: {
-          tags: ["Workspaces"],
-          summary: "List accessible workspaces (paginated)",
-          parameters: [
-            {
-              name: "page",
-              in: "query",
-              schema: { type: "integer", default: 1 },
-            },
-            {
-              name: "pageSize",
-              in: "query",
-              schema: { type: "integer", default: 20, maximum: 100 },
-            },
-            { name: "cursor", in: "query", schema: { type: "string" } },
-            { name: "sortBy", in: "query", schema: { type: "string" } },
-            {
-              name: "sortOrder",
-              in: "query",
-              schema: { type: "string", enum: ["asc", "desc"] },
-            },
-            { name: "q", in: "query", schema: { type: "string" } },
-          ],
-          responses: {
-            "200": { description: "Workspaces list with pagination" },
-            "401": errorResponse,
-          },
-        },
-        post: {
-          tags: ["Workspaces"],
-          summary:
-            "Create workspace (human session respecting ALLOW_USER_WORKSPACE_CREATE or platform_admin; forbidden for workspace-scoped API keys; supports Idempotency-Key)",
-          parameters: [
-            {
-              name: "Idempotency-Key",
-              in: "header",
-              schema: { type: "string" },
-            },
-            { name: "traceparent", in: "header", schema: { type: "string" } },
-          ],
-          responses: {
-            "201": { description: "Workspace created" },
-            "400": errorResponse,
-            "403": errorResponse,
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}": {
-        get: {
-          tags: ["Workspaces"],
-          summary: "Get workspace with members (workspace:read)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Workspace and members" },
-            "404": errorResponse,
-          },
-        },
-        patch: {
-          tags: ["Workspaces"],
-          summary:
-            "Update workspace name or description (workspace:update, admin+)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated workspace" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-        delete: {
-          tags: ["Workspaces"],
-          summary:
-            "Delete workspace and all associated KBs and storage (workspace:delete, owner only)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Workspace deleted" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/transfer-ownership": {
-        post: {
-          tags: ["Workspaces"],
-          summary:
-            "Atomically transfer workspace ownership to another member (workspace:transfer, owner only)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated workspace members" },
-            "403": errorResponse,
-            "404": errorResponse,
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/invitations": {
-        get: {
-          tags: ["Workspaces"],
-          summary: "List pending workspace invitations (member:manage, admin+)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Pending invitations" },
-            "403": errorResponse,
-          },
-        },
-        post: {
-          tags: ["Workspaces"],
-          summary:
-            "Create a 7-day workspace invitation link (member:manage, admin+; owner role disallowed)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "Invitation and one-time inviteUrl" },
-            "403": errorResponse,
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/invitations/{inviteId}": {
-        delete: {
-          tags: ["Workspaces"],
-          summary:
-            "Revoke a pending workspace invitation (member:manage, admin+)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "inviteId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Invitation revoked" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/overview": {
-        get: {
-          tags: ["Workspaces"],
-          summary:
-            "Get workspace project overview with aggregated KPI summary and per-KB stats (viewer+)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": {
-              description: "Workspace overview with summary KPIs and KB stats",
-            },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/usage": {
-        get: {
-          tags: ["Workspaces"],
-          summary:
-            "Get workspace token usage summary and monthly quota status (kb:read)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "days",
-              in: "query",
-              required: false,
-              schema: {
-                type: "integer",
-                minimum: 1,
-                maximum: 365,
-                default: 30,
-              },
-            },
-          ],
-          responses: {
-            "200": {
-              description: "Workspace usage summary",
-              content: {
-                "application/json": {
-                  schema: {
-                    $ref: "#/components/schemas/WorkspaceUsageSummary",
-                  },
-                },
-              },
-            },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/members": {
-        post: {
-          tags: ["Workspaces"],
-          summary: "Add workspace member (admin/owner)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "Member added" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/members/{memberId}": {
-        patch: {
-          tags: ["Workspaces"],
-          summary: "Update workspace member RBAC role",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "memberId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Role updated" },
-            "404": errorResponse,
-          },
-        },
-        delete: {
-          tags: ["Workspaces"],
-          summary:
-            "Remove workspace member (admin/owner; prevents removing last owner)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "memberId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Member removed" },
-            "403": errorResponse,
-            "404": errorResponse,
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/api-keys": {
-        get: {
-          tags: ["Workspaces"],
-          summary: "List active workspace API keys",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "API keys" } },
-        },
-        post: {
-          tags: ["Workspaces"],
-          summary:
-            "Create scoped workspace API key (apikey:manage, supports role, scopes, allowedKbIds & expiresAt with anti-escalation)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "API key and one-time secretKey" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/api-keys/{keyId}": {
-        delete: {
-          tags: ["Workspaces"],
-          summary: "Revoke workspace API key",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "keyId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Revoked" } },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/audit-logs": {
-        get: {
-          tags: ["Workspaces"],
-          summary: "List workspace audit logs (admin/owner, paginated)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "page",
-              in: "query",
-              schema: { type: "integer", default: 1 },
-            },
-            {
-              name: "pageSize",
-              in: "query",
-              schema: { type: "integer", default: 50, maximum: 100 },
-            },
-            {
-              name: "limit",
-              in: "query",
-              schema: { type: "integer", default: 50, maximum: 100 },
-            },
-            { name: "cursor", in: "query", schema: { type: "string" } },
-            {
-              name: "sortOrder",
-              in: "query",
-              schema: { type: "string", enum: ["asc", "desc"] },
-            },
-            { name: "q", in: "query", schema: { type: "string" } },
-          ],
-          responses: {
-            "200": { description: "Audit log list with pagination" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/kbs": {
-        get: {
-          tags: ["Knowledge Bases"],
-          summary: "List knowledge bases in workspace",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Knowledge bases" } },
-        },
-        post: {
-          tags: ["Knowledge Bases"],
-          summary: "Create OKF v0.3 knowledge base",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "201": { description: "Knowledge base created" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}": {
-        get: {
-          tags: ["Knowledge Bases"],
-          summary: "Get knowledge base",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Knowledge base" } },
-        },
-        patch: {
-          tags: ["Knowledge Bases"],
-          summary: "Update knowledge base metadata",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Updated knowledge base" } },
-        },
-        delete: {
-          tags: ["Knowledge Bases"],
-          summary: "Delete knowledge base and Git storage (kb:delete, admin+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Deleted" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "List OKF concept pages",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Page summaries" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/content": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "Read OKF page markdown, claims, and validation",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "path",
-              in: "query",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Page content" } },
-        },
-        put: {
-          tags: ["OKF Pages"],
-          summary:
-            "Upsert OKF page with repair, Git commit, index sync, and H2 re-index",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Saved page" } },
-        },
-        delete: {
-          tags: ["OKF Pages"],
-          summary: "Delete OKF page",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "path",
-              in: "query",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Deleted" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/history": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "Git revision history for KB or page",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            { name: "path", in: "query", schema: { type: "string" } },
-          ],
-          responses: { "200": { description: "Revisions" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/diff": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "Unified Git diff between two revisions",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "path",
-              in: "query",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "from",
-              in: "query",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "to",
-              in: "query",
-              schema: { type: "string", default: "HEAD" },
-            },
-          ],
-          responses: { "200": { description: "Unified diff" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/verify": {
-        post: {
-          tags: ["OKF Pages"],
-          summary:
-            "Record human verification event on OKF page (page:write, editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Verified page" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/claims": {
-        post: {
-          tags: ["OKF Pages"],
-          summary:
-            "Apply grounded claim mutations to OKF page (page:write, editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated page claims" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/check-duplicate": {
-        post: {
-          tags: ["OKF Pages"],
-          summary:
-            "Pre-write duplicate guard checking candidate page title and Markdown against existing KB pages (kb:read)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["title", "markdown"],
-                  properties: {
-                    path: { type: "string" },
-                    title: { type: "string" },
-                    markdown: { type: "string" },
-                    threshold: { type: "number", minimum: 0, maximum: 1 },
-                    limit: { type: "integer", minimum: 1, maximum: 50 },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "Duplicate check candidates",
-              content: {
-                "application/json": {
-                  schema: {
-                    $ref: "#/components/schemas/CheckDuplicateResponse",
-                  },
-                },
-              },
-            },
-            "400": errorResponse,
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/rollback": {
-        post: {
-          tags: ["OKF Pages"],
-          summary: "Rollback OKF page to prior Git revision",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Rolled back page" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/pages/move": {
-        post: {
-          tags: ["OKF Pages"],
-          summary:
-            "Move/rename an OKF page atomically with relative Markdown link rewriting and claims migration (page:write, editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["fromPath", "toPath"],
-                  properties: {
-                    fromPath: { type: "string" },
-                    toPath: { type: "string" },
-                    rewriteLinks: { type: "boolean", default: true },
-                    commitMessage: { type: "string" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "Page moved and links rewritten",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/MoveOkfPageResponse" },
-                },
-              },
-            },
-            "400": errorResponse,
-            "403": errorResponse,
-            "404": errorResponse,
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/graph": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "Knowledge graph nodes and typed epistemic edges",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "WikiGraph" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/lint": {
-        get: {
-          tags: ["OKF Pages"],
-          summary:
-            "Run strict OKF bundle linter returning warnings (DLP, stale verification, Mermaid, broken links, orphans, escaped table pipes) and wantedPages",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": {
-              description: "OKF bundle lint report",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/OkfBundleLintReport" },
-                },
-              },
-            },
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/facts/sweep": {
-        post: {
-          tags: ["OKF Pages"],
-          summary:
-            "Plan or apply a tri-state fact sweep across authoritative and restatement pages while preserving historical pages (kb:read for dry-run, page:write for applyAsProposals: true)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["targetPath", "staleClaim", "newFact"],
-                  properties: {
-                    targetPath: { type: "string" },
-                    staleClaim: { type: "string" },
-                    newFact: { type: "string" },
-                    applyAsProposals: { type: "boolean" },
-                    summary: { type: "string" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "Dry-run fact sweep plan",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/FactSweepResponse" },
-                },
-              },
-            },
-            "201": {
-              description: "Fact sweep applied and proposals created",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/FactSweepResponse" },
-                },
-              },
-            },
-            "400": errorResponse,
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/export/okf": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "Export complete OKF v0.3 markdown bundle",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "OKF bundle files" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/import/okf": {
-        post: {
-          tags: ["OKF Pages"],
-          summary:
-            "Import an OKF v0.3 markdown bundle in merge or replace mode with atomic Git commit and full reindex (page:write, editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["files"],
-                  properties: {
-                    files: {
-                      type: "array",
-                      minItems: 1,
-                      maxItems: 2000,
-                      items: {
-                        type: "object",
-                        required: ["path", "content"],
-                        properties: {
-                          path: { type: "string" },
-                          content: { type: "string" },
-                        },
-                      },
-                    },
-                    mode: {
-                      type: "string",
-                      enum: ["merge", "replace"],
-                      default: "merge",
-                    },
-                    commitMessage: { type: "string" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "OKF bundle imported and reindexed",
-              content: {
-                "application/json": {
-                  schema: {
-                    $ref: "#/components/schemas/ImportOkfBundleResponse",
-                  },
-                },
-              },
-            },
-            "400": errorResponse,
-            "403": errorResponse,
-            "404": errorResponse,
-            "422": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/claims": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "Inspect grounded claims and evidence drift",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Claims and grounding issues" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/claims/check-diff": {
-        post: {
-          tags: ["OKF Pages"],
-          summary:
-            "Check a unified git diff or changed file list against KB claims and sources for drift",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    gitDiff: { type: "string" },
-                    changedFiles: {
-                      type: "array",
-                      items: {
-                        type: "object",
-                        required: ["path"],
-                        properties: {
-                          path: { type: "string" },
-                          deleted: { type: "boolean" },
-                          hunks: {
-                            type: "array",
-                            items: {
-                              type: "object",
-                              required: ["start", "end"],
-                              properties: {
-                                start: { type: "integer" },
-                                end: { type: "integer" },
-                              },
-                            },
-                          },
-                        },
-                      },
-                    },
-                    includePrompt: { type: "boolean" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "Drift gate report and optional repair prompt",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/CheckDiffResponse" },
-                },
-              },
-            },
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/proposals": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "List page revision proposals for a knowledge base",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "status",
-              in: "query",
-              required: false,
-              schema: {
-                type: "string",
-                enum: ["open", "approved", "rejected", "superseded", "all"],
-              },
-            },
-            {
-              name: "page",
-              in: "query",
-              required: false,
-              schema: { type: "integer" },
-            },
-            {
-              name: "pageSize",
-              in: "query",
-              required: false,
-              schema: { type: "integer" },
-            },
-          ],
-          responses: {
-            "200": {
-              description: "Paginated proposals with openCount",
-            },
-          },
-        },
-        post: {
-          tags: ["OKF Pages"],
-          summary: "Create a draft OKF page revision proposal",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["path", "markdown"],
-                  properties: {
-                    path: { type: "string" },
-                    markdown: { type: "string" },
-                    summary: { type: "string" },
-                    baseVersionHash: { type: "string" },
-                    claimOps: { type: "array", items: { type: "object" } },
-                    blockOnDlp: { type: "boolean" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "201": { description: "Proposal created" },
-            "422": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/proposals/{proposalId}": {
-        get: {
-          tags: ["OKF Pages"],
-          summary: "Get a page revision proposal by ID",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "proposalId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Proposal detail" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/proposals/{proposalId}/approve": {
-        post: {
-          tags: ["OKF Pages"],
-          summary: "Approve and merge an open page revision proposal into Git",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "proposalId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: false,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    note: { type: "string" },
-                    force: { type: "boolean" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": { description: "Proposal approved and committed" },
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/proposals/{proposalId}/reject": {
-        post: {
-          tags: ["OKF Pages"],
-          summary: "Reject an open page revision proposal",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "proposalId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: false,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    note: { type: "string" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": { description: "Proposal rejected" },
-            "409": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sources": {
-        get: {
-          tags: ["Sources & Compile"],
-          summary: "List ingested data sources",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Data sources" } },
-        },
-        post: {
-          tags: ["Sources & Compile"],
-          summary:
-            "Ingest source (multipart upload or JSON upload/url/git/feishu/notion)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "201": { description: "Source ingested" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sources/{sourceId}/chunks": {
-        get: {
-          tags: ["Sources & Compile"],
-          summary:
-            "List paginated source chunks with optional search filtering (viewer+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "sourceId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "page",
-              in: "query",
-              schema: { type: "integer", default: 1 },
-            },
-            {
-              name: "pageSize",
-              in: "query",
-              schema: { type: "integer", default: 20, maximum: 100 },
-            },
-            { name: "q", in: "query", schema: { type: "string" } },
-          ],
-          responses: {
-            "200": { description: "Source metadata, chunks, and pagination" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sources/{sourceId}/sync": {
-        post: {
-          tags: ["Sources & Compile"],
-          summary: "Sync data source and run claims drift preflight",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "sourceId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Synced source and driftIssues" },
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sources/{sourceId}": {
-        delete: {
-          tags: ["Sources & Compile"],
-          summary: "Delete data source",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "sourceId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Deleted" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/compile": {
-        post: {
-          tags: ["Sources & Compile"],
-          summary:
-            "Enqueue async OKF wiki compile job (supports resumeJobId checkpoint resume)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: false,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    type: {
-                      type: "string",
-                      enum: ["compile", "sync", "verify"],
-                    },
-                    mode: {
-                      type: "string",
-                      enum: ["full", "incremental", "init", "update"],
-                    },
-                    force: { type: "boolean" },
-                    language: { type: "string" },
-                    compilerMode: {
-                      type: "string",
-                      enum: ["auto", "claude-agent-sdk", "fallback"],
-                    },
-                    instructions: { type: "string" },
-                    maxPages: { type: "integer", minimum: 1, maximum: 100 },
-                    sourceIds: { type: "array", items: { type: "string" } },
-                    resumeJobId: { type: "string" },
-                  },
-                },
-              },
-            },
-          },
-          responses: { "202": { description: "Compile job queued" } },
-        },
-      },
-      "/api/v1/kbs/{kbId}/reindex": {
-        post: {
-          tags: ["Sources & Compile"],
-          summary:
-            "Rebuild KB OKF section index and backfill section & source_chunk vector embeddings (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": {
-              description: "Reindex & embedding backfill summary",
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    required: [
-                      "kbId",
-                      "pageCount",
-                      "sectionCount",
-                      "sourceChunkCount",
-                      "embeddingCount",
-                      "hybridEnabled",
-                      "rerankEnabled",
-                    ],
-                    properties: {
-                      kbId: { type: "string" },
-                      pageCount: { type: "integer" },
-                      sectionCount: { type: "integer" },
-                      sourceChunkCount: { type: "integer" },
-                      embeddingCount: { type: "integer" },
-                      hybridEnabled: { type: "boolean" },
-                      rerankEnabled: { type: "boolean" },
-                      embeddingModel: { type: "string" },
-                    },
-                  },
-                },
-              },
-            },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/jobs": {
-        get: {
-          tags: ["Sources & Compile"],
-          summary: "List compile jobs for KB",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: { "200": { description: "Compile jobs" } },
-        },
-      },
-      "/api/v1/jobs/{jobId}": {
-        get: {
-          tags: ["Sources & Compile"],
-          summary: "Get compile job status",
-          parameters: [
-            {
-              name: "jobId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Compile job" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/search": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "BM25 + CJK trigram, exact, or hybrid semantic + RRF (+ optional rerank) search over OKF H2 sections",
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["query"],
-                  properties: {
-                    kbId: { type: "string" },
-                    kbIds: { type: "array", items: { type: "string" } },
-                    workspaceId: { type: "string" },
-                    query: { type: "string" },
-                    paths: { type: "array", items: { type: "string" } },
-                    limit: { type: "integer", minimum: 1, maximum: 20 },
-                    mode: {
-                      type: "string",
-                      enum: ["bm25", "exact", "hybrid"],
-                      default: "bm25",
-                    },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description:
-                "Ranked H2 section hits (with optional hybridUsed and reranked flags)",
-            },
-          },
-        },
-      },
-      "/api/v1/read": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Read exact H2 sections with optional OKF source & claim provenance",
-          responses: {
-            "200": { description: "Section content and provenance" },
-          },
-        },
-      },
-      "/api/v1/read/batch": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Batch-read multiple OKF pages/sections with deduplication and maxTokens budget trimming",
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["items"],
-                  properties: {
-                    items: {
-                      type: "array",
-                      minItems: 1,
-                      maxItems: 30,
-                      items: {
-                        type: "object",
-                        required: ["kbId", "page"],
-                        properties: {
-                          kbId: { type: "string" },
-                          page: { type: "string" },
-                          sections: {
-                            type: "array",
-                            items: { type: "string" },
-                          },
-                          includeProvenance: { type: "boolean" },
-                        },
-                      },
-                    },
-                    maxTokens: {
-                      type: "integer",
-                      minimum: 200,
-                      maximum: 32000,
-                      default: 6000,
-                    },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "Token-budgeted batch section items and totals",
-            },
-            "400": errorResponse,
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/context/pack": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Assemble progressive L0-L3 token-budgeted OKF context from activeFiles, gitDiff, and/or query",
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    workspaceId: { type: "string" },
-                    kbId: { type: "string" },
-                    kbIds: { type: "array", items: { type: "string" } },
-                    query: { type: "string" },
-                    activeFiles: { type: "array", items: { type: "string" } },
-                    gitDiff: { type: "string" },
-                    maxTokens: {
-                      type: "integer",
-                      minimum: 200,
-                      maximum: 32000,
-                      default: 6000,
-                    },
-                    includeGraphNeighbors: { type: "boolean", default: true },
-                    includeProvenance: { type: "boolean", default: true },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description:
-                "Packed Markdown context with budget stats, matchedPages, neighborPages, citations, and drift warnings",
-            },
-            "400": errorResponse,
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/ask": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Grounded Q&A powered by Claude Agent SDK (JSON or SSE stream)",
-          responses: {
-            "200": { description: "Answer JSON or text/event-stream" },
-          },
-        },
-      },
-      "/api/v1/chat": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Vercel AI SDK UI Message Stream chat endpoint wrapping Claude Agent SDK Q&A (viewer+)",
-          responses: {
-            "200": {
-              description:
-                "SSE UI Message Stream (x-vercel-ai-ui-message-stream: v1)",
-            },
-            "400": errorResponse,
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/webhooks/sync/{connId}": {
-        post: {
-          tags: ["External Sync"],
-          summary:
-            "Receive GitHub (X-Hub-Signature-256) or GitLab (X-Gitlab-Token) push webhooks to trigger incremental sync",
-          security: [],
-          parameters: [
-            {
-              name: "connId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Ping or ignored non-push event" },
-            "202": {
-              description: "Webhook verified and incremental sync executed",
-            },
-            "400": errorResponse,
-            "401": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/connectors/plugins": {
-        get: {
-          tags: ["External Sync"],
-          summary:
-            "List registered external connector plugins and their schema-driven configFields",
-          responses: {
-            "200": { description: "Registered connector plugin manifests" },
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections": {
-        get: {
-          tags: ["External Sync"],
-          summary: "List external sync connections for a KB (paginated)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Masked sync connections and pagination" },
-            "404": errorResponse,
-          },
-        },
-        post: {
-          tags: ["External Sync"],
-          summary:
-            "Create an external sync connection (editor+, credentials AES-256-GCM encrypted, Idempotency-Key supported)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "Idempotency-Key",
-              in: "header",
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "Sync connection created (secrets masked)" },
-            "400": errorResponse,
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections/test": {
-        post: {
-          tags: ["External Sync"],
-          summary: "Test draft connector credentials before saving (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Connection test result" },
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections/browse": {
-        post: {
-          tags: ["External Sync"],
-          summary:
-            "Browse remote resources using draft connector credentials (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Remote resources list" },
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections/{connId}": {
-        patch: {
-          tags: ["External Sync"],
-          summary:
-            "Update sync connection config, status, or schedule (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "connId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated sync connection" },
-            "404": errorResponse,
-          },
-        },
-        delete: {
-          tags: ["External Sync"],
-          summary: "Delete an external sync connection (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "connId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Deleted" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections/{connId}/test": {
-        post: {
-          tags: ["External Sync"],
-          summary: "Test a saved external sync connection (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "connId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Connection test result" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections/{connId}/browse": {
-        post: {
-          tags: ["External Sync"],
-          summary: "Browse remote resources for a saved connection (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "connId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Remote resources list" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections/{connId}/run": {
-        post: {
-          tags: ["External Sync"],
-          summary:
-            "Trigger an external sync run with automatic Claims drift check and OKF v0.3 compile (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "connId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": {
-              description: "Sync run log and optional spawned compileJob",
-            },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/sync-connections/{connId}/logs": {
-        get: {
-          tags: ["External Sync"],
-          summary: "List paginated run logs for an external sync connection",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "connId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Sync run logs and pagination" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/qa-profile": {
-        get: {
-          tags: ["Knowledge Bases"],
-          summary:
-            "Get adaptive QA profile, source composition, readiness, and starter questions for a knowledge base",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "KB QA profile response" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/chat/sessions": {
-        get: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "List persisted chat sessions in a workspace (pinned first, searchable by title and message text)",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            { name: "kbId", in: "query", schema: { type: "string" } },
-            { name: "q", in: "query", schema: { type: "string" } },
-          ],
-          responses: {
-            "200": { description: "Chat sessions and pagination" },
-            "403": errorResponse,
-          },
-        },
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary: "Create a new persisted chat session in a workspace",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "Created chat session" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/workspaces/{wsId}/chat/sessions/import": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Bulk import legacy localStorage chat sessions into server storage",
-          parameters: [
-            {
-              name: "wsId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "Import summary" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/chat/sessions/{sessionId}": {
-        get: {
-          tags: ["Retrieval & Q&A"],
-          summary: "Get a chat session and its full message tree with feedback",
-          parameters: [
-            {
-              name: "sessionId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Session and messages" },
-            "404": errorResponse,
-          },
-        },
-        patch: {
-          tags: ["Retrieval & Q&A"],
-          summary: "Update chat session title, pinned state, or KB scope",
-          parameters: [
-            {
-              name: "sessionId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated chat session" },
-            "404": errorResponse,
-          },
-        },
-        delete: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Delete a chat session and cascade delete its messages and feedback",
-          parameters: [
-            {
-              name: "sessionId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Deleted" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/chat/sessions/{sessionId}/share": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Create a read-only share token for a chat session (editor+)",
-          parameters: [
-            {
-              name: "sessionId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "Share token metadata" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-        delete: {
-          tags: ["Retrieval & Q&A"],
-          summary: "Revoke a chat session share token (editor+)",
-          parameters: [
-            {
-              name: "sessionId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Share revoked" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/chat/shared/{shareToken}": {
-        get: {
-          tags: ["Retrieval & Q&A"],
-          summary:
-            "Read a shared chat session snapshot (redacts actor credentials)",
-          parameters: [
-            {
-              name: "shareToken",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Shared chat session snapshot" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/chat/messages/{messageId}/feedback": {
-        post: {
-          tags: ["Retrieval & Q&A"],
-          summary: "Submit or update structured feedback on a chat message",
-          parameters: [
-            {
-              name: "messageId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "201": { description: "Saved chat feedback" },
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/feedback": {
-        get: {
-          tags: ["Knowledge Bases"],
-          summary:
-            "List Q&A feedback governance items targeting a knowledge base (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "status",
-              in: "query",
-              schema: { type: "string", enum: ["open", "triaged", "resolved"] },
-            },
-            {
-              name: "rating",
-              in: "query",
-              schema: { type: "string", enum: ["up", "down"] },
-            },
-          ],
-          responses: {
-            "200": { description: "KB feedback list and pagination" },
-            "403": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/feedback/{feedbackId}": {
-        patch: {
-          tags: ["Knowledge Bases"],
-          summary:
-            "Update governance status on a KB Q&A feedback item (editor+)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "feedbackId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated feedback item" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/faqs": {
-        get: {
-          tags: ["Knowledge Bases"],
-          summary: "List curated FAQ entries for a knowledge base (kb:read)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "enabledOnly",
-              in: "query",
-              required: false,
-              schema: { type: "boolean" },
-            },
-            {
-              name: "q",
-              in: "query",
-              required: false,
-              schema: { type: "string" },
-            },
-            {
-              name: "page",
-              in: "query",
-              required: false,
-              schema: { type: "integer", default: 1 },
-            },
-            {
-              name: "pageSize",
-              in: "query",
-              required: false,
-              schema: { type: "integer", default: 20, maximum: 100 },
-            },
-          ],
-          responses: {
-            "200": { description: "Paginated FAQ list" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-        post: {
-          tags: ["Knowledge Bases"],
-          summary: "Create a curated FAQ entry (page:write)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["question", "answer"],
-                  properties: {
-                    question: { type: "string" },
-                    similarQuestions: {
-                      type: "array",
-                      items: { type: "string" },
-                    },
-                    answer: { type: "string" },
-                    sourcePage: { type: ["string", "null"] },
-                    tags: { type: "array", items: { type: "string" } },
-                    enabled: { type: "boolean" },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "201": { description: "FAQ created" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/faqs/{faqId}": {
-        patch: {
-          tags: ["Knowledge Bases"],
-          summary: "Update a curated FAQ entry (page:write)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "faqId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "Updated FAQ" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-        delete: {
-          tags: ["Knowledge Bases"],
-          summary: "Delete a curated FAQ entry (page:write)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-            {
-              name: "faqId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          responses: {
-            "200": { description: "FAQ deleted" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/api/v1/kbs/{kbId}/faqs/from-feedback": {
-        post: {
-          tags: ["Knowledge Bases"],
-          summary:
-            "Convert a chat feedback item into a curated FAQ entry and optionally resolve the feedback (page:write)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "path",
-              required: true,
-              schema: { type: "string" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  required: ["feedbackId", "answer"],
-                  properties: {
-                    feedbackId: { type: "string" },
-                    question: { type: "string" },
-                    answer: { type: "string" },
-                    similarQuestions: {
-                      type: "array",
-                      items: { type: "string" },
-                    },
-                    sourcePage: { type: "string" },
-                    tags: { type: "array", items: { type: "string" } },
-                    resolveFeedback: { type: "boolean", default: true },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "201": { description: "FAQ created from feedback" },
-            "403": errorResponse,
-            "404": errorResponse,
-          },
-        },
-      },
-      "/mcp": {
-        post: {
-          tags: ["MCP"],
-          summary:
-            "Remote Streamable HTTP MCP JSON-RPC endpoint (supports ?profile=agent|read|full or X-OKF-MCP-Profile)",
-          parameters: [
-            {
-              name: "kbId",
-              in: "query",
-              required: false,
-              schema: { type: "string" },
-            },
-            {
-              name: "profile",
-              in: "query",
-              required: false,
-              schema: {
-                type: "string",
-                enum: ["agent", "read", "full"],
-                default: "full",
-              },
-            },
-            {
-              name: "X-OKF-MCP-Profile",
-              in: "header",
-              required: false,
-              schema: {
-                type: "string",
-                enum: ["agent", "read", "full"],
-                default: "full",
-              },
-            },
-          ],
-          responses: { "200": { description: "MCP JSON-RPC response" } },
-        },
-      },
-    },
+    tags: TAGS,
+    components: { securitySchemes: SECURITY_SCHEMES, schemas: SCHEMAS },
+    paths: PATHS,
   };
 }
 

@@ -1,54 +1,15 @@
+import * as L from "lucide-react";
 import {
-  Activity,
-  AlertCircle,
-  ArrowLeft,
-  BookOpen,
-  Check,
-  ChevronRight,
-  ChevronsUpDown,
-  Code2,
-  Database,
-  FileText,
-  FolderKanban,
-  KeyRound,
-  Layers,
-  Loader2,
-  LogOut,
-  Menu,
-  MessageSquareText,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Plus,
-  RefreshCw,
-  ScrollText,
-  Settings,
-  Shield,
-  User as UserIcon,
-  Users,
-  Workflow,
-  X,
-} from "lucide-react";
-import {
+  type ComponentType,
   lazy,
+  type ReactNode,
   Suspense,
   useCallback,
   useEffect,
   useMemo,
   useState,
 } from "react";
-import {
-  createKb,
-  createWorkspace,
-  getClaims,
-  getHealthReady,
-  listJobs,
-  listKbFeedback,
-  listKbProposals,
-  listKbs,
-  listPages,
-  listSources,
-  listWorkspaces,
-} from "@/api";
+import * as api from "@/api";
 import { BrandEmblem } from "@/components/BrandEmblem";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -60,79 +21,21 @@ import {
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import * as D from "@/components/ui/dialog";
+import * as DM from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import * as Sel from "@/components/ui/select";
+import * as Sh from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { notifyToast, Toaster } from "@/components/ui/toast";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import * as Tip from "@/components/ui/tooltip";
 import { AuthProvider, useAuth, usePermissions } from "@/lib/auth-context";
-import {
-  type AppRoute,
-  buildAppUrl,
-  type GovernanceSubView,
-  getRouteWsId,
-  isStandaloneAuthRoute,
-  type KbSubView,
-  parseAppRoute,
-  sanitizeRedirectPath,
-} from "@/lib/router";
+import * as R from "@/lib/router";
 import { cn } from "@/lib/utils";
-import type {
-  ApiConfig,
-  CompileJob,
-  CompileJobStatus,
-  DataSource,
-  HealthReadyResponse,
-  KbClaimsResponse,
-  KbFeedbackListResponse,
-  KbProposalListResponse,
-  KnowledgeBase,
-  KnowledgeBaseMode,
-  OkfPageSummary,
-  RbacRole,
-  Workspace,
-} from "@/types";
-import {
-  InviteAcceptView,
-  LoginView,
-  RegisterView,
-  SetupView,
-} from "@/views/AuthViews";
+import type * as T from "@/types";
+import * as Auth from "@/views/AuthViews";
 
 const AccountView = lazy(() =>
   import("@/views/AccountView").then((m) => ({ default: m.AccountView })),
@@ -163,77 +66,74 @@ const SystemMonitorView = lazy(() =>
   })),
 );
 
-function ViewLoadingFallback() {
-  return (
-    <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
-      <Loader2
-        size={15}
-        className="animate-spin text-[#3782FF]"
-        aria-hidden="true"
-      />
-      <span>正在加载视图...</span>
-    </div>
-  );
-}
-
-const STORAGE_CONFIG_KEY = "okf_kb_api_config_v2";
-const STORAGE_WS_KEY = "okf_kb_active_workspace_v1";
-const STORAGE_SIDEBAR_KEY = "okf_kb_sidebar_collapsed_v1";
-
-const ROLE_LABELS: Record<RbacRole, string> = {
+const CFG_KEY = "okf_kb_api_config_v2";
+const WS_KEY = "okf_kb_active_workspace_v1";
+const SB_KEY = "okf_kb_sidebar_collapsed_v1";
+const ROLES: Record<T.RbacRole, string> = {
   owner: "所有者",
   admin: "管理员",
   editor: "编辑者",
   viewer: "只读成员",
 };
-
-const KB_MODE_ITEMS = [
+const MODES = [
   { value: "hybrid", label: "混合库" },
   { value: "docs", label: "文档库" },
   { value: "code", label: "代码库" },
 ];
-
-const KB_LANGUAGE_ITEMS = [
+const LANGS = [
   { value: "zh-CN", label: "简体中文" },
   { value: "zh-TW", label: "繁體中文" },
   { value: "en", label: "English" },
   { value: "ja", label: "日本語" },
   { value: "ko", label: "한국어" },
 ];
-
-const PROJECT_PRESETS = ["支付核心研发", "产品文档中心", "基础架构平台"];
-
-const KB_SCENE_PRESETS: Array<{
-  label: string;
-  mode: KnowledgeBaseMode;
-  suggestedName: string;
-}> = [
-  {
-    label: "研发架构与源码",
-    mode: "hybrid",
-    suggestedName: "研发架构与源码库",
-  },
-  { label: "产品与业务文档", mode: "docs", suggestedName: "产品与业务文档库" },
-  { label: "核心代码仓库", mode: "code", suggestedName: "核心代码知识库" },
+const PROJ_PRESETS = ["支付核心研发", "产品文档中心", "基础架构平台"];
+const KB_PRESETS: Array<[string, T.KnowledgeBaseMode, string]> = [
+  ["研发架构与源码", "hybrid", "研发架构与源码库"],
+  ["产品与业务文档", "docs", "产品与业务文档库"],
+  ["核心代码仓库", "code", "核心代码知识库"],
 ];
-
-const ACTIVE_JOB_STATUSES = new Set<CompileJobStatus>([
+const ACTIVE_JOBS = new Set<T.CompileJobStatus>([
   "pending",
   "planning",
   "generating",
   "finalizing",
 ]);
 
-interface ActiveKbMeta {
-  pageCount: number;
-  sourceCount: number;
-  driftCount: number;
-  openFeedbackCount: number;
-  openProposalCount: number;
-  hasActiveJob: boolean;
-}
+const TRIG =
+  "group cursor-pointer outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white";
+const SUB =
+  "text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80";
+const MACT =
+  "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]";
+const RAIL =
+  "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white";
 
-const EMPTY_KB_META: ActiveKbMeta = {
+type Icon = ComponentType<{
+  size?: number;
+  className?: string;
+  "aria-hidden"?: boolean | "true";
+}>;
+type NavItem = {
+  key: string;
+  label: string;
+  Icon: Icon;
+  active: boolean;
+  drill?: boolean;
+  badge?: ReactNode;
+  dot?: "blue" | "amber";
+  onClick: () => void;
+};
+type Modal = {
+  kind: "project" | "kb" | null;
+  name: string;
+  desc: string;
+  showDesc: boolean;
+  mode: T.KnowledgeBaseMode;
+  lang: string;
+  busy: boolean;
+};
+const EMPTY_META = {
   pageCount: 0,
   sourceCount: 0,
   driftCount: 0,
@@ -241,246 +141,239 @@ const EMPTY_KB_META: ActiveKbMeta = {
   openProposalCount: 0,
   hasActiveJob: false,
 };
+const INIT_MODAL: Modal = {
+  kind: null,
+  name: "",
+  desc: "",
+  showDesc: false,
+  mode: "hybrid",
+  lang: "zh-CN",
+  busy: false,
+};
 
-function SidebarKbModeIcon({
+const ico = (I: Icon, size = 14, className?: string) => (
+  <I size={size} className={className} aria-hidden="true" />
+);
+const lsGet = (k: string) => {
+  try {
+    return window.localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+};
+const lsSet = (k: string, v: string) => {
+  try {
+    window.localStorage.setItem(k, v);
+  } catch {
+    return;
+  }
+};
+const loadCfg = (): T.ApiConfig => {
+  try {
+    const p = JSON.parse(lsGet(CFG_KEY) ?? "{}") as Partial<T.ApiConfig>;
+    return {
+      apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
+      serverUrl: typeof p.serverUrl === "string" ? p.serverUrl : "",
+    };
+  } catch {
+    return { apiKey: "", serverUrl: "" };
+  }
+};
+
+function initials(name?: string | null, email?: string | null) {
+  const clean = (v: string) =>
+    v.replace(/[(\uFF08][^)\uFF09]*[)\uFF09]?/g, "").trim();
+  const s =
+    (name ? clean(name) : "") ||
+    (email ? clean(email.split("@")[0] ?? email) : "");
+  if (!s) return "OK";
+  const cjk = s.match(/[\u4E00-\u9FFF]/g);
+  if (cjk?.length) return cjk.slice(0, 2).join("");
+  const p = s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (p.length >= 2)
+    return `${Array.from(p[0])[0]}${Array.from(p[1])[0]}`.toUpperCase();
+  return p.length ? Array.from(p[0]).slice(0, 2).join("").toUpperCase() : "OK";
+}
+
+function ModeIcon({
   mode,
-  tone = "sidebar",
+  menu,
 }: {
-  mode: KnowledgeBaseMode;
-  tone?: "sidebar" | "menu";
+  mode: T.KnowledgeBaseMode;
+  menu?: boolean;
 }) {
-  const boxClass =
-    tone === "menu"
-      ? "flex size-6 shrink-0 items-center justify-center rounded-[6px]"
-      : "flex size-8 shrink-0 items-center justify-center rounded-lg";
-  const iconSize = tone === "menu" ? 13 : 15;
-  if (mode === "docs") {
-    return (
-      <span
-        className={cn(
-          boxClass,
-          tone === "menu"
-            ? "bg-[#F1F2F4] text-[#4B5563]"
-            : "bg-white/10 text-white/75 transition-colors group-hover:text-white group-data-[open]:text-white",
-        )}
-      >
-        <FileText size={iconSize} aria-hidden="true" />
-      </span>
-    );
-  }
-  if (mode === "code") {
-    return (
-      <span
-        className={cn(
-          boxClass,
-          tone === "menu"
-            ? "bg-[#E6F0FF] text-[#1B5FD6]"
-            : "bg-[#3782FF]/15 text-[#3782FF]",
-        )}
-      >
-        <Code2 size={iconSize} aria-hidden="true" />
-      </span>
-    );
-  }
+  const I = mode === "docs" ? L.FileText : mode === "code" ? L.Code2 : L.Layers;
+  const tone =
+    mode === "docs"
+      ? menu
+        ? "bg-[#F1F2F4] text-[#4B5563]"
+        : "bg-white/10 text-white/75 transition-colors group-hover:text-white group-data-[open]:text-white"
+      : menu
+        ? "bg-[#E6F0FF] text-[#1B5FD6]"
+        : "bg-[#3782FF]/15 text-[#3782FF]";
   return (
     <span
       className={cn(
-        boxClass,
-        tone === "menu"
-          ? "bg-[#E6F0FF] text-[#1B5FD6]"
-          : "bg-[#3782FF]/15 text-[#3782FF]",
+        "flex shrink-0 items-center justify-center",
+        menu ? "size-6 rounded-[6px]" : "size-8 rounded-lg",
+        tone,
       )}
     >
-      <Layers size={iconSize} aria-hidden="true" />
+      {ico(I, menu ? 13 : 15)}
     </span>
   );
 }
 
-function getUserInitials(name?: string | null, email?: string | null): string {
-  const stripParens = (value: string) =>
-    value.replace(/[(\uFF08][^)\uFF09]*[)\uFF09]?/g, "").trim();
-  const cleanedName = name ? stripParens(name) : "";
-  const cleanedEmail = email ? stripParens(email.split("@")[0] ?? email) : "";
-  const source = cleanedName || cleanedEmail;
-  if (!source) return "OK";
-  const cjk = source.match(/[\u4E00-\u9FFF]/g);
-  if (cjk && cjk.length > 0) {
-    return cjk.slice(0, 2).join("");
-  }
-  const parts = source.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${Array.from(parts[0])[0]}${Array.from(parts[1])[0]}`.toUpperCase();
-  }
-  if (parts.length === 1) {
-    return Array.from(parts[0]).slice(0, 2).join("").toUpperCase();
-  }
-  return "OK";
-}
+const tipBtn = (
+  tip: string,
+  cls: string,
+  onClick: () => void,
+  child: ReactNode,
+  side: "right" | "bottom" = "right",
+  key?: string,
+) => (
+  <Tip.Tooltip key={key}>
+    <Tip.TooltipTrigger
+      render={
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={tip}
+          className={cls}
+          onClick={onClick}
+        >
+          {child}
+        </Button>
+      }
+    />
+    <Tip.TooltipContent side={side}>{tip}</Tip.TooltipContent>
+  </Tip.Tooltip>
+);
 
-function loadInitialConfig(): ApiConfig {
-  const fallback: ApiConfig = {
-    apiKey: "",
-    serverUrl: "",
-  };
-  try {
-    const raw = window.localStorage.getItem(STORAGE_CONFIG_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<ApiConfig>;
-    return {
-      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
-      serverUrl: typeof parsed.serverUrl === "string" ? parsed.serverUrl : "",
-    };
-  } catch {
-    return fallback;
-  }
-}
+const fallbackPage = (
+  title: string,
+  msg: string,
+  onBack: () => void,
+  icon?: ReactNode,
+) => (
+  <PageShell>
+    <PageHeader icon={icon} title={title} />
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
+      <p className="m-0 text-sm text-[#6B7280]">{msg}</p>
+      <Button variant="outline" size="sm" onClick={onBack}>
+        返回知识库体系
+      </Button>
+    </div>
+  </PageShell>
+);
 
-function loadInitialSidebarCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(STORAGE_SIDEBAR_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-interface AppContentProps {
-  config: ApiConfig;
-  route: AppRoute;
-  navigate: (next: AppRoute, replace?: boolean) => void;
-  onSaveConfig: (next: ApiConfig) => void;
-}
-
-function AppContent({
-  config,
-  route,
-  navigate,
-  onSaveConfig,
-}: AppContentProps) {
+function AppContent(p: {
+  config: T.ApiConfig;
+  route: R.AppRoute;
+  navigate: (next: R.AppRoute, replace?: boolean) => void;
+  onSaveConfig: (next: T.ApiConfig) => void;
+}) {
+  const { config, route, navigate, onSaveConfig } = p;
   const auth = useAuth();
+  const fallbackWsId = auth.workspaces[0]?.id ?? lsGet(WS_KEY) ?? "ws-default";
+  const wsId = R.getRouteWsId(route, fallbackWsId);
+  const {
+    hasPermission: hasP,
+    hasAnyPermission: hasAny,
+    canCreateWorkspace,
+  } = usePermissions(wsId);
 
-  const fallbackWsId =
-    auth.workspaces[0]?.id ??
-    window.localStorage.getItem(STORAGE_WS_KEY) ??
-    "ws-default";
-  const activeWsId = getRouteWsId(route, fallbackWsId);
-
-  const { hasPermission, hasAnyPermission, canCreateWorkspace } =
-    usePermissions(activeWsId);
-
-  const canAccessGovernance = hasAnyPermission([
+  const canGov = hasAny([
     "member:manage",
     "apikey:manage",
     "audit:read",
     "workspace:update",
     "workspace:delete",
   ]);
-  const canAccessSystem = Boolean(
-    canAccessGovernance ||
+  const canSys = Boolean(
+    canGov ||
     auth.principal?.kind === "dev_fallback" ||
     auth.principal?.systemRole === "platform_admin",
   );
-  const canCreateKb = hasPermission("kb:create");
-  const canManageProduction = hasAnyPermission([
-    "source:write",
-    "compile:run",
-    "sync:manage",
-  ]);
-  const canManageQuality = hasAnyPermission(["page:write", "compile:run"]);
-  const canReadFeedback = hasPermission("page:write");
-  const canManageKbSettings = hasPermission("kb:update");
+  const canCreateKb = hasP("kb:create");
+  const canProd = hasAny(["source:write", "compile:run", "sync:manage"]);
+  const canQual = hasAny(["page:write", "compile:run"]);
+  const canFb = hasP("page:write");
+  const firstGov: R.GovernanceSubView = hasP("member:manage")
+    ? "members"
+    : hasP("apikey:manage")
+      ? "api-keys"
+      : hasP("audit:read")
+        ? "audit"
+        : "settings";
 
-  const firstPermittedGovView = useMemo<GovernanceSubView>(() => {
-    if (hasPermission("member:manage")) return "members";
-    if (hasPermission("apikey:manage")) return "api-keys";
-    if (hasPermission("audit:read")) return "audit";
-    return "settings";
-  }, [hasPermission]);
-
-  const [health, setHealth] = useState<HealthReadyResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
-  const [checkingHealth, setCheckingHealth] = useState(false);
-  const [healthCheckedAt, setHealthCheckedAt] = useState<string | null>(null);
-  const [retryingAuth, setRetryingAuth] = useState(false);
-
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
+  const [hp, setHp] = useState<{
+    data: T.HealthReadyResponse | null;
+    err: string | null;
+    busy: boolean;
+    at: string | null;
+  }>({ data: null, err: null, busy: false, at: null });
+  const [retrying, setRetrying] = useState(false);
+  const [workspaces, setWorkspaces] = useState<T.Workspace[]>([]);
+  const [kbs, setKbs] = useState<T.KnowledgeBase[]>([]);
   const [loadingKbs, setLoadingKbs] = useState(true);
   const [overviewTick, setOverviewTick] = useState(0);
+  const [kbMeta, setKbMeta] = useState(EMPTY_META);
+  const [badgeTick, setBadgeTick] = useState(0);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => lsGet(SB_KEY) === "1");
+  const [immersive, setImmersive] = useState(false);
+  const [modal, setModal] = useState<Modal>(INIT_MODAL);
 
-  const [kbMeta, setKbMeta] = useState<ActiveKbMeta>(EMPTY_KB_META);
-  const [kbBadgeTick, setKbBadgeTick] = useState(0);
-
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
-    loadInitialSidebarCollapsed(),
-  );
-  const [immersiveReader, setImmersiveReader] = useState(false);
-
-  const [createProjectOpen, setCreateProjectOpen] = useState(false);
-  const [newProjectName, setNewProjectName] = useState("");
-  const [newProjectDesc, setNewProjectDesc] = useState("");
-  const [showProjectDesc, setShowProjectDesc] = useState(false);
-  const [creatingProject, setCreatingProject] = useState(false);
-
-  const [createKbOpen, setCreateKbOpen] = useState(false);
-  const [newKbName, setNewKbName] = useState("");
-  const [newKbMode, setNewKbMode] = useState<KnowledgeBaseMode>("hybrid");
-  const [newKbLang, setNewKbLang] = useState("zh-CN");
-  const [newKbDesc, setNewKbDesc] = useState("");
-  const [showKbDesc, setShowKbDesc] = useState(false);
-  const [creatingKb, setCreatingKb] = useState(false);
-
-  const authBootstrapFailed = Boolean(
+  const authFailed = Boolean(
     !auth.loading && auth.error && !auth.authenticated,
   );
-
-  const consoleReady =
+  const ready =
     !auth.loading &&
-    !authBootstrapFailed &&
+    !authFailed &&
     !auth.status?.setupRequired &&
     (!auth.status?.authRequired || auth.authenticated);
+  const activeKbId = route.section === "kb" ? route.kbId : null;
 
   useEffect(() => {
     if (
       route.section !== "kb" ||
       route.kbView !== "wiki" ||
       (route.wikiMode && route.wikiMode !== "docs")
-    ) {
-      setImmersiveReader(false);
-    }
+    )
+      setImmersive(false);
   }, [route]);
 
   useEffect(() => {
-    if (auth.loading || authBootstrapFailed) return;
+    if (auth.loading || authFailed) return;
     if (auth.status?.setupRequired) {
-      if (route.section !== "setup") {
-        navigate({ section: "setup" }, true);
-      }
-      return;
-    }
-    if (route.section === "invite") {
-      return;
-    }
-    if (auth.status?.authRequired && !auth.authenticated) {
+      if (route.section !== "setup") navigate({ section: "setup" }, true);
+    } else if (route.section === "invite") return;
+    else if (auth.status?.authRequired && !auth.authenticated) {
       if (route.section !== "login" && route.section !== "register") {
-        const currentUrl = sanitizeRedirectPath(
-          `${window.location.pathname}${window.location.search}`,
+        navigate(
+          {
+            section: "login",
+            redirect: R.sanitizeRedirectPath(
+              `${window.location.pathname}${window.location.search}`,
+            ),
+          },
+          true,
         );
-        navigate({ section: "login", redirect: currentUrl }, true);
       }
-      return;
-    }
-    if (
+    } else if (
       route.section === "setup" ||
       route.section === "login" ||
       route.section === "register"
     ) {
-      const targetWsId = auth.workspaces[0]?.id ?? fallbackWsId;
-      navigate({ section: "kbs", wsId: targetWsId }, true);
+      navigate(
+        { section: "kbs", wsId: auth.workspaces[0]?.id ?? fallbackWsId },
+        true,
+      );
     }
   }, [
     auth.loading,
-    authBootstrapFailed,
+    authFailed,
     auth.status?.setupRequired,
     auth.status?.authRequired,
     auth.authenticated,
@@ -490,70 +383,66 @@ function AppContent({
     navigate,
   ]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        STORAGE_SIDEBAR_KEY,
-        sidebarCollapsed ? "1" : "0",
-      );
-    } catch {
-      return;
-    }
-  }, [sidebarCollapsed]);
-
+  useEffect(() => lsSet(SB_KEY, collapsed ? "1" : "0"), [collapsed]);
   const notify = useCallback(
-    (message: string, tone: "info" | "success" | "error" = "info") => {
-      notifyToast(message, tone);
-    },
+    (m: string, t: "info" | "success" | "error" = "info") => notifyToast(m, t),
     [],
   );
 
-  const runHealthCheck = useCallback(async () => {
-    setCheckingHealth(true);
+  const runHealth = useCallback(async () => {
+    setHp((s) => ({ ...s, busy: true }));
     try {
-      const res = await getHealthReady(config);
-      setHealth(res);
-      setHealthError(null);
+      setHp({
+        data: await api.getHealthReady(config),
+        err: null,
+        busy: false,
+        at: new Date().toISOString(),
+      });
     } catch (err) {
-      setHealth(null);
-      setHealthError(err instanceof Error ? err.message : "服务连接失败");
-    } finally {
-      setHealthCheckedAt(new Date().toISOString());
-      setCheckingHealth(false);
+      setHp({
+        data: null,
+        err: err instanceof Error ? err.message : "服务连接失败",
+        busy: false,
+        at: new Date().toISOString(),
+      });
     }
   }, [config]);
 
-  const reloadWorkspaces = useCallback(async (): Promise<Workspace[]> => {
-    if (!consoleReady) return [];
+  const reloadWs = useCallback(async () => {
+    if (!ready) return [] as T.Workspace[];
     try {
-      const list = await listWorkspaces(config);
+      const list = await api.listWorkspaces(config);
       setWorkspaces(list);
       if (
-        list.length > 0 &&
-        !isStandaloneAuthRoute(route) &&
+        list.length &&
+        !R.isStandaloneAuthRoute(route) &&
         route.section !== "account" &&
-        !list.some((w) => w.id === activeWsId)
+        !list.some((w) => w.id === wsId)
       ) {
-        const fallback = list.find((w) => w.id === "ws-default") ?? list[0];
-        navigate({ section: "kbs", wsId: fallback.id }, true);
+        navigate(
+          {
+            section: "kbs",
+            wsId: (list.find((w) => w.id === "ws-default") ?? list[0]).id,
+          },
+          true,
+        );
       }
       return list;
     } catch (err) {
       notify(err instanceof Error ? err.message : "加载项目列表失败", "error");
       return [];
     }
-  }, [consoleReady, config, notify, route, activeWsId, navigate]);
+  }, [ready, config, notify, route, wsId, navigate]);
 
   const reloadKbs = useCallback(async () => {
-    if (!consoleReady || !activeWsId) {
+    if (!ready || !wsId) {
       setKbs([]);
       setLoadingKbs(false);
       return;
     }
     setLoadingKbs(true);
     try {
-      const list = await listKbs(config, activeWsId);
-      setKbs(list);
+      setKbs(await api.listKbs(config, wsId));
       setOverviewTick((n) => n + 1);
     } catch (err) {
       notify(
@@ -563,322 +452,259 @@ function AppContent({
     } finally {
       setLoadingKbs(false);
     }
-  }, [consoleReady, config, activeWsId, notify]);
-
-  const activeKbId = route.section === "kb" ? route.kbId : null;
+  }, [ready, config, wsId, notify]);
 
   useEffect(() => {
-    if (!consoleReady || !activeKbId) {
-      setKbMeta(EMPTY_KB_META);
+    if (!ready || !activeKbId) {
+      setKbMeta(EMPTY_META);
       return;
     }
-    let cancelled = false;
-    const loadKbMeta = async () => {
-      const [pages, sources, claims, jobs, openFb, triagedFb, openProposals] =
-        await Promise.all([
-          listPages(config, activeKbId).catch((): OkfPageSummary[] => []),
-          listSources(config, activeKbId).catch((): DataSource[] => []),
-          getClaims(config, activeKbId).catch((): KbClaimsResponse => ({
-            pages: {},
-            issues: [],
-          })),
-          listJobs(config, activeKbId).catch((): CompileJob[] => []),
-          canReadFeedback
-            ? listKbFeedback(config, activeKbId, {
-                status: "open",
+    let off = false;
+    const q = <V,>(pr: Promise<V>, fb: V) => pr.catch(() => fb);
+    const fb = (status: "open" | "triaged") =>
+      canFb
+        ? q(
+            api
+              .listKbFeedback(config, activeKbId, {
+                status,
                 rating: "down",
                 page: 1,
                 pageSize: 1,
-              }).catch((): KbFeedbackListResponse => ({ feedback: [] }))
-            : Promise.resolve<KbFeedbackListResponse>({ feedback: [] }),
-          canReadFeedback
-            ? listKbFeedback(config, activeKbId, {
-                status: "triaged",
-                rating: "down",
-                page: 1,
-                pageSize: 1,
-              }).catch((): KbFeedbackListResponse => ({ feedback: [] }))
-            : Promise.resolve<KbFeedbackListResponse>({ feedback: [] }),
-          listKbProposals(config, activeKbId, {
+              })
+              .then((r) => r.pagination?.total ?? r.feedback.length),
+            0,
+          )
+        : 0;
+    void Promise.all([
+      q(
+        api.listPages(config, activeKbId).then((r) => r.length),
+        0,
+      ),
+      q(
+        api.listSources(config, activeKbId).then((r) => r.length),
+        0,
+      ),
+      q(
+        api.getClaims(config, activeKbId).then((r) => r.issues?.length ?? 0),
+        0,
+      ),
+      q(
+        api
+          .listJobs(config, activeKbId)
+          .then((r) => r.some((j) => ACTIVE_JOBS.has(j.status))),
+        false,
+      ),
+      fb("open"),
+      fb("triaged"),
+      q(
+        api
+          .listKbProposals(config, activeKbId, {
             status: "open",
             page: 1,
             pageSize: 1,
-          }).catch((): KbProposalListResponse => ({ items: [], openCount: 0 })),
-        ]);
-      if (cancelled) return;
-      const openFeedbackCount =
-        (openFb.pagination?.total ?? openFb.feedback.length) +
-        (triagedFb.pagination?.total ?? triagedFb.feedback.length);
-      const openProposalCount =
-        openProposals.openCount ??
-        openProposals.pagination?.total ??
-        openProposals.items.length;
-      setKbMeta({
-        pageCount: pages.length,
-        sourceCount: sources.length,
-        driftCount: claims.issues?.length ?? 0,
-        openFeedbackCount,
+          })
+          .then((r) => r.openCount ?? r.pagination?.total ?? r.items.length),
+        0,
+      ),
+    ]).then(
+      ([
+        pageCount,
+        sourceCount,
+        driftCount,
+        hasActiveJob,
+        oFb,
+        tFb,
         openProposalCount,
-        hasActiveJob: jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status)),
-      });
-    };
-    void loadKbMeta();
+      ]) => {
+        if (!off)
+          setKbMeta({
+            pageCount,
+            sourceCount,
+            driftCount,
+            hasActiveJob,
+            openFeedbackCount: oFb + tFb,
+            openProposalCount,
+          });
+      },
+    );
     return () => {
-      cancelled = true;
+      off = true;
     };
-  }, [consoleReady, activeKbId, config, kbBadgeTick, canReadFeedback]);
+  }, [ready, activeKbId, config, badgeTick, canFb]);
 
   useEffect(() => {
-    if (!consoleReady || !activeKbId || !kbMeta.hasActiveJob) return undefined;
-    let cancelled = false;
-    let polling = false;
-    const checkActiveJobs = async () => {
-      if (cancelled || polling || document.hidden) return;
-      polling = true;
+    if (!ready || !activeKbId || !kbMeta.hasActiveJob) return undefined;
+    let off = false;
+    let busy = false;
+    const poll = async () => {
+      if (off || busy || document.hidden) return;
+      busy = true;
       try {
-        const jobs = await listJobs(config, activeKbId);
-        if (cancelled) return;
-        const stillActive = jobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status));
-        if (!stillActive) {
-          setKbMeta((prev) => ({ ...prev, hasActiveJob: false }));
-          setKbBadgeTick((n) => n + 1);
+        const jobs = await api.listJobs(config, activeKbId);
+        if (!off && !jobs.some((j) => ACTIVE_JOBS.has(j.status))) {
+          setKbMeta((s) => ({ ...s, hasActiveJob: false }));
+          setBadgeTick((n) => n + 1);
         }
       } catch {
         return;
       } finally {
-        polling = false;
+        busy = false;
       }
     };
-    const timer = window.setInterval(() => {
-      void checkActiveJobs();
-    }, 3000);
-    const onVisibility = () => {
-      if (!document.hidden) void checkActiveJobs();
+    const t = window.setInterval(() => void poll(), 3000);
+    const onVis = () => {
+      if (!document.hidden) void poll();
     };
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("visibilitychange", onVis);
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      off = true;
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", onVis);
     };
-  }, [consoleReady, activeKbId, kbMeta.hasActiveJob, config]);
+  }, [ready, activeKbId, kbMeta.hasActiveJob, config]);
 
   useEffect(() => {
-    if (!consoleReady) return;
-    void runHealthCheck();
-    void reloadWorkspaces();
-  }, [consoleReady, runHealthCheck, reloadWorkspaces]);
-
+    if (ready) {
+      void runHealth();
+      void reloadWs();
+    }
+  }, [ready, runHealth, reloadWs]);
   useEffect(() => {
-    if (!consoleReady || !activeWsId) return;
-    window.localStorage.setItem(STORAGE_WS_KEY, activeWsId);
-    void reloadKbs();
-  }, [consoleReady, activeWsId, reloadKbs]);
-
-  const workspaceRoleMap = useMemo(
-    () => new Map(auth.workspaces.map((ws) => [ws.id, ws.role])),
-    [auth.workspaces],
-  );
-
-  const activeWorkspace = useMemo(
-    () => workspaces.find((w) => w.id === activeWsId) ?? workspaces[0] ?? null,
-    [workspaces, activeWsId],
-  );
-
-  const workspaceItems = useMemo(
-    () =>
-      workspaces.length > 0
-        ? workspaces.map((ws) => ({
-            value: ws.id,
-            label: ws.name,
-            role: workspaceRoleMap.get(ws.id),
-          }))
-        : [
-            {
-              value: activeWsId || "ws-default",
-              label: "默认项目",
-              role: undefined,
-            },
-          ],
-    [workspaces, activeWsId, workspaceRoleMap],
-  );
-
-  const activeDetailKb = useMemo(() => {
-    if (route.section !== "kb") return null;
-    return kbs.find((k) => k.id === route.kbId) ?? null;
-  }, [route, kbs]);
-
-  const refreshKbBadges = useCallback(() => {
-    setKbBadgeTick((n) => n + 1);
-  }, []);
-
-  const openSystemMonitor = useCallback(() => {
-    navigate({ section: "system", wsId: activeWsId });
-    setSidebarOpen(false);
-  }, [navigate, activeWsId]);
-
-  const handleAuthSuccess = useCallback(
-    async (target?: string) => {
-      const me = await auth.refreshAuth();
-      const safeRedirect = sanitizeRedirectPath(target);
-      if (safeRedirect) {
-        const parsed = parseAppRoute(
-          safeRedirect.split("?")[0] ?? "/",
-          safeRedirect.includes("?")
-            ? `?${safeRedirect.split("?").slice(1).join("?")}`
-            : "",
-          me?.workspaces[0]?.id ?? "ws-default",
-        );
-        navigate(parsed, true);
-        return;
-      }
-      const wsId =
-        target && !target.startsWith("/")
-          ? target
-          : (me?.workspaces[0]?.id ?? "ws-default");
-      navigate({ section: "kbs", wsId }, true);
-    },
-    [auth, navigate],
-  );
-
-  const handleLogout = useCallback(async () => {
-    await auth.logout();
-    setSidebarOpen(false);
-    notify("已退出当前账号", "info");
-    if (auth.status?.authRequired) {
-      navigate({ section: "login" }, true);
+    if (ready && wsId) {
+      lsSet(WS_KEY, wsId);
+      void reloadKbs();
     }
-  }, [auth, navigate, notify]);
+  }, [ready, wsId, reloadKbs]);
 
-  const handleCreateProject = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!newProjectName.trim()) return;
-    setCreatingProject(true);
-    try {
-      const ws = await createWorkspace(config, {
-        name: newProjectName.trim(),
-        description: newProjectDesc.trim() || undefined,
-      });
-      setNewProjectName("");
-      setNewProjectDesc("");
-      setShowProjectDesc(false);
-      setCreateProjectOpen(false);
-      await auth.refreshAuth();
-      await reloadWorkspaces();
-      navigate({ section: "kbs", wsId: ws.id });
-      notify(`已新建项目「${ws.name}」`, "success");
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "新建项目失败", "error");
-    } finally {
-      setCreatingProject(false);
-    }
+  const activeWs =
+    workspaces.find((w) => w.id === wsId) ?? workspaces[0] ?? null;
+  const activeKb =
+    route.section === "kb"
+      ? (kbs.find((k) => k.id === route.kbId) ?? null)
+      : null;
+  const wsItems = useMemo(() => {
+    const roles = new Map(auth.workspaces.map((w) => [w.id, w.role]));
+    return workspaces.length
+      ? workspaces.map((w) => ({
+          id: w.id,
+          label: w.name,
+          role: roles.get(w.id),
+        }))
+      : [{ id: wsId || "ws-default", label: "默认项目", role: undefined }];
+  }, [workspaces, wsId, auth.workspaces]);
+
+  const refreshBadges = useCallback(() => setBadgeTick((n) => n + 1), []);
+  const openMobile = useCallback(() => setSheetOpen(true), []);
+  const goKbs = (id = wsId, rep = false) => {
+    navigate({ section: "kbs", wsId: id }, rep);
+    setSheetOpen(false);
   };
-
-  const handleCreateKb = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!activeWorkspace || !newKbName.trim()) return;
-    setCreatingKb(true);
-    try {
-      const created = await createKb(config, activeWorkspace.id, {
-        name: newKbName.trim(),
-        mode: newKbMode,
-        language: newKbLang.trim() || "zh-CN",
-        description: newKbDesc.trim() || undefined,
-      });
-      setNewKbName("");
-      setNewKbDesc("");
-      setShowKbDesc(false);
-      setCreateKbOpen(false);
-      await reloadKbs();
-      navigate({
-        section: "kb",
-        wsId: activeWorkspace.id,
-        kbId: created.id,
-        kbView: "sources",
-      });
-      notify(`已创建知识库「${created.name}」`, "success");
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "创建知识库失败", "error");
-    } finally {
-      setCreatingKb(false);
-    }
-  };
-
-  const switchWorkspace = (wsId: string) => {
-    navigate({ section: "kbs", wsId });
-    setSidebarOpen(false);
-  };
-
-  const switchKb = (kbId: string) => {
-    setSidebarOpen(false);
-    if (route.section !== "kb" || route.kbId === kbId) return;
-    navigate({
-      section: "kb",
-      wsId: activeWsId,
-      kbId,
-      kbView: route.kbView,
-    });
-  };
-
-  const openKbPageFromAnywhere = (
+  const goKb = (
     kbId: string,
-    page: string,
-    section?: string,
+    kbView: R.KbSubView,
+    extra?: Partial<Extract<R.AppRoute, { section: "kb" }>>,
+    rep = false,
   ) => {
-    navigate({
-      section: "kb",
-      wsId: activeWsId,
-      kbId,
-      kbView: "wiki",
-      page,
-      pageSection: section,
-    });
+    navigate({ section: "kb", wsId, kbId, kbView, ...extra }, rep);
+    setSheetOpen(false);
+  };
+  const goGov = (govView: R.GovernanceSubView) => {
+    navigate({ section: "governance", wsId, govView });
+    setSheetOpen(false);
+  };
+  const goSys = () => {
+    navigate({ section: "system", wsId });
+    setSheetOpen(false);
+  };
+  const openModal = (kind: "project" | "kb") => {
+    setSheetOpen(false);
+    setModal({ ...INIT_MODAL, kind });
+  };
+  const openKbModal = () =>
+    canCreateKb
+      ? openModal("kb")
+      : notify("当前角色没有创建知识库的权限", "error");
+
+  const onAuthOk = async (target?: string) => {
+    const me = await auth.refreshAuth();
+    const defWs = me?.workspaces[0]?.id ?? "ws-default";
+    const safe = R.sanitizeRedirectPath(target);
+    if (safe) {
+      const [path, ...q] = safe.split("?");
+      navigate(
+        R.parseAppRoute(path ?? "/", q.length ? `?${q.join("?")}` : "", defWs),
+        true,
+      );
+    } else
+      navigate(
+        {
+          section: "kbs",
+          wsId: target && !target.startsWith("/") ? target : defWs,
+        },
+        true,
+      );
   };
 
-  const navigateKbView = (kbView: KbSubView) => {
-    if (route.section !== "kb") return;
-    navigate({
-      section: "kb",
-      wsId: route.wsId,
-      kbId: route.kbId,
-      kbView,
-      page: kbView === "wiki" ? route.page : undefined,
-      pageSection: kbView === "wiki" ? route.pageSection : undefined,
-    });
-    setSidebarOpen(false);
+  const onLogout = async () => {
+    await auth.logout();
+    setSheetOpen(false);
+    notify("已退出当前账号", "info");
+    if (auth.status?.authRequired) navigate({ section: "login" }, true);
   };
 
-  const navigateGovView = (govView: GovernanceSubView) => {
-    navigate({
-      section: "governance",
-      wsId: activeWsId,
-      govView,
-    });
-    setSidebarOpen(false);
+  const submitModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modal.kind || !modal.name.trim() || (modal.kind === "kb" && !activeWs))
+      return;
+    setModal((s) => ({ ...s, busy: true }));
+    try {
+      const desc = modal.desc.trim() || undefined;
+      if (modal.kind === "project") {
+        const ws = await api.createWorkspace(config, {
+          name: modal.name.trim(),
+          description: desc,
+        });
+        setModal(INIT_MODAL);
+        await auth.refreshAuth();
+        await reloadWs();
+        navigate({ section: "kbs", wsId: ws.id });
+        notify(`已新建项目「${ws.name}」`, "success");
+      } else if (activeWs) {
+        const kb = await api.createKb(config, activeWs.id, {
+          name: modal.name.trim(),
+          mode: modal.mode,
+          language: modal.lang.trim() || "zh-CN",
+          description: desc,
+        });
+        setModal(INIT_MODAL);
+        await reloadKbs();
+        goKb(kb.id, "sources");
+        notify(`已创建知识库「${kb.name}」`, "success");
+      }
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : modal.kind === "project"
+            ? "新建项目失败"
+            : "创建知识库失败",
+        "error",
+      );
+      setModal((s) => ({ ...s, busy: false }));
+    }
   };
-
-  const openMobileNav = useCallback(() => {
-    setSidebarOpen(true);
-  }, []);
 
   if (auth.loading) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#F5F7FA] text-[13px] text-[#6B7280]">
-        <Loader2
-          size={20}
-          className="animate-spin text-[#3782FF]"
-          aria-hidden="true"
-        />
+        {ico(L.Loader2, 20, "animate-spin text-[#3782FF]")}
         <span>正在初始化控制台会话...</span>
         <Toaster />
       </div>
     );
   }
 
-  if (authBootstrapFailed) {
-    const hasCustomConnection = Boolean(
-      config.serverUrl.trim() || config.apiKey.trim(),
-    );
+  if (authFailed) {
     return (
       <div className="flex min-h-full w-full flex-col items-center justify-center bg-[#F5F7FA] px-4 py-10">
         <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
@@ -888,43 +714,32 @@ function AppContent({
               OKF-KB
             </span>
           </div>
-
           <h1 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
             无法连接认证服务
           </h1>
           <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#6B7280]">
             控制台未能获取服务端认证状态，请确认后端服务已启动并检查网络连接。
           </p>
-
           <div
             role="alert"
             className="mt-4 flex items-start gap-2 rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
           >
-            <AlertCircle
-              size={15}
-              className="mt-0.5 shrink-0"
-              aria-hidden="true"
-            />
+            {ico(L.AlertCircle, 15, "mt-0.5 shrink-0")}
             <span className="min-w-0 break-words">{auth.error}</span>
           </div>
-
           <div className="mt-5 flex flex-col gap-2">
             <Button
               className="h-9 w-full rounded-[10px]"
-              disabled={retryingAuth}
+              disabled={retrying}
               onClick={() => {
-                setRetryingAuth(true);
-                void auth.refreshAuth().finally(() => setRetryingAuth(false));
+                setRetrying(true);
+                void auth.refreshAuth().finally(() => setRetrying(false));
               }}
             >
-              <RefreshCw
-                size={14}
-                className={retryingAuth ? "animate-spin" : ""}
-                aria-hidden="true"
-              />
-              {retryingAuth ? "正在重试..." : "重试连接"}
+              {ico(L.RefreshCw, 14, retrying ? "animate-spin" : "")}
+              {retrying ? "正在重试..." : "重试连接"}
             </Button>
-            {hasCustomConnection && (
+            {(config.serverUrl.trim() || config.apiKey.trim()) && (
               <Button
                 variant="outline"
                 className="h-9 w-full rounded-[10px]"
@@ -940,857 +755,765 @@ function AppContent({
     );
   }
 
-  if (auth.status?.setupRequired || route.section === "setup") {
-    return (
-      <>
-        <SetupView
+  const standalone =
+    auth.status?.setupRequired || route.section === "setup" ? (
+      <Auth.SetupView config={config} onSuccess={onAuthOk} />
+    ) : route.section === "invite" ? (
+      <Auth.InviteAcceptView
+        config={config}
+        token={route.token}
+        onSuccess={onAuthOk}
+        onNavigateLogin={() => navigate({ section: "login" })}
+      />
+    ) : auth.status?.authRequired && !auth.authenticated ? (
+      route.section === "register" ? (
+        <Auth.RegisterView
           config={config}
-          onSuccess={(wsId) => handleAuthSuccess(wsId)}
-        />
-        <Toaster />
-      </>
-    );
-  }
-
-  if (route.section === "invite") {
-    return (
-      <>
-        <InviteAcceptView
-          config={config}
-          token={route.token}
-          onSuccess={(wsId) => handleAuthSuccess(wsId)}
+          status={auth.status}
+          onSuccess={onAuthOk}
           onNavigateLogin={() => navigate({ section: "login" })}
         />
-        <Toaster />
-      </>
-    );
-  }
-
-  if (auth.status?.authRequired && !auth.authenticated) {
-    if (route.section === "register") {
-      return (
-        <>
-          <RegisterView
-            config={config}
-            status={auth.status}
-            onSuccess={(wsId) => handleAuthSuccess(wsId)}
-            onNavigateLogin={() => navigate({ section: "login" })}
-          />
-          <Toaster />
-        </>
-      );
-    }
-    return (
-      <>
-        <LoginView
+      ) : (
+        <Auth.LoginView
           config={config}
           status={auth.status}
           redirect={route.section === "login" ? route.redirect : undefined}
-          onSuccess={(redirectTarget) => handleAuthSuccess(redirectTarget)}
+          onSuccess={onAuthOk}
           onNavigateRegister={() => navigate({ section: "register" })}
           onNavigateSetup={() => navigate({ section: "setup" })}
         />
+      )
+    ) : null;
+  if (standalone)
+    return (
+      <>
+        {standalone}
         <Toaster />
       </>
     );
-  }
 
-  const userDisplayName =
+  const uName =
     auth.user?.name ||
     (auth.principal?.kind === "api_key" ? "API 密钥凭据" : "本地开发用户");
-  const userDisplayEmail =
+  const uEmail =
     auth.user?.email ||
     (auth.principal?.kind === "api_key"
       ? (auth.principal.apiKeyId ?? "API 密钥覆盖")
       : "local@dev");
-  const userInitials = getUserInitials(auth.user?.name, auth.user?.email);
+  const uInit = initials(auth.user?.name, auth.user?.email);
 
-  const renderKbSwitcher = (compact = false) => {
-    const activeKbName =
-      activeDetailKb?.name ?? (loadingKbs ? "加载知识库..." : "知识库");
-    const activeKbMode = activeDetailKb?.mode ?? "hybrid";
-    const activeKbModeLabel =
-      KB_MODE_ITEMS.find((item) => item.value === activeKbMode)?.label ??
-      "混合库";
-
-    const compactTrigger = (
-      <DropdownMenuTrigger
-        aria-label={`切换知识库：${activeKbName}`}
-        className="group inline-flex size-9 cursor-pointer items-center justify-center rounded-[10px] text-white/85 outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white"
-      >
-        <SidebarKbModeIcon mode={activeKbMode} />
-      </DropdownMenuTrigger>
-    );
-
-    return (
-      <DropdownMenu>
-        {compact ? (
-          <Tooltip>
-            <TooltipTrigger render={compactTrigger} />
-            <TooltipContent side="right">
-              切换知识库：{activeKbName}
-            </TooltipContent>
-          </Tooltip>
-        ) : (
-          <DropdownMenuTrigger
-            aria-label="切换当前知识库"
-            className="group flex h-auto w-full cursor-pointer items-center justify-start gap-2.5 rounded-[8px] px-2 py-1.5 text-left text-white outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white"
-          >
-            <SidebarKbModeIcon mode={activeKbMode} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-semibold leading-tight text-white">
-                {activeKbName}
-              </span>
-              <span className="mt-0.5 block truncate text-[11px] leading-tight text-white/55 transition-colors group-hover:text-white/75 group-data-[open]:text-white/75">
-                {activeKbModeLabel}
-              </span>
-            </span>
-            <ChevronsUpDown
-              size={14}
-              className="shrink-0 text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80"
-              aria-hidden="true"
-            />
-          </DropdownMenuTrigger>
-        )}
-        <DropdownMenuContent
-          align="start"
-          side={compact ? "right" : "bottom"}
-          className="w-[240px]"
-        >
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>当前项目知识库</DropdownMenuLabel>
-            <div className="max-h-[300px] overflow-y-auto">
-              {kbs.length > 0 ? (
-                kbs.map((kb) => {
-                  const isActive = kb.id === activeKbId;
-                  return (
-                    <DropdownMenuItem
-                      key={kb.id}
-                      onSelect={() => switchKb(kb.id)}
-                      className={cn(
-                        "justify-between gap-2",
-                        isActive &&
-                          "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]",
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <SidebarKbModeIcon mode={kb.mode} tone="menu" />
-                        <span className="min-w-0 truncate">{kb.name}</span>
-                      </span>
-                      {isActive && (
-                        <Check
-                          size={13}
-                          className="shrink-0 text-[#3782FF]"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </DropdownMenuItem>
-                  );
-                })
-              ) : (
-                <div className="px-2.5 py-2 text-[12px] text-[#6B7280]">
-                  {loadingKbs ? "正在加载知识库..." : "当前项目暂无知识库"}
-                </div>
-              )}
-            </div>
-          </DropdownMenuGroup>
-          {canCreateKb && (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onSelect={() => {
-                  setSidebarOpen(false);
-                  setCreateKbOpen(true);
-                }}
-              >
-                <Plus size={13} aria-hidden="true" />
-                新建知识库
-              </DropdownMenuItem>
-            </>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    );
-  };
-
-  const renderSidebarUserMenu = (compact = false) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        aria-label="账号与会话菜单"
-        className={cn(
-          "group inline-flex cursor-pointer items-center text-white/85 outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white",
-          compact
-            ? "size-9 justify-center rounded-[10px]"
-            : "h-9 w-full justify-between gap-2 rounded-[8px] px-2",
-        )}
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <Avatar size="sm">
-            <AvatarFallback className="bg-[#3782FF]/20 font-mono text-[10.5px] font-semibold text-[#93C5FD]">
-              {userInitials}
-            </AvatarFallback>
-          </Avatar>
-          {!compact && (
-            <span className="flex min-w-0 flex-col text-left leading-tight">
-              <span className="truncate text-[12.5px] font-medium text-white">
-                {userDisplayName}
-              </span>
-              <span className="truncate font-mono text-[10.5px] text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80">
-                {userDisplayEmail}
-              </span>
-            </span>
-          )}
-        </span>
-        {!compact && (
-          <ChevronsUpDown
-            size={13}
-            className="shrink-0 text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80"
-            aria-hidden="true"
-          />
-        )}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align={compact ? "end" : "start"}
-        side={compact ? "right" : "top"}
-        className="w-[212px]"
-      >
-        <div className="px-2.5 py-1.5">
-          <div className="truncate text-[12.5px] font-semibold text-[#0F0F10]">
-            {userDisplayName}
-          </div>
-          <div className="truncate font-mono text-[11px] text-[#6B7280]">
-            {userDisplayEmail}
-          </div>
-        </div>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => {
-            navigate({ section: "account", wsId: activeWsId });
-            setSidebarOpen(false);
-          }}
-        >
-          <UserIcon size={13} aria-hidden="true" />
-          账号与会话
-        </DropdownMenuItem>
-        {(auth.principal?.kind === "session" || auth.status?.authRequired) && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem destructive onSelect={() => void handleLogout()}>
-              <LogOut size={13} aria-hidden="true" />
-              退出登录
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-
-  const allPrimaryNavGroups: Array<{
-    label: string;
-    items: Array<{
-      key: "kbs" | "chat" | "governance" | "system";
-      label: string;
-      icon: React.ReactNode;
-      active: boolean;
-      drillDown?: boolean;
-      onClick: () => void;
-    }>;
-  }> = [
-    {
-      label: "工作台",
-      items: [
-        {
-          key: "kbs",
-          label: "知识库体系",
-          icon: <FolderKanban size={17} aria-hidden="true" />,
-          active: route.section === "kbs",
-          onClick: () => {
-            navigate({ section: "kbs", wsId: activeWsId });
-            setSidebarOpen(false);
-          },
-        },
-        {
-          key: "chat",
-          label: "跨库智能问答",
-          icon: <MessageSquareText size={17} aria-hidden="true" />,
-          active: route.section === "chat",
-          onClick: () => {
-            navigate({ section: "chat", wsId: activeWsId });
-            setSidebarOpen(false);
-          },
-        },
-      ],
-    },
-    {
-      label: "项目与系统",
-      items: [
-        ...(canAccessGovernance
-          ? [
-              {
-                key: "governance" as const,
-                label: "项目治理",
-                icon: <Shield size={17} aria-hidden="true" />,
-                active: route.section === "governance",
-                drillDown: true,
-                onClick: () => navigateGovView(firstPermittedGovView),
-              },
-            ]
-          : []),
-        ...(canAccessSystem
-          ? [
-              {
-                key: "system" as const,
-                label: "系统与监控",
-                icon: <Activity size={17} aria-hidden="true" />,
-                active: route.section === "system",
-                onClick: () => {
-                  navigate({ section: "system", wsId: activeWsId });
-                  setSidebarOpen(false);
-                },
-              },
-            ]
-          : []),
-      ],
-    },
-  ];
-  const primaryNavGroups = allPrimaryNavGroups.filter(
-    (group) => group.items.length > 0,
-  );
-
-  const qualityIssueCount =
-    kbMeta.driftCount + kbMeta.openFeedbackCount + kbMeta.openProposalCount;
-
-  const allKbNavGroups: Array<{
-    label: string;
-    items: Array<{
-      key: KbSubView;
-      label: string;
-      icon: React.ReactNode;
-      badge?: React.ReactNode;
-      dotTone?: "blue" | "amber";
-    }>;
-  }> = [
-    {
-      label: "知识",
-      items: [
-        {
-          key: "wiki",
-          label: "知识文档",
-          icon: <BookOpen size={16} aria-hidden="true" />,
-        },
-        {
-          key: "ask",
-          label: "智能问答",
-          icon: <MessageSquareText size={16} aria-hidden="true" />,
-        },
-      ],
-    },
-    {
-      label: "内容",
-      items: [
-        ...(canManageProduction
-          ? [
-              {
-                key: "sources" as const,
-                label: "资料接入",
-                icon: <Database size={16} aria-hidden="true" />,
-                badge:
-                  kbMeta.sourceCount > 0 ? (
-                    <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
-                      {kbMeta.sourceCount}
-                    </span>
-                  ) : undefined,
-              },
-            ]
-          : []),
-        ...(canManageProduction || canManageQuality
-          ? [
-              {
-                key: "quality" as const,
-                label: "更新与质量",
-                icon: <Activity size={16} aria-hidden="true" />,
-                dotTone: kbMeta.hasActiveJob
-                  ? ("blue" as const)
-                  : qualityIssueCount > 0
-                    ? ("amber" as const)
-                    : undefined,
-                badge: kbMeta.hasActiveJob ? (
-                  <Loader2
-                    size={12}
-                    className="ml-auto animate-spin text-[#3782FF]"
-                    aria-hidden="true"
-                  />
-                ) : qualityIssueCount > 0 ? (
-                  <span className="ml-auto rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#F59E0B]">
-                    {qualityIssueCount}
-                  </span>
-                ) : undefined,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      label: "开发与设置",
-      items: [
-        {
-          key: "integrations",
-          label: "API 与 MCP",
-          icon: <Workflow size={16} aria-hidden="true" />,
-        },
-        ...(canManageKbSettings
-          ? [
-              {
-                key: "settings" as const,
-                label: "知识库设置",
-                icon: <Settings size={16} aria-hidden="true" />,
-              },
-            ]
-          : []),
-      ],
-    },
-  ];
-  const kbNavGroups = allKbNavGroups.filter((group) => group.items.length > 0);
-
-  const govNavGroups = [
-    {
-      label: "访问控制",
-      items: [
-        ...(hasPermission("member:manage")
-          ? [
-              {
-                key: "members" as GovernanceSubView,
-                label: "成员与权限 (RBAC)",
-                icon: <Users size={16} aria-hidden="true" />,
-              },
-            ]
-          : []),
-        ...(hasPermission("apikey:manage")
-          ? [
-              {
-                key: "api-keys" as GovernanceSubView,
-                label: "API 密钥",
-                icon: <KeyRound size={16} aria-hidden="true" />,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      label: "安全与项目",
-      items: [
-        ...(hasPermission("audit:read")
-          ? [
-              {
-                key: "audit" as GovernanceSubView,
-                label: "审计日志",
-                icon: <ScrollText size={16} aria-hidden="true" />,
-              },
-            ]
-          : []),
-        ...(hasPermission("workspace:update") ||
-        hasPermission("workspace:delete")
-          ? [
-              {
-                key: "settings" as GovernanceSubView,
-                label: "项目设置",
-                icon: <Settings size={16} aria-hidden="true" />,
-              },
-            ]
-          : []),
-      ],
-    },
-  ].filter((group) => group.items.length > 0);
-
-  const sidebarMode: "primary" | "kb" | "governance" =
+  const mode: "primary" | "kb" | "governance" =
     route.section === "kb"
       ? "kb"
       : route.section === "governance"
         ? "governance"
         : "primary";
+  const qCount =
+    kbMeta.driftCount + kbMeta.openFeedbackCount + kbMeta.openProposalCount;
+  const iconSz = mode === "primary" ? 17 : 16;
+  const navKb = (v: R.KbSubView) => {
+    if (route.section === "kb")
+      goKb(
+        route.kbId,
+        v,
+        v === "wiki"
+          ? { page: route.page, pageSection: route.pageSection }
+          : undefined,
+      );
+  };
 
+  const kbI = (
+    k: R.KbSubView,
+    l: string,
+    Icon: Icon,
+    ext?: Partial<NavItem>,
+  ): NavItem => ({
+    key: k,
+    label: l,
+    Icon,
+    active: route.section === "kb" && route.kbView === k,
+    onClick: () => navKb(k),
+    ...ext,
+  });
+  const govI = (k: R.GovernanceSubView, l: string, Icon: Icon): NavItem => ({
+    key: k,
+    label: l,
+    Icon,
+    active: route.section === "governance" && route.govView === k,
+    onClick: () => goGov(k),
+  });
+  const srcB = kbMeta.sourceCount > 0 && (
+    <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
+      {kbMeta.sourceCount}
+    </span>
+  );
+  const qB = kbMeta.hasActiveJob ? (
+    ico(L.Loader2, 12, "ml-auto animate-spin text-[#3782FF]")
+  ) : qCount > 0 ? (
+    <span className="ml-auto rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#F59E0B]">
+      {qCount}
+    </span>
+  ) : undefined;
+
+  const navGroups = (
+    mode === "primary"
+      ? [
+          [
+            "工作台",
+            [
+              {
+                key: "kbs",
+                label: "知识库体系",
+                Icon: L.FolderKanban,
+                active: route.section === "kbs",
+                onClick: () => goKbs(),
+              },
+              {
+                key: "chat",
+                label: "跨库智能问答",
+                Icon: L.MessageSquareText,
+                active: route.section === "chat",
+                onClick: () => {
+                  navigate({ section: "chat", wsId });
+                  setSheetOpen(false);
+                },
+              },
+            ],
+          ],
+          [
+            "项目与系统",
+            [
+              canGov && {
+                key: "governance",
+                label: "项目治理",
+                Icon: L.Shield,
+                active: route.section === "governance",
+                drill: true,
+                onClick: () => goGov(firstGov),
+              },
+              canSys && {
+                key: "system",
+                label: "系统与监控",
+                Icon: L.Activity,
+                active: route.section === "system",
+                onClick: goSys,
+              },
+            ],
+          ],
+        ]
+      : mode === "kb"
+        ? [
+            [
+              "知识",
+              [
+                kbI("wiki", "知识文档", L.BookOpen),
+                kbI("ask", "智能问答", L.MessageSquareText),
+              ],
+            ],
+            [
+              "内容",
+              [
+                canProd &&
+                  kbI("sources", "资料接入", L.Database, { badge: srcB }),
+                (canProd || canQual) &&
+                  kbI("quality", "更新与质量", L.Activity, {
+                    dot: kbMeta.hasActiveJob
+                      ? "blue"
+                      : qCount > 0
+                        ? "amber"
+                        : undefined,
+                    badge: qB,
+                  }),
+              ],
+            ],
+            [
+              "开发与设置",
+              [
+                kbI("integrations", "API 与 MCP", L.Workflow),
+                hasP("kb:update") && kbI("settings", "知识库设置", L.Settings),
+              ],
+            ],
+          ]
+        : ([
+            [
+              "访问控制",
+              [
+                hasP("member:manage") &&
+                  govI("members", "成员与权限 (RBAC)", L.Users),
+                hasP("apikey:manage") &&
+                  govI("api-keys", "API 密钥", L.KeyRound),
+              ],
+            ],
+            [
+              "安全与项目",
+              [
+                hasP("audit:read") && govI("audit", "审计日志", L.ScrollText),
+                (hasP("workspace:update") || hasP("workspace:delete")) &&
+                  govI("settings", "项目设置", L.Settings),
+              ],
+            ],
+          ] as Array<[string, Array<NavItem | false>]>)
+  )
+    .map(([label, list]) => ({
+      label: label as string,
+      items: (list as Array<NavItem | false>).filter((x): x is NavItem =>
+        Boolean(x),
+      ),
+    }))
+    .filter((g) => g.items.length > 0);
+
+  const navAria =
+    mode === "primary"
+      ? "项目主导航"
+      : mode === "kb"
+        ? "知识库二级导航"
+        : "项目治理二级导航";
+  const backLabel = mode === "kb" ? "返回知识库体系" : "返回工作台";
   const isImmersive =
-    immersiveReader &&
+    immersive &&
     route.section === "kb" &&
     route.kbView === "wiki" &&
     (!route.wikiMode || route.wikiMode === "docs") &&
-    activeDetailKb !== null;
+    activeKb !== null;
 
-  const renderExpandedSidebar = (inMobileSheet: boolean) => (
-    <div className="flex h-full flex-col">
-      {sidebarMode === "primary" ? (
-        <>
-          <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
-            <div className="flex items-center gap-2.5">
-              <BrandEmblem size={26} />
-              <span className="text-[15px] font-semibold tracking-tight text-white">
-                OKF-KB
+  const renderSwitcher = (kind: "ws" | "kb", compact = false) => {
+    const isKb = kind === "kb";
+    const name = isKb
+      ? (activeKb?.name ?? (loadingKbs ? "加载知识库..." : "知识库"))
+      : (activeWs?.name ?? "默认项目");
+    const m = activeKb?.mode ?? "hybrid";
+    const trigger = compact ? (
+      <Tip.Tooltip>
+        <Tip.TooltipTrigger
+          render={
+            <DM.DropdownMenuTrigger
+              aria-label={`切换知识库：${name}`}
+              className={cn(
+                "inline-flex size-9 items-center justify-center rounded-[10px] text-white/85",
+                TRIG,
+              )}
+            >
+              <ModeIcon mode={m} />
+            </DM.DropdownMenuTrigger>
+          }
+        />
+        <Tip.TooltipContent side="right">切换知识库：{name}</Tip.TooltipContent>
+      </Tip.Tooltip>
+    ) : (
+      <DM.DropdownMenuTrigger
+        aria-label={isKb ? "切换当前知识库" : "切换当前项目"}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-[8px] text-white",
+          isKb
+            ? "h-auto justify-start gap-2.5 px-2 py-1.5 text-left"
+            : "h-9 justify-between px-2.5 text-[13.5px] font-medium",
+          TRIG,
+        )}
+      >
+        {isKb ? (
+          <>
+            <ModeIcon mode={m} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-semibold leading-tight text-white">
+                {name}
               </span>
-            </div>
-
-            {inMobileSheet ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                onClick={() => setSidebarOpen(false)}
-                aria-label="关闭侧边导航栏"
-              >
-                <X size={16} aria-hidden="true" />
-              </Button>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                      onClick={() => setSidebarCollapsed(true)}
-                      aria-label="收起左侧菜单栏"
-                    >
-                      <PanelLeftClose size={15} aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <TooltipContent>收起菜单栏</TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-
-          <div className="border-b border-sidebar-border px-3 py-2.5">
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                aria-label="切换当前项目"
-                className="group flex h-9 w-full items-center justify-between gap-2 rounded-[8px] px-2.5 text-[13.5px] font-medium text-white outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white"
-              >
-                <span className="min-w-0 truncate">
-                  {activeWorkspace?.name ?? "默认项目"}
-                </span>
-                <ChevronsUpDown
-                  size={14}
-                  className="shrink-0 text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80"
-                  aria-hidden="true"
-                />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-[224px]">
-                {workspaceItems.map((ws) => {
-                  const isActive =
-                    ws.value === (activeWorkspace?.id ?? activeWsId);
-                  return (
-                    <DropdownMenuItem
-                      key={ws.value}
-                      onSelect={() => switchWorkspace(ws.value)}
-                      className={cn(
-                        "justify-between gap-2",
-                        isActive &&
-                          "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]",
-                      )}
-                    >
-                      <span className="min-w-0 truncate">{ws.label}</span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {ws.role && (
-                          <Badge
-                            variant={isActive ? "accent" : "secondary"}
-                            className="px-1.5 py-0 text-[10.5px]"
-                          >
-                            {ROLE_LABELS[ws.role]}
-                          </Badge>
-                        )}
-                        {isActive && (
-                          <Check
-                            size={13}
-                            className="shrink-0 text-[#3782FF]"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </span>
-                    </DropdownMenuItem>
-                  );
-                })}
-                {canCreateWorkspace && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        setSidebarOpen(false);
-                        setCreateProjectOpen(true);
-                      }}
-                    >
-                      <Plus size={13} aria-hidden="true" />
-                      新建项目
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-
-          <ScrollArea className="min-h-0 flex-1">
-            <nav
-              aria-label="项目主导航"
-              className="flex flex-col gap-5 px-3 py-4"
-            >
-              {primaryNavGroups.map((group) => (
-                <div key={group.label} className="flex flex-col gap-1">
-                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                    {group.label}
-                  </div>
-                  {group.items.map((item) => (
-                    <Button
-                      key={item.key}
-                      variant="ghost"
-                      className={cn(
-                        "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                        item.active &&
-                          "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
-                      )}
-                      onClick={item.onClick}
-                    >
-                      {item.icon}
-                      <span className="truncate">{item.label}</span>
-                      {item.drillDown && (
-                        <ChevronRight
-                          size={14}
-                          className="ml-auto shrink-0 text-white/35"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </Button>
-                  ))}
-                </div>
-              ))}
-            </nav>
-          </ScrollArea>
-
-          <div className="flex flex-col gap-1 border-t border-sidebar-border p-2.5">
-            {renderSidebarUserMenu(false)}
-            <ConnectionPopover
-              tone="sidebar"
-              health={health}
-              healthError={healthError}
-              checkingHealth={checkingHealth}
-              lastCheckedAt={healthCheckedAt}
-              onRecheck={() => void runHealthCheck()}
-              onOpenSystemMonitor={
-                canAccessSystem ? openSystemMonitor : undefined
-              }
-            />
-          </div>
-        </>
-      ) : sidebarMode === "kb" ? (
-        <>
-          <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
-              onClick={() => {
-                navigate({ section: "kbs", wsId: activeWsId });
-                setSidebarOpen(false);
-              }}
-            >
-              <ArrowLeft size={14} aria-hidden="true" />
-              <span>返回知识库体系</span>
-            </Button>
-
-            {inMobileSheet ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                onClick={() => setSidebarOpen(false)}
-                aria-label="关闭侧边导航栏"
-              >
-                <X size={16} aria-hidden="true" />
-              </Button>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                      onClick={() => setSidebarCollapsed(true)}
-                      aria-label="收起左侧菜单栏"
-                    >
-                      <PanelLeftClose size={15} aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <TooltipContent>收起菜单栏</TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-
-          <div className="border-b border-sidebar-border px-3 py-2.5">
-            {renderKbSwitcher(false)}
-          </div>
-
-          <ScrollArea className="min-h-0 flex-1">
-            <nav
-              aria-label="知识库二级导航"
-              className="flex flex-col gap-5 px-3 py-4"
-            >
-              {kbNavGroups.map((group) => (
-                <div key={group.label} className="flex flex-col gap-1">
-                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                    {group.label}
-                  </div>
-                  {group.items.map((item) => {
-                    const active =
-                      route.section === "kb" && route.kbView === item.key;
-                    return (
-                      <Button
-                        key={item.key}
-                        variant="ghost"
-                        className={cn(
-                          "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                          active &&
-                            "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
-                        )}
-                        onClick={() => navigateKbView(item.key)}
-                      >
-                        {item.icon}
-                        <span className="truncate">{item.label}</span>
-                        {item.badge}
-                      </Button>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
-          </ScrollArea>
-
-          <div className="flex flex-col gap-1 border-t border-sidebar-border p-2.5">
-            {renderSidebarUserMenu(false)}
-            <ConnectionPopover
-              tone="sidebar"
-              health={health}
-              healthError={healthError}
-              checkingHealth={checkingHealth}
-              lastCheckedAt={healthCheckedAt}
-              onRecheck={() => void runHealthCheck()}
-              onOpenSystemMonitor={
-                canAccessSystem ? openSystemMonitor : undefined
-              }
-            />
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
-              onClick={() => {
-                navigate({ section: "kbs", wsId: activeWsId });
-                setSidebarOpen(false);
-              }}
-            >
-              <ArrowLeft size={14} aria-hidden="true" />
-              <span>返回工作台</span>
-            </Button>
-
-            {inMobileSheet ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                onClick={() => setSidebarOpen(false)}
-                aria-label="关闭侧边导航栏"
-              >
-                <X size={16} aria-hidden="true" />
-              </Button>
-            ) : (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                      onClick={() => setSidebarCollapsed(true)}
-                      aria-label="收起左侧菜单栏"
-                    >
-                      <PanelLeftClose size={15} aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <TooltipContent>收起菜单栏</TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2.5 border-b border-sidebar-border px-4 py-3">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
-              <Shield size={15} aria-hidden="true" />
+              <span className="mt-0.5 block truncate text-[11px] leading-tight text-white/55 transition-colors group-hover:text-white/75 group-data-[open]:text-white/75">
+                {MODES.find((i) => i.value === m)?.label ?? "混合库"}
+              </span>
             </span>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] font-semibold text-white">
-                项目治理
-              </div>
-              <div className="mt-0.5 truncate text-[11px] text-white/50">
-                {activeWorkspace?.name ?? "默认项目"}
-              </div>
+          </>
+        ) : (
+          <span className="min-w-0 truncate">{name}</span>
+        )}
+        {ico(L.ChevronsUpDown, 14, cn("shrink-0", SUB))}
+      </DM.DropdownMenuTrigger>
+    );
+    const items = isKb
+      ? kbs.map((kb) => ({
+          id: kb.id,
+          label: kb.name,
+          active: kb.id === activeKbId,
+          lead: <ModeIcon mode={kb.mode} menu />,
+          onSelect: () => {
+            setSheetOpen(false);
+            if (route.section === "kb" && route.kbId !== kb.id)
+              goKb(kb.id, route.kbView);
+          },
+        }))
+      : wsItems.map((ws) => ({
+          id: ws.id,
+          label: ws.label,
+          active: ws.id === (activeWs?.id ?? wsId),
+          role: ws.role,
+          onSelect: () => goKbs(ws.id),
+        }));
+    const canNew = isKb ? canCreateKb : canCreateWorkspace;
+    const listEl = items.length ? (
+      items.map((it) => (
+        <DM.DropdownMenuItem
+          key={it.id}
+          onSelect={it.onSelect}
+          className={cn("justify-between gap-2", it.active && MACT)}
+        >
+          {"lead" in it ? (
+            <span className="flex min-w-0 items-center gap-2">
+              {it.lead}
+              <span className="min-w-0 truncate">{it.label}</span>
+            </span>
+          ) : (
+            <span className="min-w-0 truncate">{it.label}</span>
+          )}
+          <span className="flex shrink-0 items-center gap-1.5">
+            {"role" in it && it.role && (
+              <Badge
+                variant={it.active ? "accent" : "secondary"}
+                className="px-1.5 py-0 text-[10.5px]"
+              >
+                {ROLES[it.role]}
+              </Badge>
+            )}
+            {it.active && ico(L.Check, 13, "shrink-0 text-[#3782FF]")}
+          </span>
+        </DM.DropdownMenuItem>
+      ))
+    ) : (
+      <div className="px-2.5 py-2 text-[12px] text-[#6B7280]">
+        {loadingKbs ? "正在加载知识库..." : "当前项目暂无知识库"}
+      </div>
+    );
+    return (
+      <DM.DropdownMenu>
+        {trigger}
+        <DM.DropdownMenuContent
+          align="start"
+          side={compact ? "right" : "bottom"}
+          className={isKb ? "w-[240px]" : "w-[224px]"}
+        >
+          {isKb ? (
+            <DM.DropdownMenuGroup>
+              <DM.DropdownMenuLabel>当前项目知识库</DM.DropdownMenuLabel>
+              <div className="max-h-[300px] overflow-y-auto">{listEl}</div>
+            </DM.DropdownMenuGroup>
+          ) : (
+            listEl
+          )}
+          {canNew && (
+            <>
+              <DM.DropdownMenuSeparator />
+              <DM.DropdownMenuItem
+                onSelect={() => openModal(isKb ? "kb" : "project")}
+              >
+                {ico(L.Plus, 13)}
+                {isKb ? "新建知识库" : "新建项目"}
+              </DM.DropdownMenuItem>
+            </>
+          )}
+        </DM.DropdownMenuContent>
+      </DM.DropdownMenu>
+    );
+  };
+
+  const renderFooter = (compact: boolean) => (
+    <div
+      className={
+        compact
+          ? "flex flex-col items-center gap-1.5 border-t border-[#262626] pt-2.5"
+          : "flex flex-col gap-1 border-t border-sidebar-border p-2.5"
+      }
+    >
+      <DM.DropdownMenu>
+        <DM.DropdownMenuTrigger
+          aria-label="账号与会话菜单"
+          className={cn(
+            "inline-flex items-center text-white/85",
+            TRIG,
+            compact
+              ? "size-9 justify-center rounded-[10px]"
+              : "h-9 w-full justify-between gap-2 rounded-[8px] px-2",
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Avatar size="sm">
+              <AvatarFallback className="bg-[#3782FF]/20 font-mono text-[10.5px] font-semibold text-[#93C5FD]">
+                {uInit}
+              </AvatarFallback>
+            </Avatar>
+            {!compact && (
+              <span className="flex min-w-0 flex-col text-left leading-tight">
+                <span className="truncate text-[12.5px] font-medium text-white">
+                  {uName}
+                </span>
+                <span className={cn("truncate font-mono text-[10.5px]", SUB)}>
+                  {uEmail}
+                </span>
+              </span>
+            )}
+          </span>
+          {!compact && ico(L.ChevronsUpDown, 13, cn("shrink-0", SUB))}
+        </DM.DropdownMenuTrigger>
+        <DM.DropdownMenuContent
+          align={compact ? "end" : "start"}
+          side={compact ? "right" : "top"}
+          className="w-[212px]"
+        >
+          <div className="px-2.5 py-1.5">
+            <div className="truncate text-[12.5px] font-semibold text-[#0F0F10]">
+              {uName}
+            </div>
+            <div className="truncate font-mono text-[11px] text-[#6B7280]">
+              {uEmail}
             </div>
           </div>
-
-          <ScrollArea className="min-h-0 flex-1">
-            <nav
-              aria-label="项目治理二级导航"
-              className="flex flex-col gap-5 px-3 py-4"
-            >
-              {govNavGroups.map((group) => (
-                <div key={group.label} className="flex flex-col gap-1">
-                  <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                    {group.label}
-                  </div>
-                  {group.items.map((item) => {
-                    const active =
-                      route.section === "governance" &&
-                      route.govView === item.key;
-                    return (
-                      <Button
-                        key={item.key}
-                        variant="ghost"
-                        className={cn(
-                          "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                          active &&
-                            "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg]:text-[#3782FF]",
-                        )}
-                        onClick={() => navigateGovView(item.key)}
-                      >
-                        {item.icon}
-                        <span className="truncate">{item.label}</span>
-                      </Button>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
-          </ScrollArea>
-
-          <div className="flex flex-col gap-1 border-t border-sidebar-border p-2.5">
-            {renderSidebarUserMenu(false)}
-            <ConnectionPopover
-              tone="sidebar"
-              health={health}
-              healthError={healthError}
-              checkingHealth={checkingHealth}
-              lastCheckedAt={healthCheckedAt}
-              onRecheck={() => void runHealthCheck()}
-              onOpenSystemMonitor={
-                canAccessSystem ? openSystemMonitor : undefined
-              }
-            />
-          </div>
-        </>
-      )}
+          <DM.DropdownMenuSeparator />
+          <DM.DropdownMenuItem
+            onSelect={() => {
+              navigate({ section: "account", wsId });
+              setSheetOpen(false);
+            }}
+          >
+            {ico(L.User, 13)}账号与会话
+          </DM.DropdownMenuItem>
+          {(auth.principal?.kind === "session" ||
+            auth.status?.authRequired) && (
+            <>
+              <DM.DropdownMenuSeparator />
+              <DM.DropdownMenuItem destructive onSelect={() => void onLogout()}>
+                {ico(L.LogOut, 13)}退出登录
+              </DM.DropdownMenuItem>
+            </>
+          )}
+        </DM.DropdownMenuContent>
+      </DM.DropdownMenu>
+      <ConnectionPopover
+        tone="sidebar"
+        compact={compact}
+        health={hp.data}
+        healthError={hp.err}
+        checkingHealth={hp.busy}
+        lastCheckedAt={hp.at}
+        onRecheck={() => void runHealth()}
+        onOpenSystemMonitor={canSys ? goSys : undefined}
+      />
     </div>
   );
+
+  const renderExpanded = (inSheet: boolean) => (
+    <div className="flex h-full flex-col">
+      <div
+        className={cn(
+          "flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border",
+          mode === "primary" ? "px-4" : "px-3",
+        )}
+      >
+        {mode === "primary" ? (
+          <div className="flex items-center gap-2.5">
+            <BrandEmblem size={26} />
+            <span className="text-[15px] font-semibold tracking-tight text-white">
+              OKF-KB
+            </span>
+          </div>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
+            onClick={() => goKbs()}
+          >
+            {ico(L.ArrowLeft, 14)}
+            <span>{backLabel}</span>
+          </Button>
+        )}
+        {inSheet ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+            onClick={() => setSheetOpen(false)}
+            aria-label="关闭侧边导航栏"
+          >
+            {ico(L.X, 16)}
+          </Button>
+        ) : (
+          tipBtn(
+            "收起菜单栏",
+            "size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+            () => setCollapsed(true),
+            ico(L.PanelLeftClose, 15),
+            "bottom",
+          )
+        )}
+      </div>
+      {mode === "governance" ? (
+        <div className="flex items-center gap-2.5 border-b border-sidebar-border px-4 py-3">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
+            {ico(L.Shield, 15)}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-semibold text-white">
+              项目治理
+            </div>
+            <div className="mt-0.5 truncate text-[11px] text-white/50">
+              {activeWs?.name ?? "默认项目"}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="border-b border-sidebar-border px-3 py-2.5">
+          {renderSwitcher(mode === "kb" ? "kb" : "ws")}
+        </div>
+      )}
+      <ScrollArea className="min-h-0 flex-1">
+        <nav aria-label={navAria} className="flex flex-col gap-5 px-3 py-4">
+          {navGroups.map((g) => (
+            <div key={g.label} className="flex flex-col gap-1">
+              <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
+                {g.label}
+              </div>
+              {g.items.map((it) => (
+                <Button
+                  key={it.key}
+                  variant="ghost"
+                  className={cn(
+                    "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                    it.active &&
+                      "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
+                  )}
+                  onClick={it.onClick}
+                >
+                  {ico(it.Icon, iconSz)}
+                  <span className="truncate">{it.label}</span>
+                  {it.badge}
+                  {it.drill &&
+                    ico(L.ChevronRight, 14, "ml-auto shrink-0 text-white/35")}
+                </Button>
+              ))}
+            </div>
+          ))}
+        </nav>
+      </ScrollArea>
+      {renderFooter(false)}
+    </div>
+  );
+
+  const renderView = () => {
+    if (route.section === "account")
+      return (
+        <AccountView
+          config={config}
+          onBackToWorkspace={() => goKbs()}
+          onSignedOut={() => {
+            if (auth.status?.authRequired) navigate({ section: "login" }, true);
+          }}
+          onNotify={notify}
+        />
+      );
+    if (route.section === "kbs")
+      return (
+        <KnowledgeBaseListView
+          config={config}
+          workspace={activeWs}
+          refreshTick={overviewTick}
+          onOpenCreateKb={openKbModal}
+          onEnterKb={(id, v) => goKb(id, v ?? "wiki")}
+          onKbsChanged={reloadKbs}
+          onNotify={notify}
+        />
+      );
+    if (route.section === "kb") {
+      if (!activeKb) {
+        return loadingKbs ? (
+          <PageShell>
+            <PageHeader title="正在加载知识库..." />
+            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-8 py-8">
+              <Skeleton className="h-7 w-56" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-5/6" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          </PageShell>
+        ) : (
+          fallbackPage(
+            "知识库不存在",
+            "未找到该知识库，可能已被删除或您没有访问权限。",
+            () => goKbs(),
+          )
+        );
+      }
+      const id = activeKb.id;
+      const setCnt =
+        (k: "openFeedbackCount" | "openProposalCount") => (c: number) =>
+          setKbMeta((s) => (s[k] === c ? s : { ...s, [k]: c }));
+      const onMode = (m: R.WikiMode, q?: string) =>
+        goKb(id, "wiki", {
+          wikiMode: m === "docs" ? undefined : m,
+          searchQuery: m === "search" ? q || undefined : undefined,
+          page: m === "docs" ? route.page : undefined,
+          pageSection: m === "docs" ? route.pageSection : undefined,
+        });
+      const onSearchQ = (q: string) => {
+        const n = q.trim() || undefined;
+        if (route.searchQuery !== n)
+          goKb(id, "wiki", { wikiMode: "search", searchQuery: n }, true);
+      };
+      const onSyncPath = (page: string) => {
+        if (route.page !== page || route.openProvenance)
+          goKb(
+            id,
+            "wiki",
+            {
+              page,
+              openProvenance:
+                route.page === page ? route.openProvenance : undefined,
+            },
+            !route.page || route.page === page,
+          );
+      };
+      return (
+        <KnowledgeBaseDetailView
+          key={id}
+          config={config}
+          workspace={activeWs}
+          kb={activeKb}
+          kbs={kbs}
+          kbStats={{
+            pageCount: kbMeta.pageCount,
+            sourceCount: kbMeta.sourceCount,
+          }}
+          activeView={route.kbView}
+          wikiMode={route.wikiMode ?? "docs"}
+          searchQuery={route.searchQuery}
+          requestedPage={route.page}
+          requestedSection={route.pageSection}
+          openProvenance={route.openProvenance}
+          focusSync={route.focusSync}
+          highlightFeedbackId={route.feedbackId ?? null}
+          requestedSessionId={route.sessionId}
+          immersive={isImmersive}
+          onToggleImmersive={() => setImmersive((v) => !v)}
+          onNavigateView={navKb}
+          onChangeWikiMode={onMode}
+          onSyncSearchQuery={onSearchQ}
+          onSyncWikiPath={onSyncPath}
+          onSyncAskSession={(sessionId, rep) =>
+            goKb(id, "ask", { sessionId }, rep)
+          }
+          onExpandToCrossKbChat={(kbId) =>
+            navigate({ section: "chat", wsId, kbId })
+          }
+          onOpenGovernanceApiKeys={() => goGov("api-keys")}
+          onOpenWikiPage={(page, pageSection, prov) =>
+            goKb(id, "wiki", {
+              page,
+              pageSection,
+              openProvenance: prov ? true : undefined,
+            })
+          }
+          onOpenExternalWikiPage={(kbId, page, pageSection) =>
+            goKb(kbId, "wiki", { page, pageSection })
+          }
+          onNavigateQuality={(feedbackId) =>
+            goKb(id, "quality", { feedbackId })
+          }
+          onNavigateSources={(f) =>
+            goKb(id, "sources", { focusSync: f ? true : undefined })
+          }
+          onOpenExternalKbQuality={(kbId, feedbackId) =>
+            goKb(kbId, "quality", { feedbackId })
+          }
+          onOpenExternalKbSources={(kbId) => goKb(kbId, "sources")}
+          onOpenFeedbackCountChange={setCnt("openFeedbackCount")}
+          onOpenProposalCountChange={setCnt("openProposalCount")}
+          onKbUpdated={async () => {
+            await reloadKbs();
+            refreshBadges();
+          }}
+          onKbDeleted={async () => {
+            await reloadKbs();
+            goKbs();
+          }}
+          onBadgesChanged={refreshBadges}
+          onNotify={notify}
+        />
+      );
+    }
+    if (route.section === "chat") {
+      return (
+        <CrossKbChatView
+          config={config}
+          workspace={activeWs}
+          kbs={kbs}
+          requestedKbId={route.kbId}
+          requestedSessionId={route.sessionId}
+          shareToken={route.shareToken}
+          onSyncChatRoute={(n, rep) =>
+            navigate(
+              { section: "chat", wsId, kbId: n.kbId, sessionId: n.sessionId },
+              rep,
+            )
+          }
+          onExitSharedView={() => navigate({ section: "chat", wsId })}
+          onJumpToCitation={(kbId, page, pageSection) =>
+            goKb(kbId, "wiki", { page, pageSection })
+          }
+          onJumpToKbJobs={(kbId, feedbackId) =>
+            goKb(kbId, "quality", { feedbackId })
+          }
+          onJumpToKbSources={(kbId) => goKb(kbId, "sources")}
+          onOpenCreateKb={openKbModal}
+          onNotify={notify}
+        />
+      );
+    }
+    if (route.section === "governance") {
+      return canGov ? (
+        <ProjectGovernanceView
+          config={config}
+          workspace={activeWs}
+          kbs={kbs}
+          activeView={route.govView}
+          onOpenKbIntegrations={() =>
+            kbs[0] ? goKb(kbs[0].id, "integrations") : goKbs()
+          }
+          onWorkspaceUpdated={async () => {
+            await reloadWs();
+          }}
+          onWorkspaceDeleted={async () => {
+            const f = await reloadWs();
+            const n = f.find((w) => w.id !== activeWs?.id) ?? f[0];
+            if (n) goKbs(n.id, true);
+          }}
+          onNotify={notify}
+        />
+      ) : (
+        fallbackPage(
+          "项目治理",
+          "当前角色没有项目治理权限，请联系项目管理员。",
+          () => goKbs(),
+          <L.Shield size={16} />,
+        )
+      );
+    }
+    return canSys ? (
+      <SystemMonitorView
+        config={config}
+        health={hp.data}
+        healthError={hp.err}
+        checkingHealth={hp.busy}
+        lastCheckedAt={hp.at}
+        onSaveConfig={onSaveConfig}
+        onRecheckHealth={() => void runHealth()}
+      />
+    ) : (
+      fallbackPage(
+        "系统与监控",
+        "当前角色没有系统与监控访问权限，请联系项目管理员。",
+        () => goKbs(),
+        <L.Activity size={16} />,
+      )
+    );
+  };
+
+  const isKbM = modal.kind === "kb";
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-white">
@@ -1800,223 +1523,92 @@ function AppContent({
             data-chrome="dark"
             className={cn(
               "hidden h-full shrink-0 flex-col border-r border-[#262626] bg-[#0F0F10] text-sidebar-foreground transition-[width] duration-150 ease-out min-[861px]:flex",
-              sidebarCollapsed ? "w-[64px]" : "w-[240px]",
+              collapsed ? "w-[64px]" : "w-[240px]",
             )}
           >
-            {sidebarCollapsed ? (
+            {collapsed ? (
               <div className="flex h-full flex-col items-center py-3">
-                {sidebarMode === "primary" ? (
+                {mode === "primary" ? (
                   <div className="flex h-9 w-full items-center justify-center">
                     <BrandEmblem size={26} />
                   </div>
                 ) : (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="size-9 rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white"
-                          onClick={() =>
-                            navigate({ section: "kbs", wsId: activeWsId })
-                          }
-                          aria-label={
-                            sidebarMode === "kb"
-                              ? "返回知识库体系"
-                              : "返回工作台"
-                          }
-                        >
-                          <ArrowLeft size={16} aria-hidden="true" />
-                        </Button>
-                      }
-                    />
-                    <TooltipContent side="right">
-                      {sidebarMode === "kb" ? "返回知识库体系" : "返回工作台"}
-                    </TooltipContent>
-                  </Tooltip>
+                  tipBtn(
+                    backLabel,
+                    "size-9 rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                    () => goKbs(),
+                    ico(L.ArrowLeft, 16),
+                  )
                 )}
-
                 <div className="mt-1.5 flex flex-col items-center">
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
-                          onClick={() => setSidebarCollapsed(false)}
-                          aria-label="展开左侧菜单栏"
-                        >
-                          <PanelLeftOpen size={17} aria-hidden="true" />
-                        </Button>
-                      }
-                    />
-                    <TooltipContent side="right">展开菜单栏</TooltipContent>
-                  </Tooltip>
+                  {tipBtn(
+                    "展开菜单栏",
+                    RAIL,
+                    () => setCollapsed(false),
+                    ico(L.PanelLeftOpen, 17),
+                  )}
                 </div>
-
                 <div className="my-2 h-px w-8 bg-[#262626]" />
-
-                {sidebarMode === "kb" && (
+                {mode === "kb" && (
                   <>
-                    {renderKbSwitcher(true)}
+                    {renderSwitcher("kb", true)}
                     <div className="my-2 h-px w-8 bg-[#262626]" />
                   </>
                 )}
-
-                {sidebarMode === "primary" ? (
-                  <nav
-                    aria-label="项目主导航"
-                    className="flex flex-1 flex-col items-center gap-1.5"
-                  >
-                    {primaryNavGroups
-                      .flatMap((g) => g.items)
-                      .map((item) => (
-                        <Tooltip key={item.key}>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                aria-label={item.label}
-                                className={cn(
-                                  "size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                                  item.active &&
-                                    "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
-                                )}
-                                onClick={item.onClick}
-                              >
-                                {item.icon}
-                              </Button>
-                            }
-                          />
-                          <TooltipContent side="right">
-                            {item.label}
-                          </TooltipContent>
-                        </Tooltip>
-                      ))}
-                  </nav>
-                ) : sidebarMode === "kb" ? (
-                  <nav
-                    aria-label="知识库二级导航"
-                    className="flex flex-1 flex-col items-center gap-1"
-                  >
-                    {kbNavGroups
-                      .flatMap((g) => g.items)
-                      .map((item) => {
-                        const active =
-                          route.section === "kb" && route.kbView === item.key;
-                        return (
-                          <Tooltip key={item.key}>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  aria-label={item.label}
-                                  className={cn(
-                                    "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                                    active &&
-                                      "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
-                                  )}
-                                  onClick={() => navigateKbView(item.key)}
-                                >
-                                  {item.icon}
-                                  {item.dotTone && (
-                                    <span
-                                      className={cn(
-                                        "absolute top-1.5 right-1.5 size-1.5 rounded-full",
-                                        item.dotTone === "blue"
-                                          ? "bg-[#3782FF]"
-                                          : "bg-[#F59E0B]",
-                                      )}
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </Button>
-                              }
+                <nav
+                  aria-label={navAria}
+                  className="flex flex-1 flex-col items-center gap-1.5"
+                >
+                  {navGroups
+                    .flatMap((g) => g.items)
+                    .map((it) =>
+                      tipBtn(
+                        it.label,
+                        cn(
+                          RAIL,
+                          it.active &&
+                            "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                        ),
+                        it.onClick,
+                        <>
+                          {ico(it.Icon, iconSz)}
+                          {it.dot && (
+                            <span
+                              className={cn(
+                                "absolute top-1.5 right-1.5 size-1.5 rounded-full",
+                                it.dot === "blue"
+                                  ? "bg-[#3782FF]"
+                                  : "bg-[#F59E0B]",
+                              )}
+                              aria-hidden="true"
                             />
-                            <TooltipContent side="right">
-                              {item.label}
-                            </TooltipContent>
-                          </Tooltip>
-                        );
-                      })}
-                  </nav>
-                ) : (
-                  <nav
-                    aria-label="项目治理二级导航"
-                    className="flex flex-1 flex-col items-center gap-1.5"
-                  >
-                    {govNavGroups
-                      .flatMap((g) => g.items)
-                      .map((item) => {
-                        const active =
-                          route.section === "governance" &&
-                          route.govView === item.key;
-                        return (
-                          <Tooltip key={item.key}>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  aria-label={item.label}
-                                  className={cn(
-                                    "size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
-                                    active &&
-                                      "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
-                                  )}
-                                  onClick={() => navigateGovView(item.key)}
-                                >
-                                  {item.icon}
-                                </Button>
-                              }
-                            />
-                            <TooltipContent side="right">
-                              {item.label}
-                            </TooltipContent>
-                          </Tooltip>
-                        );
-                      })}
-                  </nav>
-                )}
-
-                <div className="flex flex-col items-center gap-1.5 border-t border-[#262626] pt-2.5">
-                  {renderSidebarUserMenu(true)}
-                  <ConnectionPopover
-                    tone="sidebar"
-                    compact
-                    health={health}
-                    healthError={healthError}
-                    checkingHealth={checkingHealth}
-                    lastCheckedAt={healthCheckedAt}
-                    onRecheck={() => void runHealthCheck()}
-                    onOpenSystemMonitor={
-                      canAccessSystem ? openSystemMonitor : undefined
-                    }
-                  />
-                </div>
+                          )}
+                        </>,
+                        "right",
+                        it.key,
+                      ),
+                    )}
+                </nav>
+                {renderFooter(true)}
               </div>
             ) : (
-              renderExpandedSidebar(false)
+              renderExpanded(false)
             )}
           </aside>
-
-          <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
-            <SheetContent
+          <Sh.Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+            <Sh.SheetContent
               side="left"
               showCloseButton={false}
               data-chrome="dark"
               className="w-[260px] gap-0 border-r border-[#262626] bg-[#0F0F10] p-0 text-sidebar-foreground sm:max-w-[260px]"
             >
-              <SheetTitle className="sr-only">项目导航栏</SheetTitle>
-              <SheetDescription className="sr-only">
+              <Sh.SheetTitle className="sr-only">项目导航栏</Sh.SheetTitle>
+              <Sh.SheetDescription className="sr-only">
                 切换项目空间与控制台功能模块
-              </SheetDescription>
-              {renderExpandedSidebar(true)}
-            </SheetContent>
-          </Sheet>
+              </Sh.SheetDescription>
+              {renderExpanded(true)}
+            </Sh.SheetContent>
+          </Sh.Sheet>
         </>
       )}
 
@@ -2028,594 +1620,179 @@ function AppContent({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                onClick={openMobileNav}
+                onClick={openMobile}
                 aria-label="打开项目导航栏"
               >
-                <Menu size={18} aria-hidden="true" />
+                {ico(L.Menu, 18)}
               </Button>
               <span className="truncate text-[13.5px] font-semibold text-[#0F0F10]">
                 {route.section === "kb"
-                  ? (activeDetailKb?.name ?? "智能问答")
-                  : (activeWorkspace?.name ?? "跨库智能问答")}
+                  ? (activeKb?.name ?? "智能问答")
+                  : (activeWs?.name ?? "跨库智能问答")}
               </span>
               <span className="size-7" aria-hidden="true" />
             </div>
           )}
-
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-          <MobileNavProvider onOpen={isImmersive ? null : openMobileNav}>
+          <MobileNavProvider onOpen={isImmersive ? null : openMobile}>
             <ErrorBoundary
-              resetKey={`${route.section}:${activeWsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
+              resetKey={`${route.section}:${wsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
             >
-              <Suspense fallback={<ViewLoadingFallback />}>
-                {route.section === "account" ? (
-                  <AccountView
-                    config={config}
-                    onBackToWorkspace={() =>
-                      navigate({ section: "kbs", wsId: activeWsId })
-                    }
-                    onSignedOut={() => {
-                      if (auth.status?.authRequired) {
-                        navigate({ section: "login" }, true);
-                      }
-                    }}
-                    onNotify={notify}
-                  />
-                ) : route.section === "kbs" ? (
-                  <KnowledgeBaseListView
-                    config={config}
-                    workspace={activeWorkspace}
-                    refreshTick={overviewTick}
-                    onOpenCreateKb={() => {
-                      if (!canCreateKb) {
-                        notify("当前角色没有创建知识库的权限", "error");
-                        return;
-                      }
-                      setCreateKbOpen(true);
-                    }}
-                    onEnterKb={(kbId, view) =>
-                      navigate({
-                        section: "kb",
-                        wsId: activeWsId,
-                        kbId,
-                        kbView: view ?? "wiki",
-                      })
-                    }
-                    onKbsChanged={reloadKbs}
-                    onNotify={notify}
-                  />
-                ) : route.section === "kb" ? (
-                  activeDetailKb ? (
-                    <KnowledgeBaseDetailView
-                      key={activeDetailKb.id}
-                      config={config}
-                      workspace={activeWorkspace}
-                      kb={activeDetailKb}
-                      kbs={kbs}
-                      kbStats={{
-                        pageCount: kbMeta.pageCount,
-                        sourceCount: kbMeta.sourceCount,
-                      }}
-                      activeView={route.kbView}
-                      wikiMode={route.wikiMode ?? "docs"}
-                      searchQuery={route.searchQuery}
-                      requestedPage={route.page}
-                      requestedSection={route.pageSection}
-                      openProvenance={route.openProvenance}
-                      focusSync={route.focusSync}
-                      highlightFeedbackId={route.feedbackId ?? null}
-                      requestedSessionId={route.sessionId}
-                      immersive={isImmersive}
-                      onToggleImmersive={() =>
-                        setImmersiveReader((prev) => !prev)
-                      }
-                      onNavigateView={navigateKbView}
-                      onChangeWikiMode={(mode, query) =>
-                        navigate({
-                          section: "kb",
-                          wsId: activeWsId,
-                          kbId: activeDetailKb.id,
-                          kbView: "wiki",
-                          wikiMode: mode === "docs" ? undefined : mode,
-                          searchQuery:
-                            mode === "search" ? query || undefined : undefined,
-                          page: mode === "docs" ? route.page : undefined,
-                          pageSection:
-                            mode === "docs" ? route.pageSection : undefined,
-                        })
-                      }
-                      onSyncSearchQuery={(query) => {
-                        const normalized = query.trim() || undefined;
-                        if (route.searchQuery === normalized) return;
-                        navigate(
-                          {
-                            section: "kb",
-                            wsId: activeWsId,
-                            kbId: activeDetailKb.id,
-                            kbView: "wiki",
-                            wikiMode: "search",
-                            searchQuery: normalized,
-                          },
-                          true,
-                        );
-                      }}
-                      onSyncAskSession={(sessionId, replace) =>
-                        navigate(
-                          {
-                            section: "kb",
-                            wsId: activeWsId,
-                            kbId: activeDetailKb.id,
-                            kbView: "ask",
-                            sessionId,
-                          },
-                          replace,
-                        )
-                      }
-                      onExpandToCrossKbChat={(kbId) =>
-                        navigate({
-                          section: "chat",
-                          wsId: activeWsId,
-                          kbId,
-                        })
-                      }
-                      onOpenGovernanceApiKeys={() =>
-                        navigate({
-                          section: "governance",
-                          wsId: activeWsId,
-                          govView: "api-keys",
-                        })
-                      }
-                      onOpenWikiPage={(page, section, openProv) =>
-                        navigate({
-                          section: "kb",
-                          wsId: activeWsId,
-                          kbId: activeDetailKb.id,
-                          kbView: "wiki",
-                          page,
-                          pageSection: section,
-                          openProvenance: openProv ? true : undefined,
-                        })
-                      }
-                      onOpenExternalWikiPage={openKbPageFromAnywhere}
-                      onNavigateQuality={(feedbackId) =>
-                        navigate({
-                          section: "kb",
-                          wsId: activeWsId,
-                          kbId: activeDetailKb.id,
-                          kbView: "quality",
-                          feedbackId,
-                        })
-                      }
-                      onNavigateSources={(focus) =>
-                        navigate({
-                          section: "kb",
-                          wsId: activeWsId,
-                          kbId: activeDetailKb.id,
-                          kbView: "sources",
-                          focusSync: focus ? true : undefined,
-                        })
-                      }
-                      onOpenExternalKbQuality={(kbId, feedbackId) =>
-                        navigate({
-                          section: "kb",
-                          wsId: activeWsId,
-                          kbId,
-                          kbView: "quality",
-                          feedbackId,
-                        })
-                      }
-                      onOpenExternalKbSources={(kbId) =>
-                        navigate({
-                          section: "kb",
-                          wsId: activeWsId,
-                          kbId,
-                          kbView: "sources",
-                        })
-                      }
-                      onSyncWikiPath={(pagePath) => {
-                        if (route.page === pagePath && !route.openProvenance) {
-                          return;
-                        }
-                        navigate(
-                          {
-                            section: "kb",
-                            wsId: activeWsId,
-                            kbId: activeDetailKb.id,
-                            kbView: "wiki",
-                            page: pagePath,
-                            openProvenance:
-                              route.page === pagePath
-                                ? route.openProvenance
-                                : undefined,
-                          },
-                          !route.page || route.page === pagePath,
-                        );
-                      }}
-                      onOpenFeedbackCountChange={(count) =>
-                        setKbMeta((prev) =>
-                          prev.openFeedbackCount === count
-                            ? prev
-                            : { ...prev, openFeedbackCount: count },
-                        )
-                      }
-                      onOpenProposalCountChange={(count) =>
-                        setKbMeta((prev) =>
-                          prev.openProposalCount === count
-                            ? prev
-                            : { ...prev, openProposalCount: count },
-                        )
-                      }
-                      onKbUpdated={async () => {
-                        await reloadKbs();
-                        refreshKbBadges();
-                      }}
-                      onKbDeleted={async () => {
-                        await reloadKbs();
-                        navigate({ section: "kbs", wsId: activeWsId });
-                      }}
-                      onBadgesChanged={refreshKbBadges}
-                      onNotify={notify}
-                    />
-                  ) : loadingKbs ? (
-                    <PageShell>
-                      <PageHeader title="正在加载知识库..." />
-                      <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-8 py-8">
-                        <Skeleton className="h-7 w-56" />
-                        <Skeleton className="h-4 w-full" />
-                        <Skeleton className="h-4 w-5/6" />
-                        <Skeleton className="h-4 w-2/3" />
-                      </div>
-                    </PageShell>
-                  ) : (
-                    <PageShell>
-                      <PageHeader title="知识库不存在" />
-                      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
-                        <p className="m-0 text-sm text-[#6B7280]">
-                          未找到该知识库，可能已被删除或您没有访问权限。
-                        </p>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            navigate({ section: "kbs", wsId: activeWsId })
-                          }
-                        >
-                          返回知识库体系
-                        </Button>
-                      </div>
-                    </PageShell>
-                  )
-                ) : route.section === "chat" ? (
-                  <CrossKbChatView
-                    config={config}
-                    workspace={activeWorkspace}
-                    kbs={kbs}
-                    requestedKbId={route.kbId}
-                    requestedSessionId={route.sessionId}
-                    shareToken={route.shareToken}
-                    onSyncChatRoute={(next, replace) =>
-                      navigate(
-                        {
-                          section: "chat",
-                          wsId: activeWsId,
-                          kbId: next.kbId,
-                          sessionId: next.sessionId,
-                        },
-                        replace,
-                      )
-                    }
-                    onExitSharedView={() =>
-                      navigate({ section: "chat", wsId: activeWsId })
-                    }
-                    onJumpToCitation={openKbPageFromAnywhere}
-                    onJumpToKbJobs={(kbId, feedbackId) =>
-                      navigate({
-                        section: "kb",
-                        wsId: activeWsId,
-                        kbId,
-                        kbView: "quality",
-                        feedbackId,
-                      })
-                    }
-                    onJumpToKbSources={(kbId) =>
-                      navigate({
-                        section: "kb",
-                        wsId: activeWsId,
-                        kbId,
-                        kbView: "sources",
-                      })
-                    }
-                    onOpenCreateKb={() => {
-                      if (!canCreateKb) {
-                        notify("当前角色没有创建知识库的权限", "error");
-                        return;
-                      }
-                      setCreateKbOpen(true);
-                    }}
-                    onNotify={notify}
-                  />
-                ) : route.section === "governance" ? (
-                  canAccessGovernance ? (
-                    <ProjectGovernanceView
-                      config={config}
-                      workspace={activeWorkspace}
-                      kbs={kbs}
-                      activeView={route.govView}
-                      onOpenKbIntegrations={() => {
-                        const firstKb = kbs[0];
-                        if (firstKb) {
-                          navigate({
-                            section: "kb",
-                            wsId: activeWsId,
-                            kbId: firstKb.id,
-                            kbView: "integrations",
-                          });
-                        } else {
-                          navigate({ section: "kbs", wsId: activeWsId });
-                        }
-                      }}
-                      onWorkspaceUpdated={async () => {
-                        await reloadWorkspaces();
-                      }}
-                      onWorkspaceDeleted={async () => {
-                        const deletedId = activeWorkspace?.id;
-                        const freshList = await reloadWorkspaces();
-                        const nextWs =
-                          freshList.find((w) => w.id !== deletedId) ??
-                          freshList[0];
-                        if (nextWs) {
-                          navigate({ section: "kbs", wsId: nextWs.id }, true);
-                        }
-                      }}
-                      onNotify={notify}
-                    />
-                  ) : (
-                    <PageShell>
-                      <PageHeader
-                        icon={<Shield size={16} />}
-                        title="项目治理"
-                      />
-                      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
-                        <p className="m-0 text-sm text-[#6B7280]">
-                          当前角色没有项目治理权限，请联系项目管理员。
-                        </p>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            navigate({ section: "kbs", wsId: activeWsId })
-                          }
-                        >
-                          返回知识库体系
-                        </Button>
-                      </div>
-                    </PageShell>
-                  )
-                ) : canAccessSystem ? (
-                  <SystemMonitorView
-                    config={config}
-                    health={health}
-                    healthError={healthError}
-                    checkingHealth={checkingHealth}
-                    lastCheckedAt={healthCheckedAt}
-                    onSaveConfig={onSaveConfig}
-                    onRecheckHealth={() => void runHealthCheck()}
-                  />
-                ) : (
-                  <PageShell>
-                    <PageHeader
-                      icon={<Activity size={16} />}
-                      title="系统与监控"
-                    />
-                    <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
-                      <p className="m-0 text-sm text-[#6B7280]">
-                        当前角色没有系统与监控访问权限，请联系项目管理员。
-                      </p>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          navigate({ section: "kbs", wsId: activeWsId })
-                        }
-                      >
-                        返回知识库体系
-                      </Button>
-                    </div>
-                  </PageShell>
-                )}
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
+                    {ico(L.Loader2, 15, "animate-spin text-[#3782FF]")}
+                    <span>正在加载视图...</span>
+                  </div>
+                }
+              >
+                {renderView()}
               </Suspense>
             </ErrorBoundary>
           </MobileNavProvider>
         </main>
       </div>
 
-      <Dialog open={createProjectOpen} onOpenChange={setCreateProjectOpen}>
-        <DialogBackdrop />
-        <DialogContent>
+      <D.Dialog
+        open={modal.kind !== null}
+        onOpenChange={(o) => {
+          if (!o) setModal((s) => ({ ...s, kind: null }));
+        }}
+      >
+        <D.DialogBackdrop />
+        <D.DialogContent>
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <DialogTitle>新建项目</DialogTitle>
-              <DialogDescription>
-                按项目隔离知识库、成员权限与 API 密钥。
-              </DialogDescription>
+              <D.DialogTitle>{isKbM ? "新建知识库" : "新建项目"}</D.DialogTitle>
+              <D.DialogDescription>
+                {isKbM
+                  ? `在项目「${activeWs?.name ?? "默认项目"}」下新建知识库。`
+                  : "按项目隔离知识库、成员权限与 API 密钥。"}
+              </D.DialogDescription>
             </div>
-            <DialogClose
-              aria-label="关闭新建项目弹窗"
+            <D.DialogClose
+              aria-label={isKbM ? "关闭新建知识库弹窗" : "关闭新建项目弹窗"}
               className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
             >
-              <X size={15} aria-hidden="true" />
-            </DialogClose>
+              {ico(L.X, 15)}
+            </D.DialogClose>
           </div>
-
-          <form className="flex flex-col gap-3" onSubmit={handleCreateProject}>
-            <Field name="newProjectName">
-              <FieldLabel>项目名称</FieldLabel>
-              <Input
-                value={newProjectName}
-                onValueChange={setNewProjectName}
-                placeholder="输入项目名称或点选下方模板"
-                required
-              />
-            </Field>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {PROJECT_PRESETS.map((preset) => (
-                <Button
-                  key={preset}
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="h-6 rounded-full px-2.5 text-[11.5px] font-normal text-[#4B5563]"
-                  onClick={() => setNewProjectName(preset)}
-                >
-                  {preset}
-                </Button>
-              ))}
-            </div>
-            {showProjectDesc ? (
-              <Field name="newProjectDesc">
-                <FieldLabel>项目描述（可选）</FieldLabel>
-                <Input
-                  value={newProjectDesc}
-                  onValueChange={setNewProjectDesc}
-                  placeholder="沉淀架构设计、API 文档与核心代码知识库"
-                />
-              </Field>
-            ) : (
-              <div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
-                  onClick={() => setShowProjectDesc(true)}
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  添加项目描述（可选）
-                </Button>
-              </div>
-            )}
-            <div className="mt-1 flex items-center justify-end gap-2">
-              <DialogClose
-                className={buttonVariants({ variant: "ghost", size: "sm" })}
-              >
-                取消
-              </DialogClose>
-              <Button type="submit" size="sm" disabled={creatingProject}>
-                <Plus size={14} aria-hidden="true" />
-                {creatingProject ? "创建中..." : "创建项目"}
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={createKbOpen} onOpenChange={setCreateKbOpen}>
-        <DialogBackdrop />
-        <DialogContent>
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex flex-col gap-1">
-              <DialogTitle>新建知识库</DialogTitle>
-              <DialogDescription>
-                在项目「{activeWorkspace?.name ?? "默认项目"}」下新建知识库。
-              </DialogDescription>
-            </div>
-            <DialogClose
-              aria-label="关闭新建知识库弹窗"
-              className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
-            >
-              <X size={15} aria-hidden="true" />
-            </DialogClose>
-          </div>
-
-          <form className="flex flex-col gap-3" onSubmit={handleCreateKb}>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {KB_SCENE_PRESETS.map((scene) => {
-                const active = newKbMode === scene.mode;
-                return (
+          <form className="flex flex-col gap-3" onSubmit={submitModal}>
+            {isKbM && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {KB_PRESETS.map(([label, m, name]) => (
                   <Button
-                    key={scene.label}
+                    key={label}
                     type="button"
-                    variant={active ? "secondary" : "outline"}
+                    variant={modal.mode === m ? "secondary" : "outline"}
                     size="xs"
                     className={cn(
                       "h-7 rounded-full px-2.5 text-[12px]",
-                      active &&
+                      modal.mode === m &&
                         "border-[#b8d4ff] bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#d6e7ff]",
                     )}
-                    onClick={() => {
-                      setNewKbMode(scene.mode);
-                      if (!newKbName.trim()) {
-                        setNewKbName(scene.suggestedName);
-                      }
-                    }}
+                    onClick={() =>
+                      setModal((s) => ({
+                        ...s,
+                        mode: m,
+                        name: s.name.trim() ? s.name : name,
+                      }))
+                    }
                   >
-                    {scene.label}
+                    {label}
                   </Button>
-                );
-              })}
-            </div>
-            <Field name="modalKbName">
-              <FieldLabel>知识库名称</FieldLabel>
+                ))}
+              </div>
+            )}
+            <Field name={isKbM ? "modalKbName" : "newProjectName"}>
+              <FieldLabel>{isKbM ? "知识库名称" : "项目名称"}</FieldLabel>
               <Input
-                value={newKbName}
-                onValueChange={setNewKbName}
-                placeholder="例如：支付网关架构与接口规范"
+                value={modal.name}
+                onValueChange={(name) => setModal((s) => ({ ...s, name }))}
+                placeholder={
+                  isKbM
+                    ? "例如：支付网关架构与接口规范"
+                    : "输入项目名称或点选下方模板"
+                }
                 required
               />
             </Field>
-            <div className="grid grid-cols-2 gap-2.5">
-              <Field name="modalKbMode">
-                <FieldLabel>知识库类型</FieldLabel>
-                <Select
-                  items={KB_MODE_ITEMS}
-                  value={newKbMode}
-                  onValueChange={(val) => {
-                    if (val === "hybrid" || val === "docs" || val === "code") {
-                      setNewKbMode(val);
-                    }
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {KB_MODE_ITEMS.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field name="modalKbLang">
-                <FieldLabel>知识库语言</FieldLabel>
-                <Select
-                  items={KB_LANGUAGE_ITEMS}
-                  value={newKbLang}
-                  onValueChange={(val) => {
-                    if (typeof val === "string" && val) setNewKbLang(val);
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {KB_LANGUAGE_ITEMS.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            </div>
-            {showKbDesc ? (
-              <Field name="modalKbDesc">
-                <FieldLabel>知识库描述（可选）</FieldLabel>
+            {!isKbM ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PROJ_PRESETS.map((preset) => (
+                  <Button
+                    key={preset}
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="h-6 rounded-full px-2.5 text-[11.5px] font-normal text-[#4B5563]"
+                    onClick={() => setModal((s) => ({ ...s, name: preset }))}
+                  >
+                    {preset}
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5">
+                {(
+                  [
+                    [
+                      "modalKbMode",
+                      "知识库类型",
+                      MODES,
+                      modal.mode,
+                      (v: unknown) => {
+                        if (v === "hybrid" || v === "docs" || v === "code")
+                          setModal((s) => ({ ...s, mode: v }));
+                      },
+                    ],
+                    [
+                      "modalKbLang",
+                      "知识库语言",
+                      LANGS,
+                      modal.lang,
+                      (v: unknown) => {
+                        if (typeof v === "string" && v)
+                          setModal((s) => ({ ...s, lang: v }));
+                      },
+                    ],
+                  ] as const
+                ).map(([name, label, items, value, onValueChange]) => (
+                  <Field key={name} name={name}>
+                    <FieldLabel>{label}</FieldLabel>
+                    <Sel.Select
+                      items={items}
+                      value={value}
+                      onValueChange={onValueChange}
+                    >
+                      <Sel.SelectTrigger>
+                        <Sel.SelectValue />
+                      </Sel.SelectTrigger>
+                      <Sel.SelectContent>
+                        {items.map((i) => (
+                          <Sel.SelectItem key={i.value} value={i.value}>
+                            {i.label}
+                          </Sel.SelectItem>
+                        ))}
+                      </Sel.SelectContent>
+                    </Sel.Select>
+                  </Field>
+                ))}
+              </div>
+            )}
+            {modal.showDesc ? (
+              <Field name={isKbM ? "modalKbDesc" : "newProjectDesc"}>
+                <FieldLabel>
+                  {isKbM ? "知识库描述（可选）" : "项目描述（可选）"}
+                </FieldLabel>
                 <Input
-                  value={newKbDesc}
-                  onValueChange={setNewKbDesc}
-                  placeholder="涵盖文档、代码仓与运维手册"
+                  value={modal.desc}
+                  onValueChange={(desc) => setModal((s) => ({ ...s, desc }))}
+                  placeholder={
+                    isKbM
+                      ? "涵盖文档、代码仓与运维手册"
+                      : "沉淀架构设计、API 文档与核心代码知识库"
+                  }
                 />
               </Field>
             ) : (
@@ -2625,98 +1802,95 @@ function AppContent({
                   variant="ghost"
                   size="xs"
                   className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
-                  onClick={() => setShowKbDesc(true)}
+                  onClick={() => setModal((s) => ({ ...s, showDesc: true }))}
                 >
-                  <Plus size={12} aria-hidden="true" />
-                  添加知识库描述（可选）
+                  {ico(L.Plus, 12)}添加{isKbM ? "知识库" : "项目"}描述（可选）
                 </Button>
               </div>
             )}
             <div className="mt-1 flex items-center justify-end gap-2">
-              <DialogClose
+              <D.DialogClose
                 className={buttonVariants({ variant: "ghost", size: "sm" })}
               >
                 取消
-              </DialogClose>
-              <Button type="submit" size="sm" disabled={creatingKb}>
-                <Plus size={14} aria-hidden="true" />
-                {creatingKb ? "创建中..." : "立即创建"}
+              </D.DialogClose>
+              <Button type="submit" size="sm" disabled={modal.busy}>
+                {ico(L.Plus, 14)}
+                {modal.busy ? "创建中..." : isKbM ? "立即创建" : "创建项目"}
               </Button>
             </div>
           </form>
-        </DialogContent>
-      </Dialog>
-
+        </D.DialogContent>
+      </D.Dialog>
       <Toaster />
     </div>
   );
 }
 
 export function App() {
-  const [config, setConfig] = useState<ApiConfig>(() => loadInitialConfig());
-  const [route, setRoute] = useState<AppRoute>(() =>
-    parseAppRoute(
+  const [config, setConfig] = useState<T.ApiConfig>(loadCfg);
+  const [route, setRoute] = useState<R.AppRoute>(() =>
+    R.parseAppRoute(
       window.location.pathname,
       window.location.search,
-      window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
+      lsGet(WS_KEY) ?? "ws-default",
     ),
   );
 
-  const navigate = useCallback((next: AppRoute, replace = false) => {
-    const nextUrl = buildAppUrl(next);
-    const currentUrl = `${window.location.pathname}${window.location.search}`;
-    if (nextUrl !== currentUrl) {
-      if (replace) {
-        window.history.replaceState(null, "", nextUrl);
-      } else {
-        window.history.pushState(null, "", nextUrl);
-      }
+  const navigate = useCallback((next: R.AppRoute, replace = false) => {
+    const u = R.buildAppUrl(next);
+    if (u !== `${window.location.pathname}${window.location.search}`) {
+      if (replace) window.history.replaceState(null, "", u);
+      else window.history.pushState(null, "", u);
     }
     setRoute(next);
   }, []);
 
   useEffect(() => {
-    const canonical = buildAppUrl(route);
-    const current = `${window.location.pathname}${window.location.search}`;
-    if (current !== canonical) {
-      window.history.replaceState(null, "", canonical);
-    }
+    const u = R.buildAppUrl(route);
+    if (`${window.location.pathname}${window.location.search}` !== u)
+      window.history.replaceState(null, "", u);
   }, [route]);
 
   useEffect(() => {
-    const onPopState = () => {
+    const onPop = () =>
       setRoute(
-        parseAppRoute(
+        R.parseAppRoute(
           window.location.pathname,
           window.location.search,
-          window.localStorage.getItem(STORAGE_WS_KEY) ?? "ws-default",
+          lsGet(WS_KEY) ?? "ws-default",
         ),
       );
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const handleUnauthorized = useCallback(() => {
-    const currentUrl = sanitizeRedirectPath(
-      `${window.location.pathname}${window.location.search}`,
-    );
-    navigate({ section: "login", redirect: currentUrl }, true);
-  }, [navigate]);
-
-  const handleSaveConfig = useCallback((next: ApiConfig) => {
+  const onUnauth = useCallback(
+    () =>
+      navigate(
+        {
+          section: "login",
+          redirect: R.sanitizeRedirectPath(
+            `${window.location.pathname}${window.location.search}`,
+          ),
+        },
+        true,
+      ),
+    [navigate],
+  );
+  const onSave = useCallback((next: T.ApiConfig) => {
     setConfig(next);
-    window.localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(next));
+    lsSet(CFG_KEY, JSON.stringify(next));
     notifyToast("已更新 API 连接配置", "success");
   }, []);
 
   return (
-    <AuthProvider config={config} onUnauthorized={handleUnauthorized}>
+    <AuthProvider config={config} onUnauthorized={onUnauth}>
       <AppContent
         config={config}
         route={route}
         navigate={navigate}
-        onSaveConfig={handleSaveConfig}
+        onSaveConfig={onSave}
       />
     </AuthProvider>
   );

@@ -1,15 +1,19 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import path from "node:path";
-import {
-  type ConnectorPluginManifest,
-  ConnectorPluginManifestSchema,
-  type ExternalResourceItem,
-  type SyncConnectionConfigSummary,
-  type SyncMode,
-  type TestSyncConnectionResponse,
-} from "@okf-kb/shared";
+import type * as S from "@okf-kb/shared";
+import { ConnectorPluginManifestSchema } from "@okf-kb/shared";
 import type { Logger } from "../../lib/logger.js";
+
+export type Obj = Record<string, unknown>;
+export type Hdrs = Record<string, string>;
+export type Dict = Partial<Record<string, string>>;
+type ResKind = S.ExternalResourceItem["kind"];
+type ResList = S.ExternalResourceItem[];
+type ResTuple = [string, string, string, ResKind, string?, string?];
+export type JsonGet = <T>(
+  u: string,
+) => Promise<{ status: number; headers: Headers; data: T }>;
 
 export interface ExternalSyncItem {
   externalUri: string;
@@ -19,298 +23,197 @@ export interface ExternalSyncItem {
   contentHash: string;
   sourceVersion?: string;
   mimeType?: string;
-  metadata: Record<string, unknown>;
+  metadata: Obj;
 }
-
 export interface ExternalFetchResult {
   added: ExternalSyncItem[];
   updated: ExternalSyncItem[];
   deleted: string[];
   skipped: number;
-  nextCursor: Record<string, unknown> | null;
+  nextCursor: Obj | null;
   truncated?: boolean;
   totalDiscovered?: number;
 }
-
-export interface ConnectorPlugin<
-  TConfig extends Record<string, unknown> = Record<string, unknown>,
-> {
-  readonly manifest: ConnectorPluginManifest;
-  validateConfig(raw: Record<string, unknown>): TConfig;
-  validateDiscoveryConfig?(raw: Record<string, unknown>): TConfig;
-  maskConfig(config: TConfig): SyncConnectionConfigSummary;
-  testConnection(config: TConfig): Promise<TestSyncConnectionResponse>;
-  listResources(
-    config: TConfig,
-    parentId?: string,
-  ): Promise<ExternalResourceItem[]>;
+export interface ConnectorPlugin<TConfig extends Obj = Obj> {
+  readonly manifest: S.ConnectorPluginManifest;
+  validateConfig(raw: Obj): TConfig;
+  validateDiscoveryConfig?(raw: Obj): TConfig;
+  maskConfig(config: TConfig): S.SyncConnectionConfigSummary;
+  testConnection(config: TConfig): Promise<S.TestSyncConnectionResponse>;
+  listResources(c: TConfig, parentId?: string): Promise<ResList>;
   fetchChanges(
-    config: TConfig,
-    cursor: Record<string, unknown> | null,
-    syncMode: SyncMode,
+    c: TConfig,
+    cur: Obj | null,
+    m: S.SyncMode,
   ): Promise<ExternalFetchResult>;
 }
 
-export const DEFAULT_TEXT_EXTENSIONS = [
-  ".md",
-  ".mdx",
-  ".txt",
-  ".rst",
-  ".adoc",
-  ".json",
-  ".yaml",
-  ".yml",
-  ".toml",
-  ".ts",
-  ".tsx",
-  ".js",
-  ".jsx",
-  ".py",
-  ".go",
-  ".rs",
-  ".java",
-  ".sql",
-  ".sh",
-  ".html",
-  ".csv",
-] as const;
-
-export function hashContent(text: string): string {
-  return new Bun.CryptoHasher("sha256").update(text).digest("hex");
+export const DEFAULT_TEXT_EXTENSIONS: readonly string[] =
+  ".md .mdx .txt .rst .adoc .json .yaml .yml .toml .ts .tsx .js .jsx .py .go .rs .java .sql .sh .html .csv".split(
+    " ",
+  );
+export const DEFAULT_MAX_SYNC_ITEMS = 200;
+export const DEFAULT_FETCH_CONCURRENCY = 6;
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const FKEYS = "key label type group placeholder helpText defaultValue".split(
+  " ",
+);
+function deny(msg: string, cause?: unknown): never {
+  throw cause !== undefined ? new Error(msg, { cause }) : new Error(msg);
 }
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+export const str = (v: unknown, fb = "") => (typeof v === "string" ? v : fb);
+export const tryOr = <T>(fn: () => T, fb: T): T => {
+  try {
+    return fn();
+  } catch {
+    return fb;
+  }
+};
+export const omitEmpty = <T extends Obj>(o: T) =>
+  Object.fromEntries(
+    Object.entries(o).filter(([, v]) => v !== undefined && v !== ""),
+  );
+export const qs = (o: Obj) => `${new URLSearchParams(omitEmpty(o) as Hdrs)}`;
+export const mapRes = <T>(
+  list: readonly T[] | undefined,
+  to: (x: T) => ResTuple | null,
+): ResList =>
+  (list ?? []).flatMap((x) => {
+    const r = to(x);
+    if (!r) return [];
+    const [id, name, p, kind, url, updatedAt] = r;
+    return [{ id, name, path: p, kind, ...omitEmpty({ url, updatedAt }) }];
+  });
+export const formatMarkdownTable = (rows: readonly (readonly string[])[]) =>
+  rows.length
+    ? [rows[0]!, rows[0]!.map(() => "---"), ...rows.slice(1)]
+        .map((r) => `| ${r.join(" | ")} |`)
+        .join("\n")
+    : "";
+export const parseFields = (t: string): S.ConnectorConfigField[] =>
+  t
+    .trim()
+    .split("\n")
+    .map((l) => {
+      const p = l.trim().split("|");
+      const o: Obj = { required: p[7] === "1" };
+      for (let i = 0; i < 7; i += 1) if (p[i]) o[FKEYS[i]!] = p[i];
+      return o as unknown as S.ConnectorConfigField;
+    });
+export const safeDecodeUri = (s: string) =>
+  tryOr(() => decodeURIComponent(s), s);
+export const tryParseHttpUrl = (s: string) =>
+  tryOr(() => new URL(s.includes("://") ? s : `https://${s}`), null);
+export function parseTreePath(segs: readonly string[]) {
+  if (segs[0] !== "tree" || !segs[1]) return {};
+  const sub = segs
+    .slice(2)
+    .join("/")
+    .replace(/^\/+|\/+$/gu, "");
+  return { branch: segs[1], ...(sub ? { pathPrefixes: [sub] } : {}) };
 }
-
-export function normalizePathPrefixes(prefixes?: readonly string[]): string[] {
-  if (!prefixes || prefixes.length === 0) return [];
-  return prefixes
-    .map((prefix) => prefix.trim().replace(/^\/+/u, "").replace(/\/+$/u, ""))
-    .filter(Boolean);
-}
-
-export function normalizeExtensions(
-  extensions?: readonly string[],
-): Set<string> {
-  const source =
-    extensions && extensions.length > 0 ? extensions : DEFAULT_TEXT_EXTENSIONS;
-  return new Set(
-    source
-      .map((ext) => ext.trim().toLowerCase())
+export const hashContent = (t: string) =>
+  new Bun.CryptoHasher("sha256").update(t).digest("hex");
+export const isRecord = (v: unknown): v is Obj =>
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
+export const normalizePathPrefixes = (p?: readonly string[]) =>
+  (p ?? []).map((x) => x.trim().replace(/^\/+|\/+$/gu, "")).filter(Boolean);
+export const normalizeExtensions = (e?: readonly string[]) =>
+  new Set(
+    (e?.length ? e : DEFAULT_TEXT_EXTENSIONS)
+      .map((x) => x.trim().toLowerCase())
       .filter(Boolean)
-      .map((ext) => (ext.startsWith(".") ? ext : `.${ext}`)),
+      .map((x) => (x[0] === "." ? x : `.${x}`)),
   );
-}
-
+export const normalizeBaseUrl = (raw: string | undefined, fb: string) => {
+  const v = (raw ?? "").trim() || fb;
+  return (v.includes("://") ? v : `https://${v}`).replace(/\/+$/u, "");
+};
 export function shouldIncludeFilePath(
-  filePath: string,
-  pathPrefixes: readonly string[],
-  extensions: ReadonlySet<string>,
-): boolean {
-  const clean = filePath.replace(/^\/+/u, "");
-  if (!clean) return false;
-  if (
-    clean.startsWith(".git/") ||
-    clean.includes("/.git/") ||
-    clean.includes("node_modules/")
-  ) {
+  fp: string,
+  pfxs: readonly string[],
+  exts: ReadonlySet<string>,
+) {
+  const c = fp.replace(/^\/+/u, "");
+  if (!c || /(?:^|\/)\.git\/|node_modules\//u.test(c)) return false;
+  if (pfxs.length && !pfxs.some((p) => c === p || c.startsWith(`${p}/`)))
     return false;
-  }
-  if (pathPrefixes.length > 0) {
-    const matchedPrefix = pathPrefixes.some(
-      (prefix) => clean === prefix || clean.startsWith(`${prefix}/`),
-    );
-    if (!matchedPrefix) return false;
-  }
-  if (extensions.size > 0) {
-    const ext = path.posix.extname(clean).toLowerCase();
-    if (!ext || !extensions.has(ext)) return false;
-  }
-  return true;
+  return !exts.size || exts.has(path.posix.extname(c).toLowerCase());
 }
 
-export function normalizeBaseUrl(raw: string | undefined, fallback: string) {
-  const value = (raw ?? "").trim() || fallback;
-  const withScheme = value.includes("://") ? value : `https://${value}`;
-  return withScheme.replace(/\/+$/u, "");
-}
-
-const MAX_REDIRECTS = 5;
-
-function isPrivateNetworkFetchAllowed(): boolean {
-  const raw = process.env.ALLOW_PRIVATE_NETWORK_FETCH?.trim().toLowerCase();
-  if (raw === "true" || raw === "1") return true;
-  if (raw === "false" || raw === "0") return false;
-  return process.env.NODE_ENV?.trim().toLowerCase() === "test";
-}
-
-function isBlockedIpv4(ip: string): boolean {
-  const parts = ip.split(".").map((part) => Number(part));
-  if (
-    parts.length !== 4 ||
-    parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
-  ) {
+function isBlockedIpv4(ip: string) {
+  const p = ip.split(".").map(Number);
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
     return true;
-  }
-  const [a, b] = parts as [number, number, number, number];
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 0 && parts[2] === 0) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a >= 224) return true;
-  return false;
-}
-
-function expandIpv6(raw: string): number[] | null {
-  const lower = raw.toLowerCase();
-  const mappedDotted = /^(.*):(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(
-    lower,
+  const [a, b, c] = p as [number, number, number, number];
+  const r1 = [0, 10, 127].includes(a) || a >= 224 || (a === 169 && b === 254);
+  const r2 =
+    (a === 100 && b >= 64 && b <= 127) || (a === 172 && b >= 16 && b <= 31);
+  return (
+    r1 ||
+    r2 ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 192 && ((!b && !c) || b === 168))
   );
-  let normalized = lower;
-  if (mappedDotted) {
-    const octets = mappedDotted[2]!.split(".").map(Number);
-    if (
-      octets.length !== 4 ||
-      octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
-    ) {
-      return null;
-    }
-    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
-    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
-    normalized = `${mappedDotted[1]}:${hi}:${lo}`;
-  }
-
-  const doubleColonParts = normalized.split("::");
-  if (doubleColonParts.length > 2) return null;
-
-  const parseGroups = (segment: string): number[] | null => {
-    if (!segment) return [];
-    const groups = segment.split(":");
-    const parsed: number[] = [];
-    for (const group of groups) {
-      if (!/^[0-9a-f]{1,4}$/u.test(group)) return null;
-      parsed.push(Number.parseInt(group, 16));
-    }
-    return parsed;
-  };
-
-  const left = parseGroups(doubleColonParts[0] ?? "");
-  if (!left) return null;
-  if (doubleColonParts.length === 1) {
-    return left.length === 8 ? left : null;
-  }
-  const right = parseGroups(doubleColonParts[1] ?? "");
-  if (!right) return null;
-  const missing = 8 - left.length - right.length;
-  if (missing < 0) return null;
-  return [...left, ...Array.from({ length: missing }, () => 0), ...right];
 }
-
-function isBlockedIpv6(raw: string): boolean {
-  const clean = raw.split("%")[0] ?? raw;
-  const groups = expandIpv6(clean);
-  if (!groups) return true;
-
-  const allZero = groups.every((g) => g === 0);
-  if (allZero) return true;
-  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true;
-
-  const isIpv4Mapped =
-    groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
-  const isIpv4Compatible =
-    groups.slice(0, 6).every((g) => g === 0) &&
-    (groups[6] !== 0 || groups[7]! > 1);
-  const isNat64 =
-    groups[0] === 0x0064 &&
-    groups[1] === 0xff9b &&
-    groups.slice(2, 6).every((g) => g === 0);
-  if (isIpv4Mapped || isIpv4Compatible || isNat64) {
-    const hi = groups[6]!;
-    const lo = groups[7]!;
-    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    return isBlockedIpv4(ipv4);
-  }
-
-  const first = groups[0]!;
-  if ((first & 0xfe00) === 0xfc00) return true;
-  if ((first & 0xffc0) === 0xfe80) return true;
-  if ((first & 0xff00) === 0xff00) return true;
-  return false;
+function isBlockedIpv6(raw: string) {
+  const u = tryParseHttpUrl(`http://[${raw.split("%")[0]}]`);
+  if (!u) return true;
+  const [l, r] = u.hostname
+    .slice(1, -1)
+    .split("::")
+    .map((s) => (s ? s.split(":").map((h) => parseInt(h, 16)) : []));
+  const g = r
+    ? [...l!, ...Array<number>(8 - l!.length - r.length).fill(0), ...r]
+    : l!;
+  const z = (n: number) => g.slice(0, n).every((x) => !x);
+  if (z(7) && g[7]! <= 1) return true;
+  const nat =
+    g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => !x);
+  const v4 = `${g[6]! >> 8}.${g[6]! & 255}.${g[7]! >> 8}.${g[7]! & 255}`;
+  if ((z(5) && g[5] === 0xffff) || (z(6) && (g[6] !== 0 || g[7]! > 1)) || nat)
+    return isBlockedIpv4(v4);
+  return [0xfc00, 0xfe80, 0xff00].some(
+    (p, i) => (g[0]! & [0xfe00, 0xffc0, 0xff00][i]!) === p,
+  );
 }
-
-function isBlockedIpAddress(ip: string): boolean {
-  const version = isIP(ip);
-  if (version === 4) return isBlockedIpv4(ip);
-  if (version === 6) return isBlockedIpv6(ip);
-  return true;
-}
+const isBlockedIp = (ip: string) => {
+  const v = isIP(ip);
+  return v === 4 ? isBlockedIpv4(ip) : v === 6 ? isBlockedIpv6(ip) : true;
+};
 
 export async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error(`Invalid outbound URL: ${rawUrl}`);
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(
-      `Unsupported protocol "${parsed.protocol}" for outbound request.`,
-    );
-  }
-  if (isPrivateNetworkFetchAllowed()) {
-    return parsed;
-  }
-
-  const host = parsed.hostname
-    .replace(/^\[/u, "")
-    .replace(/\]$/u, "")
-    .toLowerCase();
-  if (!host) {
-    throw new Error(`Outbound URL is missing a hostname: ${rawUrl}`);
-  }
+  const parsed = tryOr(() => new URL(rawUrl), null);
+  if (!parsed) deny(`Invalid outbound URL: ${rawUrl}`);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    deny(`Unsupported protocol "${parsed.protocol}" for outbound request.`);
+  const env = (k: string) => process.env[k]?.trim().toLowerCase() ?? "";
+  const pv = env("ALLOW_PRIVATE_NETWORK_FETCH");
   if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local")
-  ) {
-    throw new Error(
-      `Blocked outbound request to private/local hostname "${host}".`,
-    );
-  }
-
+    /^(?:true|1)$/u.test(pv) ||
+    (!/^(?:false|0)$/u.test(pv) && env("NODE_ENV") === "test")
+  )
+    return parsed;
+  const blk = (w: string) => deny(`Blocked outbound request to ${w}.`);
+  const host = parsed.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+  if (!host) deny(`Outbound URL is missing a hostname: ${rawUrl}`);
+  if (/^(?:localhost|.*\.localhost|.*\.local)$/u.test(host))
+    blk(`private/local hostname "${host}"`);
   if (isIP(host) !== 0) {
-    if (isBlockedIpAddress(host)) {
-      throw new Error(
-        `Blocked outbound request to private or restricted IP "${host}".`,
-      );
-    }
+    if (isBlockedIp(host)) blk(`private or restricted IP "${host}"`);
     return parsed;
   }
-
-  let resolved: Array<{ address: string; family: number }>;
-  try {
-    resolved = await lookup(host, { all: true, verbatim: true });
-  } catch (error) {
-    throw new Error(
-      `Failed to resolve hostname "${host}": ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
-
-  if (resolved.length === 0) {
-    throw new Error(`Hostname "${host}" did not resolve to any IP address.`);
-  }
-  for (const entry of resolved) {
-    if (isBlockedIpAddress(entry.address)) {
-      throw new Error(
-        `Blocked outbound request to "${host}" resolving to private or restricted IP "${entry.address}".`,
-      );
-    }
-  }
+  const addrs = await lookup(host, { all: true, verbatim: true }).catch((e) =>
+    deny(
+      `Failed to resolve hostname "${host}": ${e instanceof Error ? e.message : String(e)}`,
+      e,
+    ),
+  );
+  if (!addrs.length)
+    deny(`Hostname "${host}" did not resolve to any IP address.`);
+  for (const { address } of addrs)
+    if (isBlockedIp(address))
+      blk(`"${host}" resolving to private or restricted IP "${address}"`);
   return parsed;
 }
 
@@ -319,48 +222,23 @@ export async function safeFetch(
   init: RequestInit = {},
   timeoutMs = 20_000,
 ): Promise<Response> {
-  let currentUrl = await assertSafeOutboundUrl(url);
-  let currentHeaders = new Headers(init.headers);
+  let cur = await assertSafeOutboundUrl(url);
+  let headers = new Headers(init.headers);
   const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
-
-  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
-    const response = await fetch(currentUrl.toString(), {
-      ...init,
-      headers: currentHeaders,
-      redirect: "manual",
-      signal,
-    });
-
-    if (
-      response.status === 301 ||
-      response.status === 302 ||
-      response.status === 303 ||
-      response.status === 307 ||
-      response.status === 308
-    ) {
-      const location = response.headers.get("location");
-      if (!location) return response;
-      if (redirects === MAX_REDIRECTS) {
-        throw new Error(`Too many redirects fetching ${url}`);
-      }
-      const nextUrl = await assertSafeOutboundUrl(
-        new URL(location, currentUrl).toString(),
-      );
-      if (nextUrl.origin !== currentUrl.origin) {
-        const stripped = new Headers(currentHeaders);
-        stripped.delete("authorization");
-        stripped.delete("private-token");
-        stripped.delete("cookie");
-        currentHeaders = stripped;
-      }
-      currentUrl = nextUrl;
-      continue;
+  for (let i = 0; ; i += 1) {
+    const req: RequestInit = { ...init, headers, redirect: "manual", signal };
+    const res = await fetch(cur.toString(), req);
+    const loc = REDIRECTS.has(res.status) ? res.headers.get("location") : null;
+    if (!loc) return res;
+    if (i === 5) deny(`Too many redirects fetching ${url}`);
+    const next = await assertSafeOutboundUrl(new URL(loc, cur).toString());
+    if (next.origin !== cur.origin) {
+      headers = new Headers(headers);
+      for (const h of ["authorization", "private-token", "cookie"])
+        headers.delete(h);
     }
-
-    return response;
+    cur = next;
   }
-
-  throw new Error(`Too many redirects fetching ${url}`);
 }
 
 export async function mapWithConcurrency<T, R>(
@@ -368,139 +246,402 @@ export async function mapWithConcurrency<T, R>(
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
-  if (items.length === 0) return [];
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  const runWorker = async () => {
-    while (nextIndex < items.length) {
-      const current = nextIndex;
-      nextIndex += 1;
-      results[current] = await worker(items[current]!, current);
-    }
-  };
-
-  await Promise.all(Array.from({ length: limit }, () => runWorker()));
-  return results;
-}
-
-export async function fetchJson<T>(
-  url: string,
-  init: RequestInit = {},
-  timeoutMs = 20_000,
-): Promise<{ status: number; headers: Headers; data: T }> {
-  const response = await safeFetch(url, init, timeoutMs);
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(
-      `HTTP ${response.status} from ${url}${detail ? `: ${detail.slice(0, 240)}` : ""}`,
-    );
-  }
-  const data = (await response.json()) as T;
-  return { status: response.status, headers: response.headers, data };
-}
-
-export async function fetchText(
-  url: string,
-  init: RequestInit = {},
-  timeoutMs = 20_000,
-): Promise<{ status: number; headers: Headers; text: string }> {
-  const response = await safeFetch(url, init, timeoutMs);
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(
-      `HTTP ${response.status} from ${url}${detail ? `: ${detail.slice(0, 240)}` : ""}`,
-    );
-  }
-  const text = await response.text();
-  return { status: response.status, headers: response.headers, text };
-}
-
-function isConnectorPlugin(value: unknown): value is ConnectorPlugin {
-  if (!isRecord(value)) return false;
-  return (
-    isRecord(value.manifest) &&
-    typeof value.validateConfig === "function" &&
-    typeof value.maskConfig === "function" &&
-    typeof value.testConnection === "function" &&
-    typeof value.listResources === "function" &&
-    typeof value.fetchChanges === "function"
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const n = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(
+    Array.from({ length: n }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await worker(items[i]!, i);
+      }
+    }),
   );
+  return out;
 }
+
+async function fetchOk(u: string, i: RequestInit = {}, ms = 20_000) {
+  const r = await safeFetch(u, i, ms);
+  if (r.ok) return r;
+  const d = (await r.text().catch(() => "")).slice(0, 240);
+  deny(`HTTP ${r.status} from ${u}${d ? `: ${d}` : ""}`);
+}
+export const fetchJson = async <T>(u: string, i?: RequestInit, ms?: number) => {
+  const r = await fetchOk(u, i, ms);
+  return { status: r.status, headers: r.headers, data: (await r.json()) as T };
+};
+export const fetchText = async (u: string, i?: RequestInit, ms?: number) => {
+  const r = await fetchOk(u, i, ms);
+  return { status: r.status, headers: r.headers, text: await r.text() };
+};
+
+type Keyed = readonly [string, ...unknown[]];
+type Loader<C, P> = (
+  c: C,
+  p?: P,
+) => Promise<{ val: P; item?: ExternalSyncItem }>;
+async function loadBatch<C extends Keyed, P>(
+  batch: readonly C[],
+  prev: Record<string, P>,
+  next: Record<string, P>,
+  load: Loader<C, P>,
+) {
+  const added: ExternalSyncItem[] = [];
+  const updated: ExternalSyncItem[] = [];
+  let skipped = 0;
+  const run = async (c: C) => [c[0], await load(c, prev[c[0]])] as const;
+  for (const [k, { val, item }] of await mapWithConcurrency(
+    batch,
+    DEFAULT_FETCH_CONCURRENCY,
+    run,
+  )) {
+    next[k] = val;
+    if (!item) skipped += 1;
+    else (k in prev ? updated : added).push(item);
+  }
+  return { added, updated, skipped };
+}
+export async function diffSync<C extends Keyed, P>(
+  cands: readonly C[],
+  prev: Record<string, P>,
+  skip: (c: C, p: P) => boolean,
+  load: Loader<C, P>,
+  o: {
+    cur: (m: Record<string, P>) => Obj;
+    del?: (k: string) => string;
+    trunc?: boolean;
+  },
+): Promise<ExternalFetchResult> {
+  const next: Record<string, P> = {};
+  const batch: C[] = [];
+  let pre = 0;
+  for (const c of cands.slice(0, DEFAULT_MAX_SYNC_ITEMS)) {
+    const p = prev[c[0]];
+    if (p !== undefined && skip(c, p)) {
+      next[c[0]] = p;
+      pre += 1;
+    } else batch.push(c);
+  }
+  const res = await loadBatch(batch, prev, next, load);
+  const deleted = Object.keys(prev)
+    .filter((k) => !(k in next))
+    .map(o.del ?? ((k) => k));
+  return {
+    ...res,
+    deleted,
+    skipped: pre + res.skipped,
+    nextCursor: o.cur(next),
+    truncated: Boolean(o.trunc) || cands.length > DEFAULT_MAX_SYNC_ITEMS,
+    totalDiscovered: cands.length,
+  };
+}
+
+type GitBase = Obj &
+  Partial<Record<"baseUrl" | "branch" | "token" | "webhookSecret", string>> & {
+    pathPrefixes?: string[];
+    includeExtensions?: string[];
+  };
+type Diff = [string?, string?, boolean?, boolean?, string?];
+type TreeRes = { items: Dict[]; truncated?: boolean; shaKey: "sha" | "id" };
+type SyncCtx = {
+  headSha: string;
+  uriBase: string;
+  metaBase: Obj;
+  compare: (p: string) => Promise<Diff[] | null>;
+  tree: () => Promise<TreeRes>;
+  read: (f: string) => Promise<string>;
+};
+type GitSpec<T extends GitBase> = {
+  id: "github" | "gitlab";
+  desc: string;
+  authErr: string;
+  listErr: string;
+  fields: string;
+  url: (o: Obj, u: string) => { branch?: string; pathPrefixes?: string[] };
+  has: (r: Obj) => boolean;
+  parse: (r: Obj) => T;
+  mask: (c: T) => Obj;
+  hdrs: (t?: string) => Hdrs;
+  repo: (c: T, api: string) => string;
+  test: (c: T, d: Obj) => [string, Obj];
+  repos: (api: string, get: JsonGet) => Promise<ResList>;
+  files: (
+    c: T,
+    b: string,
+    br: string,
+    g: JsonGet,
+    p?: string,
+  ) => Promise<ResList>;
+  sync: (c: T, b: string, br: string, g: JsonGet, h: Hdrs) => Promise<SyncCtx>;
+};
+const strip = (s?: string) => s?.replace(/^\/+/u, "") ?? "";
+
+export function createGitPlugin<T extends GitBase>(
+  s: GitSpec<T>,
+): ConnectorPlugin<T> {
+  const gh = s.id === "github";
+  const def = gh ? "https://api.github.com" : "https://gitlab.com";
+  const keys = "baseUrl branch repoUrl token webhookSecret".split(" ");
+  keys.push(...(gh ? ["owner", "repo"] : ["projectId"]));
+  const ok = (m: string, d: Obj) => ({ ok: true, message: m, details: d });
+  const conn = (c: T) => {
+    const n = normalizeBaseUrl(c.baseUrl, def);
+    const api = !gh && !n.endsWith("/api/v4") ? `${n}/api/v4` : n;
+    const h = s.hdrs(c.token);
+    const get: JsonGet = <R>(u: string) => fetchJson<R>(u, { headers: h });
+    return { api, n, h, get, base: s.has(c) ? s.repo(c, api) : "" };
+  };
+  const brOf = async (c: T, b: string, get: JsonGet) =>
+    c.branch ?? (await get<Dict>(b)).data.default_branch ?? "main";
+  const norm = (raw: Obj) => {
+    const out: Obj = { ...raw };
+    for (const k of keys)
+      if (typeof out[k] === "string") {
+        const t = out[k].trim();
+        if (t) out[k] = t;
+        else delete out[k];
+      }
+    if (typeof out.repoUrl === "string") {
+      const p = s.url(out, out.repoUrl);
+      if (!out.branch && p.branch) out.branch = p.branch;
+      if (
+        (!Array.isArray(out.pathPrefixes) || !out.pathPrefixes.length) &&
+        p.pathPrefixes
+      )
+        out.pathPrefixes = p.pathPrefixes;
+    }
+    return out;
+  };
+  const parse = (raw: Obj): T => {
+    const p = s.parse(raw);
+    return {
+      ...p,
+      baseUrl: normalizeBaseUrl(p.baseUrl, def),
+      ...(p.branch?.trim() ? { branch: p.branch.trim() } : {}),
+    };
+  };
+  return {
+    manifest: {
+      id: s.id,
+      name: gh ? "GitHub" : "GitLab",
+      description: s.desc,
+      category: "git",
+      uriScheme: s.id,
+      capabilities: {
+        incremental: true,
+        browse: true,
+        deletions: true,
+        webhook: true,
+      },
+      configFields: parseFields(s.fields),
+    },
+    validateConfig: (raw) => parse(norm(raw)),
+    validateDiscoveryConfig(raw) {
+      const n = norm(raw);
+      if (s.has(n)) return parse(n);
+      const token = str(n.token).trim() || deny(s.authErr);
+      const baseUrl = normalizeBaseUrl(str(n.baseUrl), def);
+      const empty = gh ? { owner: "", repo: "" } : { projectId: "" };
+      return { ...n, ...empty, baseUrl, token } as unknown as T;
+    },
+    maskConfig: (c) =>
+      omitEmpty({
+        baseUrl: normalizeBaseUrl(c.baseUrl, def),
+        ...s.mask(c),
+        branch: c.branch,
+        pathPrefixes: c.pathPrefixes,
+        includeExtensions: c.includeExtensions,
+        hasToken: !!c.token?.trim(),
+        hasAppSecret: false,
+        hasWebhookSecret: !!c.webhookSecret?.trim(),
+      }) as S.SyncConnectionConfigSummary,
+    async testConnection(c) {
+      const { api, n: baseUrl, get, base } = conn(c);
+      if (base) {
+        const { data: d } = await get<Obj>(base);
+        const [label, extra] = s.test(c, d);
+        const dBr = str(d.default_branch, "main");
+        const opt = omitEmpty({
+          branch: c.branch,
+          pathPrefixes: c.pathPrefixes,
+        });
+        return ok(`Connected to ${label}`, {
+          ...extra,
+          baseUrl,
+          defaultBranch: dBr,
+          ...opt,
+        });
+      }
+      if (!c.token?.trim()) deny(s.authErr);
+      const { data: d } = await get<Obj>(`${api}/user`);
+      const uf = gh ? "login" : "username";
+      const u = str(d[uf], "user");
+      return ok(`Connected as @${u}`, {
+        [uf]: u,
+        name: str(d.name),
+        baseUrl,
+        authOnly: true,
+      });
+    },
+    async listResources(c, pid) {
+      const { api, get, base } = conn(c);
+      if (!base) return c.token?.trim() ? s.repos(api, get) : deny(s.listErr);
+      if (pid === "__branches__") {
+        const ep = gh ? "/branches" : "/repository/branches";
+        const { data } = await get<Dict[]>(`${base}${ep}?per_page=50`);
+        return mapRes(data, (b) =>
+          b.name ? [b.name, b.name, b.name, "branch"] : null,
+        );
+      }
+      return s.files(c, base, await brOf(c, base, get), get, pid);
+    },
+    async fetchChanges(c, cur, mode) {
+      const { h, get, base } = conn(c);
+      const br = await brOf(c, base, get);
+      const p = await s.sync(c, base, br, get, h);
+      const sha = p.headSha;
+      const pfxs = normalizePathPrefixes(c.pathPrefixes);
+      const exts = normalizeExtensions(c.includeExtensions);
+      const prevSha = str(cur?.commitSha) || null;
+      const prevBr = str(cur?.branch) || null;
+      const prev: Hdrs = {};
+      if (isRecord(cur?.files))
+        for (const [k, v] of Object.entries(cur.files))
+          if (typeof v === "string") prev[k] = v;
+      const inc = mode === "incremental";
+      const uri = (f: string) => `${p.uriBase}@${br}/${strip(f)}`;
+      const mkCur = (files: Hdrs) => ({ commitSha: sha, branch: br, files });
+      const prevKeys = Object.keys(prev);
+      if (inc && prevSha === sha && prevBr === br)
+        return {
+          added: [],
+          updated: [],
+          deleted: [],
+          skipped: prevKeys.length,
+          nextCursor: mkCur(prev),
+        };
+      const load = async ([key, fSha]: readonly [string, string]) => {
+        const content = await p.read(key);
+        const contentHash = hashContent(content);
+        const item: ExternalSyncItem = {
+          externalUri: uri(key),
+          filename: path.posix.basename(key),
+          title: key,
+          content,
+          contentHash,
+          sourceVersion: sha,
+          mimeType: /\.md$/iu.test(key) ? "text/markdown" : "text/plain",
+          metadata: {
+            provider: s.id,
+            ...p.metaBase,
+            branch: br,
+            path: key,
+            commitSha: sha,
+          },
+        };
+        return { val: fSha || contentHash, item };
+      };
+      const diffs =
+        inc && prevSha && prevBr === br && prevKeys.length
+          ? await p.compare(prevSha)
+          : null;
+      if (diffs) {
+        const next = { ...prev };
+        const seen = new Set<string>();
+        const deleted: string[] = [];
+        const batch: Array<[string, string]> = [];
+        const drop = (k: string) => {
+          if (k in next) {
+            delete next[k];
+            deleted.push(uri(k));
+          }
+          seen.add(k);
+        };
+        for (const [rp, op, rem, ren, dSha] of diffs) {
+          const curP = strip(rp);
+          const oldP = strip(op);
+          if (rem && curP) drop(curP);
+          else {
+            if (ren && oldP) drop(oldP);
+            if (curP && shouldIncludeFilePath(curP, pfxs, exts)) {
+              seen.add(curP);
+              batch.push([curP, dSha ?? ""]);
+            }
+          }
+        }
+        const res = await loadBatch(batch, prev, next, load);
+        const skipped = prevKeys.filter((k) => !seen.has(k)).length;
+        return {
+          ...res,
+          deleted,
+          skipped,
+          nextCursor: mkCur(next),
+          truncated: false,
+          totalDiscovered: Object.keys(next).length,
+        };
+      }
+      const tr = await p.tree();
+      const okF = (e: Dict) =>
+        e.type === "blob" &&
+        !!e.path &&
+        shouldIncludeFilePath(e.path, pfxs, exts);
+      const cands: Array<[string, string]> = tr.items
+        .filter(okF)
+        .map((e) => [strip(e.path!), e[tr.shaKey] ?? ""]);
+      return diffSync(cands, prev, ([, a], b) => inc && !!a && b === a, load, {
+        cur: mkCur,
+        del: uri,
+        trunc: tr.truncated,
+      });
+    },
+  };
+}
+
+const isPlugin = (v: unknown): v is ConnectorPlugin =>
+  isRecord(v) &&
+  isRecord(v.manifest) &&
+  "validateConfig maskConfig testConnection listResources fetchChanges"
+    .split(" ")
+    .every((k) => typeof v[k] === "function");
 
 export class ConnectorPluginRegistry {
   private readonly plugins = new Map<string, ConnectorPlugin>();
-
-  register<TConfig extends Record<string, unknown>>(
-    plugin: ConnectorPlugin<TConfig>,
-  ): void {
-    const manifest = ConnectorPluginManifestSchema.parse(plugin.manifest);
+  register<TConfig extends Obj>(p: ConnectorPlugin<TConfig>) {
     this.plugins.set(
-      manifest.id,
-      plugin as unknown as ConnectorPlugin<Record<string, unknown>>,
+      ConnectorPluginManifestSchema.parse(p.manifest).id,
+      p as unknown as ConnectorPlugin<Obj>,
     );
   }
-
-  get(type: string): ConnectorPlugin | undefined {
-    return this.plugins.get(type);
-  }
-
-  has(type: string): boolean {
-    return this.plugins.has(type);
-  }
-
-  listManifests(): ConnectorPluginManifest[] {
-    return Array.from(this.plugins.values()).map((plugin) => plugin.manifest);
-  }
-
+  get = (type: string) => this.plugins.get(type);
+  has = (type: string) => this.plugins.has(type);
+  listManifests = (): S.ConnectorPluginManifest[] =>
+    Array.from(this.plugins.values(), (p) => p.manifest);
   async loadExternalPluginModules(
     specifiers: readonly string[],
     logger?: Logger,
-  ): Promise<string[]> {
+  ) {
     const loaded: string[] = [];
-    for (const rawSpec of specifiers) {
-      const specifier = rawSpec.trim();
-      if (!specifier) continue;
+    for (const raw of specifiers) {
+      const sp = raw.trim();
+      if (!sp) continue;
       try {
-        const resolved =
-          specifier.startsWith(".") || specifier.startsWith("/")
-            ? path.resolve(specifier)
-            : specifier;
-        const mod = (await import(resolved)) as Record<string, unknown>;
+        const target = /^[./]/u.test(sp) ? path.resolve(sp) : sp;
+        const mod = (await import(target)) as Obj;
         const before = this.plugins.size;
-
-        if (typeof mod.register === "function") {
-          await Promise.resolve(
-            (mod.register as (registry: ConnectorPluginRegistry) => unknown)(
-              this,
-            ),
-          );
-        }
-        const candidates: unknown[] = [
-          mod.default,
-          mod.plugin,
-          ...(Array.isArray(mod.plugins) ? mod.plugins : []),
-          ...(Array.isArray(mod.default) ? mod.default : []),
-        ];
-        for (const candidate of candidates) {
-          if (isConnectorPlugin(candidate)) {
-            this.register(candidate);
-          }
-        }
-        if (this.plugins.size > before) {
-          loaded.push(specifier);
-          logger?.info("connector_plugin_module_loaded", {
-            specifier,
-            registeredCount: this.plugins.size - before,
-          });
-        } else {
-          logger?.warn("connector_plugin_module_empty", { specifier });
-        }
-      } catch (error) {
+        if (typeof mod.register === "function")
+          await (mod.register as (r: ConnectorPluginRegistry) => unknown)(this);
+        for (const c of [mod.default, mod.plugin, mod.plugins].flat())
+          if (isPlugin(c)) this.register(c);
+        const n = this.plugins.size - before;
+        if (n > 0) loaded.push(sp);
+        const ev = `connector_plugin_module_${n > 0 ? "loaded" : "empty"}`;
+        const meta =
+          n > 0 ? { specifier: sp, registeredCount: n } : { specifier: sp };
+        logger?.[n > 0 ? "info" : "warn"](ev, meta);
+      } catch (e) {
         logger?.error("connector_plugin_module_load_failed", {
-          specifier,
-          error: error instanceof Error ? error.message : String(error),
+          specifier: sp,
+          error: e instanceof Error ? e.message : String(e),
         });
       }
     }

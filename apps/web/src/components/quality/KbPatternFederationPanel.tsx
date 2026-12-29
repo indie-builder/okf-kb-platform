@@ -1,0 +1,664 @@
+import {
+  Check,
+  ChevronRight,
+  Copy,
+  Download,
+  Loader2,
+  Plus,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { pullPatterns, sharePattern } from "@/api";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import * as Tab from "@/components/ui/tabs";
+import type {
+  ApiConfig,
+  KnowledgeBase,
+  OkfPageSummary,
+  PullPatternsResponse,
+  SharePatternResponse,
+} from "@/types";
+import * as Q from "./QualitySectionShell";
+
+interface KbPatternFederationPanelProps {
+  config: ApiConfig;
+  kbId: string;
+  pages: OkfPageSummary[];
+  kbs: KnowledgeBase[];
+  canWritePages: boolean;
+  onNavigateWiki: (pagePath: string) => void;
+  onPulled: () => void;
+  onNotify: Q.NotifyFn;
+}
+
+type EntityPair = { id: string; source: string; replacement: string };
+const NONE_TARGET = "__preview_only__";
+const splitList = (raw: string) =>
+  raw
+    .split(/[,，\n]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
+  const peerKbs = p.kbs.filter((k) => k.id !== p.kbId);
+  const [expanded, setExpanded] = useState(false);
+  const [tab, setTab] = useState<"share" | "pull">("share");
+  const [sharePage, setSharePage] = useState("");
+  const [targetKbId, setTargetKbId] = useState(NONE_TARGET);
+  const [targetPath, setTargetPath] = useState("");
+  const [pairs, setPairs] = useState<EntityPair[]>([]);
+  const [denylist, setDenylist] = useState("");
+  const [allowedDomains, setAllowedDomains] = useState("");
+  const [shareRes, setShareRes] = useState<SharePatternResponse | null>(null);
+  const [copiedMd, setCopiedMd] = useState(false);
+  const [sourceKbId, setSourceKbId] = useState("");
+  const [prefix, setPrefix] = useState("patterns/");
+  const [overwrite, setOverwrite] = useState(false);
+  const [pullRes, setPullRes] = useState<PullPatternsResponse | null>(null);
+  const [busyId, runBusy] = Q.useBusy(p.onNotify);
+  const busy = busyId !== null;
+
+  useEffect(() => {
+    if (
+      (!sharePage && p.pages.length > 0) ||
+      (sharePage && !p.pages.some((pg) => pg.path === sharePage))
+    )
+      setSharePage(p.pages[0]?.path ?? "");
+  }, [p.pages, sharePage]);
+
+  useEffect(() => {
+    if (
+      (!sourceKbId && peerKbs.length > 0) ||
+      (sourceKbId && !peerKbs.some((k) => k.id === sourceKbId))
+    )
+      setSourceKbId(peerKbs[0]?.id ?? "");
+  }, [peerKbs, sourceKbId]);
+
+  const pageOpts = p.pages.map(
+    (pg) => [pg.path, pg.title ? `${pg.title} (${pg.path})` : pg.path] as const,
+  );
+  const targetKbOpts: Array<readonly [string, string]> = [
+    [NONE_TARGET, "仅脱敏预览（不写入目标库）"],
+    ...peerKbs.map((k) => [k.id, k.name] as const),
+  ];
+  const sourceKbOpts = peerKbs.map((k) => [k.id, k.name] as const);
+
+  const buildEntityMap = () => {
+    const out: Record<string, string> = {};
+    for (const row of pairs) {
+      const k = row.source.trim();
+      const v = row.replacement.trim();
+      if (k && v) out[k] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+
+  const runShare = (dryRun: boolean) => {
+    if (!sharePage) return;
+    const effTarget = targetKbId === NONE_TARGET ? undefined : targetKbId;
+    const entityReplacements = buildEntityMap();
+    const customDenylist = splitList(denylist);
+    const domains = splitList(allowedDomains);
+    void runBusy(
+      dryRun ? "share-dry" : "share-exec",
+      async () => {
+        const res = await sharePattern(p.config, p.kbId, {
+          page: sharePage,
+          ...(effTarget ? { targetKbId: effTarget } : {}),
+          ...(targetPath.trim() ? { targetPath: targetPath.trim() } : {}),
+          ...(entityReplacements ? { entityReplacements } : {}),
+          ...(customDenylist.length ? { customDenylist } : {}),
+          ...(domains.length ? { allowedDomains: domains } : {}),
+          dryRun,
+        });
+        setShareRes(res);
+        if (res.blocked) {
+          p.onNotify(
+            `DLP 检测到 ${res.findings.length} 项敏感特征，已阻止共享外发`,
+            "error",
+          );
+          return;
+        }
+        p.onNotify(
+          dryRun
+            ? `DLP 脱敏预览通过（应用 ${res.replacementsApplied} 处实体替换）`
+            : `已将脱敏 Pattern 共享至目标库 ${res.targetPath ?? ""}`,
+          dryRun ? "info" : "success",
+        );
+      },
+      dryRun ? "脱敏预览失败" : "共享 Pattern 失败",
+    );
+  };
+
+  const runPull = (dryRun: boolean) => {
+    if (!sourceKbId) return;
+    void runBusy(
+      dryRun ? "pull-dry" : "pull-exec",
+      async () => {
+        const res = await pullPatterns(p.config, p.kbId, {
+          sourceKbId,
+          prefix: prefix.trim(),
+          overwrite,
+          dryRun,
+        });
+        setPullRes(res);
+        if (dryRun) {
+          p.onNotify(
+            `拉取预览：可导入 ${res.pulled.length} 篇、跳过重复 ${res.skippedDuplicates.length} 篇、DLP 拦截 ${res.blocked.length} 篇`,
+            "info",
+          );
+          return;
+        }
+        p.onNotify(
+          `已拉取 ${res.pulled.length} 篇脱敏 Pattern 文档`,
+          "success",
+        );
+        p.onPulled();
+      },
+      dryRun ? "预览拉取 Pattern 失败" : "拉取 Pattern 失败",
+    );
+  };
+
+  const copySanitized = async () => {
+    if (!shareRes?.sanitizedMarkdown) return;
+    await navigator.clipboard.writeText(shareRes.sanitizedMarkdown);
+    setCopiedMd(true);
+    p.onNotify("已复制脱敏后的 Markdown", "success");
+    window.setTimeout(() => setCopiedMd(false), 1800);
+  };
+
+  const addPair = () => {
+    setPairs((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${prev.length}`,
+        source: "",
+        replacement: "",
+      },
+    ]);
+    setShareRes(null);
+  };
+
+  const updatePair = (
+    id: string,
+    field: "source" | "replacement",
+    value: string,
+  ) => {
+    setPairs((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row)),
+    );
+    setShareRes(null);
+  };
+
+  const removePair = (id: string) => {
+    setPairs((prev) => prev.filter((row) => row.id !== id));
+    setShareRes(null);
+  };
+
+  return (
+    <Q.QualitySectionShell
+      title="Pattern 脱敏共享 & 拉取"
+      summary="跨知识库匿名化与 DLP 审查共享可复用模式文档"
+      toggle={[
+        expanded,
+        () => setExpanded((v) => !v),
+        shareRes?.blocked || (pullRes?.blocked.length ?? 0) > 0
+          ? "bg-red-600"
+          : "bg-emerald-500",
+        <ChevronRight
+          size={14}
+          className={`shrink-0 text-slate-500 transition-transform ${expanded ? "rotate-90" : ""}`}
+        />,
+      ]}
+    >
+      {expanded && (
+        <div className="border-t border-slate-200 bg-white px-4 py-4 md:px-6">
+          <Tab.Tabs
+            value={tab}
+            onValueChange={(v) => (v === "share" || v === "pull") && setTab(v)}
+            className="gap-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <Tab.TabsList>
+                <Tab.TabsTab value="share">
+                  <Send size={12} aria-hidden />
+                  脱敏共享 (Share)
+                </Tab.TabsTab>
+                <Tab.TabsTab value="pull">
+                  <Download size={12} aria-hidden />
+                  拉取模式 (Pull)
+                </Tab.TabsTab>
+              </Tab.TabsList>
+            </div>
+
+            <Tab.TabsPanel value="share" className="flex flex-col gap-3.5">
+              <div className="grid gap-3 md:grid-cols-3">
+                <Field name="shareSourcePage">
+                  <FieldLabel>源文档</FieldLabel>
+                  {Q.filterSelect(
+                    sharePage,
+                    (v) => {
+                      setSharePage(v);
+                      setShareRes(null);
+                    },
+                    pageOpts,
+                    "选择要脱敏共享的文档",
+                    "",
+                    !pageOpts.length || busy,
+                  )}
+                </Field>
+                <Field name="shareTargetKb">
+                  <FieldLabel>目标知识库（可选）</FieldLabel>
+                  {Q.filterSelect(
+                    targetKbId,
+                    (v) => {
+                      setTargetKbId(v);
+                      setShareRes(null);
+                    },
+                    targetKbOpts,
+                    "选择目标知识库",
+                    "",
+                    busy,
+                  )}
+                </Field>
+                <Field name="shareTargetPath">
+                  <FieldLabel>目标路径（可选）</FieldLabel>
+                  <Input
+                    className="font-mono text-xs"
+                    value={targetPath}
+                    disabled={busy}
+                    onValueChange={(v) => {
+                      setTargetPath(v);
+                      setShareRes(null);
+                    }}
+                    placeholder="默认 patterns/<文件名>.md"
+                  />
+                </Field>
+              </div>
+
+              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    实体匿名化映射（自动覆盖连字符/下划线/品牌变体）
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="bg-white"
+                    disabled={busy}
+                    onClick={addPair}
+                  >
+                    <Plus size={11} aria-hidden />
+                    添加映射
+                  </Button>
+                </div>
+                {pairs.length === 0 ? (
+                  <p className="m-0 text-xs text-slate-500">
+                    可添加项目代号、客户名、内部域名等映射（例如 AcmeCorp →
+                    [ORG_A]）。
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {pairs.map((row) => (
+                      <div
+                        key={row.id}
+                        className="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
+                      >
+                        <Input
+                          aria-label="原实体名称"
+                          value={row.source}
+                          disabled={busy}
+                          onValueChange={(v) => updatePair(row.id, "source", v)}
+                          placeholder="原实体名称（如 AcmeCorp）"
+                        />
+                        <Input
+                          aria-label="替换占位词"
+                          value={row.replacement}
+                          disabled={busy}
+                          onValueChange={(v) =>
+                            updatePair(row.id, "replacement", v)
+                          }
+                          placeholder="匿名占位词（如 [ORG_A]）"
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="删除映射行"
+                          disabled={busy}
+                          onClick={() => removePair(row.id)}
+                        >
+                          <Trash2 size={12} aria-hidden />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                <Field name="shareDenylist">
+                  <FieldLabel>自定义敏感禁用词（逗号分隔，可选）</FieldLabel>
+                  <Input
+                    value={denylist}
+                    disabled={busy}
+                    onValueChange={(v) => {
+                      setDenylist(v);
+                      setShareRes(null);
+                    }}
+                    placeholder="如 internal-prod, secret-project"
+                  />
+                </Field>
+                <Field name="shareAllowedDomains">
+                  <FieldLabel>允许保留的外链域名（逗号分隔，可选）</FieldLabel>
+                  <Input
+                    value={allowedDomains}
+                    disabled={busy}
+                    onValueChange={(v) => {
+                      setAllowedDomains(v);
+                      setShareRes(null);
+                    }}
+                    placeholder="如 docs.example.com, github.com"
+                  />
+                </Field>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!sharePage || busy}
+                  onClick={() => runShare(true)}
+                >
+                  {busyId === "share-dry" ? (
+                    <Loader2 size={12} className="animate-spin" aria-hidden />
+                  ) : (
+                    <ShieldCheck size={12} aria-hidden />
+                  )}
+                  {busyId === "share-dry"
+                    ? "脱敏审查中..."
+                    : "Dry-Run DLP 预览"}
+                </Button>
+                {p.canWritePages && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={
+                      !sharePage ||
+                      targetKbId === NONE_TARGET ||
+                      Boolean(shareRes?.blocked) ||
+                      busy
+                    }
+                    onClick={() => runShare(false)}
+                  >
+                    {busyId === "share-exec" ? (
+                      <Loader2 size={12} className="animate-spin" aria-hidden />
+                    ) : (
+                      <Send size={12} aria-hidden />
+                    )}
+                    {busyId === "share-exec" ? "共享写入中..." : "执行共享"}
+                  </Button>
+                )}
+              </div>
+
+              {shareRes && (
+                <div
+                  className={`flex flex-col gap-3 p-3.5 text-xs ${Q.CLS.box}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant={shareRes.blocked ? "destructive" : "success"}
+                      >
+                        {shareRes.blocked ? (
+                          <ShieldAlert size={11} aria-hidden />
+                        ) : (
+                          <ShieldCheck size={11} aria-hidden />
+                        )}
+                        {shareRes.blocked
+                          ? `DLP 拦截（${shareRes.findings.length} 项命中）`
+                          : shareRes.dryRun
+                            ? "DLP 审查通过（预览）"
+                            : "已安全共享"}
+                      </Badge>
+                      <span className="font-mono tabular-nums text-slate-600">
+                        实体替换 {shareRes.replacementsApplied} 处
+                      </span>
+                      {shareRes.targetPath && (
+                        <code className="font-mono text-[11px] text-slate-600">
+                          → {shareRes.targetPath}
+                        </code>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="bg-white"
+                      onClick={() => void copySanitized()}
+                    >
+                      {copiedMd ? (
+                        <Check
+                          size={11}
+                          className="text-emerald-600"
+                          aria-hidden
+                        />
+                      ) : (
+                        <Copy size={11} aria-hidden />
+                      )}
+                      {copiedMd ? "已复制" : "复制脱敏 Markdown"}
+                    </Button>
+                  </div>
+
+                  {shareRes.findings.length > 0 && (
+                    <div className="flex flex-col gap-1 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                      <div className="font-medium">
+                        DLP 命中明细 ({shareRes.findings.length})
+                      </div>
+                      {shareRes.findings.map((f, i) => (
+                        <div
+                          key={`${f}-${i}`}
+                          className="font-mono text-[11px]"
+                        >
+                          {f}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <pre className="m-0 max-h-[240px] overflow-auto rounded-md border border-slate-200 bg-white p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-slate-800">
+                    {shareRes.sanitizedMarkdown}
+                  </pre>
+                </div>
+              )}
+            </Tab.TabsPanel>
+
+            <Tab.TabsPanel value="pull" className="flex flex-col gap-3.5">
+              {peerKbs.length === 0 ? (
+                <div
+                  className={`px-3.5 py-3 text-xs text-slate-500 ${Q.CLS.box}`}
+                >
+                  当前工作空间暂无其他知识库可供拉取 Pattern。
+                </div>
+              ) : (
+                <>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <Field name="pullSourceKb">
+                      <FieldLabel>源知识库</FieldLabel>
+                      {Q.filterSelect(
+                        sourceKbId,
+                        (v) => {
+                          setSourceKbId(v);
+                          setPullRes(null);
+                        },
+                        sourceKbOpts,
+                        "选择拉取来源知识库",
+                        "",
+                        busy,
+                      )}
+                    </Field>
+                    <Field name="pullPrefix">
+                      <FieldLabel>路径前缀（默认 patterns/）</FieldLabel>
+                      <Input
+                        className="font-mono text-xs"
+                        value={prefix}
+                        disabled={busy}
+                        onValueChange={(v) => {
+                          setPrefix(v);
+                          setPullRes(null);
+                        }}
+                        placeholder="patterns/"
+                      />
+                    </Field>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                    <Checkbox
+                      checked={overwrite}
+                      disabled={busy}
+                      onCheckedChange={(checked) => {
+                        setOverwrite(Boolean(checked));
+                        setPullRes(null);
+                      }}
+                    />
+                    <span>覆盖已存在的重复 Pattern 文档（overwrite）</span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!sourceKbId || busy}
+                      onClick={() => runPull(true)}
+                    >
+                      {busyId === "pull-dry" ? (
+                        <Loader2
+                          size={12}
+                          className="animate-spin"
+                          aria-hidden
+                        />
+                      ) : (
+                        <ShieldCheck size={12} aria-hidden />
+                      )}
+                      {busyId === "pull-dry" ? "预览中..." : "Dry-Run 预览"}
+                    </Button>
+                    {p.canWritePages && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!sourceKbId || busy}
+                        onClick={() => runPull(false)}
+                      >
+                        {busyId === "pull-exec" ? (
+                          <Loader2
+                            size={12}
+                            className="animate-spin"
+                            aria-hidden
+                          />
+                        ) : (
+                          <Download size={12} aria-hidden />
+                        )}
+                        {busyId === "pull-exec" ? "拉取中..." : "执行拉取"}
+                      </Button>
+                    )}
+                  </div>
+
+                  {pullRes && (
+                    <div
+                      className={`flex flex-col gap-3 p-3.5 text-xs ${Q.CLS.box}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={pullRes.dryRun ? "accent" : "success"}>
+                          {pullRes.dryRun ? "Dry-Run 预览" : "拉取完成"}
+                        </Badge>
+                        <span className="font-mono tabular-nums text-emerald-700">
+                          {pullRes.dryRun ? "可导入" : "已导入"}{" "}
+                          {pullRes.pulled.length} 篇
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span className="font-mono tabular-nums text-slate-600">
+                          跳过重复 {pullRes.skippedDuplicates.length} 篇
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span className="font-mono tabular-nums text-red-700">
+                          DLP 拦截 {pullRes.blocked.length} 篇
+                        </span>
+                      </div>
+
+                      {pullRes.pulled.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {pullRes.pulled.map((pg) =>
+                            pullRes.dryRun ? (
+                              <span
+                                key={pg}
+                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700"
+                              >
+                                {pg}
+                              </span>
+                            ) : (
+                              <button
+                                key={pg}
+                                type="button"
+                                onClick={() => p.onNavigateWiki(pg)}
+                                className="cursor-pointer rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] text-emerald-800 hover:underline"
+                              >
+                                {pg}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                      )}
+
+                      {pullRes.skippedDuplicates.length > 0 && (
+                        <div className="flex flex-col gap-1 text-slate-600">
+                          <div className="font-medium">跳过重复</div>
+                          {pullRes.skippedDuplicates.map((s) => (
+                            <div
+                              key={s.page}
+                              className="flex items-center justify-between gap-2"
+                            >
+                              <code className="font-mono text-[11px] text-slate-800">
+                                {s.page}
+                              </code>
+                              <span className="text-[11px] text-slate-500">
+                                {s.reason}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {pullRes.blocked.length > 0 && (
+                        <div className="flex flex-col gap-1 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                          <div className="font-medium">DLP 拦截文档</div>
+                          {pullRes.blocked.map((b) => (
+                            <div key={b.page} className="text-[11px]">
+                              <code className="font-mono font-semibold">
+                                {b.page}
+                              </code>
+                              ：{b.findings.join("；")}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </Tab.TabsPanel>
+          </Tab.Tabs>
+        </div>
+      )}
+    </Q.QualitySectionShell>
+  );
+}

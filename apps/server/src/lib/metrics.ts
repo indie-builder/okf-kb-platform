@@ -1,25 +1,30 @@
 import type { Logger } from "./logger.js";
 
 const MAX_SAMPLES = 256;
+const PROM_SPECS = [
+  "process_uptime_seconds|gauge|Process uptime in seconds.",
+  "http_requests_total|counter|Total HTTP requests by method, route, and status class.",
+  "http_route_count|gauge|Observed HTTP request count per route.",
+  "http_route_latency_p50_ms|gauge|P50 HTTP request latency in milliseconds per route.",
+  "http_route_latency_p95_ms|gauge|P95 HTTP request latency in milliseconds per route.",
+  "compile_jobs_total|counter|Total compile jobs by lifecycle status.",
+  "compile_job_latency_p50_ms|gauge|P50 compile job duration in milliseconds.",
+  "compile_job_latency_p95_ms|gauge|P95 compile job duration in milliseconds.",
+  "search_requests_total|counter|Total search requests by mode.",
+  "search_graph_expanded_total|counter|Total search requests that ran epistemic graph expansion.",
+  "usage_tokens_total|counter|Total metered tokens by kind.",
+] as const;
 
-interface RouteBucket {
+type RouteCounts = {
   count: number;
   status2xx: number;
   status4xx: number;
   status5xx: number;
-  latencies: number[];
-}
+};
+type RouteBucket = RouteCounts & { latencies: number[] };
+type RouteMetricSummary = RouteCounts & { p50Ms: number; p95Ms: number };
 
-interface RouteMetricSummary {
-  count: number;
-  status2xx: number;
-  status4xx: number;
-  status5xx: number;
-  p50Ms: number;
-  p95Ms: number;
-}
-
-export type SearchMetricMode = "bm25" | "exact" | "hybrid";
+export type SearchMetricMode = "graph" | "bm25" | "exact";
 
 export interface MetricsSnapshot {
   event: "metrics_snapshot";
@@ -33,26 +38,24 @@ export interface MetricsSnapshot {
     p95Ms: number;
   };
   search: {
-    byMode: Record<SearchMetricMode, number>;
-    hybridUsed: number;
-    reranked: number;
+    byMode: Record<string, number>;
+    graphExpanded: number;
   };
   tokens: Record<string, number>;
 }
 
 export class MetricsRegistry {
   private readonly routes = new Map<string, RouteBucket>();
-  private jobsQueued = 0;
-  private jobsCompleted = 0;
-  private jobsFailed = 0;
-  private readonly jobLatencies: number[] = [];
-  private readonly searchModes: Record<SearchMetricMode, number> = {
-    bm25: 0,
-    exact: 0,
-    hybrid: 0,
+  private readonly jobs = {
+    queued: 0,
+    completed: 0,
+    failed: 0,
+    latencies: [] as number[],
   };
-  private searchHybridUsed = 0;
-  private searchReranked = 0;
+  private readonly search = {
+    byMode: { graph: 0, bm25: 0, exact: 0 } as Record<string, number>,
+    graphExpanded: 0,
+  };
   private readonly tokensByKind = new Map<string, number>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -61,217 +64,124 @@ export class MetricsRegistry {
     routePath: string,
     status: number,
     durationMs: number,
-  ): void {
+  ) {
     const key = `${method.toUpperCase()} ${normalizeRoutePath(routePath)}`;
-    let bucket = this.routes.get(key);
-    if (!bucket) {
-      bucket = {
-        count: 0,
-        status2xx: 0,
-        status4xx: 0,
-        status5xx: 0,
-        latencies: [],
-      };
-      this.routes.set(key, bucket);
-    }
-    bucket.count += 1;
-    if (status >= 500) {
-      bucket.status5xx += 1;
-    } else if (status >= 400) {
-      bucket.status4xx += 1;
-    } else {
-      bucket.status2xx += 1;
-    }
-    pushBounded(bucket.latencies, durationMs);
+    const b = this.routes.get(key) ?? {
+      count: 0,
+      status2xx: 0,
+      status4xx: 0,
+      status5xx: 0,
+      latencies: [],
+    };
+    this.routes.set(key, b);
+    b.count += 1;
+    b[
+      status >= 500 ? "status5xx" : status >= 400 ? "status4xx" : "status2xx"
+    ] += 1;
+    pushBounded(b.latencies, durationMs);
   }
 
-  recordJobQueued(): void {
-    this.jobsQueued += 1;
+  recordJobQueued() {
+    this.jobs.queued += 1;
   }
 
-  recordJobOutcome(status: "complete" | "failed", durationMs: number): void {
-    if (status === "complete") {
-      this.jobsCompleted += 1;
-    } else {
-      this.jobsFailed += 1;
-    }
-    pushBounded(this.jobLatencies, durationMs);
+  recordJobOutcome(status: "complete" | "failed", durationMs: number) {
+    this.jobs[status === "complete" ? "completed" : "failed"] += 1;
+    pushBounded(this.jobs.latencies, durationMs);
   }
 
-  recordSearch(
-    mode: SearchMetricMode,
-    hybridUsed: boolean,
-    reranked: boolean,
-  ): void {
-    this.searchModes[mode] += 1;
-    if (hybridUsed) {
-      this.searchHybridUsed += 1;
-    }
-    if (reranked) {
-      this.searchReranked += 1;
-    }
+  recordSearch(mode: string, graphExpanded = false) {
+    const key = mode.trim().toLowerCase() || "bm25";
+    this.search.byMode[key] = (this.search.byMode[key] ?? 0) + 1;
+    if (graphExpanded) this.search.graphExpanded += 1;
   }
 
-  recordTokens(kind: string, tokens: number): void {
+  recordTokens(kind: string, tokens: number) {
     if (!Number.isFinite(tokens) || tokens <= 0) return;
-    const normalized = kind.trim().toLowerCase() || "unknown";
+    const k = kind.trim().toLowerCase() || "unknown";
     this.tokensByKind.set(
-      normalized,
-      (this.tokensByKind.get(normalized) ?? 0) + Math.floor(tokens),
+      k,
+      (this.tokensByKind.get(k) ?? 0) + Math.floor(tokens),
     );
   }
 
   snapshot(): MetricsSnapshot {
-    const routes: Record<string, RouteMetricSummary> = {};
-    for (const [key, bucket] of this.routes) {
-      routes[key] = {
-        count: bucket.count,
-        status2xx: bucket.status2xx,
-        status4xx: bucket.status4xx,
-        status5xx: bucket.status5xx,
-        p50Ms: percentile(bucket.latencies, 0.5),
-        p95Ms: percentile(bucket.latencies, 0.95),
-      };
-    }
-
-    const tokens: Record<string, number> = {};
-    for (const [kind, total] of this.tokensByKind) {
-      tokens[kind] = total;
-    }
-
+    const { latencies, ...jobCounts } = this.jobs;
     return {
       event: "metrics_snapshot",
       uptimeSeconds: Math.floor(process.uptime()),
-      routes,
+      routes: Object.fromEntries(
+        [...this.routes].map(([k, { latencies: ls, ...c }]) => [
+          k,
+          { ...c, p50Ms: pct(ls, 0.5), p95Ms: pct(ls, 0.95) },
+        ]),
+      ),
       jobs: {
-        queued: this.jobsQueued,
-        completed: this.jobsCompleted,
-        failed: this.jobsFailed,
-        p50Ms: percentile(this.jobLatencies, 0.5),
-        p95Ms: percentile(this.jobLatencies, 0.95),
+        ...jobCounts,
+        p50Ms: pct(latencies, 0.5),
+        p95Ms: pct(latencies, 0.95),
       },
-      search: {
-        byMode: { ...this.searchModes },
-        hybridUsed: this.searchHybridUsed,
-        reranked: this.searchReranked,
-      },
-      tokens,
+      search: { ...this.search, byMode: { ...this.search.byMode } },
+      tokens: Object.fromEntries(this.tokensByKind),
     };
   }
 
   toPrometheusText(): string {
-    const snap = this.snapshot();
-    const lines: string[] = [];
-
-    lines.push(
-      "# HELP okf_process_uptime_seconds Process uptime in seconds.",
-      "# TYPE okf_process_uptime_seconds gauge",
-      `okf_process_uptime_seconds ${snap.uptimeSeconds}`,
-    );
-
-    const routeEntries = Object.entries(snap.routes).map(([key, summary]) => {
-      const spaceIdx = key.indexOf(" ");
-      const method = spaceIdx > 0 ? key.slice(0, spaceIdx) : "UNKNOWN";
-      const route = spaceIdx > 0 ? key.slice(spaceIdx + 1) : key;
+    const s = this.snapshot();
+    const rs = Object.entries(s.routes).map(([k, v]) => {
+      const i = k.indexOf(" ");
       return {
-        method: escapePromLabel(method),
-        route: escapePromLabel(route),
-        summary,
+        l: `method="${esc(i > 0 ? k.slice(0, i) : "UNKNOWN")}",route="${esc(i > 0 ? k.slice(i + 1) : k)}"`,
+        v,
       };
     });
-
-    lines.push(
-      "# HELP okf_http_requests_total Total HTTP requests by method, route, and status class.",
-      "# TYPE okf_http_requests_total counter",
-    );
-    for (const { method, route, summary } of routeEntries) {
-      lines.push(
-        `okf_http_requests_total{method="${method}",route="${route}",status_class="2xx"} ${summary.status2xx}`,
-        `okf_http_requests_total{method="${method}",route="${route}",status_class="4xx"} ${summary.status4xx}`,
-        `okf_http_requests_total{method="${method}",route="${route}",status_class="5xx"} ${summary.status5xx}`,
-      );
-    }
-
-    lines.push(
-      "# HELP okf_http_route_count Observed HTTP request count per route.",
-      "# TYPE okf_http_route_count gauge",
-    );
-    for (const { method, route, summary } of routeEntries) {
-      lines.push(
-        `okf_http_route_count{method="${method}",route="${route}"} ${summary.count}`,
-      );
-    }
-
-    lines.push(
-      "# HELP okf_http_route_latency_p50_ms P50 HTTP request latency in milliseconds per route.",
-      "# TYPE okf_http_route_latency_p50_ms gauge",
-    );
-    for (const { method, route, summary } of routeEntries) {
-      lines.push(
-        `okf_http_route_latency_p50_ms{method="${method}",route="${route}"} ${summary.p50Ms}`,
-      );
-    }
-
-    lines.push(
-      "# HELP okf_http_route_latency_p95_ms P95 HTTP request latency in milliseconds per route.",
-      "# TYPE okf_http_route_latency_p95_ms gauge",
-    );
-    for (const { method, route, summary } of routeEntries) {
-      lines.push(
-        `okf_http_route_latency_p95_ms{method="${method}",route="${route}"} ${summary.p95Ms}`,
-      );
-    }
-
-    lines.push(
-      "# HELP okf_compile_jobs_total Total compile jobs by lifecycle status.",
-      "# TYPE okf_compile_jobs_total counter",
-      `okf_compile_jobs_total{status="queued"} ${snap.jobs.queued}`,
-      `okf_compile_jobs_total{status="completed"} ${snap.jobs.completed}`,
-      `okf_compile_jobs_total{status="failed"} ${snap.jobs.failed}`,
-      "# HELP okf_compile_job_latency_p50_ms P50 compile job duration in milliseconds.",
-      "# TYPE okf_compile_job_latency_p50_ms gauge",
-      `okf_compile_job_latency_p50_ms ${snap.jobs.p50Ms}`,
-      "# HELP okf_compile_job_latency_p95_ms P95 compile job duration in milliseconds.",
-      "# TYPE okf_compile_job_latency_p95_ms gauge",
-      `okf_compile_job_latency_p95_ms ${snap.jobs.p95Ms}`,
-    );
-
-    lines.push(
-      "# HELP okf_search_requests_total Total search requests by mode.",
-      "# TYPE okf_search_requests_total counter",
-      `okf_search_requests_total{mode="bm25"} ${snap.search.byMode.bm25}`,
-      `okf_search_requests_total{mode="exact"} ${snap.search.byMode.exact}`,
-      `okf_search_requests_total{mode="hybrid"} ${snap.search.byMode.hybrid}`,
-      "# HELP okf_search_hybrid_used_total Total search requests that used hybrid retrieval.",
-      "# TYPE okf_search_hybrid_used_total counter",
-      `okf_search_hybrid_used_total ${snap.search.hybridUsed}`,
-      "# HELP okf_search_reranked_total Total search requests that ran reranking.",
-      "# TYPE okf_search_reranked_total counter",
-      `okf_search_reranked_total ${snap.search.reranked}`,
-    );
-
-    lines.push(
-      "# HELP okf_usage_tokens_total Total metered tokens by kind.",
-      "# TYPE okf_usage_tokens_total counter",
-    );
-    for (const [kind, total] of Object.entries(snap.tokens)) {
-      lines.push(
-        `okf_usage_tokens_total{kind="${escapePromLabel(kind)}"} ${total}`,
-      );
-    }
-
+    const byKey = (n: string, lbl: string, rec: Record<string, number>) =>
+      Object.entries(rec).map(([k, val]) => `${n}{${lbl}="${esc(k)}"} ${val}`);
+    const values: Array<number | string[]> = [
+      s.uptimeSeconds,
+      rs.flatMap(({ l, v }) =>
+        (["2xx", "4xx", "5xx"] as const).map(
+          (c) =>
+            `okf_http_requests_total{${l},status_class="${c}"} ${v[`status${c}`]}`,
+        ),
+      ),
+      rs.map(({ l, v }) => `okf_http_route_count{${l}} ${v.count}`),
+      rs.map(({ l, v }) => `okf_http_route_latency_p50_ms{${l}} ${v.p50Ms}`),
+      rs.map(({ l, v }) => `okf_http_route_latency_p95_ms{${l}} ${v.p95Ms}`),
+      byKey("okf_compile_jobs_total", "status", {
+        queued: s.jobs.queued,
+        completed: s.jobs.completed,
+        failed: s.jobs.failed,
+      }),
+      s.jobs.p50Ms,
+      s.jobs.p95Ms,
+      byKey("okf_search_requests_total", "mode", s.search.byMode),
+      s.search.graphExpanded,
+      byKey("okf_usage_tokens_total", "kind", s.tokens),
+    ];
+    const lines = PROM_SPECS.flatMap((spec, i) => {
+      const [id, type, help] = spec.split("|");
+      const name = `okf_${id}`;
+      const val = values[i]!;
+      return [
+        `# HELP ${name} ${help}`,
+        `# TYPE ${name} ${type}`,
+        ...(typeof val === "number" ? [`${name} ${val}`] : val),
+      ];
+    });
     return `${lines.join("\n")}\n`;
   }
 
-  startPeriodicFlush(logger: Logger, intervalMs: number): void {
+  startPeriodicFlush(logger: Logger, intervalMs: number) {
     if (intervalMs <= 0 || this.timer) return;
-    this.timer = setInterval(() => {
-      logger.info("metrics_snapshot", { ...this.snapshot() });
-    }, intervalMs);
+    this.timer = setInterval(
+      () => logger.info("metrics_snapshot", { ...this.snapshot() }),
+      intervalMs,
+    );
     this.timer.unref();
   }
 
-  flushAndStop(logger: Logger): void {
+  flushAndStop(logger: Logger) {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -280,37 +190,36 @@ export class MetricsRegistry {
   }
 }
 
-function pushBounded(samples: number[], value: number): void {
-  if (samples.length >= MAX_SAMPLES) {
-    samples.shift();
-  }
+const pushBounded = (samples: number[], value: number) => {
+  if (samples.length >= MAX_SAMPLES) samples.shift();
   samples.push(value);
-}
+};
 
-function percentile(samples: readonly number[], ratio: number): number {
-  if (samples.length === 0) return 0;
+function pct(samples: readonly number[], ratio: number): number {
+  if (!samples.length) return 0;
   const sorted = [...samples].sort((a, b) => a - b);
-  const index = Math.min(
+  const idx = Math.min(
     sorted.length - 1,
     Math.max(0, Math.ceil(sorted.length * ratio) - 1),
   );
-  return Math.round(sorted[index] * 100) / 100;
+  return Math.round(sorted[idx] * 100) / 100;
 }
 
-function escapePromLabel(value: string): string {
-  return value
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', '\\"')
-    .replaceAll("\n", "\\n");
-}
+const esc = (v: string) =>
+  v.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n");
 
-function normalizeRoutePath(pathname: string): string {
-  return pathname
-    .replace(/\/ws_[A-Za-z0-9_-]+/gu, "/:wsId")
+const ROUTE_IDS: Record<string, string> = {
+  ws: ":wsId",
+  kb: ":kbId",
+  src: ":sourceId",
+  job: ":jobId",
+  key: ":keyId",
+  mem: ":memberId",
+};
+const normalizeRoutePath = (p: string) =>
+  p
     .replace(/\/ws-default/gu, "/:wsId")
-    .replace(/\/kb_[A-Za-z0-9_-]+/gu, "/:kbId")
-    .replace(/\/src_[A-Za-z0-9_-]+/gu, "/:sourceId")
-    .replace(/\/job_[A-Za-z0-9_-]+/gu, "/:jobId")
-    .replace(/\/key_[A-Za-z0-9_-]+/gu, "/:keyId")
-    .replace(/\/mem_[A-Za-z0-9_-]+/gu, "/:memberId");
-}
+    .replace(
+      /\/(ws|kb|src|job|key|mem)_[A-Za-z0-9_-]+/gu,
+      (_, k: string) => `/${ROUTE_IDS[k]}`,
+    );

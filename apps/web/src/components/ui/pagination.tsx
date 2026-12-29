@@ -11,118 +11,76 @@ import type * as React from "react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-type PaginationProps = Omit<
-  React.ComponentProps<typeof UiPagination>,
+type P<T extends React.ElementType> = Omit<
+  React.ComponentProps<T>,
   "className"
-> & {
-  className?: string;
-};
+> & { className?: string };
 
-function Pagination({ className, ...props }: PaginationProps) {
-  return (
-    <UiPagination className={cn("flex items-center", className)} {...props} />
-  );
-}
+export const PaginationItem = UiPaginationItem;
 
-type PaginationListProps = Omit<
-  React.ComponentProps<typeof UiPaginationList>,
-  "className"
-> & {
-  className?: string;
-};
+export const Pagination = ({ className, ...props }: P<typeof UiPagination>) => (
+  <UiPagination className={cn("flex items-center", className)} {...props} />
+);
 
-function PaginationList({ className, ...props }: PaginationListProps) {
-  return (
-    <UiPaginationList
-      className={cn("m-0 flex list-none items-center gap-1 p-0", className)}
-      {...props}
-    />
-  );
-}
+export const PaginationList = ({
+  className,
+  ...props
+}: P<typeof UiPaginationList>) => (
+  <UiPaginationList
+    className={cn("m-0 flex list-none items-center gap-1 p-0", className)}
+    {...props}
+  />
+);
 
-type PaginationPreviousProps = Omit<
-  React.ComponentProps<typeof UiPaginationPrevious>,
-  "className"
-> & {
-  className?: string;
-};
+export const PaginationPrevious = ({
+  className,
+  ...props
+}: P<typeof UiPaginationPrevious>) => (
+  <UiPaginationPrevious
+    className={cn(
+      buttonVariants({ variant: "outline", size: "xs" }),
+      className,
+    )}
+    {...props}
+  />
+);
 
-function PaginationPrevious({ className, ...props }: PaginationPreviousProps) {
-  return (
-    <UiPaginationPrevious
-      className={cn(
-        buttonVariants({ variant: "outline", size: "xs" }),
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+export const PaginationNext = ({
+  className,
+  ...props
+}: P<typeof UiPaginationNext>) => (
+  <UiPaginationNext
+    className={cn(
+      buttonVariants({ variant: "outline", size: "xs" }),
+      className,
+    )}
+    {...props}
+  />
+);
 
-type PaginationNextProps = Omit<
-  React.ComponentProps<typeof UiPaginationNext>,
-  "className"
-> & {
-  className?: string;
-};
+export const PaginationLink = ({
+  className,
+  ...props
+}: P<typeof UiPaginationLink>) => (
+  <UiPaginationLink
+    className={cn(
+      buttonVariants({ variant: "ghost", size: "xs" }),
+      "min-w-7 font-mono tabular-nums data-current:border data-current:border-primary/30 data-current:bg-accent data-current:font-semibold data-current:text-accent-foreground",
+      className,
+    )}
+    {...props}
+  />
+);
 
-function PaginationNext({ className, ...props }: PaginationNextProps) {
-  return (
-    <UiPaginationNext
-      className={cn(
-        buttonVariants({ variant: "outline", size: "xs" }),
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-type PaginationLinkProps = Omit<
-  React.ComponentProps<typeof UiPaginationLink>,
-  "className"
-> & {
-  className?: string;
-};
-
-function PaginationLink({ className, ...props }: PaginationLinkProps) {
-  return (
-    <UiPaginationLink
-      className={cn(
-        buttonVariants({ variant: "ghost", size: "xs" }),
-        "min-w-7 font-mono tabular-nums data-current:border data-current:border-primary/30 data-current:bg-accent data-current:font-semibold data-current:text-accent-foreground",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-type PaginationEllipsisProps = Omit<
-  React.ComponentProps<typeof UiPaginationEllipsis>,
-  "className"
-> & {
-  className?: string;
-};
-
-function PaginationEllipsis({ className, ...props }: PaginationEllipsisProps) {
-  return (
-    <UiPaginationEllipsis
-      className={cn(
-        "inline-flex h-7 w-7 items-center justify-center text-xs text-muted-foreground",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export {
-  Pagination,
-  PaginationEllipsis,
-  PaginationLink,
-  PaginationList,
-  PaginationNext,
-  PaginationPrevious,
-  UiPaginationItem as PaginationItem,
-};
+export const PaginationEllipsis = ({
+  className,
+  ...props
+}: P<typeof UiPaginationEllipsis>) => (
+  <UiPaginationEllipsis
+    className={cn(
+      "inline-flex h-7 w-7 items-center justify-center text-xs text-muted-foreground",
+      className,
+    )}
+    {...props}
+  />
+);

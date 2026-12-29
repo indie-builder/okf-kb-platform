@@ -19,29 +19,18 @@ import {
   useState,
 } from "react";
 
-interface ChainOfThoughtContextValue {
+const ChainOfThoughtContext = createContext<{
   isOpen: boolean;
   setIsOpen: (open: boolean) => void;
-}
-
-const ChainOfThoughtContext = createContext<ChainOfThoughtContextValue | null>(
-  null,
-);
+} | null>(null);
 
 const useChainOfThought = () => {
-  const context = useContext(ChainOfThoughtContext);
-  if (!context) {
+  const ctx = useContext(ChainOfThoughtContext);
+  if (!ctx)
     throw new Error(
       "ChainOfThought components must be used within ChainOfThought",
     );
-  }
-  return context;
-};
-
-export type ChainOfThoughtProps = ComponentProps<"div"> & {
-  open?: boolean;
-  defaultOpen?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  return ctx;
 };
 
 export const ChainOfThought = memo(
@@ -52,27 +41,24 @@ export const ChainOfThought = memo(
     onOpenChange,
     children,
     ...props
-  }: ChainOfThoughtProps) => {
+  }: ComponentProps<"div"> & {
+    open?: boolean;
+    defaultOpen?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }) => {
     const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
     const isControlled = open !== undefined;
     const isOpen = isControlled ? open : uncontrolledOpen;
     const setIsOpen = useCallback(
-      (nextOpen: boolean) => {
-        if (!isControlled) {
-          setUncontrolledOpen(nextOpen);
-        }
-        onOpenChange?.(nextOpen);
+      (next: boolean) => {
+        if (!isControlled) setUncontrolledOpen(next);
+        onOpenChange?.(next);
       },
       [isControlled, onOpenChange],
     );
-
-    const chainOfThoughtContext = useMemo(
-      () => ({ isOpen, setIsOpen }),
-      [isOpen, setIsOpen],
-    );
-
+    const value = useMemo(() => ({ isOpen, setIsOpen }), [isOpen, setIsOpen]);
     return (
-      <ChainOfThoughtContext.Provider value={chainOfThoughtContext}>
+      <ChainOfThoughtContext.Provider value={value}>
         <div className={cn("not-prose w-full space-y-4", className)} {...props}>
           {children}
         </div>
@@ -81,20 +67,21 @@ export const ChainOfThought = memo(
   },
 );
 
-export type ChainOfThoughtHeaderProps = Omit<
-  ComponentProps<typeof CollapsibleTrigger>,
-  "children" | "className"
-> & {
-  className?: string;
-  children?: ReactNode;
-};
-
 export const ChainOfThoughtHeader = memo(
-  ({ className, children, ...props }: ChainOfThoughtHeaderProps) => {
+  ({
+    className,
+    children,
+    ...props
+  }: Omit<
+    ComponentProps<typeof CollapsibleTrigger>,
+    "children" | "className"
+  > & {
+    className?: string;
+    children?: ReactNode;
+  }) => {
     const { isOpen, setIsOpen } = useChainOfThought();
-
     return (
-      <Collapsible onOpenChange={(next) => setIsOpen(next)} open={isOpen}>
+      <Collapsible onOpenChange={setIsOpen} open={isOpen}>
         <CollapsibleTrigger
           className={cn(
             "flex w-full items-center gap-2 text-muted-foreground text-sm transition-colors hover:text-foreground",
@@ -118,14 +105,7 @@ export const ChainOfThoughtHeader = memo(
   },
 );
 
-export type ChainOfThoughtStepProps = ComponentProps<"div"> & {
-  icon?: LucideIcon;
-  label: ReactNode;
-  description?: ReactNode;
-  status?: "complete" | "active" | "pending";
-};
-
-const stepStatusStyles = {
+const STEP_STYLES = {
   active: "text-foreground",
   complete: "text-muted-foreground",
   pending: "text-muted-foreground/50",
@@ -140,12 +120,16 @@ export const ChainOfThoughtStep = memo(
     status = "complete",
     children,
     ...props
-  }: ChainOfThoughtStepProps) => (
+  }: ComponentProps<"div"> & {
+    icon?: LucideIcon;
+    label: ReactNode;
+    description?: ReactNode;
+    status?: "complete" | "active" | "pending";
+  }) => (
     <div
       className={cn(
-        "flex gap-2 text-sm",
-        stepStatusStyles[status],
-        "fade-in-0 slide-in-from-top-2 animate-in",
+        "flex gap-2 text-sm fade-in-0 slide-in-from-top-2 animate-in",
+        STEP_STYLES[status],
         className,
       )}
       {...props}
@@ -165,10 +149,8 @@ export const ChainOfThoughtStep = memo(
   ),
 );
 
-export type ChainOfThoughtSearchResultsProps = ComponentProps<"div">;
-
 export const ChainOfThoughtSearchResults = memo(
-  ({ className, ...props }: ChainOfThoughtSearchResultsProps) => (
+  ({ className, ...props }: ComponentProps<"div">) => (
     <div
       className={cn("flex flex-wrap items-center gap-2", className)}
       {...props}
@@ -176,37 +158,30 @@ export const ChainOfThoughtSearchResults = memo(
   ),
 );
 
-export type ChainOfThoughtSearchResultProps = ComponentProps<typeof Badge>;
-
 export const ChainOfThoughtSearchResult = memo(
-  ({ className, children, ...props }: ChainOfThoughtSearchResultProps) => (
+  ({ className, ...props }: ComponentProps<typeof Badge>) => (
     <Badge
       className={cn("gap-1 px-2 py-0.5 font-normal text-xs", className)}
       variant="secondary"
       {...props}
-    >
-      {children}
-    </Badge>
+    />
   ),
 );
 
-export type ChainOfThoughtContentProps = Omit<
-  ComponentProps<typeof CollapsibleContent>,
-  "className"
-> & {
-  className?: string;
-};
-
 export const ChainOfThoughtContent = memo(
-  ({ className, children, ...props }: ChainOfThoughtContentProps) => {
+  ({
+    className,
+    children,
+    ...props
+  }: Omit<ComponentProps<typeof CollapsibleContent>, "className"> & {
+    className?: string;
+  }) => {
     const { isOpen } = useChainOfThought();
-
     return (
       <Collapsible open={isOpen}>
         <CollapsibleContent
           className={cn(
-            "mt-2 space-y-3",
-            "data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 text-popover-foreground outline-none data-[closed]:animate-out data-[open]:animate-in",
+            "mt-2 space-y-3 data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 text-popover-foreground outline-none data-[closed]:animate-out data-[open]:animate-in",
             className,
           )}
           {...props}
@@ -218,25 +193,9 @@ export const ChainOfThoughtContent = memo(
   },
 );
 
-export type ChainOfThoughtImageProps = ComponentProps<"div"> & {
-  caption?: string;
-};
-
-export const ChainOfThoughtImage = memo(
-  ({ className, children, caption, ...props }: ChainOfThoughtImageProps) => (
-    <div className={cn("mt-2 space-y-2", className)} {...props}>
-      <div className="relative flex max-h-[22rem] items-center justify-center overflow-hidden rounded-lg bg-muted p-3">
-        {children}
-      </div>
-      {caption && <p className="text-muted-foreground text-xs">{caption}</p>}
-    </div>
-  ),
-);
-
 ChainOfThought.displayName = "ChainOfThought";
 ChainOfThoughtHeader.displayName = "ChainOfThoughtHeader";
 ChainOfThoughtStep.displayName = "ChainOfThoughtStep";
 ChainOfThoughtSearchResults.displayName = "ChainOfThoughtSearchResults";
 ChainOfThoughtSearchResult.displayName = "ChainOfThoughtSearchResult";
 ChainOfThoughtContent.displayName = "ChainOfThoughtContent";
-ChainOfThoughtImage.displayName = "ChainOfThoughtImage";
