@@ -191,6 +191,30 @@ function ScopePicker(p: {
   onCreate?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const byId = useMemo(
+    () => new Map(p.items.map((it) => [it.id, it])),
+    [p.items],
+  );
+  const commandData = useMemo<C.CommandData>(
+    () =>
+      p.items.length
+        ? [
+            {
+              type: "group",
+              label: p.heading,
+              items: p.items.map((it) => {
+                const detail = it.role ? ROLES[it.role] : it.category;
+                return {
+                  value: it.id,
+                  label: it.label,
+                  keywords: [it.id, it.label, ...(detail ? [detail] : [])],
+                };
+              }),
+            },
+          ]
+        : [],
+    [p.heading, p.items],
+  );
   return (
     <P.Popover open={open} onOpenChange={setOpen}>
       {p.trigger}
@@ -198,47 +222,84 @@ function ScopePicker(p: {
         align="start"
         side={p.compact ? "right" : "bottom"}
         className="w-[min(320px,90vw)] gap-0 overflow-hidden p-0"
+        onKeyDownCapture={(e) => {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+          }
+        }}
       >
         <P.PopoverTitle className="sr-only">{p.heading}</P.PopoverTitle>
-        <C.Command label={p.heading} className="h-auto">
+        <C.Command
+          className="h-auto"
+          items={commandData}
+          onAction={(value) => {
+            const it = byId.get(value);
+            if (!it) return;
+            setOpen(false);
+            it.onSelect();
+          }}
+        >
           <C.CommandInput
             autoFocus
             placeholder={`搜索${p.kind}`}
             aria-label={`搜索${p.kind}`}
           />
+          <C.CommandEmpty>没有匹配的{p.kind}</C.CommandEmpty>
           <C.CommandList className="max-h-[min(48vh,360px)]">
-            <C.CommandEmpty>没有匹配的{p.kind}</C.CommandEmpty>
-            <C.CommandGroup heading={p.heading}>
-              {p.items.map((it) => {
-                const detail = it.role ? ROLES[it.role] : it.category;
+            {(state) =>
+              state.items.map((entry) => {
+                if (
+                  typeof entry === "string" ||
+                  !("type" in entry) ||
+                  entry.type !== "group"
+                )
+                  return null;
                 return (
-                  <C.CommandItem
-                    key={it.id}
-                    value={it.id}
-                    keywords={[it.label, detail ?? ""]}
-                    className={cn(
-                      "cursor-pointer gap-2 rounded-md px-2.5 py-2 text-[13px] data-[selected=true]:bg-gray-100 data-[selected=true]:text-gray-950",
-                      it.active && "font-medium text-blue-700",
-                    )}
-                    onSelect={() => {
-                      setOpen(false);
-                      it.onSelect();
-                    }}
+                  <C.CommandGroup
+                    key={entry.label ?? p.heading}
+                    heading={entry.label}
                   >
-                    {it.lead}
-                    <span className="min-w-0 flex-1 truncate" title={it.label}>
-                      {it.label}
-                    </span>
-                    {detail && (
-                      <span className="shrink-0 text-xs text-gray-500">
-                        {detail}
-                      </span>
-                    )}
-                    {it.active && ico(L.Check, 14, "text-blue-600")}
-                  </C.CommandItem>
+                    {entry.items.map((raw) => {
+                      const cmd =
+                        typeof raw === "string"
+                          ? { value: raw, label: raw }
+                          : raw;
+                      const it = byId.get(cmd.value);
+                      if (!it) return null;
+                      const detail = it.role ? ROLES[it.role] : it.category;
+                      return (
+                        <C.CommandItem
+                          key={cmd.value}
+                          value={cmd.value}
+                          label={cmd.label}
+                          keywords={cmd.keywords}
+                          className={cn(
+                            "cursor-pointer gap-2 rounded-md px-2.5 py-2 text-[13px] data-highlighted:bg-gray-100 data-highlighted:text-gray-950",
+                            it.active && "font-medium text-blue-700",
+                          )}
+                        >
+                          {it.lead}
+                          <span
+                            className="min-w-0 flex-1 truncate"
+                            title={it.label}
+                          >
+                            {it.label}
+                          </span>
+                          {detail && (
+                            <span className="shrink-0 text-xs text-gray-500">
+                              {detail}
+                            </span>
+                          )}
+                          {it.active && ico(L.Check, 14, "text-blue-600")}
+                        </C.CommandItem>
+                      );
+                    })}
+                  </C.CommandGroup>
                 );
-              })}
-            </C.CommandGroup>
+              })
+            }
           </C.CommandList>
         </C.Command>
         {p.onCreate && (

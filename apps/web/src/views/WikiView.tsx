@@ -123,6 +123,7 @@ const isGuide = (path: string) =>
   path === "quickstart.md" ||
   path === "index.md";
 const COMMIT_PRESETS = ["更新文档内容", "补充架构说明", "修正细节错误"];
+const EMPTY_TOC: md.MarkdownTocItem[] = [];
 const STATUS_MAP: Record<string, string> = {
   draft: "草稿",
   deprecated: "已废弃",
@@ -820,9 +821,34 @@ export function WikiView({
     curIdx >= 0 && curIdx < orderedPages.length - 1
       ? orderedPages[curIdx + 1]
       : null;
+  const tocPath = pg && !auxiliary ? pg.path : "";
+  const tocPathRef = useRef(tocPath);
+  tocPathRef.current = tocPath;
+  const [tocState, setTocState] = useState<{
+    path: string;
+    items: md.MarkdownTocItem[];
+  }>({ path: "", items: EMPTY_TOC });
   const tocItems = useMemo(
-    () => (pg ? md.extractMarkdownToc(pg.markdown) : []),
-    [pg],
+    () => (tocPath && tocState.path === tocPath ? tocState.items : EMPTY_TOC),
+    [tocPath, tocState],
+  );
+  const handleHeadingsChange = useCallback(
+    (items: md.MarkdownTocItem[]) => {
+      if (!tocPath || tocPathRef.current !== tocPath) return;
+      setTocState((prev) =>
+        prev.path === tocPath &&
+        prev.items.length === items.length &&
+        prev.items.every(
+          (item, i) =>
+            item.depth === items[i].depth &&
+            item.text === items[i].text &&
+            item.slug === items[i].slug,
+        )
+          ? prev
+          : { path: tocPath, items },
+      );
+    },
+    [tocPath],
   );
   const hideDupDesc = pg
     ? isDescDupInBody(pg.markdown, pg.title, pg.description)
@@ -863,11 +889,13 @@ export function WikiView({
       if (raf === null) raf = window.requestAnimationFrame(update);
     };
     const init = getEls();
+    const targetSlug = s.scrollTarget
+      ? (tocItems.find((i) => i.slug === s.scrollTarget)?.slug ??
+        tocItems.find((i) => i.slug === md.slugifyHeading(s.scrollTarget ?? ""))
+          ?.slug)
+      : undefined;
     set({
-      spy:
-        s.scrollTarget && tocItems.some((i) => i.slug === s.scrollTarget)
-          ? s.scrollTarget
-          : (init[0]?.id ?? tocItems[0]?.slug),
+      spy: targetSlug ?? init[0]?.id ?? tocItems[0]?.slug,
     });
     schedule();
     root.addEventListener("scroll", schedule, { passive: true });
@@ -2032,6 +2060,7 @@ export function WikiView({
               sources={pg.sources}
               onOpenSource={openEvidence}
               onNavigateWiki={nav}
+              onHeadingsChange={handleHeadingsChange}
             />
             {(prevPage || nextPage) && (
               <nav
@@ -2226,7 +2255,10 @@ export function WikiView({
               {editorArea("p-4")}
             </div>
           </Resiz.ResizablePanel>
-          <Resiz.ResizableHandle withHandle />
+          <Resiz.ResizableHandle
+            withHandle
+            aria-label="调整源码与预览面板宽度"
+          />
           <Resiz.ResizablePanel
             id="wiki-editor-preview"
             defaultSize="50%"
@@ -2652,7 +2684,7 @@ export function WikiView({
                   </Resiz.ResizablePanel>
                   {inlineInspector && s.inspector && (
                     <>
-                      <Resiz.ResizableHandle />
+                      <Resiz.ResizableHandle aria-label="调整正文与侧边检查器宽度" />
                       <Resiz.ResizablePanel
                         id="wiki-inspector"
                         defaultSize="284px"

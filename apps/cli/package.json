@@ -11,19 +11,19 @@
   "scripts": {
     "build": "tsc -b && chmod +x dist/index.js",
     "build:bin": "bun compile ./src/index.ts --outfile ./dist/okfkb",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check --no-script",
     "start": "bun ./dist/index.js",
     "dev": "bun run ./src/index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
-    "@modelcontextprotocol/server": "^2.6.0",
+    "@modelcontextprotocol/server": "catalog:",
     "@okf-kb/okf-core": "workspace:*",
     "@okf-kb/shared": "workspace:*",
-    "zod": "^4.6.7"
+    "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "typescript": "^7.1.2"
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
   }
 }

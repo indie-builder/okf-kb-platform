@@ -11,6 +11,7 @@ import { useState } from "react";
 import * as C from "@/components/ui/command";
 import * as D from "@/components/ui/dialog";
 import type { AppRoute } from "@/lib/router";
+import { cn } from "@/lib/utils";
 import { matchesKb, useWorkspaceSearch } from "@/lib/workspace-search";
 import type { ApiConfig, KnowledgeBase, Workspace } from "@/types";
 import { highlight } from "@/utils/search-text";
@@ -29,10 +30,16 @@ export function WorkspaceFinder({
   onClose: () => void;
 }) {
   const [text, setText] = useState("");
-  const query = text.trim();
+  const [committedText, setCommittedText] = useState("");
+  const query = committedText.trim();
   const wsId = workspace.id;
   const { search, retry } = useWorkspaceSearch(config, wsId, query);
   const matches = kbs.filter((kb) => matchesKb(kb, query));
+  const loading = Boolean(query && !search);
+  const failed = Boolean(query && search?.error);
+  const hits = query ? (search?.hits ?? []) : [];
+  const hasResults = matches.length > 0 || hits.length > 0;
+  const status = loading ? "loading" : failed ? "error" : "idle";
   const open = (route: AppRoute) => {
     onClose();
     navigate(route);
@@ -42,6 +49,13 @@ export function WorkspaceFinder({
       <D.DialogBackdrop instant />
       <D.DialogContent
         instant
+        onKeyDownCapture={(e) => {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            onClose();
+          }
+        }}
         className="top-[min(14dvh,132px)] max-h-[78dvh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-xl p-0 max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0"
       >
         <D.DialogTitle className="sr-only">快速查找</D.DialogTitle>
@@ -49,14 +63,17 @@ export function WorkspaceFinder({
           搜索当前工作区的知识库、常见问题和文档章节
         </D.DialogDescription>
         <C.Command
-          label="快速查找"
-          shouldFilter={false}
+          query={text}
+          onQueryChange={(next, details) => {
+            setText(next);
+            if (!details.composing) setCommittedText(next);
+          }}
+          filter={false}
+          status={status}
           className="h-auto min-h-0 [&_[data-slot=command-input-wrapper]]:h-14 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]]:gap-3 [&_[data-slot=command-input-wrapper]]:px-4 [&_[data-slot=command-input-wrapper]]:pr-14"
         >
           <C.CommandInput
             autoFocus
-            value={text}
-            onValueChange={setText}
             aria-label="输入知识库名称或文档关键词"
             placeholder="输入知识库名称或文档关键词"
             className="min-w-0 text-[15px]"
@@ -67,13 +84,14 @@ export function WorkspaceFinder({
           >
             <X size={17} aria-hidden />
           </D.DialogClose>
-          <C.CommandList className="min-h-0 max-h-[min(58dvh,480px)] px-1.5 py-1">
+          <C.CommandList className="min-h-0 max-h-[min(58dvh,480px)] px-1.5 py-1 empty:p-0">
             {matches.length > 0 && (
               <C.CommandGroup heading="知识库">
                 {matches.map((kb) => (
                   <C.CommandItem
                     key={kb.id}
-                    value={kb.id}
+                    value={`kb:${kb.id}`}
+                    label={kb.name}
                     className="cursor-pointer gap-3 rounded-lg px-3 py-2.5"
                     onSelect={() =>
                       open({ section: "kb", wsId, kbId: kb.id, kbView: "wiki" })
@@ -90,34 +108,28 @@ export function WorkspaceFinder({
                 ))}
               </C.CommandGroup>
             )}
-            {query && !search && (
-              <div
-                role="status"
-                className="px-4 py-4 text-[13px] text-muted-foreground"
-              >
-                正在检索文档…
-              </div>
-            )}
-            {query && search?.error && (
+            {failed && (
               <C.CommandItem
                 value="retry"
+                label="文档检索失败，点击重试"
                 className="cursor-pointer p-3 text-[13px]"
-                onSelect={retry}
+                onSelect={() => retry()}
               >
                 <RefreshCw aria-hidden />
                 文档检索失败，点击重试
               </C.CommandItem>
             )}
-            {query && !!search?.hits.length && (
+            {hits.length > 0 && (
               <C.CommandGroup heading="文档与常见问题">
-                {search.hits.map((hit) => {
+                {hits.map((hit) => {
                   const faq = hit.page.startsWith("faq/");
                   const Icon = faq ? MessageCircleQuestion : FileText;
                   const key = [hit.kbId, hit.page, hit.section].join("/");
                   return (
                     <C.CommandItem
                       key={key}
-                      value={key}
+                      value={`hit:${key}`}
+                      label={hit.title}
                       className="cursor-pointer gap-3 rounded-lg px-3 py-2.5"
                       onSelect={() =>
                         open(
@@ -162,22 +174,11 @@ export function WorkspaceFinder({
                 })}
               </C.CommandGroup>
             )}
-            {query &&
-              search &&
-              !search.error &&
-              !matches.length &&
-              !search.hits.length && (
-                <p
-                  className="px-4 py-8 text-center text-sm text-[#5F6B7B]"
-                  role="status"
-                >
-                  没有匹配结果，试试更短的关键词。
-                </p>
-              )}
-            {query && (matches.length > 0 || !!search?.hits.length) && (
+            {query && hasResults && (
               <C.CommandItem
                 className="cursor-pointer p-3 text-[13px] text-[#1B5FD6]"
                 value="all"
+                label="在工作区查看全部结果"
                 onSelect={() =>
                   open({ section: "kbs", wsId, searchQuery: query })
                 }
@@ -186,12 +187,24 @@ export function WorkspaceFinder({
                 在工作区查看全部结果
               </C.CommandItem>
             )}
-            {!query && !kbs.length && (
-              <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-                此工作区还没有知识库
-              </p>
-            )}
           </C.CommandList>
+          <C.CommandStatus className="hidden data-loading:block">
+            {(state) => (state.loading ? "正在检索文档…" : null)}
+          </C.CommandStatus>
+          <C.CommandEmpty
+            className={cn(
+              "px-4 py-8 text-center text-sm data-loading:hidden",
+              query ? "text-[#5F6B7B]" : "text-muted-foreground",
+            )}
+          >
+            {(state) =>
+              state.loading
+                ? null
+                : query
+                  ? "没有匹配结果，试试更短的关键词。"
+                  : "此工作区还没有知识库"
+            }
+          </C.CommandEmpty>
         </C.Command>
         <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border bg-[#FAFBFC] px-4 py-2.5 text-xs text-[#59667A]">
           <span className="truncate">范围 · {workspace.name}</span>

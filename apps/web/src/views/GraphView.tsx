@@ -3970,7 +3970,7 @@ export function GraphView(p: GraphViewProps) {
             </R.ResizablePanel>
             {showDesktopRight && desktopRightPanel && (
               <>
-                <R.ResizableHandle />
+                <R.ResizableHandle aria-label="调整图谱与右侧面板宽度" />
                 <R.ResizablePanel
                   id="graph-inspector"
                   defaultSize={

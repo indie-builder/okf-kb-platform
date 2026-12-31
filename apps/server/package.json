@@ -10,21 +10,21 @@
     "db:generate": "drizzle-kit generate",
     "db:studio": "bun --env-file=../../.env --env-file=../../.env.local run drizzle-kit studio",
     "build": "tsc -b",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "^2.6.0",
+    "@modelcontextprotocol/server": "catalog:",
     "@okf-kb/agent-runtime": "workspace:*",
     "@okf-kb/okf-core": "workspace:*",
     "@okf-kb/shared": "workspace:*",
-    "ai": "^7.1.21",
+    "ai": "catalog:",
     "drizzle-orm": "^0.45.4",
     "hono": "5.0.6",
-    "zod": "^4.6.7"
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
-    "@types/node": "^24.0.0",
+    "@types/node": "catalog:",
     "drizzle-kit": "^0.31.11"
   }
 }

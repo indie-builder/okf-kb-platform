@@ -1,4 +1,5 @@
 import { useChat } from "@ai-sdk/react";
+import { resizableStorageKey } from "@ui-sdk/core/resizable";
 import { DefaultChatTransport } from "ai";
 import {
   ArrowUp,
@@ -18,7 +19,6 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useDefaultLayout, usePanelRef } from "react-resizable-panels";
 import * as api from "@/api";
 import * as Conv from "@/components/ai-elements/conversation";
 import * as PI from "@/components/ai-elements/prompt-input";
@@ -74,7 +74,6 @@ type InnerProps = Omit<
 > & { wsId: string; canShare: boolean; canCreateKb: boolean };
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
-const PANEL_IDS = ["qa-sessions", "qa-main"];
 const S = {
   input:
     "[&_[data-slot=input-group]]:rounded-[12px] [&_[data-slot=input-group]]:border-[#D1D5DB] [&_[data-slot=input-group]]:bg-white [&_[data-slot=input-group]]:shadow-sm [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-150 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[inset_0_0_0_1px_#3782FF]",
@@ -137,6 +136,74 @@ const STRAT_DEFS = [
     false,
   ],
 ] as const;
+
+const QA_LAYOUT_ID = "okf_kb_qa_layout_v3";
+const LEGACY_LAYOUT_FLAT_KEY =
+  "react-resizable-panels:okf_kb_qa_layout_v2:qa-sessions:qa-main";
+const LEGACY_LAYOUT_KEYS = [
+  LEGACY_LAYOUT_FLAT_KEY,
+  "react-resizable-panels:okf_kb_qa_layout_v2",
+] as const;
+
+const migrateLegacyQaLayout = () => {
+  if (typeof window === "undefined") return;
+  try {
+    const targetKey = resizableStorageKey(QA_LAYOUT_ID);
+    if (window.localStorage.getItem(targetKey)) return;
+    const pair = LEGACY_LAYOUT_KEYS.reduce<[number, number] | null>(
+      (found, key) => {
+        if (found) return found;
+        const raw = window.localStorage.getItem(key);
+        if (!raw) return null;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return null;
+          }
+          const rec = parsed as Record<string, unknown>;
+          let sidebar: unknown;
+          let main: unknown;
+          if (key === LEGACY_LAYOUT_FLAT_KEY) {
+            sidebar = rec["qa-sessions"];
+            main = rec["qa-main"];
+          } else {
+            const entry = rec["qa-main,qa-sessions"];
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+              return null;
+            }
+            const layout = (entry as Record<string, unknown>).layout;
+            if (!Array.isArray(layout) || layout.length !== 2) return null;
+            sidebar = layout[0];
+            main = layout[1];
+          }
+          return typeof sidebar === "number" &&
+            typeof main === "number" &&
+            Number.isFinite(sidebar) &&
+            Number.isFinite(main) &&
+            sidebar >= 0 &&
+            sidebar <= 100 &&
+            main > 0 &&
+            main <= 100 &&
+            sidebar + main >= 98 &&
+            sidebar + main <= 102
+            ? [sidebar, main]
+            : null;
+        } catch {
+          return null;
+        }
+      },
+      null,
+    );
+    if (pair) {
+      window.localStorage.setItem(
+        targetKey,
+        JSON.stringify({ "qa-sessions,qa-main": pair }),
+      );
+    }
+  } catch {
+    return;
+  }
+};
 
 const getViewport = (): ViewportMode =>
   typeof window === "undefined" || window.innerWidth >= 1280
@@ -250,7 +317,10 @@ function QaWorkbenchInner(p: InnerProps) {
   const patchSession = (id: string, u: Partial<T.ChatSession>) =>
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, ...u } : s)));
 
-  const sidebarRef = usePanelRef();
+  const [sidebarController] = useState(() => {
+    migrateLegacyQaLayout();
+    return R.createResizableController();
+  });
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingParentRef = useRef<string | null | undefined>(undefined);
   const skipDetailRef = useRef(false);
@@ -259,10 +329,14 @@ function QaWorkbenchInner(p: InnerProps) {
   const detailRequest = useRef(0);
   const keyFnRef = useRef<(e: KeyboardEvent) => void>(() => {});
 
-  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
-    id: "okf_kb_qa_layout_v2",
-    panelIds: PANEL_IDS,
-  });
+  const syncSidebarCollapsed = useCallback(() => {
+    const collapsed = sidebarController.isCollapsed("qa-sessions");
+    setUi((s) => (s.collapsed === collapsed ? s : { ...s, collapsed }));
+  }, [sidebarController]);
+
+  useEffect(() => {
+    if (viewport !== "mobile") syncSidebarCollapsed();
+  }, [viewport, syncSidebarCollapsed]);
   const syncRoute = useCallback(
     (kbId: string | undefined, sid: string | undefined, replace = false) =>
       onSyncChatRoute?.({ kbId, sessionId: sid }, replace),
@@ -616,6 +690,7 @@ function QaWorkbenchInner(p: InnerProps) {
       e.preventDefault();
       textareaRef.current?.focus();
     } else if (e.key === "Escape") {
+      if (e.isComposing || e.defaultPrevented) return;
       if (ui.mention) patchUi({ mention: false });
       else if (isBusy) void stop();
       else if (ui.inspector) patchUi({ inspector: false });
@@ -800,12 +875,12 @@ function QaWorkbenchInner(p: InnerProps) {
     }, "吊销分享链接失败");
 
   const onToggleSidebar = () => {
-    const panel = sidebarRef.current;
-    if (!panel) return;
-    const c = panel.isCollapsed();
-    if (c) panel.expand();
-    else panel.collapse();
-    patchUi({ collapsed: !c });
+    if (sidebarController.isCollapsed("qa-sessions")) {
+      sidebarController.expand("qa-sessions");
+    } else {
+      sidebarController.collapse("qa-sessions");
+    }
+    syncSidebarCollapsed();
   };
 
   const {
@@ -1342,23 +1417,29 @@ function QaWorkbenchInner(p: InnerProps) {
             <>
               <R.ResizablePanelGroup
                 orientation="horizontal"
-                defaultLayout={defaultLayout}
-                onLayoutChanged={onLayoutChanged}
+                autoSaveId={QA_LAYOUT_ID}
+                controller={sidebarController}
+                onLayoutChange={(nextLayout) => {
+                  if (nextLayout.length === 0) return;
+                  const collapsed = (nextLayout[0] ?? 0) <= 0.5;
+                  setUi((s) =>
+                    s.collapsed === collapsed ? s : { ...s, collapsed },
+                  );
+                }}
                 className="min-w-0 flex-1"
               >
                 <R.ResizablePanel
                   id="qa-sessions"
-                  panelRef={sidebarRef}
                   defaultSize="248px"
                   minSize="210px"
                   maxSize="320px"
                   collapsible
                   collapsedSize="0px"
-                  onResize={(sz) => patchUi({ collapsed: sz.inPixels <= 1 })}
                 >
                   {sidebarNode}
                 </R.ResizablePanel>
                 <R.ResizableHandle
+                  aria-label="调整会话列表宽度"
                   className={cn(ui.collapsed && "w-0 bg-transparent")}
                 />
                 <R.ResizablePanel id="qa-main" minSize="400px">

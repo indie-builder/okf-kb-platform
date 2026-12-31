@@ -20,6 +20,6 @@
     "typecheck": "bun check --no-script"
   },
   "dependencies": {
-    "zod": "^4.6.7"
+    "zod": "catalog:"
   }
 }

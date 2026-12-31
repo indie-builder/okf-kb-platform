@@ -1,5 +1,10 @@
 "use client";
 
+import {
+  code as streamdownCode,
+  type HighlightOptions,
+  type HighlightResult,
+} from "@streamdown/code";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { CheckIcon, CopyIcon } from "lucide-react";
@@ -9,31 +14,22 @@ import {
   memo,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import type {
-  BundledLanguage,
-  BundledTheme,
-  HighlighterGeneric,
-  ThemedToken,
-} from "shiki";
-import { createHighlighter } from "shiki";
+
+type CodeLanguage = HighlightOptions["language"];
+type CodeToken = HighlightResult["tokens"][number][number];
 
 interface TokenizedCode {
-  tokens: ThemedToken[][];
+  tokens: CodeToken[][];
   fg: string;
   bg: string;
 }
 
 const CodeBlockContext = createContext({ code: "" });
-const hlCache = new Map<
-  string,
-  Promise<HighlighterGeneric<BundledLanguage, BundledTheme>>
->();
-const tokCache = new Map<string, TokenizedCode>();
-const subs = new Map<string, Set<(r: TokenizedCode) => void>>();
 
 const LINE_NUM_CLS =
   "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-8 before:mr-4 before:text-right before:text-muted-foreground/50 before:font-mono before:select-none";
@@ -43,53 +39,10 @@ const rawTokens = (code: string): TokenizedCode => ({
   fg: "inherit",
   tokens: code
     .split("\n")
-    .map((l) =>
-      l === "" ? [] : [{ color: "inherit", content: l } as ThemedToken],
+    .map((line) =>
+      line === "" ? [] : [{ color: "inherit", content: line, offset: 0 }],
     ),
 });
-
-export const highlightCode = (
-  code: string,
-  language: BundledLanguage,
-  cb?: (r: TokenizedCode) => void,
-): TokenizedCode | null => {
-  const key = `${language}:${code.length}:${code.slice(0, 100)}:${code.length > 100 ? code.slice(-100) : ""}`;
-  const cached = tokCache.get(key);
-  if (cached) return cached;
-  if (cb) {
-    let s = subs.get(key);
-    if (!s) subs.set(key, (s = new Set()));
-    s.add(cb);
-  }
-  let hl = hlCache.get(language);
-  if (!hl)
-    hlCache.set(
-      language,
-      (hl = createHighlighter({
-        langs: [language],
-        themes: ["github-light", "github-dark"],
-      })),
-    );
-  hl.then((h) => {
-    const lang = h.getLoadedLanguages().includes(language) ? language : "text";
-    const r = h.codeToTokens(code, {
-      lang,
-      themes: { dark: "github-dark", light: "github-light" },
-    });
-    const out: TokenizedCode = {
-      bg: r.bg ?? "transparent",
-      fg: r.fg ?? "inherit",
-      tokens: r.tokens,
-    };
-    tokCache.set(key, out);
-    for (const fn of subs.get(key) ?? []) fn(out);
-    subs.delete(key);
-  }).catch((err) => {
-    console.error("Failed to highlight code:", err);
-    subs.delete(key);
-  });
-  return null;
-};
 
 const CodeBlockBody = memo(
   ({
@@ -190,28 +143,52 @@ export const CodeBlock = ({
   ...p
 }: HTMLAttributes<HTMLDivElement> & {
   code: string;
-  language: BundledLanguage;
+  language: CodeLanguage;
   showLineNumbers?: boolean;
 }) => {
-  const sync = useMemo(
-    () => highlightCode(code, language) ?? rawTokens(code),
-    [code, language],
-  );
-  const [asyncTok, setAsyncTok] = useState<TokenizedCode | null>(null);
-  const keyRef = useRef({ code, language });
-  if (keyRef.current.code !== code || keyRef.current.language !== language) {
-    keyRef.current = { code, language };
-    setAsyncTok(null);
-  }
-  useEffect(() => {
-    let off = false;
-    highlightCode(code, language, (r) => {
-      if (!off) setAsyncTok(r);
-    });
+  const fallback = useMemo(() => rawTokens(code), [code]);
+  const [highlighted, setHighlighted] = useState<{
+    code: string;
+    language: CodeLanguage;
+    tokenized: TokenizedCode;
+  } | null>(null);
+  const requestIdRef = useRef(0);
+
+  useLayoutEffect(() => {
+    const requestId = ++requestIdRef.current;
+    let active = true;
+    const apply = (result: HighlightResult) => {
+      if (!active || requestIdRef.current !== requestId) return;
+      setHighlighted((prev) =>
+        prev?.code === code &&
+        prev.language === language &&
+        prev.tokenized.tokens === result.tokens
+          ? prev
+          : {
+              code,
+              language,
+              tokenized: {
+                bg: result.bg ?? "transparent",
+                fg: result.fg ?? "inherit",
+                tokens: result.tokens,
+              },
+            },
+      );
+    };
+    const sync = streamdownCode.highlight(
+      { code, language, themes: streamdownCode.getThemes() },
+      apply,
+    );
+    if (sync) apply(sync);
     return () => {
-      off = true;
+      active = false;
     };
   }, [code, language]);
+
+  const tokenized =
+    highlighted?.code === code && highlighted.language === language
+      ? highlighted.tokenized
+      : fallback;
 
   return (
     <CodeBlockContext.Provider value={useMemo(() => ({ code }), [code])}>
@@ -232,7 +209,7 @@ export const CodeBlock = ({
         <div className="relative overflow-auto">
           <CodeBlockBody
             showLineNumbers={showLineNumbers}
-            tokenized={asyncTok ?? sync}
+            tokenized={tokenized}
           />
         </div>
       </div>

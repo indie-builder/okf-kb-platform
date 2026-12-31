@@ -1307,7 +1307,7 @@ export function KbSearchLabView({
             >
               {resultsPane}
             </R.ResizablePanel>
-            <R.ResizableHandle />
+            <R.ResizableHandle aria-label="调整检索结果与预览面板宽度" />
             <R.ResizablePanel id="search-preview" minSize="44%">
               {previewPane}
             </R.ResizablePanel>

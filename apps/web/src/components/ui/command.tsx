@@ -1,14 +1,34 @@
-import { Command as CommandPrimitive } from "cmdk";
+import {
+  Command as UiCommand,
+  CommandEmpty as UiCommandEmpty,
+  CommandGroup as UiCommandGroup,
+  CommandGroupLabel as UiCommandGroupLabel,
+  CommandInput as UiCommandInput,
+  CommandItem as UiCommandItem,
+  CommandList as UiCommandList,
+  CommandStatus as UiCommandStatus,
+} from "@ui-sdk/react/command";
+export type {
+  CommandData,
+  CommandDataGroup,
+  CommandDataItem,
+} from "@ui-sdk/react/command";
 import { SearchIcon } from "lucide-react";
-import type { ComponentProps } from "react";
+import type * as React from "react";
 import { cn } from "@/lib/utils";
+
+type P<T extends React.ElementType> = Omit<
+  React.ComponentProps<T>,
+  "className"
+> & { className?: string };
 
 export const Command = ({
   className,
+  loop = false,
   ...props
-}: ComponentProps<typeof CommandPrimitive>) => (
-  <CommandPrimitive
-    data-slot="command"
+}: P<typeof UiCommand>) => (
+  <UiCommand
+    loop={loop}
     className={cn(
       "flex h-full w-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground",
       className,
@@ -20,14 +40,13 @@ export const Command = ({
 export const CommandInput = ({
   className,
   ...props
-}: ComponentProps<typeof CommandPrimitive.Input>) => (
+}: P<typeof UiCommandInput>) => (
   <div
     data-slot="command-input-wrapper"
     className="flex h-9 items-center gap-2 border-b px-3"
   >
-    <SearchIcon className="size-4 shrink-0 opacity-50" />
-    <CommandPrimitive.Input
-      data-slot="command-input"
+    <SearchIcon className="size-4 shrink-0 opacity-50" aria-hidden="true" />
+    <UiCommandInput
       className={cn(
         "flex h-10 w-full rounded-md bg-transparent py-3 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
         className,
@@ -40,9 +59,8 @@ export const CommandInput = ({
 export const CommandList = ({
   className,
   ...props
-}: ComponentProps<typeof CommandPrimitive.List>) => (
-  <CommandPrimitive.List
-    data-slot="command-list"
+}: P<typeof UiCommandList>) => (
+  <UiCommandList
     className={cn(
       "max-h-[300px] scroll-py-1 overflow-x-hidden overflow-y-auto",
       className,
@@ -51,38 +69,64 @@ export const CommandList = ({
   />
 );
 
-export const CommandEmpty = (
-  props: ComponentProps<typeof CommandPrimitive.Empty>,
-) => (
-  <CommandPrimitive.Empty
-    data-slot="command-empty"
-    className="py-6 text-center text-sm"
+export const CommandEmpty = ({
+  className,
+  ...props
+}: P<typeof UiCommandEmpty>) => (
+  <UiCommandEmpty
+    className={cn("py-6 text-center text-sm", className)}
     {...props}
   />
 );
 
-export const CommandGroup = ({
+export const CommandStatus = ({
   className,
   ...props
-}: ComponentProps<typeof CommandPrimitive.Group>) => (
-  <CommandPrimitive.Group
-    data-slot="command-group"
+}: P<typeof UiCommandStatus>) => (
+  <UiCommandStatus
+    className={cn("px-4 py-4 text-[13px] text-muted-foreground", className)}
+    {...props}
+  />
+);
+
+export const CommandGroupLabel = ({
+  className,
+  ...props
+}: P<typeof UiCommandGroupLabel>) => (
+  <UiCommandGroupLabel
     className={cn(
-      "overflow-hidden p-1 text-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground",
+      "px-2 py-1.5 text-xs font-medium text-muted-foreground",
       className,
     )}
     {...props}
   />
 );
 
+export const CommandGroup = ({
+  className,
+  heading,
+  children,
+  ...props
+}: Omit<P<typeof UiCommandGroup>, "children"> & {
+  heading?: React.ReactNode;
+  children?: React.ReactNode;
+}) => (
+  <UiCommandGroup
+    className={cn("overflow-hidden p-1 text-foreground", className)}
+    {...props}
+  >
+    {heading && <CommandGroupLabel>{heading}</CommandGroupLabel>}
+    {children}
+  </UiCommandGroup>
+);
+
 export const CommandItem = ({
   className,
   ...props
-}: ComponentProps<typeof CommandPrimitive.Item>) => (
-  <CommandPrimitive.Item
-    data-slot="command-item"
+}: P<typeof UiCommandItem>) => (
+  <UiCommandItem
     className={cn(
-      "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+      "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
       className,
     )}
     {...props}

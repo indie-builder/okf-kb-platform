@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   defaultComponents,
   defaultRehypePlugins,
@@ -20,6 +20,7 @@ interface MarkdownViewProps {
   sources?: OkfSource[];
   onOpenSource?: (resource: string) => void;
   onNavigateWiki?: (path: string, section?: string) => void;
+  onHeadingsChange?: (items: md.MarkdownTocItem[]) => void;
 }
 
 interface HastNode {
@@ -44,14 +45,34 @@ const BASE_REHYPE: NonNullable<StreamdownProps["rehypePlugins"]> = [
   defaultRehypePlugins.undoubleClobberPrefix,
   defaultRehypePlugins.harden,
   () => (tree: HastNode) => {
-    const counts = new Map<string, number>();
+    const usedIds = new Set<string>();
+    const collectIds = (n: HastNode) => {
+      const id = n.type === "element" ? n.properties?.id : undefined;
+      if (typeof id === "string" || typeof id === "number") {
+        const normalized = String(id);
+        if (normalized) usedIds.add(normalized);
+      }
+      n.children?.forEach(collectIds);
+    };
+    collectIds(tree);
     const walk = (n: HastNode) => {
+      if (
+        n.type === "element" &&
+        (n.properties?.dataFootnotes !== undefined ||
+          n.properties?.["data-footnotes"] !== undefined)
+      )
+        return;
       if (n.type === "element" && n.tagName && /^h[1-6]$/.test(n.tagName)) {
         const base =
           md.slugifyHeading(hastText(n)) || `section-${n.tagName[1]}`;
-        const c = counts.get(base) ?? 0;
-        counts.set(base, c + 1);
-        n.properties = { ...n.properties, id: c ? `${base}-${c}` : base };
+        let candidate = base;
+        let suffix = 1;
+        while (usedIds.has(candidate)) {
+          candidate = `${base}-${suffix}`;
+          suffix += 1;
+        }
+        usedIds.add(candidate);
+        n.properties = { ...n.properties, id: candidate };
       }
       n.children?.forEach(walk);
     };
@@ -187,8 +208,14 @@ export function MarkdownView({
   sources,
   onOpenSource,
   onNavigateWiki,
+  onHeadingsChange,
 }: MarkdownViewProps) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const onHeadingsRef = useRef(onHeadingsChange);
+  onHeadingsRef.current = onHeadingsChange;
+  const lastHeadingsRef = useRef<md.MarkdownTocItem[] | null>(null);
+  const prevPathRef = useRef(currentPath);
+  const hasHeadingsHandler = Boolean(onHeadingsChange);
   const prepared = useMemo(
     () =>
       rewriteDocLinks(
@@ -202,6 +229,64 @@ export function MarkdownView({
   const rehypePlugins = useMemo<NonNullable<StreamdownProps["rehypePlugins"]>>(
     () => [...BASE_REHYPE, rehypeSourceRefs(sourceMap, sources)],
     [sourceMap, sources],
+  );
+
+  useLayoutEffect(() => {
+    if (!hasHeadingsHandler) {
+      lastHeadingsRef.current = null;
+      return;
+    }
+    if (prevPathRef.current !== currentPath) {
+      prevPathRef.current = currentPath;
+      lastHeadingsRef.current = null;
+    }
+    const root = ref.current;
+    if (!root) return;
+    const emit = () => {
+      const next: md.MarkdownTocItem[] = [
+        ...root.querySelectorAll<HTMLHeadingElement>("h2[id], h3[id]"),
+      ]
+        .filter((el) => !el.closest("[data-footnotes]"))
+        .map((el) => ({
+          depth: el.tagName === "H2" ? 2 : 3,
+          text: (el.textContent ?? "").trim(),
+          slug: el.id,
+        }));
+      const prev = lastHeadingsRef.current;
+      if (
+        prev &&
+        prev.length === next.length &&
+        prev.every(
+          (item, i) =>
+            item.depth === next[i].depth &&
+            item.text === next[i].text &&
+            item.slug === next[i].slug,
+        )
+      )
+        return;
+      lastHeadingsRef.current = next;
+      onHeadingsRef.current?.(next);
+    };
+    emit();
+    const observer = new MutationObserver(emit);
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["id"],
+    });
+    return () => observer.disconnect();
+  }, [hasHeadingsHandler, prepared, currentPath]);
+
+  useEffect(
+    () => () => {
+      if (lastHeadingsRef.current?.length) {
+        lastHeadingsRef.current = null;
+        onHeadingsRef.current?.([]);
+      }
+    },
+    [],
   );
 
   useEffect(() => {

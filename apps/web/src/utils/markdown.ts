@@ -1,5 +1,3 @@
-import { Marked, Renderer } from "marked";
-
 export const OKF_TYPE_PALETTE = [
   "#3782FF",
   "#00C352",
@@ -100,15 +98,6 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${Number.parseInt(c.slice(0, 2), 16)}, ${Number.parseInt(c.slice(2, 4), 16)}, ${Number.parseInt(c.slice(4, 6), 16)}, ${alpha})`;
 }
 
-const ESC: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;",
-};
-export const escapeHtml = (v: string) => v.replace(/[&<>"']/g, (c) => ESC[c]);
-
 export function stripFrontmatter(md: string): string {
   const norm = md.replace(/\r\n/g, "\n");
   if (!norm.startsWith("---\n") && norm !== "---") return norm;
@@ -149,50 +138,12 @@ export interface SourceDisplayInfo {
   type: string;
 }
 
-const unescapeHtml = (v: string) =>
-  v.replace(
-    /&(amp|lt|gt|quot|#39);/g,
-    (m) =>
-      ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" })[
-        m
-      ] ?? m,
-  );
 const normCmp = (v: string) =>
   v
     .replace(/[`*_~[\]()]/g, "")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
-const nextSlug = (m: Map<string, number>, plain: string, depth: number) => {
-  const base = slugifyHeading(plain) || `section-${depth}`;
-  const n = m.get(base) ?? 0;
-  m.set(base, n + 1);
-  return n === 0 ? base : `${base}-${n}`;
-};
-
-let tocSlugs = new Map<string, number>();
-let tocItems: MarkdownTocItem[] = [];
-const tocR = new Renderer();
-tocR.heading = function ({ tokens, depth }) {
-  const plain = this.parser.parseInline(tokens).replace(/<[^>]+>/g, "");
-  const slug = nextSlug(tocSlugs, plain, depth);
-  if (depth === 2 || depth === 3)
-    tocItems.push({ depth, text: unescapeHtml(plain).trim(), slug });
-  return "";
-};
-const tocMarked = new Marked({ gfm: true, breaks: false, renderer: tocR });
-
-export function extractMarkdownToc(md: string): MarkdownTocItem[] {
-  tocSlugs = new Map();
-  tocItems = [];
-  try {
-    tocMarked.parse(stripFrontmatter(md), { async: false });
-    return tocItems;
-  } finally {
-    tocSlugs = new Map();
-    tocItems = [];
-  }
-}
 
 export function prepareMarkdownBody(
   md: string,
@@ -211,55 +162,6 @@ export function prepareMarkdownBody(
     opts?.omitLeadingDescription,
   );
   return out;
-}
-
-let htmlSlugs = new Map<string, number>();
-const htmlR = new Renderer();
-htmlR.html = ({ text }) => escapeHtml(text);
-htmlR.heading = function ({ tokens, depth }) {
-  const html = this.parser.parseInline(tokens);
-  return `<h${depth} id="${escapeHtml(nextSlug(htmlSlugs, html.replace(/<[^>]+>/g, ""), depth))}">${html}</h${depth}>\n`;
-};
-htmlR.link = function ({ href, title, tokens }) {
-  const label = this.parser.parseInline(tokens);
-  const h = href ?? "";
-  if (!isSafeUrl(h)) return label;
-  const t = title ? ` title="${escapeHtml(title)}"` : "";
-  const eh = escapeHtml(h);
-  if (/^https?:\/\//i.test(h))
-    return `<a href="${eh}"${t} target="_blank" rel="noopener noreferrer">${label}</a>`;
-  if (h.startsWith("#"))
-    return `<a href="${eh}"${t} data-section-href="${escapeHtml(h.slice(1))}">${label}</a>`;
-  return `<a href="${eh}"${t} class="wiki-link" data-wiki-href="${eh}">${label}</a>`;
-};
-htmlR.image = ({ href, title, text }) => {
-  const h = href ?? "";
-  if (!isSafeUrl(h)) return escapeHtml(text || "");
-  return `<img src="${escapeHtml(h)}" alt="${escapeHtml(text || "")}"${title ? ` title="${escapeHtml(title)}"` : ""} loading="lazy" />`;
-};
-htmlR.code = ({ text, lang }) => {
-  const nl = (lang ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-  if (nl === "mermaid") {
-    return `<div class="md-mermaid-block" data-mermaid-block data-show-source="false"><div class="md-mermaid-header"><span>mermaid</span><span class="md-code-actions"><button type="button" class="md-code-copy" data-toggle-mermaid>查看源码</button><button type="button" class="md-code-copy" data-copy-code>复制</button></span></div><div class="md-mermaid-diagram"></div><pre><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`;
-  }
-  const cls = nl ? ` class="language-${escapeHtml(nl)}"` : "";
-  return `<div class="md-code-block"><div class="md-code-header"><span>${escapeHtml(nl || "text")}</span><button type="button" class="md-code-copy" data-copy-code>复制</button></div><pre><code${cls}>${escapeHtml(text)}</code></pre></div>\n`;
-};
-const htmlMarked = new Marked({ gfm: true, breaks: false, renderer: htmlR });
-
-export function renderMarkdownHtml(
-  md: string,
-  opts?: RenderMarkdownOptions,
-): string {
-  htmlSlugs = new Map();
-  try {
-    const out = htmlMarked.parse(prepareMarkdownBody(md, opts), {
-      async: false,
-    });
-    return typeof out === "string" ? out : "";
-  } finally {
-    htmlSlugs = new Map();
-  }
 }
 
 export const isRawPath = (path: string) => /^\/?raw\//i.test(path);
