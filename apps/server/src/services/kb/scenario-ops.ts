@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   synthesizeScenarioWithAgent,
   type ScenarioInvestigatorPorts,
@@ -9,6 +7,7 @@ import {
 } from "@okf-kb/agent-runtime";
 import * as okf from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
+import { runGit } from "../../lib/subprocess.js";
 import { workspaceSystemPrincipal } from "../auth.js";
 import {
   AppError,
@@ -21,7 +20,6 @@ import type { KbService } from "../kb-service.js";
 import type { AuthActor } from "./types.js";
 import * as u from "./text-utils.js";
 
-const execFileAsync = promisify(execFile);
 const EXT_GIT_URI_RE = /^([a-z][a-z0-9+.-]*:\/\/[^@]+)@([^/]+)\/(.+)$/iu;
 const CONFIG_EXT_RE = /\.(?:json|ya?ml|toml|env|ini|conf|cfg)$/iu;
 const ENV_NAME_RE = /(?:^|\/)\.env(?:\.[A-Za-z0-9_-]+)?$/iu;
@@ -69,11 +67,10 @@ export function isConfigPath(filePath: string, mimeType?: string) {
 }
 
 async function gitQuery(cwd: string, args: readonly string[]) {
-  return execFileAsync("git", [...args], {
+  return runGit(args, {
     cwd,
     maxBuffer: 16 * 1024 * 1024,
-    timeout: 15_000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    timeoutMs: 15_000,
   }).then(
     ({ stdout }) => stdout.trim() || undefined,
     () => undefined,
@@ -1757,11 +1754,10 @@ export async function readGitFileAtCommit(
   const cleanSha = commitSha.trim();
   const cleanRel = u.sanitizeRepoRelativePath(relPath);
   if (!GIT_SHA_RE.test(cleanSha) || !cleanRel) return null;
-  return execFileAsync("git", ["show", `${cleanSha}:${cleanRel}`], {
+  return runGit(["show", `${cleanSha}:${cleanRel}`], {
     cwd: repoRoot,
     maxBuffer: 16 * 1024 * 1024,
-    timeout: 15_000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    timeoutMs: 15_000,
   }).then(
     ({ stdout }) => stdout,
     () => null,

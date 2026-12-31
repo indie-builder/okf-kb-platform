@@ -1,14 +1,18 @@
-import { execFile } from "node:child_process";
-import { access, mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { dlopen, FFIType, read } from "bun:ffi";
+import { access, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { DataSourceType, DocreaderPage } from "@okf-kb/shared";
-import { AppError, badRequest, errorMessage } from "../services/errors.js";
+import { runGit } from "../lib/subprocess.js";
+import {
+  AppError,
+  badRequest,
+  conflict,
+  errorMessage,
+} from "../services/errors.js";
 import { parseDocumentWithDocreader } from "./docreader.js";
 import { createFeishuClient } from "./external/feishu.js";
 import * as P from "./external/plugin.js";
 
-const execFileAsync = promisify(execFile);
 const toSet = (s: string) => new Set(s.split(" "));
 const SKIP_DIRS = toSet(
   ".git node_modules dist build .next .nuxt target __pycache__ .venv venv coverage .turbo",
@@ -158,6 +162,74 @@ async function fetchUrl(i: ConnectorFetchInput) {
   );
 }
 
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const EINTR = 4;
+
+interface FlockBinding {
+  flock: (fd: number, op: number) => number;
+  errno: () => number;
+  eagain: number;
+}
+
+let flockBinding: FlockBinding | undefined;
+
+function getFlockBinding(): FlockBinding {
+  if (flockBinding) return flockBinding;
+  if (process.platform === "darwin") {
+    const lib = dlopen("libSystem.B.dylib", {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      __error: { args: [], returns: FFIType.ptr },
+    });
+    const errno = () => {
+      const p = lib.symbols.__error();
+      return p !== null ? read.i32(p) : -1;
+    };
+    errno();
+    flockBinding = {
+      flock: (fd, op) => lib.symbols.flock(fd, op),
+      errno,
+      eagain: 35,
+    };
+    return flockBinding;
+  }
+  if (process.platform === "linux") {
+    const libs = [
+      "libc.so.6",
+      "libc.musl-aarch64.so.1",
+      "libc.musl-x86_64.so.1",
+    ];
+    let lastErr: unknown;
+    for (const name of libs) {
+      try {
+        const lib = dlopen(name, {
+          flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+          __errno_location: { args: [], returns: FFIType.ptr },
+        });
+        const errno = () => {
+          const p = lib.symbols.__errno_location();
+          return p !== null ? read.i32(p) : -1;
+        };
+        errno();
+        flockBinding = {
+          flock: (fd, op) => lib.symbols.flock(fd, op),
+          errno,
+          eagain: 11,
+        };
+        return flockBinding;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw new Error(
+      `Failed to load libc flock binding: ${errorMessage(lastErr)}`,
+    );
+  }
+  throw new Error(
+    `Unsupported platform for git checkout flock: ${process.platform}`,
+  );
+}
+
 function scoreGitPriority(rel: string) {
   const low = rel.toLowerCase();
   const segs = low.split("/");
@@ -214,25 +286,59 @@ async function resolveGitRoot(
     if (/^https?:\/\//iu.test(target))
       await P.assertSafeOutboundUrl(target).catch((e) => fail(errorMessage(e)));
     repoRoot = path.join(i.dataDir, "repos", i.kbId, i.sourceId);
+    const bucket =
+      (new Bun.CryptoHasher("sha256").update(i.sourceId).digest()[0] ?? 0) & 63;
+    const lockDir = path.join(i.dataDir, "repos", i.kbId, ".locks");
+    const lockPath = path.join(lockDir, `${bucket}.lock`);
+    const { flock, errno, eagain } = getFlockBinding();
+    await mkdir(lockDir, { recursive: true });
     await mkdir(path.dirname(repoRoot), { recursive: true });
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-    const git = (args: string[], cwd?: string, timeout = 60_000) =>
-      execFileAsync("git", args, { cwd, env, timeout });
-    const hasGit = await access(path.join(repoRoot, ".git")).then(
-      () => true,
-      () => false,
-    );
+    const lockHandle = await open(lockPath, "a+");
     try {
-      if (hasGit) {
-        await git(["fetch", "--depth", "1", "origin"], repoRoot);
-        await git(["reset", "--hard", "FETCH_HEAD"], repoRoot, 30_000);
-      } else {
-        const args = "-c protocol.file.allow=never clone --depth 1".split(" ");
-        if (branch) args.push("--branch", branch);
-        await git([...args, "--", target, repoRoot]);
+      let rc = -1;
+      let err = 0;
+      do {
+        rc = flock(lockHandle.fd, LOCK_EX | LOCK_NB);
+        err = rc === -1 ? errno() : 0;
+      } while (rc === -1 && err === EINTR);
+      if (rc === -1) {
+        if (err === eagain) {
+          throw conflict(
+            `Git sync checkout lock for ${repoRoot} is currently busy; retry once the active sync completes.`,
+            { reason: "source_sync_busy" },
+          );
+        }
+        fail(`Failed to lock git checkout ${repoRoot} (errno ${err})`);
       }
-    } catch (e) {
-      fail(`Failed to clone/sync git repository ${target}: ${errorMessage(e)}`);
+      const git = (args: string[], cwd?: string, timeoutMs = 60_000) =>
+        runGit(args, {
+          cwd,
+          timeoutMs,
+          maxBuffer: 1024 * 1024,
+          inheritFd: lockHandle.fd,
+        });
+      const hasGit = await access(path.join(repoRoot, ".git")).then(
+        () => true,
+        () => false,
+      );
+      try {
+        if (hasGit) {
+          await git(["fetch", "--depth", "1", "origin"], repoRoot);
+          await git(["reset", "--hard", "FETCH_HEAD"], repoRoot, 30_000);
+        } else {
+          const args = "-c protocol.file.allow=never clone --depth 1".split(
+            " ",
+          );
+          if (branch) args.push("--branch", branch);
+          await git([...args, "--", target, repoRoot]);
+        }
+      } catch (e) {
+        fail(
+          `Failed to clone/sync git repository ${target}: ${errorMessage(e)}`,
+        );
+      }
+    } finally {
+      await lockHandle.close().catch(() => undefined);
     }
   }
   try {

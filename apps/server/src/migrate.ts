@@ -12,6 +12,8 @@ const logger = createLogger({
 });
 const db = createDatabaseStore(config);
 
+let firstError: unknown;
+let hasError = false;
 try {
   const result = await withSpan(
     logger,
@@ -24,6 +26,30 @@ try {
     applied: result.applied,
     skipped: result.skipped,
   });
+} catch (error) {
+  firstError = error;
+  hasError = true;
+  logger.error("database_migrations_failed", {
+    storageMode: "postgres",
+    error,
+  });
 } finally {
-  await db.close();
+  try {
+    await db.close();
+  } catch (error) {
+    if (!hasError) {
+      firstError = error;
+      hasError = true;
+    }
+    logger.error("database_close_failed", {
+      storageMode: "postgres",
+      error,
+    });
+  } finally {
+    await logger.flush(2_000);
+  }
+}
+
+if (hasError) {
+  throw firstError;
 }

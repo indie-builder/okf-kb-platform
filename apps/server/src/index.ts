@@ -59,7 +59,13 @@ if (config.serverRole !== "worker") {
 }
 
 let shuttingDown = false;
+let finalExitCode = 0;
+let fatalEventSeq = 0;
 const shutdown = async (signal: string, exitCode = 0) => {
+  finalExitCode = Math.max(finalExitCode, exitCode);
+  if (exitCode !== 0) {
+    fatalEventSeq += 1;
+  }
   if (shuttingDown) return;
   shuttingDown = true;
   runtime.logger.info("server_shutdown_started", {
@@ -67,16 +73,53 @@ const shutdown = async (signal: string, exitCode = 0) => {
     role: config.serverRole,
   });
 
-  if (httpServer) {
-    await httpServer.stop(false);
-  }
-  await runtime.close();
+  const server = httpServer;
+  const cleanupSteps: Array<() => unknown> = [
+    ...(server ? [() => server.stop(false)] : []),
+    () => runtime.close(),
+  ];
+  let cleanupError: unknown = null;
+  let hasCleanupError = false;
+  await cleanupSteps.reduce(
+    (chain, step) =>
+      chain
+        .then(async () => {
+          await step();
+        })
+        .catch((error: unknown) => {
+          if (!hasCleanupError) {
+            cleanupError = error;
+            hasCleanupError = true;
+          }
+        }),
+    Promise.resolve(),
+  );
 
-  runtime.logger.info("server_shutdown_complete", {
-    signal,
-    role: config.serverRole,
-  });
-  process.exit(exitCode);
+  if (hasCleanupError) {
+    finalExitCode = Math.max(finalExitCode, 1);
+    runtime.logger.error("server_shutdown_failed", {
+      signal,
+      role: config.serverRole,
+      error: cleanupError,
+    });
+  } else if (finalExitCode === 0) {
+    runtime.logger.info("server_shutdown_complete", {
+      signal,
+      role: config.serverRole,
+    });
+  }
+
+  const flushDeadline =
+    performance.now() + Math.min(config.shutdownTimeoutMs, 2_000);
+  let remainingMs = Math.ceil(flushDeadline - performance.now());
+  while (remainingMs > 0) {
+    const seenFatalSeq = fatalEventSeq;
+    await runtime.logger.flush(remainingMs);
+    if (fatalEventSeq === seenFatalSeq) break;
+    remainingMs = Math.ceil(flushDeadline - performance.now());
+  }
+
+  process.exit(finalExitCode);
 };
 
 process.on("SIGINT", () => {

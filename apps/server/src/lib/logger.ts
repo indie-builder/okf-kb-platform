@@ -16,6 +16,7 @@ const PRIORITY: Record<LogLevel, number> = {
   warn: 30,
   error: 40,
 };
+const MAX_PENDING_FILE_LINES = 1000;
 const SENSITIVE_RE =
   /authorization|cookie|password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key/iu;
 const PRETTY_OMIT = new Set([
@@ -41,6 +42,7 @@ export interface Logger {
   info(msg: string, fields?: Record<string, unknown>): void;
   warn(msg: string, fields?: Record<string, unknown>): void;
   error(msg: string, fields?: Record<string, unknown>): void;
+  flush(timeoutMs?: number): Promise<void>;
 }
 
 export function redactSensitive(
@@ -83,7 +85,49 @@ export function createLogger(
     version: opts.version ?? "0.1.0",
     pid: process.pid,
   };
-  let dirReady: Promise<void> | null = null;
+  const logFile = opts.logFile;
+  let dirCreated = false;
+  let draining = false;
+  let enqueuedSeq = 0;
+  let settledSeq = 0;
+  let inFlightSeq: number | null = null;
+  const pending: Array<{ seq: number; line: string }> = [];
+  const waiters = new Set<{ target: number; resolve: () => void }>();
+
+  const notifyWaiters = () => {
+    const nextUnsettled = inFlightSeq ?? pending[0]?.seq ?? enqueuedSeq + 1;
+    const nextSettled = nextUnsettled - 1;
+    if (nextSettled > settledSeq) {
+      settledSeq = nextSettled;
+    }
+    waiters.forEach((waiter) => {
+      if (settledSeq >= waiter.target) {
+        waiter.resolve();
+      }
+    });
+  };
+
+  const drain = async () => {
+    if (!logFile || draining) return;
+    draining = true;
+    while (pending.length > 0) {
+      const next = pending.shift();
+      if (!next) break;
+      inFlightSeq = next.seq;
+      await (async () => {
+        if (!dirCreated) {
+          await mkdir(path.dirname(logFile), { recursive: true });
+          dirCreated = true;
+        }
+        await appendFile(logFile, `${next.line}\n`, "utf8");
+      })().catch(() => {
+        dirCreated = false;
+      });
+      inFlightSeq = null;
+      notifyWaiters();
+    }
+    draining = false;
+  };
 
   const write = (
     level: LogLevel,
@@ -117,14 +161,13 @@ export function createLogger(
       ...(fields ? (redactSensitive(fields) as Record<string, unknown>) : {}),
     };
     const jsonLine = JSON.stringify(entry);
-    if (opts.logFile) {
-      const f = opts.logFile;
-      dirReady ??= mkdir(path.dirname(f), { recursive: true })
-        .then(() => undefined)
-        .catch(() => undefined);
-      void dirReady
-        .then(() => appendFile(f, `${jsonLine}\n`, "utf8"))
-        .catch(() => undefined);
+    if (logFile) {
+      enqueuedSeq += 1;
+      if (pending.length >= MAX_PENDING_FILE_LINES) {
+        pending.shift();
+      }
+      pending.push({ seq: enqueuedSeq, line: jsonLine });
+      void drain();
     }
     let out = jsonLine;
     if (pretty) {
@@ -136,11 +179,40 @@ export function createLogger(
     (level === "warn" || level === "error" ? console.error : console.log)(out);
   };
 
+  const flush = (timeoutMs?: number): Promise<void> => {
+    const target = enqueuedSeq;
+    if (settledSeq >= target) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const waiter = {
+        target,
+        resolve: () => {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          waiters.delete(waiter);
+          resolve();
+        },
+      };
+      waiters.add(waiter);
+      if (
+        timeoutMs !== undefined &&
+        Number.isFinite(timeoutMs) &&
+        timeoutMs > 0
+      ) {
+        timer = setTimeout(waiter.resolve, timeoutMs);
+        timer.unref();
+      }
+    });
+  };
+
   return {
     debug: (m, f) => write("debug", m, f),
     info: (m, f) => write("info", m, f),
     warn: (m, f) => write("warn", m, f),
     error: (m, f) => write("error", m, f),
+    flush,
   };
 }
 

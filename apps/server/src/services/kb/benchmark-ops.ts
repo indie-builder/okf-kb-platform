@@ -15,6 +15,7 @@ import {
 import * as okf from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import { buildPaginationMeta } from "../../lib/pagination.js";
+import { runGit, SubprocessError } from "../../lib/subprocess.js";
 import { notFound } from "../errors.js";
 import type { KbService } from "../kb-service.js";
 import * as u from "./text-utils.js";
@@ -942,27 +943,27 @@ async function diffChangedPagesSinceRevision(
   ) {
     return changed;
   }
-  const proc = Bun.spawn(
-    [
-      "git",
-      "-c",
-      "core.quotepath=false",
-      "diff",
-      "--name-only",
-      parentSha,
-      currentSha,
-    ],
-    {
-      cwd: s.storageManager.getKbStorage(kb.id).rootDir,
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  );
-  const [code, stdout] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-  ]);
-  if (code !== 0) return changed;
+  let stdout: string;
+  try {
+    ({ stdout } = await runGit(
+      [
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--name-only",
+        parentSha,
+        currentSha,
+      ],
+      {
+        cwd: s.storageManager.getKbStorage(kb.id).rootDir,
+        timeoutMs: 15_000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    ));
+  } catch (err) {
+    if (err instanceof SubprocessError && err.code === "exit") return changed;
+    throw err;
+  }
   for (const line of stdout.split(/\r?\n/u)) {
     const rel = line.trim().replace(/^\/+/u, "");
     if (rel.toLowerCase().endsWith(".md")) changed.add(rel);

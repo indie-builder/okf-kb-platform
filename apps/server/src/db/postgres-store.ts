@@ -7,14 +7,36 @@ import type * as T from "./types.js";
 
 const PG_CJK_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const PG_PARAM_RE = /'(?:''|[^'])*'|\?/g;
+const REWRITE_CACHE_MAX = 512;
+const REWRITE_CACHE_MAX_LEN = 4_096;
+const rewriteCache = new Map<string, string>();
 
 type PgRaw = Pick<SQL, "unsafe">;
 
 function rewritePgParams(sql: string): string {
+  if (!sql.includes("?")) return sql;
+  const cacheable = sql.length <= REWRITE_CACHE_MAX_LEN;
+  if (cacheable) {
+    const cached = rewriteCache.get(sql);
+    if (cached !== undefined) {
+      rewriteCache.delete(sql);
+      rewriteCache.set(sql, cached);
+      return cached;
+    }
+  }
   let idx = 0;
-  return sql.replace(/'(?:''|[^'])*'|\?/g, (tok) =>
+  const rewritten = sql.replace(PG_PARAM_RE, (tok) =>
     tok === "?" ? `$${++idx}` : tok,
   );
+  if (cacheable) {
+    if (rewriteCache.size >= REWRITE_CACHE_MAX) {
+      const oldest = rewriteCache.keys().next().value;
+      if (oldest !== undefined) rewriteCache.delete(oldest);
+    }
+    rewriteCache.set(sql, rewritten);
+  }
+  return rewritten;
 }
 
 const wrapPg = (exec: PgRaw): SqlExec => ({

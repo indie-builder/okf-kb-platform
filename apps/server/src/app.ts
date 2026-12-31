@@ -446,12 +446,35 @@ export async function createServerRuntime(
     jobQueue,
     worker,
     async close() {
-      if (worker) {
-        await worker.stop(config.shutdownTimeoutMs);
+      const activeWorker = worker;
+      const steps: Array<() => unknown> = [
+        ...(activeWorker
+          ? [() => activeWorker.stop(config.shutdownTimeoutMs)]
+          : []),
+        () => jobQueue.close(config.shutdownTimeoutMs),
+        () => db.close(),
+        () => metrics.flushAndStop(logger),
+      ];
+      let firstError: unknown;
+      let hasError = false;
+      await steps.reduce(
+        (chain, step) =>
+          chain
+            .then(async () => {
+              await step();
+            })
+            .catch((error: unknown) => {
+              if (!hasError) {
+                firstError = error;
+                hasError = true;
+              }
+            }),
+        Promise.resolve(),
+      );
+      await logger.flush(Math.min(config.shutdownTimeoutMs, 2_000));
+      if (hasError) {
+        throw firstError;
       }
-      await jobQueue.close(config.shutdownTimeoutMs);
-      await db.close();
-      metrics.flushAndStop(logger);
     },
   };
 }

@@ -1,6 +1,4 @@
-import { execFile } from "node:child_process";
 import path from "node:path";
-import { promisify } from "node:util";
 import * as okf from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
 import { publicationState } from "@okf-kb/shared";
@@ -9,6 +7,7 @@ import {
   buildPaginationMeta,
   type ParsedPaginationQuery,
 } from "../../lib/pagination.js";
+import { runGit } from "../../lib/subprocess.js";
 import {
   AppError,
   badRequest,
@@ -914,8 +913,6 @@ export async function createProposalImpl(
   return { proposal };
 }
 
-const execFileAsync = promisify(execFile);
-
 function withProposalLock<T>(
   s: KbService,
   kbId: string,
@@ -929,13 +926,12 @@ function readBranchTipSha(
   rootDir: string,
   branch: string,
 ): Promise<string | null> {
-  return execFileAsync(
-    "git",
+  return runGit(
     ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`],
     {
       cwd: rootDir,
       maxBuffer: 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      timeoutMs: 15_000,
     },
   ).then(
     ({ stdout }) => stdout.trim() || null,

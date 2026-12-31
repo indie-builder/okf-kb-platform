@@ -24,6 +24,7 @@ import {
   buildPaginationMeta,
   type ParsedPaginationQuery,
 } from "../lib/pagination.js";
+import { runGit, SubprocessError } from "../lib/subprocess.js";
 import type { SectionIndexer } from "../rag/indexer.js";
 import { splitSourceText } from "../rag/splitter.js";
 import {
@@ -2127,22 +2128,24 @@ export class KbService {
                   () => false,
                 )
               : false;
-            const runGit = async (args: string[]) => {
-              const proc = Bun.spawn(["git", ...args], {
+            const gitQuery = (args: readonly string[]) =>
+              runGit(args, {
                 cwd: rawRoot!,
-                stdout: "pipe",
-                stderr: "pipe",
-              });
-              const [code, out] = await Promise.all([
-                proc.exited,
-                new Response(proc.stdout).text(),
-              ]);
-              return code === 0 ? out.trim() || undefined : undefined;
-            };
+                timeoutMs: 15_000,
+                maxBuffer: 1024 * 1024,
+              }).then(
+                ({ stdout }) => stdout.trim() || undefined,
+                (err: unknown) => {
+                  if (err instanceof SubprocessError && err.code === "exit") {
+                    return undefined;
+                  }
+                  throw err;
+                },
+              );
             const [liveSha, liveBranch] = hasRoot
               ? await Promise.all([
-                  runGit(["rev-parse", "HEAD"]),
-                  runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
+                  gitQuery(["rev-parse", "HEAD"]),
+                  gitQuery(["rev-parse", "--abbrev-ref", "HEAD"]),
                 ])
               : [undefined, undefined];
             const metaSha =
@@ -3139,6 +3142,15 @@ export class KbService {
         };
         await this.db.upsertDataSource(updated);
       } catch (err) {
+        if (
+          err instanceof AppError &&
+          err.status === 409 &&
+          typeof err.details === "object" &&
+          err.details !== null &&
+          (err.details as { reason?: unknown }).reason === "source_sync_busy"
+        ) {
+          throw err;
+        }
         await this.db.upsertDataSource({
           ...existing,
           status: "error",
