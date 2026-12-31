@@ -1,3 +1,5 @@
+import { SCENARIO_KEY, DOMAIN_OWNER_KEY } from "@okf-kb/shared";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +10,7 @@ import type {
   WikiPlan,
 } from "@okf-kb/agent-runtime";
 import * as okf from "@okf-kb/okf-core";
+import { publicationState } from "@okf-kb/shared";
 import type * as S from "@okf-kb/shared";
 import { badRequest } from "../errors.js";
 
@@ -27,11 +30,6 @@ const FAQ_STOP = new Set(
     " ",
   ),
 );
-export const RESERVED_WIKI_FILENAMES = new Set([
-  "index.md",
-  "log.md",
-  "instructions.md",
-]);
 export const FORBIDDEN_REPO_SEGMENTS = new Set([
   ".git",
   "node_modules",
@@ -308,7 +306,7 @@ export function normalizeMovablePagePath(raw: string) {
   if (badDot(t)) throw badRequest(`Invalid OKF page path: "${raw}"`);
   if (!t.toLowerCase().endsWith(".md"))
     throw badRequest(`OKF page path must be a .md file path: ${raw}`);
-  if (RESERVED_WIKI_FILENAMES.has(path.posix.basename(t).toLowerCase()))
+  if (!okf.isWikiConceptPath(t))
     throw badRequest(`Reserved OKF file cannot be moved: "${t}"`);
   return t;
 }
@@ -421,14 +419,32 @@ export const rewriteReferencingPageLinks = (
   refP: string,
   fromP: string,
   toP: string,
-) =>
-  rewriteLinksOutsideFences(md, refP, (t, r) =>
+) => {
+  const rewrite = rewriteLinksOutsideFences(md, refP, (t, r) =>
     t !== fromP
       ? null
       : r
         ? `/${toP}`
         : path.posix.relative(path.posix.dirname(`/${refP}`), `/${toP}`),
   );
+  const info = okf.readScenario(okf.parseFrontmatterFields(md) ?? {});
+  if (
+    !info ||
+    (info.domain !== fromP && !info.steps.some((s) => s.page === fromP))
+  )
+    return rewrite;
+  const steps = info.steps.map((s) =>
+    s.page === fromP ? { ...s, page: toP } : s,
+  );
+  return {
+    content: okf.setFrontmatterValue(rewrite.content, SCENARIO_KEY, {
+      ...info,
+      domain: info.domain === fromP ? toP : info.domain,
+      steps,
+    }),
+    changed: true,
+  };
+};
 
 export const normalizeSearchMode = (
   m?: S.KbSearchMode | string,
@@ -449,7 +465,7 @@ export const extractOkfSources = (v: unknown): S.OkfSource[] =>
                 ...e,
                 resource: e.resource as string,
                 id: nonEmpty(e.id),
-                label: nonEmpty(e.label),
+                label: nonEmpty(e.label) ?? nonEmpty(e.title),
               }),
             ]
           : [],
@@ -469,6 +485,46 @@ export const extractActorEvents = (v: unknown): S.OkfActorEvent[] =>
     return p ? [p] : [];
   });
 
+export function preparePageEdit(
+  previous: string | null,
+  markdown: string,
+  rel: string,
+  language: string,
+) {
+  const repaired = okf.repairOkfFrontmatter(
+    markdown,
+    rel,
+    okf.resolveConceptTypeLabel(language),
+  );
+  const fields = okf.parseFrontmatterFields(repaired.content) ?? {};
+  if (okf.readScenario(fields) === null)
+    throw badRequest(
+      "场景元数据无效，请检查 x-okfkb-scenario 中的业务域、负责人和核验步骤",
+    );
+  if (previous === null || okf.deriveTrustTier(fields) === "unverified")
+    return repaired;
+  const old = okf.parseFrontmatterFields(previous) ?? {};
+  const changedScenario =
+    (fields[SCENARIO_KEY] ||
+      old[SCENARIO_KEY] ||
+      fields[DOMAIN_OWNER_KEY] ||
+      old[DOMAIN_OWNER_KEY]) &&
+    ["title", "aliases", "sources", DOMAIN_OWNER_KEY, SCENARIO_KEY].some(
+      (k) => !isDeepStrictEqual(fields[k], old[k]),
+    );
+  if (
+    changedScenario ||
+    okf.splitFrontmatter(previous).body !==
+      okf.splitFrontmatter(repaired.content).body
+  ) {
+    repaired.content = okf.bumpGeneratedAt(
+      repaired.content,
+      new Date().toISOString(),
+    );
+  }
+  return repaired;
+}
+
 export function buildOkfPage(rawPath: string, markdown: string): S.OkfPage {
   const p = rawPath.replace(/^\/+/u, "");
   const f = okf.parseFrontmatterFields(markdown) ?? {};
@@ -487,7 +543,10 @@ export function buildOkfPage(rawPath: string, markdown: string): S.OkfPage {
     status: nonEmpty(f.status),
     trustTier: okf.deriveTrustTier(f),
     isStale: okf.isStaleOkf(f),
+    staleAfterMs: okf.parseOkfTimestampMs(f.stale_after) ?? undefined,
     supersededBy,
+    domainOwner: nonEmpty(f[DOMAIN_OWNER_KEY]),
+    scenario: okf.readScenario(f),
     sources: extractOkfSources(f.sources),
     verified: extractActorEvents(f.verified),
     generated: extractSingleActorEvent(f.generated),
@@ -721,7 +780,16 @@ export function computeKbSourceStats(
 }
 
 export function computePageTrustMetadata(
-  page: Pick<S.OkfPageSummary, "verified" | "generated">,
+  page: Pick<
+    S.OkfPageSummary,
+    | "verified"
+    | "generated"
+    | "trustTier"
+    | "isStale"
+    | "status"
+    | "staleAfterMs"
+    | "supersededBy"
+  >,
   issues: readonly S.GroundingIssue[],
 ) {
   const driftIssueCount = issues.filter((i) => i.kind === "stale").length;
@@ -730,20 +798,20 @@ export function computePageTrustMetadata(
   ).length;
   const generatedAt = page.generated?.at;
   const verifiedAt = page.verified
+    .filter((e) => e.by.startsWith("human:"))
     .map((e) => e.at)
     .filter((a): a is string => Boolean(a))
-    .sort()
-    .at(-1);
-  const verOk =
-    page.verified.length > 0 &&
-    (!generatedAt || (verifiedAt !== undefined && verifiedAt >= generatedAt));
-  const trustStatus: S.CitationTrustStatus = driftIssueCount
-    ? "stale"
-    : unresolvedIssueCount
-      ? "unresolved"
-      : verOk
-        ? "verified"
-        : "generated";
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  const stage = publicationState(page);
+  const verOk = stage === "current" && page.trustTier === "human-reviewed";
+  const trustStatus: S.CitationTrustStatus =
+    driftIssueCount || page.isStale || stage === "expired"
+      ? "stale"
+      : unresolvedIssueCount
+        ? "unresolved"
+        : verOk
+          ? "verified"
+          : "generated";
   return clean({
     trustStatus,
     verifiedAt,
@@ -771,8 +839,7 @@ export function deriveStarterQuestions(p: {
     }
   };
   (p.qaConfig.pinnedQuestions ?? []).forEach(add);
-  if (p.qaConfig.autoStarterQuestions === false && out.length)
-    return out.slice(0, 6);
+  if (p.qaConfig.autoStarterQuestions === false) return out.slice(0, 6);
   const isCode = p.effectiveProfile === "code";
   const topics = p.indexMarkdown
     ? Array.from(
@@ -785,29 +852,43 @@ export function deriveStarterQuestions(p: {
     : /guide|runbook|overview|sop|workflow|policy|concept/u;
   const rank = (x: S.OkfPageSummary) =>
     Number(!re.test(`${x.type} ${x.path}`.toLowerCase()));
-  const sorted = [...p.pages].sort(
-    (a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path),
-  );
+  const sorted = p.pages
+    .filter((page) => publicationState(page) === "current")
+    .sort((a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path));
   const [t1, t2, n] = [
     sorted[0]?.title ?? topics[0] ?? p.sources[0]?.name,
     sorted[1]?.title ?? topics[1] ?? p.sources[1]?.name,
     p.kb.name,
   ];
-  (isCode
-    ? [
-        t1 &&
-          `Trace the architecture and execution flow of "${t1}" with file references`,
-        t2 && `Explain the key APIs, interfaces, and symbols in "${t2}"`,
-        `Draw a Mermaid architecture diagram showing how core modules in "${n}" interact`,
-        `What are the key extension points and failure modes in "${n}"?`,
-      ]
-    : [
-        t1 && `Summarize the step-by-step SOP and prerequisites in "${t1}"`,
-        t2 &&
-          `List the core rules, exceptions, and caveats documented in "${t2}"`,
-        `Give a grounded overview of the main topics covered in "${n}"`,
-        `Which guidelines or workflows in "${n}" have important edge cases to watch for?`,
-      ]
+  (p.kb.language.startsWith("zh")
+    ? isCode
+      ? [
+          t1 && "《" + t1 + "》涉及哪些核心调用？请标出源码位置。",
+          t2 && "《" + t2 + "》里的接口怎样使用？",
+          "用 Mermaid 展示" + n + "的模块关系。",
+          n + "有哪些常见的故障点？",
+        ]
+      : [
+          t1 && "《" + t1 + "》中最重要的结论是什么？",
+          t2 && "哪些条件会影响《" + t2 + "》中的做法？",
+          "查阅" + n + "时，应该先读哪些文档？",
+          n + "中哪些内容已经有了新版本？",
+        ]
+    : isCode
+      ? [
+          t1 &&
+            `Trace the architecture and execution flow of "${t1}" with file references`,
+          t2 && `Explain the key APIs, interfaces, and symbols in "${t2}"`,
+          `Draw a Mermaid architecture diagram showing how core modules in "${n}" interact`,
+          `What are the key extension points and failure modes in "${n}"?`,
+        ]
+      : [
+          t1 && `Summarize the step-by-step SOP and prerequisites in "${t1}"`,
+          t2 &&
+            `List the core rules, exceptions, and caveats documented in "${t2}"`,
+          `Give a grounded overview of the main topics covered in "${n}"`,
+          `Which guidelines or workflows in "${n}" have important edge cases to watch for?`,
+        ]
   ).forEach(add);
   return out.slice(0, 4);
 }

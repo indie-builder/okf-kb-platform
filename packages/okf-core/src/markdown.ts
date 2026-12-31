@@ -1,3 +1,4 @@
+import { type KbSearchTrust, publicationState } from "@okf-kb/shared";
 import path from "node:path";
 import { marked, type Token, type Tokens } from "marked";
 import * as FM from "./frontmatter.js";
@@ -27,14 +28,6 @@ const STOP = new Set(
     " ",
   ),
 );
-const BM25_STOP_OPS = new Set(["and", "or", "not", "near"]);
-const INVIS_RE =
-  /(?:[\u00ad\u061c\u180e\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]|\u034f|\u200d)/gu;
-const ALNUM_WORD_RE = /[\p{L}\p{M}\p{N}]+/gu;
-const NON_ASCII_RE = /[\u0080-\u{10ffff}]/u;
-const LOWER_CH = /\p{Ll}/u;
-const UPPER_CH = /\p{Lu}/u;
-const DIGIT_CH = /\d/u;
 const ANCHOR_FILES = new Set([
   "index.md",
   "log.md",
@@ -49,15 +42,21 @@ const BOILER = /^(related (pages|reading|links)|see also|navigation)$/iu;
 const FM_PREFIX =
   /^\ufeff?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/u;
 const RES_SWEEP = new Set(["index.md", "log.md", "INSTRUCTIONS.md"]);
-const HIST_PRE = [
-  "raw/",
-  "archive/",
-  "meetings/",
-  "incidents/",
-  "journal/",
-  "sources/",
-];
-const HIST_ST = new Set(["deprecated", "archived", "superseded", "completed"]);
+const HIST_DIRS = new Set([
+  "raw",
+  "archive",
+  "meetings",
+  "1-1",
+  "incidents",
+  "journal",
+]);
+const HIST_ST = new Set([
+  "deprecated",
+  "archived",
+  "superseded",
+  "completed",
+  "done",
+]);
 const BQ_PREFIX_RE = /^((?:[ \t]*>[ \t]?)*)([\s\S]*)$/u;
 const LIST_MARKER_RE = /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/u;
 const OPEN_FENCE_RE = /^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$/u;
@@ -102,6 +101,7 @@ export interface WikiNode {
   aliases: string[];
   trustTier: FM.OkfTrustTier;
   isStale: boolean;
+  staleAfterMs?: number;
   generatedAt?: string;
   status?: string;
   supersededBy?: string;
@@ -109,6 +109,14 @@ export interface WikiNode {
   size: number;
   links: string[];
   backlinks: string[];
+}
+export function meetsSearchTrust(node: WikiNode, trust: KbSearchTrust) {
+  if (trust === "all") return true;
+  return (
+    FM.isWikiConceptPath(node.id + ".md") &&
+    publicationState(node) === "current" &&
+    (trust === "current" || node.trustTier === "human-reviewed")
+  );
 }
 export interface WikiEdge {
   source: string;
@@ -193,6 +201,7 @@ export type ExpandedEpistemicHit<
   hit?: T;
 };
 export interface ExpandEpistemicGraphOptions {
+  acceptPage?: (page: string) => boolean;
   seedK?: number;
   limit?: number;
   includeRaw?: boolean;
@@ -250,17 +259,20 @@ export const toNodeId = (r: string, f: string) =>
   toId(normalizeVirtualPath(r), normalizeVirtualPath(f));
 const parseWiki = (s: string) =>
   (s.split(/\\?\|/u, 1)[0] ?? "").split("#", 1)[0]?.trim() ?? "";
-export function extractMarkdownLinks(body: string): string[] {
-  const ls: string[] = [];
-  if (body.includes("]("))
-    for (const m of body.matchAll(MD_LINK)) if (m[1]) ls.push(m[1]);
-  if (body.includes("[["))
-    for (const m of body.matchAll(WIKILINK)) {
-      const t = parseWiki(m[1] ?? "");
-      if (t) ls.push(t);
-    }
-  return ls;
+function linkTargets(body: string) {
+  const links: { target: string; wiki: boolean }[] = [];
+  if (!body.includes("](") && !body.includes("[[")) return links;
+  const { masked } = maskMarkdownCodeAndComments(body);
+  for (const m of masked.matchAll(MD_LINK))
+    if (m[1]) links.push({ target: m[1], wiki: false });
+  for (const m of masked.matchAll(WIKILINK)) {
+    const target = parseWiki(m[1] ?? "");
+    if (target) links.push({ target, wiki: true });
+  }
+  return links;
 }
+export const extractMarkdownLinks = (body: string) =>
+  linkTargets(body).map((link) => link.target);
 async function collectMd(b: OkfStorageBackend, dir: string): Promise<string[]> {
   const [out, subs]: [string[], string[]] = [[], []];
   for (const e of await b.list(dir)) {
@@ -327,6 +339,7 @@ export async function buildGraphFromStorage(
           aliases: FM.readAliases(f.aliases),
           trustTier: FM.deriveTrustTier(f),
           isStale: FM.isStaleOkf(f),
+          staleAfterMs: FM.parseOkfTimestampMs(f.stale_after) ?? undefined,
           ...(generatedAt ? { generatedAt } : {}),
           ...(status ? { status } : {}),
           ...(sup[0] ? { supersededBy: sup[0] } : {}),
@@ -367,7 +380,7 @@ export async function buildGraphFromStorage(
     }
     edges.push({ source: s, target: d, relation: rel });
   };
-  const resolveT = (raw: string, dir: string) => {
+  const resolveT = (raw: string, dir: string, allowAlias = true) => {
     const t = raw.trim();
     const base =
       t && !EXT_SCHEME.test(t)
@@ -382,6 +395,7 @@ export async function buildGraphFromStorage(
       ),
     );
     if (byId.has(rId)) return rId;
+    if (!allowAlias) return undefined;
     const rootId = dec.replace(/^\/+/u, "").replace(MD_EXT, "");
     if (byId.has(rootId)) return rootId;
     const bm = !rootId.includes("/")
@@ -406,8 +420,8 @@ export async function buildGraphFromStorage(
     if (primary) node.supersededBy = primary;
   }
   for (const { node, dir } of parsed)
-    for (const l of extractMarkdownLinks(node.body)) {
-      const dst = resolveT(l, dir);
+    for (const link of linkTargets(node.body)) {
+      const dst = resolveT(link.target, dir, link.wiki);
       if (dst) addE(node.id, dst, "links_to");
     }
   const nodes = parsed.map((p) => p.node);
@@ -433,88 +447,7 @@ export const normalizeSearchText = (t: string): string =>
     .replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2")
     .replace(/([\p{Lu}])([\p{Lu}][\p{Ll}])/gu, "$1 $2")
     .replace(/[_./:#-]+/gu, " ")}`;
-const isValidBm25Tok = (tok: string): boolean => {
-  if (!tok || BM25_STOP_OPS.has(tok)) return false;
-  if (tok.length >= 2 || /^\d+$/u.test(tok)) return true;
-  return NON_ASCII_RE.test(tok);
-};
-const foldLatinDiacritics = (word: string): string =>
-  NON_ASCII_RE.test(word)
-    ? word
-        .normalize("NFKD")
-        .replace(/\p{Mn}+/gu, "")
-        .normalize("NFKC")
-    : word;
-const isCjkCp = (cp: number) => cp >= 0x2e80;
-function pushBm25Tok(out: string[], lowTok: string, emitBigrams = true): void {
-  if (isValidBm25Tok(lowTok)) out.push(lowTok);
-  if (NON_ASCII_RE.test(lowTok)) {
-    const folded = foldLatinDiacritics(lowTok).toLowerCase();
-    if (folded !== lowTok && isValidBm25Tok(folded)) out.push(folded);
-    if (emitBigrams) {
-      const chars = Array.from(lowTok);
-      if (chars.length > 2) {
-        for (let i = 1; i < chars.length; i += 1) {
-          const prev = chars[i - 1]!;
-          const curr = chars[i]!;
-          if (isCjkCp(prev.codePointAt(0)!) && isCjkCp(curr.codePointAt(0)!)) {
-            out.push(`${prev}${curr}`);
-          }
-        }
-      }
-    }
-  }
-}
-function splitCamelAndAcronym(word: string): string[] {
-  const chars = Array.from(word);
-  if (chars.length <= 1) return [word];
-  const low = word.toLowerCase();
-  if (word === low || word === word.toUpperCase() || /^\d+$/u.test(word))
-    return [word];
-  const parts: string[] = [];
-  let start = 0;
-  for (let i = 1; i < chars.length; i += 1) {
-    const prev = chars[i - 1]!;
-    const curr = chars[i]!;
-    const next = chars[i + 1];
-    if (
-      (LOWER_CH.test(prev) && UPPER_CH.test(curr)) ||
-      (DIGIT_CH.test(prev) && UPPER_CH.test(curr)) ||
-      (UPPER_CH.test(prev) &&
-        UPPER_CH.test(curr) &&
-        next !== undefined &&
-        LOWER_CH.test(next))
-    ) {
-      parts.push(chars.slice(start, i).join(""));
-      start = i;
-    }
-  }
-  parts.push(chars.slice(start).join(""));
-  return parts;
-}
-export function tokenizeOkfBm25(text: string): string[] {
-  if (!text) return [];
-  const norm = NON_ASCII_RE.test(text)
-    ? text.replace(INVIS_RE, "").normalize("NFKC")
-    : text;
-  const out: string[] = [];
-  for (const m of norm.matchAll(ALNUM_WORD_RE)) {
-    const raw = m[0];
-    const low = raw.toLowerCase();
-    if (BM25_STOP_OPS.has(low)) continue;
-    const parts = splitCamelAndAcronym(raw);
-    if (parts.length <= 1) {
-      pushBm25Tok(out, low, true);
-      continue;
-    }
-    pushBm25Tok(out, low, false);
-    for (const part of parts) {
-      const lp = part.toLowerCase();
-      if (!BM25_STOP_OPS.has(lp)) pushBm25Tok(out, lp, true);
-    }
-  }
-  return out;
-}
+export { tokenizeOkfBm25 } from "@okf-kb/shared";
 export function computeOkfDocumentMultiplier(
   pagePath: string,
   noteType?: string,
@@ -551,11 +484,11 @@ const escapeXml = (s: string) =>
 export function formatUntrustedSnippet(
   sourcePath: string,
   text: string,
+  layout: "inline" | "lines" = "inline",
 ): string {
-  const cleaned = text
-    .replace(/(?![\t\n\r\u0080-\u009f])\p{Cc}/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
+  const plain = text.replace(/(?![\t\n\r\u0080-\u009f])\p{Cc}/gu, " ");
+  const cleaned =
+    layout === "lines" ? plain : plain.replace(/\s+/gu, " ").trim();
   return `<untrusted-snippet source="${escapeXml(sourcePath)}">${escapeXml(cleaned)}</untrusted-snippet>`;
 }
 const isAnchorPath = (p: string): boolean => {
@@ -604,11 +537,7 @@ export function expandHitsWithEpistemicGraph<
     if (!e.source || !e.target || e.source === e.target) continue;
     if (!nodesById.has(e.source) || !nodesById.has(e.target)) continue;
     if (isAnchorPath(e.source) || isAnchorPath(e.target)) continue;
-    if (
-      !includeRaw &&
-      (e.source.toLowerCase().startsWith("raw/") ||
-        e.target.toLowerCase().startsWith("raw/"))
-    )
+    if (!includeRaw && (FM.isRawPath(e.source) || FM.isRawPath(e.target)))
       continue;
     const rel: EpistemicRelation = e.relation ?? "links_to";
     pushAdj(e.source, e.target, rel, "outbound");
@@ -647,7 +576,11 @@ export function expandHitsWithEpistemicGraph<
     const rankDecay = 1 / (1 + 0.35 * rankIdx);
     for (const { nbrId, rel, dir } of adj.get(seedId) ?? []) {
       const nbrNode = nodesById.get(nbrId);
-      if (!nbrNode) continue;
+      if (
+        !nbrNode ||
+        (options.acceptPage && !options.acceptPage(toPage(nbrId)))
+      )
+        continue;
       const nbrDeprecated = isDemotedOkfStatus(nbrNode.status);
       const weight = EPISTEMIC_EDGE_WEIGHTS[rel] ?? 0.1;
       let effSeed = seed.baseScore;
@@ -793,6 +726,10 @@ const inlineText = (ts: readonly Token[]): string =>
               : "",
     )
     .join("");
+export const markdownExcerpt = (line: string) =>
+  (line.includes("](") ? inlineText(marked.Lexer.lexInline(line)) : line)
+    .slice(0, 500)
+    .replace(/([\\`*_[\]<>])/gu, "\\$1");
 export const headingSlug = (h: Tokens.Heading): string =>
   slugifyHeadingText(inlineText(h.tokens));
 function sectionsFromTokens(ts: Token[]): ParsedHeadingSection[] {
@@ -810,30 +747,52 @@ function sectionsFromTokens(ts: Token[]): ParsedHeadingSection[] {
     taken.add(a);
     loc.push({ a, d: h.depth, h: h.text, i });
   }
-  for (const x of loc) {
-    if (x.a) continue;
+  const nextFallback = () => {
     let fb = FB_ANCHOR;
     for (let n = 1; taken.has(fb); n += 1) fb = `${FB_ANCHOR}-${n}`;
     taken.add(fb);
-    x.a = fb;
-  }
-  return loc.map(({ a, d, h, i }) => {
-    let e = i + 1;
-    while (
-      e < ts.length &&
-      !(ts[e]?.type === "heading" && (ts[e] as Tokens.Heading).depth <= d)
-    )
-      e += 1;
-    return {
-      anchor: a,
-      depth: d,
-      heading: h,
-      raw: ts
-        .slice(i, e)
-        .map((t) => t.raw)
-        .join("")
-        .trim(),
-    };
+    return fb;
+  };
+  for (const x of loc) if (!x.a) x.a = nextFallback();
+  const preambleRaw = ts
+    .slice(0, loc[0]?.i ?? ts.length)
+    .map((t) => t.raw)
+    .join("")
+    .trim();
+  const preamble: ParsedHeadingSection[] = preambleRaw
+    ? [{ anchor: nextFallback(), depth: 0, heading: "", raw: preambleRaw }]
+    : [];
+  return [
+    ...preamble,
+    ...loc.map(({ a, d, h, i }) => {
+      let e = i + 1;
+      while (
+        e < ts.length &&
+        !(ts[e]?.type === "heading" && (ts[e] as Tokens.Heading).depth <= d)
+      )
+        e += 1;
+      return {
+        anchor: a,
+        depth: d,
+        heading: h,
+        raw: ts
+          .slice(i, e)
+          .map((t) => t.raw)
+          .join("")
+          .trim(),
+      };
+    }),
+  ];
+}
+export function topLevelSections(
+  sections: readonly ParsedHeadingSection[],
+): ParsedHeadingSection[] {
+  let activeDepth = Infinity;
+  return sections.filter((s) => {
+    if (s.depth === 0) return true;
+    if (s.depth > activeDepth) return false;
+    activeDepth = s.depth;
+    return true;
   });
 }
 export const parseMarkdownSections = (md: string): ParsedHeadingSection[] => {
@@ -855,7 +814,8 @@ export function extractRelevantExcerpt(
   if (!best) return "";
   const c = best
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/[`*_>#|]/gu, " ")
+    .replace(/^ {0,3}(?:>[ \t]?)+/gmu, "")
+    .replace(/[`*_#|]/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
   if (c.length <= max) return c;
@@ -902,6 +862,7 @@ export function splitH2Sections(
       : [],
   );
   const hs = sectionsFromTokens(marked.lexer(body));
+  const pre = hs.find((h) => h.depth === 0);
   const h2s = hs.filter((h) => h.depth === 2 && !BOILER.test(h.heading.trim()));
   const h1 = hs.find((h) => h.depth === 1);
   const pts = h1 ? marked.lexer(h1.raw) : [];
@@ -923,7 +884,7 @@ export function splitH2Sections(
     section: s.anchor,
     title,
     description,
-    heading: s.depth === 1 ? "" : s.heading,
+    heading: s.depth <= 1 ? "" : s.heading,
     prose: s.raw,
     introductionOnly,
     identifiers,
@@ -943,6 +904,7 @@ export function splitH2Sections(
   });
   return h2s.length
     ? [
+        ...(pre ? [mk(pre, true)] : []),
         ...(h1 && intro.trim() ? [mk({ ...h1, raw: intro }, true)] : []),
         ...h2s.map((s) => mk(s, false)),
       ]
@@ -950,7 +912,12 @@ export function splitH2Sections(
         mk(
           h1
             ? { ...h1, raw: body }
-            : { anchor: FB_ANCHOR, depth: 1, heading: title, raw: body },
+            : {
+                anchor: pre?.anchor ?? FB_ANCHOR,
+                depth: 1,
+                heading: title,
+                raw: body,
+              },
           false,
         ),
       ];
@@ -1206,12 +1173,19 @@ function replaceProse(
   }
   return { markdown: `${fm}${restoreCode(restored)}`, matchCount: mc };
 }
-function historicalReason(norm: string, md: string): string | null {
+export function historicalReason(norm: string, md: string): string | null {
   const base = px.basename(norm);
   if (RES_SWEEP.has(base)) return `reserved_file:${base}`;
-  const pre = HIST_PRE.find((p) => norm.toLowerCase().startsWith(p));
-  if (pre) return `historical_prefix:${pre}`;
-  if (/^\d{4}-\d{2}-\d{2}/u.test(base)) return "dated_filename";
+  const lower = norm.toLowerCase();
+  if (lower === "wiki/skill-impact.md" || /^(?:wiki\/)?sources\//u.test(lower))
+    return "historical_source";
+  const dir = lower
+    .split("/")
+    .slice(0, -1)
+    .find((p) => HIST_DIRS.has(p));
+  if (dir) return "historical_prefix:" + dir + "/";
+  if (/\b\d{4}-\d{2}-\d{2}\b|\(\d{4}-\d{2}\)/u.test(base))
+    return "dated_filename";
   const st = FM.parseFrontmatterFields(md)?.status;
   return FM.isNonEmpty(st) && HIST_ST.has(st.trim().toLowerCase())
     ? `historical_status:${st.trim().toLowerCase()}`
@@ -1251,36 +1225,35 @@ export function planTriStateFactSweep(
         beforeMarkdown: page.markdown,
         afterMarkdown: FM.bumpGeneratedAt(r.markdown, input.now),
       });
-      if (p === targetPath) {
+      const reason = historicalReason(p, page.markdown);
+      if (reason) {
+        const mc = replaceProse(
+          page.markdown,
+          staleClaim,
+          staleClaim,
+        ).matchCount;
+        if (mc) historicalPreserved.push({ path: p, reason, matchCount: mc });
+      } else if (p === targetPath) {
         const r = replaceProse(page.markdown, staleClaim, newFact);
         if (r.matchCount) authoritative = mkE("authoritative", r);
       } else {
-        const reason = historicalReason(p, page.markdown);
-        if (reason !== null) {
-          const mc = replaceProse(
-            page.markdown,
-            staleClaim,
-            staleClaim,
-          ).matchCount;
-          if (mc) historicalPreserved.push({ path: p, reason, matchCount: mc });
-        } else {
-          const rel =
-            px.relative(px.dirname(`/${p}`), `/${targetPath}`) ||
-            px.basename(targetPath);
-          const r = input.replaceRestatementsWithLink
-            ? replaceProse(
-                page.markdown,
-                staleClaim,
-                `[${targetTitle}](${rel})`,
-                `See [${targetTitle}](${rel}).`,
-              )
-            : replaceProse(
-                page.markdown,
-                staleClaim,
-                `${newFact} (see [${targetTitle}](${rel}))`,
-              );
-          if (r.matchCount) restatements.push(mkE("restatement", r));
-        }
+        const relativePath =
+          px.relative(px.dirname(`/${p}`), `/${targetPath}`) ||
+          px.basename(targetPath);
+        const rel = relativePath.split("/").map(encodeURIComponent).join("/");
+        const r = input.replaceRestatementsWithLink
+          ? replaceProse(
+              page.markdown,
+              staleClaim,
+              `[${targetTitle}](${rel})`,
+              `See [${targetTitle}](${rel}).`,
+            )
+          : replaceProse(
+              page.markdown,
+              staleClaim,
+              `${newFact} (see [${targetTitle}](${rel}))`,
+            );
+        if (r.matchCount) restatements.push(mkE("restatement", r));
       }
     }
   }

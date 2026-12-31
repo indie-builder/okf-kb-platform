@@ -1,4 +1,12 @@
-import { FileText, Loader2, X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  Loader2,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import {
   type ComponentType,
   Fragment,
@@ -7,15 +15,20 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  PageLoading,
+  PageState,
+  PageToolbar,
+} from "@/components/layout/PageShell";
 import * as AD from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import * as D from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import * as S from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import type { ApiConfig } from "@/types";
+import type { ApiConfig, PaginationMeta } from "@/types";
 
 export type NotifyFn = (m: string, t?: "info" | "success" | "error") => void;
 type N = ReactNode;
@@ -28,14 +41,13 @@ type Ic = ComponentType<{
 type Ctx = {
   config: ApiConfig;
   kbId: string;
-  refreshSignal: number;
-  onNotify: NotifyFn;
+  refreshSignal?: number;
 };
 export type FieldSpec = readonly [string, string, string, string?];
 
 export const CLS = {
-  bar: "flex min-h-[44px] items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 md:px-6",
-  row: "flex flex-wrap items-start justify-between gap-3 px-4 py-3.5 hover:bg-slate-50 md:px-6",
+  bar: "flex min-h-[46px] flex-wrap items-center justify-between gap-2 py-2 border-b border-slate-200 bg-white px-4 md:px-6",
+  row: "flex flex-wrap items-start justify-between gap-3 max-[760px]:flex-col max-[760px]:items-stretch max-[760px]:[&>*]:max-w-full px-4 py-3.5 hover:bg-slate-50 md:px-6",
   box: "rounded-lg border border-slate-200 bg-slate-50",
   mono: "font-mono text-xs tabular-nums",
 };
@@ -64,30 +76,182 @@ export function useLoad<T>(
   init: T,
   load: () => Promise<T>,
   fb: string,
-  on = true,
+  loadKey = "",
+  delay = 0,
 ) {
   const [data, setData] = useState<T>(init);
-  const [loading, setLoading] = useState(on);
-  const ref = useRef({ init, load, fb, notify: ctx.onNotify });
-  ref.current = { init, load, fb, notify: ctx.onNotify };
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  const ref = useRef(load);
+  ref.current = load;
   useEffect(() => {
-    void [ctx.config, ctx.kbId, ctx.refreshSignal];
-    const r = ref.current;
-    if (!on) {
-      setData(r.init);
-      return setLoading(false);
-    }
+    const fetchData = ref.current;
+    setFailed(false);
     let ok = true;
     setLoading(true);
-    r.load()
-      .then((v) => ok && setData(v))
-      .catch((e) => ok && r.notify(errMsg(e, r.fb), "error"))
-      .finally(() => ok && setLoading(false));
+    const timer = window.setTimeout(
+      () =>
+        void fetchData()
+          .then((v) => ok && setData(v))
+          .catch(() => ok && setFailed(true))
+          .finally(() => ok && setLoading(false)),
+      delay,
+    );
     return () => {
       ok = false;
+      window.clearTimeout(timer);
     };
-  }, [ctx.config, ctx.kbId, ctx.refreshSignal, on]);
-  return [data, setData, loading] as const;
+  }, [ctx.config, ctx.kbId, ctx.refreshSignal, loadKey, delay, attempt]);
+  const failure = failed && (
+    <PageState
+      className="border-b border-border py-6"
+      title={fb}
+      retry={() => retry((n) => n + 1)}
+    />
+  );
+  return [data, () => retry((n) => n + 1), loading, failure] as const;
+}
+
+export function useQueue<T extends { pagination?: PaginationMeta }>(
+  ctx: Ctx,
+  name: string,
+  filter: string,
+  load: (opts: { page: number; pageSize: number; q?: string }) => Promise<T>,
+  empty = `暂无${name}`,
+) {
+  const [query, setQuery] = useState("");
+  const [loc, move] = useState({ filter, page: 1 });
+  const page = loc.filter === filter ? loc.page : 1;
+  const goto = (page: number) => move({ filter, page });
+  const [data, refresh, loading, failure] = useLoad<T | null>(
+    ctx,
+    null,
+    () => load({ page, pageSize: 20, q: query.trim() || undefined }),
+    "无法加载" + name,
+    JSON.stringify([filter, query, page]),
+    query ? 220 : 0,
+  );
+  const pager = data?.pagination;
+  useEffect(() => {
+    if (
+      !loading &&
+      !failure &&
+      pager &&
+      pager.page === page &&
+      page > 1 &&
+      pager.totalPages < page
+    )
+      move({ filter, page: Math.max(1, pager.totalPages) });
+  }, [filter, page, pager, loading, failure]);
+  const change = (value: string) => {
+    setQuery(value);
+    goto(1);
+  };
+  const search = (
+    <InputGroup className="h-9 w-60 min-w-0 bg-white max-[640px]:w-auto max-[640px]:flex-[1_0_145px]">
+      <Search size={14} className="text-[#62718A]" aria-hidden />
+      <Input
+        aria-label={`筛选${name}`}
+        placeholder={`搜索${name}`}
+        value={query}
+        onValueChange={change}
+      />
+      <InputClear aria-label={`清空${name}筛选`}>
+        <X size={14} />
+      </InputClear>
+    </InputGroup>
+  );
+  const count = pager && (
+    <span className="text-xs whitespace-nowrap text-[#58677E] tabular-nums">
+      共 {pager.total} 条
+    </span>
+  );
+  const controls = pager && pager.totalPages > 1 && (
+    <div className="flex items-center gap-2 text-xs text-[#53647B] tabular-nums">
+      <Button
+        size="icon-sm"
+        variant="outline"
+        aria-label="上一页"
+        disabled={loading || !pager.hasPrev}
+        onClick={() => goto(page - 1)}
+      >
+        <ChevronLeft size={14} />
+      </Button>
+      {pager.page} / {pager.totalPages}
+      <Button
+        size="icon-sm"
+        variant="outline"
+        aria-label="下一页"
+        disabled={loading || !pager.hasNext}
+        onClick={() => goto(page + 1)}
+      >
+        <ChevronRight size={14} />
+      </Button>
+    </div>
+  );
+  const state =
+    failure ||
+    (loading ? (
+      <PageLoading label={`正在加载${name}`} />
+    ) : (
+      pager?.total === 0 && (
+        <PageState
+          className="min-h-64"
+          title={query ? `没有匹配的${name}` : empty}
+        >
+          {query && (
+            <Button variant="outline" size="sm" onClick={() => change("")}>
+              清空搜索
+            </Button>
+          )}
+        </PageState>
+      )
+    ));
+  const toolbar = (filter?: N, action?: N, onRefresh?: () => void) => (
+    <PageToolbar
+      className="sticky top-0 z-[1] bg-white"
+      left={
+        <>
+          {filter}
+          {search}
+          {onRefresh && (
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={loading}
+              aria-label={`刷新${name}`}
+              onClick={onRefresh}
+            >
+              <RefreshCw size={15} />
+            </Button>
+          )}
+        </>
+      }
+      right={
+        <>
+          {count}
+          {controls}
+          {action}
+        </>
+      }
+    />
+  );
+  return {
+    data,
+    query,
+    state,
+    loading,
+    failure,
+    search,
+    controls,
+    toolbar,
+    refresh,
+    reset: () => {
+      change("");
+      refresh();
+    },
+  };
 }
 
 export const dot = (c: string, l?: N, cls = "") => (
@@ -204,21 +368,16 @@ export function filterSelect<T extends string>(
   );
 }
 
-export function QualitySectionShell<T extends string = string>(p: {
+export function QualitySectionShell(p: {
   title: string;
   loading?: boolean;
   collapsed?: boolean;
   leadDot?: string;
   empty?: N;
-  total?: number;
   summary?: N;
-  controls?: N;
   children?: N;
-  filter?: readonly [T, (v: T) => void, string, Array<readonly [T, string]>];
-  toggle?: readonly [boolean, () => void, string, N];
+  toggle: readonly [boolean, () => void, string, N];
 }) {
-  const f = p.filter;
-  const ctrl = f ? filterSelect(f[0], f[1], f[3], f[2]) : p.controls;
   if (p.loading || p.collapsed)
     return (
       <section className={CLS.bar}>
@@ -228,11 +387,10 @@ export function QualitySectionShell<T extends string = string>(p: {
               <Skeleton className="h-3.5 w-16" />
               <Skeleton className="h-3.5 w-28" />
             </div>
-            {ctrl && <Skeleton className="h-7 w-[124px] rounded-md" />}
           </>
         ) : (
           <>
-            <div className="flex min-w-0 items-center gap-2 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px]">
               {p.leadDot && (
                 <span
                   className={`size-1.5 shrink-0 rounded-full ${p.leadDot}`}
@@ -246,17 +404,7 @@ export function QualitySectionShell<T extends string = string>(p: {
                 ·
               </span>
               <span className="truncate text-slate-500">{p.empty}</span>
-              {f && f[0] !== "all" && (p.total ?? 0) > 0 && (
-                <button
-                  type="button"
-                  onClick={() => f[1]("all" as T)}
-                  className="shrink-0 cursor-pointer text-blue-600 hover:underline"
-                >
-                  查看全部 ({p.total})
-                </button>
-              )}
             </div>
-            {ctrl}
           </>
         )}
       </section>
@@ -274,31 +422,24 @@ export function QualitySectionShell<T extends string = string>(p: {
     "flex min-h-[44px] w-full items-center justify-between gap-3 bg-slate-50 px-4 py-2.5 md:px-6";
   return (
     <section className="flex flex-col border-b border-slate-200 bg-white">
-      {t ? (
-        <button
-          type="button"
-          aria-expanded={t[0]}
-          onClick={t[1]}
-          className={`${bar} cursor-pointer text-left hover:bg-slate-100/70`}
-        >
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {t[3]}
-            <span
-              className={`size-1.5 shrink-0 rounded-full ${t[2]}`}
-              aria-hidden="true"
-            />
-            {hdr}
-          </div>
-          <span className="shrink-0 text-xs text-slate-500">
-            {t[0] ? "收起" : "展开详情"}
-          </span>
-        </button>
-      ) : (
-        <div className={`${bar} flex-wrap border-b border-slate-200`}>
-          <div className="flex items-center gap-2.5">{hdr}</div>
-          {ctrl}
+      <button
+        type="button"
+        aria-expanded={t[0]}
+        onClick={t[1]}
+        className={`${bar} cursor-pointer text-left hover:bg-slate-100/70`}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {t[3]}
+          <span
+            className={`size-1.5 shrink-0 rounded-full ${t[2]}`}
+            aria-hidden="true"
+          />
+          {hdr}
         </div>
-      )}
+        <span className="shrink-0 text-xs text-slate-500">
+          {t[0] ? "收起" : "展开详情"}
+        </span>
+      </button>
       {p.children}
     </section>
   );
@@ -499,7 +640,7 @@ export const DiffView = (p: {
             <>
               <span
                 aria-hidden="true"
-                className="w-20 shrink-0 select-none border-r border-slate-200 px-2 text-right text-[11px] text-slate-400"
+                className="w-20 shrink-0 select-none border-r border-slate-200 px-2 text-right text-xs text-slate-400"
               >{`${o.padStart(3)} ${n.padStart(3)}`}</span>
               <span className="flex-1 whitespace-pre px-3">{text || " "}</span>
             </>

@@ -14,8 +14,6 @@ import { readStoredConfig, updateConfig } from "../config.js";
 const IMPORT_SC = z.looseObject({
   files: z.array(z.object({ path: z.string().min(1), content: z.string() })),
 });
-const EXCL_DIRS = new Set([".git", "node_modules"]);
-const EXCL_FILES = new Set(["index.md", "log.md"]);
 const LINT_ORDER =
   "dlp_leak stale_verification invalid_mermaid broken_link orphan_page expired_stale_after table_escaped_pipe dangling_footnote invalid_attested_computation reserved_file_frontmatter".split(
     " ",
@@ -28,15 +26,10 @@ async function collectMd(
   for (const e of (await readdir(cur, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name),
   )) {
-    if (e.name.startsWith(".")) continue;
+    if (e.name.startsWith(".") || e.name === "node_modules") continue;
     const fp = path.join(cur, e.name);
-    if (e.isDirectory() && !EXCL_DIRS.has(e.name))
-      await collectMd(root, fp, res);
-    else if (
-      e.isFile() &&
-      e.name.toLowerCase().endsWith(".md") &&
-      !EXCL_FILES.has(e.name.toLowerCase())
-    )
+    if (e.isDirectory()) await collectMd(root, fp, res);
+    else if (e.isFile() && e.name.toLowerCase().endsWith(".md"))
       res.push({
         path: path.relative(root, fp).split(path.sep).join("/"),
         content: await readFile(fp, "utf8"),
@@ -52,7 +45,7 @@ Subcommands:
   pages [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
   claims | graph | lint | reindex [--kb <kbId>] [--json]
   import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--message <msg>] [--json]
-  verify <kbId> <page> [--human-id <id>] [--note <note>] [--message <msg>] [--json]
+  verify <kbId> <page> [--publish] [--stale-after <YYYY-MM-DD>] [--expected-version <hash>] [--human-id <id>] [--note <note>] [--message <msg>] [--json]
   migrate-v03 <kbId> [--dry-run] [--portable-links] [--message <msg>] [--json]
   share-pattern <kbId> <page> [--target-kb <id>] [--target-path <path>] [--dry-run] [--json]
   pull-patterns <kbId> --from <sourceKbId> [--prefix <prefix>] [--dry-run] [--overwrite] [--json]`;
@@ -72,7 +65,8 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     lint: A.KB_OPT_SPEC,
     reindex: A.KB_OPT_SPEC,
     import: "kb:s mode:s:m message:s json:b help:b:h",
-    verify: "kb:s human-id:s note:s message:s:m json:b help:b:h",
+    verify:
+      "kb:s publish:b stale-after:s expected-version:s human-id:s note:s message:s:m json:b help:b:h",
     "migrate-v03":
       "kb:s dry-run:b portable-links:b message:s:m json:b help:b:h",
     "share-pattern": "kb:s target-kb:s target-path:s dry-run:b json:b help:b:h",
@@ -169,13 +163,16 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     if (sub === "verify") {
       const res = await client.verifyPage(kbId, {
         page,
+        publish: b.publish || undefined,
+        staleAfter: s["stale-after"],
+        expectedVersionHash: s["expected-version"],
         humanId: s["human-id"]?.trim() || undefined,
         note: s.note?.trim() || undefined,
         commitMessage: s.message?.trim() || undefined,
       });
       return done(
         res,
-        `Verified ${res.page} in KB ${res.kbId} [trust: ${res.trustTier}] by ${res.verifiedBy} at ${res.verifiedAt} (commit: ${res.commitSha ?? "(none)"})`,
+        `${res.published ? "Published and verified" : "Verified"} ${res.page} in KB ${res.kbId} [trust: ${res.trustTier}] by ${res.verifiedBy} at ${res.verifiedAt} (commit: ${res.commitSha ?? "(none)"})`,
       );
     }
     const res = await client.sharePattern(kbId, {

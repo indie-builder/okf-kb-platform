@@ -18,6 +18,15 @@ export const toPrincipal = (actor: AuthActor): AuthPrincipal =>
     ? actor
     : authContextToPrincipal(actor);
 
+export const requesterId = (a: AuthActor) => {
+  const p = toPrincipal(a);
+  return p.apiKeyId
+    ? "key/" + p.apiKeyId
+    : p.userId
+      ? "user/" + p.userId
+      : p.kind;
+};
+
 export interface IngestSourceParams {
   type: S.DataSourceType;
   name: string;
@@ -78,6 +87,7 @@ export interface SearchParams {
   paths?: string[];
   limit?: number;
   mode?: S.KbSearchMode;
+  trust?: S.KbSearchTrust;
   expandHops?: 0 | 1;
   includeRaw?: boolean;
 }
@@ -90,31 +100,6 @@ export interface AskParams {
   maxTurns?: number;
   mode?: "auto" | "claude-agent-sdk" | "fallback";
   history?: KbQaMessage[];
-}
-
-export interface WorkspaceKbStats {
-  pageCount: number;
-  sourceCount: number;
-  claimIssueCount: number;
-  lastJobStatus: string | null;
-  lastCompiledAt: string | null;
-}
-
-export interface WorkspaceKbOverviewItem extends S.KnowledgeBase {
-  stats: WorkspaceKbStats;
-}
-
-export interface WorkspaceOverview {
-  workspace: S.Workspace;
-  summary: {
-    kbCount: number;
-    totalSources: number;
-    totalPages: number;
-    totalClaimIssues: number;
-    memberCount: number;
-    apiKeyCount: number;
-  };
-  kbs: WorkspaceKbOverviewItem[];
 }
 
 export interface CheckDuplicatePagesInput {

@@ -2,7 +2,7 @@ import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
 import { createClient } from "../client.js";
 import { searchLocalOkfBundle } from "../local-okf.js";
-const SEARCH_USAGE = `Usage: okfkb search <query> [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode graph|bm25|exact] [--expand-hops 0|1] [--include-raw] [--json]
+const SEARCH_USAGE = `Usage: okfkb search <query> [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--path <hint>] [--limit <n>] [--mode graph|bm25|exact] [--expand-hops 0|1] [--include-raw] [--trust all|current|reviewed] [--json]
 Search OKF v0.3 knowledge base H2 sections with 1-hop epistemic graph, multi-field BM25, or exact retrieval (supports offline --local <dir>).`;
 const MODES: readonly S.KbSearchMode[] = ["graph", "bm25", "exact"];
 const parseExpandHops = (raw: string | undefined): 0 | 1 | undefined => {
@@ -15,7 +15,7 @@ const parseExpandHops = (raw: string | undefined): 0 | 1 | undefined => {
 export async function searchCommand(argv: readonly string[]): Promise<void> {
   const p = A.parseOrHelp(
     argv,
-    "local:s kb:m workspace:s:w path:m:p limit:s:n mode:s:m expand-hops:s include-raw:b json:b help:b:h",
+    "local:s kb:m workspace:s:w path:m:p limit:s:n mode:s:m expand-hops:s include-raw:b trust:s json:b help:b:h",
     SEARCH_USAGE,
   );
   if (!p) return;
@@ -25,6 +25,9 @@ export async function searchCommand(argv: readonly string[]): Promise<void> {
   const mode = A.parseOptEnum(p.strings.mode, MODES, "--mode") ?? "graph";
   const expandHops = parseExpandHops(p.strings["expand-hops"]);
   const includeRaw = p.booleans["include-raw"] ? true : undefined;
+  const trust = A.parseOptEnum(p.strings.trust, S.KB_SEARCH_TRUST, "--trust");
+  if (includeRaw && trust && trust !== "all")
+    throw new A.CliError("--include-raw requires --trust all.");
   const limit = A.parseOptInt(p.strings.limit, "limit");
   const paths = p.multiStrings.path?.length ? p.multiStrings.path : undefined;
   const localDir = p.strings.local?.trim();
@@ -36,6 +39,7 @@ export async function searchCommand(argv: readonly string[]): Promise<void> {
         mode,
         expandHops,
         includeRaw,
+        trust,
       })
     : await (async () => {
         const { config, client } = await createClient();
@@ -47,6 +51,7 @@ export async function searchCommand(argv: readonly string[]): Promise<void> {
           mode,
           expandHops,
           includeRaw,
+          trust,
         });
       })();
   if (p.booleans.json) return A.printJson(res);

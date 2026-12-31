@@ -1,4 +1,4 @@
-import { SQL } from "bun";
+import type { SQL, TransactionSQL } from "bun";
 import { BaseDatabaseStore } from "./base-store.js";
 import * as M from "./mappers.js";
 import type { DbRow, SqlExec, SqlParam } from "./mappers.js";
@@ -32,15 +32,12 @@ const wrapPg = (exec: PgRaw): SqlExec => ({
 });
 
 export class PostgresDatabaseStore extends BaseDatabaseStore {
-  protected readonly isPg = true;
-  private readonly sqlClient: SQL;
   private readonly rootExec: SqlExec;
   private hasPgSearch = false;
 
-  constructor(databaseUrl: string, poolMax = 20) {
+  constructor(private readonly sqlClient: SQL | TransactionSQL) {
     super();
-    this.sqlClient = new SQL({ url: databaseUrl, max: poolMax });
-    this.rootExec = wrapPg(this.sqlClient);
+    this.rootExec = wrapPg(sqlClient);
   }
 
   protected queryAll<R extends object = DbRow>(
@@ -62,11 +59,19 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
   }
 
   protected inTx<R>(fn: (tx: SqlExec) => Promise<R>): Promise<R> {
+    if ("savepoint" in this.sqlClient)
+      return this.sqlClient.savepoint((tx) => fn(wrapPg(tx)));
     return this.sqlClient.begin((tx) => fn(wrapPg(tx)));
   }
 
-  async init(): Promise<MigrationResult> {
-    const migrationResult = await applyPostgresMigrations(this.sqlClient);
+  async init(
+    seed?: (db: T.DatabaseStore) => Promise<void>,
+  ): Promise<MigrationResult> {
+    const migrationResult = await this.sqlClient.begin(async (tx) => {
+      const result = await applyPostgresMigrations(tx);
+      if (seed) await seed(new PostgresDatabaseStore(tx));
+      return result;
+    });
     const idx = await this.sqlClient.unsafe<Array<{ exists: boolean }>>(
       "SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE tablename = 'wiki_sections' AND indexname = 'idx_wiki_sections_bm25') AS exists",
     );
@@ -94,7 +99,9 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
       );
       for (let i = 0; i < chunks.length; i += 200) {
         const batch = chunks.slice(i, i + 200);
-        const tuples = batch.map(() => "(?, ?, ?, ?, ?, ?::jsonb)").join(", ");
+        const tuples = batch
+          .map(() => "(?, ?, ?, ?, ?, ?::text::jsonb)")
+          .join(", ");
         await tx.run(
           `INSERT INTO source_chunks (id, source_id, kb_id, chunk_index, content, metadata_json) VALUES ${tuples}`,
           batch.flatMap((c) => [
@@ -168,7 +175,7 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
       for (let i = 0; i < toUpsert.length; i += 200) {
         const batch = toUpsert.slice(i, i + 200);
         const tuples = batch
-          .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)")
+          .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::text::jsonb, ?, ?, ?)")
           .join(", ");
         await tx.run(
           `INSERT INTO wiki_sections (kb_id, workspace_id, page, section, ref, title, heading, description, identifiers, prose, source_paths, excerpt, content_hash, updated_at)
@@ -253,12 +260,20 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
   }
 
   private appendScope(
-    search: { workspaceId?: string; kbIds?: string[] },
+    search: T.SectionSearchQuery | T.SourceChunkSearchQuery,
     params: unknown[],
     filters: string[],
     wsCol = "workspace_id",
     kbCol = "kb_id",
   ) {
+    if ("includeRaw" in search) {
+      filters.push("lower(page) NOT IN ('purpose.md','gemini.md')");
+      if (!search.includeRaw) filters.push("page NOT ILIKE 'raw/%'");
+      if (search.eligiblePages) {
+        params.push(this.sqlClient.array([...search.eligiblePages], "TEXT"));
+        filters.push(`(kb_id || '/' || page) = ANY($${params.length})`);
+      }
+    }
     if (search.workspaceId) {
       params.push(search.workspaceId);
       filters.push(`${wsCol} = $${params.length}`);
@@ -281,9 +296,9 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
       const rows = await this.sqlClient.unsafe<DbRow[]>(
         `SELECT sc.id AS chunk_id, sc.kb_id, kb.workspace_id, sc.source_id,
                 ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content,
-                ts_rank_cd(setweight(to_tsvector('simple', ds.name), 'A') || setweight(to_tsvector('simple', sc.content), 'C'), plainto_tsquery('simple', $1))::double precision AS score
+                ts_rank_cd(setweight(to_tsvector('english', ds.name), 'A') || setweight(to_tsvector('english', sc.content), 'C'), plainto_tsquery('english', $1))::double precision AS score
          FROM source_chunks sc JOIN data_sources ds ON ds.id = sc.source_id JOIN knowledge_bases kb ON kb.id = sc.kb_id
-         WHERE to_tsvector('simple', ds.name || ' ' || sc.content) @@ plainto_tsquery('simple', $1) ${scopeSql}
+         WHERE to_tsvector('english', ds.name || ' ' || sc.content) @@ plainto_tsquery('english', $1) ${scopeSql}
          ORDER BY score DESC, sc.chunk_index ASC LIMIT $${params.length}`,
         params,
       );
@@ -386,14 +401,14 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
       const scopeSql = filters.length ? `AND ${filters.join(" AND ")}` : "";
       const rows = await this.sqlClient.unsafe<DbRow[]>(
         `SELECT kb_id, workspace_id, page, section, ref, title, heading, description, prose, source_paths, excerpt,
-                ts_rank_cd(
-                  '{1.0, 1.5, 2.5, 3.0}'::float4[],
-                  setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', identifiers), 'B') ||
-                  setweight(to_tsvector('simple', heading), 'C') || setweight(to_tsvector('simple', description), 'C') ||
-                  setweight(to_tsvector('simple', prose), 'D'), plainto_tsquery('simple', $1)
+                4 * ts_rank_cd(
+                  '{0.25, 0.375, 0.625, 0.75}'::float4[],
+                  setweight(to_tsvector('english', title), 'A') || setweight(to_tsvector('english', identifiers), 'B') ||
+                  setweight(to_tsvector('english', heading), 'C') || setweight(to_tsvector('english', description), 'C') ||
+                  setweight(to_tsvector('english', prose), 'D'), plainto_tsquery('english', $1)
                 ) AS score
          FROM wiki_sections
-         WHERE to_tsvector('simple', title || ' ' || heading || ' ' || description || ' ' || identifiers || ' ' || prose) @@ plainto_tsquery('simple', $1) ${scopeSql}
+         WHERE to_tsvector('english', title || ' ' || heading || ' ' || description || ' ' || identifiers || ' ' || prose) @@ plainto_tsquery('english', $1) ${scopeSql}
          ORDER BY score DESC LIMIT $${params.length}`,
         params,
       );

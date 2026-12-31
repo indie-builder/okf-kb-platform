@@ -1,5 +1,6 @@
 import type * as S from "@okf-kb/shared";
 import { FeishuSyncConfigSchema } from "@okf-kb/shared";
+import { badGateway } from "../../services/errors.js";
 import * as P from "./plugin.js";
 
 type Style = Partial<
@@ -45,7 +46,6 @@ type ApiRes<T = unknown> = {
   tenant_access_token?: string;
 };
 
-const MAX = P.DEFAULT_MAX_SYNC_ITEMS;
 const enc = encodeURIComponent;
 const CODE_LANGS: Record<number, string> = Object.fromEntries(
   "1:plaintext 7:bash 10:c 12:cpp 15:css 22:go 24:html 29:java 30:javascript 31:json 39:markdown 49:python 53:rust 56:sql 63:typescript 67:yaml"
@@ -237,9 +237,14 @@ async function* paged<T>(
   const nk = drive ? "next_page_token" : "page_token";
   for (let pt = "", hop = 0; hop < max; hop += 1) {
     const d = await get<P.Obj>(urlOf(pt));
-    for (const x of (Array.isArray(d[lk]) ? d[lk] : []) as T[]) yield x;
+    const rows = d[lk];
+    if (!Array.isArray(rows))
+      throw badGateway("飞书未返回完整清单，请检查数据范围和访问权限后重试。");
+    for (const x of rows as T[]) yield x;
     const next = P.str(d[nk]);
-    if (!d.has_more || !next) return;
+    if (!d.has_more) return;
+    if (!next || next === pt || hop + 1 === max)
+      throw badGateway("飞书分页清单不完整，请缩小范围后重试。");
     pt = next;
   }
 }
@@ -250,6 +255,7 @@ async function runFeishuSync(
   c: S.FeishuSyncConfig,
   cur: P.Obj | null,
   mode: S.SyncMode,
+  write?: P.SyncBatchWriter,
 ): Promise<P.ExternalFetchResult> {
   const get = await createFeishuClient(
     P.normalizeBaseUrl(c.baseUrl, defBase),
@@ -258,9 +264,12 @@ async function runFeishuSync(
   type Cand = [string, string, string, string, P.Obj];
   const cands: Cand[] = [];
   const seen = new Set<string>();
-  let count = 0;
-  let trunc = false;
-  const walkWiki = async (sid: string, parent?: string) => {
+  const selected = new Set(c.wikiNodeTokens);
+  const walkWiki = async (
+    sid: string,
+    parent?: string,
+    includeAll = !selected.size,
+  ) => {
     const u = (pt: string) =>
       wikiUrl(
         sid,
@@ -268,15 +277,14 @@ async function runFeishuSync(
       );
     for await (const n of paged<WikiNode>(get, u)) {
       const nt = n.node_token ?? "";
-      if (!nt || seen.has(`w:${nt}`)) continue;
+      if (!nt) throw badGateway("飞书清单缺少节点标识，已停止同步。");
+      if (seen.has(`w:${nt}`)) continue;
       seen.add(`w:${nt}`);
-      if (++count > MAX) {
-        trunc = true;
-        return;
-      }
       const ot = (n.obj_type ?? "docx").toLowerCase();
       const tok = n.obj_token;
-      if (tok && isDoc(ot)) {
+      const included = includeAll || selected.has(nt);
+      if (included && isDoc(ot)) {
+        if (!tok) throw badGateway("飞书清单缺少文档标识，已停止同步。");
         const sp = n.space_id ?? sid;
         const et = n.obj_edit_time ?? n.node_edit_time ?? "";
         const ttl = n.title?.trim() || nt;
@@ -289,7 +297,7 @@ async function runFeishuSync(
         };
         cands.push([`${v}://${sp}/${nt}`, tok, ttl, et, m]);
       }
-      if (n.has_child && count <= MAX) await walkWiki(sid, nt);
+      if (n.has_child) await walkWiki(sid, nt, included);
     }
   };
   const walkDrive = async (root: string, folder: string) => {
@@ -299,14 +307,10 @@ async function runFeishuSync(
       driveUrl(P.qs({ folder_token: folder, page_size: "50", page_token: pt }));
     for await (const f of paged<P.Dict>(get, u, true)) {
       const tok = f.token;
-      if (!tok) continue;
+      if (!tok) throw badGateway("飞书清单缺少文件标识，已停止同步。");
       if (f.type === "folder") {
-        if (count <= MAX) await walkDrive(root, tok);
+        await walkDrive(root, tok);
         continue;
-      }
-      if (++count > MAX) {
-        trunc = true;
-        return;
       }
       const ft = (f.type ?? "docx").toLowerCase();
       if (isDoc(ft)) {
@@ -387,7 +391,7 @@ async function runFeishuSync(
   const skip = (cnd: Cand, p: Prev) => inc && !!cnd[3] && p.editTime === cnd[3];
   return P.diffSync(cands, prevMap, skip, load, {
     cur: (items) => ({ items }),
-    trunc,
+    write,
   });
 }
 
@@ -422,12 +426,15 @@ appId|App ID|text|auth|cli_a1b2c3d4...|Required unless a static accessToken is s
 appSecret|App Secret|secret|auth|App Secret|||
 accessToken|Tenant / User Access Token|secret|auth|t-...|Optional direct Bearer token instead of App ID/Secret.||
 spaceId|Wiki Space ID|text|scope|7321...|||
+wikiNodeTokens|Wiki Node Tokens|string-list|scope|wikcn...|||
 folderToken|Drive Folder Token|text|scope|fldcn...|||
 documentIds|Specific Document IDs|string-list|scope|doxcn1..., doxcn2...|||
 baseUrl|Open API Base URL|url|advanced|${def}||${def}|`),
     },
     validateConfig(raw) {
       const p = FeishuSyncConfigSchema.parse(raw);
+      if (p.wikiNodeTokens?.length && !p.spaceId)
+        throw new Error("Wiki node selection requires a space ID.");
       if (!p.accessToken?.trim() && !(p.appId?.trim() && p.appSecret?.trim()))
         fail(
           `${name} requires either accessToken or both appId and appSecret.`,
@@ -435,10 +442,17 @@ baseUrl|Open API Base URL|url|advanced|${def}||${def}|`),
       return { ...p, baseUrl: P.normalizeBaseUrl(p.baseUrl, def) };
     },
     maskConfig: (c) => {
-      const { appId, spaceId, folderToken, documentIds } = c;
+      const { appId, spaceId, wikiNodeTokens, folderToken, documentIds } = c;
       const baseUrl = P.normalizeBaseUrl(c.baseUrl, def);
       return {
-        ...P.omitEmpty({ baseUrl, appId, spaceId, folderToken, documentIds }),
+        ...P.omitEmpty({
+          baseUrl,
+          appId,
+          spaceId,
+          wikiNodeTokens,
+          folderToken,
+          documentIds,
+        }),
         hasToken: !!c.accessToken?.trim(),
         hasAppSecret: !!c.appSecret?.trim(),
       };
@@ -504,7 +518,8 @@ baseUrl|Open API Base URL|url|advanced|${def}||${def}|`),
           : null,
       );
     },
-    fetchChanges: (c, cur, mode) => runFeishuSync(v, def, c, cur, mode),
+    fetchChanges: (c, cur, mode, write) =>
+      runFeishuSync(v, def, c, cur, mode, write),
   };
 }
 

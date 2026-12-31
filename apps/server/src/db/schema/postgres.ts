@@ -449,12 +449,98 @@ export const kbProposals = pgTable(
     reviewerEmail: text("reviewer_email"),
     reviewNote: text("review_note"),
     appliedCommitSha: text("applied_commit_sha"),
+    candidateBranch: text("candidate_branch"),
+    candidateCommitSha: text("candidate_commit_sha"),
+    candidateBaseSha: text("candidate_base_sha"),
+    rebasedFromSha: text("rebased_from_sha"),
+    reverifiedAt: text("reverified_at"),
     ...ts(),
     reviewedAt: text("reviewed_at"),
   },
   (t) => [
     ix("idx_kb_proposals_kb_status_created").on(t.kbId, t.status, t.createdAt),
   ],
+);
+
+export const scenarioEvaluations = pgTable(
+  "scenario_evaluations",
+  {
+    id: pk(),
+    kbId: kbFk(),
+    createdAt: req("created_at"),
+    summary: jsonb("summary").notNull(),
+    cases: jsonb("cases").notNull(),
+  },
+  (t) => [ix("idx_scenario_evaluations_kb").on(t.kbId, t.createdAt.desc())],
+);
+
+export const verificationLedgers = pgTable(
+  "verification_ledgers",
+  {
+    id: pk(),
+    kbId: kbFk(),
+    workspaceId: wsFk(),
+    taskKey: req("task_key"),
+    scenarioPath: text("scenario_path"),
+    status: req("status").default("open"),
+    actor: req("actor"),
+    ledgerJson: jsonb("ledger_json").$type<Record<string, unknown>>().notNull(),
+    ...ts(),
+  },
+  (t) => [
+    ix("idx_verification_ledgers_kb_updated").on(t.kbId, t.updatedAt.desc()),
+    ix("idx_verification_ledgers_ws_task").on(t.workspaceId, t.taskKey),
+  ],
+);
+
+export const scenarioAudits = pgTable(
+  "scenario_audits",
+  {
+    id: pk(),
+    kbId: kbFk(),
+    trigger: req("trigger"),
+    mode: req("mode"),
+    status: req("status"),
+    summaryJson: jsonb("summary_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    findingsJson: jsonb("findings_json").$type<unknown[]>().notNull(),
+    createdAt: req("created_at"),
+  },
+  (t) => [ix("idx_scenario_audits_kb").on(t.kbId, t.createdAt.desc())],
+);
+
+export const benchmarkRuns = pgTable(
+  "benchmark_runs",
+  {
+    id: pk(),
+    kbId: kbFk(),
+    name: req("name"),
+    datasetVersion: req("dataset_version"),
+    sutVersion: req("sut_version"),
+    evaluatorVersion: req("evaluator_version"),
+    parentRunId: text("parent_run_id"),
+    createdAt: req("created_at"),
+    summaryJson: jsonb("summary_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    tasksJson: jsonb("tasks_json").$type<unknown[]>().notNull(),
+  },
+  (t) => [ix("idx_benchmark_runs_kb").on(t.kbId, t.createdAt.desc())],
+);
+
+export const kbRequests = pgTable(
+  "kb_requests",
+  {
+    id: pk(),
+    kbId: kbFk(),
+    requester: req("requester"),
+    question: req("question"),
+    answer: text("answer"),
+    sourcePage: text("source_page"),
+    ...ts(),
+  },
+  (t) => [ix("idx_kb_requests_kb").on(t.kbId, t.createdAt.desc())],
 );
 
 export const kbFaqs = pgTable(
@@ -518,6 +604,10 @@ export const postgresSchema = {
   chatMessages,
   chatFeedback,
   kbProposals,
+  verificationLedgers,
+  scenarioAudits,
+  benchmarkRuns,
+  kbRequests,
   kbFaqs,
   usageEvents,
 };

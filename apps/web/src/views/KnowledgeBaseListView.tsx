@@ -1,6 +1,11 @@
 import * as L from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  SearchTrustHint,
+  SearchTrustPicker,
+} from "@/components/SearchTrustPicker";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
+import { LibraryMark } from "@/components/BrandEmblem";
 import * as P from "@/components/layout/PageShell";
 import * as AD from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -10,17 +15,32 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import * as SC from "@/components/ui/segmented-control";
 import * as Sel from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import * as Tbl from "@/components/ui/table";
-import { usePermissions } from "@/lib/auth-context";
-import type { KbSubView } from "@/lib/router";
+import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
+import { matchesKb, useWorkspaceSearch } from "@/lib/workspace-search";
+import { useAuth, usePermissions } from "@/lib/auth-context";
+import { KB_VIEW_LABELS, type KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
+import { highlight, sanitizePlain } from "@/utils/search-text";
 
 interface KnowledgeBaseListViewProps {
   config: T.ApiConfig;
   workspace: T.Workspace | null;
   refreshTick: number;
+  queue: boolean;
+  onOpenTasks: () => void;
+  onOpenLibrary: () => void;
+  onOpenJob: (id: string, jobId: string) => void;
+  query: string;
+  trust: T.KbSearchTrust;
+  onQueryChange: (query: string, trust?: T.KbSearchTrust) => void;
+  onOpenPage: (kbId: string, page: string, section?: string) => void;
+  onOpenMyRequests: (kbId: string) => void;
+  lastRead?: { kbId: string; title: string; page: string };
+  onClearLastRead: () => void;
+  onOpenMembers: () => void;
+  onOpenAccess: () => void;
   onOpenCreateKb: () => void;
   onEnterKb: (kbId: string, view?: KbSubView) => void;
   onKbsChanged: () => Promise<void>;
@@ -30,14 +50,6 @@ interface KnowledgeBaseListViewProps {
 type ModeFilter = "all" | T.KnowledgeBaseMode;
 type ViewMode = "list" | "grid";
 
-const {
-  Table,
-  TableBody,
-  TableCell: Td,
-  TableHead: Th,
-  TableHeader,
-  TableRow: Tr,
-} = Tbl;
 const VIEW_KEY = "okf_kb_list_view_mode_v1";
 const ACTIVE = new Set("pending planning generating finalizing".split(" "));
 const MODES: Record<T.KnowledgeBaseMode, string> = {
@@ -52,94 +64,45 @@ const FILTERS: Array<{ value: ModeFilter; label: string }> = [
     label: MODES[value],
   })),
 ];
-const COLS = [
-  ["知识库", "min-w-[260px] pl-6"],
-  ["类型", "w-[88px] whitespace-nowrap"],
-  ["文档 / 资料", "w-[116px] whitespace-nowrap text-right"],
-  ["状态", "w-[120px] whitespace-nowrap"],
-  ["更新时间", "w-[112px] whitespace-nowrap"],
-  ["操作", "w-[112px] pr-6 text-right"],
-] as const;
-const S = {
-  ask: "px-2 text-[12px] text-[#1B5FD6] opacity-0 transition-opacity duration-150 hover:bg-[#E6F0FF] group-hover:opacity-100 group-focus-within:opacity-100 max-[860px]:opacity-100",
-  name: "h-auto max-w-full justify-start p-0 font-semibold text-[#0F0F10] hover:bg-transparent hover:text-[#1B5FD6]",
-  grid: "grid grid-cols-[repeat(auto-fill,minmax(320px,1fr))] items-start gap-4 px-6 py-5 max-[860px]:px-4",
-  mono: "whitespace-nowrap font-mono text-[12px] tabular-nums text-[#6B7280]",
+type Task = {
+  kb: T.KbWithStats;
+  view: KbSubView;
+  label: string;
+  icon: L.LucideIcon;
+  failed?: boolean;
 };
 
 const loadView = (): ViewMode => {
   try {
-    return window.localStorage.getItem(VIEW_KEY) === "grid" ? "grid" : "list";
+    return window.localStorage.getItem(VIEW_KEY) === "list" ? "list" : "grid";
   } catch {
-    return "list";
+    return "grid";
   }
 };
-const isInteractive = (el: EventTarget | null) =>
-  el instanceof HTMLElement &&
-  !!el.closest(
-    'button,a,input,select,textarea,[role="menuitem"],[data-stop-card-nav]',
-  );
-
-const ModeIcon = (p: { mode: T.KnowledgeBaseMode; md?: boolean }) => {
-  const Icon =
-    p.mode === "docs" ? L.FileText : p.mode === "code" ? L.Code2 : L.Layers;
-  return (
-    <div
-      className={cn(
-        "flex shrink-0 items-center justify-center rounded-lg bg-[#F3F4F6] text-[#4B5563]",
-        p.md ? "size-8" : "size-7",
-      )}
-    >
-      <Icon size={p.md ? 15 : 14} aria-hidden />
-    </div>
-  );
-};
-
-const StatusDot = (p: { kb: T.KbWithStats; compact?: boolean }) => {
-  const { lastJobStatus: st, claimIssueCount: ci, pageCount: pc } = p.kb.stats;
-  const [label, dot, text] =
-    st && ACTIVE.has(st)
-      ? ["编译中", "bg-[#3782FF]", "font-medium text-[#1B5FD6]"]
-      : st === "failed"
-        ? ["更新失败", "bg-[#EF4444]", "font-medium text-[#B42318]"]
-        : ci > 0
-          ? [`${ci} 项待更新`, "bg-[#F59E0B]", "font-medium text-[#9A4A00]"]
-          : pc === 0
-            ? ["待初始化", "bg-[#3782FF]", "text-[#1B5FD6]"]
-            : ["正常", "bg-[#D1D5DB]", "text-[#6B7280]"];
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center whitespace-nowrap text-[12px]",
-        p.compact ? "gap-1" : "gap-1.5",
-        text,
-      )}
-    >
-      <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-hidden />
-      {label}
-    </span>
-  );
-};
-
-const THEAD = (
-  <TableHeader>
-    <Tr className="border-b border-[#EAECEF] bg-[#FAFAFB] hover:bg-[#FAFAFB]">
-      {COLS.map(([lbl, cls]) => (
-        <Th
-          key={lbl}
-          className={cn("text-[11.5px] font-medium text-[#6B7280]", cls)}
-        >
-          {lbl}
-        </Th>
-      ))}
-    </Tr>
-  </TableHeader>
-);
-
 export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const { config, workspace, refreshTick, onEnterKb, onKbsChanged, onNotify } =
     p;
+  const { user, principal } = useAuth();
   const { hasPermission } = usePermissions(workspace?.id);
+  const pinKey = `okf-kb.pins.${user?.id ?? principal?.apiKeyId ?? "local"}.${workspace?.id}`;
+  const [pinned, setPinned] = useState(() => {
+    try {
+      return new Set(localStorage.getItem(pinKey)?.split(",").filter(Boolean));
+    } catch {
+      return new Set<string>();
+    }
+  });
+  const togglePin = (id: string) => {
+    const next = new Set(pinned);
+    if (pinned.has(id)) next.delete(id);
+    else next.add(id);
+    setPinned(next);
+    try {
+      localStorage.setItem(pinKey, [...next].join(","));
+    } catch {
+      onNotify("浏览器未允许保存偏好，固定顺序仅本次有效。", "info");
+    }
+  };
   const canCreate = hasPermission("kb:create");
   const canSources =
     hasPermission("source:write") || hasPermission("sync:manage");
@@ -149,7 +112,16 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
 
   const [overview, setOverview] = useState<T.WorkspaceOverview | null>(null);
   const [loading, setLoading] = useState(true);
-  const [keyword, setKeyword] = useState("");
+  const [unavailable, setUnavailable] = useState(false);
+  const query = p.queue ? "" : p.query.trim();
+  const firstFaq = useRef<HTMLElement>(null);
+  const { search, retry } = useWorkspaceSearch(
+    config,
+    workspace?.id,
+    query,
+    p.trust,
+  );
+  const [showTasks, setShowTasks] = useState(false);
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
   const [viewMode, setViewMode] = useState<ViewMode>(loadView);
   const [compilingId, setCompilingId] = useState<string | null>(null);
@@ -177,45 +149,153 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const loadOverview = useCallback(async () => {
     if (!workspace) {
       setOverview(null);
-      setLoading(false);
       return;
     }
     setLoading(true);
-    await run(
-      async () =>
-        setOverview(await api.getWorkspaceOverview(config, workspace.id)),
-      "加载知识库列表失败",
-    );
-    setLoading(false);
-  }, [config, workspace, run]);
+    try {
+      setOverview(await api.getWorkspaceOverview(config, workspace.id));
+      setUnavailable(false);
+    } catch {
+      setUnavailable(true);
+    } finally {
+      setLoading(false);
+    }
+  }, [config, workspace]);
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview, refreshTick]);
 
   const kbs = overview?.kbs ?? [];
+  const recent = p.lastRead;
+  const resume =
+    recent && kbs.find((k) => k.id === recent.kbId && k.stats.pageCount > 0);
   const filtered = useMemo(() => {
-    const q = keyword.trim().toLowerCase();
-    return (overview?.kbs ?? []).filter(
-      (kb) =>
-        (modeFilter === "all" || kb.mode === modeFilter) &&
-        (!q ||
-          `${kb.name} ${kb.slug} ${kb.id} ${kb.description ?? ""} ${kb.language}`
-            .toLowerCase()
-            .includes(q)),
+    const matches = (overview?.kbs ?? []).filter((kb) =>
+      query
+        ? matchesKb(kb, query)
+        : modeFilter === "all" || kb.mode === modeFilter,
     );
-  }, [overview, keyword, modeFilter]);
+    return matches.sort(
+      (a, b) =>
+        Number(pinned.has(b.id)) - Number(pinned.has(a.id)) ||
+        (canQuality
+          ? 0
+          : Number(!!b.stats.pageCount) - Number(!!a.stats.pageCount)) ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
+  }, [overview, query, pinned, canQuality, modeFilter]);
+
+  const canReview = hasPermission("page:write");
+  const tasks: Task[] = [];
+  for (const kb of kbs) {
+    const s = kb.stats;
+    if (
+      (s.failedConnectionCount || s.partialConnectionCount) &&
+      hasPermission("sync:manage")
+    )
+      tasks.push({
+        kb,
+        view: "sync",
+        label: [
+          s.failedConnectionCount &&
+            s.failedConnectionCount + " 个连接同步失败",
+          s.partialConnectionCount &&
+            s.partialConnectionCount + " 个连接未同步完整",
+        ]
+          .filter(Boolean)
+          .join("，"),
+        icon: L.Unplug,
+        failed: true,
+      });
+    if (canSources && s.errorSourceCount)
+      tasks.push({
+        kb,
+        view: "sources",
+        label: s.errorSourceCount + " 份资料接入失败",
+        icon: L.FileWarning,
+        failed: true,
+      });
+    if (canCompile && !ACTIVE.has(s.lastJobStatus ?? "")) {
+      if (s.lastJobStatus === "failed")
+        tasks.push({
+          kb,
+          view: "jobs",
+          label: "编译失败，查看原因",
+          icon: L.CircleAlert,
+          failed: true,
+        });
+      else if (s.pendingSourceCount)
+        tasks.push({
+          kb,
+          view: "jobs",
+          label: s.pendingSourceCount + " 份资料待编译",
+          icon: L.Hammer,
+        });
+    }
+    if (
+      canQuality &&
+      (s.claimIssueCount || s.expiredPageCount || s.draftPageCount)
+    )
+      tasks.push({
+        kb,
+        view: "quality",
+        label: [
+          s.claimIssueCount && s.claimIssueCount + " 项依据待核对",
+          s.expiredPageCount && s.expiredPageCount + " 篇文档到期",
+          s.draftPageCount && s.draftPageCount + " 篇草稿",
+        ]
+          .filter(Boolean)
+          .join("，"),
+        icon: L.ListChecks,
+      });
+    if (canReview && s.scenarioReviewCount)
+      tasks.push({
+        kb,
+        view: "scenarios",
+        label: s.scenarioReviewCount + " 个业务场景需复核",
+        icon: L.Route,
+      });
+    if (canReview && s.openProposalCount)
+      tasks.push({
+        kb,
+        view: "review",
+        label: s.openProposalCount + " 条提案待审核",
+        icon: L.GitPullRequest,
+      });
+    if (canReview && s.openRequestCount)
+      tasks.push({
+        kb,
+        view: "requests",
+        label: s.openRequestCount + " 条知识需求待回复",
+        icon: L.MessageCircleQuestion,
+      });
+    if (canReview && s.openFeedbackCount)
+      tasks.push({
+        kb,
+        view: "feedback",
+        label: s.openFeedbackCount + " 条反馈待处理",
+        icon: L.MessagesSquare,
+      });
+  }
+  tasks.sort((a, b) => Number(!!b.failed) - Number(!!a.failed));
+  const hasJobs = kbs.some((kb) => ACTIVE.has(kb.stats.lastJobStatus ?? ""));
+  useEffect(() => {
+    if (!hasJobs || loading) return;
+    const timer = window.setTimeout(() => void loadOverview(), 5000);
+    return () => window.clearTimeout(timer);
+  }, [hasJobs, loading, loadOverview]);
 
   const onCompile = async (kb: T.KbWithStats) => {
     setCompilingId(kb.id);
     await run(async () => {
-      await api.triggerCompile(config, kb.id, {
+      const job = await api.triggerCompile(config, kb.id, {
         mode: "incremental",
         language: kb.language,
       });
-      onNotify(`已触发「${kb.name}」增量更新`, "success");
-      await loadOverview();
-    }, "触发更新失败");
+      onNotify(`已触发「${kb.name}」增量编译`, "success");
+      p.onOpenJob(kb.id, job.id);
+    }, "触发编译失败");
     setCompilingId(null);
   };
 
@@ -241,63 +321,53 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
       await api.deleteKb(config, kb.id);
       onNotify(`已删除知识库「${kb.name}」`, "info");
       await onKbsChanged();
-      await loadOverview();
     }, "删除知识库失败");
 
-  const defView = (kb: T.KbWithStats): KbSubView =>
-    kb.stats.pageCount > 0 ? "wiki" : canSources ? "sources" : "wiki";
-  const askBtn = (kb: T.KbWithStats, h: string) => (
-    <Button
-      variant="ghost"
-      size="xs"
-      className={cn(S.ask, h)}
-      onClick={() => onEnterKb(kb.id, "ask")}
-    >
-      问答
-    </Button>
-  );
-  const nameBtn = (kb: T.KbWithStats, target: KbSubView, sz: string) => (
-    <Button
-      variant="ghost"
-      className={cn(S.name, sz)}
-      onClick={() => onEnterKb(kb.id, target)}
-    >
-      <span className="truncate">{kb.name}</span>
-    </Button>
-  );
-
-  const navSpecs: Array<[boolean, KbSubView, L.LucideIcon, string]> = [
-    [true, "wiki", L.BookOpen, "知识文档"],
-    [true, "ask", L.MessageSquareText, "智能问答"],
-    [canSources, "sources", L.Database, "资料接入"],
-    [canQuality, "quality", L.Activity, "更新与质量"],
-    [true, "integrations", L.Workflow, "API 与 MCP"],
+  const navSpecs: Array<[boolean, KbSubView, L.LucideIcon]> = [
+    [true, "search", L.Search],
+    [true, "requests", L.MessageCircleQuestion],
+    [true, "ask", L.MessageSquareText],
+    [true, "integrations", L.PlugZap],
+    [true, "sources", L.Database],
+    [hasPermission("sync:manage"), "sync", L.Cable],
+    [hasPermission("kb:update"), "settings", L.Settings],
   ];
 
   const renderMenu = (kb: T.KbWithStats) => (
     <DM.DropdownMenu>
       <DM.DropdownMenuTrigger
         aria-label={`更多操作 ${kb.name}`}
-        className="text-[#9CA3AF] hover:text-[#0F0F10] data-open:text-[#0F0F10]"
+        className="size-8 rounded-lg text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10] data-open:text-[#0F0F10]"
       >
         <L.MoreHorizontal size={15} aria-hidden />
       </DM.DropdownMenuTrigger>
-      <DM.DropdownMenuContent>
-        {navSpecs.map(([show, v, Icon, lbl]) =>
+      <DM.DropdownMenuContent className="w-48">
+        <DM.DropdownMenuItem onSelect={() => togglePin(kb.id)}>
+          {pinned.has(kb.id) ? (
+            <L.PinOff size={14} aria-hidden />
+          ) : (
+            <L.Pin size={14} aria-hidden />
+          )}
+          {pinned.has(kb.id) ? "取消置顶" : "在本机置顶"}
+        </DM.DropdownMenuItem>
+        <DM.DropdownMenuSeparator />
+        {navSpecs.map(([show, v, Icon]) =>
           show ? (
             <DM.DropdownMenuItem key={v} onSelect={() => onEnterKb(kb.id, v)}>
               <Icon size={13} aria-hidden />
-              {lbl}
+              {KB_VIEW_LABELS[v]}
             </DM.DropdownMenuItem>
           ) : null,
         )}
-        {canCompile && (
+        {canCompile && kb.stats.sourceCount > 0 && (
           <DM.DropdownMenuItem
-            disabled={compilingId === kb.id}
+            disabled={
+              compilingId === kb.id || ACTIVE.has(kb.stats.lastJobStatus ?? "")
+            }
             onSelect={() => void onCompile(kb)}
           >
             <L.Play size={13} aria-hidden />
-            增量更新
+            增量编译
           </DM.DropdownMenuItem>
         )}
         <DM.DropdownMenuItem onSelect={() => void onExport(kb)}>
@@ -317,309 +387,846 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     </DM.DropdownMenu>
   );
 
+  const list = viewMode === "list" || Boolean(query);
   let body: React.ReactNode;
-  if (loading && kbs.length === 0)
-    body =
-      viewMode === "list" ? (
-        <Table>
-          {THEAD}
-          <TableBody>
-            {[0, 1, 2].map((i) => (
-              <Tr key={i} className="border-b border-[#EAECEF]">
-                <Td className="pl-6">
-                  <div className="flex items-center gap-2.5">
-                    <Skeleton className="size-7 rounded-lg" />
-                    <Skeleton className="h-4 w-40" />
-                  </div>
-                </Td>
-                {["w-12", "ml-auto w-12", "w-14", "w-16"].map((w) => (
-                  <Td key={w}>
-                    <Skeleton className={cn("h-3.5", w)} />
-                  </Td>
-                ))}
-                <Td className="pr-6">
-                  <Skeleton className="ml-auto size-6 rounded-md" />
-                </Td>
-              </Tr>
-            ))}
-          </TableBody>
-        </Table>
-      ) : (
-        <div className={S.grid}>
-          {[0, 1, 2].map((i) => (
-            <div
-              key={i}
-              className="flex flex-col gap-3 rounded-lg border border-[#EAECEF] bg-white p-4"
-            >
-              <div className="flex items-center gap-2.5">
-                <Skeleton className="size-8 rounded-lg" />
-                <div className="flex flex-1 flex-col gap-1.5">
-                  <Skeleton className="h-4 w-32" />
-                  <Skeleton className="h-3 w-24" />
-                </div>
-              </div>
-              <div className="flex items-center justify-between border-t border-[#EAECEF] pt-2.5">
-                <Skeleton className="h-3 w-24" />
-                <Skeleton className="h-3 w-14" />
-              </div>
-            </div>
-          ))}
-        </div>
-      );
+  if (!overview && loading) body = <P.PageLoading label="正在加载知识库" />;
+  else if (!overview)
+    body = (
+      <P.PageState
+        title="知识库列表加载失败"
+        description="请检查网络后重试。"
+        retry={() => void loadOverview()}
+      />
+    );
   else if (kbs.length === 0)
     body = (
-      <div className="flex min-h-[360px] flex-1 flex-col items-center justify-center gap-2.5 px-6 py-16 text-center">
-        <div className="flex size-10 items-center justify-center rounded-lg border border-[#EAECEF] bg-[#FAFAFB] text-[#6B7280]">
-          <L.FolderKanban size={18} aria-hidden />
-        </div>
-        <h2 className="m-0 mt-1 text-[14px] font-semibold text-[#0F0F10]">
-          还没有知识库
-        </h2>
-        <p className="m-0 max-w-sm text-[13px] text-[#6B7280]">
-          {canCreate
-            ? "创建知识库，统一管理团队文档、资料与智能问答。"
-            : "当前项目暂无知识库，请联系项目管理员创建。"}
-        </p>
+      <P.PageState
+        className="min-h-[360px]"
+        icon={<L.Library size={21} />}
+        title="还没有知识库"
+        description={
+          canCreate
+            ? "从飞书或 GitLab 同步资料，也可以导入已有的 OKF 知识包。"
+            : "请联系工作区管理员创建知识库。"
+        }
+      >
         {canCreate && (
-          <Button size="sm" className="mt-2" onClick={p.onOpenCreateKb}>
-            <L.Plus size={14} aria-hidden />
+          <Button
+            size="sm"
+            className="h-9 px-3.5 text-sm"
+            onClick={p.onOpenCreateKb}
+          >
+            <L.Plus size={15} aria-hidden />
             新建知识库
           </Button>
         )}
-      </div>
+      </P.PageState>
     );
-  else if (filtered.length === 0)
-    body = (
-      <div className="flex flex-col items-center gap-2.5 px-6 py-16 text-center">
-        <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
-          未找到匹配「
-          {keyword.trim() || (modeFilter === "all" ? "" : MODES[modeFilter])}
-          」的知识库
-        </p>
+  else if (!filtered.length)
+    body = !query && (
+      <div className="flex flex-col items-center gap-3 border-t border-[#EAECEF] py-12 text-sm text-[#4B5563]">
+        当前类型下没有知识库
         <Button
           variant="outline"
           size="sm"
-          onClick={() => {
-            setKeyword("");
-            setModeFilter("all");
-          }}
+          onClick={() => setModeFilter("all")}
         >
-          重置筛选条件
+          查看所有类型
         </Button>
       </div>
     );
-  else if (viewMode === "list")
-    body = (
-      <Table>
-        {THEAD}
-        <TableBody>
-          {filtered.map((kb) => {
-            const target = defView(kb);
-            const desc = kb.description?.trim();
-            return (
-              <Tr
-                key={kb.id}
-                className="group cursor-pointer border-b border-[#EAECEF] hover:bg-[#FAFAFB]"
-                onClick={(e) =>
-                  !isInteractive(e.target) && onEnterKb(kb.id, target)
-                }
-              >
-                <Td className="pl-6">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <ModeIcon mode={kb.mode} />
-                    <div className="min-w-0">
-                      {nameBtn(kb, target, "text-[13px]")}
-                      {desc && (
-                        <div className="max-w-[420px] truncate text-[12px] text-[#6B7280]">
-                          {desc}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </Td>
-                <Td className="whitespace-nowrap text-[12.5px] text-[#6B7280]">
-                  {MODES[kb.mode]}
-                </Td>
-                <Td className={cn(S.mono, "text-right")}>
-                  <span className="font-medium text-[#0F0F10]">
-                    {kb.stats.pageCount}
-                  </span>
-                  <span className="mx-1 text-[#D1D5DB]">/</span>
-                  <span>{kb.stats.sourceCount}</span>
-                </Td>
-                <Td className="whitespace-nowrap">
-                  <StatusDot kb={kb} />
-                </Td>
-                <Td className={S.mono}>
-                  {formatRelativeTime(kb.stats.lastCompiledAt ?? kb.updatedAt)}
-                </Td>
-                <Td className="pr-6">
-                  <div
-                    data-stop-card-nav
-                    className="flex items-center justify-end gap-1"
-                  >
-                    {askBtn(kb, "h-7")}
-                    {renderMenu(kb)}
-                  </div>
-                </Td>
-              </Tr>
-            );
-          })}
-        </TableBody>
-      </Table>
-    );
   else
     body = (
-      <div className={S.grid}>
+      <div
+        className={cn(
+          "@container",
+          list
+            ? "divide-y divide-[#EAECEF] border-y border-[#EAECEF]"
+            : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,292px),1fr))] gap-4",
+        )}
+      >
         {filtered.map((kb) => {
-          const target = defView(kb);
-          const desc = kb.description?.trim();
+          const { pageCount, sourceCount, lastJobStatus, pendingSourceCount } =
+            kb.stats;
+          const active = canCompile && ACTIVE.has(lastJobStatus ?? "");
+          const target =
+            active ||
+            (canCompile &&
+              !pageCount &&
+              (pendingSourceCount || lastJobStatus === "failed"))
+              ? "jobs"
+              : !pageCount && sourceCount
+                ? "sources"
+                : !pageCount && hasPermission("sync:manage")
+                  ? "sync"
+                  : "wiki";
+          const action = active
+            ? "查看进度"
+            : target === "jobs"
+              ? "查看编译"
+              : target === "sync"
+                ? "配置同步"
+                : target === "sources"
+                  ? "查看资料"
+                  : pageCount
+                    ? "阅读"
+                    : canReview
+                      ? "添加内容"
+                      : "打开";
+          const isPinned = pinned.has(kb.id);
           return (
-            <div
+            <article
               key={kb.id}
-              className="group flex cursor-pointer flex-col gap-3 rounded-lg border border-[#EAECEF] bg-white p-4 transition-[border-color,background-color] duration-150 hover:border-[#D1D5DB] hover:bg-[#FAFAFB]"
-              onClick={(e) =>
-                !isInteractive(e.target) && onEnterKb(kb.id, target)
-              }
+              className={cn(
+                "group relative flex min-w-0 flex-col gap-3 transition-[border-color,box-shadow,background-color] duration-150 focus-within:bg-[#FAFCFF]",
+                list
+                  ? "py-4 hover:bg-[#FAFBFD] @min-[580px]:flex-row @min-[580px]:items-center"
+                  : "rounded-[12px] border border-[#DFE5ED] bg-white p-4 shadow-[0_2px_3px_rgb(24_45_76/0.025)] hover:border-[#AEC4E3] hover:shadow-[0_3px_10px_rgb(24_45_76/0.065)] @min-[720px]:px-5 @min-[720px]:pt-5",
+              )}
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <ModeIcon mode={kb.mode} md />
-                  <div className="min-w-0">
-                    {nameBtn(kb, target, "text-[13.5px]")}
-                    <div className="mt-0.5 flex items-center gap-2 text-[12px]">
-                      <span className="whitespace-nowrap text-[#6B7280]">
+              <div
+                className={cn(
+                  "flex min-w-0 items-start gap-3",
+                  list && "flex-1",
+                )}
+              >
+                <LibraryMark mode={kb.mode} size={list ? 36 : 44} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      title={kb.name}
+                      className="min-w-0 cursor-pointer truncate text-left text-base leading-6 font-semibold text-[#182438] after:absolute after:inset-0 after:rounded-[12px] group-hover:text-[#1B5FD6] focus-visible:after:outline-2 focus-visible:after:outline-ring"
+                      onClick={() =>
+                        onEnterKb(kb.id, pageCount ? "wiki" : target)
+                      }
+                    >
+                      {kb.name}
+                    </button>
+                    {isPinned && (
+                      <span className="shrink-0 text-[#48628B]" title="已置顶">
+                        <L.Pin size={13} aria-label="已置顶" />
+                      </span>
+                    )}
+                    {list && (
+                      <span className="text-xs text-[#657185]">
                         {MODES[kb.mode]}
                       </span>
-                      <span className="text-[#D1D5DB]">·</span>
-                      <StatusDot kb={kb} compact />
-                    </div>
+                    )}
                   </div>
+                  {!list && (
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#637183]">
+                      <span>{MODES[kb.mode]}</span>
+                      <span className="max-[360px]:hidden" aria-hidden>
+                        ·
+                      </span>
+                      <time
+                        className="max-[360px]:hidden"
+                        title={new Date(kb.updatedAt).toLocaleString()}
+                        dateTime={kb.updatedAt}
+                      >
+                        {formatRelativeTime(kb.updatedAt)}更新
+                      </time>
+                    </div>
+                  )}
+                  {list && kb.description && (
+                    <p
+                      className="m-0 mt-0.5 line-clamp-2 text-[13px] text-[#4B5563]"
+                      title={kb.description}
+                    >
+                      {kb.description}
+                    </p>
+                  )}
+                  {list && (
+                    <div className="mt-1.5 flex flex-wrap gap-x-2 text-xs text-[#667085]">
+                      <span>
+                        {pageCount ? pageCount + " 篇文档" : "暂无文档"}
+                      </span>
+                      {!!sourceCount && <span>{sourceCount} 份资料</span>}
+                      <time dateTime={kb.updatedAt}>
+                        {formatRelativeTime(kb.updatedAt)}更新
+                      </time>
+                    </div>
+                  )}
                 </div>
-                <div data-stop-card-nav>{renderMenu(kb)}</div>
+                <div className="relative flex shrink-0 items-center gap-0.5">
+                  {!!pageCount && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      title="接入智能体"
+                      aria-label={`接入智能体 ${kb.name}`}
+                      className="text-[#5B687C]"
+                      onClick={() => onEnterKb(kb.id, "integrations")}
+                    >
+                      <L.PlugZap size={16} aria-hidden />
+                    </Button>
+                  )}
+                  {renderMenu(kb)}
+                </div>
               </div>
-              {desc && (
-                <p className="m-0 line-clamp-2 text-[12.5px] leading-relaxed text-[#6B7280]">
-                  {desc}
+              {!list && kb.description && (
+                <p
+                  className="m-0 mb-1 line-clamp-2 text-sm leading-relaxed text-[#46576F]"
+                  title={kb.description}
+                >
+                  {kb.description}
                 </p>
               )}
-              <div className="flex items-center justify-between gap-2 border-t border-[#EAECEF] pt-2.5">
-                <span className={S.mono}>
-                  {kb.stats.pageCount} 篇文档 · {kb.stats.sourceCount} 份资料
-                </span>
-                <div data-stop-card-nav className="flex items-center gap-1.5">
-                  {askBtn(kb, "h-6")}
-                  <span className="whitespace-nowrap font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
-                    {formatRelativeTime(
-                      kb.stats.lastCompiledAt ?? kb.updatedAt,
-                    )}
-                  </span>
+              <div
+                className={cn(
+                  "relative flex flex-wrap items-center gap-2",
+                  list
+                    ? "justify-end @max-[579px]:ml-[52px]"
+                    : "mt-auto justify-between border-t border-[#EBEEF2] pt-2.5",
+                )}
+              >
+                <div
+                  className={
+                    list
+                      ? "contents"
+                      : "flex min-w-0 flex-1 flex-col items-start gap-0.5"
+                  }
+                >
+                  {!list && (
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[#5F6B7B]">
+                      <span className="inline-flex items-center gap-1">
+                        <L.BookOpen size={14} aria-hidden />
+                        {pageCount ? pageCount + " 篇文档" : "暂无文档"}
+                      </span>
+                      {!!sourceCount && (
+                        <button
+                          type="button"
+                          className="inline-flex min-h-7 cursor-pointer items-center gap-1 hover:text-[#1B5FD6] hover:underline"
+                          onClick={() => onEnterKb(kb.id, "sources")}
+                        >
+                          <L.Database size={13} aria-hidden />
+                          {sourceCount} 份资料
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {!!kb.stats.myRequestCount && (
+                    <Button
+                      size="xs"
+                      variant="link"
+                      aria-label={`${kb.name}，我的需求，${kb.stats.myAnsweredCount} / ${kb.stats.myRequestCount} 已回复`}
+                      className="h-7 gap-1 px-0 text-[#245AB2]"
+                      onClick={() => p.onOpenMyRequests(kb.id)}
+                    >
+                      <L.MessageCircleQuestion size={13} aria-hidden />
+                      我的需求 · {kb.stats.myAnsweredCount}/
+                      {kb.stats.myRequestCount} 已回复
+                    </Button>
+                  )}
                 </div>
+                <Button
+                  size="xs"
+                  variant={list ? "outline" : "ghost"}
+                  className={cn(
+                    "h-8 text-[13px]",
+                    list
+                      ? "px-3"
+                      : "gap-1 px-1 text-[#1B5FD6] hover:bg-[#EDF4FF] hover:text-[#134DB1]",
+                  )}
+                  onClick={() => onEnterKb(kb.id, target)}
+                >
+                  {active && (
+                    <L.Loader2 size={13} className="animate-spin" aria-hidden />
+                  )}
+                  {action}
+                  {!list && !active && <L.ArrowRight size={13} aria-hidden />}
+                </Button>
               </div>
-            </div>
+            </article>
           );
         })}
       </div>
     );
 
+  if (p.queue) {
+    const needle = p.query.trim().toLowerCase();
+    const visible = tasks.filter((t) =>
+      [t.kb.name, t.label, KB_VIEW_LABELS[t.view]].some((value) =>
+        value.toLowerCase().includes(needle),
+      ),
+    );
+    const sections = [
+      { title: "需要排查", items: visible.filter((t) => t.failed) },
+      {
+        title: "资料与编译",
+        items: visible.filter((t) => !t.failed && t.view === "jobs"),
+      },
+      {
+        title: "内容维护",
+        items: visible.filter((t) => !t.failed && t.view !== "jobs"),
+      },
+    ];
+    return (
+      <P.PageShell>
+        <P.PageHeader
+          icon={<L.Inbox size={18} />}
+          title="工作区待办"
+          meta={workspace?.name}
+          actions={
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="刷新待办"
+              disabled={loading}
+              onClick={() => void loadOverview()}
+            >
+              <L.RefreshCw
+                className={loading ? "animate-spin" : ""}
+                size={15}
+              />
+            </Button>
+          }
+        />
+        {!overview ? (
+          body
+        ) : (
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-8 px-8 py-8 max-[720px]:gap-6 max-[720px]:px-4 max-[720px]:py-5">
+              {unavailable && (
+                <p role="alert" className="text-sm text-[#9A4A00]">
+                  待办刷新失败，下方保留上次的结果。
+                </p>
+              )}
+              {(!!tasks.length || needle) && (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-sm text-[#526179]" aria-live="polite">
+                    <strong className="text-[#162539]">
+                      {new Set(visible.map((t) => t.kb.id)).size} 个知识库
+                    </strong>{" "}
+                    · {visible.length} 组待办
+                  </div>
+                  <InputGroup className="h-9 w-[300px] max-[620px]:w-full">
+                    <L.Search
+                      aria-hidden
+                      size={15}
+                      className="text-[#607087]"
+                    />
+                    <Input
+                      value={p.query}
+                      onValueChange={(q) => p.onQueryChange(q)}
+                      aria-label="筛选工作区待办"
+                      placeholder="搜索知识库或待办事项"
+                    />
+                    <InputClear aria-label="清空待办筛选">
+                      <L.X size={14} />
+                    </InputClear>
+                  </InputGroup>
+                </div>
+              )}
+              {!visible.length && (
+                <P.PageState
+                  className="min-h-72"
+                  icon={
+                    needle ? <L.Search size={20} /> : <L.CheckCheck size={20} />
+                  }
+                  title={needle ? "没有匹配的待办" : "当前没有待办"}
+                  description={
+                    needle
+                      ? "可以按库名、知识需求、提案或编译查找。"
+                      : "待编译的资料、待审提案和需要回复的问题会显示在这里。"
+                  }
+                >
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={
+                      needle ? () => p.onQueryChange("") : p.onOpenLibrary
+                    }
+                  >
+                    {needle ? "清空筛选" : "返回知识库"}
+                  </Button>
+                </P.PageState>
+              )}
+              {sections
+                .filter((s) => s.items.length)
+                .map((s) => (
+                  <section key={s.title}>
+                    <h2 className="mb-3 flex items-center gap-2 text-base font-semibold text-[#172539]">
+                      {s.title}
+                      <span className="text-[13px] font-normal text-[#66758B]">
+                        {s.items.length}
+                      </span>
+                    </h2>
+                    <div className="divide-y divide-[#E8EDF3] border-y border-[#E1E7EF]">
+                      {s.items.map(
+                        ({ kb, view, icon: Icon, label, failed }) => (
+                          <Button
+                            key={kb.id + view}
+                            variant="ghost"
+                            className="group grid h-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_auto] items-center gap-x-5 gap-y-2 rounded-none px-2 py-4 text-left text-sm hover:bg-[#F7FAFF] max-[620px]:grid-cols-[minmax(0,1fr)_auto] max-[620px]:gap-x-2"
+                            onClick={() => onEnterKb(kb.id, view)}
+                          >
+                            <span
+                              className={cn(
+                                "flex min-w-0 items-center gap-3 whitespace-normal font-medium",
+                                failed ? "text-[#B42318]" : "text-[#18263C]",
+                              )}
+                            >
+                              <Icon
+                                aria-hidden
+                                size={17}
+                                className={cn(!failed && "text-[#50688A]")}
+                              />
+                              {label}
+                            </span>
+                            <span className="flex min-w-0 items-center gap-2 text-[13px] font-normal text-[#53647D] max-[620px]:col-start-1 max-[620px]:row-start-2 max-[620px]:pl-7">
+                              <LibraryMark mode={kb.mode} size={19} />
+                              <span className="truncate">{kb.name}</span>
+                            </span>
+                            <span className="flex items-center gap-1 text-[13px] text-[#1B5FD6] max-[620px]:col-start-2 max-[620px]:row-span-2 max-[620px]:row-start-1">
+                              {KB_VIEW_LABELS[view]}
+                              <L.ArrowUpRight size={14} aria-hidden />
+                            </span>
+                          </Button>
+                        ),
+                      )}
+                    </div>
+                  </section>
+                ))}
+            </div>
+          </ScrollArea>
+        )}
+      </P.PageShell>
+    );
+  }
+
+  const taskList = (
+    <div className="divide-y divide-[#E9EDF4] border-t border-[#E5EAF0]">
+      {tasks.map(({ kb, label, view, icon: Icon, failed }) => (
+        <Button
+          key={kb.id + view}
+          variant="ghost"
+          className="h-auto w-full justify-start gap-3 rounded-none px-1 py-4 text-left whitespace-normal hover:bg-[#F7F9FC]"
+          onClick={() => onEnterKb(kb.id, view)}
+        >
+          <span
+            className={cn(
+              "flex size-8 shrink-0 items-center justify-center rounded-full",
+              failed
+                ? "bg-[#FEF3F2] text-[#B42318]"
+                : view === "jobs"
+                  ? "bg-[#E4F4F1] text-[#166C62]"
+                  : view === "review"
+                    ? "bg-[#F0EDFC] text-[#6653A8]"
+                    : "bg-[#EDF3FE] text-[#285DAC]",
+            )}
+          >
+            <Icon size={16} aria-hidden />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span
+              className={cn(
+                "text-sm font-medium text-[#263549]",
+                failed && "text-[#B42318]",
+              )}
+            >
+              {label}
+            </span>
+            <span className="truncate text-xs font-normal text-[#6B7280]">
+              {kb.name}
+            </span>
+          </span>
+          <L.ChevronRight className="text-[#8893A4]" size={15} aria-hidden />
+        </Button>
+      ))}
+    </div>
+  );
   return (
     <P.PageShell>
       <P.PageHeader
-        icon={<L.FolderKanban size={16} />}
-        title="知识库体系"
-        count={overview?.summary.kbCount ?? kbs.length}
-        meta={workspace ? <span>{workspace.name}</span> : undefined}
+        title={workspace?.name ?? "知识库"}
+        meta={
+          overview &&
+          hasPermission("member:manage") && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="text-[#4B5563]"
+              onClick={p.onOpenMembers}
+            >
+              <L.Users size={14} aria-hidden />
+              {overview.summary.memberCount} 名成员
+            </Button>
+          )
+        }
         actions={
           <>
             <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void loadOverview()}
+              variant="ghost"
+              size="icon"
+              aria-label="刷新知识库列表"
+              onClick={() => void onKbsChanged()}
               disabled={loading}
             >
               <L.RefreshCw
-                size={13}
+                size={14}
                 className={loading ? "animate-spin" : ""}
                 aria-hidden
               />
-              刷新
             </Button>
-            {canCreate && (
-              <Button size="sm" onClick={p.onOpenCreateKb}>
-                <L.Plus size={14} aria-hidden />
+            {canCreate && kbs.length > 0 && (
+              <Button
+                size="sm"
+                className="h-9 px-3.5 text-sm"
+                onClick={p.onOpenCreateKb}
+              >
+                <L.Plus size={15} aria-hidden />
                 新建知识库
               </Button>
             )}
           </>
         }
       />
-      <P.PageToolbar
-        left={
-          <>
-            <InputGroup className="h-7 w-[220px] bg-white max-[640px]:w-full">
-              <L.Search
-                size={13}
-                className="shrink-0 text-[#6B7280]"
+      <ScrollArea className="@container min-h-0 flex-1 bg-white">
+        <div className="mx-auto flex w-full max-w-[1392px] flex-col gap-6 px-4 py-5 @min-[720px]:gap-8 @min-[720px]:px-8 @min-[720px]:py-8">
+          {unavailable && overview && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-lg bg-[#FFF7E6] px-4 py-2 text-[13px] text-[#884709]"
+            >
+              刷新失败，当前显示上次加载的数据。
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => void loadOverview()}
+              >
+                重试
+              </Button>
+            </div>
+          )}
+          {kbs.length > 0 && (
+            <div className="flex items-center gap-3">
+              <InputGroup className="h-12 min-w-0 flex-1 gap-2.5 rounded-[10px] border-[#D8E0EB] bg-[#F6F8FB] px-3.5 focus-within:bg-white">
+                <L.Search
+                  size={17}
+                  className="shrink-0 text-[#667085]"
+                  aria-hidden
+                />
+                <Input
+                  value={p.query}
+                  onValueChange={(q) => p.onQueryChange(q)}
+                  id="workspace-search"
+                  aria-label="搜索工作区内的知识库和文档"
+                  className="text-[14px] placeholder:text-[#6B7280]"
+                  placeholder="搜索知识库、文档和章节"
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Escape") p.onQueryChange("");
+                    if (e.key !== "Enter" || !query) return;
+                    const hit = search?.hits[0];
+                    if (filtered[0]) onEnterKb(filtered[0].id, "wiki");
+                    else if (hit && !hit.page.startsWith("faq/"))
+                      p.onOpenPage(hit.kbId, hit.page, hit.section);
+                    else if (hit) {
+                      firstFaq.current?.focus();
+                      firstFaq.current?.click();
+                    }
+                  }}
+                />
+                {!query && (
+                  <kbd
+                    aria-hidden
+                    className="hidden shrink-0 rounded border border-[#D8DFE8] bg-white px-1.5 py-0.5 text-xs text-[#5F6B7B] md:inline"
+                  >
+                    {/Mac|iPhone|iPad/.test(navigator.platform)
+                      ? "⌘ K"
+                      : "Ctrl K"}
+                  </kbd>
+                )}
+                <InputClear aria-label="清空搜索">
+                  <L.X size={14} aria-hidden />
+                </InputClear>
+              </InputGroup>
+              <Button
+                variant="outline"
+                className="h-12 gap-2 rounded-[10px] px-4 text-sm max-[420px]:px-3"
+                onClick={p.onOpenAccess}
+                aria-label="工作区 MCP 与 CLI"
+              >
+                <L.PlugZap size={16} aria-hidden />
+                <span className="max-[420px]:hidden">MCP 与 CLI</span>
+              </Button>
+            </div>
+          )}
+          {!query && resume && recent && (
+            <div className="-mt-3 flex min-w-0 items-center gap-2 text-[13px]">
+              <L.History
+                size={15}
+                className="shrink-0 text-[#62718A]"
                 aria-hidden
               />
-              <Input
-                aria-label="筛选知识库"
-                className="text-[12.5px]"
-                value={keyword}
-                onValueChange={setKeyword}
-                placeholder="筛选知识库..."
-              />
-              <InputClear aria-label="清空知识库筛选">
-                <L.X size={11} aria-hidden />
-              </InputClear>
-            </InputGroup>
-            <Sel.Select
-              items={FILTERS}
-              value={modeFilter}
-              onValueChange={(v) =>
-                (v === "all" ||
-                  v === "hybrid" ||
-                  v === "docs" ||
-                  v === "code") &&
-                setModeFilter(v)
-              }
-            >
-              <Sel.SelectTrigger
-                aria-label="按知识库类型筛选"
-                className="h-7 w-[108px] bg-white text-[12.5px]"
+              <span className="shrink-0 text-[#57687E]">继续阅读</span>
+              <Button
+                variant="link"
+                size="sm"
+                className="min-w-0 justify-start gap-2 px-0"
+                onClick={() => p.onOpenPage(recent.kbId, recent.page)}
               >
-                <Sel.SelectValue />
-              </Sel.SelectTrigger>
-              <Sel.SelectContent>
-                {FILTERS.map((i) => (
-                  <Sel.SelectItem key={i.value} value={i.value}>
-                    {i.label}
-                  </Sel.SelectItem>
-                ))}
-              </Sel.SelectContent>
-            </Sel.Select>
-          </>
-        }
-        right={
-          <SC.SegmentedControl
-            aria-label="切换列表或卡片展示"
-            value={viewMode}
-            onValueChange={(v) =>
-              (v === "list" || v === "grid") && setViewMode(v)
-            }
-          >
-            <SC.SegmentedControlItem value="list">
-              <L.List size={13} aria-hidden />
-              列表
-            </SC.SegmentedControlItem>
-            <SC.SegmentedControlItem value="grid">
-              <L.LayoutGrid size={13} aria-hidden />
-              卡片
-            </SC.SegmentedControlItem>
-          </SC.SegmentedControl>
-        }
-      />
-      <ScrollArea className="min-h-0 flex-1 bg-white">{body}</ScrollArea>
+                <span className="truncate text-[#4D617B] max-[540px]:hidden">
+                  {resume.name} /
+                </span>
+                <span className="truncate">{recent.title}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="清除本次阅读记录"
+                onClick={p.onClearLastRead}
+              >
+                <L.X size={13} aria-hidden />
+              </Button>
+            </div>
+          )}
+          <div className="flex min-w-0 flex-col gap-5 @min-[980px]:flex-row @min-[980px]:items-start @min-[980px]:gap-9">
+            {tasks.length > 0 && !query && (
+              <aside className="order-first min-w-0 @min-[980px]:order-last @min-[980px]:w-[274px] @min-[1150px]:w-[306px]">
+                <h2 className="mb-4 hidden h-8 items-center gap-2 text-[18px] font-semibold @min-[980px]:flex">
+                  工作区待办{" "}
+                  <span className="rounded-md bg-[#EEF3FB] px-1.5 py-0.5 text-xs font-medium tabular-nums text-[#436395]">
+                    {tasks.length}
+                  </span>
+                  <Button
+                    variant="link"
+                    size="xs"
+                    className="ml-auto pr-0 text-[13px]"
+                    onClick={p.onOpenTasks}
+                  >
+                    查看全部
+                    <L.ArrowUpRight size={13} aria-hidden />
+                  </Button>
+                </h2>
+                <Button
+                  variant="ghost"
+                  className="w-full justify-start gap-2 bg-[#F5F7FA] px-3 @min-[980px]:hidden"
+                  aria-expanded={showTasks}
+                  onClick={() => setShowTasks(!showTasks)}
+                >
+                  <L.Inbox size={16} aria-hidden />
+                  工作区待办 {tasks.length}
+                  <L.ChevronDown
+                    size={14}
+                    className={cn("ml-auto", showTasks && "rotate-180")}
+                    aria-hidden
+                  />
+                </Button>
+                <div className={cn(!showTasks && "hidden @min-[980px]:block")}>
+                  <div className="max-h-[48vh] overflow-y-auto">{taskList}</div>
+                  <Button
+                    variant="link"
+                    className="w-full @min-[980px]:hidden"
+                    size="sm"
+                    onClick={p.onOpenTasks}
+                  >
+                    查看全部待办
+                  </Button>
+                </div>
+              </aside>
+            )}
+            {(!query || filtered.length > 0) && (
+              <section className="min-w-0 flex-1">
+                {kbs.length > 0 && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2.5">
+                      <h2 className="text-[18px] font-semibold tracking-tight">
+                        {query ? "匹配的知识库" : "知识库"}
+                      </h2>
+                      <span className="text-[13px] tabular-nums text-[#6B7280]">
+                        {filtered.length} 个
+                        {!query && overview && (
+                          <span className="max-[520px]:hidden">
+                            {" "}
+                            ·{" "}
+                            {filtered.reduce(
+                              (n, kb) => n + kb.stats.pageCount,
+                              0,
+                            )}{" "}
+                            篇文档
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {!query && (
+                      <div className="flex items-center gap-2">
+                        <Sel.Select
+                          items={FILTERS}
+                          value={modeFilter}
+                          onValueChange={(v) =>
+                            (v === "all" ||
+                              v === "hybrid" ||
+                              v === "docs" ||
+                              v === "code") &&
+                            setModeFilter(v)
+                          }
+                        >
+                          <Sel.SelectTrigger
+                            aria-label="按知识库类型筛选"
+                            className="h-8 w-[104px] bg-white text-[12.5px]"
+                          >
+                            <Sel.SelectValue />
+                          </Sel.SelectTrigger>
+                          <Sel.SelectContent>
+                            {FILTERS.map((i) => (
+                              <Sel.SelectItem key={i.value} value={i.value}>
+                                {i.label}
+                              </Sel.SelectItem>
+                            ))}
+                          </Sel.SelectContent>
+                        </Sel.Select>
+                        <SC.SegmentedControl
+                          aria-label="切换列表或卡片展示"
+                          value={viewMode}
+                          onValueChange={(v) =>
+                            (v === "list" || v === "grid") && setViewMode(v)
+                          }
+                        >
+                          <SC.SegmentedControlItem
+                            value="grid"
+                            aria-label="卡片"
+                            className="h-7 px-2"
+                            title="卡片视图"
+                          >
+                            <L.LayoutGrid size={13} aria-hidden />
+                          </SC.SegmentedControlItem>
+                          <SC.SegmentedControlItem
+                            value="list"
+                            aria-label="列表"
+                            className="h-7 px-2"
+                            title="列表视图"
+                          >
+                            <L.List size={13} aria-hidden />
+                          </SC.SegmentedControlItem>
+                        </SC.SegmentedControl>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {body}
+              </section>
+            )}
+          </div>
+          {query && (
+            <section aria-live="polite" className="min-w-0">
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold">文档结果</h2>
+                {!!search?.hits.length && (
+                  <span className="text-[13px] text-[#5F6B7B]">
+                    按相关度显示 {search.hits.length} 条
+                  </span>
+                )}
+                <div className="ml-auto">
+                  <SearchTrustPicker
+                    value={p.trust}
+                    onChange={(trust) => p.onQueryChange(query, trust)}
+                  />
+                </div>
+              </div>
+              <SearchTrustHint value={p.trust} />
+              {!search ? (
+                <Skeleton className="h-12" />
+              ) : search.error ? (
+                <P.PageState
+                  title="暂时无法检索文档"
+                  description="请检查网络连接后重试。"
+                  retry={retry}
+                />
+              ) : !search.hits.length ? (
+                <div className="flex flex-wrap items-center gap-3 py-4 text-sm text-[#6B7280]">
+                  <span>未找到相关文档，可缩短关键词或换用同义词。</span>
+                  {!!kbs.length && (
+                    <KnowledgeRequestButton
+                      config={config}
+                      kbs={kbs}
+                      initial={p.query}
+                      onNotify={onNotify}
+                      onCreated={p.onOpenMyRequests}
+                    />
+                  )}
+                  <Button
+                    size="xs"
+                    variant="link"
+                    onClick={() => p.onQueryChange("")}
+                  >
+                    清空搜索
+                  </Button>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#EAECEF] border-y border-[#EAECEF]">
+                  {search.hits.map((hit, i) =>
+                    hit.page.startsWith("faq/") ? (
+                      <details
+                        className="py-4 text-sm"
+                        key={hit.kbId + hit.page}
+                      >
+                        <summary
+                          ref={i === 0 ? firstFaq : undefined}
+                          className="cursor-pointer font-medium text-[#1B5FD6]"
+                        >
+                          {hit.kbName} · 常见问题 · {hit.title}
+                        </summary>
+                        <p className="mt-2 whitespace-pre-wrap leading-relaxed">
+                          {hit.content}
+                        </p>
+                        {hit.sources?.[0] && (
+                          <Button
+                            variant="link"
+                            size="xs"
+                            className="px-0"
+                            onClick={() =>
+                              p.onOpenPage(hit.kbId, hit.sources![0], "")
+                            }
+                          >
+                            查看依据
+                          </Button>
+                        )}
+                      </details>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        key={[hit.kbId, hit.page, hit.section].join("/")}
+                        onClick={() =>
+                          p.onOpenPage(hit.kbId, hit.page, hit.section)
+                        }
+                        className="h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-1 py-4 text-left whitespace-normal hover:bg-[#FAFBFD]"
+                      >
+                        <span className="truncate text-xs font-normal text-[#6B7280]">
+                          {hit.kbName ??
+                            kbs.find((kb) => kb.id === hit.kbId)?.name}{" "}
+                          / {hit.page}
+                        </span>
+                        <span className="line-clamp-2 text-[15px] font-semibold text-[#1B5FD6]">
+                          {hit.title}
+                          {hit.heading &&
+                            hit.heading !== hit.title &&
+                            " · " + hit.heading}
+                        </span>
+                        <span className="line-clamp-2 text-[13px] leading-relaxed font-normal text-[#4B5563]">
+                          {hit.isStale && (
+                            <span className="mr-2 font-medium text-[#9A4A00]">
+                              需要重新核验
+                            </span>
+                          )}
+                          {hit.status === "deprecated" && (
+                            <span className="mr-2 font-medium text-[#9A4A00]">
+                              已弃用
+                            </span>
+                          )}
+                          {highlight(sanitizePlain(hit.content), query)}
+                        </span>
+                      </Button>
+                    ),
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </ScrollArea>
       <AD.AlertDialog
         open={delTarget !== null}
         onOpenChange={(o) => !o && setDelTarget(null)}

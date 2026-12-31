@@ -1,6 +1,32 @@
-export type KbSubView =
-  "wiki" | "ask" | "sources" | "quality" | "integrations" | "settings";
-export type WikiMode = "docs" | "search" | "graph";
+import type { KbSearchMode, KbSearchTrust } from "@/types";
+
+export type SearchOptions = {
+  mode: KbSearchMode;
+  trust: KbSearchTrust;
+  includeRaw: boolean;
+  limit: number;
+  hit?: string;
+};
+
+export const KB_VIEW_LABELS = {
+  wiki: "OKF 文档",
+  scenarios: "业务场景",
+  search: "全文检索",
+  graph: "知识图谱",
+  ask: "库内问答",
+  sync: "同步连接",
+  sources: "原始资料",
+  jobs: "编译任务",
+  quality: "文档质量",
+  review: "修订提案",
+  feedback: "用户反馈",
+  requests: "知识需求",
+  faq: "标准问答",
+  exchange: "知识包管理",
+  integrations: "MCP 与 CLI",
+  settings: "知识库设置",
+};
+export type KbSubView = keyof typeof KB_VIEW_LABELS;
 export type GovernanceSubView = "members" | "api-keys" | "audit" | "settings";
 
 export type AppRoute =
@@ -9,19 +35,30 @@ export type AppRoute =
   | { section: "register" }
   | { section: "invite"; token: string }
   | { section: "account"; wsId: string }
-  | { section: "kbs"; wsId: string }
+  | { section: "users"; wsId: string }
+  | { section: "integrations"; wsId: string }
+  | {
+      section: "kbs";
+      wsId: string;
+      searchQuery?: string;
+      trust?: KbSearchTrust;
+    }
+  | { section: "tasks"; wsId: string; searchQuery?: string }
   | {
       section: "kb";
       wsId: string;
       kbId: string;
       kbView: KbSubView;
-      wikiMode?: WikiMode;
       searchQuery?: string;
+      searchOptions?: SearchOptions;
       page?: string;
       pageSection?: string;
+      scenarioReview?: boolean;
       openProvenance?: boolean;
-      focusSync?: boolean;
+      connectionId?: string;
+      jobId?: string;
       feedbackId?: string;
+      myRequests?: boolean;
       sessionId?: string;
     }
   | {
@@ -31,17 +68,14 @@ export type AppRoute =
       sessionId?: string;
       shareToken?: string;
     }
-  | { section: "governance"; wsId: string; govView: GovernanceSubView }
+  | {
+      section: "governance";
+      wsId: string;
+      govView: GovernanceSubView;
+      kbId?: string;
+    }
   | { section: "system"; wsId: string };
 
-const KB_VIEWS = new Set<KbSubView>([
-  "wiki",
-  "ask",
-  "sources",
-  "quality",
-  "integrations",
-  "settings",
-]);
 const GOV_VIEWS = new Set<GovernanceSubView>([
   "members",
   "api-keys",
@@ -50,7 +84,7 @@ const GOV_VIEWS = new Set<GovernanceSubView>([
 ]);
 
 const normalizeKbView = (raw: string | null | undefined): KbSubView =>
-  raw && KB_VIEWS.has(raw as KbSubView) ? (raw as KbSubView) : "wiki";
+  raw && Object.hasOwn(KB_VIEW_LABELS, raw) ? (raw as KbSubView) : "wiki";
 
 const normalizeGovView = (raw: string | null | undefined): GovernanceSubView =>
   raw === "keys" || raw === "integrations" || raw === "mcp"
@@ -94,6 +128,8 @@ export function parseAppRoute(
     .filter(Boolean)
     .map((s) => decodeURIComponent(s));
   const params = new URLSearchParams(search);
+  const filter = params.get("trust");
+  const trust = filter === "current" || filter === "reviewed" ? filter : "all";
 
   if (s0 === "setup") return { section: "setup" };
   if (s0 === "login")
@@ -103,6 +139,8 @@ export function parseAppRoute(
     };
   if (s0 === "register") return { section: "register" };
   if (s0 === "invite" && s1) return { section: "invite", token: s1 };
+  if (s0 === "platform" && s1 === "users")
+    return { section: "users", wsId: fallbackWsId };
   if (s0 === "account") return { section: "account", wsId: fallbackWsId };
 
   if (s0 === "projects" && s1) {
@@ -110,90 +148,65 @@ export function parseAppRoute(
     if (s2 === "kbs" && s3) {
       const kbId = s3;
       const rawView = s4 ?? params.get("tab");
-      if (rawView === "graph")
-        return { section: "kb", wsId, kbId, kbView: "wiki", wikiMode: "graph" };
-      if (rawView === "search") {
+      const mode = params.get("mode");
+      const feedbackId = params.get("feedbackId") || undefined;
+      const kbView =
+        (rawView === "wiki" || !rawView) &&
+        (mode === "search" || mode === "graph")
+          ? mode
+          : rawView === "sources" && params.get("focus") === "sync"
+            ? "sync"
+            : feedbackId && (rawView === "quality" || rawView === "jobs")
+              ? "feedback"
+              : normalizeKbView(rawView);
+      const base = { section: "kb", wsId, kbId, kbView } as const;
+      if (kbView === "search") {
+        const limit = Number(params.get("limit"));
         return {
-          section: "kb",
-          wsId,
-          kbId,
-          kbView: "wiki",
-          wikiMode: "search",
+          ...base,
           searchQuery: params.get("q") || undefined,
+          searchOptions: {
+            mode: mode === "bm25" || mode === "exact" ? mode : "graph",
+            trust,
+            includeRaw: trust === "all" && params.get("raw") === "1",
+            limit: limit === 5 || limit === 20 ? limit : 10,
+            hit: params.get("hit") || undefined,
+          },
         };
       }
-      if (rawView === "sync")
+      if (kbView === "scenarios")
         return {
-          section: "kb",
-          wsId,
-          kbId,
-          kbView: "sources",
-          focusSync: true,
+          ...base,
+          page: params.get("page") || undefined,
+          searchQuery: params.get("q") || undefined,
+          scenarioReview: params.get("state") === "review",
         };
-      if (rawView === "jobs") {
-        return {
-          section: "kb",
-          wsId,
-          kbId,
-          kbView: "quality",
-          feedbackId: params.get("feedbackId") || undefined,
-        };
-      }
-      const kbView = normalizeKbView(rawView);
       if (kbView === "wiki") {
-        const rawMode = params.get("mode");
-        if (rawMode === "search") {
-          return {
-            section: "kb",
-            wsId,
-            kbId,
-            kbView,
-            wikiMode: "search",
-            searchQuery: params.get("q") || undefined,
-          };
-        }
-        if (rawMode === "graph")
-          return { section: "kb", wsId, kbId, kbView, wikiMode: "graph" };
         return {
-          section: "kb",
-          wsId,
-          kbId,
-          kbView,
+          ...base,
           page: params.get("page") || undefined,
           pageSection: params.get("section") || undefined,
           openProvenance:
             params.get("panel") === "provenance" ? true : undefined,
         };
       }
-      if (kbView === "sources") {
-        return {
-          section: "kb",
-          wsId,
-          kbId,
-          kbView,
-          focusSync: params.get("focus") === "sync" ? true : undefined,
-        };
-      }
-      if (kbView === "quality") {
-        return {
-          section: "kb",
-          wsId,
-          kbId,
-          kbView,
-          feedbackId: params.get("feedbackId") || undefined,
-        };
-      }
-      if (kbView === "ask") {
-        return {
-          section: "kb",
-          wsId,
-          kbId,
-          kbView,
-          sessionId: params.get("session") || undefined,
-        };
-      }
-      return { section: "kb", wsId, kbId, kbView };
+      if (kbView === "sources" || kbView === "sync")
+        return { ...base, connectionId: params.get("connection") || undefined };
+      if (kbView === "jobs")
+        return { ...base, jobId: params.get("job") || undefined };
+      if (kbView === "requests")
+        return { ...base, myRequests: params.get("scope") === "mine" };
+      if (kbView === "feedback") return { ...base, feedbackId };
+      if (kbView === "ask")
+        return { ...base, sessionId: params.get("session") || undefined };
+      return base;
     }
+    if (s2 === "tasks")
+      return {
+        section: "tasks",
+        wsId,
+        searchQuery: params.get("q") || undefined,
+      };
     if (s2 === "chat") {
       if (s3 === "shared" && s4)
         return { section: "chat", wsId, shareToken: s4 };
@@ -208,10 +221,17 @@ export function parseAppRoute(
       return {
         section: "governance",
         wsId,
+        kbId: params.get("kbId") || undefined,
         govView: normalizeGovView(s3 ?? params.get("tab")),
       };
+    if (s2 === "integrations") return { section: "integrations", wsId };
     if (s2 === "system") return { section: "system", wsId };
-    return { section: "kbs", wsId };
+    return {
+      section: "kbs",
+      wsId,
+      searchQuery: params.get("q") || undefined,
+      trust,
+    };
   }
 
   return { section: "kbs", wsId: fallbackWsId };
@@ -221,6 +241,7 @@ export function buildAppUrl(route: AppRoute): string {
   if (route.section === "setup") return "/setup";
   if (route.section === "register") return "/register";
   if (route.section === "account") return "/account";
+  if (route.section === "users") return "/platform/users";
   if (route.section === "invite")
     return `/invite/${encodeURIComponent(route.token)}`;
   if (route.section === "login") {
@@ -231,10 +252,33 @@ export function buildAppUrl(route: AppRoute): string {
   }
 
   const ws = encodeURIComponent(route.wsId);
-  if (route.section === "kbs") return `/projects/${ws}/kbs`;
+  if (route.section === "kbs" || route.section === "tasks")
+    return (
+      "/projects/" +
+      ws +
+      "/" +
+      route.section +
+      (route.searchQuery
+        ? "?" +
+          new URLSearchParams({
+            q: route.searchQuery,
+            ...(route.section === "kbs" && route.trust && route.trust !== "all"
+              ? { trust: route.trust }
+              : {}),
+          })
+        : "")
+    );
+  if (route.section === "integrations")
+    return "/projects/" + ws + "/integrations";
   if (route.section === "system") return `/projects/${ws}/system`;
   if (route.section === "governance")
-    return `/projects/${ws}/governance/${route.govView}`;
+    return (
+      "/projects/" +
+      ws +
+      "/governance/" +
+      route.govView +
+      (route.kbId ? "?" + new URLSearchParams({ kbId: route.kbId }) : "")
+    );
   if (route.section === "chat") {
     if (route.shareToken)
       return `/projects/${ws}/chat/shared/${encodeURIComponent(route.shareToken)}`;
@@ -248,19 +292,34 @@ export function buildAppUrl(route: AppRoute): string {
   const base = `/projects/${ws}/kbs/${encodeURIComponent(route.kbId)}/${route.kbView}`;
   const params = new URLSearchParams();
   if (route.kbView === "wiki") {
-    if (route.wikiMode && route.wikiMode !== "docs") {
-      params.set("mode", route.wikiMode);
-      if (route.wikiMode === "search" && route.searchQuery)
-        params.set("q", route.searchQuery);
-    } else {
-      if (route.page) params.set("page", route.page);
-      if (route.pageSection) params.set("section", route.pageSection);
-      if (route.openProvenance) params.set("panel", "provenance");
+    if (route.page) params.set("page", route.page);
+    if (route.pageSection) params.set("section", route.pageSection);
+    if (route.openProvenance) params.set("panel", "provenance");
+  } else if (route.kbView === "scenarios") {
+    if (route.page) params.set("page", route.page);
+    if (route.searchQuery) params.set("q", route.searchQuery);
+    if (route.scenarioReview) params.set("state", "review");
+  } else if (route.kbView === "search" && route.searchQuery) {
+    params.set("q", route.searchQuery);
+    const opts = route.searchOptions;
+    if (opts) {
+      if (opts.mode !== "graph") params.set("mode", opts.mode);
+      if (opts.trust !== "all") params.set("trust", opts.trust);
+      if (opts.includeRaw) params.set("raw", "1");
+      if (opts.limit !== 10) params.set("limit", String(opts.limit));
+      if (opts.hit) params.set("hit", opts.hit);
     }
-  } else if (route.kbView === "sources" && route.focusSync)
-    params.set("focus", "sync");
-  else if (route.kbView === "quality" && route.feedbackId)
+  } else if (
+    (route.kbView === "sources" || route.kbView === "sync") &&
+    route.connectionId
+  )
+    params.set("connection", route.connectionId);
+  else if (route.kbView === "jobs" && route.jobId)
+    params.set("job", route.jobId);
+  else if (route.kbView === "feedback" && route.feedbackId)
     params.set("feedbackId", route.feedbackId);
+  else if (route.kbView === "requests" && route.myRequests)
+    params.set("scope", "mine");
   else if (route.kbView === "ask" && route.sessionId)
     params.set("session", route.sessionId);
   const qs = params.toString();

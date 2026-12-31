@@ -1,4 +1,4 @@
-.PHONY: help dev dev-server dev-worker dev-web dev-docreader dev-portless build build-cli-bin typecheck fmt fmt-check lint guard check migrate test-e2e bench eval-retrieval up up-prod up-portless down logs clean portless-list portless-doctor
+.PHONY: help dev dev-server dev-worker dev-web dev-docreader dev-portless build build-cli-bin typecheck fmt fmt-check lint guard check migrate test-e2e test-e2e-system test-e2e-web test-e2e-agent bench eval-retrieval up up-prod up-portless down logs clean portless-list portless-doctor
 
 COMPOSE := docker compose
 COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
@@ -25,14 +25,17 @@ help:
 	@echo "  make build           Build all workspace packages and apps"
 	@echo "  make build-cli-bin   Compile standalone okfkb binary (bun compile)"
 	@echo "  make check           Run guard, fmt:check, lint, typecheck, and build"
-	@echo "  make migrate         Apply versioned SQL database migrations"
-	@echo "  make test-e2e        Run end-to-end test suite (bun test tests/e2e)"
+	@echo "  make migrate         Apply versioned PostgreSQL migrations"
+	@echo "  make test-e2e        Run unified end-to-end suite (system + web)"
+	@echo "  make test-e2e-system Run backend/CLI/MCP system E2E suite"
+	@echo "  make test-e2e-web    Run browser Web UI E2E suite"
+	@echo "  make test-e2e-agent  Run live Claude Code opus browser E2E suite"
 	@echo "  make bench           Run 300-page cold/warm/304 performance benchmark"
 	@echo "  make eval-retrieval  Run 4-arm retrieval quality benchmark (MRR/nDCG)"
 	@echo ""
 	@echo "Docker Compose:"
 	@echo "  make up              Start full stack (default single-process server)"
-	@echo "  make up-prod         Start production topology (split API + Worker + ParadeDB + Redis)"
+	@echo "  make up-prod         Start production topology (split API + Worker + PostgreSQL + Redis)"
 	@echo "  make up-portless     Start Docker Compose behind portless .localhost routes"
 	@echo "  make down            Stop and remove Docker Compose containers"
 	@echo "  make logs            Tail Docker Compose service logs"
@@ -95,6 +98,15 @@ migrate:
 
 test-e2e:
 	bun run test:e2e
+
+test-e2e-system:
+	bun run test:e2e:system
+
+test-e2e-web:
+	bun run test:e2e:web
+
+test-e2e-agent:
+	bun run test:e2e:agent
 
 bench:
 	bun run bench

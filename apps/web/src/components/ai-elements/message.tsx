@@ -8,11 +8,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { cjk } from "@streamdown/cjk";
-import { code } from "@streamdown/code";
-import { math } from "@streamdown/math";
-import { mermaid } from "@streamdown/mermaid";
 import type { UIMessage } from "ai";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type {
@@ -23,14 +20,16 @@ import type {
 } from "react";
 import {
   createContext,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
 } from "react";
-import { Streamdown } from "streamdown";
+import type { StreamdownProps } from "streamdown";
 
 export const Message = ({
   className,
@@ -280,18 +279,19 @@ export const MessageBranchPage = ({
   );
 };
 
-const streamdownPlugins = { cjk, code, math, mermaid };
+const MarkdownRenderer = lazy(() => import("@/components/MarkdownRenderer"));
 
 export const MessageResponse = memo(
-  ({ className, ...props }: ComponentProps<typeof Streamdown>) => (
-    <Streamdown
-      className={cn(
-        "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
-        className,
-      )}
-      plugins={streamdownPlugins}
-      {...props}
-    />
+  ({ className, ...props }: StreamdownProps) => (
+    <Suspense fallback={<Skeleton className="h-5 w-40" />}>
+      <MarkdownRenderer
+        className={cn(
+          "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          className,
+        )}
+        {...props}
+      />
+    </Suspense>
   ),
   (prev, next) =>
     prev.children === next.children && next.isAnimating === prev.isAnimating,

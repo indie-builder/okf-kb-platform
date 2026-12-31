@@ -15,6 +15,22 @@ export type NotifyFn = (
   tone?: "info" | "success" | "error",
 ) => void;
 export type WikiJumpFn = (kbId: string, page: string, section?: string) => void;
+export function hitAction(
+  hit: T.ChatToolHitSummary,
+  citations: T.KbCitation[],
+  openWiki: WikiJumpFn,
+  inspect: (index: number) => void,
+) {
+  if (hit.page.toLowerCase().endsWith(".md"))
+    return () => openWiki(hit.kbId, hit.page, hit.section);
+  const index = citations.findIndex(
+    (c) =>
+      c.kbId === hit.kbId &&
+      c.page === hit.page &&
+      (!hit.section || hit.section === c.section),
+  );
+  return index < 0 ? undefined : () => inspect(index);
+}
 export interface BranchNode {
   message: T.ChatMessage;
   uiMessage: OkfChatUIMessage;
@@ -257,13 +273,13 @@ type TrustT = [
   string,
 ];
 const TRUST: Partial<Record<T.CitationTrustStatus, TrustT>> = {
-  verified: ["人工已校验", "success", "bg-[#00C352]"],
-  stale: ["声明已漂移", "warning", "bg-[#F59E0B]"],
+  verified: ["已核验", "success", "bg-[#00C352]"],
+  stale: ["待复核", "warning", "bg-[#F59E0B]"],
   unresolved: ["来源未解析", "destructive", "bg-[#D92D20]"],
 };
 export const trustStatusMeta = (s?: T.CitationTrustStatus) => {
   const [label, variant, dotClass] =
-    (s && TRUST[s]) || (["AI 编译", "secondary", "bg-[#9CA3AF]"] as TrustT);
+    (s && TRUST[s]) || (["未核验", "secondary", "bg-[#9CA3AF]"] as TrustT);
   return { label, variant, dotClass };
 };
 

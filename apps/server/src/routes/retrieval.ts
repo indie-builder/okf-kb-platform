@@ -4,6 +4,7 @@ import * as AI from "ai";
 import { z } from "zod";
 import { ChatService } from "../services/chat-service.js";
 import { badRequest } from "../services/errors.js";
+import { toPrincipal } from "../services/kb/types.js";
 import type { KbService } from "../services/kb-service.js";
 import * as H from "./helpers.js";
 
@@ -69,6 +70,7 @@ const SearchBody = z.object({
     .optional(),
   expandHops: z.union([z.literal(0), z.literal(1)]).optional(),
   includeRaw: ob,
+  trust: S.KbSearchTrustSchema.optional(),
 });
 const AskBody = z.object({
   ...Scope,
@@ -133,7 +135,7 @@ export function createRetrievalRoutes(
     const isSse = want ?? acc.includes("text/event-stream");
     if (!isSse) return kb.runAsk(a, ask);
     const { kbs, wsIds } = await checkQuota(a, ask);
-    const ports = kb.buildQaSearchPort(a, ask);
+    const ports = kb.buildQaSearchPort(a, kbs);
     const { ac, cleanup } = linkedAbort(c.req.raw.signal);
     const kbId = ask.kbId ?? (kbs.length === 1 ? kbs[0]?.id : null);
     let closed = false;
@@ -182,25 +184,34 @@ export function createRetrievalRoutes(
     const requestedKbIds = [
       ...new Set([...(d.kbId ? [d.kbId] : []), ...(d.kbIds ?? [])]),
     ];
-    const { kbs: accessibleKbs } = await checkQuota(a, d);
+    const existing = d.sessionId
+      ? (await chat.reqSession(a, d.sessionId)).session
+      : undefined;
+    const workspaceId = d.workspaceId ?? existing?.workspaceId;
+    const kbIds = requestedKbIds.length
+      ? requestedKbIds
+      : existing?.kbIds.length
+        ? existing.kbIds
+        : [...(toPrincipal(a).allowedKbIds ?? [])];
+    const { kbs: accessibleKbs } = await checkQuota(a, { workspaceId, kbIds });
+    if (
+      !workspaceId &&
+      new Set(accessibleKbs.map((kb) => kb.workspaceId)).size > 1
+    )
+      throw badRequest("Select a single workspace for a saved conversation.");
     const prof = await kb.resolveChatScopeProfile(a, accessibleKbs);
     const turn = await chat.prepareChatTurn(a, {
-      sessionId: d.sessionId,
+      existing,
       parentMessageId: d.parentMessageId,
-      workspaceId: d.workspaceId,
-      requestedKbIds,
+      workspaceId,
+      requestedKbIds: kbIds,
       accessibleKbs,
       activeProfile: prof.profile,
       question,
       traceId,
     });
     const { session: sess, userMessage: uMsg, assistantMessageId: aid } = turn;
-    const kbIds = d.kbIds ?? (sess.kbIds.length > 0 ? sess.kbIds : undefined);
-    const ports = kb.buildQaSearchPort(a, {
-      workspaceId: d.workspaceId ?? sess.workspaceId,
-      kbId: d.kbId,
-      kbIds,
-    });
+    const ports = kb.buildQaSearchPort(a, accessibleKbs);
     const { ac, cleanup } = linkedAbort(c.req.raw.signal);
     const sig = ac.signal;
     const qa = prof.qaConfig;

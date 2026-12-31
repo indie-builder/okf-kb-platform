@@ -47,6 +47,8 @@ const MENU_WRAP =
 export function QaSessionSidebar(p: {
   sessions: T.ChatSession[];
   loading: boolean;
+  failed: boolean;
+  onLoadNext?: () => void;
   activeSessionId: string | null;
   searchQuery: string;
   kbs: T.KnowledgeBase[];
@@ -97,12 +99,15 @@ export function QaSessionSidebar(p: {
         >
           <I.Plus size={14} className="text-[#6B7280]" aria-hidden />
           新建会话
-          <span className="ml-auto font-mono text-[10.5px] font-normal text-[#9CA3AF]">
-            ⌘⇧O
+          <span className="ml-auto font-mono text-xs font-normal text-[#647187]">
+            {/Mac/.test(navigator.platform) ? "⌘⇧O" : "Ctrl ⇧ O"}
           </span>
         </Button>
+        <div className="mt-2 text-xs font-medium text-[#63738A]">
+          工作区会话
+        </div>
         <InputGroup className="h-8 border-transparent bg-[#F1F2F4]/80 px-2.5 shadow-none hover:border-transparent hover:bg-[#ECEFF4]/80 focus-within:border-[#3782FF] focus-within:bg-white">
-          <I.Search size={13} className="shrink-0 text-[#9CA3AF]" aria-hidden />
+          <I.Search size={13} className="shrink-0 text-[#647187]" aria-hidden />
           <Input
             aria-label="搜索历史会话"
             value={p.searchQuery}
@@ -128,7 +133,7 @@ export function QaSessionSidebar(p: {
             <Button
               size="xs"
               variant="default"
-              className="h-6 shrink-0 px-2 text-[11px]"
+              className="h-6 shrink-0 px-2 text-xs"
               disabled={p.importingLegacy}
               onClick={() => void p.onImportLegacy()}
             >
@@ -140,20 +145,31 @@ export function QaSessionSidebar(p: {
 
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div[style*='table']]:!block [&_[data-slot=scroll-area-viewport]>div[style*='table']]:w-full [&_[data-slot=scroll-area-viewport]>div[style*='table']]:min-w-0">
         <div className="flex w-full min-w-0 flex-col gap-2 px-2 pt-1 pb-4">
+          {p.failed ? (
+            <div
+              role="alert"
+              className="flex flex-col items-center gap-2 py-7 text-center text-[13px] text-[#606E82]"
+            >
+              未能加载会话列表
+              <Button variant="outline" size="xs" onClick={p.onLoadNext}>
+                重试
+              </Button>
+            </div>
+          ) : null}
           {p.loading && !p.sessions.length ? (
             <div className="flex flex-col gap-2 px-1 pt-2">
               {[0, 1, 2].map((i) => (
                 <Skeleton key={i} className="h-9 w-full rounded-[9px]" />
               ))}
             </div>
-          ) : !groups.length ? (
-            <div className="px-3 py-10 text-center text-xs text-[#9CA3AF]">
+          ) : !groups.length && !p.failed ? (
+            <div className="px-3 py-10 text-center text-xs text-[#647187]">
               {p.searchQuery.trim() ? "未找到匹配的会话" : "暂无历史会话"}
             </div>
           ) : (
             groups.map((g) => (
               <div key={g.key} className="flex flex-col gap-0.5">
-                <div className="px-2.5 pt-2.5 pb-1 text-[11px] font-medium text-[#9CA3AF]">
+                <div className="px-2.5 pt-2.5 pb-1 text-xs font-medium text-[#647187]">
                   {g.label}
                 </div>
                 {g.items.map((s) => {
@@ -190,12 +206,12 @@ export function QaSessionSidebar(p: {
                           {s.shareToken && (
                             <I.Link2
                               size={11}
-                              className="shrink-0 text-[#9CA3AF]"
+                              className="shrink-0 text-[#647187]"
                               aria-label="已开启只读分享"
                             />
                           )}
                         </div>
-                        <span className="truncate text-[11px] leading-tight text-[#9CA3AF]">
+                        <span className="truncate text-xs leading-tight text-[#647187]">
                           {scope}
                         </span>
                       </button>
@@ -234,6 +250,17 @@ export function QaSessionSidebar(p: {
                 })}
               </div>
             ))
+          )}
+          {p.onLoadNext && !p.failed && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full"
+              disabled={p.loading}
+              onClick={p.onLoadNext}
+            >
+              {p.loading ? "加载中…" : "加载更多会话"}
+            </Button>
           )}
         </div>
       </ScrollArea>

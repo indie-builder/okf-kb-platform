@@ -79,7 +79,9 @@ const BRAND: Record<string, [string, string?]> = {
   feishu: ["bg-blue-50 text-[13px] font-bold text-blue-600", "飞"],
   lark: ["bg-blue-50 text-blue-600"],
 };
-const RUN_ST = toMap<string>("success|成功,failed|失败,running|执行中");
+const RUN_ST = toMap<string>(
+  "success|成功,partial|部分同步,failed|失败,running|执行中,canceled|已取消",
+);
 const TRIG = toMap<string>(
   "manual|手动触发,schedule|定时调度,scheduled|定时调度,webhook|事件触发",
 );
@@ -91,7 +93,7 @@ const ICONS = {
 } as const;
 const CRON_RE = /^(\*|\d+(-\d+)?(,\d+(-\d+)?)*)(\/\d+)?$/;
 const STATUS = ps(
-  "bg-blue-500|text-blue-600|同步中,bg-red-600|text-red-700|同步异常,bg-gray-400|text-gray-500|已暂停,bg-emerald-500|text-gray-600|运行中",
+  "bg-blue-500|text-blue-600|同步中,bg-red-600|text-red-700|同步异常,bg-gray-400|text-[#4B5563]|已暂停,bg-emerald-500|text-emerald-700|已启用,bg-amber-500|text-amber-800|部分同步",
 ).map(([dot, text, label]) => ({ dot, text, label }));
 const EMB = "flex size-9 shrink-0 items-center justify-center rounded-xl";
 const ERR =
@@ -127,7 +129,9 @@ export const getConnectionStatusMeta = (
         ? 1
         : c.status === "paused"
           ? 2
-          : 3
+          : c.lastSyncStatus === "partial"
+            ? 4
+            : 3
   ];
 
 export function getLocalizedPluginMeta(
@@ -220,7 +224,7 @@ export function buildInitialFieldValues(
 export function serializeConfigFields(
   plugin: ConnectorPluginManifest,
   values: Record<string, FieldFormValue>,
-  _isEdit: boolean,
+  isEdit: boolean,
 ) {
   const out: ExternalSyncConfigInput = {};
   for (const f of plugin.configFields) {
@@ -228,7 +232,7 @@ export function serializeConfigFields(
     if (f.type === "boolean") out[f.key] = Boolean(raw);
     else if (f.type === "string-list") {
       const l = asStringList(raw);
-      if (l.length) out[f.key] = l;
+      if (l.length || isEdit) out[f.key] = l;
     } else if (typeof raw === "string" && raw.trim()) out[f.key] = raw.trim();
   }
   return out;
@@ -239,12 +243,17 @@ export function summarizeConnectionTarget(conn: ExternalSyncConnection) {
   const [o, r, p] = [asString(s.owner), asString(s.repo), s.projectId];
   const out = [
     o && r ? `${o}/${r}` : r,
-    typeof p === "string" || typeof p === "number" ? `project:${p}` : "",
+    typeof p === "string" || typeof p === "number" ? `项目 ${p}` : "",
     asString(s.branch) && `@${asString(s.branch)}`,
-    asString(s.spaceId) && `space:${asString(s.spaceId)}`,
-    asString(s.folderToken) && `folder:${asString(s.folderToken)}`,
+    asString(s.spaceId) && `知识空间 ${asString(s.spaceId)}`,
+    asStringList(s.wikiNodeTokens).length > 0 &&
+      `限定 ${asStringList(s.wikiNodeTokens).length} 个节点`,
+    asString(s.folderToken) && `文件夹 ${asString(s.folderToken)}`,
+    asStringList(s.documentIds).length > 0 &&
+      `另选 ${asStringList(s.documentIds).length} 篇文档`,
+    ...asStringList(s.pathPrefixes),
     asString(s.baseUrl),
-  ].filter(Boolean);
+  ].filter((value): value is string => Boolean(value));
   return out.length
     ? out
     : Object.entries(s)
@@ -298,14 +307,14 @@ export function describeCronExpression(raw: string) {
 export const errBox = (msg: string, cls?: string) => (
   <div className={cn(ERR, cls)}>
     {ic(L.AlertTriangle, 13, "mt-0.5 shrink-0")}
-    <span className="break-words">{msg}</span>
+    <span className="min-w-0 break-words [overflow-wrap:anywhere]">{msg}</span>
   </div>
 );
 export const xbtn = (c: ReactNode, fn: () => void, dis?: boolean) => (
   <Button
     variant="outline"
     size="xs"
-    className="shrink-0 bg-white"
+    className="h-8 shrink-0 bg-white"
     disabled={dis}
     onClick={fn}
   >
@@ -327,18 +336,18 @@ export const pluginList = (
       return (
         <div
           key={pl.id}
-          className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50"
+          className="flex items-center gap-3 px-5 py-4 hover:bg-slate-50 max-[520px]:gap-2 max-[520px]:px-3"
         >
           <PlatformBrandEmblem pluginId={pl.id} category={pl.category} />
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold text-gray-950">
+            <div className="text-sm font-semibold text-gray-950">
               {m.title}{" "}
               <span className="text-xs font-normal text-gray-500">
                 {CATEGORY_LABELS[pl.category]}
                 {cnt ? ` · 已接入 ${cnt}` : ""}
               </span>
             </div>
-            <div className="truncate text-xs text-gray-500">
+            <div className="mt-0.5 line-clamp-2 text-xs leading-5 text-[#607085]">
               {m.description}
             </div>
           </div>
@@ -444,6 +453,31 @@ export const fld = (
   </F.Field>
 );
 
+const fieldText: Record<string, [string, string?]> = {
+  owner: ["仓库所有者或组织"],
+  repo: ["仓库名称"],
+  projectId: ["GitLab 项目 ID 或路径"],
+  token: ["个人访问令牌", "私有仓库需提供有读取权限的令牌。"],
+  webhookSecret: ["Webhook 密钥", "用于校验代码仓库发送的推送事件。"],
+  branch: ["分支"],
+  baseUrl: ["服务地址"],
+  appId: ["应用 ID（App ID）"],
+  appSecret: ["应用密钥（App Secret）"],
+  accessToken: ["访问令牌"],
+  spaceId: ["知识空间 ID"],
+  wikiNodeTokens: [
+    "知识空间节点",
+    "每行一个节点标识，包含子页面。留空时同步整个已选空间。",
+  ],
+  folderToken: ["云盘文件夹标识", "单独追加同步的云盘目录。"],
+  documentIds: ["云文档 ID", "单独追加同步的云文档，每行一个 ID。"],
+  pathPrefixes: [
+    "目录或文件路径",
+    "每行一个仓库相对路径，留空时同步整个仓库。",
+  ],
+  includeExtensions: ["文件扩展名", "用逗号或换行分隔。"],
+};
+
 export function cfgField(
   f: ConnectorConfigField,
   val: FieldFormValue | undefined,
@@ -474,12 +508,15 @@ export function cfgField(
       <Input
         type={sec ? "password" : f.type === "url" ? "url" : "text"}
         data-agent-secret={sec ? "" : undefined}
+        autoComplete={sec ? "new-password" : "off"}
+        spellCheck={false}
         value={str}
         onValueChange={set}
         placeholder={ph}
         required={req && !(sec && (isEdit || skip))}
       />
     );
-  const lbl = req && !(sec && isEdit) ? `${f.label} *` : f.label;
-  return fld(`sync-${f.key}`, lbl, ctrl, f.helpText);
+  const [label, help] = fieldText[f.key] ?? [f.label, f.helpText];
+  const lbl = req && !(sec && isEdit) ? `${label} *` : label;
+  return fld(`sync-${f.key}`, lbl, ctrl, help);
 }

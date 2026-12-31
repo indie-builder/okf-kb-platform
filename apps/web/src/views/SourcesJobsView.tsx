@@ -1,10 +1,9 @@
+import { publicationState } from "@okf-kb/shared";
 import * as L from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
-  lazy,
   type ReactNode,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -14,6 +13,8 @@ import {
 import * as Api from "@/api";
 import {
   PageHeader,
+  PageLoading,
+  PageState,
   PageShell,
   PageToolbar,
 } from "@/components/layout/PageShell";
@@ -30,7 +31,6 @@ import * as AD from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import * as Col from "@/components/ui/collapsible";
 import * as Dlg from "@/components/ui/dialog";
 import * as DM from "@/components/ui/dropdown-menu";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
@@ -43,30 +43,24 @@ import { Switch } from "@/components/ui/switch";
 import * as Tbl from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
+import { KB_VIEW_LABELS, type KbSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 import * as Md from "@/utils/markdown";
-
-const ExternalSyncPanel = lazy(() =>
-  import("@/components/ExternalSyncPanel").then((m) => ({
-    default: m.ExternalSyncPanel,
-  })),
-);
 
 interface SourcesJobsViewProps {
   config: T.ApiConfig;
   kb: T.KnowledgeBase;
   kbs?: T.KnowledgeBase[];
-  section: "sources" | "quality" | "sync" | "jobs";
-  focusSync?: boolean;
+  section:
+    "sources" | "jobs" | "quality" | "review" | "feedback" | "faq" | "exchange";
+  children?: ReactNode;
+  connectionId?: string;
+  jobId?: string;
   highlightFeedbackId?: string | null;
-  onNavigateSection?: (next: "sources" | "quality") => void;
-  onNavigateQuality?: () => void;
-  onNavigateJobs?: () => void;
-  onOpenInWiki?: (pagePath: string, openProvenance?: boolean) => void;
-  onNavigateWiki?: (path: string, openProvenance?: boolean) => void;
+  onNavigateSection: (next: KbSubView, connectionId?: string) => void;
+  onNavigateWiki: (path: string, openProvenance?: boolean) => void;
   onCreatePageFromLint?: (targetPath: string) => void;
-  onOpenFeedbackCountChange?: (count: number) => void;
   onOpenProposalCountChange?: (count: number) => void;
   onKbUpdated: () => void;
   onBadgesChanged?: () => void;
@@ -76,6 +70,7 @@ interface SourcesJobsViewProps {
 type AddTab = "file" | "paste" | "url";
 type ChannelFilter =
   | "all"
+  | "raw"
   | "upload"
   | "git"
   | "url"
@@ -84,7 +79,17 @@ type ChannelFilter =
   | "github"
   | "gitlab"
   | "lark";
-type HealthFilter = "all" | "drift" | "unverified" | "verified";
+const healthLabels = {
+  drift: "依据异常",
+  expired: "已到期",
+  draft: "草稿",
+  unverified: "待核验",
+  verified: "已核验",
+  historical: "历史版本",
+} as const;
+type HealthState = keyof typeof healthLabels;
+type HealthFilter = "all" | HealthState;
+
 type CompilerMode = "auto" | "claude-agent-sdk" | "fallback";
 type UploadItem = {
   id: string;
@@ -98,13 +103,15 @@ type HealthRow = {
   claimCount: number;
   sourceCount: number;
   issueCount: number;
-  verified: boolean;
+  state: HealthState;
+  staleAfterMs?: number;
 };
 
 const toOpts = <K extends string>(xs: ReadonlyArray<readonly [K, string]>) =>
   xs.map(([value, label]) => ({ value, label }));
 const CHANNELS = toOpts<ChannelFilter>([
   ["all", "全部渠道"],
+  ["raw", "知识包原文"],
   ["upload", "本地文件"],
   ["url", "网页"],
   ["git", "代码仓库"],
@@ -123,20 +130,6 @@ const COMPILE_SCOPES = toOpts<"incremental" | "full">([
   ["incremental", "增量编译"],
   ["full", "全量重编"],
 ]);
-const DEFAULT_PLATFORMS: Array<{
-  id: string;
-  title: string;
-  subtitle: string;
-  category: T.ConnectorPluginCategory;
-}> = (
-  [
-    ["github", "GitHub", "同步代码仓库与文档", "git"],
-    ["gitlab", "GitLab", "支持官方与私有部署", "git"],
-    ["feishu", "飞书知识库", "直连云文档与知识空间", "docs"],
-    ["lark", "Lark 知识库", "同步国际版知识空间", "docs"],
-  ] as const
-).map(([id, title, subtitle, category]) => ({ id, title, subtitle, category }));
-const SHORT_COPY = new Map(DEFAULT_PLATFORMS.map((p) => [p.id, p]));
 const ACCEPTED =
   ".pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.md,.mdx,.txt,.rst,.json,.yaml,.yml,.toml,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.kt,.sql";
 const ACTIVE_JOB = new Set<T.CompileJobStatus>([
@@ -167,27 +160,25 @@ const INIT_ADD = {
   urlValue: "",
   urlName: "",
   customUrlName: false,
+  error: "",
 };
 const INIT = {
   sources: [] as T.DataSource[],
+  rawFiles: [] as { path: string; title: string }[],
+  drawerRaw: null as string | null,
   pages: [] as T.OkfPageSummary[],
   jobs: [] as T.CompileJob[],
   claimsData: null as T.KbClaimsResponse | null,
-  plugins: [] as T.ConnectorPluginManifest[],
-  extCount: 0,
-  feedbackCount: 0,
-  proposalCount: 0,
   sig: {
-    sync: 0,
-    wizard: 0,
     feedback: 0,
     proposal: 0,
     faq: 0,
     lint: 0,
     chunk: 0,
   },
-  wizardPluginId: null as string | null,
   loading: true,
+  failed: false,
+  pollFailed: false,
   submitting: false,
   compilingMode: null as "incremental" | "full" | null,
   syncingId: null as string | null,
@@ -195,12 +186,10 @@ const INIT = {
   selectedIds: new Set<string>(),
   batchBusy: null as "sync" | "delete" | null,
   drawerSource: null as T.DataSource | null,
-  expandedJobs: new Set<string>(),
   query: "",
   channel: "all" as ChannelFilter,
   health: "all" as HealthFilter,
   add: INIT_ADD,
-  history: false,
   allHistory: false,
   compileOpts: false,
   factSweep: false,
@@ -226,14 +215,13 @@ const C = {
   jGrid:
     "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 px-6 py-2.5 text-[12.5px] hover:bg-[#F8FAFC] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
   jHead:
-    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-[11.5px] font-medium text-[#6B7280] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
+    "grid grid-cols-[1.4fr_110px_140px_120px] items-center gap-3 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2 text-xs font-medium text-[#6B7280] max-[860px]:px-4 max-[640px]:grid-cols-[1fr_84px_88px]",
   mono: "whitespace-nowrap font-mono text-[12px] tabular-nums",
   monoLg: "whitespace-nowrap font-mono text-[12.5px] tabular-nums",
   dotRow: "inline-flex items-center gap-1.5 whitespace-nowrap text-[12px]",
   ban: "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-6 py-2 text-[12.5px] max-[860px]:px-4",
   drop: "flex flex-col items-center gap-2 rounded-xl border-[1.5px] border-dashed px-6 py-8 text-center transition-[border-color,background-color] duration-150",
-  plat: "flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-  fmt: "flex h-5 w-8 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold",
+  fmt: "flex h-5 w-8 shrink-0 items-center justify-center rounded font-mono text-xs font-semibold",
 };
 
 const fmtSize = (b: number) =>
@@ -303,6 +291,7 @@ function buildHealthRows(
   const map = new Map<string, HealthRow>(
     pages.map((p) => {
       const k = Md.normalizeWikiPath(p.path);
+      const stage = publicationState(p);
       return [
         k,
         {
@@ -311,7 +300,14 @@ function buildHealthRows(
           claimCount: 0,
           sourceCount: p.sources.length,
           issueCount: cnt.get(k) ?? 0,
-          verified: p.verified.length > 0,
+          staleAfterMs: p.staleAfterMs,
+          state: cnt.has(k)
+            ? "drift"
+            : stage !== "current"
+              ? stage
+              : p.trustTier === "human-reviewed"
+                ? "verified"
+                : "unverified",
         },
       ];
     }),
@@ -331,12 +327,10 @@ function buildHealthRows(
         ),
       ),
     );
-    const ver = Boolean(entry.verification?.at || entry.verification?.by);
     const cur = map.get(k);
     if (cur) {
       cur.claimCount = list.length;
       cur.sourceCount = Math.max(cur.sourceCount, bases.size);
-      cur.verified ||= ver;
     } else
       map.set(k, {
         path: pp,
@@ -344,13 +338,14 @@ function buildHealthRows(
         claimCount: list.length,
         sourceCount: bases.size,
         issueCount: cnt.get(k) ?? 0,
-        verified: ver,
+        state: cnt.has(k) ? "drift" : "unverified",
       });
   }
+  const states = Object.keys(healthLabels);
   return Array.from(map.values()).sort(
     (a, b) =>
+      states.indexOf(a.state) - states.indexOf(b.state) ||
       b.issueCount - a.issueCount ||
-      Number(a.verified) - Number(b.verified) ||
       a.path.localeCompare(b.path),
   );
 }
@@ -428,7 +423,7 @@ const emptyBox = (
 const b = (
   label: ReactNode,
   onClick: () => void,
-  v: "default" | "outline" | "ghost" = "outline",
+  v: "default" | "outline" | "ghost" | "link" = "outline",
   sz: "xs" | "sm" = "xs",
   cls?: string,
   dis?: boolean,
@@ -476,7 +471,9 @@ const tHeads = (cols: Array<[string, string?]>, first?: ReactNode) => (
   <Tbl.TableHeader className="bg-[#FAFAFB]">
     <Tbl.TableRow className="border-[#EAECEF] hover:bg-[#FAFAFB]">
       {first && (
-        <Tbl.TableHead className="w-[44px] pl-6">{first}</Tbl.TableHead>
+        <Tbl.TableHead className="w-[44px] pl-6 max-[640px]:w-[32px] max-[640px]:pl-4">
+          {first}
+        </Tbl.TableHead>
       )}
       {cols.map(([l, cls]) => (
         <Tbl.TableHead key={l} className={cls}>
@@ -572,11 +569,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     config,
     kb,
     onNavigateSection,
-    onNavigateQuality,
-    onNavigateJobs,
-    onOpenInWiki,
-    onNavigateWiki,
-    onOpenFeedbackCountChange,
+    section,
+    onNavigateWiki: goWiki,
     onOpenProposalCountChange,
     onKbUpdated,
     onBadgesChanged,
@@ -588,19 +582,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
   const canSync = hasPermission("sync:manage");
   const canGovern = hasPermission("page:write");
 
-  const isQuality = p.section === "quality" || p.section === "jobs";
-  const effectiveFocusSync = Boolean(p.focusSync || p.section === "sync");
-  const goQuality = useCallback(
-    () =>
-      (onNavigateQuality ?? onNavigateJobs)?.() ??
-      onNavigateSection?.("quality"),
-    [onNavigateQuality, onNavigateJobs, onNavigateSection],
-  );
-  const goWiki = useCallback(
-    (path: string, prov = false) =>
-      (onNavigateWiki ?? onOpenInWiki)?.(path, prov),
-    [onNavigateWiki, onOpenInWiki],
-  );
+  const goJobs = () => onNavigateSection("jobs");
   const notifyErr = useCallback(
     (err: unknown, fallback: string) =>
       onNotify(err instanceof Error ? err.message : fallback, "error"),
@@ -608,9 +590,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
   );
 
   const [s, set] = useReducer(reducer, INIT);
-  const lastExt = useRef<number | null>(null);
   const queueRef = useRef<UploadItem[]>([]);
-  const activeBatches = useRef(0);
   const dragDepth = useRef(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -633,28 +613,24 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     if (open) patchAdd({ open: true });
     else {
       set({ add: INIT_ADD, drag: false });
-      if (!activeBatches.current) setQueue(() => []);
+      setQueue(() => []);
     }
   };
-  const openWizard = (wizardPluginId: string | null = null) => {
-    set({ wizardPluginId });
-    bump("wizard");
-  };
-
   const loadAll = useCallback(async () => {
-    set({ loading: true });
+    set({ loading: true, failed: false });
     try {
-      const [sources, pages, jobs, claimsData, syncRes] = await Promise.all([
-        Api.listSources(config, kb.id),
-        Api.listPages(config, kb.id).catch((): T.OkfPageSummary[] => []),
-        Api.listJobs(config, kb.id),
-        Api.getClaims(config, kb.id).catch((): T.KbClaimsResponse => ({
-          pages: {},
-          issues: [],
-        })),
-        Api.listSyncConnections(config, kb.id, { page: 1, pageSize: 1 }).catch(
-          (): T.SyncConnectionListResponse => ({ connections: [] }),
-        ),
+      const [sources, pages, jobs, claimsData, raw] = await Promise.all([
+        section !== "exchange" && section !== "review" && section !== "faq"
+          ? Api.listSources(config, kb.id)
+          : [],
+        section === "faq" ? [] : Api.listPages(config, kb.id),
+        section === "exchange" || section === "review" || section === "faq"
+          ? []
+          : Api.listJobs(config, kb.id),
+        section === "quality" ? Api.getClaims(config, kb.id) : null,
+        section === "sources" && !p.connectionId
+          ? Api.listRawFiles(config, kb.id)
+          : null,
       ]);
       const valid = new Set(sources.map((x) => x.id));
       set((st) => {
@@ -663,24 +639,25 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           : st.selectedIds;
         return {
           sources,
+          rawFiles: raw?.files ?? [],
           pages,
           jobs,
           claimsData,
-          extCount: syncRes.pagination?.total ?? syncRes.connections.length,
+          pollFailed: false,
           selectedIds:
             nextSel.size === st.selectedIds.size ? st.selectedIds : nextSel,
         };
       });
-    } catch (err) {
-      notifyErr(err, "加载资料与编译状态失败");
+    } catch {
+      set({ failed: true });
     } finally {
       set({ loading: false });
     }
-  }, [config, kb.id, notifyErr]);
+  }, [config, kb.id, section, p.connectionId]);
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+  }, [loadAll, kb.updatedAt]);
 
   const activeJobs = useMemo(
     () => s.jobs.filter((j) => ACTIVE_JOB.has(j.status)),
@@ -702,32 +679,17 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         const res = await Promise.all(ids.map((id) => Api.getJob(config, id)));
         if (dead) return;
         const map = new Map(res.map((j) => [j.id, j]));
-        let done = false;
         set((st) => ({
-          jobs: st.jobs.map((j) => {
-            const n = map.get(j.id);
-            if (!n) return j;
-            if (ACTIVE_JOB.has(j.status) && !ACTIVE_JOB.has(n.status))
-              done = true;
-            return n;
-          }),
+          jobs: st.jobs.map((j) => map.get(j.id) ?? j),
+          pollFailed: false,
         }));
-        if (done) {
+        if (res.some((j) => !ACTIVE_JOB.has(j.status))) {
           onKbUpdated();
-          onBadgesChanged?.();
           bump("lint");
-          const [claimsData, pages] = await Promise.all([
-            Api.getClaims(config, kb.id).catch(() => null),
-            Api.listPages(config, kb.id).catch(() => null),
-          ]);
-          if (!dead)
-            set({
-              ...(claimsData ? { claimsData } : {}),
-              ...(pages ? { pages } : {}),
-            });
+          void loadAll();
         }
       } catch {
-        return;
+        if (!dead) set({ pollFailed: true });
       } finally {
         busy = false;
       }
@@ -740,19 +702,20 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       window.clearInterval(t);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [activeKey, config, kb.id, onKbUpdated, onBadgesChanged, bump]);
+  }, [activeKey, config, onKbUpdated, loadAll, bump]);
 
   const filteredSources = useMemo(() => {
     const q = s.query.trim().toLowerCase();
     return s.sources.filter(
       (x) =>
+        (!p.connectionId || x.config.externalConnectionId === p.connectionId) &&
         matchesChannel(x, s.channel) &&
         (!q ||
           `${x.name} ${Ch.getSourceFilename(x) ?? ""} ${x.type} ${getProvider(x)} ${x.uri ?? ""}`
             .toLowerCase()
             .includes(q)),
     );
-  }, [s.sources, s.query, s.channel]);
+  }, [s.sources, s.query, s.channel, p.connectionId]);
 
   const sourceStats = useMemo(
     () => ({
@@ -776,7 +739,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           : 0;
       return Number.isFinite(ts) && ts > m ? ts : m;
     }, 0);
-    if (!latest) return { needed: false, uncompiled: false, n: 0 };
+    if (!latest)
+      return { needed: true, uncompiled: false, n: sourceStats.ready };
     const n = s.sources.filter(
       (x) =>
         x.status === "ready" &&
@@ -800,36 +764,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     [s.pages, s.claimsData, issues, titleMap],
   );
   const filteredHealth = useMemo(
-    () =>
-      healthRows.filter((r) =>
-        s.health === "drift"
-          ? r.issueCount > 0
-          : s.health === "unverified"
-            ? !r.verified
-            : s.health === "verified"
-              ? r.verified
-              : true,
-      ),
+    () => healthRows.filter((r) => s.health === "all" || s.health === r.state),
     [healthRows, s.health],
   );
-  const onboardingPlatforms = useMemo(
-    () =>
-      s.plugins.length
-        ? s.plugins.slice(0, 4).map((pl) => {
-            const sc = SHORT_COPY.get(pl.id);
-            if (sc) return { ...sc, category: pl.category };
-            const m = H.getLocalizedPluginMeta(pl);
-            return {
-              id: pl.id,
-              title: m.title,
-              subtitle: m.description,
-              category: pl.category,
-            };
-          })
-        : DEFAULT_PLATFORMS,
-    [s.plugins],
-  );
-
   const toggleIds = (ids: string[], on: boolean) =>
     set((st) => {
       const next = new Set(st.selectedIds);
@@ -839,7 +776,6 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
 
   const runUploadBatch = async (targets: UploadItem[], retry = false) => {
     if (!targets.length) return;
-    activeBatches.current += 1;
     set({ submitting: true });
     let ok = 0;
     let fail = 0;
@@ -867,14 +803,11 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     await Promise.all(
       Array.from({ length: Math.min(2, targets.length) }, worker),
     );
-    if (!(activeBatches.current = Math.max(0, activeBatches.current - 1)))
-      set({ submitting: false });
+    set({ submitting: false });
     if (ok > 0) onBadgesChanged?.();
     if (!fail) {
-      if (!queueRef.current.some((e) => e.status !== "done")) {
-        setQueue(() => []);
-        if (s.add.open) setAddOpen(false);
-      }
+      if (queueRef.current.every((item) => item.status === "done"))
+        setAddOpen(false);
       onNotify(
         `${retry ? "已重新上传并解析" : "已成功上传并解析"} ${ok} 份文件`,
         "success",
@@ -888,12 +821,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       );
   };
 
-  const handleFileUpload = async (
-    files: FileList | null,
-    openModal = false,
-  ) => {
-    if (!files?.length) return;
-    if (fileRef.current) fileRef.current.value = "";
+  const handleFileUpload = (files: FileList | null) => {
+    if (!files?.length || s.submitting) return;
     const ts = Date.now().toString(36);
     const items: UploadItem[] = Array.from(files).map((file, i) => ({
       id: `up-${ts}-${i}-${Math.random().toString(36).slice(2, 6)}`,
@@ -901,13 +830,13 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       status: "pending",
     }));
     setQueue((prev) => [...prev.filter((e) => e.status !== "done"), ...items]);
-    if (openModal) patchAdd({ open: true, tab: "file" });
-    await runUploadBatch(items);
+    patchAdd({ open: true, tab: "file", error: "" });
+    void runUploadBatch(items);
   };
 
   const retryUpload = (id: string) => {
     const t = queueRef.current.find((e) => e.id === id && e.status === "error");
-    if (!t) return;
+    if (!t || s.submitting) return;
     setQueue((prev) =>
       prev.map((e) =>
         e.id === id ? { ...e, status: "pending", error: undefined } : e,
@@ -921,6 +850,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     okPrefix: string,
     errMsg: string,
   ) => {
+    if (s.submitting) return;
+    patchAdd({ error: "" });
     set({ submitting: true });
     try {
       const created = await Api.createSourceJson(config, kb.id, payload);
@@ -929,13 +860,15 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       onBadgesChanged?.();
       onNotify(`${okPrefix}「${created.name}」`, "success");
     } catch (err) {
-      notifyErr(err, errMsg);
+      patchAdd({ error: err instanceof Error ? err.message : errMsg });
     } finally {
       set({ submitting: false });
     }
   };
 
   const handleSync = async (src: T.DataSource) => {
+    const id = src.config.externalConnectionId;
+    if (typeof id === "string" && id) return onNavigateSection("sync", id);
     set({ syncingId: src.id });
     try {
       const res = await Api.syncSource(config, kb.id, src.id);
@@ -976,8 +909,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     }
   };
 
+  const selected = filteredSources.filter((x) => s.selectedIds.has(x.id));
   const runBatch = async (mode: "sync" | "delete") => {
-    const targets = s.sources.filter((x) => s.selectedIds.has(x.id));
+    const targets = selected;
     if (!targets.length) return;
     set({ batchBusy: mode });
     const doneIds = new Set<string>();
@@ -1033,8 +967,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       instructions?: string;
       maxPages?: number;
       force?: boolean;
+      resumeJobId?: string;
     },
   ) => {
+    if (s.compilingMode || activeJobs.length || !sourceStats.ready) return;
     set({ compilingMode: mode });
     try {
       const job = await Api.triggerCompile(config, kb.id, {
@@ -1046,8 +982,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           : {}),
         ...(opts?.maxPages ? { maxPages: opts.maxPages } : {}),
         ...(opts?.force ? { force: true } : {}),
+        resumeJobId: opts?.resumeJobId,
       });
       set((st) => ({ jobs: [job, ...st.jobs], compileOpts: false }));
+      onNavigateSection("jobs", job.id);
       onBadgesChanged?.();
       onNotify(
         mode === "full" ? "已启动全量知识重编译任务" : "已启动增量知识编译任务",
@@ -1059,30 +997,6 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       set({ compilingMode: null });
     }
   };
-
-  const onExtCount = useCallback(
-    (extCount: number) => {
-      set({ extCount });
-      if (lastExt.current !== null && lastExt.current !== extCount)
-        onBadgesChanged?.();
-      lastExt.current = extCount;
-    },
-    [onBadgesChanged],
-  );
-  const onFbCount = useCallback(
-    (feedbackCount: number) => {
-      set({ feedbackCount });
-      onOpenFeedbackCountChange?.(feedbackCount);
-    },
-    [onOpenFeedbackCountChange],
-  );
-  const onPropCount = useCallback(
-    (proposalCount: number) => {
-      set({ proposalCount });
-      onOpenProposalCountChange?.(proposalCount);
-    },
-    [onOpenProposalCountChange],
-  );
 
   const refreshBtn = (label: string, onClick: () => void) => (
     <Button
@@ -1117,18 +1031,25 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           onDragLeave={() => set({ drag: false })}
           onDrop={(e) => {
             e.preventDefault();
-            set({ drag: false });
-            void handleFileUpload(e.dataTransfer.files);
+            e.stopPropagation();
+            dragDepth.current = 0;
+            set({ drag: false, pageDrop: false });
+            handleFileUpload(e.dataTransfer.files);
           }}
         >
           <input
-            ref={fileRef}
+            ref={showExtra && s.add.open ? null : fileRef}
+            disabled={s.submitting}
+            tabIndex={-1}
             type="file"
             multiple
             accept={ACCEPTED}
             aria-label="选择要上传的本地文件"
             className="sr-only"
-            onChange={(e) => void handleFileUpload(e.target.files)}
+            onChange={(e) => {
+              handleFileUpload(e.target.files);
+              e.target.value = "";
+            }}
           />
           <div className="flex size-9 items-center justify-center rounded-lg bg-[#F3F4F6] text-[#4B5563]">
             {active > 0 ? spin(17) : H.ic(L.Upload, 17)}
@@ -1148,6 +1069,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               showExtra ? "default" : "outline",
               "sm",
               showExtra ? undefined : "bg-white",
+              s.submitting,
             )}
             {showExtra &&
               (
@@ -1168,7 +1090,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               ))}
           </div>
         </div>
-        {s.uploadQueue.length > 0 && (
+        {!showExtra && s.uploadQueue.length > 0 && (
           <div className="overflow-hidden rounded-xl border border-[#EAECEF] bg-white text-left">
             <div className="flex items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-3.5 py-2 text-[12px]">
               <span className="font-mono tabular-nums text-[#4B5563]">
@@ -1178,7 +1100,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 <button
                   type="button"
                   onClick={() => setQueue(() => [])}
-                  className="cursor-pointer text-[11.5px] text-[#6B7280] hover:text-[#0F0F10]"
+                  className="cursor-pointer text-xs text-[#6B7280] hover:text-[#0F0F10]"
                 >
                   清空队列
                 </button>
@@ -1195,27 +1117,25 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                       <span className="truncate font-medium text-[#0F0F10]">
                         {item.file.name}
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
+                      <span className="shrink-0 font-mono text-xs tabular-nums text-[#6B7280]">
                         {fmtSize(item.file.size)}
                       </span>
                     </div>
                     {item.status === "error" && item.error && (
-                      <div className="mt-0.5 truncate text-[11.5px] text-[#B42318]">
+                      <div className="mt-0.5 text-xs wrap-anywhere text-[#B42318]">
                         {item.error}
                       </div>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     {item.status === "pending" ? (
-                      <span className="text-[11.5px] text-[#6B7280]">
-                        等待中
-                      </span>
+                      <span className="text-xs text-[#6B7280]">等待中</span>
                     ) : item.status === "uploading" ? (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] text-[#1B5FD6]">
+                      <span className="inline-flex items-center gap-1 text-xs text-[#1B5FD6]">
                         {spin(11)}上传中
                       </span>
                     ) : item.status === "done" ? (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] text-[#007A33]">
+                      <span className="inline-flex items-center gap-1 text-xs text-[#007A33]">
                         {dot("bg-[#00C352]")}已完成
                       </span>
                     ) : (
@@ -1224,7 +1144,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                         () => retryUpload(item.id),
                         "outline",
                         "xs",
-                        "h-6 bg-white px-2 text-[11.5px] text-[#B42318] hover:border-[#FECDCA] hover:bg-[#FEF3F2]",
+                        "h-6 bg-white px-2 text-xs text-[#B42318] hover:border-[#FECDCA] hover:bg-[#FEF3F2]",
+                        s.submitting,
                       )
                     )}
                   </div>
@@ -1237,8 +1158,32 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     );
   };
 
-  if (isQuality) {
-    const featured = activeJobs[0] ?? s.jobs[0] ?? null;
+  if (s.failed)
+    return (
+      <PageShell>
+        <PageHeader title={KB_VIEW_LABELS[section]} meta={kb.name} />
+        <PageState
+          title="暂时无法加载内容"
+          description="请检查网络后重试，当前知识库和筛选条件会保留。"
+          retry={() => void loadAll()}
+        />
+      </PageShell>
+    );
+
+  if (section !== "sources") {
+    const sectionIcon = {
+      jobs: L.Hammer,
+      quality: L.ListChecks,
+      review: L.GitPullRequest,
+      feedback: L.MessagesSquare,
+      faq: L.MessageSquareText,
+      exchange: L.PackageOpen,
+    }[section];
+    const title = KB_VIEW_LABELS[section];
+    const selectedJob = p.jobId
+      ? s.jobs.find((j) => j.id === p.jobId)
+      : undefined;
+    const featured = p.jobId ? selectedJob : (activeJobs[0] ?? s.jobs[0]);
     const progress = featured
       ? Math.max(
           0,
@@ -1250,120 +1195,31 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           ),
         )
       : 0;
-    const totalPending = issues.length + s.feedbackCount + s.proposalCount;
-    const alerts = (
-      [
-        [s.proposalCount, "条待审批提案"],
-        [issues.length, "项来源变更"],
-        [canGovern ? s.feedbackCount : 0, "条待处理反馈"],
-      ] as Array<[number, string]>
-    ).filter(([n]) => n > 0);
-    const compileBusy = s.compilingMode !== null || activeJobs.length > 0;
+    const compileBusy =
+      s.loading ||
+      !sourceStats.ready ||
+      s.compilingMode !== null ||
+      activeJobs.length > 0;
     const stepText = featured
       ? Md.localizeJobStep(
           featured.currentStep ?? featured.message,
           featured.status,
         )
       : "";
-    const driftCnt = healthRows.filter((r) => r.issueCount > 0).length;
-    const verCnt = healthRows.filter((r) => r.verified).length;
-    const healthOpts = toOpts<HealthFilter>([
-      ["all", `全部 (${healthRows.length})`],
-      ["drift", `待更新 (${driftCnt})`],
-      ["unverified", `待确认 (${healthRows.length - verCnt})`],
-      ["verified", `已确认 (${verCnt})`],
-    ]);
+    const healthOpts: { value: HealthFilter; label: string }[] = [
+      { value: "all", label: `全部 (${healthRows.length})` },
+      ...Object.entries(healthLabels).map(([value, label]) => ({
+        value: value as HealthState,
+        label: `${label} (${healthRows.filter((r) => r.state === value).length})`,
+      })),
+    ];
     const qBase = { config, kbId: kb.id, onNotify };
 
-    const toolbarLeft =
-      s.loading && !s.jobs.length ? (
-        <Skeleton className="h-4 w-56" />
-      ) : !featured ? (
-        <span className="whitespace-nowrap text-[12.5px] text-[#6B7280]">
-          最近更新：尚未编译生成文档
-        </span>
-      ) : (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]">
-          {activeJobs.length > 0 ? (
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-medium text-[#1B5FD6]">
-              {spin()}正在更新：{Md.localizeJobStatus(featured.status)}（
-              <span className="font-mono tabular-nums">{progress}%</span>）
-            </span>
-          ) : featured.status === "failed" ? (
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[#B42318]">
-              {dot("bg-[#D92D20]")}最近更新：
-              <span className="font-mono tabular-nums">
-                {Md.formatRelativeTime(featured.updatedAt)}
-              </span>
-              （更新失败）
-            </span>
-          ) : (
-            <span className="whitespace-nowrap text-[#4B5563]">
-              最近更新：
-              <span className="font-mono tabular-nums text-[#0F0F10]">
-                {Md.formatRelativeTime(featured.updatedAt)}
-              </span>
-              （{jobResult(featured)}）
-            </span>
-          )}
-          {s.jobs.length > 0 && (
-            <>
-              <span className="text-[#D1D5DB]" aria-hidden>
-                ·
-              </span>
-              <button
-                type="button"
-                onClick={() => set({ history: !s.history })}
-                className="inline-flex cursor-pointer items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[12.5px] text-[#4B5563] transition-colors hover:bg-[#ECEEF2]/80 hover:text-[#0F0F10]"
-              >
-                <span>
-                  历史记录 (
-                  <span className="font-mono tabular-nums">
-                    {s.jobs.length}
-                  </span>
-                  )
-                </span>
-                {H.ic(
-                  L.ChevronRight,
-                  13,
-                  cn(
-                    "text-[#9CA3AF] transition-transform duration-150",
-                    s.history && "rotate-90",
-                  ),
-                )}
-              </button>
-            </>
-          )}
-        </div>
-      );
-
-    const toolbarRight =
-      alerts.length > 0 ? (
-        <div className="flex items-center gap-3 whitespace-nowrap text-[12px] font-medium tabular-nums text-[#9A4A00]">
-          {alerts.map(([n, label]) => (
-            <span key={label} className="inline-flex items-center gap-1.5">
-              {dot("bg-[#F59E0B]")}
-              {n} {label}
-            </span>
-          ))}
-        </div>
-      ) : healthRows.length > 0 ? (
-        dotText(
-          "bg-[#00C352]",
-          <>
-            全部{" "}
-            <span className="font-mono tabular-nums">{healthRows.length}</span>{" "}
-            篇文档正常
-          </>,
-        )
-      ) : (
-        <span className="whitespace-nowrap text-[12px] text-[#6B7280]">
-          暂无文档
-        </span>
-      );
-
-    const pipelineCard = featured &&
-      (activeJobs.length > 0 || featured.status === "failed") && (
+    const pipelineCard = section === "jobs" &&
+      featured &&
+      (selectedJob ||
+        activeJobs.length > 0 ||
+        featured.status === "failed") && (
         <section className="flex flex-col gap-3.5 border-b border-[#EAECEF] bg-white px-6 py-4 max-[860px]:px-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -1372,7 +1228,11 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               </span>
               <Badge
                 variant={
-                  featured.status === "failed" ? "destructive" : "accent"
+                  featured.status === "failed"
+                    ? "destructive"
+                    : featured.status === "complete"
+                      ? "success"
+                      : "accent"
                 }
               >
                 {Md.localizeJobStatus(featured.status)}
@@ -1394,7 +1254,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               <span>{Md.formatRelativeTime(featured.updatedAt)}</span>
             </div>
           </div>
-          <Prog.Progress value={progress} aria-label="最新编译流水线进度">
+          <Prog.Progress value={progress} aria-label="编译进度">
             <Prog.ProgressTrack className="h-1.5 bg-[#ECEEF2]">
               <Prog.ProgressIndicator
                 className={
@@ -1449,100 +1309,110 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               );
             })}
           </div>
-          {featured.error && (
-            <div className={cn(C.err, "text-[12px]")}>{featured.error}</div>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#5B687B]">
+            <time dateTime={featured.createdAt}>
+              提交于 {new Date(featured.createdAt).toLocaleString()}
+            </time>
+            {featured.finishedAt && (
+              <time dateTime={featured.finishedAt}>
+                结束于 {new Date(featured.finishedAt).toLocaleString()}
+              </time>
+            )}
+            {!selectedJob &&
+              b(
+                "查看任务详情",
+                () => onNavigateSection("jobs", featured.id),
+                "link",
+                "xs",
+                "h-auto px-0",
+              )}
+          </div>
+          {featured.status === "failed" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[13px] text-[#B42318]">
+              <span
+                role="alert"
+                className="min-w-0 flex-1 [overflow-wrap:anywhere]"
+              >
+                {featured.error ||
+                  featured.message ||
+                  "任务失败，请检查资料状态和编译设置。"}
+              </span>
+              {canCompile &&
+                featured.type === "compile" &&
+                sourceStats.ready > 0 &&
+                b(
+                  <>{H.ic(L.RotateCcw, 13)}重新编译</>,
+                  () =>
+                    void handleCompile("incremental", {
+                      resumeJobId: featured.id,
+                    }),
+                  "outline",
+                  "sm",
+                  "bg-white",
+                  compileBusy,
+                )}
+            </div>
           )}
         </section>
       );
 
-    const historyPanel = s.history && s.jobs.length > 0 && (
+    const historyPanel = section === "jobs" && s.jobs.length > 0 && (
       <section className="border-b border-[#EAECEF] bg-[#FAFAFB]/60">
         <div className={C.jHead}>
           <span>任务类型</span>
           <span>状态</span>
           <span className="max-[640px]:hidden">变更结果</span>
-          <span className="text-right">完成时间</span>
+          <span className="text-right">最后更新</span>
         </div>
         <div className="divide-y divide-[#ECEEF2]">
           {(s.allHistory ? s.jobs : s.jobs.slice(0, 8)).map((job) => {
-            const bad = Boolean(job.status === "failed" || job.error);
-            const open = s.expandedJobs.has(job.id);
-            const cells = (
-              <>
-                <div className="flex min-w-0 items-center gap-1.5 font-medium text-[#0F0F10]">
-                  {bad &&
-                    H.ic(
-                      L.ChevronRight,
-                      13,
-                      cn(
-                        "shrink-0 text-[#6B7280] transition-transform duration-150",
-                        open && "rotate-90",
-                      ),
-                    )}
-                  <span className="truncate">{jobType(job.type)}</span>
-                </div>
-                <div>
-                  {job.status === "complete" ? (
-                    dotText("bg-[#00C352]", Md.localizeJobStatus(job.status))
-                  ) : (
-                    <Badge variant={bad ? "destructive" : "accent"}>
-                      {Md.localizeJobStatus(job.status)}
-                    </Badge>
+            return (
+              <button
+                type="button"
+                key={job.id}
+                className={cn(
+                  C.jGrid,
+                  "w-full cursor-pointer bg-white text-left",
+                )}
+                onClick={() => onNavigateSection("jobs", job.id)}
+                aria-label={`查看任务 ${job.id}，${Md.localizeJobStatus(job.status)}`}
+              >
+                <span className="flex min-w-0 flex-col items-start gap-1">
+                  <span className="font-medium text-[#171B22]">
+                    {jobType(job.type)}
+                  </span>
+                  <span className="max-w-full truncate font-mono text-xs text-[#667085]">
+                    {job.id}
+                  </span>
+                </span>
+                <span className="flex flex-col items-start gap-1">
+                  {dotText(
+                    job.status === "complete"
+                      ? "bg-[#00A454]"
+                      : job.status === "failed"
+                        ? "bg-red-600"
+                        : "bg-blue-600",
+                    Md.localizeJobStatus(job.status),
                   )}
-                </div>
-                <div
+                  <span className="text-xs text-[#667085] min-[641px]:hidden">
+                    {jobResult(job)}
+                  </span>
+                </span>
+                <span
                   className={cn(C.mono, "text-[#4B5563] max-[640px]:hidden")}
                 >
                   {jobResult(job)}
-                </div>
-                <div className={cn(C.mono, "text-right text-[#6B7280]")}>
-                  {Md.formatRelativeTime(job.updatedAt)}
-                </div>
-              </>
-            );
-            if (!bad)
-              return (
-                <div key={job.id} className={cn(C.jGrid, "bg-white")}>
-                  {cells}
-                </div>
-              );
-            const step = Md.localizeJobStep(
-              job.currentStep ?? job.message,
-              job.status,
-            );
-            return (
-              <Col.Collapsible
-                key={job.id}
-                open={open}
-                onOpenChange={(n) =>
-                  set((st) => {
-                    const next = new Set(st.expandedJobs);
-                    n ? next.add(job.id) : next.delete(job.id);
-                    return { expandedJobs: next };
-                  })
-                }
-                className="rounded-none border-0 bg-white"
-              >
-                <Col.CollapsibleTrigger className={C.jGrid}>
-                  {cells}
-                </Col.CollapsibleTrigger>
-                <Col.CollapsiblePanel className="border-t border-[#ECEEF2] bg-[#FAFAFB] px-6 py-3 max-[860px]:px-4">
-                  <div className="flex flex-col gap-2 text-[12px]">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#4B5563]">
-                      <span>
-                        任务 ID：
-                        <code className="font-mono text-[11.5px] text-[#0F0F10]">
-                          {job.id}
-                        </code>
-                      </span>
-                      {step && <span>失败阶段：{step}</span>}
-                    </div>
-                    <div className={cn(C.err, "text-[11.5px]")}>
-                      {job.error || job.message || "未记录详细错误信息"}
-                    </div>
-                  </div>
-                </Col.CollapsiblePanel>
-              </Col.Collapsible>
+                </span>
+                <span className="flex items-center justify-end gap-2 text-xs tabular-nums text-[#667085]">
+                  <time
+                    dateTime={job.updatedAt}
+                    title={new Date(job.updatedAt).toLocaleString()}
+                  >
+                    {Md.formatRelativeTime(job.updatedAt)}
+                  </time>
+                  {H.ic(L.ChevronRight, 14)}
+                </span>
+              </button>
             );
           })}
         </div>
@@ -1560,7 +1430,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       </section>
     );
 
-    const issuesPanel = issues.length > 0 && (
+    const issuesPanel = section === "quality" && issues.length > 0 && (
       <section className="border-b border-[#F3E2B8] bg-[#FFFDF7]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F3E2B8]/70 bg-[#FFF7E6] px-6 py-2 text-[12px] font-medium text-[#9A4A00] max-[860px]:px-4">
           <span className="inline-flex items-center gap-1.5">
@@ -1604,7 +1474,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   return (
                     <span
                       key={res}
-                      className="rounded border border-[#EAECEF] bg-white px-1.5 py-0.5 text-[11.5px] text-[#4B5563]"
+                      className="rounded border border-[#EAECEF] bg-white px-1.5 py-0.5 text-xs text-[#4B5563]"
                     >
                       {r.name}
                       {r.detail ? ` · ${r.detail}` : ""}
@@ -1626,7 +1496,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     );
 
     const healthBody =
-      s.loading && s.claimsData === null && !s.pages.length ? (
+      section !== "quality" ? null : s.loading &&
+        s.claimsData === null &&
+        !s.pages.length ? (
         <div className="divide-y divide-[#ECEEF2] px-6 max-[860px]:px-4">
           {[0, 1, 2].map((i) => (
             <div
@@ -1642,9 +1514,28 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           ))}
         </div>
       ) : !healthRows.length ? (
-        emptyBox(
-          "尚未生成知识文档。接入资料并执行编译后，此处将展示每篇文档的引用依据与确认状态。",
-        )
+        <PageState
+          className="min-h-72"
+          icon={H.ic(L.ListChecks, 21)}
+          title="尚无知识文档"
+          description="编译资料或导入知识包后，在这里检查文档规范、来源和核验状态。"
+        >
+          {canCompile && sourceStats.ready > 0
+            ? b("查看编译", goJobs, "default", "sm")
+            : b(
+                "原始资料",
+                () => onNavigateSection("sources"),
+                "default",
+                "sm",
+              )}
+          {canGovern &&
+            b(
+              "导入知识包",
+              () => onNavigateSection("exchange"),
+              "outline",
+              "sm",
+            )}
+        </PageState>
       ) : !filteredHealth.length ? (
         emptyBox(
           "当前筛选条件下暂无文档。",
@@ -1655,66 +1546,93 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           "gap-2 py-10",
         )
       ) : (
-        <Tbl.Table>
+        <Tbl.Table className="table-fixed">
           {tHeads([
-            ["文档", "pl-6"],
-            ["引用依据", "w-[104px] whitespace-nowrap"],
-            ["关联资料", "w-[104px] whitespace-nowrap"],
-            ["状态", "w-[148px] whitespace-nowrap"],
-            ["操作", "w-[96px] pr-6 text-right whitespace-nowrap"],
+            ["文档", "pl-6 max-[640px]:pl-4"],
+            ["引用依据", "w-[104px] whitespace-nowrap max-[720px]:hidden"],
+            ["关联资料", "w-[104px] whitespace-nowrap max-[720px]:hidden"],
+            ["状态", "w-[140px] whitespace-nowrap max-[640px]:w-[84px]"],
+            [
+              "操作",
+              "w-[100px] pr-6 text-right whitespace-nowrap max-[640px]:hidden",
+            ],
           ])}
           <Tbl.TableBody>
             {filteredHealth.map((row) => {
-              const [actLabel, actCls] =
-                row.issueCount > 0
-                  ? ["去排查", "font-medium text-[#9A4A00] hover:bg-[#FFF7E6]"]
-                  : row.verified
-                    ? [
-                        "查看",
-                        "text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
-                      ]
-                    : [
-                        "去确认",
-                        "text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
-                      ];
+              const actLabel =
+                row.state === "drift"
+                  ? "去排查"
+                  : row.state === "expired"
+                    ? "去复核"
+                    : row.state === "draft"
+                      ? "审阅草稿"
+                      : row.state === "unverified"
+                        ? "去核验"
+                        : "查看";
               return (
                 <Tbl.TableRow
                   key={row.path}
-                  {...rowNav(() => goWiki(row.path, true))}
+                  {...rowNav(() => goWiki(row.path, row.state === "drift"))}
                   className={cn(C.row, "hover:bg-[#F8FAFC]")}
                 >
-                  <Td className="pl-6">
+                  <Td className="pl-6 max-[640px]:pl-4">
                     <div className="flex min-w-0 items-center gap-2.5">
                       {H.ic(L.FileText, 14, "shrink-0 text-[#9CA3AF]")}
                       <div className="min-w-0">
-                        <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                        <div className="line-clamp-2 text-[13.5px] font-medium text-[#0F0F10] [overflow-wrap:anywhere]">
                           {row.title}
                         </div>
-                        <div className="truncate font-mono text-[11px] text-[#9CA3AF]">
+                        <div className="truncate font-mono text-xs text-[#6B7280] max-[640px]:hidden">
                           {row.path}
                         </div>
+                        <span className="mt-0.5 block text-xs text-[#667085] min-[641px]:hidden">
+                          {row.sourceCount} 份资料 · {row.claimCount} 条依据
+                        </span>
                       </div>
                     </div>
                   </Td>
-                  <Td className={cn(C.monoLg, "text-[#0F0F10]")}>
+                  <Td
+                    className={cn(
+                      C.monoLg,
+                      "text-[#0F0F10] max-[720px]:hidden",
+                    )}
+                  >
                     {row.claimCount > 0 ? `${row.claimCount} 条` : "—"}
                   </Td>
-                  <Td className={cn(C.monoLg, "text-[#4B5563]")}>
+                  <Td
+                    className={cn(
+                      C.monoLg,
+                      "text-[#4B5563] max-[720px]:hidden",
+                    )}
+                  >
                     {row.sourceCount > 0 ? `${row.sourceCount} 份` : "—"}
                   </Td>
                   <Td className="whitespace-nowrap">
-                    {row.issueCount > 0 ? (
-                      <Badge variant="warning">
-                        来源已变更 ({row.issueCount})
-                      </Badge>
-                    ) : row.verified ? (
-                      dotText("bg-[#00C352]", "已确认")
+                    {row.state === "verified" ? (
+                      dotText("bg-[#00C352]", "已核验")
                     ) : (
-                      <Badge variant="warning">待确认</Badge>
+                      <Badge
+                        variant={
+                          row.state === "historical" ||
+                          row.state === "unverified"
+                            ? "secondary"
+                            : row.state === "draft"
+                              ? "accent"
+                              : "warning"
+                        }
+                      >
+                        {healthLabels[row.state]}
+                        {row.issueCount > 0 ? ` ${row.issueCount}` : ""}
+                      </Badge>
+                    )}
+                    {row.staleAfterMs !== undefined && (
+                      <div className="mt-1 text-xs text-[#657187]">
+                        {new Date(row.staleAfterMs).toISOString().slice(0, 10)}
+                      </div>
                     )}
                   </Td>
                   <Td
-                    className="pr-6 text-right whitespace-nowrap"
+                    className="pr-6 text-right whitespace-nowrap max-[640px]:hidden"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {b(
@@ -1722,10 +1640,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                         {actLabel}
                         {H.ic(L.ArrowRight, 12)}
                       </>,
-                      () => goWiki(row.path, true),
+                      () => goWiki(row.path, row.state === "drift"),
                       "ghost",
                       "xs",
-                      cn("h-7 px-2", actCls),
+                      "h-7 px-2 text-[#1B5FD6]",
                     )}
                   </Td>
                 </Tbl.TableRow>
@@ -1738,288 +1656,419 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     return (
       <PageShell>
         <PageHeader
-          icon={H.ic(L.Activity, 16)}
-          title="更新与质量"
-          meta={
-            activeJobs.length > 0 ? (
-              <Badge variant="accent">
-                {spin(11)}
-                {activeJobs.length} 项任务执行中
-              </Badge>
-            ) : totalPending > 0 ? (
-              <Badge variant="warning">{totalPending} 项待处理</Badge>
-            ) : undefined
+          icon={H.ic(sectionIcon, 16)}
+          title={title}
+          count={
+            section === "jobs"
+              ? s.jobs.length
+              : section === "quality"
+                ? healthRows.length
+                : undefined
           }
+          meta={kb.name}
           actions={
-            <>
-              {refreshBtn("刷新更新与质量状态", () => {
-                void loadAll();
-                bump("feedback", "proposal", "faq", "lint");
-              })}
-              {canGovern &&
-                b(
-                  <>{H.ic(L.ArrowLeftRight, 13)}事实纠偏</>,
-                  () => set({ factSweep: true }),
-                  "outline",
-                  "sm",
-                  undefined,
-                  !s.pages.length,
-                )}
-              {canCompile && (
-                <>
-                  <DM.DropdownMenu>
-                    <DM.DropdownMenuTrigger
-                      aria-label="更多编译操作"
-                      className="size-8 rounded-[8px] border border-[#D8DCE3] bg-white text-[#4B5563] hover:bg-[#F8FAFC] hover:text-[#0F0F10]"
-                    >
-                      {H.ic(L.MoreHorizontal, 15)}
-                    </DM.DropdownMenuTrigger>
-                    <DM.DropdownMenuContent>
-                      <DM.DropdownMenuItem
-                        disabled={compileBusy}
-                        onSelect={() => void handleCompile("full")}
-                      >
-                        {H.ic(L.RotateCcw, 13)}全量重编
-                      </DM.DropdownMenuItem>
-                      <DM.DropdownMenuItem
-                        onSelect={() =>
-                          set({ draftMode: "incremental", compileOpts: true })
-                        }
-                      >
-                        {H.ic(L.Settings2, 13)}高级编译参数
-                      </DM.DropdownMenuItem>
-                    </DM.DropdownMenuContent>
-                  </DM.DropdownMenu>
-                  {b(
-                    <>
-                      {compileBusy ? spin() : H.ic(L.Play, 12)}
-                      {s.compilingMode === "incremental"
-                        ? "排队中..."
-                        : activeJobs.length > 0
-                          ? "编译中..."
-                          : "增量编译"}
-                    </>,
-                    () => void handleCompile("incremental"),
-                    "default",
+            section === "feedback" || section === "faq" ? undefined : (
+              <>
+                {refreshBtn("刷新" + title, () => {
+                  void loadAll();
+                  bump("feedback", "proposal", "faq", "lint");
+                })}
+                {section === "review" &&
+                  canGovern &&
+                  b(
+                    <>{H.ic(L.ArrowLeftRight, 13)}事实纠偏</>,
+                    () => set({ factSweep: true }),
+                    "outline",
                     "sm",
                     undefined,
-                    compileBusy,
+                    !s.pages.length,
                   )}
-                </>
-              )}
-            </>
-          }
-        />
-        <PageToolbar left={toolbarLeft} right={toolbarRight} />
-        <ScrollArea className="min-h-0 flex-1 bg-white">
-          <div className="flex w-full flex-col">
-            {pipelineCard}
-            {historyPanel}
-            <KbProposalQueue
-              {...qBase}
-              canWritePages={canGovern}
-              refreshSignal={s.sig.proposal}
-              pageTitleMap={titleMap}
-              onNavigateWiki={(path) => goWiki(path, false)}
-              onOpenCountChange={onPropCount}
-              onProposalApplied={() => {
-                void loadAll();
-                bump("lint");
-                onKbUpdated();
-                onBadgesChanged?.();
-              }}
-            />
-            <KbLintHealth
-              {...qBase}
-              canWritePages={canGovern}
-              refreshSignal={s.sig.lint}
-              pageTitleMap={titleMap}
-              onNavigateWiki={(path) => goWiki(path, false)}
-              onCreatePage={p.onCreatePageFromLint}
-            />
-            <KbOkfMigrationPanel
-              config={config}
-              kbId={kb.id}
-              canWritePages={canGovern}
-              onNavigateWiki={(path) => goWiki(path, false)}
-              onMigrated={() => {
-                void loadAll();
-                bump("lint");
-                onKbUpdated();
-                onBadgesChanged?.();
-              }}
-              onNotify={onNotify}
-            />
-            <KbPatternFederationPanel
-              config={config}
-              kbId={kb.id}
-              pages={s.pages}
-              kbs={p.kbs ?? []}
-              canWritePages={canGovern}
-              onNavigateWiki={(path) => goWiki(path, false)}
-              onPulled={() => {
-                void loadAll();
-                bump("lint");
-                onKbUpdated();
-                onBadgesChanged?.();
-              }}
-              onNotify={onNotify}
-            />
-            <KbFeedbackQueue
-              {...qBase}
-              canGovern={canGovern}
-              canCompile={canCompile}
-              compileBusy={compileBusy}
-              refreshSignal={s.sig.feedback}
-              pageTitleMap={titleMap}
-              highlightFeedbackId={p.highlightFeedbackId}
-              onTriggerCompile={() => void handleCompile("incremental")}
-              onNavigateWiki={goWiki}
-              onOpenCountChange={onFbCount}
-              onFaqCreated={() => bump("faq")}
-            />
-            <KbFaqManager
-              {...qBase}
-              canWritePages={canGovern}
-              refreshSignal={s.sig.faq}
-              onNavigateWiki={(path) => goWiki(path, false)}
-            />
-            {issuesPanel}
-            <section className="flex flex-col">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-6 py-3 max-[860px]:px-4">
-                <div className="flex items-center gap-2.5">
-                  <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
-                    文档质量
-                  </h2>
-                  <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
-                    {healthRows.length} 篇文档 ·{" "}
-                    {healthRows.reduce((sum, r) => sum + r.claimCount, 0)}{" "}
-                    条依据
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {sel(
-                    healthOpts,
-                    s.health,
-                    (health) => set({ health }),
-                    "按状态筛选文档",
-                    "h-7 w-[136px] bg-white text-[12.5px]",
-                  )}
-                  {canCompile &&
-                    issues.length > 0 &&
-                    b(
-                      <>{H.ic(L.Play, 12)}增量重编修复</>,
+                {section === "jobs" && canCompile && sourceStats.ready > 0 && (
+                  <>
+                    <DM.DropdownMenu>
+                      <DM.DropdownMenuTrigger
+                        aria-label="更多编译操作"
+                        className="size-8 rounded-[8px] border border-[#D8DCE3] bg-white text-[#4B5563] hover:bg-[#F8FAFC] hover:text-[#0F0F10]"
+                      >
+                        {H.ic(L.MoreHorizontal, 15)}
+                      </DM.DropdownMenuTrigger>
+                      <DM.DropdownMenuContent>
+                        <DM.DropdownMenuItem
+                          disabled={compileBusy}
+                          onSelect={() => void handleCompile("full")}
+                        >
+                          {H.ic(L.RotateCcw, 13)}全量重编
+                        </DM.DropdownMenuItem>
+                        <DM.DropdownMenuItem
+                          disabled={compileBusy}
+                          onSelect={() =>
+                            set({ draftMode: "incremental", compileOpts: true })
+                          }
+                        >
+                          {H.ic(L.Settings2, 13)}高级编译参数
+                        </DM.DropdownMenuItem>
+                      </DM.DropdownMenuContent>
+                    </DM.DropdownMenu>
+                    {b(
+                      <>
+                        {compileBusy ? spin() : H.ic(L.Play, 12)}
+                        {s.compilingMode === "incremental"
+                          ? "排队中..."
+                          : activeJobs.length > 0
+                            ? "编译中..."
+                            : "增量编译"}
+                      </>,
                       () => void handleCompile("incremental"),
                       "default",
-                      "xs",
+                      "sm",
                       undefined,
                       compileBusy,
                     )}
-                </div>
+                  </>
+                )}
+              </>
+            )
+          }
+        />
+        {s.pollFailed && (
+          <div
+            role="status"
+            className={cn(C.ban, "bg-[#FFF7E6] text-[#874508]")}
+          >
+            暂时无法更新任务进度，正在自动重试。
+            {b("立即刷新", () => void loadAll())}
+          </div>
+        )}
+        {section === "jobs" && !s.loading && s.jobs.length > 0 && (
+          <PageToolbar
+            left={
+              <span className="text-[#4B5563]">
+                {sourceStats.ready} 份就绪资料 · {s.pages.length} 篇文档
+                {pendingCompile.needed && (
+                  <span className="ml-3 text-[#9A4A00]">
+                    {pendingCompile.n} 份待编译
+                  </span>
+                )}
+              </span>
+            }
+            right={
+              <>
+                {s.pages.length > 0 &&
+                  b("阅读文档", () => onNavigateSection("wiki"))}
+              </>
+            }
+          />
+        )}
+        <ScrollArea className="min-h-0 flex-1 bg-white">
+          <div className="flex w-full flex-col">
+            {p.jobId && !s.loading && (
+              <div
+                className={cn(
+                  C.ban,
+                  "border-blue-100 bg-blue-50 text-blue-800",
+                )}
+              >
+                <span className="min-w-0 truncate">
+                  {selectedJob ? "任务详情" : "未找到关联任务"} · {p.jobId}
+                </span>
+                {b("返回全部任务", goJobs)}
               </div>
-              {healthBody}
-            </section>
+            )}
+            {pipelineCard}
+            {!p.jobId && historyPanel}
+            {section === "jobs" &&
+              !p.jobId &&
+              !s.jobs.length &&
+              (s.loading ? (
+                <PageLoading label="正在加载编译任务" />
+              ) : (
+                <PageState
+                  className="min-h-72"
+                  icon={H.ic(L.Hammer, 21)}
+                  title={
+                    sourceStats.ready
+                      ? "可以开始首次编译了"
+                      : s.sources.length
+                        ? "还没有就绪的资料"
+                        : "先接入原始资料"
+                  }
+                  description={
+                    sourceStats.ready
+                      ? `有 ${sourceStats.ready} 份资料可用于生成 OKF 文档。编译开始后可在这里查看进度和结果。`
+                      : s.sources.length
+                        ? "请先检查资料解析状态，解析完成后再启动编译。"
+                        : "从飞书或 GitLab 同步，也可以上传本地文件。编译会根据资料生成可检索的 OKF 文档。"
+                  }
+                >
+                  {sourceStats.ready ? (
+                    b(
+                      "查看原始资料",
+                      () => onNavigateSection("sources"),
+                      "outline",
+                      "sm",
+                    )
+                  ) : (
+                    <>
+                      {canSync &&
+                        b(
+                          "配置同步连接",
+                          () => onNavigateSection("sync"),
+                          "default",
+                          "sm",
+                        )}
+                      {b(
+                        s.sources.length ? "查看资料状态" : "原始资料",
+                        () => onNavigateSection("sources"),
+                        "outline",
+                        "sm",
+                      )}
+                    </>
+                  )}
+                </PageState>
+              ))}
+            {section === "review" && (
+              <>
+                <p className="m-0 border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-3 text-[13px] leading-5 text-[#4B5563] max-[860px]:px-4">
+                  核对文档差异后可应用或驳回提案。用「事实纠偏」查找过时表述，批量生成提案。
+                </p>
+                <KbProposalQueue
+                  {...qBase}
+                  canWritePages={canGovern}
+                  refreshSignal={s.sig.proposal}
+                  pageTitleMap={titleMap}
+                  onNavigateWiki={(path) => goWiki(path, false)}
+                  onOpenCountChange={onOpenProposalCountChange}
+                  onProposalApplied={() => {
+                    void loadAll();
+                    bump("lint");
+                    onKbUpdated();
+                  }}
+                />
+              </>
+            )}
+            {section === "quality" && !!s.pages.length && (
+              <KbLintHealth
+                {...qBase}
+                canWritePages={canGovern}
+                refreshSignal={s.sig.lint}
+                pageTitleMap={titleMap}
+                onNavigateWiki={(path) => goWiki(path, false)}
+                onCreatePage={p.onCreatePageFromLint}
+              />
+            )}
+            {section === "exchange" && (
+              <>
+                {p.children}
+                <KbOkfMigrationPanel
+                  config={config}
+                  kbId={kb.id}
+                  canWritePages={hasPermission("kb:update")}
+                  onNavigateWiki={(path) => goWiki(path, false)}
+                  onMigrated={onKbUpdated}
+                  onNotify={onNotify}
+                />
+                <KbPatternFederationPanel
+                  config={config}
+                  kbId={kb.id}
+                  pages={s.pages}
+                  kbs={p.kbs ?? []}
+                  canWritePages={hasPermission("kb:update")}
+                  onNavigateWiki={(path) => goWiki(path, false)}
+                  onPulled={onKbUpdated}
+                  onNotify={onNotify}
+                />
+              </>
+            )}
+            {section === "feedback" && (
+              <KbFeedbackQueue
+                {...qBase}
+                canGovern={canGovern}
+                canCompile={canCompile && sourceStats.ready > 0}
+                compileBusy={compileBusy}
+                refreshSignal={s.sig.feedback}
+                pageTitleMap={titleMap}
+                highlightFeedbackId={p.highlightFeedbackId}
+                onTriggerCompile={() => void handleCompile("incremental")}
+                onNavigateWiki={goWiki}
+                onFeedbackUpdated={onBadgesChanged}
+                onFaqCreated={() => onNavigateSection("faq")}
+              />
+            )}
+            {section === "faq" && (
+              <KbFaqManager
+                {...qBase}
+                canWritePages={canGovern}
+                refreshSignal={s.sig.faq}
+                onNavigateWiki={(path) => goWiki(path, false)}
+              />
+            )}
+            {section === "quality" && !s.pages.length && healthBody}
+            {section === "quality" && !!s.pages.length && (
+              <>
+                {issuesPanel}
+                <section className="flex flex-col">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-6 py-3 max-[860px]:px-4">
+                    <div className="flex items-center gap-2.5">
+                      <h2 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                        文档核验
+                      </h2>
+                      <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+                        {healthRows.length} 篇文档 ·{" "}
+                        {healthRows.reduce((sum, r) => sum + r.claimCount, 0)}{" "}
+                        条依据
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {sel(
+                        healthOpts,
+                        s.health,
+                        (health) => set({ health }),
+                        "按状态筛选文档",
+                        "h-7 w-[136px] bg-white text-[12.5px]",
+                      )}
+                    </div>
+                  </div>
+                  {healthBody}
+                </section>
+              </>
+            )}
           </div>
         </ScrollArea>
 
-        {dlgShell(
-          s.compileOpts,
-          (compileOpts) => set({ compileOpts }),
-          "高级编译参数配置",
-          "自定义编译器模式、额外指令、最大页数与强制覆盖策略。",
-          "关闭高级编译弹窗",
-          "max-w-lg",
-          <form
-            className="flex flex-col gap-3.5"
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              const n = s.draftMaxPages.trim()
-                ? Number.parseInt(s.draftMaxPages.trim(), 10)
-                : undefined;
-              void handleCompile(s.draftMode, {
-                compilerMode: s.draftCompiler,
-                instructions: s.draftInstr,
-                maxPages:
-                  n && Number.isInteger(n) && n >= 1 && n <= 100
-                    ? n
-                    : undefined,
-                force: s.draftForce,
-              });
-            }}
-          >
-            <div className="grid grid-cols-2 gap-3">
+        {section === "jobs" &&
+          dlgShell(
+            s.compileOpts,
+            (compileOpts) => set({ compileOpts }),
+            "高级编译参数配置",
+            "自定义编译器模式、额外指令、最大页数与强制覆盖策略。",
+            "关闭高级编译弹窗",
+            "max-w-lg",
+            <form
+              className="flex flex-col gap-3.5"
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault();
+                const n = s.draftMaxPages.trim()
+                  ? Number.parseInt(s.draftMaxPages.trim(), 10)
+                  : undefined;
+                void handleCompile(s.draftMode, {
+                  compilerMode: s.draftCompiler,
+                  instructions: s.draftInstr,
+                  maxPages:
+                    n && Number.isInteger(n) && n >= 1 && n <= 100
+                      ? n
+                      : undefined,
+                  force: s.draftForce,
+                });
+              }}
+            >
+              <div className="grid grid-cols-2 gap-3">
+                {H.fld(
+                  "compileModeDraft",
+                  "编译范围",
+                  sel(COMPILE_SCOPES, s.draftMode, (draftMode) =>
+                    set({ draftMode }),
+                  ),
+                )}
+                {H.fld(
+                  "compilerMode",
+                  "编译引擎",
+                  sel(COMPILER_MODES, s.draftCompiler, (draftCompiler) =>
+                    set({ draftCompiler }),
+                  ),
+                )}
+              </div>
               {H.fld(
-                "compileModeDraft",
-                "编译范围",
-                sel(COMPILE_SCOPES, s.draftMode, (draftMode) =>
-                  set({ draftMode }),
-                ),
+                "compileMaxPages",
+                "最大生成文档数（可选，1–100）",
+                <Input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={s.draftMaxPages}
+                  onValueChange={(draftMaxPages) => set({ draftMaxPages })}
+                  placeholder="留空则由编译器自动决定"
+                />,
               )}
               {H.fld(
-                "compilerMode",
-                "编译引擎",
-                sel(COMPILER_MODES, s.draftCompiler, (draftCompiler) =>
-                  set({ draftCompiler }),
-                ),
+                "compileInstructions",
+                "自定义编译指令（可选）",
+                <Textarea
+                  rows={3}
+                  value={s.draftInstr}
+                  onValueChange={(draftInstr) => set({ draftInstr })}
+                  placeholder="例如：优先整理鉴权架构与 API 错误码规范，保留现有目录结构..."
+                />,
               )}
-            </div>
-            {H.fld(
-              "compileMaxPages",
-              "最大生成文档数（可选，1–100）",
-              <Input
-                type="number"
-                min={1}
-                max={100}
-                value={s.draftMaxPages}
-                onValueChange={(draftMaxPages) => set({ draftMaxPages })}
-                placeholder="留空则由编译器自动决定"
-              />,
-            )}
-            {H.fld(
-              "compileInstructions",
-              "自定义编译指令（可选）",
-              <Textarea
-                rows={3}
-                value={s.draftInstr}
-                onValueChange={(draftInstr) => set({ draftInstr })}
-                placeholder="例如：优先整理鉴权架构与 API 错误码规范，保留现有目录结构..."
-              />,
-            )}
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2.5">
-              <span className="text-[12.5px] font-medium text-[#0F0F10]">
-                强制重编（覆盖已确认或未变更的文档）
-              </span>
-              <Switch
-                size="sm"
-                aria-label="强制重编"
-                checked={s.draftForce}
-                onCheckedChange={(draftForce) => set({ draftForce })}
-              />
-            </div>
-            {formFoot(
-              s.compilingMode !== null ? "排队中..." : "启动编译",
-              compileBusy,
-              H.ic(L.Play, 12),
-              "mt-1",
-            )}
-          </form>,
-        )}
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2.5">
+                <span className="text-[12.5px] font-medium text-[#0F0F10]">
+                  强制重编（覆盖已核验或未变更的文档）
+                </span>
+                <Switch
+                  size="sm"
+                  aria-label="强制重编"
+                  checked={s.draftForce}
+                  onCheckedChange={(draftForce) => set({ draftForce })}
+                />
+              </div>
+              {formFoot(
+                s.compilingMode !== null ? "排队中..." : "启动编译",
+                compileBusy,
+                H.ic(L.Play, 12),
+                "mt-1",
+              )}
+            </form>,
+          )}
 
-        <KbFactSweepDialog
-          open={s.factSweep}
-          onOpenChange={(factSweep) => set({ factSweep })}
-          {...qBase}
-          pages={s.pages}
-          onProposalsCreated={() => {
-            bump("proposal", "lint");
-            onBadgesChanged?.();
-          }}
-        />
+        {section === "review" && (
+          <KbFactSweepDialog
+            open={s.factSweep}
+            onOpenChange={(factSweep) => set({ factSweep })}
+            {...qBase}
+            pages={s.pages}
+            onProposalsCreated={() => {
+              bump("proposal", "lint");
+              onBadgesChanged?.();
+            }}
+          />
+        )}
       </PageShell>
     );
   }
 
-  const isEmptyKb = !s.loading && !s.sources.length && !s.extCount;
+  const isEmptyKb =
+    !s.loading && !s.sources.length && !s.rawFiles.length && !p.connectionId;
+  const filteredRaw =
+    s.channel === "all" || s.channel === "raw"
+      ? s.rawFiles.filter((f) =>
+          `${f.title} ${f.path}`
+            .toLowerCase()
+            .includes(s.query.trim().toLowerCase()),
+        )
+      : [];
+  const canRefresh = (src: T.DataSource) =>
+    src.config.externalConnectionId
+      ? canSync
+      : canWrite && src.type !== "upload";
+  const selectedConnections = new Set(
+    selected
+      .map((x) => x.config.externalConnectionId)
+      .filter((id): id is string => typeof id === "string" && !!id),
+  );
+  const currentSourceId = s.drawerSource?.id ?? s.drawerRaw;
+  const pagesBySource = new Map<string, T.OkfPageSummary[]>();
+  for (const page of s.pages) {
+    const ids = new Set(
+      page.sources.map(
+        (ref) => Md.resolveSourceReference(ref.resource, sourceMap).sourceId,
+      ),
+    );
+    for (const id of ids) {
+      if (!id) continue;
+      const list = pagesBySource.get(id) ?? [];
+      list.push(page);
+      pagesBySource.set(id, list);
+    }
+  }
   const allSelected =
     filteredSources.length > 0 &&
     filteredSources.every((x) => s.selectedIds.has(x.id));
@@ -2036,7 +2085,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         </div>
         {b(
           <>查看进度{H.ic(L.ArrowRight, 12)}</>,
-          goQuality,
+          goJobs,
           "ghost",
           "xs",
           "h-6 px-2 text-[#1B5FD6] hover:bg-[#DCEBFF]",
@@ -2067,8 +2116,8 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               s.compilingMode !== null,
             )
           : b(
-              <>查看更新与质量{H.ic(L.ArrowRight, 12)}</>,
-              goQuality,
+              <>查看编译任务{H.ic(L.ArrowRight, 12)}</>,
+              goJobs,
               "ghost",
               "xs",
               "h-6 px-2 text-[#7A3E00] hover:bg-[#FFF7E6]",
@@ -2077,26 +2126,41 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
     ) : null;
 
   const sourcesToolbarRight =
-    canWrite && s.selectedIds.size > 0 ? (
-      <div className="flex items-center gap-2">
+    canWrite && selected.length > 0 ? (
+      <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-md bg-[#E6F0FF] px-2 py-0.5 text-[12px] font-medium text-[#1B5FD6]">
-          已选 {s.selectedIds.size} 项
+          已选 {selected.length} 项
         </span>
-        {b(
-          <>
-            {H.ic(
-              L.RefreshCw,
-              12,
-              s.batchBusy === "sync" ? "animate-spin" : "",
-            )}
-            {s.batchBusy === "sync" ? "同步中..." : "批量重新同步"}
-          </>,
-          () => void runBatch("sync"),
-          "outline",
-          "xs",
-          "h-7 bg-white",
-          s.batchBusy !== null,
-        )}
+        {selected.every(canRefresh) &&
+          (selectedConnections.size
+            ? b(
+                "到连接同步",
+                () =>
+                  onNavigateSection(
+                    "sync",
+                    selectedConnections.size === 1
+                      ? selectedConnections.values().next().value
+                      : undefined,
+                  ),
+                "outline",
+                "xs",
+                "h-7 bg-white",
+              )
+            : b(
+                <>
+                  {H.ic(
+                    L.RefreshCw,
+                    12,
+                    s.batchBusy === "sync" ? "animate-spin" : "",
+                  )}
+                  {s.batchBusy === "sync" ? "同步中..." : "批量重新同步"}
+                </>,
+                () => void runBatch("sync"),
+                "outline",
+                "xs",
+                "h-7 bg-white",
+                s.batchBusy !== null,
+              ))}
         {b(
           <>
             {s.batchBusy === "delete" ? spin() : H.ic(L.Trash2, 12)}
@@ -2118,7 +2182,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         )}
       </div>
     ) : (
-      <div className="flex items-center gap-2.5 whitespace-nowrap font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+      <div className="flex items-center gap-2.5 whitespace-nowrap font-mono text-xs tabular-nums text-[#6B7280]">
         {s.sources.length > 0 && (
           <>
             <span className="inline-flex items-center gap-1.5">
@@ -2139,30 +2203,35 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       </div>
     );
 
+  const relatedCell = (id: string) => {
+    const pages = pagesBySource.get(id) ?? [];
+    return (
+      <Td className="text-xs text-gray-500 max-[900px]:hidden">
+        {pages.length === 1 ? (
+          <Button
+            size="xs"
+            variant="link"
+            className="h-auto px-0"
+            title={pages[0].title}
+            onClick={(e) => {
+              e.stopPropagation();
+              goWiki(pages[0].path);
+            }}
+          >
+            1 篇 {H.ic(L.ArrowUpRight)}
+          </Button>
+        ) : pages.length ? (
+          `${pages.length} 篇`
+        ) : (
+          "未引用"
+        )}
+      </Td>
+    );
+  };
+
   const sourcesMain =
     s.loading && !s.sources.length ? (
-      <div className="divide-y divide-[#ECEEF2] px-6">
-        {[0, 1, 2, 3, 4].map((i) => (
-          <div
-            key={i}
-            className="flex h-[56px] items-center justify-between gap-4"
-          >
-            <div className="flex items-center gap-3">
-              <Skeleton className="size-4 rounded" />
-              <Skeleton className="h-6 w-9 rounded-md" />
-              <div className="flex flex-col gap-1.5">
-                <Skeleton className="h-3.5 w-48" />
-                <Skeleton className="h-3 w-32" />
-              </div>
-            </div>
-            <div className="flex items-center gap-6">
-              <Skeleton className="h-3.5 w-16" />
-              <Skeleton className="h-3.5 w-20" />
-              <Skeleton className="h-3.5 w-14" />
-            </div>
-          </div>
-        ))}
-      </div>
+      <PageLoading label="正在加载原始资料" />
     ) : isEmptyKb ? (
       canWrite || canSync ? (
         <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-6 py-10 max-[860px]:px-4">
@@ -2173,45 +2242,19 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               当前账号无上传本地资料权限。
             </div>
           )}
-          <div className="flex items-center gap-3">
-            <div className="h-px flex-1 bg-[#EAECEF]" aria-hidden />
-            <span className="shrink-0 text-[12px] text-[#6B7280]">
-              或连接外部平台自动同步
-            </span>
-            <div className="h-px flex-1 bg-[#EAECEF]" aria-hidden />
-          </div>
-          <div className="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
-            {onboardingPlatforms.map((pl) => (
-              <button
-                key={pl.id}
-                type="button"
-                disabled={!canSync}
-                onClick={() => openWizard(pl.id)}
-                className={cn(
-                  C.plat,
-                  effectiveFocusSync
-                    ? "border-[#B8D4FF] bg-[#F8FBFF] hover:border-[#3782FF]/60 hover:bg-[#F0F6FF]"
-                    : "border-[#EAECEF] bg-white hover:border-[#C7D2E2] hover:bg-[#FAFAFB]",
-                )}
+          {canSync && (
+            <div className="flex flex-wrap items-center justify-center gap-3 text-[13px] text-[#4B5563]">
+              <span>从飞书、GitLab 等远端平台定期更新</span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onNavigateSection("sync")}
               >
-                <div className="flex min-w-0 items-center gap-3">
-                  <H.PlatformBrandEmblem
-                    pluginId={pl.id}
-                    category={pl.category}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-medium text-[#0F0F10]">
-                      {pl.title}
-                    </div>
-                    <div className="text-[12px] whitespace-nowrap text-[#6B7280]">
-                      {pl.subtitle}
-                    </div>
-                  </div>
-                </div>
-                {H.ic(L.ArrowRight, 13, "shrink-0 text-[#9CA3AF]")}
-              </button>
-            ))}
-          </div>
+                <L.Cable size={14} aria-hidden />
+                配置同步连接
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="py-14 text-center text-[13px] text-[#6B7280]">
@@ -2229,7 +2272,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   aria-label="筛选原始资料"
                   className="h-7 text-[12.5px]"
                   value={s.query}
-                  onValueChange={(query) => set({ query })}
+                  onValueChange={(query) =>
+                    set({ query, selectedIds: new Set() })
+                  }
                   placeholder="搜索资料名称或文件名..."
                 />
                 <InputClear aria-label="清空资料筛选">
@@ -2237,9 +2282,11 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 </InputClear>
               </InputGroup>
               {sel(
-                CHANNELS,
+                s.rawFiles.length
+                  ? CHANNELS
+                  : CHANNELS.filter((c) => c.value !== "raw"),
                 s.channel,
-                (channel) => set({ channel }),
+                (channel) => set({ channel, selectedIds: new Set() }),
                 "按来源渠道筛选资料",
                 "h-7 w-[118px] bg-white text-[12.5px]",
               )}
@@ -2247,35 +2294,34 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           }
           right={sourcesToolbarRight}
         />
-        {!s.sources.length ? (
-          emptyBox(
-            "尚未拉取或上传资料",
-            "点击上方同步通道的「立即同步」拉取外部资料，或直接拖拽、添加本地文档。",
-            canWrite &&
-              b(<>{H.ic(L.Plus, 12)}添加本地资料</>, () => setAddOpen(true)),
-            "mx-auto max-w-xl gap-3",
-          )
-        ) : !filteredSources.length ? (
+        {!filteredSources.length && !filteredRaw.length ? (
           emptyBox(
             "未找到匹配的原始资料。",
             undefined,
-            b("重置筛选", () => set({ query: "", channel: "all" })),
+            b("重置筛选", () =>
+              set({ query: "", channel: "all", selectedIds: new Set() }),
+            ),
             "py-14",
           )
         ) : (
-          <Tbl.Table>
+          <Tbl.Table className="table-fixed">
             {tHeads(
               [
                 ["资料名称"],
-                ["来源渠道", "w-[104px] whitespace-nowrap"],
-                ["原文规模", "w-[164px] min-w-[156px] whitespace-nowrap"],
-                ["解析状态", "w-[96px] whitespace-nowrap"],
-                ["最近更新", "w-[112px] whitespace-nowrap"],
-                ["操作", "w-[56px] pr-6 text-right whitespace-nowrap"],
+                ["来源渠道", "w-[104px] whitespace-nowrap max-[760px]:hidden"],
+                ["原文规模", "w-[108px] whitespace-nowrap max-[1130px]:hidden"],
+                ["OKF 文档", "w-[100px] whitespace-nowrap max-[900px]:hidden"],
+                ["解析状态", "w-[96px] whitespace-nowrap max-[640px]:w-[78px]"],
+                ["最近更新", "w-[112px] whitespace-nowrap max-[760px]:hidden"],
+                [
+                  "操作",
+                  "w-[56px] pr-6 text-right whitespace-nowrap max-[640px]:w-[48px] max-[640px]:pr-4",
+                ],
               ],
               canWrite && (
                 <Checkbox
-                  aria-label="全选当前筛选资料"
+                  disabled={!filteredSources.length}
+                  aria-label="全选当前筛选的可维护资料"
                   checked={allSelected}
                   onCheckedChange={(c) =>
                     toggleIds(
@@ -2311,8 +2357,11 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                         : "hover:bg-[#F8FAFC]",
                     )}
                   >
-                    <Td className="pl-6" onClick={(e) => e.stopPropagation()}>
-                      {canWrite && (
+                    {canWrite && (
+                      <Td
+                        className="pl-6 max-[640px]:pl-4"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <Checkbox
                           aria-label={`选择资料 ${src.name}`}
                           checked={checked}
@@ -2320,37 +2369,54 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                             toggleIds([src.id], Boolean(c))
                           }
                         />
+                      </Td>
+                    )}
+                    <Td
+                      className={cn(
+                        "min-w-0",
+                        !canWrite && "pl-6 max-[640px]:pl-4",
                       )}
-                    </Td>
-                    <Td className="max-w-[380px]">
+                    >
                       <div className="flex min-w-0 items-center gap-3">
-                        <span className={cn(C.fmt, fmt.bg, fmt.text)}>
+                        <span
+                          className={cn(
+                            C.fmt,
+                            fmt.bg,
+                            fmt.text,
+                            "max-[560px]:hidden",
+                          )}
+                        >
                           {fmt.label}
                         </span>
                         <div className="min-w-0">
                           <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
                             {src.name}
                           </div>
-                          {sub && (
+                          {sub && sub !== src.name && (
                             <div
-                              className="truncate font-mono text-[11.5px] text-[#6B7280]"
+                              className="truncate font-mono text-xs text-[#6B7280]"
                               title={sub}
                             >
                               {sub}
                             </div>
                           )}
                           {src.error && (
-                            <div className="truncate text-[11.5px] text-[#B42318]">
+                            <div className="truncate text-xs text-[#B42318]">
                               {src.error}
                             </div>
                           )}
                         </div>
                       </div>
                     </Td>
-                    <Td className="whitespace-nowrap text-[12px] text-[#6B7280]">
+                    <Td className="whitespace-nowrap text-[12px] text-[#6B7280] max-[760px]:hidden">
                       {Md.localizeSourceType(getProvider(src) || src.type)}
                     </Td>
-                    <Td className={cn(C.mono, "text-[#4B5563]")}>
+                    <Td
+                      className={cn(
+                        C.mono,
+                        "text-[#4B5563] max-[1130px]:hidden",
+                      )}
+                    >
                       {chars > 0 ? (
                         <span>
                           <strong className="font-medium text-[#0F0F10]">
@@ -2364,6 +2430,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                         <span className="text-[#9CA3AF]">—</span>
                       )}
                     </Td>
+                    {relatedCell(src.id)}
                     <Td className="whitespace-nowrap">
                       {dotText(
                         stDot,
@@ -2371,11 +2438,16 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                         stTxt,
                       )}
                     </Td>
-                    <Td className={cn(C.mono, "text-[#6B7280]")}>
+                    <Td
+                      className={cn(
+                        C.mono,
+                        "text-[#6B7280] max-[760px]:hidden",
+                      )}
+                    >
                       {Md.formatRelativeTime(src.lastSyncedAt ?? src.updatedAt)}
                     </Td>
                     <Td
-                      className="pr-6 text-right"
+                      className="pr-6 text-right max-[640px]:pr-4"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <div className="flex justify-end">
@@ -2392,21 +2464,23 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                             >
                               {H.ic(L.FileSearch, 13)}查看原文
                             </DM.DropdownMenuItem>
+                            {canRefresh(src) && (
+                              <DM.DropdownMenuItem
+                                disabled={s.syncingId === src.id}
+                                onSelect={() => void handleSync(src)}
+                              >
+                                {H.ic(
+                                  L.RefreshCw,
+                                  13,
+                                  s.syncingId === src.id ? "animate-spin" : "",
+                                )}
+                                {src.config.externalConnectionId
+                                  ? "到连接同步"
+                                  : "重新同步"}
+                              </DM.DropdownMenuItem>
+                            )}
                             {canWrite && (
                               <>
-                                <DM.DropdownMenuItem
-                                  disabled={s.syncingId === src.id}
-                                  onSelect={() => void handleSync(src)}
-                                >
-                                  {H.ic(
-                                    L.RefreshCw,
-                                    13,
-                                    s.syncingId === src.id
-                                      ? "animate-spin"
-                                      : "",
-                                  )}
-                                  重新同步
-                                </DM.DropdownMenuItem>
                                 <DM.DropdownMenuSeparator />
                                 <DM.DropdownMenuItem
                                   destructive
@@ -2423,6 +2497,63 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   </Tbl.TableRow>
                 );
               })}
+              {filteredRaw.map((file) => (
+                <Tbl.TableRow
+                  key={file.path}
+                  {...rowNav(() => set({ drawerRaw: file.path }))}
+                  className={cn(C.row, "h-14 hover:bg-gray-50")}
+                >
+                  {canWrite && <Td />}
+                  <Td
+                    className={cn(
+                      "min-w-0",
+                      !canWrite && "pl-6 max-[640px]:pl-4",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        className={cn(
+                          C.fmt,
+                          "bg-blue-50 text-blue-700 max-[560px]:hidden",
+                        )}
+                      >
+                        MD
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium">
+                          {file.title}
+                        </div>
+                        <div className="truncate font-mono text-xs text-gray-500">
+                          {file.path}
+                        </div>
+                      </div>
+                    </div>
+                  </Td>
+                  <Td className="text-xs text-gray-600 max-[760px]:hidden">
+                    知识包
+                  </Td>
+                  <Td className="text-xs text-gray-500 max-[1130px]:hidden">
+                    Markdown
+                  </Td>
+                  {relatedCell(file.path)}
+                  <Td className="whitespace-nowrap text-xs text-gray-600">
+                    只读原文
+                  </Td>
+                  <Td className="text-xs text-gray-500 max-[760px]:hidden">
+                    —
+                  </Td>
+                  <Td className="pr-6 text-right text-gray-500 max-[640px]:pr-4">
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`查看原文 ${file.title}`}
+                      onClick={() => set({ drawerRaw: file.path })}
+                    >
+                      {H.ic(L.FileSearch, 15)}
+                    </Button>
+                  </Td>
+                </Tbl.TableRow>
+              ))}
             </Tbl.TableBody>
           </Tbl.Table>
         )}
@@ -2454,14 +2585,14 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
             e.preventDefault();
             dragDepth.current = 0;
             set({ pageDrop: false });
-            void handleFileUpload(e.dataTransfer.files, !isEmptyKb);
+            handleFileUpload(e.dataTransfer.files);
           }
         }}
       >
         <PageHeader
           icon={H.ic(L.Database, 16)}
-          title="资料接入"
-          count={s.sources.length}
+          title="原始资料"
+          count={s.sources.length + s.rawFiles.length}
           meta={
             !canWrite && !canSync ? (
               <Badge variant="secondary">只读视图</Badge>
@@ -2469,18 +2600,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
           }
           actions={
             <>
-              {refreshBtn("刷新资料与同步通道", () => {
-                void loadAll();
-                bump("sync");
-              })}
-              {canSync &&
-                !isEmptyKb &&
-                b(
-                  <>{H.ic(L.Plug, 13)}连接外部平台</>,
-                  () => openWizard(null),
-                  "outline",
-                  "sm",
-                )}
+              {refreshBtn("刷新原始资料", () => void loadAll())}
               {canWrite &&
                 !isEmptyKb &&
                 b(
@@ -2492,30 +2612,14 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
             </>
           }
         />
-        {sourcesBanner}
+        {p.connectionId && (
+          <div className={cn(C.ban, "bg-[#F5F8FE] border-[#D9E6F8]")}>
+            <span>仅查看所选连接的原始资料 · {filteredSources.length} 份</span>
+            {b("查看全部资料", () => onNavigateSection("sources"))}
+          </div>
+        )}
+        {canCompile && sourcesBanner}
         <ScrollArea className="min-h-0 flex-1 bg-white">
-          <Suspense fallback={null}>
-            <ExternalSyncPanel
-              config={config}
-              kb={kb}
-              embedded
-              focusSync={effectiveFocusSync}
-              emptySources={!s.sources.length}
-              canManageSync={canSync}
-              refreshSignal={s.sig.sync}
-              openWizardSignal={s.sig.wizard}
-              openWizardPluginId={s.wizardPluginId}
-              onConnectionsCountChange={onExtCount}
-              onPluginsLoaded={(plugins) => set({ plugins })}
-              onNavigateQuality={goQuality}
-              onSyncCompleted={(spawned) => {
-                void loadAll();
-                onBadgesChanged?.();
-                if (spawned) onKbUpdated();
-              }}
-              onNotify={onNotify}
-            />
-          </Suspense>
           {sourcesMain}
         </ScrollArea>
 
@@ -2537,17 +2641,25 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       <Ch.SourceChunkDrawer
         config={config}
         kbId={kb.id}
-        sourceId={s.drawerSource?.id ?? null}
+        sourceId={currentSourceId}
+        relatedPages={
+          currentSourceId ? pagesBySource.get(currentSourceId) : undefined
+        }
+        onOpenPage={goWiki}
         initialSource={s.drawerSource}
         reloadTick={s.sig.chunk}
         syncing={s.drawerSource !== null && s.syncingId === s.drawerSource.id}
-        onSyncSource={canWrite ? (x) => void handleSync(x) : undefined}
-        onClose={() => set({ drawerSource: null })}
+        onSyncSource={
+          s.drawerSource && canRefresh(s.drawerSource) ? handleSync : undefined
+        }
+        onClose={() => set({ drawerSource: null, drawerRaw: null })}
       />
 
       {dlgShell(
         s.add.open,
-        setAddOpen,
+        (open) => {
+          if (!s.submitting) setAddOpen(open);
+        },
         `添加资料到「${kb.name}」`,
         "支持本地文档上传、粘贴 Markdown 或抓取公开网页。",
         "关闭添加资料弹窗",
@@ -2555,22 +2667,32 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
         <>
           <Seg.SegmentedControl
             aria-label="添加资料方式"
+            className="w-full [&>button]:flex-1 [&>button]:justify-center max-[420px]:[&>button]:px-1 max-[420px]:[&_svg]:hidden"
+            disabled={s.submitting}
             value={s.add.tab}
             onValueChange={(v) => {
               if (v === "file" || v === "paste" || v === "url")
-                patchAdd({ tab: v });
+                patchAdd({ tab: v, error: "" });
             }}
           >
             <Seg.SegmentedControlItem value="file">
-              {H.ic(L.FileUp, 13)}上传本地文件
+              {H.ic(L.FileUp, 13)}本地文件
             </Seg.SegmentedControlItem>
             <Seg.SegmentedControlItem value="paste">
-              {H.ic(L.FileText, 13)}粘贴 Markdown
+              {H.ic(L.FileText, 13)}粘贴文本
             </Seg.SegmentedControlItem>
             <Seg.SegmentedControlItem value="url">
               {H.ic(L.Globe, 13)}抓取网页
             </Seg.SegmentedControlItem>
           </Seg.SegmentedControl>
+          {s.add.error && (
+            <p
+              role="alert"
+              className="text-[13px] wrap-anywhere text-[#B42318]"
+            >
+              {s.add.error}
+            </p>
+          )}
           {s.add.tab === "file" ? (
             renderDropZone(false)
           ) : s.add.tab === "paste" ? (
@@ -2632,7 +2754,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
               )}
               {formFoot(
                 s.submitting ? "添加中..." : "添加文本资料",
-                s.submitting,
+                s.submitting ||
+                  !s.add.pasteName.trim() ||
+                  !s.add.pasteContent.trim(),
               )}
             </form>
           ) : (
@@ -2683,7 +2807,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                       }),
                     "ghost",
                     "xs",
-                    "h-6 shrink-0 px-2 text-[11.5px]",
+                    "h-6 shrink-0 px-2 text-xs",
                   )}
                 </div>
               )}
@@ -2699,7 +2823,7 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                 )}
               {formFoot(
                 s.submitting ? "抓取中..." : "抓取并接入",
-                s.submitting,
+                s.submitting || !s.add.urlValue.trim(),
               )}
             </form>
           )}
@@ -2722,10 +2846,10 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
       {delConfirm(
         s.batchDel,
         (batchDel) => set({ batchDel }),
-        `确认批量移除已选的 ${s.selectedIds.size} 份资料？`,
-        `将从「${kb.name}」中永久移除所选的 ${s.selectedIds.size} 份原始资料及其全部解析原文，该操作不可恢复。`,
+        `确认批量移除已选的 ${selected.length} 份资料？`,
+        `将从「${kb.name}」中永久移除所选的 ${selected.length} 份原始资料及其全部解析原文，该操作不可恢复。`,
         "确认批量移除",
-        `从知识库 ${kb.name} 批量移除 ${s.selectedIds.size} 份原始资料`,
+        `从知识库 ${kb.name} 批量移除 ${selected.length} 份原始资料`,
         () => {
           set({ batchDel: false });
           void runBatch("delete");

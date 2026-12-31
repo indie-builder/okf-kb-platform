@@ -24,6 +24,11 @@ import {
   InspectedClaimSchema,
   OkfSourceSchema,
   OkfTrustTierSchema,
+  ScenarioChainKindSchema,
+  ScenarioReportSchema,
+  ScenarioRuntimeControlSchema,
+  ScenarioSharedRefKindSchema,
+  ScenarioSummarySchema,
 } from "./okf.js";
 
 export const RETRIEVAL_LIMITS = Object.freeze({
@@ -45,6 +50,8 @@ const epAlertType = ew("supersedes contradicts");
 const epAlertO = epAlertType.optional();
 const edgeDir = ew("outbound inbound");
 
+export const [KB_SEARCH_TRUST, KbSearchTrustSchema] = E("all current reviewed");
+export type KbSearchTrust = I<typeof KbSearchTrustSchema>;
 export const [KB_SEARCH_MODES, KbSearchModeSchema] = E("graph bm25 exact");
 export type KbSearchMode = I<typeof KbSearchModeSchema>;
 export const EpistemicEdgeTypeSchema = ew(
@@ -67,6 +74,7 @@ export const KbSearchRequestSchema = o(
     paths: a(sMax(500)).max(20).optional(),
     limit: pi.max(20).optional(),
     mode: KbSearchModeSchema.optional(),
+    trust: KbSearchTrustSchema.optional(),
     expandHops: n.int().min(0).max(1).optional(),
   },
 );
@@ -162,12 +170,16 @@ export const BatchReadResponseSchema = o(
 );
 export type BatchReadResponse = I<typeof BatchReadResponseSchema>;
 export const ContextPackMatchReasonSchema = ew(
-  "file_match search_match neighbor",
+  "file_match search_match neighbor scenario",
 );
 export type ContextPackMatchReason = I<typeof ContextPackMatchReasonSchema>;
 export const ContextPackRequestSchema = o(
-  "workspaceId:s1? kbId:s1? kbIds:s1A? query:d2000? gitDiff:d200000? includeGraphNeighbors:b? includeProvenance:b?",
-  { activeFiles: a(sMax(500)).max(100).optional(), maxTokens: maxTokO },
+  "workspaceId:s1? kbId:s1? kbIds:s1A? query:d2000? scenario:page? scenariosOnly:b? repository:t1000? gitDiff:d200000? includeGraphNeighbors:b? includeProvenance:b? chain:t200? includeShared:b? expandDependencies:b? environment:t200?",
+  {
+    activeFiles: a(sMax(500)).max(100).optional(),
+    maxTokens: maxTokO,
+    trust: KbSearchTrustSchema.optional(),
+  },
 );
 export type ContextPackRequest = I<typeof ContextPackRequestSchema>;
 export const ContextPackBudgetSchema = o(
@@ -188,13 +200,130 @@ export const ContextPackMatchedPageSchema = ContextPackNeighborPageSchema.omit({
   }).shape,
 );
 export type ContextPackMatchedPage = I<typeof ContextPackMatchedPageSchema>;
+export const ContextPackActiveChainSchema = o(
+  "id:s1 name:s1 entry:s1 condition:s?",
+  { kind: ScenarioChainKindSchema },
+);
+export type ContextPackActiveChain = I<typeof ContextPackActiveChainSchema>;
+export const ContextPackExcludedChainSchema = o(
+  "id:s1 name:s1 entry:s1 reason:s1",
+  { kind: ScenarioChainKindSchema },
+);
+export type ContextPackExcludedChain = I<typeof ContextPackExcludedChainSchema>;
+export const ContextPackActiveControlSchema =
+  ScenarioRuntimeControlSchema.extend({
+    appliesToEnvironment: z.boolean().optional(),
+  });
+export type ContextPackActiveControl = I<typeof ContextPackActiveControlSchema>;
+export const ContextPackSharedDependencySchema = o(
+  "kbId:s1 page:page title:s role:s1 included:b",
+  { kind: ScenarioSharedRefKindSchema },
+);
+export type ContextPackSharedDependency = I<
+  typeof ContextPackSharedDependencySchema
+>;
+export const VerificationProtocolSchema = o(
+  "maxEvidenceReads:pi stopConditions:s1A dedupRule:s1 contradictionRule:s1",
+  { gapReportTool: ew("kb_ledger_record kb_request_knowledge") },
+);
+export type VerificationProtocol = I<typeof VerificationProtocolSchema>;
 export const ContextPackResponseSchema = o("packedMarkdown:s warnings:sA", {
   budget: ContextPackBudgetSchema,
+  scenarios: a(ScenarioSummarySchema).optional(),
+  scenario: ScenarioReportSchema.optional(),
   matchedPages: a(ContextPackMatchedPageSchema),
   neighborPages: a(ContextPackNeighborPageSchema),
   citations: a(KbCitationSchema),
+  activeChain: ContextPackActiveChainSchema.optional(),
+  excludedChains: a(ContextPackExcludedChainSchema).optional(),
+  activeControls: a(ContextPackActiveControlSchema).optional(),
+  sharedDependencies: a(ContextPackSharedDependencySchema).optional(),
+  verificationProtocol: VerificationProtocolSchema.optional(),
 });
 export type ContextPackResponse = I<typeof ContextPackResponseSchema>;
+
+export const [VERIFICATION_FACT_STATUSES, VerificationFactStatusSchema] = E(
+  "confirmed unconfirmed_lead contradicted",
+);
+export type VerificationFactStatus = I<typeof VerificationFactStatusSchema>;
+export const VerificationFactSchema = o(
+  "id:s1 statement:t1000 chainId:t120? resource:s1? revision:s1? lineRange:s1? environment:t120? verifiedAt:s1",
+  { status: VerificationFactStatusSchema },
+);
+export type VerificationFact = I<typeof VerificationFactSchema>;
+export const ExcludedPathSchema = o(
+  "chainId:t120? path:s1? reason:t1000 evidenceRef:s1?",
+);
+export type ExcludedPath = I<typeof ExcludedPathSchema>;
+export const [LEDGER_CONTRADICTION_STATUSES, LedgerContradictionStatusSchema] =
+  E("open escalated");
+export type LedgerContradictionStatus = I<
+  typeof LedgerContradictionStatusSchema
+>;
+export const LedgerContradictionSchema = o(
+  "id:s1 claimA:t1000 claimB:t1000 resourceA:s1? resourceB:s1?",
+  { resolutionStatus: LedgerContradictionStatusSchema },
+);
+export type LedgerContradiction = I<typeof LedgerContradictionSchema>;
+export const [VERIFICATION_LEDGER_STATUSES, VerificationLedgerStatusSchema] = E(
+  "open verified blocked gap_reported",
+);
+export type VerificationLedgerStatus = I<typeof VerificationLedgerStatusSchema>;
+export const VerificationLedgerSchema = o(
+  "id:s1 kbId:s1 workspaceId:s1 taskKey:t200 scenarioPath:page? environment:t120? actor:s1 visitedScenarios:s1A visitedResources:s1A uncoveredScope:s1A gapRequestIds:s1A stopRecommended:b stopReason:s? createdAt:s1 updatedAt:s1",
+  {
+    status: VerificationLedgerStatusSchema,
+    confirmedFacts: a(VerificationFactSchema),
+    unconfirmedLeads: a(VerificationFactSchema),
+    excludedPaths: a(ExcludedPathSchema),
+    contradictions: a(LedgerContradictionSchema),
+  },
+);
+export type VerificationLedger = I<typeof VerificationLedgerSchema>;
+export const OpenLedgerInputSchema = o(
+  "taskKey:t200 scenarioPath:page? environment:t120?",
+);
+export type OpenLedgerInput = I<typeof OpenLedgerInputSchema>;
+export const RecordLedgerEventInputSchema = dUni("op", [
+  o(
+    "id:s1? statement:t1000 chainId:t120? resource:s1? revision:s1? lineRange:s1? environment:t120?",
+    { op: lit("confirm_fact") },
+  ),
+  o(
+    "id:s1? statement:t1000 chainId:t120? resource:s1? revision:s1? lineRange:s1? environment:t120?",
+    { op: lit("add_lead") },
+  ),
+  o("chainId:t120? path:s1? reason:t1000 evidenceRef:s1?", {
+    op: lit("exclude_path"),
+  }),
+  o("target:s1", {
+    op: lit("mark_visited"),
+    targetKind: ew("scenario resource"),
+  }),
+  o("id:s1? claimA:t1000 claimB:t1000 resourceA:s1? resourceB:s1?", {
+    op: lit("record_contradiction"),
+    resolutionStatus: LedgerContradictionStatusSchema.optional(),
+  }),
+  o("scope:t1000", { op: lit("add_uncovered") }),
+  o("question:t2000 scope:t1000?", { op: lit("report_gap") }),
+  o("note:t1000?", {
+    op: lit("finalize"),
+    status: ew("verified blocked").optional(),
+  }),
+]);
+export type RecordLedgerEventInput = I<typeof RecordLedgerEventInputSchema>;
+export const LedgerEventResponseSchema = o(
+  "deduplicated:b stopRecommended:b createdRequestId:s1?",
+  { ledger: VerificationLedgerSchema },
+);
+export type LedgerEventResponse = I<typeof LedgerEventResponseSchema>;
+export const LedgerListResponseSchema = obj({
+  items: a(VerificationLedgerSchema),
+  pagination: o(
+    "page:pi pageSize:pi total:nni totalPages:nni hasNext:b hasPrev:b nextCursor:s~",
+  ),
+});
+export type LedgerListResponse = I<typeof LedgerListResponseSchema>;
 
 export const [KB_QA_PROFILE_MODES, KbQaProfileModeSchema] = E("auto code docs");
 export type KbQaProfileMode = I<typeof KbQaProfileModeSchema>;

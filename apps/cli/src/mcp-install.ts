@@ -1,45 +1,31 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isMissing, isRecord } from "@okf-kb/okf-core";
 import { CliError, parseJson } from "./args.js";
 import type { CliConfig } from "./config.js";
-export const MCP_INSTALL_TARGETS = [
-  "claude",
-  "cursor",
-  "codex",
-  "antigravity",
-  "opencode",
-] as const;
-export type McpInstallTarget = (typeof MCP_INSTALL_TARGETS)[number];
-export const MCP_PROFILES = ["agent", "read", "full"] as const;
-export type McpProfile = (typeof MCP_PROFILES)[number];
+import {
+  MCP_CLIENTS,
+  MCP_INSTALL_TARGETS,
+  type McpInstallTarget,
+  type McpProfile,
+  mcpConnection,
+  mcpJsonEntry,
+  mcpTomlBlock,
+} from "@okf-kb/shared";
+export {
+  MCP_INSTALL_TARGETS,
+  MCP_PROFILES,
+  type McpInstallTarget,
+  type McpProfile,
+} from "@okf-kb/shared";
 export type McpInstallOptions = {
   dryRun?: boolean;
   project?: string;
   serverName?: string;
   kbId?: string;
+  workspaceId?: string;
   profile?: McpProfile;
-};
-const SPECS: Record<
-  McpInstallTarget,
-  [string, "json" | "toml", string, string]
-> = {
-  claude: ["Claude Code", "json", ".claude.json", ".mcp.json"],
-  cursor: ["Cursor", "json", ".cursor/mcp.json", ".cursor/mcp.json"],
-  codex: ["Codex", "toml", ".codex/config.toml", ".codex/config.toml"],
-  antigravity: [
-    "Antigravity",
-    "json",
-    ".gemini/config/mcp_config.json",
-    ".agents/mcp_config.json",
-  ],
-  opencode: [
-    "OpenCode",
-    "json",
-    ".config/opencode/opencode.json",
-    "opencode.json",
-  ],
 };
 export const isMcpInstallTarget = (v: string): v is McpInstallTarget =>
   (MCP_INSTALL_TARGETS as readonly string[]).includes(v);
@@ -63,34 +49,21 @@ function mergeJson(
       );
     root = { ...p };
   }
-  const key = t === "opencode" ? "mcp" : "mcpServers";
+  const { key, entry } = mcpJsonEntry(t, url, headers);
   const srvs = root[key];
   if (srvs !== undefined && !isRecord(srvs))
     throw new CliError(
       `Existing "${key}" field in ${fp} must be a JSON object.`,
     );
-  const entry =
-    t === "antigravity"
-      ? { serverUrl: url, headers }
-      : t === "cursor"
-        ? { url, headers }
-        : t === "opencode"
-          ? { type: "remote", url, headers, enabled: true }
-          : { type: "http", url, headers };
   return `${JSON.stringify({ ...root, [key]: { ...(srvs ?? {}), [name]: entry } }, null, 2)}\n`;
 }
-const seg = (n: string) =>
-  /^[A-Za-z0-9_-]+$/u.test(n) ? n : JSON.stringify(n);
 function mergeToml(
   existing: string | null,
   name: string,
   url: string,
   headers: Record<string, string>,
 ) {
-  const hdrs = Object.entries(headers)
-    .map(([k, v]) => `${seg(k)} = ${JSON.stringify(v)}`)
-    .join(", ");
-  const blk = `[mcp_servers.${seg(name)}]\nurl = ${JSON.stringify(url)}\nhttp_headers = { ${hdrs} }`;
+  const blk = mcpTomlBlock(name, url, headers);
   if (!existing?.trim()) return `${blk}\n`;
   const esc = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const pat = new RegExp(`^\\[mcp_servers\\.(?:${esc}|"${esc}")\\]\\s*$`, "u");
@@ -106,23 +79,20 @@ export async function installMcpConfig(
   cfg: Pick<CliConfig, "serverUrl" | "apiKey">,
   o: McpInstallOptions = {},
 ) {
-  const [displayName, format, uRel, pRel] = SPECS[target];
+  const [displayName, format, uRel, pRel] = MCP_CLIENTS[target];
   const configPath = path.join(
     o.project ? path.resolve(o.project) : os.homedir(),
     o.project ? pRel : uRel,
   );
   const serverName = o.serverName?.trim() || "okf-kb";
   const kbId = o.kbId?.trim() || undefined;
-  const qp = new URLSearchParams();
-  if (kbId) qp.set("kbId", kbId);
-  if (o.profile) qp.set("profile", o.profile);
-  const qs = qp.toString();
-  const endpointUrl = `${cfg.serverUrl.replace(/\/+$/u, "")}/mcp${qs ? `?${qs}` : ""}`;
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${cfg.apiKey}`,
-    ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
-    ...(o.profile ? { "X-OKF-MCP-Profile": o.profile } : {}),
-  };
+  const workspaceId = o.workspaceId?.trim() || undefined;
+  const { endpointUrl, headers } = mcpConnection({
+    ...cfg,
+    kbId,
+    workspaceId,
+    profile: o.profile,
+  });
   const existing = await readFile(configPath, "utf8").catch((e: unknown) => {
     if (isMissing(e)) return null;
     throw e;
@@ -142,7 +112,8 @@ export async function installMcpConfig(
   const written = !o.dryRun && changed;
   if (written) {
     await mkdir(path.dirname(configPath), { recursive: true });
-    await writeFile(configPath, content, "utf8");
+    if (existing !== null && cfg.apiKey) await chmod(configPath, 0o600);
+    await writeFile(configPath, content, { encoding: "utf8", mode: 0o600 });
   }
   return {
     target,
@@ -152,6 +123,7 @@ export async function installMcpConfig(
     endpointUrl,
     serverName,
     kbId,
+    workspaceId,
     profile: o.profile,
     existed: existing !== null,
     changed,

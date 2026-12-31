@@ -6,7 +6,7 @@ const RADIX_RE =
 const SERVER_RE =
   /(?:from|import|require\s*\()\s*["']([^"']*(?:@okf-kb\/server|apps\/server)[^"']*)["']/gu;
 const SQL_DDL_RE =
-  /\b(CREATE\s+(?:VIRTUAL\s+)?TABLE|DROP\s+TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:(?:"?public"?\.)?["`]?([a-zA-Z_][a-zA-Z0-9_]*)["`]?)/giu;
+  /\b(CREATE\s+TABLE|DROP\s+TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:(?:"?public"?\.)?["`]?([a-zA-Z_][a-zA-Z0-9_]*)["`]?)/giu;
 const STR_RE = /"([^"]+)"|'([^']+)'/gu;
 const ENV_RE = /^\s*(?:#\s*)?(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/u;
 const ENV_ALLOW = new Set(
@@ -83,7 +83,7 @@ async function tables(pat: string): Promise<Set<string>> {
     for (const m of sql.matchAll(SQL_DDL_RE)) {
       const act = (m[1] ?? "").toUpperCase();
       const tbl = (m[2] ?? "").toLowerCase();
-      if (!tbl || act.includes("VIRTUAL")) continue;
+      if (!tbl) continue;
       if (act.startsWith("CREATE")) set.add(tbl);
       else if (act.startsWith("DROP")) set.delete(tbl);
     }
@@ -109,12 +109,12 @@ const strs = (s: string) =>
     [...s.matchAll(STR_RE)].map((m) => m[1] ?? m[2] ?? "").filter(Boolean),
   );
 
-const [pkg, css, sq, pg, pSrc, lSrc, cfg, ex] = await Promise.all([
+const [pkg, css, schema, pg, pSrc, lSrc, cfg, ex] = await Promise.all([
   Bun.file(path.join(ROOT, "apps/web/package.json")).json() as Promise<
     Record<string, unknown>
   >,
   read("apps/web/src/styles.css"),
-  tables("apps/server/migrations/sqlite/*.sql"),
+  read("apps/server/src/db/schema/postgres.ts"),
   tables("apps/server/migrations/postgres/*.sql"),
   read("packages/shared/src/proposal.ts"),
   read("packages/okf-core/src/linter.ts"),
@@ -173,7 +173,14 @@ const results = [
     detail: `scanned ${web.length} web files`,
     errors: scan(SERVER_RE, "server import"),
   },
-  parity("migration-table-parity", sq, pg, "sqlite", "postgres", "tables"),
+  parity(
+    "migration-table-parity",
+    new Set([...schema.matchAll(/pgTable\(\s*"(\w+)"/gu)].map((m) => m[1]!)),
+    pg,
+    "postgres schema",
+    "postgres migrations",
+    "tables",
+  ),
   parity(
     "okf-lint-code-parity",
     sh,

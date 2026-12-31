@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { errMsg, isRecord } from "@okf-kb/okf-core";
 import { err } from "./args.js";
 import type { CliConfig } from "./config.js";
-import type { McpProfile } from "./mcp-install.js";
+import { mcpConnection, type McpProfile } from "@okf-kb/shared";
 const reqId = (m: JSONRPCMessage) =>
   "id" in m &&
   "method" in m &&
@@ -16,21 +16,13 @@ const reqId = (m: JSONRPCMessage) =>
 export async function runMcpStdioBridge(
   cfg: Pick<CliConfig, "serverUrl" | "apiKey"> & {
     kbId?: string;
+    workspaceId?: string;
     profile?: McpProfile;
   },
 ) {
-  const url = new URL(`${cfg.serverUrl.replace(/\/+$/u, "")}/mcp`);
-  const kbId = cfg.kbId?.trim() || undefined;
-  if (kbId) url.searchParams.set("kbId", kbId);
-  if (cfg.profile) url.searchParams.set("profile", cfg.profile);
-  const remote = new StreamableHTTPClientTransport(url, {
-    requestInit: {
-      headers: {
-        ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
-        ...(kbId ? { "X-OKF-KB-Id": kbId } : {}),
-        ...(cfg.profile ? { "X-OKF-MCP-Profile": cfg.profile } : {}),
-      },
-    },
+  const { endpointUrl, headers } = mcpConnection(cfg);
+  const remote = new StreamableHTTPClientTransport(new URL(endpointUrl), {
+    requestInit: { headers },
   });
   const stdio = new StdioServerTransport();
   let closing = false;
@@ -85,7 +77,7 @@ export async function runMcpStdioBridge(
   process.once("SIGTERM", onSig);
   await remote.start();
   await stdio.start();
-  err(`[okfkb mcp serve] stdio bridge active -> ${url.toString()}`);
+  err(`[okfkb mcp serve] stdio bridge active -> ${endpointUrl}`);
   await done;
   process.off("SIGINT", onSig);
   process.off("SIGTERM", onSig);

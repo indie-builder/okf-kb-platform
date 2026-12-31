@@ -140,7 +140,10 @@ const stripMd = (t: string, a: boolean) => {
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1");
   return a
     ? o
-        .replace(/###\s*Supporting Evidence[\s\S]*$/iu, "")
+        .replace(
+          /###\s*(?:Supporting Evidence|Related excerpts|相关摘录)[\s\S]*$/iu,
+          "",
+        )
         .replace(/^>\s*(?:Freshness|Verification)\s+notice:.*$/gmu, "")
         .replace(
           /^Based on the indexed knowledge base\s*\([^)]*\)\s*,?\s*/imu,
@@ -455,10 +458,13 @@ function mergeCits(
   return out.slice(0, 12).map((c, i) => ({ ...c, index: i + 1 }));
 }
 function bestPass(md: string, toks: string[]) {
-  const body = U.stripFm(md);
+  const body = U.stripFm(md)
+    .replace(/^#{1,6}\s+.*$/gmu, "")
+    .replace(/\[\^[^\]]+\]/gu, "")
+    .replace(/\[([^\]\n]+)\]\([^)\n]+\)/gu, "$1");
   const bs = body
-    .split(/\r?\n\s*\r?\n/u)
-    .map((b) => b.trim())
+    .split(/\r?\n(?:\s*\r?\n|(?=\s*(?:[-*+]|\d+\.)\s))/u)
+    .map((b) => b.trim().replace(/^(?:[-*+]|\d+\.)\s+/u, ""))
     .filter((b) => b && !/^#|^---/u.test(b));
   if (!bs.length) return body.trim() ? cmp(body.trim(), 420) : "";
   const sc = (b: string) => {
@@ -480,10 +486,15 @@ function extractiveAns(
   cits: T.KbCitation[],
   sq: string,
 ): string {
-  if (!reads.length && !hits.length)
-    return o.strictCitation
-      ? `Insufficient grounded evidence in the selected knowledge base(s) to answer: "${o.question}". Strict citation mode prevented speculation; ingest or compile relevant sources first.`
-      : `No matching knowledge base entries were found for: "${o.question}". Try ingesting additional documents or refining your search terms.`;
+  const zh = /\p{Script=Han}/u.test(o.question);
+  if (!reads.length)
+    return zh
+      ? o.strictCitation
+        ? "在所选知识库中没有找到可以引用的依据。严格引用已开启，暂时无法回答。"
+        : "在所选知识库中没有找到相关内容。可以换个关键词，或扩大查阅范围。"
+      : o.strictCitation
+        ? "No evidence in the selected knowledge bases supports a cited answer."
+        : "No matching content in the selected knowledge bases. Try different keywords or a broader scope.";
   const l = sq.toLowerCase();
   const cjk = (l.match(/[\u4e00-\u9fff]+/gu) ?? []).flatMap((r) =>
     r.length <= 2
@@ -499,74 +510,94 @@ function extractiveAns(
       ...cjk,
     ]),
   ];
-  const idx = new Map<string, number>();
-  for (const c of cits) {
-    if (c.index === undefined) continue;
-    const pk = `${c.kbId}:${c.pagePath}`;
-    idx.set(c.sectionAnchor ? `${pk}#${c.sectionAnchor}` : pk, c.index);
-    if (!idx.has(pk)) idx.set(pk, c.index);
-  }
-  const es = reads.length
-    ? reads.map((p) => {
-        const s = p.sections?.[0];
-        const t = s ? s.content : p.content;
-        const ref = s ? `${p.pagePath}#${s.anchor}` : p.pagePath;
-        return {
-          i:
-            idx.get(`${p.kbId}:${ref}`) ??
-            idx.get(`${p.kbId}:${p.pagePath}`) ??
-            1,
-          kb: p.kbName,
-          title: p.title,
-          ref,
-          pass: bestPass(t, toks) || cmp(t, 320),
-          ts: p.trustStatus,
-          srcs: p.sources ?? [],
-        };
-      })
-    : hits.slice(0, 3).map((h, n) => {
-        const ref = h.sectionAnchor
-          ? `${h.pagePath}#${h.sectionAnchor}`
-          : h.pagePath;
-        return {
-          i: idx.get(`${h.kbId}:${ref}`) ?? n + 1,
-          kb: h.kbName,
-          title: h.title,
-          ref,
-          pass: cmp(h.excerpt, 320),
-          ts: undefined,
-          srcs: h.sources ?? [],
-        };
-      });
-  const lead = es[0]!;
+  const label = (cn: string, en: string) => (zh ? cn : en);
+  const crossKb = new Set(reads.map((r) => r.kbId)).size > 1;
+  const excerpts = reads
+    .flatMap((p) => {
+      const section = p.sections?.find(
+        (s) =>
+          !/^(related (notes|pages|reading|links)|see also|navigation|相关(链接|文档|笔记|阅读))$/iu.test(
+            s.heading.trim(),
+          ),
+      );
+      const ref = section ?? p.sections?.[0];
+      const samePage = (h: T.KbCitation) =>
+        h.kbId === p.kbId && h.pagePath === p.pagePath;
+      const cite = cits.find(
+        (c) => samePage(c) && c.sectionAnchor === ref?.anchor,
+      );
+      if (!cite?.index) return [];
+      const hit = hits.find(samePage);
+      const status = hit?.status?.toLowerCase();
+      const tag =
+        hit?.supersededBy ||
+        (status && status !== "stable" && status !== "draft")
+          ? label("历史版本", "Historical")
+          : status === "draft"
+            ? label("草稿", "Draft")
+            : p.trustStatus === "stale" || hit?.isStale
+              ? label("需复核", "Review due")
+              : p.trustStatus === "unresolved"
+                ? label("依据缺失", "Missing evidence")
+                : "";
+      const pass =
+        !section && ref ? "" : bestPass(section?.content ?? p.content, toks);
+      const title = p.kbName && crossKb ? `${p.kbName} / ${p.title}` : p.title;
+      const head = `**${title}** [${cite.index}]${tag ? ` · ${tag}` : ""}`;
+      return [
+        {
+          index: cite.index,
+          page: p,
+          tag,
+          pass,
+          text: pass ? `${head}\n\n${pass}` : head,
+        },
+      ];
+    })
+    .sort((a, b) => Number(!!a.tag) - Number(!!b.tag) || a.index - b.index);
   const alerts = dedupAlerts(hits);
-  const epNote = alerts.length
-    ? `\n\n> Epistemic notice: ${alerts
-        .slice(0, 4)
-        .map((a) =>
-          a.type === "supersedes"
-            ? `\`${a.source}\` is superseded by active page \`${a.related}\`${a.relatedTitle ? ` (${a.relatedTitle})` : ""}`
-            : `\`${a.source}\` contradicts \`${a.related}\`${a.relatedTitle ? ` (${a.relatedTitle})` : ""}`,
-        )
-        .join("; ")}.`
-    : "";
-  const note = es.some((e) => e.ts === "stale" || e.ts === "unresolved")
-    ? "\n\n> Freshness notice: One or more cited pages have stale or unresolved claims. Verify against the latest source before acting."
-    : o.verifiedOnly && es.every((e) => e.ts !== "verified")
-      ? "\n\n> Verification notice: No human-verified pages matched this query; showing AI-compiled OKF content."
-      : "";
-  const bs = es.map(
-    (e) =>
-      `- [${e.i}] ${e.kb ? `[${e.kb}] ` : ""}**${e.title}** (\`${e.ref}\`): ${e.pass}${
-        e.srcs.length
-          ? ` (sources: ${e.srcs
-              .slice(0, 2)
-              .map((s) => `\`${s}\``)
-              .join(", ")})`
-          : ""
-      }`,
-  );
-  return `Based on the indexed knowledge base (\`${lead.ref}\`) [${lead.i}], ${lead.pass}${epNote}${note}\n\n### Supporting Evidence\n${bs.join("\n")}`;
+  const notes = [];
+  if (alerts.some((a) => a.type === "contradicts"))
+    notes.push(
+      zh
+        ? "不同文档的说法有冲突，请核对来源再采用。"
+        : "Sources disagree. Check the cited documents before acting.",
+    );
+  if (
+    alerts.some((a) => a.type === "supersedes") ||
+    hits.some((h) => h.supersededBy)
+  )
+    notes.push(
+      zh
+        ? "检索结果有版本替代关系，请以现行版本为准。"
+        : "Some results supersede others. Check which version is current.",
+    );
+  if (o.verifiedOnly && !reads.some((p) => p.trustStatus === "verified"))
+    notes.push(
+      zh
+        ? "没有命中已核验内容，以下为原文摘录。"
+        : "No verified page matched. These are source excerpts.",
+    );
+  const passages = excerpts.filter((e) => e.pass);
+  const [lead, ...rest] = passages.length
+    ? passages.filter(
+        ({ page, pass }) =>
+          page.type !== "orientation-guide" ||
+          !passages.some(
+            (source) =>
+              source.page.kbId === page.kbId &&
+              pass === `${source.page.title} — ${source.pass}`,
+          ),
+      )
+    : excerpts;
+  return [
+    notes.length ? `> ${notes.join(zh ? "" : " ")}` : "",
+    lead?.text,
+    rest.length ? (zh ? "### 相关摘录" : "### Related excerpts") : "",
+    ...rest.map((r) => r.text),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 async function* step<R>(
   t: string,
@@ -703,9 +734,8 @@ export async function* streamKbQaAgent(
       yield { type: "delta", text: answer };
     }
   } else {
-    let disc: string[] = [];
     if (!o.kbId && !o.kbIds?.length && !aborted)
-      disc = (yield* step(
+      yield* step(
         KB_QUERY_ALLOWED_TOOLS[0],
         {},
         () => o.ports.listKbs(),
@@ -714,7 +744,7 @@ export async function* streamKbQaAgent(
           count: ks.length,
           durationMs: d,
         }),
-      )).map((k) => k.id);
+      );
     const sIn: T.SearchInput = {
       query: rw.rewritten,
       mode: "graph",
@@ -754,13 +784,6 @@ export async function* streamKbQaAgent(
           pagePath: h.pagePath,
           sections: h.sectionAnchor ? [h.sectionAnchor] : [],
         });
-    }
-    if (!aborted && !tgts.size && !o.strictCitation) {
-      const fb = o.kbId ?? o.kbIds?.[0] ?? disc[0];
-      const ps = fb ? await o.ports.listPages(fb) : [];
-      const pf = ps.includes("quickstart.md") ? "quickstart.md" : ps[0];
-      if (fb && pf)
-        tgts.set(`${fb}::${pf}`, { kbId: fb, pagePath: pf, sections: [] });
     }
     for (const t of tgts.values()) {
       if (isAb()) {

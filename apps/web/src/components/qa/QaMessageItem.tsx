@@ -51,7 +51,7 @@ function summarizeTrajectory(
 
 const PULSE = "size-1.5 shrink-0 animate-pulse rounded-full bg-[#3782FF]";
 const UACT = "size-6 text-[#6B7280] hover:text-[#0F0F10]";
-const AACT = "size-7 text-[#9CA3AF] hover:text-[#0F0F10]";
+const AACT = "size-7 text-[#647187] hover:text-[#0F0F10]";
 
 export function QaMessageItem(p: {
   config: T.ApiConfig;
@@ -132,7 +132,7 @@ export function QaMessageItem(p: {
       </M.MessageBranchContent>
       <M.MessageBranchSelector className="h-6">
         <M.MessageBranchPrevious className={UACT} />
-        <M.MessageBranchPage className="px-1 font-mono text-[11px] tabular-nums text-[#6B7280]" />
+        <M.MessageBranchPage className="px-1 font-mono text-xs tabular-nums text-[#6B7280]" />
         <M.MessageBranchNext className={UACT} />
       </M.MessageBranchSelector>
     </M.MessageBranch>
@@ -146,7 +146,7 @@ export function QaMessageItem(p: {
           rows={3}
           value={draft}
           onValueChange={setDraft}
-          className="bg-white text-[14.5px]"
+          className="bg-white text-[15px]"
         />
         <div className="flex items-center justify-end gap-1.5">
           <Button variant="ghost" size="xs" onClick={() => setEditing(false)}>
@@ -212,7 +212,7 @@ export function QaMessageItem(p: {
     meta?.mode === "claude-agent-sdk"
       ? "Claude Agent"
       : meta?.mode === "extractive-fallback"
-        ? "快速检索"
+        ? "原文摘录"
         : null;
   const timing = [
     modeLbl,
@@ -230,11 +230,11 @@ export function QaMessageItem(p: {
       onOpenChange={setCotOpen}
       className="space-y-1.5"
     >
-      <COT.ChainOfThoughtHeader className="w-fit cursor-pointer gap-1.5 rounded-md px-0 py-0.5 text-[12.5px] font-normal text-[#6B7280] hover:text-[#0F0F10] [&>svg:first-child]:hidden [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-[#9CA3AF]">
+      <COT.ChainOfThoughtHeader className="w-fit cursor-pointer gap-1.5 rounded-md px-0 py-0.5 text-[13px] font-normal text-[#6B7280] hover:text-[#0F0F10] [&>svg:first-child]:hidden [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-[#647187]">
         {p.isStreaming ? (
           <span className="inline-flex items-center gap-2">
             <span className={PULSE} aria-hidden />
-            <Shimmer as="span" className="text-[12.5px] font-normal">
+            <Shimmer as="span" className="text-[13px] font-normal">
               {active
                 ? `正在执行 ${active.replace(/^mcp__.*?__/, "")}...`
                 : traj}
@@ -260,7 +260,7 @@ export function QaMessageItem(p: {
               className="text-xs"
             >{`${name} 执行中...`}</Shimmer>
           ) : (
-            <span className="font-mono text-[12px] text-[#374151]">
+            <span className="font-mono text-xs text-[#374151]">
               {name}
               {out?.durationMs != null
                 ? ` · ${H.formatDurationMs(out.durationMs)}`
@@ -272,32 +272,42 @@ export function QaMessageItem(p: {
               key={part.toolCallId}
               icon={part.toolName.includes("search") ? I.Search : I.FileSearch}
               status={run ? "active" : "complete"}
-              className="text-xs [&>div:first-child>svg]:size-3.5 [&>div:first-child>svg]:text-[#9CA3AF]"
+              className="text-xs [&>div:first-child>svg]:size-3.5 [&>div:first-child>svg]:text-[#647187]"
               label={lbl}
               description={out?.summary}
             >
               {!!out?.topHits?.length && (
                 <COT.ChainOfThoughtSearchResults className="gap-1.5">
-                  {out.topHits.slice(0, 5).map((h, i) => (
-                    <COT.ChainOfThoughtSearchResult
-                      key={`${h.kbId}:${h.page}:${i}`}
-                      className="cursor-pointer border-[#EAECEF] bg-white text-[#374151] hover:border-[#C7DCFF] hover:text-[#1B5FD6]"
-                      onClick={() =>
-                        p.onOpenWikiPage(h.kbId, h.page, h.section)
-                      }
-                    >
-                      <span className="max-w-[160px] truncate">
-                        {h.title || h.page}
-                      </span>
-                      <span className="font-mono tabular-nums text-[#1B5FD6]">
-                        {h.score.toFixed(1)}
-                      </span>
-                    </COT.ChainOfThoughtSearchResult>
-                  ))}
+                  {out.topHits.slice(0, 5).map((h, i) => {
+                    const open = H.hitAction(
+                      h,
+                      cits,
+                      p.onOpenWikiPage,
+                      (index) => inspect(cits[index]!),
+                    );
+                    return (
+                      <button
+                        type="button"
+                        key={`${h.kbId}:${h.page}:${i}`}
+                        onClick={open}
+                        disabled={!open}
+                        className="group min-w-0 enabled:cursor-pointer"
+                      >
+                        <COT.ChainOfThoughtSearchResult className="max-w-full border-[#EAECEF] bg-white text-[#374151] group-enabled:group-hover:border-[#C7DCFF] group-enabled:group-hover:text-[#1B5FD6]">
+                          <span className="max-w-[160px] truncate">
+                            {h.title || h.page}
+                          </span>
+                          <span className="font-mono tabular-nums text-[#1B5FD6]">
+                            {h.score.toFixed(1)}
+                          </span>
+                        </COT.ChainOfThoughtSearchResult>
+                      </button>
+                    );
+                  })}
                 </COT.ChainOfThoughtSearchResults>
               )}
               <TL.Tool className="group/raw mb-0 rounded-none border-0 bg-transparent">
-                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-md py-0.5 text-[11.5px] font-normal text-[#9CA3AF] outline-none transition-colors hover:text-[#374151] focus-visible:text-[#0F0F10]">
+                <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-md py-0.5 text-xs font-normal text-[#647187] outline-none transition-colors hover:text-[#374151] focus-visible:text-[#0F0F10]">
                   查看原始返回
                   <I.ChevronDown
                     size={11}
@@ -330,13 +340,15 @@ export function QaMessageItem(p: {
     <M.Message from="assistant" className="max-w-full">
       <M.MessageContent className="w-full gap-3">
         {meta?.mode === "extractive-fallback" && !p.isStreaming && (
-          <div className="flex items-center gap-1.5 text-[12px] text-[#9A4A00]">
-            <I.AlertTriangle size={12} className="shrink-0" aria-hidden />
-            当前为快速检索综合降级模式，以下回答基于高分 OKF 检索原文直接汇总。
+          <div className="flex items-center gap-1.5 text-xs text-[#52647B]">
+            <I.BookOpen size={14} className="shrink-0" aria-hidden />
+            {cits.length
+              ? "以下内容摘自知识库，未调用生成模型。"
+              : "已在所选知识库中检索，未调用生成模型。"}
           </div>
         )}
         {meta?.aborted && !p.isStreaming && (
-          <div className="text-[12px] text-[#9CA3AF]">已手动停止生成</div>
+          <div className="text-xs text-[#647187]">已手动停止生成</div>
         )}
         {cot}
         {text ? (
@@ -366,7 +378,7 @@ export function QaMessageItem(p: {
         )}
         {!p.isStreaming && text && (
           <div
-            className={`flex flex-wrap items-center gap-1.5 pt-0.5 text-[#9CA3AF] transition-opacity ${p.isLatestAssistant || p.serverMessage?.feedback?.rating ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}
+            className={`flex flex-wrap items-center gap-1.5 pt-0.5 text-[#647187] transition-opacity ${p.isLatestAssistant || p.serverMessage?.feedback?.rating ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}
           >
             {branch}
             <M.MessageActions className="gap-0.5">
@@ -417,7 +429,7 @@ export function QaMessageItem(p: {
               />
             </M.MessageActions>
             {timing && (
-              <span className="ml-auto font-mono text-[11px] tabular-nums text-[#9CA3AF] opacity-0 transition-opacity group-hover:opacity-100">
+              <span className="ml-auto font-mono text-xs tabular-nums text-[#647187] opacity-0 transition-opacity group-hover:opacity-100">
                 {timing}
               </span>
             )}

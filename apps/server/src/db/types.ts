@@ -2,6 +2,10 @@ import type * as S from "@okf-kb/shared";
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type { MigrationResult } from "./migrator.js";
 
+export interface AuditFilters {
+  role?: S.RbacRole;
+  authType?: S.AuthType;
+}
 export interface AuditLogRecord {
   id: string;
   workspaceId: string;
@@ -103,6 +107,8 @@ export interface SectionIndexEntry {
 }
 
 export interface SectionSearchQuery {
+  eligiblePages?: ReadonlySet<string>;
+  includeRaw: boolean;
   workspaceId?: string;
   kbIds?: string[];
   query: string;
@@ -160,6 +166,15 @@ export interface WorkspaceKbAggregate {
   kbId: string;
   sourceCount: number;
   sourcesDigest: string;
+  pendingSourceCount: number;
+  errorSourceCount: number;
+  failedConnectionCount: number;
+  partialConnectionCount: number;
+  openProposalCount: number;
+  openRequestCount: number;
+  myRequestCount: number;
+  myAnsweredCount: number;
+  openFeedbackCount: number;
   claimsPageCount: number;
   claimsDigest: string;
   lastJobStatus: string | null;
@@ -227,7 +242,7 @@ export interface UsageEventRecord {
 }
 
 export interface DatabaseStore {
-  init(): Promise<MigrationResult>;
+  init(seed?: (db: DatabaseStore) => Promise<void>): Promise<MigrationResult>;
   close(): Promise<void>;
   ping(): Promise<DbPingResult>;
 
@@ -455,8 +470,11 @@ export interface DatabaseStore {
     kbId: string,
     options: SqlPaginationOptions,
   ): Promise<{ items: S.CompileJob[]; total: number }>;
+  getKbActivity(kbId: string): Promise<Omit<S.KbActivity, "qualityCount">>;
   getWorkspaceKbAggregates(
     workspaceId: string,
+    includeTasks: boolean,
+    requester: string,
   ): Promise<Map<string, WorkspaceKbAggregate>>;
   getCompileJob(jobId: string): Promise<S.CompileJob | null>;
   upsertCompileJob(job: S.CompileJob): Promise<S.CompileJob>;
@@ -474,11 +492,8 @@ export interface DatabaseStore {
   createAuditLog(entry: AuditLogRecord): Promise<void>;
   listAuditLogs(
     workspaceId: string,
-    limit: number,
-    offset?: number,
-    sortOrder?: "asc" | "desc",
-  ): Promise<AuditLogRecord[]>;
-  countAuditLogs(workspaceId: string): Promise<number>;
+    options: SqlPaginationOptions & AuditFilters & { actions?: string[] },
+  ): Promise<{ items: AuditLogRecord[]; total: number }>;
 
   createKbRun(run: KbRunRecord): Promise<KbRunRecord>;
   getKbRun(sessionId: string): Promise<KbRunRecord | null>;
@@ -545,7 +560,10 @@ export interface DatabaseStore {
 
   listChatSessions(
     workspaceId: string,
-    options: SqlPaginationOptions & { kbId?: string },
+    options: SqlPaginationOptions & {
+      kbId?: string;
+      allowedKbIds?: readonly string[] | null;
+    },
   ): Promise<{ items: S.ChatSession[]; total: number }>;
   getChatSession(sessionId: string): Promise<S.ChatSession | null>;
   getChatSessionByShareToken(shareToken: string): Promise<S.ChatSession | null>;
@@ -598,7 +616,8 @@ export interface DatabaseStore {
   listKbChatFeedback(
     kbId: string,
     options: SqlPaginationOptions & {
-      status?: S.ChatGovernanceStatus;
+      status?: S.ChatGovernanceStatus | "pending";
+      feedbackId?: string;
       rating?: S.ChatFeedbackRating;
     },
   ): Promise<{ items: S.ChatFeedback[]; total: number }>;
@@ -622,7 +641,10 @@ export interface DatabaseStore {
   ): Promise<StoredKbProposalRecord | null>;
   listKbProposals(
     kbId: string,
-    options: SqlPaginationOptions & { status?: S.KbProposalStatus },
+    options: SqlPaginationOptions & {
+      status?: S.KbProposalStatus;
+      path?: string;
+    },
   ): Promise<{ items: S.KbProposal[]; total: number }>;
   updateKbProposalStatus(
     kbId: string,
@@ -637,7 +659,96 @@ export interface DatabaseStore {
       updatedAt: string;
     },
   ): Promise<S.KbProposal | null>;
+  updateKbProposalRebase(
+    kbId: string,
+    proposalId: string,
+    patch: {
+      baseVersionHash?: string | null;
+      proposedMarkdown?: string;
+      diffText?: string;
+      lintWarnings?: S.OkfLintWarningDto[];
+      candidateCommitSha?: string | null;
+      candidateBaseSha?: string | null;
+      rebasedFromSha?: string | null;
+      reverifiedAt?: string | null;
+      updatedAt: string;
+    },
+  ): Promise<S.KbProposal | null>;
+  openProposalPaths(kbId: string): Promise<{ path: string; id: string }[]>;
   countOpenKbProposals(kbId: string): Promise<number>;
+
+  updatePageReferences(
+    kbId: string,
+    paths: readonly string[],
+    destination: string | null,
+  ): Promise<void>;
+
+  saveScenarioEvaluation(run: S.EvaluationRun & { id: string }): Promise<void>;
+  getScenarioEvaluation(
+    kbId: string,
+    id: string,
+  ): Promise<S.EvaluationRun | null>;
+  listScenarioEvaluations(
+    kbId: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ items: S.RunSummary[]; total: number }>;
+
+  upsertVerificationLedger(
+    ledger: S.VerificationLedger,
+  ): Promise<S.VerificationLedger>;
+  getVerificationLedger(
+    kbId: string,
+    ledgerId: string,
+  ): Promise<S.VerificationLedger | null>;
+  findVerificationLedgerByTaskKey(
+    kbId: string,
+    taskKey: string,
+    status?: S.VerificationLedgerStatus,
+  ): Promise<S.VerificationLedger | null>;
+  listVerificationLedgers(
+    kbId: string,
+    options?: Partial<SqlPaginationOptions> & {
+      status?: S.VerificationLedgerStatus;
+      taskKey?: string;
+      scenarioPath?: string;
+    },
+  ): Promise<{ items: S.VerificationLedger[]; total: number }>;
+
+  saveScenarioAudit(audit: S.ScenarioAuditRun): Promise<S.ScenarioAuditRun>;
+  getScenarioAudit(
+    kbId: string,
+    id: string,
+  ): Promise<S.ScenarioAuditRun | null>;
+  listScenarioAudits(
+    kbId: string,
+    limit?: number,
+    offset?: number,
+  ): Promise<{ items: S.ScenarioAuditRun[]; total: number }>;
+
+  saveBenchmarkRun(run: S.BenchmarkRun): Promise<S.BenchmarkRun>;
+  getBenchmarkRun(kbId: string, id: string): Promise<S.BenchmarkRun | null>;
+  listBenchmarkRuns(
+    kbId: string,
+    limit?: number,
+    offset?: number,
+  ): Promise<{ items: S.BenchmarkRunSummary[]; total: number }>;
+  createKnowledgeRequest(
+    request: S.KnowledgeRequest,
+    requester: string,
+  ): Promise<void>;
+  listKnowledgeRequests(
+    kbId: string,
+    options: SqlPaginationOptions & {
+      requester?: string;
+      status?: S.RequestStatus;
+    },
+  ): Promise<{ items: S.KnowledgeRequest[]; total: number }>;
+  replyToRequest(
+    kbId: string,
+    id: string,
+    input: S.ReplyToRequestInput,
+  ): Promise<S.KnowledgeRequest | null>;
 
   createKbFaq(faq: S.KbFaq): Promise<S.KbFaq>;
   getKbFaq(kbId: string, faqId: string): Promise<S.KbFaq | null>;

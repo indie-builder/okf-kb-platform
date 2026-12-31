@@ -18,7 +18,7 @@ if (config.serverRole !== "worker") {
     port: httpServer.port,
     runtime: "bun",
     role: config.serverRole,
-    storageMode: config.storageMode,
+    storageMode: "postgres",
     dataDir: config.dataDir,
     rateLimitRpm: config.rateLimitRpm,
   });
@@ -47,13 +47,13 @@ if (config.serverRole !== "worker") {
     role: config.serverRole,
     host: httpServer.hostname,
     healthPort: httpServer.port,
-    storageMode: config.storageMode,
+    storageMode: "postgres",
     dataDir: config.dataDir,
   });
 } else {
   runtime.logger.info("worker_started", {
     role: config.serverRole,
-    storageMode: config.storageMode,
+    storageMode: "postgres",
     dataDir: config.dataDir,
   });
 }

@@ -1,3 +1,16 @@
+import { z } from "zod";
+import {
+  SaveScenarioSchema,
+  SaveDomainSchema,
+  ScenarioCompileSchema,
+  ScenarioCompilationSchema,
+  RunEvaluationSchema,
+  EvaluationRunSchema,
+  EvaluationHistorySchema,
+  ReadScenarioEvidenceSchema,
+  ScenarioEvidenceResultSchema,
+  ScenarioListSchema,
+} from "@okf-kb/shared";
 type Schema = Record<string, unknown>;
 type Param = {
   name: string;
@@ -116,7 +129,7 @@ OKF Pages | Git-versioned OKF pages, history, diff, rollback, graph, claims & ex
 Sources & Compile | Document/Git/URL/Feishu/Notion ingestion and async agentic compilation
 External Sync | Pluggable external platform connectors (GitHub, GitLab, Feishu, Lark & custom plugins) with incremental sync-to-OKF compilation
 Retrieval & Q&A | Pure OKF v0.3 H2 section multi-field BM25 + 1-hop typed epistemic graph search, exact section read & Claude Agent SDK Q&A
-MCP | Remote Streamable HTTP Model Context Protocol endpoint (25 tools with agent, read, and full profiles, 4 resources, and 5 prompts)
+MCP | Remote Streamable HTTP Model Context Protocol endpoint (35 tools with agent, read, and full profiles, 4 resources, and 5 prompts)
 `
   .trim()
   .split("\n")
@@ -136,6 +149,11 @@ const SECURITY_SCHEMES = {
 };
 
 const SCHEMAS: Record<string, Schema> = {
+  ScenarioCatalog: z.toJSONSchema(ScenarioListSchema),
+  ScenarioCompilation: z.toJSONSchema(ScenarioCompilationSchema),
+  ScenarioEvidence: z.toJSONSchema(ScenarioEvidenceResultSchema),
+  ScenarioEvaluation: z.toJSONSchema(EvaluationRunSchema),
+  ScenarioHistory: z.toJSONSchema(EvaluationHistorySchema),
   ErrorCode: enm(
     "bad_request validation_error unauthorized forbidden not_found conflict payload_too_large unprocessable_entity rate_limited bad_gateway service_unavailable gateway_timeout internal_error",
   ),
@@ -158,10 +176,11 @@ const SCHEMAS: Record<string, Schema> = {
     "ok",
   ),
   HealthReadyResponse: model(
-    "status:ok|degraded runtime:$ role:all|api|worker storageMode:sqlite|postgres version checks:$ capabilities:$",
+    "status:ok|degraded runtime:$ role:all|api|worker storageMode:$ version checks:$ capabilities:$",
     "status runtime role storageMode version checks",
     {
       runtime: { type: "string", const: "bun" },
+      storageMode: { type: "string", const: "postgres" },
       checks: model(
         "database:#HealthCheckStatus redis:#HealthCheckStatus docreader:#HealthCheckStatus",
       ),
@@ -220,7 +239,7 @@ const SCHEMAS: Record<string, Schema> = {
     },
   ),
   VerifyPageResponse: model(
-    "kbId page verifiedBy verifiedAt trustTier:unverified|machine-confirmed|human-reviewed commitSha:str?",
+    "kbId page verifiedBy verifiedAt trustTier:unverified|machine-confirmed|human-reviewed commitSha:str? published:bool staleAfter",
     "*",
   ),
   MigrateOkfV03Response: model(
@@ -284,6 +303,14 @@ const PAGE_SIZE_20 = int({ default: 20, maximum: 100 });
 const PAGE_SIZE_50 = int({ default: 50, maximum: 100 });
 const MAX_TOKENS = int({ minimum: 200, maximum: 32000, default: 6000 });
 
+const requestBody = (schema: z.ZodType): RouteExtra => ({
+  body: {
+    required: true,
+    content: {
+      "application/json": { schema: z.toJSONSchema(schema, { io: "input" }) },
+    },
+  },
+});
 const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
   "GET /metrics": {
     responses: {
@@ -312,7 +339,26 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     qp("cursor"),
     qp("sortOrder", enm("asc desc")),
     qp("q"),
+    qp("role", enm("owner admin editor viewer")),
+    qp("authType", enm("session api_key dev_fallback system")),
+    qp("sortBy", enm("createdAt action resourceType")),
   ],
+  "POST /api/v1/kbs/{kbId}/domains": requestBody(SaveDomainSchema),
+  "POST /api/v1/kbs/{kbId}/scenarios": requestBody(SaveScenarioSchema),
+  "POST /api/v1/kbs/{kbId}/scenarios/compile": requestBody(
+    ScenarioCompileSchema,
+  ),
+  "POST /api/v1/kbs/{kbId}/scenarios/evidence": requestBody(
+    ReadScenarioEvidenceSchema,
+  ),
+  "POST /api/v1/kbs/{kbId}/scenarios/evaluate":
+    requestBody(RunEvaluationSchema),
+  "GET /api/v1/kbs/{kbId}/scenarios/evaluations": [
+    qp("page", PAGE_1),
+    qp("pageSize", PAGE_SIZE_20),
+  ],
+  "GET /api/v1/kbs/{kbId}/graph": [qp("view", enm("links"))],
+  "GET /api/v1/kbs/{kbId}/claims": [qp("view", enm("issues"))],
   "GET /api/v1/kbs/{kbId}/pages/content": [qp("path", STR, true)],
   "DELETE /api/v1/kbs/{kbId}/pages/content": [qp("path", STR, true)],
   "GET /api/v1/kbs/{kbId}/pages/history": [qp("path")],
@@ -322,7 +368,7 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     qp("to", { type: "string", default: "HEAD" }),
   ],
   "POST /api/v1/kbs/{kbId}/pages/verify": body(
-    "page path humanId note commitMessage",
+    "page path humanId note commitMessage staleAfter publish:bool expectedVersionHash expectedDependencies:obj*",
   ),
   "POST /api/v1/kbs/{kbId}/pages/check-duplicate": body(
     "path title markdown aliases:str[] threshold:$ limit:$",
@@ -363,7 +409,7 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     },
   ),
   "POST /api/v1/kbs/{kbId}/claims/check-diff": body(
-    "gitDiff changedFiles:$ includePrompt:bool",
+    "gitDiff repository changedFiles:$ includePrompt:bool",
     undefined,
     {
       changedFiles: arr(
@@ -414,12 +460,13 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     },
   },
   "POST /api/v1/search": body(
-    "kbId kbIds:str[] workspaceId query paths:str[] limit:$ mode:$ expandHops:$ includeRaw:bool",
+    "kbId kbIds:str[] workspaceId query paths:str[] limit:$ mode:$ expandHops:$ includeRaw:bool trust:$",
     "query",
     {
       limit: int({ minimum: 1, maximum: 20 }),
       mode: enm("graph bm25 exact", { default: "graph" }),
       expandHops: int({ minimum: 0, maximum: 1 }),
+      trust: enm("all current reviewed"),
     },
   ),
   "POST /api/v1/read/batch": body("items:$ maxTokens:$", "items", {
@@ -433,16 +480,32 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     maxTokens: MAX_TOKENS,
   }),
   "POST /api/v1/context/pack": body(
-    "workspaceId kbId kbIds:str[] query activeFiles:str[] gitDiff maxTokens:$ includeGraphNeighbors:bool=true includeProvenance:bool=true",
+    "workspaceId kbId kbIds:str[] query activeFiles:str[] repository gitDiff scenariosOnly:bool scenario trust:$ maxTokens:$ includeGraphNeighbors:bool=true includeProvenance:bool=true",
     undefined,
-    { maxTokens: MAX_TOKENS },
+    { maxTokens: MAX_TOKENS, trust: enm("all current reviewed") },
   ),
   "POST /api/v1/kbs/{kbId}/sync-connections": [hp("Idempotency-Key")],
   "GET /api/v1/workspaces/{wsId}/chat/sessions": [qp("kbId"), qp("q")],
   "GET /api/v1/kbs/{kbId}/feedback": [
-    qp("status", enm("open triaged resolved")),
+    qp("status", enm("pending open triaged resolved")),
+    qp("feedbackId"),
+    qp("q"),
+    qp("page", PAGE_1),
+    qp("pageSize", PAGE_SIZE_20),
     qp("rating", enm("up down")),
   ],
+  "GET /api/v1/kbs/{kbId}/requests": [
+    qp("scope", enm("mine team")),
+    qp("status", enm("open answered")),
+    qp("q"),
+    qp("page", PAGE_1),
+    qp("pageSize", PAGE_SIZE_20),
+  ],
+  "POST /api/v1/kbs/{kbId}/requests": body("question", "question"),
+  "POST /api/v1/kbs/{kbId}/requests/{requestId}/reply": body(
+    "answer sourcePage:str?",
+    "answer",
+  ),
   "GET /api/v1/kbs/{kbId}/faqs": [
     qp("enabledOnly", BOOL, false),
     qp("q", STR, false),
@@ -458,7 +521,10 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     "feedbackId answer",
   ),
   "POST /mcp": [
+    qp("workspaceId", STR, false),
+    hp("X-OKF-Workspace-Id", STR, false),
     qp("kbId", STR, false),
+    hp("X-OKF-KB-Id", STR, false),
     qp("profile", MCP_PROFILE, false),
     hp("X-OKF-MCP-Profile", MCP_PROFILE, false),
   ],
@@ -515,13 +581,22 @@ GET /api/v1/kbs/{kbId} | Get knowledge base | Knowledge base
 PATCH /api/v1/kbs/{kbId} | Update knowledge base metadata | Updated knowledge base
 DELETE /api/v1/kbs/{kbId} | Delete knowledge base and Git storage (kb:delete, admin+) | Deleted | 403
 @OKF Pages
+GET /api/v1/kbs/{kbId}/activity | Check for sources and an active compile job, plus maintenance counts for authorized roles | Library activity | 403,404
+POST /api/v1/kbs/{kbId}/domains | Save an OKF business domain. Existing published pages require review | Draft or proposal | 400,403,409
+GET /api/v1/kbs/{kbId}/scenarios | Read domain and scenario dependencies, evidence and readiness | 200:#ScenarioCatalog:Scoped catalog | 403,404
+POST /api/v1/kbs/{kbId}/scenarios | Save scenario draft or propose changes to a published version | Draft or proposal | 400,403,409,422
+POST /api/v1/kbs/{kbId}/scenarios/compile | Preview linked evidence using the current source and document versions | 200:#ScenarioCompilation:Preview only | 400,403,409
+POST /api/v1/kbs/{kbId}/scenarios/evidence | Read untrusted source text for an exact scenario reference | 200:#ScenarioEvidence:Source excerpt | 400,403,404,409
+POST /api/v1/kbs/{kbId}/scenarios/evaluate | Run cases or replay a saved suite. Save and replay require page write permission | 200:#ScenarioEvaluation:Results and measured outcomes | 400,403,404,409
+GET /api/v1/kbs/{kbId}/scenarios/evaluations | List saved evaluations for maintainers | 200:#ScenarioHistory:Saved run summaries | 403,404
+GET /api/v1/kbs/{kbId}/scenarios/evaluations/{runId} | Read a saved evaluation and individual tasks | 200:#ScenarioEvaluation:Saved run | 403,404
 GET /api/v1/kbs/{kbId}/pages | List OKF concept pages | Page summaries
 GET /api/v1/kbs/{kbId}/pages/content | Read OKF page markdown, claims, and validation | Page content
 PUT /api/v1/kbs/{kbId}/pages/content | Upsert OKF page with repair, Git commit, index sync, and H2 re-index | Saved page
 DELETE /api/v1/kbs/{kbId}/pages/content | Delete OKF page | Deleted
 GET /api/v1/kbs/{kbId}/pages/history | Git revision history for KB or page | Revisions
 GET /api/v1/kbs/{kbId}/pages/diff | Unified Git diff between two revisions | Unified diff
-POST /api/v1/kbs/{kbId}/pages/verify | Stamp OKF v0.3 human verification event on page (kb:update, editor+) | 200:#VerifyPageResponse:Verified page stamp | 400,403,404
+POST /api/v1/kbs/{kbId}/pages/verify | Verify a page and optionally publish a draft or renew stale_after (kb:update, editor+) | 200:#VerifyPageResponse:Verified page stamp | 400,403,404,409
 POST /api/v1/kbs/{kbId}/pages/claims | Apply grounded claim mutations to OKF page (page:write, editor+) | Updated page claims | 403
 POST /api/v1/kbs/{kbId}/pages/check-duplicate | Pre-write duplicate guard checking candidate title, aliases, and Markdown against existing KB pages with createSafety (kb:read) | 200:#CheckDuplicateResponse:Duplicate check candidates | 400,403
 POST /api/v1/kbs/{kbId}/pages/rollback | Rollback OKF page to prior Git revision | Rolled back page
@@ -544,8 +619,10 @@ POST /api/v1/kbs/{kbId}/proposals/{proposalId}/reject | Reject an open page revi
 @Sources & Compile
 GET /api/v1/kbs/{kbId}/sources | List ingested data sources | Data sources
 POST /api/v1/kbs/{kbId}/sources | Ingest source (multipart upload or JSON upload/url/git/feishu/notion) | 201:Source ingested
+GET /api/v1/kbs/{kbId}/raw-files | List Markdown files from the raw directory of the imported knowledge bundle (viewer+) | Raw paths and titles
+GET /api/v1/kbs/{kbId}/sources/{sourceId}/content | Read the full stored source text before compilation (viewer+) | Source metadata and untrusted Markdown text | 404
 GET /api/v1/kbs/{kbId}/sources/{sourceId}/chunks | List paginated source chunks with optional search filtering (viewer+) | Source metadata, chunks, and pagination | 404
-POST /api/v1/kbs/{kbId}/sources/{sourceId}/sync | Sync data source and run claims drift preflight | Synced source and driftIssues
+POST /api/v1/kbs/{kbId}/sources/{sourceId}/sync | Refresh a standalone source and run claims drift preflight | Synced source and driftIssues | 400,404
 DELETE /api/v1/kbs/{kbId}/sources/{sourceId} | Delete data source | Deleted
 POST /api/v1/kbs/{kbId}/compile | Enqueue async OKF wiki compile job (supports resumeJobId checkpoint resume) | 202:Compile job queued
 POST /api/v1/kbs/{kbId}/reindex | Rebuild KB OKF H2 section index (editor+) |  | 403,404
@@ -587,13 +664,16 @@ POST /api/v1/chat/messages/{messageId}/feedback | Submit or update structured fe
 @Knowledge Bases
 GET /api/v1/kbs/{kbId}/feedback | List Q&A feedback governance items targeting a knowledge base (editor+) | KB feedback list and pagination | 403
 PATCH /api/v1/kbs/{kbId}/feedback/{feedbackId} | Update governance status on a KB Q&A feedback item (editor+) | Updated feedback item | 403,404
+GET /api/v1/kbs/{kbId}/requests | List my knowledge requests or the team queue with page:write | Paginated requests | 400,403,404
+POST /api/v1/kbs/{kbId}/requests | Ask library maintainers to fill a knowledge gap (kb:read) | 201:Submitted request | 400,403,404
+POST /api/v1/kbs/{kbId}/requests/{requestId}/reply | Reply to a pending request and optionally link a current OKF page (page:write) | Answered request | 400,403,404,409
 GET /api/v1/kbs/{kbId}/faqs | List curated FAQ entries for a knowledge base (kb:read) | Paginated FAQ list | 403,404
 POST /api/v1/kbs/{kbId}/faqs | Create a curated FAQ entry (page:write) | 201:FAQ created | 403,404
 PATCH /api/v1/kbs/{kbId}/faqs/{faqId} | Update a curated FAQ entry (page:write) | Updated FAQ | 403,404
 DELETE /api/v1/kbs/{kbId}/faqs/{faqId} | Delete a curated FAQ entry (page:write) | FAQ deleted | 403,404
 POST /api/v1/kbs/{kbId}/faqs/from-feedback | Convert a chat feedback item into a curated FAQ entry and optionally resolve the feedback (page:write) | 201:FAQ created from feedback | 403,404
 @MCP
-POST /mcp | Remote Streamable HTTP MCP JSON-RPC endpoint (supports ?profile=agent|read|full or X-OKF-MCP-Profile) | MCP JSON-RPC response
+POST /mcp | Remote Streamable HTTP MCP JSON-RPC endpoint with optional workspaceId, kbId and profile=agent|read|full | MCP JSON-RPC response
 `;
 
 function buildPaths(): Record<string, Record<string, unknown>> {

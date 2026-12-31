@@ -46,7 +46,13 @@ export function createChatRoutes(s: ChatService) {
       c.req.query("rating")?.trim(),
     ];
     return s.listKbFeedback(a, id, pq(c, { sortBy: "createdAt" }), {
-      status: st ? S.ChatGovernanceStatusSchema.parse(st) : undefined,
+      status:
+        st === "pending"
+          ? "pending"
+          : st
+            ? S.ChatGovernanceStatusSchema.parse(st)
+            : undefined,
+      feedbackId: c.req.query("feedbackId")?.trim() || undefined,
       rating: rt ? S.ChatFeedbackRatingSchema.parse(rt) : undefined,
     });
   });

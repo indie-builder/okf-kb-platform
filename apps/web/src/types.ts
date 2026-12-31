@@ -1,6 +1,104 @@
 import type * as S from "@okf-kb/shared";
 
 export type * from "@okf-kb/shared";
+export type {
+  BenchmarkArm,
+  BenchmarkArmResult,
+  BenchmarkArmSummary,
+  BenchmarkDimensions,
+  BenchmarkExecutionMode,
+  BenchmarkFirstDivergence,
+  BenchmarkHistory,
+  BenchmarkResolvedExecutionMode,
+  BenchmarkRun,
+  BenchmarkRunSummary,
+  BenchmarkStage,
+  BenchmarkTaskResult,
+  BenchmarkTaskSpec,
+  BenchmarkTraceEvent,
+  BusinessEdgeType,
+  BusinessGraphEdge,
+  BusinessGraphNode,
+  BusinessGraphQuery,
+  BusinessGraphResponse,
+  BusinessGraphScope,
+  BusinessNodeKind,
+  CaseLevelPass,
+  ContextPackActiveChain,
+  ContextPackActiveControl,
+  ContextPackExcludedChain,
+  ContextPackRequest,
+  ContextPackResponse,
+  ContextPackSharedDependency,
+  ExcludedPath,
+  FirstDivergenceKind,
+  GraphDirection,
+  ImpactAnalysisQuery,
+  ImpactAnalysisResponse,
+  ImpactTargetKind,
+  ImpactTraversalPath,
+  ImpactTraversalStep,
+  ImpactedConsumer,
+  ImpactedDomain,
+  ImpactedRepo,
+  ImpactedScenario,
+  ImpactedSharedCapability,
+  LedgerContradiction,
+  LedgerContradictionStatus,
+  LedgerEventResponse,
+  LedgerListResponse,
+  OpenLedgerInput,
+  RebaseProposalResult,
+  RecordLedgerEventInput,
+  RerunBenchmarkInput,
+  RoutingLevelScore,
+  RoutingLevels,
+  RunBenchmarkInput,
+  ScenarioAuditFinding,
+  ScenarioAuditFindingKind,
+  ScenarioAuditHistory,
+  ScenarioAuditMode,
+  ScenarioAuditRequest,
+  ScenarioAuditRun,
+  ScenarioAuditStatus,
+  ScenarioAuditSummary,
+  ScenarioAuditTrigger,
+  ScenarioBranch,
+  ScenarioCallChain,
+  ScenarioChain,
+  ScenarioChainKind,
+  ScenarioClaimBinding,
+  ScenarioClaimBindingReport,
+  ScenarioCompensation,
+  ScenarioCompileMode,
+  ScenarioControlKind,
+  ScenarioEscalationCandidate,
+  ScenarioHydrationState,
+  ScenarioMqConsumer,
+  ScenarioRegistration,
+  ScenarioRepoBaseline,
+  ScenarioReportChain,
+  ScenarioReverseCaller,
+  ScenarioRuntimeControl,
+  ScenarioSharedRef,
+  ScenarioSharedRefKind,
+  ScenarioSharedRefReport,
+  ScenarioStepInput,
+  ScenarioSynthesisMode,
+  StepDirection,
+  StepRefKind,
+  VerificationFact,
+  VerificationFactStatus,
+  VerificationLedger,
+  VerificationLedgerStatus,
+  VerificationProtocol,
+} from "@okf-kb/shared";
+
+export type ListLedgersQuery = S.PaginationQuery & {
+  taskKey?: string;
+  status?: S.VerificationLedgerStatus;
+  scenarioPath?: string;
+};
 
 export interface PaginationMeta {
   page: number;
@@ -111,6 +209,7 @@ export interface ReconcilePageClaimsResponse {
 }
 
 export interface TriggerCompileOptions {
+  resumeJobId?: string;
   mode: "full" | "incremental";
   language?: string;
   compilerMode?: "auto" | "claude-agent-sdk" | "fallback";
@@ -293,7 +392,7 @@ export interface FactSweepResponse {
 export interface HealthResponse {
   status: string;
   runtime?: string;
-  storageMode?: string;
+  storageMode?: "postgres";
   version?: string;
 }
 
@@ -317,7 +416,7 @@ export interface HealthReadyResponse {
   status: "ok" | "degraded";
   runtime?: string;
   role?: "all" | "api" | "worker";
-  storageMode?: "sqlite" | "postgres";
+  storageMode?: "postgres";
   version?: string;
   checks?: {
     database?: HealthCheckStatus;
@@ -325,31 +424,6 @@ export interface HealthReadyResponse {
     docreader?: HealthCheckStatus;
     objectStore?: HealthCheckStatus;
   };
-}
-
-export interface KbStats {
-  pageCount: number;
-  sourceCount: number;
-  claimIssueCount: number;
-  lastJobStatus: string | null;
-  lastCompiledAt: string | null;
-}
-
-export type KbWithStats = S.KnowledgeBase & { stats: KbStats };
-
-export interface WorkspaceOverviewSummary {
-  kbCount: number;
-  totalSources: number;
-  totalPages: number;
-  totalClaimIssues: number;
-  memberCount: number;
-  apiKeyCount: number;
-}
-
-export interface WorkspaceOverview {
-  workspace: S.Workspace;
-  summary: WorkspaceOverviewSummary;
-  kbs: KbWithStats[];
 }
 
 export interface WorkspaceDetailResponse {

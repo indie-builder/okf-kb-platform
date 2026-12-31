@@ -1,40 +1,127 @@
-# OKF-KB Platform Product Context
+# OKF-KB 产品与用户动线
 
-## Product Essence
+## 平台定位
 
-OKF-KB is a multi-tenant enterprise Knowledge Base and Wiki platform built on **OKF v0.3** (Open Knowledge Format), **Grounded Claims**, **Git-backed revision history**, pure OKF H2 section BM25/trigram retrieval, and **`@anthropic-ai/claude-agent-sdk`** autonomous agents. Teams ingest documents, codebases, web URLs, and workspace connectors, compile them into verifiable OKF v0.3 wiki pages with versioned evidence links, inspect knowledge topology in an interactive graph, search exact H2 sections, and connect IDEs or coding agents over Remote Streamable HTTP MCP and the `okfkb` CLI.
+企业按团队开通工作区。团队把飞书文档、GitLab 仓库、内部手册等资料同步到知识库，维护可追溯的 OKF 文档。成员可以在浏览器查证内容，也可以让本地智能体通过 MCP 或 CLI 检索、读取、引用。站内问答是其中一种消费方式。
 
-## Target Users & Real Usage Scene
+## 团队、工作区与知识库
 
-- **Platform & Backend Engineers**: Maintain architecture wikis, service runbooks, API specs, and codebase references with real Git diffs, rollback safety, and `repo://` claim drift checks.
-- **Technical Operations & Knowledge Maintainers**: Upload PDF/DOCX/XLSX/PPTX documentation via Python `docreader`, monitor async compile jobs, resolve stale or unresolved grounding claims, and audit workspace governance events.
-- **AI Coding Agents & IDE Power Users**: Query section-level pure OKF search (BM25 + Chinese trigram + source-path boosting), stream grounded Q&A with transparent `kb_search`/`kb_read` tool traces, and operate both Remote MCP (`/mcp`) and browser WebMCP (`@ui-sdk/react/agent`).
+| 层级       | 负责什么                                                 | 用户怎么找回上下文                                                                                                           |
+| ---------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 平台       | 账号、工作区开通策略、服务健康                           | 同一账号可以加入多个工作区。创建资格由系统策略和身份决定。                                                                   |
+| 工作区     | 团队成员与角色、API 密钥、审计、用量、跨库查阅与接入     | 从左上角搜索工作区名称或角色。切换后回到该工作区的知识库列表，清除原工作区的检索条件。                                       |
+| 知识库     | 一组相关的资料、连接、OKF 文档、编译与审核记录、问答配置 | 进入库后左上角显示所属工作区和当前库。在当前工作区内按库名或类型换库，保留正在做的任务，清除前一个库的文档、连接和会话定位。 |
+| 资料与文档 | 来源、正文、修订、依据和核验状态                         | 从原文看引用它的文档，从文档脚注回到原文。引用行、版本和提案支撑复核。                                                       |
 
-Users operate in high-ambient-light office and engineering workstations across desktop monitors (`1280px+`) and laptop viewports (`1024px-1440px`), with responsive drawer navigation down to tablet and mobile widths.
+例如，工程团队和结算运营团队可以各有一个“商户服务”库。工程团队维护代码和排障文档，结算运营团队维护入网审核规范。所有入口按 ID 定位，名称可相同。公司是使用背景，现有数据模型不额外引入公司、部门或文件夹层级。
 
-## Core Surface Modes & Information Architecture
+一个工作区可以包含多个文档库、代码库和混合库。文档库适合制度和业务手册，代码库适合仓库与技术说明，混合库适合同时查阅规则和实现。三类是现有的 `docs`、`code`、`hybrid` 模式。分类用于浏览、筛选和知识整理，不承担访问控制。普通成员的角色按工作区分配，需要限制服务能用哪些库时，由管理员签发带知识库范围的密钥。
 
-OKF-KB unifies enterprise knowledge operations and direct reading under a signature **「B 端知识治理 + 一键沉浸文档阅读」(Operate + Read Dual-Surface)** architecture pairing a **Three-State Contextual Drill-Down Sidebar (`Primary ⇄ KB Secondary / Governance Secondary`)** with a **Project-Wide Unified Linear Content Architecture (`PageShell` — fixed `52px` `PageHeader` + `44px` `PageToolbar`, zero nested horizontal tabs)**:
+## 谁在使用
 
-- **State A — Primary Project Sidebar（Project = Workspace）**: Persistent flush dark-carbon (`#0F0F10`) collapsible sidebar (`240px` ⇄ `64px` icon rail) with dark-themed `DropdownMenu` Project Switcher (with `+ 新建项目` tucked cleanly inside), live `/health/ready` `ConnectionPopover` status footer (linking to `系统与监控` for admins), and RBAC-pruned grouped navigation (**工作台** & **项目与系统**):
-  1. `知识库体系` (`/projects/:wsId/kbs`, default landing view — crisp card grid defaulting to `卡片` with `卡片 | 列表` toggle, `向此库提问` / `资料接入` / `更新与质量` / `开放接入` actions, inline telemetry, and zero security logs mixed below asset cards)
-  2. `跨库智能问答` (`/projects/:wsId/chat`, Master-Detail multi-KB Claude Agent SDK streaming chat with `252px` KB scope & sessions rail + clickable citations)
-  3. `项目治理` (`/projects/:wsId/governance/members`, `admin`/`owner` only — drills smoothly into State C Governance Secondary Sidebar)
-  4. `系统与监控` (`/projects/:wsId/system`, `admin`/`owner` only — Linear Settings horizontal rows for `/health/ready` subsystem probes, `/docs` & `/openapi.json` links, and single-source-of-truth console connection config)
-- **State B — Knowledge Base Secondary Sidebar (`/projects/:wsId/kbs/:kbId/:kbView`)**: Entering any KB switches the left `#0F0F10` sidebar to a dedicated KB drill-down menu (`← 返回知识库体系` + KB identity card + `ConnectionPopover` footer) organizing 6 user-story-oriented single-KB views into 3 groups with zero nested horizontal tabs, RBAC sidebar pruning (`viewer`: 2 State A + 3 State B items; `editor`: 2 State A + 6 State B items; `admin`/`owner`: 4 State A + 6 State B items), and lossless `replaceState` legacy route redirects (`/graph` → `/wiki?mode=graph`, `/search` → `/wiki?mode=search` preserving `?q=`, `/sync` → `/sources?focus=sync`, `/jobs` → `/quality` preserving `?feedbackId=`):
-  - **使用知识**: `知识文档` (`/wiki`, unified `文档 | 检索 | 图谱` `SegmentedControl` inside the `52px` `PageHeader` — 3-pane editorial docs reader, live split H2 section search with tree-search handoff, and light `#F8FAFC` architectural dot-grid knowledge graph), `智能问答` (`/ask`, native in-KB locked-scope Claude Agent SDK streaming Q&A with quiet `跨库问答 ↗` handoff and feedback-to-quality routing)
-  - **生产与保鲜**: `资料接入` (`/sources`, unified local upload + compact embedded auto-sync channel strip + 2-step Guided Connect Wizard + conditional pending-compile handoff banner & Source Chunk Preview Drawer), `更新与质量` (`/quality`, 4-cell telemetry bar, collapsible 4-stage compile pipeline, Q&A Feedback Governance Queue `KbFeedbackQueue`, and per-document grounding drift & verification health table; sidebar badge surfaces active compile spinner or combined drift + open feedback count)
-  - **接入与配置**: `开放接入` (`/integrations`, KB-scoped `/mcp?kbId=` & `X-OKF-KB-Id` Remote MCP configs with live endpoint test, pre-filled `--kb` CLI commands & REST cURL examples), `知识库设置` (`/settings`, Linear Settings rows with dirty-state save, KB ID copy & red-tinted danger zone)
-- **State C — Governance Secondary Sidebar (`/projects/:wsId/governance/:govView`)**: Entering Project Governance switches the left sidebar to `← 返回工作台` + 3 pure governance views across 2 groups: **访问控制** (`成员与权限 (RBAC)` `/members`, `API 密钥` `/api-keys`) and **安全合规** (`审计日志` `/audit`).
+以下六种分工可以由同一个人承担。产品按当前工作区的有效权限展示操作。
 
-1. **Operate Mode** (Project Sidebar, KB Overview Grid, Sources & Compile Jobs, Cross-KB Agent Q&A, Single-KB Search Lab, Knowledge Graph, Governance & System Monitor): Task completion, scannability, dense operational tables, transparent subsystem health (`/health/ready`), and predictable keyboard-first controls lead.
-2. **Read Mode & Immersive Focus Mode** (3-Column Editorial OKF Docs Portal, Provenance Drawer, Graph Node Reader): Calm, high-contrast reading column (`74ch` max measure, `15px` prose, `1.72` line-height) framed by an independently collapsible Left OKF Directory Tree (`268px`) and Right On-This-Page Outline Rail (`248px`, extracted H2/H3 TOC + Claims summary + Related/Backlink pages). One-click **「沉浸阅读」** hides the outer B-end sidebar and KB detail header chrome, turning any KB into a pure distraction-free documentation portal.
+| 分工                     | 进来时的任务                             | 主要入口                                                     | 完成标准                                                     |
+| ------------------------ | ---------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| 团队负责人、工作区管理员 | 新团队开通，邀请同事，决定哪些应用可接入 | 工作区切换器、成员与权限、API 密钥、审计日志、工作区设置     | 正确团队的人和应用获得所需权限，离任或停用时能交接、撤权     |
+| 资料维护者               | 把远端知识库接进来，让更新持续进入平台   | 新建库、同步连接、原始资料、编译任务                         | 来源测试成功，能看到同步结果、原文和编译状态，能重试失败环节 |
+| 知识编辑与审核者         | 判断内容是否可信，处理变更和错误反馈     | 工作区待办、文档质量、修订提案、知识需求、用户反馈、标准问答 | 受影响文档有处理结论，修订有版本，反馈能追到正文或标准问答   |
+| 业务与研发读者           | 不确定哪份规范有效，需要查到可引用的原文 | 工作区搜索、库内全文检索、OKF 文档、图谱、问答、知识需求     | 找到正确库和章节，能核对出处、时效、冲突与替代关系           |
+| 智能体使用者、集成开发者 | 让本地智能体读取一个团队或一个库的知识   | 工作区或单库的 MCP 与 CLI、文档的复制读取命令                | 本地能查回目标章节与依据，超出所选范围的读取被拒绝           |
+| 平台运维                 | 判断异常来自源站、编译任务还是平台依赖   | 同步记录、编译任务、系统与监控、审计日志                     | 能定位失败步骤和请求，恢复后可重试和复验                     |
 
-## Core Capabilities & Durable Invariants
+### 权限落点
 
-- **OKF v0.3 Authoring & Git History**: Every page edit validates/repairs OKF frontmatter, commits to per-KB Git storage, and supports unified diffs and one-click rollback.
-- **Grounded Claims Verification**: Claims track versioned evidence (`repo://path#Lx-Ly`, `doc://sourceId#page-N`, `web://url`) and surface `stale` or `unresolved` drift clearly in both Wiki and Sources & Jobs views.
-- **Interactive Knowledge Graph**: Zero-CDN Canvas 2D force-directed physics graph with auto-sleep convergence (0% idle CPU on 500-1,000+ node graphs), hover neighbor highlighting, and side-by-side Markdown inspection.
-- **OKF Section Retrieval & Streaming Agent Q&A**: Ranked H2 section hits (`bm25` with CJK trigram & path-hint boosting, plus `exact` phrase matching) paired with provenance inspection and AI SDK streaming answers showing live tool calls, agent mode (`Claude Agent SDK` or `Extractive Fallback`), and clickable citations.
-- **Enterprise Governance & Observability**: Multi-tenant workspaces, RBAC roles (`owner`, `admin`, `editor`, `viewer`), one-time secret API keys, paginated Audit Logs with `requestId` and W3C `traceId`, live `/health/ready` probes, and `/docs` OpenAPI Explorer access.
-- **Agent-Ready Interface**: Built on `@ui-sdk/react/*` headless behaviors wrapped in shadcn/ui components with accessible control names, `data-agent-secret` masking, `data-agent-confirm` protection on destructive actions, and WebMCP registration (`@ui-sdk/react/agent`).
+- `viewer` 可读原始资料与 OKF、检索、问答、反馈，提交知识需求并跟进自己的回复。浏览器隐藏维护和密钥管理操作，接入页默认展示只读工具。
+- `editor` 还可创建和配置知识库、管理同步、编译、编辑、核验、合入提案、维护 FAQ。现有权限允许编辑者审核，没有独立审核角色或强制双人复核。
+- `admin` 还可管理成员、签发密钥、查看审计、修改工作区和删除知识库。`owner` 还可转让所有权或删除工作区。
+- `platform_admin` 是系统身份。平台账号页管理启停、角色和会话。系统配置、某个团队的成员关系和个人会话分别管理。
+- API 密钥按工作区签发，实际可用操作由角色、操作权限和允许访问的库共同决定。MCP 工具集影响工具可见性，权限检查在服务端完成。详见[权限定义](packages/shared/src/permissions.ts)。
+
+## 用户故事与动线
+
+### 团队开通
+
+1. 负责人搜索现有工作区。确需单独管理成员和凭据，且有创建资格时，新建工作区。
+2. 邀请成员，按职责选择角色。在该工作区下创建知识库，设置名称、用途、类型和内容语言。
+3. 从连接远端、添加资料、导入已有知识包、手写文档中选一个起点。只读成员遇到空库时可返回换库。
+4. 同一团队增加第二个库时，直接在工作区中新建。成员变动在工作区处理，服务访问范围在密钥页处理。
+
+网页邀请默认给只读成员权限。新密钥按只读集成、维护文档、同步与编译或自定义用途授权。客户端名称与权限无关。从单库接入页进入时，默认勾选当前库。指定库模式至少选一个库才能提交，全部库模式会包含将来新增的库。自定义权限由角色和签发者的实际权限共同决定。
+
+### 同步、编译与维护
+
+| 用户故事                     | 主路径                                                                                                           | 变化或失败后                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 维护飞书空间或 GitLab 仓库   | 选择库 → 同步连接 → 选择服务端已注册的连接器 → 填写授权和内容范围 → 测试 → 设置同步方式与自动编译 → 查看同步记录 | 从同步记录打开对应的编译任务。失败时查看原因，调整配置后从原连接重试。                     |
+| 核对这次同步了什么           | 同步连接 → 查看原文 → 仅看该连接的资料 → 完整原文或检索段落 → 打开关联 OKF 文档                                  | 尚未引用时查看编译状态。查看全部资料可解除连接筛选。二进制文件展示解析出的文本。           |
+| 补充文件、网页或文字         | 原始资料 → 上传、粘贴 Markdown 或抓取网页 → 确认就绪 → 增量编译 → 阅读文档                                       | 资料接入、连接同步和编译失败分别处理。任务页保留进度、失败信息和重试入口。                 |
+| 已有 Knowledge Compiler 笔记 | 知识包管理 → 选择目录或 JSON → 核对文件数与合并方式 → 导入 → 检索、核对原文                                      | 默认合并。替换需确认，移除未包含的旧正文。附件、外部连接凭据和聊天记录不在 Markdown 包中。 |
+| 人工整理一篇知识             | OKF 文档 → 新建 → 查看重复提示 → 编辑保存 → 核验 → 按需查看历史                                                  | 正文变化后重新核验。旧路径和历史保留，发生版本冲突先核对最新版本。                         |
+
+飞书和 Lark 可以选择整个知识空间，也可以限定一个或多个节点及其子页面。云盘目录和单独文档是额外来源。GitLab 和 GitHub 可以选择仓库、分支和目录。修改范围后检查同步记录，核对新增、更新、移除和跳过的数量。
+
+**连接恢复**　连接正常但本地原文缺失时，可在「更多操作」选择「本次全量同步」。本次按当前范围重新读取，不更改定时计划。开启同步删除时，完整清单才可触发删除。远端明确截断清单时显示「部分同步」，保留上次完整同步位置，暂停本轮自动编译，下次全量核对。飞书缺少清单字段或分页中断时记录失败。已经写入的批次可能留在库中，维护者应在恢复同步后核对记录。
+
+### 交给本地智能体使用
+
+1. 需要跨库查阅时从工作区进入「MCP 与 CLI」。只需一个库时从该库进入。范围选择器显示本工作区可访问的知识库。
+2. 个人在终端用账号登录。长期服务由管理员按用途签发限定角色、操作和库范围的密钥。密钥只展示一次。
+3. 根据任务选择只读、智能体或全量工具，选择本地客户端，预览配置，再安装或手动配置。网页连通性检查显示实际使用的登录会话或密钥。
+4. 在接入页实际检索一个业务词，打开命中页。也可复制文档的 CLI 读取命令，或用 `kb_context` / `kb_read_batch` 获取带预算的上下文。没有找到时，可显式调用 `kb_request_knowledge` 提交问题，用 `kb_list_requests` 查回复。两项操作在 `agent` 和 `full` 工具集中提供。
+5. 授权变更后重新验证本地读取。停用服务时吊销密钥。网页会话测试成功只代表当前请求通畅，仍需用客户端实际凭据验证。参见[接入说明](docs/api-and-mcp.md)。
+
+### 查阅与可信程度
+
+1. 读者从当前团队搜索库名、正文或章节，选择命中项后直接进入所属库和章节。后退保留查询条件。返回首页时可继续阅读最近打开的一篇文档。该入口只保存在当前网页运行期间，可手动清除。置顶顺序按账号和工作区保存在本机。
+2. 需要判断版本是否适用时，用目录、脚注和引用依据核对原文。图谱用于查找替代关系和矛盾来源。网页以只读方式展示原始资料和导入包中的 `raw/` 文件。
+3. 提问时选择一个或多个库。历史会话在工作区内协作使用。使用限库密钥只能访问范围明确且完全包含在其授权内的会话。无模型的回答摘录原文，摘录保留原语言。检索没有命中时可补充问题，页面不会拿无关导览充当答案。
+
+| 查阅场景                             | 选择的范围          | 如何判断结果                                                                                         |
+| ------------------------------------ | ------------------- | ---------------------------------------------------------------------------------------------------- |
+| 找历史记录、标准问答或排查缺失的资料 | 默认范围 `all`      | 保留版本与冲突提示。单库检索可另行选择含原始资料。                                                   |
+| 使用仍可执行的规范                   | 现行文档 `current`  | 状态为 `stable` 或未声明状态，无替代标记、未到复核期限。在线检索还排除已知失效或无法解析的断言依据。 |
+| 只取人工核验过的规范                 | 人工核验 `reviewed` | 在现行范围内，文档须有有效的 `human:` 核验记录。正文修改后需重新核验。                               |
+
+Web 搜索、CLI 检索和上下文、MCP 的 `kb_search` 和 `kb_context` 使用同一范围选择。后两档只返回 OKF 正文，过滤发生在排序截断和关联扩展之前。离线包按文件元数据判断，无法验证平台数据库中的断言。直接按路径读取历史版本仍受正常库权限约束。核验是内容维护记录，不能代替组织的独立审批或身份认证。
+
+### 内容维护与反馈
+
+| 遇到的问题               | 入口与动作                                                                                                                                       | 提交人如何复查                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| 资料缺失                 | 工作区搜索未命中时选择目标库。单库未命中、空库或「知识需求」可直接提交。维护者从工作区待办查看问题，填写答复，可关联现行且未发现依据异常的文档。 | 从首页对应知识库的「我的需求」查看回复进度，或在库内进入知识需求查阅全文。可从回复跳转到文档。 |
+| 问答有误                 | 点回答下的反馈入口，勾选原因、补充说明。维护者在「用户反馈」查看原问答、检查引用，必要时修订文档或转为标准问答。                                 | 原始提问作为标准问题初稿，维护者另写答案。转为标准问答后原反馈标记为已解决。                   |
+| 原文变化、到期或尚未发布 | 工作区待办 → 文档质量 → 对照依据、修订或重编 → 核验。草稿可勾选发布，到期文档设置新复核日期。                                                    | 查看状态、Git 历史和筛选后的检索结果。如果提交期间版本变化，打开最新版本重新核对。             |
+| 修订可能影响其他页面     | 编辑或智能体发起提案。审核者查看差异、依据和版本，批准或驳回。多篇文档包含同一过时表述时，先预览事实纠偏，再生成提案。                           | 从正文、版本和修订提案复查。已替代或归档的页面仍可用于历史查证。                               |
+
+移动或重命名文档时，知识需求、标准问答和用户反馈的关联路径跟随更新。删除正文时保留这些记录，解除对应的链接。历史会话中的原始引用和审核记录按当时状态保留。
+
+知识需求只在明确提交后入队，归属于提交账号或 API 密钥。同一把密钥的多个调用方共享该密钥提交的问题，个人问题应使用个人登录。答复不会自动成为标准答案、OKF 文档或检索命中。维护者决定是否将答复整理成公共知识。工作区待办按库、事项类型聚合，数量代表任务组数，进入后可查具体记录。当前未引入个人派单或外部消息通知。
+
+### 业务场景与验证
+
+业务域是一组业务边界相同、由相应团队维护的流程。每个域和场景都是本库中的 OKF 文档。目录按域聚合，授权仍取决于工作区、角色与允许访问的知识库。
+
+- 读者在「业务场景」按常用叫法查找，按顺序核对规则、原文、来源版本与适用条件。需要本地智能体接手时复制当前场景的 CLI 或 MCP 调用。
+- 维护者建立域，在现有知识文档与原始资料中预览关联，选定依据并解决待确认问题。打开自动修订后，新增关联或来源变化会触发候选提案。工作区待办汇总需要复核的场景。
+- 审核者在「变更影响」用 Git 差异定位受影响的业务路径。核对依据，审核修订，在业务场景中重新核验当前版本。
+- 负责人在「任务评测」选择实际业务任务，检查场景覆盖、定位精度、必要事实和成对任务记录。保存后可在新版本上复跑。操作步骤见[业务场景手册](docs/business-scenarios.md)。
+
+## 信息架构
+
+工作区子路径接在 `/projects/:wsId` 后，单库子路径接在 `/projects/:wsId/kbs/:kbId` 后。保留历史链接使用的 `/projects` 前缀。具体入口取决于当前工作区的有效权限。
+
+| 导航位置         | 页面职责                                                                         | 路由                                                                |
+| ---------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| 工作区           | 知识库首页、跨库检索、继续阅读、按类型筛选、置顶、建库                           | `/kbs`                                                              |
+| 工作区待办       | 按故障、资料与编译、内容维护分组，按库名或事项查找，直接定位连接、任务或处理列表 | `/tasks`                                                            |
+| 工作区接入与问答 | 让智能体跨库接入，或在站内选择若干库提问                                         | `/integrations`、`/chat`                                            |
+| 查阅知识         | 正文与历史、业务场景、全文检索、知识图谱。只读成员另有原始资料和个人知识需求     | `/wiki`、`/scenarios`、`/search`、`/graph`、`/sources`、`/requests` |
+| 单库接入与问答   | 只连接或提问当前库，可返回工作区扩大范围                                         | `/integrations`、`/ask`                                             |
+| 资料与编译       | 管理连接与同步范围、原文和段落、编译与重试、已有知识包导入导出                   | `/sync`、`/sources`、`/jobs`、`/exchange`                           |
+| 内容维护         | 审核提案、回答知识需求、处理用户反馈、维护标准问答、核对文档质量                 | `/review`、`/requests`、`/feedback`、`/faq`、`/quality`             |
+| 知识库设置       | 库信息、问答偏好、索引和删除                                                     | `/settings`                                                         |
+| 工作区管理       | 成员与权限、密钥、审计、工作区设置和用量                                         | `/governance/{members,api-keys,audit,settings}`                     |
+| 平台与个人       | 系统和监控、平台账号、自己的会话                                                 | `/projects/:wsId/system`、`/platform/users`、`/account`             |
+
+[接口与接入示例](docs/api-and-mcp.md) · [Knowledge Compiler 对照](docs/knowledge-compiler.md) · [部署与旧库导入](docs/deployment.md)

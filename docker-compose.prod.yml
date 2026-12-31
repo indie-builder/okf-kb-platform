@@ -68,8 +68,8 @@ services:
       NODE_ENV: production
       PORT: "3100"
       SERVER_ROLE: api
-      STORAGE_MODE: postgres
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-okf}:${POSTGRES_PASSWORD:-okf}@postgres:5432/${POSTGRES_DB:-okf_kb}}
+      DB_POOL_MAX: ${DB_POOL_MAX:-20}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       DOCREADER_URL: ${DOCREADER_URL:-http://docreader:8090}
       DOCREADER_AUTH_TOKEN: ${DOCREADER_AUTH_TOKEN:-}
@@ -88,6 +88,7 @@ services:
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       API_KEY_SECRET: ${API_KEY_SECRET:-change-me-in-production}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_REGION: ${S3_REGION:-}
@@ -126,8 +127,8 @@ services:
     environment:
       NODE_ENV: production
       SERVER_ROLE: worker
-      STORAGE_MODE: postgres
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-okf}:${POSTGRES_PASSWORD:-okf}@postgres:5432/${POSTGRES_DB:-okf_kb}}
+      DB_POOL_MAX: ${DB_POOL_MAX:-20}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       DOCREADER_URL: ${DOCREADER_URL:-http://docreader:8090}
       DOCREADER_AUTH_TOKEN: ${DOCREADER_AUTH_TOKEN:-}
@@ -145,6 +146,7 @@ services:
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       API_KEY_SECRET: ${API_KEY_SECRET:-change-me-in-production}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_REGION: ${S3_REGION:-}

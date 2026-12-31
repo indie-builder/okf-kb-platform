@@ -71,7 +71,17 @@ export function mergeDiffFiles(
       del = false;
       hunks = [];
     };
-    for (const ln of gitDiff.split(/\r?\n/u)) {
+    for (const line of gitDiff.split(/\r?\n/u)) {
+      const ln = /^(?:diff --git|---|\+\+\+) "/u.test(line)
+        ? line.replace(/(?:\\[23][0-7]{2})+/gu, (digits) =>
+            Buffer.from(
+              digits
+                .split("\\")
+                .slice(1)
+                .map((octal) => Number.parseInt(octal, 8)),
+            ).toString("utf8"),
+          )
+        : line;
       const mg = /^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/u.exec(ln);
       if (mg) {
         flush();
@@ -240,7 +250,8 @@ export function buildUnifiedDiff(
 export function parseEvidenceFileAndRange(uri: string) {
   const t = uri.trim();
   const sc = /^([a-z][a-z0-9+.-]*):\/\//iu.exec(t)?.[1]?.toLowerCase();
-  if (!t || (sc && sc !== "repo" && sc !== "file")) return null;
+  if (!t || (sc && !["repo", "file", "github", "gitlab"].includes(sc)))
+    return null;
   const m = RANGE_RE.exec(t);
   const p = normalizeRepoFilePath(t).toLowerCase();
   return p

@@ -87,8 +87,8 @@ const norm = (
 const dbErrCode = (e: unknown): string | undefined => {
   if (typeof e !== "object" || e === null) return undefined;
   const { code, errno, cause } = e as Record<string, unknown>;
-  if (typeof code === "string") return code;
   if (typeof errno === "string") return errno;
+  if (typeof code === "string") return code;
   return cause && typeof cause === "object" ? dbErrCode(cause) : undefined;
 };
 
@@ -110,10 +110,8 @@ export function normalizeError(e: unknown): NormalizedError {
   if (e instanceof SyntaxError)
     return norm(400, "bad_request", "Malformed JSON request body.");
   const c = dbErrCode(e);
-  if (c === "SQLITE_CONSTRAINT_UNIQUE" || c === "23505")
-    return norm(409, "conflict", UNIQUE_MSG);
-  if (c === "SQLITE_CONSTRAINT_FOREIGNKEY" || c === "23503")
-    return norm(400, "bad_request", FK_MSG);
+  if (c === "23505") return norm(409, "conflict", UNIQUE_MSG);
+  if (c === "23503") return norm(400, "bad_request", FK_MSG);
   return norm(
     500,
     "internal_error",

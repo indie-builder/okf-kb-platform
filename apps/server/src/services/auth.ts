@@ -12,9 +12,9 @@ import {
   tooManyRequests,
   unauthorized,
 } from "./errors.js";
-import { computeEffectivePermissions, hasMinimumRole } from "./permissions.js";
+import { computeEffectivePermissions, hasMinimumRole } from "@okf-kb/shared";
 
-export { hasMinimumRole } from "./permissions.js";
+export { hasMinimumRole } from "@okf-kb/shared";
 export const DEFAULT_WORKSPACE_ID = "ws-default";
 export const DEFAULT_WORKSPACE_SLUG = "default";
 export const DEFAULT_WORKSPACE_NAME = "Default Workspace";
@@ -60,6 +60,20 @@ export interface AuthPrincipal {
   requestId?: string;
   traceId?: string;
 }
+export const workspaceSystemPrincipal = (
+  scopedWorkspaceId: string,
+  actorName: string,
+  extra?: Partial<AuthPrincipal>,
+): AuthPrincipal => ({
+  kind: "system",
+  authenticated: true,
+  actorName,
+  systemRole: "platform_admin",
+  scopedWorkspaceId,
+  scopedRole: "owner",
+  isGlobalDev: true,
+  ...extra,
+});
 export interface AuthContext extends Omit<
   AuthPrincipal,
   "kind" | "systemRole" | "scopedWorkspaceId" | "scopedRole"
@@ -232,11 +246,11 @@ export class AuthService {
       providers: [],
     };
   }
-  async seedDefaults() {
+  async seedDefaults(db: DatabaseStore) {
     const now = nowIso();
     const ts = { createdAt: now, updatedAt: now };
     const ws = DEFAULT_WORKSPACE_ID;
-    const { db, config: cfg } = this;
+    const cfg = this.config;
     const mkU = (id: string, email: string, name: string): S.User => ({
       id,
       email,

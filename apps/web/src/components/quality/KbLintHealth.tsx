@@ -51,7 +51,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
   const [expanded, setExpanded] = useState(false);
   const issueCb = useRef(p.onIssueCountChange);
   issueCb.current = p.onIssueCountChange;
-  const [report, , loading] = Q.useLoad<OkfLintReportResponse | null>(
+  const [report, , loading, failure] = Q.useLoad<OkfLintReportResponse | null>(
     p,
     null,
     async () => {
@@ -93,7 +93,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
               `${w.code}-${w.page}-${w.target ?? i}`,
               <>
                 {Q.pageLink(titleOf(w.page), () => p.onNavigateWiki(w.page))}
-                <span className="truncate font-mono text-[11px] text-slate-400">
+                <span className="truncate font-mono text-xs text-slate-400">
                   {w.page}
                 </span>
               </>,
@@ -139,14 +139,14 @@ export function KbLintHealth(p: KbLintHealthProps) {
                   key={r}
                   type="button"
                   onClick={() => p.onNavigateWiki(r)}
-                  className="cursor-pointer font-mono text-[11px] text-slate-600 hover:text-blue-600 hover:underline"
+                  className="cursor-pointer font-mono text-xs text-slate-600 hover:text-blue-600 hover:underline"
                 >
                   {titleOf(r)}
                   {i < refs.length - 1 ? "、" : ""}
                 </button>
               ))}
               {hidden > 0 && (
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-xs text-slate-400">
                   +{hidden}
                 </span>
               )}
@@ -179,6 +179,8 @@ export function KbLintHealth(p: KbLintHealthProps) {
       className={`shrink-0 text-slate-500 transition-transform ${expanded ? "rotate-90" : ""}`}
     />
   );
+
+  if (failure) return failure;
 
   return (
     <Q.QualitySectionShell

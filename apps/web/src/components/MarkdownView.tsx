@@ -1,15 +1,12 @@
-import { cjk } from "@streamdown/cjk";
-import { code } from "@streamdown/code";
-import { math } from "@streamdown/math";
-import { mermaid } from "@streamdown/mermaid";
 import { useEffect, useMemo, useRef } from "react";
 import {
   defaultComponents,
   defaultRehypePlugins,
-  Streamdown,
   type StreamdownProps,
   type StreamdownTranslations,
 } from "streamdown";
+import type { OkfSource } from "@/types";
+import MarkdownRenderer from "./MarkdownRenderer";
 import * as md from "../utils/markdown";
 
 interface MarkdownViewProps {
@@ -20,6 +17,7 @@ interface MarkdownViewProps {
   omitLeadingTitle?: string;
   omitLeadingDescription?: string;
   sourceMap?: Map<string, md.SourceDisplayInfo>;
+  sources?: OkfSource[];
   onOpenSource?: (resource: string) => void;
   onNavigateWiki?: (path: string, section?: string) => void;
 }
@@ -33,9 +31,9 @@ interface HastNode {
 }
 
 const DOC_EXACT = /^doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s]+)?$/i;
-const DOC_INLINE = /doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s`|)>,;]+)?/gi;
+const DOC_INLINE =
+  /doc:\/\/src_[a-zA-Z0-9_-]+(?:#[^\s`|)>,;]+)?|\[\^([a-z0-9_-]+)\]/gi;
 const EMPTY_MAP = new Map<string, md.SourceDisplayInfo>();
-const PLUGINS = { cjk, code, math, mermaid };
 const TRANSLATIONS: Partial<StreamdownTranslations> = Object.fromEntries(
   "close:关闭|copied:已复制|copyCode:复制代码|copyLink:复制链接|copyTable:复制表格|copyTableAsCsv:复制为 CSV|copyTableAsMarkdown:复制为 Markdown|copyTableAsTsv:复制为 TSV|downloadDiagram:下载图表|downloadFile:下载文件|downloadImage:下载图片|downloadTable:下载表格|errorMermaid:Mermaid 图表渲染失败|exitFullscreen:退出全屏|imageNotAvailable:图片加载失败|resetView:重置视图|viewFullscreen:全屏查看|zoomIn:放大|zoomOut:缩小"
     .split("|")
@@ -82,11 +80,14 @@ const docNode = (
 });
 
 const rehypeSourceRefs =
-  (map?: Map<string, md.SourceDisplayInfo>) => () => (tree: HastNode) => {
+  (map?: Map<string, md.SourceDisplayInfo>, sources?: OkfSource[]) =>
+  () =>
+  (tree: HastNode) => {
     const walk = (n: HastNode, inPre: boolean) => {
       if (!n.children?.length) return;
       const pre = inPre || (n.type === "element" && n.tagName === "pre");
-      const link = n.type === "element" && n.tagName === "a";
+      const link =
+        n.type === "element" && (n.tagName === "a" || n.tagName === "code");
       const out: HastNode[] = [];
       for (const c of n.children) {
         if (!pre && !link && c.type === "element" && c.tagName === "code") {
@@ -100,15 +101,30 @@ const rehypeSourceRefs =
           !pre &&
           !link &&
           c.type === "text" &&
-          c.value?.includes("doc://src_")
+          c.value &&
+          (c.value.includes("doc://src_") ||
+            (sources?.length && c.value.includes("[^")))
         ) {
           DOC_INLINE.lastIndex = 0;
           let last = 0;
           for (const m of c.value.matchAll(DOC_INLINE)) {
+            const ref = m[1]
+              ? (sources?.findIndex((s) => s.id === m[1]) ?? -1)
+              : -1;
+            if (m[1] && ref < 0) continue;
             const idx = m.index ?? 0;
             if (idx > last)
               out.push({ type: "text", value: c.value.slice(last, idx) });
-            out.push(docNode(m[0], map));
+            out.push(
+              ref < 0
+                ? docNode(m[0], map)
+                : {
+                    type: "element",
+                    tagName: "a",
+                    properties: { href: `#okf-source-${ref}` },
+                    children: [{ type: "text", value: `[${ref + 1}]` }],
+                  },
+            );
             last = idx + m[0].length;
           }
           if (last > 0) {
@@ -117,7 +133,7 @@ const rehypeSourceRefs =
             continue;
           }
         }
-        walk(c, pre);
+        walk(c, pre || link);
         out.push(c);
       }
       n.children = out;
@@ -168,6 +184,7 @@ export function MarkdownView({
   omitLeadingTitle,
   omitLeadingDescription,
   sourceMap,
+  sources,
   onOpenSource,
   onNavigateWiki,
 }: MarkdownViewProps) {
@@ -183,8 +200,8 @@ export function MarkdownView({
     [markdown, omitLeadingTitle, omitLeadingDescription],
   );
   const rehypePlugins = useMemo<NonNullable<StreamdownProps["rehypePlugins"]>>(
-    () => [...BASE_REHYPE, rehypeSourceRefs(sourceMap)],
-    [sourceMap],
+    () => [...BASE_REHYPE, rehypeSourceRefs(sourceMap, sources)],
+    [sourceMap, sources],
   );
 
   useEffect(() => {
@@ -213,6 +230,45 @@ export function MarkdownView({
       }) => {
         const safe = href ?? "";
         if (!md.isSafeUrl(safe)) return <span>{children}</span>;
+        const citation = /^#okf-source-(\d+)$/u.exec(safe);
+        const source = citation && sources?.[Number(citation[1])];
+        if (source) {
+          const info = md.resolveSourceReference(
+            source.resource,
+            sourceMap ?? EMPTY_MAP,
+            source.label,
+          );
+          const label = info.detail
+            ? `${info.name} · ${info.detail}`
+            : info.name;
+          const style =
+            "mx-0.5 align-super text-xs font-semibold text-[#1B5FD6] hover:underline";
+          if (info.sourceId && onOpenSource)
+            return (
+              <button
+                type="button"
+                className={style}
+                title={label}
+                aria-label={`查看原文 ${label}`}
+                onClick={() => onOpenSource(source.resource)}
+              >
+                {children}
+              </button>
+            );
+          if (/^https?:\/\//i.test(source.resource))
+            return (
+              <a
+                href={source.resource}
+                className={style}
+                title={label}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {children}
+              </a>
+            );
+          return <sup title={label}>{children}</sup>;
+        }
         if (/^doc:\/\/src_/i.test(safe)) {
           const label = docLabel(safe, sourceMap);
           return onOpenSource ? (
@@ -290,7 +346,7 @@ export function MarkdownView({
           <>{alt ?? ""}</>
         ),
     }),
-    [currentPath, onNavigateWiki, onOpenSource, sourceMap],
+    [currentPath, onNavigateWiki, onOpenSource, sourceMap, sources],
   );
 
   return (
@@ -298,9 +354,8 @@ export function MarkdownView({
       ref={ref}
       className={compact ? "md-prose md-prose-compact" : "md-prose"}
     >
-      <Streamdown
+      <MarkdownRenderer
         mode="static"
-        plugins={PLUGINS}
         rehypePlugins={rehypePlugins}
         linkSafety={{ enabled: false }}
         tableMaxHeight={0}
@@ -308,7 +363,7 @@ export function MarkdownView({
         components={components}
       >
         {prepared}
-      </Streamdown>
+      </MarkdownRenderer>
     </div>
   );
 }

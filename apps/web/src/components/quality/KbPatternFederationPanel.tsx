@@ -48,7 +48,7 @@ const splitList = (raw: string) =>
 
 export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
   const peerKbs = p.kbs.filter((k) => k.id !== p.kbId);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [tab, setTab] = useState<"share" | "pull">("share");
   const [sharePage, setSharePage] = useState("");
   const [targetKbId, setTargetKbId] = useState(NONE_TARGET);
@@ -204,8 +204,8 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
 
   return (
     <Q.QualitySectionShell
-      title="Pattern 脱敏共享 & 拉取"
-      summary="跨知识库匿名化与 DLP 审查共享可复用模式文档"
+      title="跨库共享与拉取"
+      summary="先预览脱敏结果，再选择要共享的知识库"
       toggle={[
         expanded,
         () => setExpanded((v) => !v),
@@ -229,17 +229,17 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
               <Tab.TabsList>
                 <Tab.TabsTab value="share">
                   <Send size={12} aria-hidden />
-                  脱敏共享 (Share)
+                  分享文档
                 </Tab.TabsTab>
                 <Tab.TabsTab value="pull">
                   <Download size={12} aria-hidden />
-                  拉取模式 (Pull)
+                  从其他库拉取
                 </Tab.TabsTab>
               </Tab.TabsList>
             </div>
 
             <Tab.TabsPanel value="share" className="flex flex-col gap-3.5">
-              <div className="grid gap-3 md:grid-cols-3">
+              <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 md:grid-cols-3">
                 <Field name="shareSourcePage">
                   <FieldLabel>源文档</FieldLabel>
                   {Q.filterSelect(
@@ -310,7 +310,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     {pairs.map((row) => (
                       <div
                         key={row.id}
-                        className="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
+                        className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2"
                       >
                         <Input
                           aria-label="原实体名称"
@@ -344,7 +344,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                 )}
               </div>
 
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 md:grid-cols-2">
                 <Field name="shareDenylist">
                   <FieldLabel>自定义敏感禁用词（逗号分隔，可选）</FieldLabel>
                   <Input
@@ -384,9 +384,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   ) : (
                     <ShieldCheck size={12} aria-hidden />
                   )}
-                  {busyId === "share-dry"
-                    ? "脱敏审查中..."
-                    : "Dry-Run DLP 预览"}
+                  {busyId === "share-dry" ? "脱敏审查中..." : "预览脱敏结果"}
                 </Button>
                 {p.canWritePages && (
                   <Button
@@ -434,7 +432,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         实体替换 {shareRes.replacementsApplied} 处
                       </span>
                       {shareRes.targetPath && (
-                        <code className="font-mono text-[11px] text-slate-600">
+                        <code className="font-mono text-xs text-slate-600">
                           → {shareRes.targetPath}
                         </code>
                       )}
@@ -465,17 +463,14 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         DLP 命中明细 ({shareRes.findings.length})
                       </div>
                       {shareRes.findings.map((f, i) => (
-                        <div
-                          key={`${f}-${i}`}
-                          className="font-mono text-[11px]"
-                        >
+                        <div key={`${f}-${i}`} className="font-mono text-xs">
                           {f}
                         </div>
                       ))}
                     </div>
                   )}
 
-                  <pre className="m-0 max-h-[240px] overflow-auto rounded-md border border-slate-200 bg-white p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-slate-800">
+                  <pre className="m-0 max-h-[240px] overflow-auto rounded-md border border-slate-200 bg-white p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-slate-800">
                     {shareRes.sanitizedMarkdown}
                   </pre>
                 </div>
@@ -491,7 +486,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                 </div>
               ) : (
                 <>
-                  <div className="grid gap-3 md:grid-cols-2">
+                  <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0 md:grid-cols-2">
                     <Field name="pullSourceKb">
                       <FieldLabel>源知识库</FieldLabel>
                       {Q.filterSelect(
@@ -550,7 +545,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       ) : (
                         <ShieldCheck size={12} aria-hidden />
                       )}
-                      {busyId === "pull-dry" ? "预览中..." : "Dry-Run 预览"}
+                      {busyId === "pull-dry" ? "预览中..." : "预览变更"}
                     </Button>
                     {p.canWritePages && (
                       <Button
@@ -579,7 +574,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant={pullRes.dryRun ? "accent" : "success"}>
-                          {pullRes.dryRun ? "Dry-Run 预览" : "拉取完成"}
+                          {pullRes.dryRun ? "预览变更" : "拉取完成"}
                         </Badge>
                         <span className="font-mono tabular-nums text-emerald-700">
                           {pullRes.dryRun ? "可导入" : "已导入"}{" "}
@@ -601,7 +596,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                             pullRes.dryRun ? (
                               <span
                                 key={pg}
-                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700"
+                                className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-xs text-slate-700"
                               >
                                 {pg}
                               </span>
@@ -610,7 +605,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                                 key={pg}
                                 type="button"
                                 onClick={() => p.onNavigateWiki(pg)}
-                                className="cursor-pointer rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] text-emerald-800 hover:underline"
+                                className="cursor-pointer rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-xs text-emerald-800 hover:underline"
                               >
                                 {pg}
                               </button>
@@ -627,10 +622,10 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                               key={s.page}
                               className="flex items-center justify-between gap-2"
                             >
-                              <code className="font-mono text-[11px] text-slate-800">
+                              <code className="font-mono text-xs text-slate-800">
                                 {s.page}
                               </code>
-                              <span className="text-[11px] text-slate-500">
+                              <span className="text-xs text-slate-500">
                                 {s.reason}
                               </span>
                             </div>
@@ -642,7 +637,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         <div className="flex flex-col gap-1 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-red-800">
                           <div className="font-medium">DLP 拦截文档</div>
                           {pullRes.blocked.map((b) => (
-                            <div key={b.page} className="text-[11px]">
+                            <div key={b.page} className="text-xs">
                               <code className="font-mono font-semibold">
                                 {b.page}
                               </code>

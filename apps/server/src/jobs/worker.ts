@@ -1,4 +1,5 @@
 import type { Logger } from "../lib/logger.js";
+import { tickScheduledScenarioAudits } from "../services/kb/audit-ops.js";
 import type { KbService } from "../services/kb-service.js";
 import type { SyncService } from "../services/sync-service.js";
 import type { JobQueue } from "./queue.js";
@@ -39,7 +40,7 @@ export class CompileWorker {
     }
     await this.deps.jobQueue.subscribeWorkerWakeup(() => void this.pollOnce());
     every(() => this.pollOnce(), this.deps.pollMs);
-    if (this.deps.syncService) every(() => this.tickSchedules(), 30_000);
+    every(() => this.tickSchedules(), 30_000);
     void this.pollOnce();
     this.deps.logger.info("compile_worker_started", {
       pollMs: this.deps.pollMs,
@@ -78,11 +79,22 @@ export class CompileWorker {
   }
 
   private async tickSchedules() {
-    if (!this.running || !this.deps.syncService) return;
+    if (!this.running) return;
+    if (this.deps.syncService) {
+      try {
+        await this.deps.syncService.tickScheduledSyncs();
+      } catch (e) {
+        this.deps.logger.error("sync_scheduler_tick_error", {
+          error: errMsg(e),
+        });
+      }
+    }
     try {
-      await this.deps.syncService.tickScheduledSyncs();
+      await tickScheduledScenarioAudits(this.deps.kbService);
     } catch (e) {
-      this.deps.logger.error("sync_scheduler_tick_error", { error: errMsg(e) });
+      this.deps.logger.error("scenario_audit_scheduler_tick_error", {
+        error: errMsg(e),
+      });
     }
   }
 

@@ -162,8 +162,10 @@ webhookSecret|Webhook Secret|secret|advanced|whsec_...|Shared secret used to ver
         const { data } = await get<{ truncated?: boolean; tree?: P.Dict[] }>(
           `${base}/git/trees/${enc(headSha)}?recursive=1`,
         );
+        if (!Array.isArray(data.tree))
+          throw new Error("GitHub 未返回文件清单，请检查仓库权限后重试。");
         return {
-          items: data.tree ?? [],
+          items: data.tree,
           truncated: Boolean(data.truncated),
           shaKey: "sha",
         };

@@ -6,8 +6,11 @@ import * as A from "../args.js";
 import { createKbClient, K } from "../client.js";
 const execFileAsync = promisify(execFile);
 const runGit = async (args: readonly string[]) =>
-  (await execFileAsync("git", [...args], { maxBuffer: 16 * 1024 * 1024 }))
-    .stdout;
+  (
+    await execFileAsync("git", ["-c", "core.quotePath=false", ...args], {
+      maxBuffer: 16 * 1024 * 1024,
+    })
+  ).stdout;
 export function extractDiffFlag(argv: readonly string[]) {
   const rest: string[] = [];
   let useDiff = false;
@@ -68,8 +71,8 @@ export async function collectLocalGitDiff(range?: string) {
     );
   }
 }
-const VERIFY_USAGE = `Usage: okfkb verify --diff [range] [--kb <kbId>] [--files <csv>] [--fail-on-drift] [--prompt] [--json]
-Check local git changes or modified files for claim/source drift (exits 2 with --fail-on-drift when drift is detected).`;
+const VERIFY_USAGE = `Usage: okfkb verify --diff [range] [--repository <provider://host/project[@branch]>] [--kb <kbId>] [--files <csv>] [--fail-on-drift] [--prompt] [--json]
+You can use --files without --diff. Check local git changes or modified files for claim/source drift (exits 2 with --fail-on-drift when drift is detected).`;
 const fmtEv = (uris: readonly string[]) => {
   const u = [...new Set(uris.filter(Boolean))];
   return !u.length
@@ -82,7 +85,7 @@ export async function verifyCommand(argv: readonly string[]): Promise<void> {
   const { useDiff, diffRange, rest } = extractDiffFlag(argv);
   const p = A.parseOrHelp(
     rest,
-    `files:m:f fail-on-drift:b prompt:b ${A.KB_OPT_SPEC}`,
+    `files:m:f repository:s fail-on-drift:b prompt:b ${A.KB_OPT_SPEC}`,
     VERIFY_USAGE,
   );
   if (!p) return;
@@ -102,6 +105,7 @@ export async function verifyCommand(argv: readonly string[]): Promise<void> {
       gitDiff,
       changedFiles: files.length ? files.map((path) => ({ path })) : undefined,
       includePrompt: Boolean(p.booleans.prompt),
+      repository: p.strings.repository,
     },
   );
   if (p.booleans.json) A.printJson(res);
@@ -118,6 +122,18 @@ export async function verifyCommand(argv: readonly string[]): Promise<void> {
     A.out(
       `检测到文档漂移：${res.kbName} (${res.kbId}) — ${res.totalAffectedPages} 篇受影响文档，${res.totalAffectedClaims} 条受影响依据（检查 ${res.checkedFiles.length} 个文件）\n`,
     );
+    if (res.affectedScenarios?.length)
+      A.out(
+        A.formatTable(
+          "受影响场景|业务域|负责人|关联文档",
+          res.affectedScenarios.map((s) => [
+            s.title,
+            s.domain,
+            s.owner,
+            s.affectedPages.join(", "),
+          ]),
+        ),
+      );
     A.out(
       A.formatTable(
         "文档路径|受影响依据|证据 URI|建议操作",

@@ -19,7 +19,7 @@ export const Field = ({ className, ...props }: P<typeof UiField>) => (
 export const FieldLabel = ({ className, ...props }: P<typeof UiFieldLabel>) => (
   <UiFieldLabel
     className={cn(
-      "text-[13px] font-medium text-slate-700 leading-none",
+      "text-[13px] font-medium text-[#344156] leading-snug",
       className,
     )}
     {...props}

@@ -38,7 +38,7 @@ export const AlertDialogContent = ({
 }: P<typeof UiAlertDialogContent>) => (
   <UiAlertDialogContent
     className={cn(
-      "fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-6 text-card-foreground shadow-[0_20px_50px_-12px_rgba(15,15,16,0.28)] outline-none transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
+      "fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] overflow-y-auto w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-6 text-card-foreground shadow-[0_20px_50px_-12px_rgba(15,15,16,0.28)] outline-none transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
       className,
     )}
     {...props}
@@ -60,7 +60,10 @@ export const AlertDialogDescription = ({
   ...props
 }: P<typeof UiAlertDialogDescription>) => (
   <UiAlertDialogDescription
-    className={cn("m-0 text-[13px] text-muted-foreground", className)}
+    className={cn(
+      "m-0 text-[13px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]",
+      className,
+    )}
     {...props}
   />
 );

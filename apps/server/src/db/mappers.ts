@@ -35,7 +35,7 @@ export const toSnake = (k: string) =>
 const s = (r: DbRow, k: string) => String(r[k] ?? "");
 const ns = (r: DbRow, k: string) => (r[k] == null ? null : String(r[k]));
 const n = (r: DbRow, k: string) => Number(r[k] ?? 0);
-const b = (r: DbRow, k: string) => r[k] === true || r[k] === 1;
+const b = (r: DbRow, k: string) => r[k] === true;
 const toProfile = (v: string | null): S.EffectiveQaProfile | null =>
   v === "code" || v === "docs" || v === "cross-kb" ? v : null;
 
@@ -383,7 +383,7 @@ export const mapKbProposal = (r: DbRow): S.KbProposal => {
     {
       str: "id kbId workspaceId path title summary proposedMarkdown diffText proposerKind createdAt updatedAt",
       nulStr:
-        "baseVersionHash proposerUserId proposerEmail proposerKeyId reviewerUserId reviewerEmail reviewNote appliedCommitSha reviewedAt",
+        "baseVersionHash proposerUserId proposerEmail proposerKeyId reviewerUserId reviewerEmail reviewNote appliedCommitSha candidateBranch candidateCommitSha candidateBaseSha rebasedFromSha reverifiedAt reviewedAt",
     },
     {
       status:
@@ -398,6 +398,136 @@ export const mapKbProposal = (r: DbRow): S.KbProposal => {
     },
   );
 };
+
+export const mapVerificationLedger = (r: DbRow): S.VerificationLedger => {
+  const data =
+    parseJsonValue<Partial<S.VerificationLedger>>(r.ledger_json) ?? {};
+  const st = s(r, "status");
+  const scenarioPath = ns(r, "scenario_path") ?? data.scenarioPath;
+  return {
+    id: s(r, "id"),
+    kbId: s(r, "kb_id"),
+    workspaceId: s(r, "workspace_id"),
+    taskKey: s(r, "task_key"),
+    ...(scenarioPath ? { scenarioPath } : {}),
+    ...(data.environment ? { environment: data.environment } : {}),
+    status:
+      st === "verified" || st === "blocked" || st === "gap_reported"
+        ? st
+        : "open",
+    actor: s(r, "actor"),
+    confirmedFacts: Array.isArray(data.confirmedFacts)
+      ? data.confirmedFacts
+      : [],
+    unconfirmedLeads: Array.isArray(data.unconfirmedLeads)
+      ? data.unconfirmedLeads
+      : [],
+    excludedPaths: Array.isArray(data.excludedPaths) ? data.excludedPaths : [],
+    visitedScenarios: Array.isArray(data.visitedScenarios)
+      ? data.visitedScenarios
+      : [],
+    visitedResources: Array.isArray(data.visitedResources)
+      ? data.visitedResources
+      : [],
+    contradictions: Array.isArray(data.contradictions)
+      ? data.contradictions
+      : [],
+    uncoveredScope: Array.isArray(data.uncoveredScope)
+      ? data.uncoveredScope
+      : [],
+    gapRequestIds: Array.isArray(data.gapRequestIds) ? data.gapRequestIds : [],
+    stopRecommended: Boolean(data.stopRecommended),
+    ...(data.stopReason !== undefined ? { stopReason: data.stopReason } : {}),
+    createdAt: s(r, "created_at"),
+    updatedAt: s(r, "updated_at"),
+  };
+};
+
+export const mapScenarioAudit = (r: DbRow): S.ScenarioAuditRun => {
+  const trigger = s(r, "trigger");
+  const mode = s(r, "mode");
+  const status = s(r, "status");
+  const summary = parseJsonValue<S.ScenarioAuditSummary>(r.summary_json);
+  const findings = parseJsonValue<S.ScenarioAuditFinding[]>(r.findings_json);
+  return {
+    id: s(r, "id"),
+    kbId: s(r, "kb_id"),
+    trigger: trigger === "scheduled" || trigger === "sync" ? trigger : "manual",
+    mode: mode === "full_self_audit" ? mode : "incremental",
+    status:
+      status === "findings_detected" ||
+      status === "proposed" ||
+      status === "failed"
+        ? status
+        : "clean",
+    summary: summary ?? {
+      scannedScenarios: 0,
+      scannedFiles: 0,
+      totalFindings: 0,
+      countsByKind: {},
+      createdProposalIds: [],
+      createdRequestIds: [],
+    },
+    findings: Array.isArray(findings) ? findings : [],
+    createdAt: s(r, "created_at"),
+  };
+};
+
+export const mapBenchmarkRunSummary = (r: DbRow): S.BenchmarkRunSummary => {
+  const summary =
+    parseJsonValue<Partial<S.BenchmarkRunSummary>>(r.summary_json) ?? {};
+  const parentRunId = ns(r, "parent_run_id");
+  return {
+    id: s(r, "id"),
+    kbId: s(r, "kb_id"),
+    name: s(r, "name"),
+    datasetVersion: s(r, "dataset_version"),
+    sutVersion: s(r, "sut_version"),
+    evaluatorVersion: s(r, "evaluator_version"),
+    ...(parentRunId !== null
+      ? { parentRunId }
+      : summary.parentRunId === null
+        ? { parentRunId: null }
+        : {}),
+    ...(summary.revision !== undefined ? { revision: summary.revision } : {}),
+    createdAt: s(r, "created_at"),
+    totalTasks: typeof summary.totalTasks === "number" ? summary.totalTasks : 0,
+    ...(summary.rerunTaskCount !== undefined
+      ? { rerunTaskCount: summary.rerunTaskCount }
+      : {}),
+    ...(summary.latencyMs !== undefined
+      ? { latencyMs: summary.latencyMs }
+      : {}),
+    ...(summary.scenarioVsNoKbDelta !== undefined
+      ? { scenarioVsNoKbDelta: summary.scenarioVsNoKbDelta }
+      : {}),
+    ...(summary.scenarioVsRagDelta !== undefined
+      ? { scenarioVsRagDelta: summary.scenarioVsRagDelta }
+      : {}),
+    executionMode:
+      summary.executionMode === "claude-agent-sdk"
+        ? "claude-agent-sdk"
+        : "deterministic-sim",
+    arms: Array.isArray(summary.arms) ? summary.arms : [],
+    armSummaries: Array.isArray(summary.armSummaries)
+      ? summary.armSummaries
+      : [],
+  };
+};
+
+export const mapBenchmarkRun = (r: DbRow): S.BenchmarkRun => {
+  const tasks = parseJsonValue<S.BenchmarkTaskResult[]>(r.tasks_json);
+  return {
+    ...mapBenchmarkRunSummary(r),
+    tasks: Array.isArray(tasks) ? tasks : [],
+  };
+};
+
+export const mapKnowledgeRequest = (r: DbRow): S.KnowledgeRequest =>
+  readRow(r, {
+    str: "id kbId question createdAt updatedAt",
+    nulStr: "answer sourcePage",
+  });
 
 export const mapKbFaq = (r: DbRow): S.KbFaq =>
   readRow(
@@ -436,6 +566,9 @@ export const buildWorkspaceKbAggregates = (
   claimRows: readonly DbRow[],
   latestJobRows: readonly DbRow[],
   lastCompleteRows: readonly DbRow[],
+  reviewRows: readonly DbRow[],
+  rawRows: readonly DbRow[],
+  myRequests: readonly DbRow[],
 ): Map<string, T.WorkspaceKbAggregate> => {
   const result = new Map<string, T.WorkspaceKbAggregate>();
   const ensure = (kbId: string) => {
@@ -445,6 +578,15 @@ export const buildWorkspaceKbAggregates = (
         kbId,
         sourceCount: 0,
         sourcesDigest: "empty",
+        pendingSourceCount: 0,
+        errorSourceCount: 0,
+        failedConnectionCount: 0,
+        partialConnectionCount: 0,
+        openProposalCount: 0,
+        openRequestCount: 0,
+        myRequestCount: 0,
+        myAnsweredCount: 0,
+        openFeedbackCount: 0,
         claimsPageCount: 0,
         claimsDigest: "empty",
         lastJobStatus: null,
@@ -460,10 +602,38 @@ export const buildWorkspaceKbAggregates = (
       .digest("hex")
       .slice(0, 16);
 
+  for (const r of myRequests) {
+    const agg = ensure(s(r, "kb_id"));
+    agg.myRequestCount = n(r, "total");
+    agg.myAnsweredCount = n(r, "answered");
+  }
+  for (const r of rawRows)
+    ensure(s(r, "kb_id")).sourceCount += n(r, "raw_files");
+  for (const r of latestJobRows)
+    ensure(s(r, "kb_id")).lastJobStatus = s(r, "status");
+  for (const r of lastCompleteRows)
+    ensure(s(r, "kb_id")).lastCompiledAt = ns(r, "compiled_at");
+  for (const r of reviewRows) {
+    const agg = ensure(s(r, "kb_id"));
+    agg.failedConnectionCount = n(r, "failed_connections");
+    agg.partialConnectionCount = n(r, "partial_connections");
+    agg.openProposalCount = n(r, "proposals");
+    agg.openRequestCount = n(r, "requests");
+    agg.openFeedbackCount = n(r, "feedback");
+  }
   const srcParts = new Map<string, string[]>();
   for (const r of sourceRows) {
     const kbId = s(r, "kb_id");
-    ensure(kbId).sourceCount += 1;
+    const agg = ensure(kbId);
+    agg.sourceCount += 1;
+    if (r.status === "error") agg.errorSourceCount += 1;
+    if (
+      r.status === "ready" &&
+      (!agg.lastCompiledAt ||
+        Date.parse(ns(r, "last_synced_at") ?? s(r, "updated_at")) >
+          Date.parse(agg.lastCompiledAt))
+    )
+      agg.pendingSourceCount += 1;
     const list = srcParts.get(kbId) ?? [];
     list.push(
       `${s(r, "id")}:${ns(r, "content_hash") ?? ""}:${s(r, "updated_at")}`,
@@ -484,11 +654,6 @@ export const buildWorkspaceKbAggregates = (
   for (const [kbId, parts] of clmParts)
     ensure(kbId).claimsDigest = digest(parts);
 
-  for (const r of latestJobRows)
-    ensure(s(r, "kb_id")).lastJobStatus = s(r, "status");
-  for (const r of lastCompleteRows) {
-    ensure(s(r, "kb_id")).lastCompiledAt = ns(r, "compiled_at");
-  }
   return result;
 };
 

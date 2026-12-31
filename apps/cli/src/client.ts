@@ -26,7 +26,7 @@ export const wpg = <K extends string, T extends z.ZodType>(k: K, t: T) =>
 export type HealthResponse = {
   status: string;
   runtime?: string;
-  storageMode?: string;
+  storageMode?: "postgres";
   version?: string;
 };
 export type HealthCheckStatus = S.HealthCheckStatus & {
@@ -38,7 +38,7 @@ export type HealthReadyResponse = {
   status: "ok" | "degraded";
   runtime?: string;
   role?: "all" | "api" | "worker";
-  storageMode?: "sqlite" | "postgres";
+  storageMode?: "postgres";
   version?: string;
   checks: Record<"database" | "redis" | "docreader", HealthCheckStatus> & {
     objectStore?: HealthCheckStatus;
@@ -304,6 +304,59 @@ export class OkfKbClient {
     this.p(K(id, "/patterns/share"), S.SharePatternResponseSchema, body);
   pullPatterns = (id: string, body: S.PullPatternsInput) =>
     this.p(K(id, "/patterns/pull"), S.PullPatternsResponseSchema, body);
+  packContext = (body: S.ContextPackRequest) =>
+    this.p("/api/v1/context/pack", S.ContextPackResponseSchema, body);
+  compileScenario = (id: string, body: S.ScenarioCompile = {}) =>
+    this.p(K(id, "/scenarios/compile"), S.ScenarioCompilationSchema, body);
+  rebaseProposal = (id: string, proposalId: string) =>
+    this.p(
+      K(id, `/proposals/${enc(proposalId)}/rebase`),
+      S.RebaseProposalResultSchema,
+      {},
+    );
+  getBusinessGraph = (id: string, query?: S.BusinessGraphQuery) =>
+    this.g(K(id, "/business-graph"), S.BusinessGraphResponseSchema, query);
+  analyzeImpact = (id: string, body: S.ImpactAnalysisQuery) =>
+    this.p(K(id, "/impact-analysis"), S.ImpactAnalysisResponseSchema, body);
+  runScenarioAudit = (id: string, body: S.ScenarioAuditRequest = {}) =>
+    this.p(K(id, "/scenarios/audit"), S.ScenarioAuditRunSchema, body);
+  listScenarioAudits = (id: string, query?: S.PaginationQuery) =>
+    this.g(K(id, "/scenarios/audits"), S.ScenarioAuditHistorySchema, query);
+  getScenarioAudit = (id: string, auditId: string) =>
+    this.g(
+      K(id, `/scenarios/audits/${enc(auditId)}`),
+      S.ScenarioAuditRunSchema,
+    );
+  openLedger = (id: string, body: S.OpenLedgerInput) =>
+    this.p(K(id, "/ledgers"), S.VerificationLedgerSchema, body);
+  listLedgers = (
+    id: string,
+    query?: S.PaginationQuery & {
+      taskKey?: string;
+      status?: S.VerificationLedgerStatus;
+      scenarioPath?: string;
+    },
+  ) => this.g(K(id, "/ledgers"), S.LedgerListResponseSchema, query);
+  getLedger = (id: string, ledgerId: string) =>
+    this.g(K(id, `/ledgers/${enc(ledgerId)}`), S.VerificationLedgerSchema);
+  recordLedgerEvent = (
+    id: string,
+    ledgerId: string,
+    body: S.RecordLedgerEventInput,
+  ) =>
+    this.p(
+      K(id, `/ledgers/${enc(ledgerId)}/events`),
+      S.LedgerEventResponseSchema,
+      body,
+    );
+  runBenchmark = (id: string, body: S.RunBenchmarkInput) =>
+    this.p(K(id, "/benchmarks/run"), S.BenchmarkRunSchema, body);
+  rerunBenchmark = (id: string, body: S.RerunBenchmarkInput) =>
+    this.p(K(id, "/benchmarks/rerun"), S.BenchmarkRunSchema, body);
+  listBenchmarks = (id: string, query?: S.PaginationQuery) =>
+    this.g(K(id, "/benchmarks"), S.BenchmarkHistorySchema, query);
+  getBenchmark = (id: string, runId: string) =>
+    this.g(K(id, `/benchmarks/${enc(runId)}`), S.BenchmarkRunSchema);
   getPageContent = (id: string, path: string) =>
     this.g<{
       page: S.OkfPage;

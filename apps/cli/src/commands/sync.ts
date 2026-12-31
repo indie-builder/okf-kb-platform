@@ -6,12 +6,12 @@ import { waitForCompileJob } from "./compile.js";
 const USAGE = `Usage: okfkb sync <subcommand> [options]
 Subcommands:
   plugins [--json]  |  list [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]
-  add <type> --name <name> [options]  |  update <connId> [options]  |  pause|resume|delete <connId> [--kb <kbId>] [--json]
+  add <type> --name <name> [--space-id <id> [--wiki-node <nodeToken>]...] [options]  |  update <connId> [options]  |  pause|resume|delete <connId> [--kb <kbId>] [--json]
   browse|test [<connId> | --type <type> ...] [--parent <id>] [--kb <kbId>] [--json]
   run <connId> [--kb <kbId>] [--mode incremental|full] [--wait] [--interval <ms>] [--max-wait <ms>] [--json]
   logs <connId> [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]`;
 const CONN =
-  "repo-url:s base-url:s owner:s repo:s project-id:s branch:s:b path:m:p ext:m space-id:s folder-token:s document-id:m token:s app-id:s app-secret:s access-token:s config-json:s set:m";
+  "repo-url:s base-url:s owner:s repo:s project-id:s branch:s:b path:m:p ext:m space-id:s wiki-node:m folder-token:s document-id:m token:s app-id:s app-secret:s access-token:s config-json:s set:m";
 const SMAP =
   "repo-url:repoUrl base-url:baseUrl owner:owner repo:repo project-id:projectId branch:branch space-id:spaceId folder-token:folderToken token:token app-id:appId app-secret:appSecret access-token:accessToken"
     .split(" ")
@@ -20,6 +20,7 @@ const MMAP = [
   ["path", "pathPrefixes"],
   ["ext", "includeExtensions"],
   ["document-id", "documentIds"],
+  ["wiki-node", "wikiNodeTokens"],
 ] as const;
 function buildCfg(s: Record<string, string>, ms: Record<string, string[]>) {
   const cfg: Record<string, unknown> = {};
@@ -301,6 +302,8 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
       A.outLines(
         `Sync run ${syncRun.id} [${syncRun.status}] (mode: ${syncRun.syncMode})`,
         `  Changes:     +${syncRun.itemsAdded} added, ~${syncRun.itemsUpdated} updated, -${syncRun.itemsDeleted} deleted, =${syncRun.itemsSkipped} skipped`,
+        syncRun.status === "partial" &&
+          "  Partial inventory. Local deletions and automatic compilation skipped. Run sync again to reconcile.",
         `  Drift:       ${syncRun.driftIssueCount} issue(s)`,
         `  Compile job: ${jobId ?? "(none)"}`,
         syncRun.traceId && `  Trace ID:    ${syncRun.traceId}`,
@@ -319,7 +322,8 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         );
     }
     if (b.json) A.printJson({ syncRun, compileJob: finalJob ?? null });
-    if (syncRun.status === "failed") process.exitCode = 1;
+    if (syncRun.status === "failed" || syncRun.status === "partial")
+      process.exitCode = 1;
     return;
   }
   if (sub === "logs") {

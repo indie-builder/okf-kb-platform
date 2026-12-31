@@ -28,7 +28,7 @@ type MenuSpec =
 const S = {
   close:
     "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground",
-  tag: "relative -top-[0.12em] mx-[2px] inline-flex h-[16px] min-w-[16px] cursor-pointer items-center justify-center rounded-full border-0 px-1 font-mono text-[10px] font-semibold tabular-nums leading-none transition-[background-color,color]",
+  tag: "relative -top-[0.12em] mx-[2px] inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-full border-0 px-1 font-mono text-xs font-semibold tabular-nums leading-none transition-[background-color,color]",
   card: "w-[312px] rounded-xl border-[#E5E7EB] bg-white p-3.5 shadow-[0_14px_36px_-6px_rgba(15,15,16,0.18)]",
   link: "flex w-full cursor-pointer items-center justify-between border-t border-[#F1F2F4] pt-2 text-left text-xs font-medium text-[#1B5FD6] transition-colors hover:text-[#256FE8]",
   md: "text-[15px] leading-[1.75] text-[#1A1B1E] [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h3]:font-semibold [&_h3]:tracking-[-0.015em]",
@@ -178,7 +178,7 @@ export const inspToggle = (
     {count > 0 && (
       <>
         <span className={open ? "text-[#7AAEFF]" : "text-[#D1D5DB]"}>·</span>
-        <span className="font-mono text-[11px] tabular-nums">{count}</span>
+        <span className="font-mono text-xs tabular-nums">{count}</span>
       </>
     )}
   </Button>
@@ -262,6 +262,7 @@ export function OkfInlineCitationTag(p: {
 }) {
   const st = useContext(QaCitationInspectorContext);
   const c = p.citation;
+  const isFaq = c.page.startsWith("faq/");
   const on =
     p.active ||
     (Boolean(p.messageId) &&
@@ -295,7 +296,7 @@ export function OkfInlineCitationTag(p: {
         </HoverCardTrigger>
         <IC.InlineCitationCardBody className={S.card}>
           <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#6B7280]">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#6B7280]">
               {dotSep(
                 [
                   <span key="k" className="flex min-w-0 items-center gap-1.5">
@@ -312,22 +313,28 @@ export function OkfInlineCitationTag(p: {
                 ],
                 "flex min-w-0 items-center gap-1.5",
               )}
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
+              <span className="shrink-0 font-mono text-xs tabular-nums text-[#9CA3AF]">
                 [{p.index}]
               </span>
             </div>
             <IC.InlineCitationSource
               title={c.title ?? c.page}
-              url={c.section ? `${c.page}#${c.section}` : c.page}
+              url={
+                isFaq
+                  ? "标准问答"
+                  : c.section
+                    ? `${c.page}#${c.section}`
+                    : c.page
+              }
             >
-              {c.heading && (
+              {!isFaq && c.heading && (
                 <div className="text-xs font-medium text-[#374151]">
                   § {c.heading}
                 </div>
               )}
             </IC.InlineCitationSource>
             {src && (p.profile === "code" || Boolean(repo)) && (
-              <div className="truncate rounded-md bg-[#F5F7FA] px-2 py-1 font-mono text-[11px] text-[#374151]">
+              <div className="truncate rounded-md bg-[#F5F7FA] px-2 py-1 font-mono text-xs text-[#374151]">
                 {src}
               </div>
             )}
@@ -341,7 +348,7 @@ export function OkfInlineCitationTag(p: {
               onClick={() => p.onSelect(c)}
               className={S.link}
             >
-              查看原文与 Claims
+              查看原文与依据
               <I.ArrowUpRight size={13} aria-hidden />
             </button>
           </div>
@@ -446,12 +453,14 @@ export function CitationPills(p: {
             p.onSelect(c);
           }}
         >
-          <span className="font-mono text-[11px] font-semibold tabular-nums text-[#1B5FD6]">
+          <span className="font-mono text-xs font-semibold tabular-nums text-[#1B5FD6]">
             [{c.index ?? i + 1}]
           </span>
           <span className={`truncate ${maxW}`}>
             {c.title ?? c.page}
-            {p.showSection && c.section ? ` § ${c.section}` : ""}
+            {p.showSection && c.section && !c.page.startsWith("faq/")
+              ? ` § ${c.section}`
+              : ""}
           </span>
           <TrustDot status={c.trustStatus} />
         </SR.Source>
@@ -468,7 +477,7 @@ export function CitationPills(p: {
     >
       <SR.SourcesTrigger count={p.citations.length} className={S.trig}>
         引用来源
-        <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+        <span className="font-mono text-xs tabular-nums text-[#6B7280]">
           ({p.citations.length})
         </span>
         <I.ChevronDown
@@ -487,7 +496,7 @@ export function CitationPills(p: {
         {groups
           ? groups.map((g) => (
               <div key={g.kbName} className="flex flex-col gap-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#6B7280]">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[#6B7280]">
                   <KbModeIcon mode={g.kbMode} size={11.5} />
                   {g.kbName}
                   <span className="font-mono tabular-nums text-[#9CA3AF]">

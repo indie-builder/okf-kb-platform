@@ -9,13 +9,13 @@ import {
 } from "../mcp-install.js";
 const USAGE = `Usage: okfkb mcp <subcommand> [options]
 Subcommands:
-  install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--profile <agent|read|full>] [--dry-run] [--project <path>] [--name <id>] [--server <url>] [--api-key <key>] [--json]
-  serve [--kb <kbId>] [--profile <agent|read|full>] [--server <url>] [--api-key <key>]`;
+  install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--workspace <wsId>] [--profile <agent|read|full>] [--dry-run] [--project <path>] [--name <id>] [--server <url>] [--api-key <key>] [--json]
+  serve [--kb <kbId>] [--workspace <wsId>] [--profile <agent|read|full>] [--server <url>] [--api-key <key>]`;
 export async function mcpCommand(argv: readonly string[]): Promise<void> {
   const m = A.matchSub(argv, USAGE, "mcp", {
     install:
-      "kb:s profile:s dry-run:b project:s:p name:s server:s:s api-key:s:k json:b help:b:h",
-    serve: "kb:s profile:s server:s:s api-key:s:k help:b:h",
+      "kb:s workspace:s:w profile:s dry-run:b project:s:p name:s server:s:s api-key:s:k json:b help:b:h",
+    serve: "kb:s workspace:s:w profile:s server:s:s api-key:s:k help:b:h",
   });
   if (!m) return;
   const { sub, s, b, pos } = m;
@@ -25,6 +25,7 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
     serverUrl: s.server ? normalizeServerUrl(s.server) : cfg.serverUrl,
     apiKey: s["api-key"]?.trim() || cfg.apiKey,
     kbId: s.kb?.trim() || undefined,
+    workspaceId: s.workspace?.trim() || (!s.kb ? cfg.workspaceId : undefined),
     profile,
   };
   if (sub === "serve") return runMcpStdioBridge(env);
@@ -39,6 +40,7 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
     project: s.project,
     serverName: s.name,
     kbId: env.kbId,
+    workspaceId: env.workspaceId,
     profile,
   });
   if (b.json) return A.printJson({ dryRun, ...plan });
@@ -51,6 +53,7 @@ export async function mcpCommand(argv: readonly string[]): Promise<void> {
     status,
     `  Path:     ${plan.configPath}`,
     `  Endpoint: ${plan.endpointUrl}`,
+    plan.workspaceId && "  Workspace: " + plan.workspaceId,
     plan.kbId && `  KB Scope: ${plan.kbId}`,
     plan.profile && `  Profile:  ${plan.profile}`,
     `  Format:   ${plan.format}`,

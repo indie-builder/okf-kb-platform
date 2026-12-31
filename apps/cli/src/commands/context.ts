@@ -3,13 +3,13 @@ import * as A from "../args.js";
 import { createClient } from "../client.js";
 import { packLocalOkfContext } from "../local-okf.js";
 import { collectLocalGitDiff, extractDiffFlag } from "./verify.js";
-const CONTEXT_USAGE = `Usage: okfkb context [query] [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--max-pages <n>] [--no-neighbors] [--no-provenance] [--format markdown|json] [--json]
+const CONTEXT_USAGE = `Usage: okfkb context [query] [--scenarios | --scenario <path>] [--chain <id>] [--environment <env>] [--include-shared | --no-shared] [--expand-dependencies] [--local <dir>] [--kb <kbId>] [--workspace <wsId>] [--repository <provider://host/project[@branch]>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--max-pages <n>] [--trust all|current|reviewed] [--no-neighbors] [--no-provenance] [--format markdown|json] [--json]
 Pack token-budgeted OKF context Markdown to stdout (summary to stderr; supports offline --local <dir>).`;
 export async function contextCommand(argv: readonly string[]): Promise<void> {
   const { useDiff, diffRange, rest } = extractDiffFlag(argv);
   const p = A.parseOrHelp(
     rest,
-    "local:s kb:m workspace:s:w files:m:f max-tokens:s max-pages:s no-neighbors:b no-provenance:b format:s json:b help:b:h",
+    "scenarios:b scenario:s chain:s include-shared:b no-shared:b expand-dependencies:b environment:s repository:s local:s kb:m workspace:s:w files:m:f max-tokens:s max-pages:s trust:s no-neighbors:b no-provenance:b format:s json:b help:b:h",
     CONTEXT_USAGE,
   );
   if (!p) return;
@@ -38,28 +38,53 @@ export async function contextCommand(argv: readonly string[]): Promise<void> {
     0,
     100,
   );
-  if (!query && !activeFiles.length && !gitDiff)
+  const scenario = p.strings.scenario?.trim();
+  const scenariosOnly = Boolean(p.booleans.scenarios);
+  if (scenario && scenariosOnly)
+    throw new A.CliError("Use --scenarios or --scenario, not both.");
+  if (p.booleans["include-shared"] && p.booleans["no-shared"])
+    throw new A.CliError("Use --include-shared or --no-shared, not both.");
+  if (!scenario && !scenariosOnly && !query && !activeFiles.length && !gitDiff)
     throw new A.CliError(
       useDiff
         ? `No changes found in git diff${diffRange ? ` (${diffRange})` : ""}, and no query or --files provided.`
         : `Provide a [query], --files <csv>, or --diff [range].\n\n${CONTEXT_USAGE}`,
     );
+  const includeShared = p.booleans["no-shared"]
+    ? false
+    : "include-shared" in p.booleans
+      ? p.booleans["include-shared"]
+      : undefined;
+  const expandDependencies =
+    "expand-dependencies" in p.booleans
+      ? p.booleans["expand-dependencies"]
+      : undefined;
   const common = {
+    trust: A.parseOptEnum(p.strings.trust, S.KB_SEARCH_TRUST, "--trust"),
     query: query || undefined,
+    scenario,
+    scenariosOnly,
+    repository: p.strings.repository,
     activeFiles: activeFiles.length ? activeFiles : undefined,
     gitDiff: gitDiff ? gitDiff.slice(0, 200_000) : undefined,
     maxTokens,
     includeProvenance: !p.booleans["no-provenance"],
+    chain: p.strings.chain?.trim() || undefined,
+    includeShared,
+    expandDependencies,
+    environment: p.strings.environment?.trim() || undefined,
+  };
+  const localOpts = {
+    ...common,
+    rootKbId: (p.multiStrings.kb ?? []).flatMap(A.splitCsv)[0],
+    maxPages,
+    includeNeighbors: !p.booleans["no-neighbors"],
   };
   const res = localDir
-    ? await packLocalOkfContext(localDir, {
-        ...common,
-        maxPages,
-        includeNeighbors: !p.booleans["no-neighbors"],
-      })
+    ? await packLocalOkfContext(localDir, localOpts)
     : await (async () => {
         const { config, client } = await createClient();
-        return client.p("/api/v1/context/pack", S.ContextPackResponseSchema, {
+        return client.packContext({
           ...A.resolveKbScope(p, config, true),
           ...common,
           includeGraphNeighbors: !p.booleans["no-neighbors"],

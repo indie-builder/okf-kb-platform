@@ -1,3 +1,4 @@
+import { createTestDatabase } from "./test-postgres.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -26,7 +27,7 @@ const ZH =
     "|",
   );
 const BASE_ENV = Object.fromEntries(
-  "STORAGE_MODE=sqlite SERVER_ROLE=all LOG_LEVEL=error METRICS_LOG_INTERVAL_MS=0 RATE_LIMIT_RPM=100000 AUTH_REQUIRED=false DOCREADER_URL= REDIS_URL= OPENAI_API_KEY= ANTHROPIC_API_KEY="
+  "SERVER_ROLE=all LOG_LEVEL=error METRICS_LOG_INTERVAL_MS=0 RATE_LIMIT_RPM=100000 AUTH_REQUIRED=false DOCREADER_URL= REDIS_URL= OPENAI_API_KEY= ANTHROPIC_API_KEY="
     .split(" ")
     .map((kv) => kv.split("=")),
 );
@@ -55,6 +56,7 @@ async function startServer(dataDir: string) {
     ...BASE_ENV,
     PORT: String(port),
     DATA_DIR: dataDir,
+    DATABASE_URL: database.url,
     DEV_API_KEY: KEY,
   };
   const proc = Bun.spawn(["bun", "run", "apps/server/src/index.ts"], {
@@ -124,7 +126,7 @@ function buildPage(i: number) {
   const pRef = `../${CATS[pIdx % CATS.length]![0]}/concept-${pad(pIdx)}.md`;
   return {
     path: `${dir}/concept-${id}.md`,
-    content: `---\ntype: ${type}\ntitle: "${en} #${id}"\ndescription: "${en} (${zh}) module ${id} architecture and operational reference."\nstatus: stable\ntags:\n  - ${dir}\n  - module-${i % 12}\n  - performance\nsources:\n  - id: okf-source-bench-${id}\n    resource: repo://src/${dir}/module-${id}.ts\nverified:\n  - by: okf-kb/0.1.0\n    at: "2026-12-27T00:00:00Z"\n---\n\n# ${en} #${id}\n\nOverview of ${en} (${cn} · ${zh}) for node ${id}.\n\n## Overview\n\nComponent ${id} implements ${en.toLowerCase()} with deterministic quorum checkpoints, distributed consensus replication architecture, and low-latency state snapshots.\n核心模块 ${id} 负责${zh}，在多节点部署下保持强一致与毫秒级读取响应。\n\n## Architecture\n\nIntegrates directly with [Concept ${pad(nIdx)}](${nRef}) and depends on [Concept ${pad(pIdx)}](${pRef}).\nUses versioned cache keys bound to Git HEAD SHA so warm reads bypass repeated disk I/O and AST parsing while invalidating automatically on commit.\n\n## Performance Characteristics\n\nBenchmark profile ${id}: WAL + mmap SQLite indexing, Chinese trigram FTS5 matching for 分布式缓存一致性哈希 queries, and incremental SHA-256 section hashing.\n\n## Operational Checklist\n\nMonitor p50/p95 latency budgets for module ${id}, verify ETag 304 hit ratio, and track Grounded Claims freshness across repo://src/${dir}/module-${id}.ts.\n`,
+    content: `---\ntype: ${type}\ntitle: "${en} #${id}"\ndescription: "${en} (${zh}) module ${id} architecture and operational reference."\nstatus: stable\ntags:\n  - ${dir}\n  - module-${i % 12}\n  - performance\nsources:\n  - id: okf-source-bench-${id}\n    resource: repo://src/${dir}/module-${id}.ts\nverified:\n  - by: okf-kb/0.1.0\n    at: "2026-12-27T00:00:00Z"\n---\n\n# ${en} #${id}\n\nOverview of ${en} (${cn} · ${zh}) for node ${id}.\n\n## Overview\n\nComponent ${id} implements ${en.toLowerCase()} with deterministic quorum checkpoints, distributed consensus replication architecture, and low-latency state snapshots.\n核心模块 ${id} 负责${zh}，在多节点部署下保持强一致与毫秒级读取响应。\n\n## Architecture\n\nIntegrates directly with [Concept ${pad(nIdx)}](${nRef}) and depends on [Concept ${pad(pIdx)}](${pRef}).\nUses versioned cache keys bound to Git HEAD SHA so warm reads bypass repeated disk I/O and AST parsing while invalidating automatically on commit.\n\n## Performance Characteristics\n\nBenchmark profile ${id}: PostgreSQL full-text indexing, Chinese substring matching for 分布式缓存一致性哈希 queries, and incremental SHA-256 section hashing.\n\n## Operational Checklist\n\nMonitor p50/p95 latency budgets for module ${id}, verify ETag 304 hit ratio, and track Grounded Claims freshness across repo://src/${dir}/module-${id}.ts.\n`,
   };
 }
 
@@ -173,6 +175,7 @@ function table(rows: Row[]): string {
   return [sep, ln(h), sep, ...m.map(ln), sep].join("\n");
 }
 
+const database = await createTestDatabase();
 const dataDir = await mkdtemp(path.join(os.tmpdir(), "okf-kb-bench-"));
 let srv: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
@@ -279,10 +282,10 @@ try {
     "GET /graph (ETag 304)",
   );
   await srch(
-    "POST /search (EN FTS5 -> cache)",
+    "POST /search (EN PostgreSQL -> cache)",
     "distributed consensus replication architecture",
   );
-  await srch("POST /search (ZH Trigram -> cache)", "分布式缓存一致性哈希");
+  await srch("POST /search (ZH PostgreSQL -> cache)", "分布式缓存一致性哈希");
   await run("POST /read (H2 + provenance)", "/api/v1/read", chkRead, {
     kbId,
     page: "architecture/concept-001.md",
@@ -295,5 +298,6 @@ try {
   );
 } finally {
   if (srv) await srv.stop().catch(() => undefined);
+  await database.drop();
   await rm(dataDir, { recursive: true, force: true });
 }

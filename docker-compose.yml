@@ -1,15 +1,15 @@
 services:
   postgres:
-    image: paradedb/paradedb:latest
+    image: ${POSTGRES_IMAGE:-postgres:18.7-alpine}
     environment:
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_USER: ${POSTGRES_USER:-okf}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-okf}
       POSTGRES_DB: ${POSTGRES_DB:-okf_kb}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
     healthcheck:
       test:
         [
@@ -78,8 +78,8 @@ services:
       NODE_ENV: production
       PORT: "3100"
       SERVER_ROLE: ${SERVER_ROLE:-all}
-      STORAGE_MODE: ${STORAGE_MODE:-postgres}
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-okf}:${POSTGRES_PASSWORD:-okf}@postgres:5432/${POSTGRES_DB:-okf_kb}}
+      DB_POOL_MAX: ${DB_POOL_MAX:-20}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       DOCREADER_URL: ${DOCREADER_URL:-http://docreader:8090}
       DOCREADER_AUTH_TOKEN: ${DOCREADER_AUTH_TOKEN:-}
@@ -98,6 +98,7 @@ services:
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       API_KEY_SECRET: ${API_KEY_SECRET:-change-me-in-production}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-}
     volumes:
       - kb_data:/data
     depends_on:

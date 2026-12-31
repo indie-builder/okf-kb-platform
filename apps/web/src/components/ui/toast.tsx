@@ -23,34 +23,34 @@ export function Toaster() {
   return (
     <ToastRegion
       toaster={appToaster}
-      aria-label="Notifications"
-      className="fixed right-5 bottom-5 z-60 flex w-full max-w-sm flex-col gap-2 outline-none"
+      aria-label="操作提示"
+      className="fixed right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-60 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2 outline-none max-[520px]:right-4"
     >
       {() => (
-        <Toast className="flex items-start justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] font-medium shadow-[0_14px_34px_-6px_rgba(15,15,16,0.28)] transition-[opacity,transform] duration-150 data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:opacity-0 data-[type=error]:border-[#fecdca] data-[type=error]:bg-[#b42318] data-[type=error]:text-white data-[type=info]:border-[#303032] data-[type=info]:bg-[#0F0F10] data-[type=info]:text-white data-[type=success]:border-[#9be8ba] data-[type=success]:bg-[#007A33] data-[type=success]:text-white data-[type=warning]:border-[#fcd99b] data-[type=warning]:bg-[#9A4A00] data-[type=warning]:text-white">
+        <Toast className="flex items-start justify-between gap-3 rounded-xl bg-[#181D26] px-4 py-3 text-[13px] font-medium text-white shadow-[0_8px_30px_-6px_rgba(15,23,42,0.25)] transition-[opacity,transform] duration-150 data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:opacity-0">
           <div className="flex min-w-0 items-start gap-2">
             <CheckCircle2
               size={15}
               data-show="success"
-              className="mt-0.5 shrink-0 text-[#00C352]"
+              className="mt-0.5 shrink-0 text-[#70E5A4]"
               aria-hidden="true"
             />
             <Info
               size={15}
               data-show="info"
-              className="mt-0.5 shrink-0 text-[#3782FF]"
+              className="mt-0.5 shrink-0 text-[#94BDFF]"
               aria-hidden="true"
             />
             <AlertTriangle
               size={15}
               data-show="warning"
-              className="mt-0.5 shrink-0"
+              className="mt-0.5 shrink-0 text-[#FFCB68]"
               aria-hidden="true"
             />
             <OctagonX
               size={15}
               data-show="error"
-              className="mt-0.5 shrink-0"
+              className="mt-0.5 shrink-0 text-[#FFA8A2]"
               aria-hidden="true"
             />
             <div className="min-w-0">
@@ -59,8 +59,8 @@ export function Toaster() {
             </div>
           </div>
           <ToastClose
-            aria-label="Dismiss notification"
-            className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded opacity-80 hover:opacity-100"
+            aria-label="关闭提示"
+            className="-my-1 -mr-1.5 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-white/75 hover:bg-white/10 hover:text-white"
           >
             <X size={13} aria-hidden="true" />
           </ToastClose>

@@ -180,13 +180,13 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
 
   const handleStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!plugin) return;
+    if (!plugin || s.busy) return;
     const miss = step1F.find((f) => reqSet.has(f.key) && !v(f.key));
     if (miss) return patch({ err: `请填写 ${miss.label}` });
     const cfg: ExternalSyncConfigInput =
       isGit || isFeishu
         ? Object.fromEntries(
-            step1F
+            (isFeishu ? [...step1F, ...pick(["baseUrl"])] : step1F)
               .map((f) => [f.key, v(f.key)])
               .filter(([, val]) => Boolean(val)),
           )
@@ -224,7 +224,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
             pathPrefixes: H.asStringList(d.pathPrefixes).join("\n"),
           },
           name: s.name.trim() || label,
-          summary: [label, res.message || `默认分支 ${br}`],
+          summary: [label, `分支 ${br}`],
           items: [],
           bOpen: false,
           step: 2,
@@ -260,8 +260,8 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
           q: "",
           bOpen: items.length > 0,
           summary: [
-            res.message || `已验证 ${plugin.name}`,
-            `发现 ${items.length} 项`,
+            `${H.getLocalizedPluginMeta(plugin).title}已连接`,
+            `可选 ${items.length} 个${isFeishu ? "知识空间" : "仓库"}`,
           ],
           step: 2,
         });
@@ -278,11 +278,20 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
     if (!plugin) return;
     patch({ busy: "dir", err: null, bOpen: true });
     void api
-      .browseSyncResources(p.config, p.kb.id, {
-        type: plugin.id,
-        config: H.serializeConfigFields(plugin, s.vals, p.editingConn !== null),
-        ...(parentId && { parentId }),
-      })
+      .browseSyncResources(
+        p.config,
+        p.kb.id,
+        {
+          type: plugin.id,
+          config: H.serializeConfigFields(
+            plugin,
+            s.vals,
+            p.editingConn !== null,
+          ),
+          ...(parentId && { parentId }),
+        },
+        p.editingConn?.id,
+      )
       .then(({ items }) =>
         setS((prev) => ({
           ...prev,
@@ -325,9 +334,12 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
       return patch({
         err: null,
         name: item.name,
-        vals: { ...s.vals, spaceId: item.id },
+        vals: { ...s.vals, spaceId: item.id, wikiNodeTokens: "" },
+        bOpen: false,
+        q: "",
       });
-    if (isFeishu)
+    if (isFeishu && v("spaceId")) toggleListVal("wikiNodeTokens", item.id);
+    else if (isFeishu)
       item.kind === "folder"
         ? setVal("folderToken", v("folderToken") === item.id ? "" : item.id)
         : item.kind === "doc" && toggleListVal("documentIds", item.id);
@@ -338,7 +350,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
   };
 
   const persist = async (runNow: boolean) => {
-    if (!plugin) return;
+    if (!plugin || s.busy) return;
     patch({ err: null });
     const [owner, repo, proj] = [v("owner"), v("repo"), v("projectId")];
     const bad = [
@@ -398,7 +410,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
       );
       p.onSaved(created, !p.editingConn && runNow);
     } catch (e) {
-      p.onNotify(H.errMessage(e, "保存失败"), "error");
+      patch({ err: H.errMessage(e, "保存失败，请检查凭据和同步范围。") });
     } finally {
       patch({ busy: "" });
     }
@@ -434,14 +446,34 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
       >
         {(isGit || isFeishu) &&
           H.seg("认证方式", s.auth, isFeishu ? FS_AUTH : GIT_AUTH, (auth) =>
-            patch({ auth, err: null }),
+            patch({
+              auth,
+              err: null,
+              vals: {
+                ...s.vals,
+                ...(isFeishu
+                  ? auth === "app"
+                    ? { accessToken: "" }
+                    : { appId: "", appSecret: "" }
+                  : auth === "token"
+                    ? { repoUrl: "" }
+                    : {}),
+              },
+            }),
           )}
         <div className={isFeishu && s.auth === "app" ? G2 : "space-y-3"}>
           {step1F.map((f) =>
             rf(f, isGit || isFeishu ? reqSet.has(f.key) : undefined),
           )}
         </div>
-        {s.err && H.errBox(s.err)}
+        {isFeishu && (
+          <details className="text-xs">
+            <summary className="cursor-pointer font-medium text-gray-600">
+              自定义服务地址
+            </summary>
+            <div className="mt-3">{pick(["baseUrl"]).map((f) => rf(f))}</div>
+          </details>
+        )}
       </form>
     );
   } else if (plugin) {
@@ -458,31 +490,30 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
     const showScope =
       (!isGit && !isFeishu) ||
       p.editingConn !== null ||
-      (!s.items.length && !s.summary);
+      (!s.items.length && (isFeishu || !s.summary));
     const inlineF = [
       ...(showScope ? scopeF : []),
-      ...(s.skip
-        ? fields.filter((f) => f.type === "secret" || f.group === "auth")
-        : []),
+      ...(s.skip ? step1F.filter((f) => f.group === "auth") : []),
     ];
     const extraAdv = [
       ...(p.editingConn
         ? fields.filter((f) => f.type === "secret" && f.group !== "advanced")
         : []),
-      ...fields.filter(
-        (f) => f.group === "advanced" && !(isGit && f.key === "pathPrefixes"),
-      ),
-      ...(isFeishu ? pick(["folderToken", "documentIds"]) : []),
+      ...fields.filter((f) => f.group === "advanced"),
+      ...(isFeishu
+        ? pick(["wikiNodeTokens", "folderToken", "documentIds"])
+        : []),
     ];
+    const wikiNodes = vl("wikiNodeTokens");
     const selList = isFeishu
-      ? [...(fFolder ? [fFolder] : []), ...fDocs]
+      ? [...wikiNodes, ...(fFolder ? [fFolder] : []), ...fDocs]
       : prefixes;
-    const rmSel = (x: string) =>
-      isFeishu
-        ? x === fFolder
-          ? setVal("folderToken", "")
-          : toggleListVal("documentIds", x)
-        : toggleListVal("pathPrefixes", x);
+    const rmSel = (x: string) => {
+      if (!isFeishu) toggleListVal("pathPrefixes", x);
+      else if (wikiNodes.includes(x)) toggleListVal("wikiNodeTokens", x);
+      else if (x === fFolder) setVal("folderToken", "");
+      else toggleListVal("documentIds", x);
+    };
     const q = s.q.trim().toLowerCase();
     const visible = (
       q
@@ -499,7 +530,8 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
           : i.kind === "space"
             ? v("spaceId") === i.id
             : isFeishu
-              ? (i.kind === "folder" && fFolder === i.id) ||
+              ? wikiNodes.includes(i.id) ||
+                (i.kind === "folder" && fFolder === i.id) ||
                 (i.kind === "doc" && fDocs.includes(i.id))
               : prefixes.includes((i.path || i.name).replace(/^\/+|\/+$/g, ""));
 
@@ -545,7 +577,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
             "连接名称",
             <Input
               value={s.name}
-              onValueChange={(name) => patch({ name })}
+              onValueChange={(name) => patch({ name, err: null })}
               placeholder={`例如：${plugin.name} 核心文档`}
               required
             />,
@@ -567,14 +599,20 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
           <div className="space-y-2 border-t border-gray-200/80 pt-3.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="font-medium text-gray-950">同步范围：</span>
+                <span className="font-medium text-gray-950">同步范围</span>
+                {isFeishu && v("spaceId") && (
+                  <span className="text-gray-700">
+                    {v("spaceId")} ·{" "}
+                    {wikiNodes.length ? "选中节点及子页面" : "整个知识空间"}
+                  </span>
+                )}
                 {selList.length ? (
                   selList.map((x) => (
                     <span
                       key={x}
-                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] text-blue-600"
+                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-xs text-blue-600"
                     >
-                      {x}
+                      {s.items.find((item) => item.id === x)?.name ?? x}
                       <button
                         type="button"
                         className="cursor-pointer p-0.5"
@@ -587,7 +625,9 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                   ))
                 ) : (
                   <span className="text-gray-500">
-                    {isFeishu ? "整个知识空间" : "整个仓库"}
+                    {isFeishu
+                      ? !v("spaceId") && "请选择知识空间或指定文档"
+                      : "整个仓库"}
                   </span>
                 )}
               </div>
@@ -605,6 +645,11 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                   s.busy === "dir",
                 )}
             </div>
+            {s.bOpen && !s.items.length && s.busy !== "dir" && (
+              <p className="text-gray-600">
+                没有可浏览的内容，请核对连接权限和同步范围。
+              </p>
+            )}
             {s.bOpen && s.items.length > 0 && (
               <div className="space-y-2 rounded-xl border border-gray-200 bg-white p-3">
                 {s.trail.length > 0 && (
@@ -638,8 +683,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                   {visible.map((item) => {
                     const [on, canOpen] = [
                       picked(item),
-                      (item.kind === "space" || item.kind === "folder") &&
-                        plugin.capabilities.browse,
+                      item.kind === "folder" && plugin.capabilities.browse,
                     ];
                     return (
                       <div
@@ -647,7 +691,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                         className="flex items-center justify-between gap-2 py-2"
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">
+                          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600">
                             {H.RESOURCE_KIND_LABELS[item.kind] ?? item.kind}
                           </span>
                           <span
@@ -729,8 +773,18 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
             {H.sw("同步后自动触发 OKF 编译整理", s.auto, (auto) =>
               patch({ auto }),
             )}
-            {plugin.capabilities.deletions &&
-              H.sw("同步删除远端已移除的资料", s.del, (del) => patch({ del }))}
+            {plugin.capabilities.deletions && (
+              <div className="space-y-1.5">
+                {H.sw("同步删除远端已移除的资料", s.del, (del) =>
+                  patch({ del }),
+                )}
+                <p className="text-xs leading-relaxed text-[#607087]">
+                  {s.del
+                    ? "远端确认删除后，会移除本连接的对应原文。清单不完整时保留原文，已编译文档需复核。"
+                    : "远端删除资料后，平台保留已同步的原文。"}
+                </p>
+              </div>
+            )}
             {extraAdv.length > 0 && (
               <>
                 <Separator />
@@ -739,7 +793,6 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
             )}
           </div>
         </details>
-        {s.err && H.errBox(s.err)}
       </form>
     );
   }
@@ -760,19 +813,26 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
   const title = p.editingConn
     ? `编辑 · ${plugin?.name ?? p.editingConn.type}`
     : plugin
-      ? `接入 ${plugin.name}（${s.step}/2）`
+      ? `接入${H.getLocalizedPluginMeta(plugin).title}（${s.step}/2）`
       : "选择同步平台";
   const desc = p.editingConn
-    ? "调整范围或策略；凭据留空保持不变。"
+    ? "凭据留空时会继续使用已保存的凭据。"
     : plugin
-      ? "凭据加密托管，2 步完成接入。"
+      ? isStep1
+        ? `为「${p.kb.name}」验证访问权限。凭据加密保存。`
+        : `选择同步到「${p.kb.name}」的内容和更新方式。`
       : "选择外部平台配置自动同步。";
 
   return (
-    <Sh.Sheet open={p.open} onOpenChange={p.onOpenChange}>
+    <Sh.Sheet
+      open={p.open}
+      onOpenChange={(open) => {
+        if (!saving) p.onOpenChange(open);
+      }}
+    >
       <Sh.SheetContent
         side="right"
-        className="w-[min(640px,96vw)] gap-0 border-l border-gray-200 bg-white p-0 sm:max-w-[640px]"
+        className="w-[min(640px,100vw)] gap-0 border-l border-gray-200 bg-white p-0 sm:max-w-[640px]"
       >
         <div className="min-h-[52px] shrink-0 border-b border-gray-200 px-6 py-3 pr-12">
           <Sh.SheetTitle className="truncate text-[15px] font-semibold text-gray-950">
@@ -783,10 +843,18 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
           </Sh.SheetDescription>
         </div>
         <ScrollArea className="min-h-0 flex-1 bg-white">
-          <div className="px-6 py-5">{body}</div>
+          <div className="px-6 py-5 max-[520px]:px-4">{body}</div>
         </ScrollArea>
+        {s.err && (
+          <div
+            className="max-h-[25dvh] overflow-auto border-t border-red-200 bg-red-50 px-4 py-3 text-[13px] leading-relaxed text-[#B42318] [overflow-wrap:anywhere]"
+            role="alert"
+          >
+            {s.err}
+          </div>
+        )}
         {plugin && (s.step > 0 || p.editingConn !== null) && (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-gray-50 px-6 py-3">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-gray-50 px-6 py-3 max-[520px]:px-4">
             {isStep1 ? (
               <div className="flex items-center gap-2">
                 {!p.initialPlugin &&
@@ -794,32 +862,39 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                 <button
                   type="button"
                   className="cursor-pointer text-xs text-gray-500 hover:text-gray-950"
+                  disabled={!!s.busy}
                   onClick={() => patch({ err: null, skip: true, step: 2 })}
                 >
                   跳过校验，直接配置
                 </button>
               </div>
             ) : !p.editingConn ? (
-              fbtn("上一步", () => patch({ err: null, step: 1 }), "ghost")
+              fbtn(
+                "上一步",
+                () => patch({ err: null, step: 1 }),
+                "ghost",
+                undefined,
+                Boolean(s.busy),
+              )
             ) : (
               <span />
             )}
-            <div className="flex items-center gap-2">
+            <div className="ml-auto flex items-center gap-2">
               {isStep1 || p.editingConn
-                ? fbtn("取消", close, "ghost")
+                ? fbtn("取消", close, "ghost", undefined, saving)
                 : fbtn(
                     s.busy === "save" ? "保存中..." : "仅保存",
                     () => void persist(false),
                     "outline",
                     undefined,
-                    saving,
+                    Boolean(s.busy),
                   )}
               {fbtn(
                 pri,
                 undefined,
                 "default",
                 isStep1 ? "sync-wizard-step1-form" : "sync-wizard-step2-form",
-                isStep1 ? s.busy === "s1" : saving,
+                Boolean(s.busy),
               )}
             </div>
           </div>

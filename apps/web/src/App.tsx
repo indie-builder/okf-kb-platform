@@ -7,32 +7,38 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import * as api from "@/api";
-import { BrandEmblem } from "@/components/BrandEmblem";
+import { BrandEmblem, LibraryMark } from "@/components/BrandEmblem";
 import { ConnectionPopover } from "@/components/ConnectionPopover";
+import { WorkspaceFinder } from "@/components/WorkspaceFinder";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import {
-  MobileNavProvider,
+  PageNavProvider,
   PageHeader,
+  PageLoading,
+  PageState,
   PageShell,
 } from "@/components/layout/PageShell";
+import * as AD from "@/components/ui/alert-dialog";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import * as C from "@/components/ui/command";
 import * as D from "@/components/ui/dialog";
 import * as DM from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import * as P from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import * as Sel from "@/components/ui/select";
 import * as Sh from "@/components/ui/sheet";
-import { Skeleton } from "@/components/ui/skeleton";
 import { notifyToast, Toaster } from "@/components/ui/toast";
 import * as Tip from "@/components/ui/tooltip";
 import { AuthProvider, useAuth, usePermissions } from "@/lib/auth-context";
 import * as R from "@/lib/router";
+import { UnsavedContext } from "@/lib/unsaved";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 import * as Auth from "@/views/AuthViews";
@@ -50,6 +56,11 @@ const KnowledgeBaseDetailView = lazy(() =>
     default: m.KnowledgeBaseDetailView,
   })),
 );
+const KbIntegrationsView = lazy(() =>
+  import("@/views/KbIntegrationsView").then((m) => ({
+    default: m.KbIntegrationsView,
+  })),
+);
 const KnowledgeBaseListView = lazy(() =>
   import("@/views/KnowledgeBaseListView").then((m) => ({
     default: m.KnowledgeBaseListView,
@@ -60,6 +71,7 @@ const ProjectGovernanceView = lazy(() =>
     default: m.ProjectGovernanceView,
   })),
 );
+const PlatformUsersView = lazy(() => import("@/views/PlatformUsersView"));
 const SystemMonitorView = lazy(() =>
   import("@/views/SystemMonitorView").then((m) => ({
     default: m.SystemMonitorView,
@@ -87,12 +99,17 @@ const LANGS = [
   { value: "ja", label: "日本語" },
   { value: "ko", label: "한국어" },
 ];
-const PROJ_PRESETS = ["支付核心研发", "产品文档中心", "基础架构平台"];
-const KB_PRESETS: Array<[string, T.KnowledgeBaseMode, string]> = [
-  ["研发架构与源码", "hybrid", "研发架构与源码库"],
-  ["产品与业务文档", "docs", "产品与业务文档库"],
-  ["核心代码仓库", "code", "核心代码知识库"],
-];
+const CONTENT_START = [
+  ["sync", L.Plug, "连接远端知识库", "从飞书、GitLab 等平台同步"],
+  ["sources", L.Upload, "添加原始资料", "上传文件、抓取网页或粘贴 Markdown"],
+  [
+    "exchange",
+    L.FolderOpen,
+    "导入已有知识包",
+    "从 Markdown 目录或 OKF 备份开始",
+  ],
+  ["wiki", L.FilePenLine, "手写文档", "在空库中创建第一篇文档"],
+] as const;
 const ACTIVE_JOBS = new Set<T.CompileJobStatus>([
   "pending",
   "planning",
@@ -101,13 +118,11 @@ const ACTIVE_JOBS = new Set<T.CompileJobStatus>([
 ]);
 
 const TRIG =
-  "group cursor-pointer outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#1C1C1D] hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#1C1C1D] data-open:text-white";
+  "group cursor-pointer outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-sidebar-hover hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-sidebar-hover data-open:text-white";
 const SUB =
-  "text-white/60 transition-colors group-hover:text-white/80 group-data-[open]:text-white/80";
-const MACT =
-  "bg-[#E6F0FF]/70 font-medium text-[#1B5FD6] data-highlighted:bg-[#E6F0FF] data-highlighted:text-[#1B5FD6]";
+  "text-[#A8B8CD] transition-colors group-hover:text-white/80 group-data-[open]:text-white/80";
 const RAIL =
-  "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white";
+  "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-sidebar-hover hover:text-white";
 
 type Icon = ComponentType<{
   size?: number;
@@ -119,8 +134,8 @@ type NavItem = {
   label: string;
   Icon: Icon;
   active: boolean;
-  drill?: boolean;
   badge?: ReactNode;
+  pending?: number;
   dot?: "blue" | "amber";
   onClick: () => void;
 };
@@ -128,24 +143,25 @@ type Modal = {
   kind: "project" | "kb" | null;
   name: string;
   desc: string;
-  showDesc: boolean;
+  start: (typeof CONTENT_START)[number][0];
   mode: T.KnowledgeBaseMode;
   lang: string;
   busy: boolean;
+  error?: string;
 };
-const EMPTY_META = {
-  pageCount: 0,
-  sourceCount: 0,
-  driftCount: 0,
+const EMPTY_META: T.KbActivity = {
+  hasSources: false,
+  qualityCount: 0,
+  openRequestCount: 0,
   openFeedbackCount: 0,
   openProposalCount: 0,
-  hasActiveJob: false,
+  activeJobId: null,
 };
 const INIT_MODAL: Modal = {
   kind: null,
   name: "",
   desc: "",
-  showDesc: false,
+  start: "sync",
   mode: "hybrid",
   lang: "zh-CN",
   busy: false,
@@ -154,6 +170,91 @@ const INIT_MODAL: Modal = {
 const ico = (I: Icon, size = 14, className?: string) => (
   <I size={size} className={className} aria-hidden="true" />
 );
+function ScopePicker(p: {
+  trigger: ReactNode;
+  compact: boolean;
+  kind: "知识库" | "工作区";
+  heading: string;
+  items: {
+    id: string;
+    label: string;
+    lead?: ReactNode;
+    category?: string;
+    role?: T.RbacRole;
+    active: boolean;
+    onSelect: () => void;
+  }[];
+  onCreate?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <P.Popover open={open} onOpenChange={setOpen}>
+      {p.trigger}
+      <P.PopoverContent
+        align="start"
+        side={p.compact ? "right" : "bottom"}
+        className="w-[min(320px,90vw)] gap-0 overflow-hidden p-0"
+      >
+        <P.PopoverTitle className="sr-only">{p.heading}</P.PopoverTitle>
+        <C.Command label={p.heading} className="h-auto">
+          <C.CommandInput
+            autoFocus
+            placeholder={`搜索${p.kind}`}
+            aria-label={`搜索${p.kind}`}
+          />
+          <C.CommandList className="max-h-[min(48vh,360px)]">
+            <C.CommandEmpty>没有匹配的{p.kind}</C.CommandEmpty>
+            <C.CommandGroup heading={p.heading}>
+              {p.items.map((it) => {
+                const detail = it.role ? ROLES[it.role] : it.category;
+                return (
+                  <C.CommandItem
+                    key={it.id}
+                    value={it.id}
+                    keywords={[it.label, detail ?? ""]}
+                    className={cn(
+                      "cursor-pointer gap-2 rounded-md px-2.5 py-2 text-[13px] data-[selected=true]:bg-gray-100 data-[selected=true]:text-gray-950",
+                      it.active && "font-medium text-blue-700",
+                    )}
+                    onSelect={() => {
+                      setOpen(false);
+                      it.onSelect();
+                    }}
+                  >
+                    {it.lead}
+                    <span className="min-w-0 flex-1 truncate">{it.label}</span>
+                    {detail && (
+                      <span className="shrink-0 text-xs text-gray-500">
+                        {detail}
+                      </span>
+                    )}
+                    {it.active && ico(L.Check, 14, "text-blue-600")}
+                  </C.CommandItem>
+                );
+              })}
+            </C.CommandGroup>
+          </C.CommandList>
+        </C.Command>
+        {p.onCreate && (
+          <div className="border-t border-gray-200 p-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full justify-start"
+              onClick={() => {
+                setOpen(false);
+                p.onCreate?.();
+              }}
+            >
+              {ico(L.Plus, 14)}新建{p.kind}
+            </Button>
+          </div>
+        )}
+      </P.PopoverContent>
+    </P.Popover>
+  );
+}
+
 const lsGet = (k: string) => {
   try {
     return window.localStorage.getItem(k);
@@ -195,35 +296,6 @@ function initials(name?: string | null, email?: string | null) {
   return p.length ? Array.from(p[0]).slice(0, 2).join("").toUpperCase() : "OK";
 }
 
-function ModeIcon({
-  mode,
-  menu,
-}: {
-  mode: T.KnowledgeBaseMode;
-  menu?: boolean;
-}) {
-  const I = mode === "docs" ? L.FileText : mode === "code" ? L.Code2 : L.Layers;
-  const tone =
-    mode === "docs"
-      ? menu
-        ? "bg-[#F1F2F4] text-[#4B5563]"
-        : "bg-white/10 text-white/75 transition-colors group-hover:text-white group-data-[open]:text-white"
-      : menu
-        ? "bg-[#E6F0FF] text-[#1B5FD6]"
-        : "bg-[#3782FF]/15 text-[#3782FF]";
-  return (
-    <span
-      className={cn(
-        "flex shrink-0 items-center justify-center",
-        menu ? "size-6 rounded-[6px]" : "size-8 rounded-lg",
-        tone,
-      )}
-    >
-      {ico(I, menu ? 13 : 15)}
-    </span>
-  );
-}
-
 const tipBtn = (
   tip: string,
   cls: string,
@@ -261,7 +333,7 @@ const fallbackPage = (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
       <p className="m-0 text-sm text-[#6B7280]">{msg}</p>
       <Button variant="outline" size="sm" onClick={onBack}>
-        返回知识库体系
+        返回知识库列表
       </Button>
     </div>
   </PageShell>
@@ -290,22 +362,18 @@ function AppContent(p: {
     "workspace:update",
     "workspace:delete",
   ]);
+  const canUsers = auth.principal?.systemRole === "platform_admin";
   const canSys = Boolean(
     canGov ||
     auth.principal?.kind === "dev_fallback" ||
     auth.principal?.systemRole === "platform_admin",
   );
   const canCreateKb = hasP("kb:create");
-  const canProd = hasAny(["source:write", "compile:run", "sync:manage"]);
+  const canCompile = hasP("compile:run");
   const canQual = hasAny(["page:write", "compile:run"]);
   const canFb = hasP("page:write");
-  const firstGov: R.GovernanceSubView = hasP("member:manage")
-    ? "members"
-    : hasP("apikey:manage")
-      ? "api-keys"
-      : hasP("audit:read")
-        ? "audit"
-        : "settings";
+  const canMaintain = canCompile || hasAny(["source:write", "sync:manage"]);
+  const canTasks = canMaintain || canQual;
 
   const [hp, setHp] = useState<{
     data: T.HealthReadyResponse | null;
@@ -315,11 +383,29 @@ function AppContent(p: {
   }>({ data: null, err: null, busy: false, at: null });
   const [retrying, setRetrying] = useState(false);
   const [workspaces, setWorkspaces] = useState<T.Workspace[]>([]);
-  const [kbs, setKbs] = useState<T.KnowledgeBase[]>([]);
+  const [wsStatus, setWsStatus] = useState<"pending" | "ready" | "failed">(
+    "pending",
+  );
+  const [kbFailure, setKbFailure] = useState<string | null>(null);
+  const kbRequest = useRef(0);
+  const wsRequest = useRef(0);
+  const [kbList, setKbs] = useState<T.KnowledgeBase[]>([]);
+  const kbs = useMemo(
+    () => kbList.filter((kb) => kb.workspaceId === wsId),
+    [kbList, wsId],
+  );
   const [loadingKbs, setLoadingKbs] = useState(true);
+  const reader = auth.user?.id ?? auth.principal?.apiKeyId ?? "local";
+  const [lastRead, setLastRead] = useState<{
+    reader: string;
+    kbId: string;
+    title: string;
+    page: string;
+  }>();
   const [overviewTick, setOverviewTick] = useState(0);
   const [kbMeta, setKbMeta] = useState(EMPTY_META);
   const [badgeTick, setBadgeTick] = useState(0);
+  const [finding, setFinding] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => lsGet(SB_KEY) === "1");
   const [immersive, setImmersive] = useState(false);
@@ -333,15 +419,77 @@ function AppContent(p: {
     !authFailed &&
     !auth.status?.setupRequired &&
     (!auth.status?.authRequired || auth.authenticated);
-  const activeKbId = route.section === "kb" ? route.kbId : null;
+  const activeWs = workspaces.find((w) => w.id === wsId) ?? null;
+  const activeKb =
+    route.section === "kb"
+      ? (kbs.find((k) => k.id === route.kbId) ?? null)
+      : null;
+  const activeKbId = activeKb?.id;
+  useEffect(() => {
+    if (!ready || !activeWs) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.isComposing ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== "k"
+      )
+        return;
+      event.preventDefault();
+      if (document.querySelector('[role="alertdialog"], [role="dialog"]'))
+        return;
+      const input = document.getElementById("workspace-search");
+      if (input instanceof HTMLInputElement) {
+        input.focus();
+        input.select();
+      } else setFinding(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ready, activeWs]);
+  useEffect(() => {
+    setFinding(false);
+    setSheetOpen(false);
+  }, [route]);
+  useEffect(() => {
+    const title =
+      route.section === "kb"
+        ? R.KB_VIEW_LABELS[route.kbView]
+        : route.section === "governance"
+          ? {
+              members: "成员与权限",
+              "api-keys": "API 密钥",
+              audit: "审计日志",
+              settings: "工作区设置",
+            }[route.govView]
+          : {
+              kbs: "知识库",
+              tasks: "工作区待办",
+              users: "平台账号",
+              chat: "跨库问答",
+              integrations: "MCP 与 CLI",
+              system: "系统与监控",
+              account: "账号与会话",
+              login: "登录",
+              setup: "初始设置",
+              register: "注册",
+              invite: "工作区邀请",
+            }[route.section];
+    const page =
+      route.section === "kb" && route.kbView === "wiki"
+        ? route.page?.split("/").pop()?.replace(/\.md$/i, "")
+        : null;
+    document.title = [
+      page || title,
+      activeKb?.name,
+      "wsId" in route && activeWs?.name,
+      "OKF-KB",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }, [route, activeKb?.name, activeWs?.name]);
 
   useEffect(() => {
-    if (
-      route.section !== "kb" ||
-      route.kbView !== "wiki" ||
-      (route.wikiMode && route.wikiMode !== "docs")
-    )
-      setImmersive(false);
+    if (route.section !== "kb" || route.kbView !== "wiki") setImmersive(false);
   }, [route]);
 
   useEffect(() => {
@@ -408,17 +556,20 @@ function AppContent(p: {
     }
   }, [config]);
 
+  const inWorkspace =
+    !R.isStandaloneAuthRoute(route) &&
+    route.section !== "account" &&
+    route.section !== "users";
   const reloadWs = useCallback(async () => {
     if (!ready) return [] as T.Workspace[];
+    const request = ++wsRequest.current;
+    setWsStatus("pending");
     try {
       const list = await api.listWorkspaces(config);
+      if (request !== wsRequest.current) return [];
       setWorkspaces(list);
-      if (
-        list.length &&
-        !R.isStandaloneAuthRoute(route) &&
-        route.section !== "account" &&
-        !list.some((w) => w.id === wsId)
-      ) {
+      setWsStatus("ready");
+      if (list.length && inWorkspace && !list.some((w) => w.id === wsId)) {
         navigate(
           {
             section: "kbs",
@@ -428,11 +579,12 @@ function AppContent(p: {
         );
       }
       return list;
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "加载项目列表失败", "error");
+    } catch {
+      if (request !== wsRequest.current) return [];
+      setWsStatus("failed");
       return [];
     }
-  }, [ready, config, notify, route, wsId, navigate]);
+  }, [ready, config, inWorkspace, wsId, navigate]);
 
   const reloadKbs = useCallback(async () => {
     if (!ready || !wsId) {
@@ -440,109 +592,52 @@ function AppContent(p: {
       setLoadingKbs(false);
       return;
     }
+    const request = ++kbRequest.current;
     setLoadingKbs(true);
+    setKbFailure(null);
     try {
-      setKbs(await api.listKbs(config, wsId));
+      const rows = await api.listKbs(config, wsId);
+      if (request !== kbRequest.current) return;
+      setKbs(rows);
       setOverviewTick((n) => n + 1);
-    } catch (err) {
-      notify(
-        err instanceof Error ? err.message : "加载知识库列表失败",
-        "error",
-      );
+    } catch {
+      if (request === kbRequest.current) setKbFailure(wsId);
     } finally {
-      setLoadingKbs(false);
+      if (request === kbRequest.current) setLoadingKbs(false);
     }
-  }, [ready, config, wsId, notify]);
+  }, [ready, config, wsId]);
 
   useEffect(() => {
-    if (!ready || !activeKbId) {
+    if (!ready || !activeKbId || !canTasks) {
       setKbMeta(EMPTY_META);
       return;
     }
     let off = false;
-    const q = <V,>(pr: Promise<V>, fb: V) => pr.catch(() => fb);
-    const fb = (status: "open" | "triaged") =>
-      canFb
-        ? q(
-            api
-              .listKbFeedback(config, activeKbId, {
-                status,
-                rating: "down",
-                page: 1,
-                pageSize: 1,
-              })
-              .then((r) => r.pagination?.total ?? r.feedback.length),
-            0,
-          )
-        : 0;
-    void Promise.all([
-      q(
-        api.listPages(config, activeKbId).then((r) => r.length),
-        0,
-      ),
-      q(
-        api.listSources(config, activeKbId).then((r) => r.length),
-        0,
-      ),
-      q(
-        api.getClaims(config, activeKbId).then((r) => r.issues?.length ?? 0),
-        0,
-      ),
-      q(
-        api
-          .listJobs(config, activeKbId)
-          .then((r) => r.some((j) => ACTIVE_JOBS.has(j.status))),
-        false,
-      ),
-      fb("open"),
-      fb("triaged"),
-      q(
-        api
-          .listKbProposals(config, activeKbId, {
-            status: "open",
-            page: 1,
-            pageSize: 1,
-          })
-          .then((r) => r.openCount ?? r.pagination?.total ?? r.items.length),
-        0,
-      ),
-    ]).then(
-      ([
-        pageCount,
-        sourceCount,
-        driftCount,
-        hasActiveJob,
-        oFb,
-        tFb,
-        openProposalCount,
-      ]) => {
-        if (!off)
-          setKbMeta({
-            pageCount,
-            sourceCount,
-            driftCount,
-            hasActiveJob,
-            openFeedbackCount: oFb + tFb,
-            openProposalCount,
-          });
+    void api.getKbActivity(config, activeKbId).then(
+      (data) => {
+        if (!off) setKbMeta(data);
+      },
+      () => {
+        if (!off) setKbMeta(EMPTY_META);
       },
     );
     return () => {
       off = true;
     };
-  }, [ready, activeKbId, config, badgeTick, canFb]);
+  }, [ready, activeKbId, config, badgeTick, canTasks]);
 
   useEffect(() => {
-    if (!ready || !activeKbId || !kbMeta.hasActiveJob) return undefined;
+    const jobId = kbMeta.activeJobId;
+    if (!ready || !activeKbId || !jobId) return;
     let off = false;
     let busy = false;
     const poll = async () => {
       if (off || busy || document.hidden) return;
       busy = true;
       try {
-        const jobs = await api.listJobs(config, activeKbId);
-        if (!off && !jobs.some((j) => ACTIVE_JOBS.has(j.status))) {
-          setKbMeta((s) => ({ ...s, hasActiveJob: false }));
+        const job = await api.getJob(config, jobId);
+        if (!off && !ACTIVE_JOBS.has(job.status)) {
+          setKbMeta((s) => ({ ...s, activeJobId: null }));
           setBadgeTick((n) => n + 1);
         }
       } catch {
@@ -561,7 +656,7 @@ function AppContent(p: {
       window.clearInterval(t);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [ready, activeKbId, kbMeta.hasActiveJob, config]);
+  }, [ready, activeKbId, kbMeta.activeJobId, config]);
 
   useEffect(() => {
     if (ready) {
@@ -570,18 +665,12 @@ function AppContent(p: {
     }
   }, [ready, runHealth, reloadWs]);
   useEffect(() => {
-    if (ready && wsId) {
+    if (ready && activeWs) {
       lsSet(WS_KEY, wsId);
       void reloadKbs();
     }
-  }, [ready, wsId, reloadKbs]);
+  }, [ready, wsId, activeWs, reloadKbs]);
 
-  const activeWs =
-    workspaces.find((w) => w.id === wsId) ?? workspaces[0] ?? null;
-  const activeKb =
-    route.section === "kb"
-      ? (kbs.find((k) => k.id === route.kbId) ?? null)
-      : null;
   const wsItems = useMemo(() => {
     const roles = new Map(auth.workspaces.map((w) => [w.id, w.role]));
     return workspaces.length
@@ -590,7 +679,7 @@ function AppContent(p: {
           label: w.name,
           role: roles.get(w.id),
         }))
-      : [{ id: wsId || "ws-default", label: "默认项目", role: undefined }];
+      : [{ id: wsId || "ws-default", label: "默认工作区", role: undefined }];
   }, [workspaces, wsId, auth.workspaces]);
 
   const refreshBadges = useCallback(() => setBadgeTick((n) => n + 1), []);
@@ -606,6 +695,13 @@ function AppContent(p: {
     rep = false,
   ) => {
     navigate({ section: "kb", wsId, kbId, kbView, ...extra }, rep);
+    setSheetOpen(false);
+  };
+  const goJobs = (kbId: string, feedbackId?: string) =>
+    goKb(kbId, feedbackId ? "feedback" : "jobs", { feedbackId });
+  const goAccess = (id?: string) => {
+    if (id) return goKb(id, "integrations");
+    navigate({ section: "integrations", wsId });
     setSheetOpen(false);
   };
   const goGov = (govView: R.GovernanceSubView) => {
@@ -654,9 +750,14 @@ function AppContent(p: {
 
   const submitModal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!modal.kind || !modal.name.trim() || (modal.kind === "kb" && !activeWs))
+    if (
+      modal.busy ||
+      !modal.kind ||
+      !modal.name.trim() ||
+      (modal.kind === "kb" && !activeWs)
+    )
       return;
-    setModal((s) => ({ ...s, busy: true }));
+    setModal((s) => ({ ...s, busy: true, error: undefined }));
     try {
       const desc = modal.desc.trim() || undefined;
       if (modal.kind === "project") {
@@ -668,7 +769,7 @@ function AppContent(p: {
         await auth.refreshAuth();
         await reloadWs();
         navigate({ section: "kbs", wsId: ws.id });
-        notify(`已新建项目「${ws.name}」`, "success");
+        notify(`已新建工作区「${ws.name}」`, "success");
       } else if (activeWs) {
         const kb = await api.createKb(config, activeWs.id, {
           name: modal.name.trim(),
@@ -678,19 +779,15 @@ function AppContent(p: {
         });
         setModal(INIT_MODAL);
         await reloadKbs();
-        goKb(kb.id, "sources");
+        goKb(kb.id, modal.start);
         notify(`已创建知识库「${kb.name}」`, "success");
       }
     } catch (err) {
-      notify(
-        err instanceof Error
-          ? err.message
-          : modal.kind === "project"
-            ? "新建项目失败"
-            : "创建知识库失败",
-        "error",
-      );
-      setModal((s) => ({ ...s, busy: false }));
+      const error =
+        err instanceof api.ApiClientError && err.status === 409
+          ? "名称或标识已被使用，请换一个名称。"
+          : "创建失败，请检查连接和当前工作区权限后重试。";
+      setModal((s) => ({ ...s, busy: false, error }));
     }
   };
 
@@ -710,11 +807,11 @@ function AppContent(p: {
         <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
           <div className="mb-5 flex items-center gap-2.5">
             <BrandEmblem size={30} />
-            <span className="text-[16px] font-bold tracking-tight text-[#0F0F10]">
+            <span className="text-base font-bold tracking-tight text-[#0F0F10]">
               OKF-KB
             </span>
           </div>
-          <h1 className="m-0 text-[18px] font-bold tracking-[-0.02em] text-[#0F0F10]">
+          <h1 className="m-0 text-lg font-bold tracking-[-0.02em] text-[#0F0F10]">
             无法连接认证服务
           </h1>
           <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#6B7280]">
@@ -802,238 +899,272 @@ function AppContent(p: {
       : "local@dev");
   const uInit = initials(auth.user?.name, auth.user?.email);
 
-  const mode: "primary" | "kb" | "governance" =
-    route.section === "kb"
-      ? "kb"
-      : route.section === "governance"
-        ? "governance"
-        : "primary";
-  const qCount =
-    kbMeta.driftCount + kbMeta.openFeedbackCount + kbMeta.openProposalCount;
-  const iconSz = mode === "primary" ? 17 : 16;
-  const navKb = (v: R.KbSubView) => {
+  const mode = route.section === "kb" ? "kb" : "primary";
+  const navKb = (v: R.KbSubView, targetId?: string) => {
     if (route.section === "kb")
       goKb(
         route.kbId,
         v,
-        v === "wiki"
-          ? { page: route.page, pageSection: route.pageSection }
-          : undefined,
+        v === "scenarios"
+          ? { page: targetId }
+          : v === "wiki" && route.kbView === "wiki"
+            ? { page: route.page, pageSection: route.pageSection }
+            : v === "jobs"
+              ? { jobId: targetId }
+              : { connectionId: targetId },
       );
   };
 
-  const kbI = (
-    k: R.KbSubView,
-    l: string,
+  const allowed = (...items: (NavItem | false)[]) =>
+    items.filter((item): item is NavItem => Boolean(item));
+  const kbI = (key: R.KbSubView, Icon: Icon, pending?: number): NavItem => ({
+    key,
+    label: R.KB_VIEW_LABELS[key],
+    Icon,
+    pending,
+    active: route.section === "kb" && route.kbView === key,
+    onClick: () => navKb(key),
+  });
+  const govI = (
+    key: R.GovernanceSubView,
+    label: string,
     Icon: Icon,
-    ext?: Partial<NavItem>,
   ): NavItem => ({
-    key: k,
-    label: l,
+    key,
+    label,
     Icon,
-    active: route.section === "kb" && route.kbView === k,
-    onClick: () => navKb(k),
-    ...ext,
+    active: route.section === "governance" && route.govView === key,
+    onClick: () => goGov(key),
   });
-  const govI = (k: R.GovernanceSubView, l: string, Icon: Icon): NavItem => ({
-    key: k,
-    label: l,
-    Icon,
-    active: route.section === "governance" && route.govView === k,
-    onClick: () => goGov(k),
-  });
-  const srcB = kbMeta.sourceCount > 0 && (
-    <span className="ml-auto rounded-md bg-white/8 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white/65">
-      {kbMeta.sourceCount}
-    </span>
+  const reading = allowed(
+    kbI("wiki", L.BookOpen),
+    kbI("scenarios", L.Route),
+    kbI("search", L.Search),
+    kbI("graph", L.Network),
+    !canMaintain && kbI("sources", L.Database),
+    !canFb && kbI("requests", L.MessageCircleQuestion),
   );
-  const qB = kbMeta.hasActiveJob ? (
-    ico(L.Loader2, 12, "ml-auto animate-spin text-[#3782FF]")
-  ) : qCount > 0 ? (
-    <span className="ml-auto rounded-md bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#F59E0B]">
-      {qCount}
-    </span>
-  ) : undefined;
-
-  const navGroups = (
-    mode === "primary"
-      ? [
-          [
-            "工作台",
-            [
-              {
-                key: "kbs",
-                label: "知识库体系",
-                Icon: L.FolderKanban,
-                active: route.section === "kbs",
-                onClick: () => goKbs(),
-              },
-              {
-                key: "chat",
-                label: "跨库智能问答",
-                Icon: L.MessageSquareText,
-                active: route.section === "chat",
-                onClick: () => {
-                  navigate({ section: "chat", wsId });
-                  setSheetOpen(false);
-                },
-              },
-            ],
-          ],
-          [
-            "项目与系统",
-            [
-              canGov && {
-                key: "governance",
-                label: "项目治理",
-                Icon: L.Shield,
-                active: route.section === "governance",
-                drill: true,
-                onClick: () => goGov(firstGov),
-              },
-              canSys && {
-                key: "system",
-                label: "系统与监控",
-                Icon: L.Activity,
-                active: route.section === "system",
-                onClick: goSys,
-              },
-            ],
-          ],
-        ]
-      : mode === "kb"
-        ? [
-            [
-              "知识",
-              [
-                kbI("wiki", "知识文档", L.BookOpen),
-                kbI("ask", "智能问答", L.MessageSquareText),
-              ],
-            ],
-            [
-              "内容",
-              [
-                canProd &&
-                  kbI("sources", "资料接入", L.Database, { badge: srcB }),
-                (canProd || canQual) &&
-                  kbI("quality", "更新与质量", L.Activity, {
-                    dot: kbMeta.hasActiveJob
-                      ? "blue"
-                      : qCount > 0
-                        ? "amber"
-                        : undefined,
-                    badge: qB,
-                  }),
-              ],
-            ],
-            [
-              "开发与设置",
-              [
-                kbI("integrations", "API 与 MCP", L.Workflow),
-                hasP("kb:update") && kbI("settings", "知识库设置", L.Settings),
-              ],
-            ],
-          ]
-        : ([
-            [
-              "访问控制",
-              [
-                hasP("member:manage") &&
-                  govI("members", "成员与权限 (RBAC)", L.Users),
-                hasP("apikey:manage") &&
-                  govI("api-keys", "API 密钥", L.KeyRound),
-              ],
-            ],
-            [
-              "安全与项目",
-              [
-                hasP("audit:read") && govI("audit", "审计日志", L.ScrollText),
-                (hasP("workspace:update") || hasP("workspace:delete")) &&
-                  govI("settings", "项目设置", L.Settings),
-              ],
-            ],
-          ] as Array<[string, Array<NavItem | false>]>)
-  )
-    .map(([label, list]) => ({
-      label: label as string,
-      items: (list as Array<NavItem | false>).filter((x): x is NavItem =>
-        Boolean(x),
+  const intake = allowed(
+    hasP("sync:manage") && kbI("sync", L.Cable),
+    canMaintain && kbI("sources", L.Database),
+    canCompile && kbI("jobs", L.Hammer),
+    (canFb || hasP("kb:update")) && kbI("exchange", L.PackageOpen),
+  );
+  const maintenance = allowed(
+    canFb && kbI("review", L.GitPullRequest, kbMeta.openProposalCount),
+    canFb && kbI("requests", L.MessageCircleQuestion, kbMeta.openRequestCount),
+    canFb && kbI("feedback", L.MessagesSquare, kbMeta.openFeedbackCount),
+    canFb && kbI("faq", L.MessagesSquare),
+    canQual && kbI("quality", L.ListChecks, kbMeta.qualityCount),
+  );
+  const administration = allowed(
+    hasP("member:manage") && govI("members", "成员与权限", L.Users),
+    hasP("apikey:manage") && govI("api-keys", "API 密钥", L.KeyRound),
+    hasP("audit:read") && govI("audit", "审计日志", L.ScrollText),
+    (hasP("workspace:update") || hasP("workspace:delete")) &&
+      govI("settings", "工作区设置", L.Settings),
+  );
+  const platform = allowed(
+    canSys && {
+      key: "system",
+      label: "系统与监控",
+      Icon: L.Activity,
+      active: route.section === "system",
+      onClick: goSys,
+    },
+    canUsers && {
+      key: "users",
+      label: "平台账号",
+      Icon: L.Users,
+      active: route.section === "users",
+      onClick: () => navigate({ section: "users", wsId }),
+    },
+  );
+  const sections = [
+    { key: "reading", label: "查阅知识", Icon: L.BookOpen, items: reading },
+    { key: "intake", label: "资料与编译", Icon: L.Database, items: intake },
+    {
+      key: "maintenance",
+      label: "内容维护",
+      Icon: L.ListChecks,
+      items: maintenance,
+    },
+    { key: "admin", label: "工作区管理", Icon: L.Users, items: administration },
+    {
+      key: "platform",
+      label: canUsers ? "平台管理" : "系统与监控",
+      Icon: L.Activity,
+      items: platform,
+    },
+  ];
+  const activeSection =
+    route.section === "kb" && !activeKb
+      ? undefined
+      : sections.find((group) => group.items.some((item) => item.active));
+  const sectionItem = (group: (typeof sections)[number]): NavItem | false => {
+    const { key, label, Icon, items } = group;
+    const first =
+      items.find((item) => item.pending) ??
+      (key === "intake" && kbMeta.hasSources
+        ? items.find((item) => item.key === "sources")
+        : undefined) ??
+      items[0];
+    if (!first) return false;
+    const count = items.reduce((n, item) => n + (item.pending ?? 0), 0);
+    const busy = key === "intake" && !!kbMeta.activeJobId;
+    return {
+      key,
+      label,
+      Icon,
+      active: group === activeSection,
+      onClick: busy ? () => navKb("jobs") : first.onClick,
+      dot: busy ? "blue" : count ? "amber" : undefined,
+      badge: busy
+        ? ico(L.Loader2, 14, "ml-auto animate-spin text-[#A4CEFF]")
+        : count > 0 && (
+            <span className="ml-auto rounded-md bg-[#F59E0B]/15 px-1.5 py-0.5 text-xs tabular-nums text-[#FFD17F]">
+              {count}
+            </span>
+          ),
+    };
+  };
+  const [lookup, collect, maintain, manage, system] = sections.map(sectionItem);
+  const goTasks = () => navigate({ section: "tasks", wsId });
+  const navGroups = [
+    {
+      label: "工作区",
+      items: allowed(
+        {
+          key: "kbs",
+          label: "知识库",
+          Icon: L.Library,
+          active: route.section === "kbs",
+          onClick: () => goKbs(),
+        },
+        canTasks && {
+          key: "tasks",
+          label: "工作区待办",
+          Icon: L.Inbox,
+          active: route.section === "tasks",
+          onClick: goTasks,
+        },
+        mode === "primary" && {
+          key: "integrations",
+          label: "MCP 与 CLI",
+          Icon: L.PlugZap,
+          active: route.section === "integrations",
+          onClick: () => goAccess(),
+        },
+        mode === "primary" && {
+          key: "chat",
+          label: "跨库问答",
+          Icon: L.MessageSquareText,
+          active: route.section === "chat",
+          onClick: () => navigate({ section: "chat", wsId }),
+        },
       ),
-    }))
-    .filter((g) => g.items.length > 0);
-
-  const navAria =
-    mode === "primary"
-      ? "项目主导航"
-      : mode === "kb"
-        ? "知识库二级导航"
-        : "项目治理二级导航";
-  const backLabel = mode === "kb" ? "返回知识库体系" : "返回工作台";
+    },
+    {
+      label: "当前知识库",
+      scope: true,
+      items:
+        mode === "kb"
+          ? allowed(
+              lookup,
+              kbI("integrations", L.PlugZap),
+              kbI("ask", L.MessageSquareText),
+              collect,
+              maintain,
+              hasP("kb:update") && kbI("settings", L.Settings),
+            )
+          : [],
+    },
+    {
+      label: "管理",
+      items: allowed(manage, system),
+    },
+  ].filter((g) => g.items.length);
+  const navAria = mode === "primary" ? "工作区主导航" : "知识库导航";
   const isImmersive =
     immersive &&
     route.section === "kb" &&
     route.kbView === "wiki" &&
-    (!route.wikiMode || route.wikiMode === "docs") &&
     activeKb !== null;
 
   const renderSwitcher = (kind: "ws" | "kb", compact = false) => {
     const isKb = kind === "kb";
     const name = isKb
       ? (activeKb?.name ?? (loadingKbs ? "加载知识库..." : "知识库"))
-      : (activeWs?.name ?? "默认项目");
+      : (activeWs?.name ?? "默认工作区");
     const m = activeKb?.mode ?? "hybrid";
+    const currentRole = wsItems.find((w) => w.id === wsId)?.role;
     const trigger = compact ? (
       <Tip.Tooltip>
         <Tip.TooltipTrigger
           render={
-            <DM.DropdownMenuTrigger
-              aria-label={`切换知识库：${name}`}
+            <P.PopoverTrigger
+              aria-label={`切换${isKb ? "知识库" : "工作区"} · ${name}`}
               className={cn(
                 "inline-flex size-9 items-center justify-center rounded-[10px] text-white/85",
                 TRIG,
               )}
             >
-              <ModeIcon mode={m} />
-            </DM.DropdownMenuTrigger>
+              {isKb ? <LibraryMark mode={m} /> : ico(L.Building2, 17)}
+            </P.PopoverTrigger>
           }
         />
-        <Tip.TooltipContent side="right">切换知识库：{name}</Tip.TooltipContent>
+        <Tip.TooltipContent side="right">
+          切换{isKb ? "知识库" : "工作区"} · {name}
+        </Tip.TooltipContent>
       </Tip.Tooltip>
     ) : (
-      <DM.DropdownMenuTrigger
-        aria-label={isKb ? "切换当前知识库" : "切换当前项目"}
+      <P.PopoverTrigger
+        aria-label={isKb ? "切换当前知识库" : "切换当前工作区"}
         className={cn(
-          "flex w-full items-center gap-2 rounded-[8px] text-white",
+          "flex w-full items-center rounded-[8px] text-white",
           isKb
             ? "h-auto justify-start gap-2.5 px-2 py-1.5 text-left"
-            : "h-9 justify-between px-2.5 text-[13.5px] font-medium",
+            : "h-auto justify-between gap-2.5 px-2 py-1.5 text-left",
           TRIG,
         )}
       >
         {isKb ? (
           <>
-            <ModeIcon mode={m} />
+            <LibraryMark mode={m} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-semibold leading-tight text-white">
+              <span className="block truncate text-sm font-semibold leading-snug text-white">
                 {name}
               </span>
-              <span className="mt-0.5 block truncate text-[11px] leading-tight text-white/55 transition-colors group-hover:text-white/75 group-data-[open]:text-white/75">
+              <span className="mt-0.5 block truncate text-xs leading-tight text-[#9CACC2] transition-colors group-hover:text-white/75 group-data-[open]:text-white/75">
                 {MODES.find((i) => i.value === m)?.label ?? "混合库"}
               </span>
             </span>
           </>
         ) : (
-          <span className="min-w-0 truncate">{name}</span>
+          <>
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#324966] text-[#C5DCF9]">
+              {ico(L.Building2, 17)}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold">
+                {name}
+              </span>
+              <span className="mt-0.5 block truncate text-xs text-[#A8B8CD]">
+                工作区{currentRole && " · " + ROLES[currentRole]}
+              </span>
+            </span>
+          </>
         )}
         {ico(L.ChevronsUpDown, 14, cn("shrink-0", SUB))}
-      </DM.DropdownMenuTrigger>
+      </P.PopoverTrigger>
     );
     const items = isKb
       ? kbs.map((kb) => ({
           id: kb.id,
           label: kb.name,
           active: kb.id === activeKbId,
-          lead: <ModeIcon mode={kb.mode} menu />,
+          lead: <LibraryMark mode={kb.mode} size={24} />,
+          category: MODES.find((m) => m.value === kb.mode)?.label,
           onSelect: () => {
             setSheetOpen(false);
             if (route.section === "kb" && route.kbId !== kb.id)
@@ -1048,68 +1179,17 @@ function AppContent(p: {
           onSelect: () => goKbs(ws.id),
         }));
     const canNew = isKb ? canCreateKb : canCreateWorkspace;
-    const listEl = items.length ? (
-      items.map((it) => (
-        <DM.DropdownMenuItem
-          key={it.id}
-          onSelect={it.onSelect}
-          className={cn("justify-between gap-2", it.active && MACT)}
-        >
-          {"lead" in it ? (
-            <span className="flex min-w-0 items-center gap-2">
-              {it.lead}
-              <span className="min-w-0 truncate">{it.label}</span>
-            </span>
-          ) : (
-            <span className="min-w-0 truncate">{it.label}</span>
-          )}
-          <span className="flex shrink-0 items-center gap-1.5">
-            {"role" in it && it.role && (
-              <Badge
-                variant={it.active ? "accent" : "secondary"}
-                className="px-1.5 py-0 text-[10.5px]"
-              >
-                {ROLES[it.role]}
-              </Badge>
-            )}
-            {it.active && ico(L.Check, 13, "shrink-0 text-[#3782FF]")}
-          </span>
-        </DM.DropdownMenuItem>
-      ))
-    ) : (
-      <div className="px-2.5 py-2 text-[12px] text-[#6B7280]">
-        {loadingKbs ? "正在加载知识库..." : "当前项目暂无知识库"}
-      </div>
-    );
     return (
-      <DM.DropdownMenu>
-        {trigger}
-        <DM.DropdownMenuContent
-          align="start"
-          side={compact ? "right" : "bottom"}
-          className={isKb ? "w-[240px]" : "w-[224px]"}
-        >
-          {isKb ? (
-            <DM.DropdownMenuGroup>
-              <DM.DropdownMenuLabel>当前项目知识库</DM.DropdownMenuLabel>
-              <div className="max-h-[300px] overflow-y-auto">{listEl}</div>
-            </DM.DropdownMenuGroup>
-          ) : (
-            listEl
-          )}
-          {canNew && (
-            <>
-              <DM.DropdownMenuSeparator />
-              <DM.DropdownMenuItem
-                onSelect={() => openModal(isKb ? "kb" : "project")}
-              >
-                {ico(L.Plus, 13)}
-                {isKb ? "新建知识库" : "新建项目"}
-              </DM.DropdownMenuItem>
-            </>
-          )}
-        </DM.DropdownMenuContent>
-      </DM.DropdownMenu>
+      <ScopePicker
+        compact={compact}
+        kind={isKb ? "知识库" : "工作区"}
+        trigger={trigger}
+        items={items}
+        heading={
+          isKb ? (activeWs?.name ?? "当前工作区") + " · 知识库" : "切换工作区"
+        }
+        onCreate={canNew ? () => openModal(isKb ? "kb" : "project") : undefined}
+      />
     );
   };
 
@@ -1117,8 +1197,8 @@ function AppContent(p: {
     <div
       className={
         compact
-          ? "flex flex-col items-center gap-1.5 border-t border-[#262626] pt-2.5"
-          : "flex flex-col gap-1 border-t border-sidebar-border p-2.5"
+          ? "flex flex-col items-center gap-1.5 border-t border-sidebar-border pt-2.5"
+          : "flex flex-col gap-1.5 border-t border-sidebar-border px-3 py-3"
       }
     >
       <DM.DropdownMenu>
@@ -1133,8 +1213,8 @@ function AppContent(p: {
           )}
         >
           <span className="flex min-w-0 items-center gap-2">
-            <Avatar size="sm">
-              <AvatarFallback className="bg-[#3782FF]/20 font-mono text-[10.5px] font-semibold text-[#93C5FD]">
+            <Avatar size={compact ? "sm" : "default"}>
+              <AvatarFallback className="bg-[#D7E7FC] text-xs font-semibold text-[#254B7B]">
                 {uInit}
               </AvatarFallback>
             </Avatar>
@@ -1143,9 +1223,7 @@ function AppContent(p: {
                 <span className="truncate text-[12.5px] font-medium text-white">
                   {uName}
                 </span>
-                <span className={cn("truncate font-mono text-[10.5px]", SUB)}>
-                  {uEmail}
-                </span>
+                <span className={cn("truncate text-xs", SUB)}>{uEmail}</span>
               </span>
             )}
           </span>
@@ -1160,7 +1238,7 @@ function AppContent(p: {
             <div className="truncate text-[12.5px] font-semibold text-[#0F0F10]">
               {uName}
             </div>
-            <div className="truncate font-mono text-[11px] text-[#6B7280]">
+            <div className="truncate font-mono text-xs text-[#6B7280]">
               {uEmail}
             </div>
           </div>
@@ -1201,33 +1279,21 @@ function AppContent(p: {
     <div className="flex h-full flex-col">
       <div
         className={cn(
-          "flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border",
-          mode === "primary" ? "px-4" : "px-3",
+          "flex h-[62px] shrink-0 items-center justify-between border-b border-sidebar-border",
+          "px-4",
         )}
       >
-        {mode === "primary" ? (
-          <div className="flex items-center gap-2.5">
-            <BrandEmblem size={26} />
-            <span className="text-[15px] font-semibold tracking-tight text-white">
-              OKF-KB
-            </span>
-          </div>
-        ) : (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-8 gap-1.5 px-2 text-[13px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white"
-            onClick={() => goKbs()}
-          >
-            {ico(L.ArrowLeft, 14)}
-            <span>{backLabel}</span>
-          </Button>
-        )}
+        <div className="flex items-center gap-2.5">
+          <BrandEmblem />
+          <span className="text-[18px] font-semibold tracking-[-0.02em] text-white">
+            OKF-KB
+          </span>
+        </div>
         {inSheet ? (
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white"
+            className="text-sidebar-muted hover:bg-sidebar-hover hover:text-white"
             onClick={() => setSheetOpen(false)}
             aria-label="关闭侧边导航栏"
           >
@@ -1236,55 +1302,69 @@ function AppContent(p: {
         ) : (
           tipBtn(
             "收起菜单栏",
-            "size-7 text-sidebar-muted hover:bg-[#1C1C1D] hover:text-white",
+            "size-7 text-sidebar-muted hover:bg-sidebar-hover hover:text-white",
             () => setCollapsed(true),
             ico(L.PanelLeftClose, 15),
             "bottom",
           )
         )}
       </div>
-      {mode === "governance" ? (
-        <div className="flex items-center gap-2.5 border-b border-sidebar-border px-4 py-3">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#3782FF]/15 text-[#3782FF]">
-            {ico(L.Shield, 15)}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[13px] font-semibold text-white">
-              项目治理
-            </div>
-            <div className="mt-0.5 truncate text-[11px] text-white/50">
-              {activeWs?.name ?? "默认项目"}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="border-b border-sidebar-border px-3 py-2.5">
-          {renderSwitcher(mode === "kb" ? "kb" : "ws")}
-        </div>
-      )}
+      <div className="border-b border-sidebar-border px-3 py-2.5">
+        {renderSwitcher("ws")}
+        {activeWs && route.section !== "kbs" && !inSheet && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setFinding(true)}
+            aria-keyshortcuts="Meta+k Control+k"
+            className="mt-1.5 w-full justify-start gap-2.5 rounded-lg border border-white/10 bg-sidebar-elevated px-2.5 text-[13px] text-white/80 hover:bg-white/10 hover:text-white"
+          >
+            {ico(L.Search, 15)}
+            快速查找
+            <kbd
+              className="ml-auto text-xs font-normal text-white/60"
+              aria-hidden
+            >
+              {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
+            </kbd>
+          </Button>
+        )}
+      </div>
       <ScrollArea className="min-h-0 flex-1">
-        <nav aria-label={navAria} className="flex flex-col gap-5 px-3 py-4">
+        <nav aria-label={navAria} className="flex flex-col gap-4 px-3 py-4">
           {navGroups.map((g) => (
-            <div key={g.label} className="flex flex-col gap-1">
-              <div className="px-2.5 pb-1 text-[11px] font-medium text-white/45">
-                {g.label}
-              </div>
+            <div key={g.label} className="flex flex-col gap-0.5">
+              {g.scope ? (
+                <div className="mb-1.5 border-t border-sidebar-border pt-3">
+                  {renderSwitcher("kb")}
+                </div>
+              ) : g.label === "管理" ? (
+                <div className="mx-2 mb-2 border-t border-sidebar-border" />
+              ) : null}
               {g.items.map((it) => (
                 <Button
                   key={it.key}
+                  aria-label={
+                    it.key === "kbs" && mode === "kb"
+                      ? "返回工作区知识库列表"
+                      : it.label
+                  }
+                  aria-current={it.active ? "page" : undefined}
                   variant="ghost"
                   className={cn(
-                    "h-9 w-full justify-start gap-2.5 rounded-[10px] px-2.5 text-[13.5px] font-medium text-white/75 hover:bg-[#1C1C1D] hover:text-white",
+                    "h-9 w-full justify-start gap-3 rounded-[8px] px-2.5 text-sm font-medium text-sidebar-muted hover:bg-sidebar-hover hover:text-white",
                     it.active &&
-                      "bg-[#3782FF]/14 font-semibold text-white hover:bg-[#3782FF]/18 [&>svg:first-child]:text-[#3782FF]",
+                      "bg-sidebar-active font-semibold text-white hover:bg-sidebar-active [&>svg:first-child]:text-[#A4CEFF]",
                   )}
                   onClick={it.onClick}
                 >
-                  {ico(it.Icon, iconSz)}
-                  <span className="truncate">{it.label}</span>
+                  {ico(it.Icon, 17)}
+                  <span className="truncate">
+                    {it.key === "kbs" && mode === "kb"
+                      ? "全部知识库"
+                      : it.label}
+                  </span>
                   {it.badge}
-                  {it.drill &&
-                    ico(L.ChevronRight, 14, "ml-auto shrink-0 text-white/35")}
                 </Button>
               ))}
             </div>
@@ -1307,14 +1387,126 @@ function AppContent(p: {
           onNotify={notify}
         />
       );
-    if (route.section === "kbs")
+    if (route.section === "users")
+      return canUsers ? (
+        <PlatformUsersView config={config} onNotify={notify} />
+      ) : (
+        fallbackPage("平台账号", "此页面仅供平台管理员使用。", () => goKbs())
+      );
+    if (wsStatus === "failed")
+      return (
+        <PageState
+          title="工作区加载失败"
+          description="请检查网络连接，或稍后重试。"
+          retry={() => void reloadWs()}
+        />
+      );
+    if (!activeWs && wsStatus === "pending")
+      return <PageLoading label="正在加载工作区" />;
+    if (!workspaces.length)
+      return (
+        <PageState
+          icon={ico(L.Building2, 20)}
+          title="还没有加入工作区"
+          description={
+            canCreateWorkspace
+              ? "创建工作区后，可以邀请同事、接入资料并建立知识库。"
+              : "请联系团队管理员，使用发给你邮箱的邀请链接加入工作区。"
+          }
+        >
+          {canCreateWorkspace && (
+            <Button size="sm" onClick={() => openModal("project")}>
+              新建工作区
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => void reloadWs()}>
+            刷新工作区
+          </Button>
+        </PageState>
+      );
+    if (kbFailure === wsId && route.section !== "system")
+      return (
+        <PageState
+          title="无法加载知识库"
+          description="知识库列表暂时不可用，重试后会回到当前页面。"
+          retry={() => void reloadKbs()}
+        />
+      );
+    const integrations = (library?: T.KnowledgeBase) => (
+      <KbIntegrationsView
+        key={wsId}
+        config={config}
+        workspace={activeWs}
+        wsId={wsId}
+        kb={library}
+        kbs={kbs}
+        onSelectScope={goAccess}
+        onOpenPage={(kbId, page, pageSection) =>
+          goKb(kbId, "wiki", { page, pageSection })
+        }
+        onNotify={notify}
+        onOpenApiKeys={
+          hasP("apikey:manage")
+            ? () =>
+                navigate({
+                  section: "governance",
+                  wsId,
+                  govView: "api-keys",
+                  kbId: library?.id,
+                })
+            : undefined
+        }
+      />
+    );
+    if (route.section === "integrations") return integrations();
+    if (route.section === "tasks" && !canTasks)
+      return fallbackPage("工作区待办", "当前角色没有维护权限。", () =>
+        goKbs(),
+      );
+    if (route.section === "kbs" || route.section === "tasks")
       return (
         <KnowledgeBaseListView
+          key={wsId}
           config={config}
           workspace={activeWs}
           refreshTick={overviewTick}
+          queue={route.section === "tasks"}
+          onOpenTasks={goTasks}
+          onOpenJob={(id, jobId) => goKb(id, "jobs", { jobId })}
+          lastRead={lastRead?.reader === reader ? lastRead : undefined}
+          onClearLastRead={() => setLastRead(undefined)}
+          onOpenMyRequests={(kbId) =>
+            goKb(kbId, "requests", { myRequests: true })
+          }
+          onOpenLibrary={() => goKbs()}
           onOpenCreateKb={openKbModal}
-          onEnterKb={(id, v) => goKb(id, v ?? "wiki")}
+          onEnterKb={(id, v) =>
+            goKb(
+              id,
+              v ?? "wiki",
+              v === "scenarios" ? { scenarioReview: true } : undefined,
+            )
+          }
+          onOpenPage={(kbId, page, pageSection) =>
+            goKb(kbId, "wiki", { page, pageSection })
+          }
+          query={route.searchQuery ?? ""}
+          trust={route.section === "kbs" ? (route.trust ?? "all") : "all"}
+          onQueryChange={(searchQuery, trust) =>
+            navigate(
+              route.section === "kbs"
+                ? {
+                    section: "kbs",
+                    wsId,
+                    searchQuery,
+                    trust: searchQuery ? (trust ?? route.trust) : undefined,
+                  }
+                : { section: "tasks", wsId, searchQuery },
+              true,
+            )
+          }
+          onOpenMembers={() => goGov("members")}
+          onOpenAccess={() => goAccess()}
           onKbsChanged={reloadKbs}
           onNotify={notify}
         />
@@ -1322,15 +1514,7 @@ function AppContent(p: {
     if (route.section === "kb") {
       if (!activeKb) {
         return loadingKbs ? (
-          <PageShell>
-            <PageHeader title="正在加载知识库..." />
-            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-8 py-8">
-              <Skeleton className="h-7 w-56" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-5/6" />
-              <Skeleton className="h-4 w-2/3" />
-            </div>
-          </PageShell>
+          <PageLoading label="正在加载知识库" />
         ) : (
           fallbackPage(
             "知识库不存在",
@@ -1339,23 +1523,27 @@ function AppContent(p: {
           )
         );
       }
+      if (route.kbView === "integrations") return integrations(activeKb);
       const id = activeKb.id;
-      const setCnt =
-        (k: "openFeedbackCount" | "openProposalCount") => (c: number) =>
-          setKbMeta((s) => (s[k] === c ? s : { ...s, [k]: c }));
-      const onMode = (m: R.WikiMode, q?: string) =>
-        goKb(id, "wiki", {
-          wikiMode: m === "docs" ? undefined : m,
-          searchQuery: m === "search" ? q || undefined : undefined,
-          page: m === "docs" ? route.page : undefined,
-          pageSection: m === "docs" ? route.pageSection : undefined,
-        });
-      const onSearchQ = (q: string) => {
-        const n = q.trim() || undefined;
-        if (route.searchQuery !== n)
-          goKb(id, "wiki", { wikiMode: "search", searchQuery: n }, true);
-      };
-      const onSyncPath = (page: string) => {
+      if (
+        !activeSection &&
+        !navGroups.some((g) => g.scope && g.items.some((item) => item.active))
+      )
+        return fallbackPage(
+          "没有访问权限",
+          "当前工作区角色无法使用此功能。",
+          () => goKb(id, "wiki"),
+        );
+      const onSearchQ = (q: string, searchOptions?: R.SearchOptions) =>
+        goKb(
+          id,
+          "search",
+          { searchQuery: q || undefined, searchOptions },
+          true,
+        );
+      const onSyncPath = (page: string, title?: string) => {
+        if (title) setLastRead({ reader, kbId: id, page, title });
+        else if (!page) setLastRead(undefined);
         if (route.page !== page || route.openProvenance)
           goKb(
             id,
@@ -1375,32 +1563,44 @@ function AppContent(p: {
           workspace={activeWs}
           kb={activeKb}
           kbs={kbs}
-          kbStats={{
-            pageCount: kbMeta.pageCount,
-            sourceCount: kbMeta.sourceCount,
-          }}
           activeView={route.kbView}
-          wikiMode={route.wikiMode ?? "docs"}
           searchQuery={route.searchQuery}
+          searchOptions={route.searchOptions}
           requestedPage={route.page}
+          scenarioReview={route.scenarioReview}
+          onScenarioChange={(page, searchQuery, scenarioReview, replace) =>
+            goKb(
+              id,
+              "scenarios",
+              { page, searchQuery, scenarioReview },
+              replace,
+            )
+          }
           requestedSection={route.pageSection}
           openProvenance={route.openProvenance}
-          focusSync={route.focusSync}
+          connectionId={route.connectionId}
+          jobId={route.jobId}
+          onOpenSources={(connectionId) =>
+            goKb(id, "sources", { connectionId })
+          }
           highlightFeedbackId={route.feedbackId ?? null}
           requestedSessionId={route.sessionId}
           immersive={isImmersive}
           onToggleImmersive={() => setImmersive((v) => !v)}
           onNavigateView={navKb}
-          onChangeWikiMode={onMode}
+          onSearchFullText={(q) => goKb(id, "search", { searchQuery: q })}
           onSyncSearchQuery={onSearchQ}
           onSyncWikiPath={onSyncPath}
+          myRequests={route.myRequests}
+          onRequestScope={(myRequests, open) =>
+            goKb(id, "requests", { myRequests }, !open)
+          }
           onSyncAskSession={(sessionId, rep) =>
             goKb(id, "ask", { sessionId }, rep)
           }
           onExpandToCrossKbChat={(kbId) =>
             navigate({ section: "chat", wsId, kbId })
           }
-          onOpenGovernanceApiKeys={() => goGov("api-keys")}
           onOpenWikiPage={(page, pageSection, prov) =>
             goKb(id, "wiki", {
               page,
@@ -1411,18 +1611,15 @@ function AppContent(p: {
           onOpenExternalWikiPage={(kbId, page, pageSection) =>
             goKb(kbId, "wiki", { page, pageSection })
           }
-          onNavigateQuality={(feedbackId) =>
-            goKb(id, "quality", { feedbackId })
+          onJumpToKbJobs={goJobs}
+          onJumpToKbSources={(kbId) => goKb(kbId, "sources")}
+          onOpenProposalCountChange={(openProposalCount) =>
+            setKbMeta((s) =>
+              s.openProposalCount === openProposalCount
+                ? s
+                : { ...s, openProposalCount },
+            )
           }
-          onNavigateSources={(f) =>
-            goKb(id, "sources", { focusSync: f ? true : undefined })
-          }
-          onOpenExternalKbQuality={(kbId, feedbackId) =>
-            goKb(kbId, "quality", { feedbackId })
-          }
-          onOpenExternalKbSources={(kbId) => goKb(kbId, "sources")}
-          onOpenFeedbackCountChange={setCnt("openFeedbackCount")}
-          onOpenProposalCountChange={setCnt("openProposalCount")}
           onKbUpdated={async () => {
             await reloadKbs();
             refreshBadges();
@@ -1455,9 +1652,7 @@ function AppContent(p: {
           onJumpToCitation={(kbId, page, pageSection) =>
             goKb(kbId, "wiki", { page, pageSection })
           }
-          onJumpToKbJobs={(kbId, feedbackId) =>
-            goKb(kbId, "quality", { feedbackId })
-          }
+          onJumpToKbJobs={goJobs}
           onJumpToKbSources={(kbId) => goKb(kbId, "sources")}
           onOpenCreateKb={openKbModal}
           onNotify={notify}
@@ -1465,15 +1660,15 @@ function AppContent(p: {
       );
     }
     if (route.section === "governance") {
-      return canGov ? (
+      return activeSection ? (
         <ProjectGovernanceView
+          key={wsId + route.govView}
           config={config}
           workspace={activeWs}
           kbs={kbs}
           activeView={route.govView}
-          onOpenKbIntegrations={() =>
-            kbs[0] ? goKb(kbs[0].id, "integrations") : goKbs()
-          }
+          sourceKb={kbs.find((kb) => kb.id === route.kbId)}
+          onOpenKbIntegrations={goAccess}
           onWorkspaceUpdated={async () => {
             await reloadWs();
           }}
@@ -1486,8 +1681,8 @@ function AppContent(p: {
         />
       ) : (
         fallbackPage(
-          "项目治理",
-          "当前角色没有项目治理权限，请联系项目管理员。",
+          "工作区治理",
+          "当前角色没有工作区治理权限，请联系工作区管理员。",
           () => goKbs(),
           <L.Shield size={16} />,
         )
@@ -1506,7 +1701,7 @@ function AppContent(p: {
     ) : (
       fallbackPage(
         "系统与监控",
-        "当前角色没有系统与监控访问权限，请联系项目管理员。",
+        "当前角色没有系统与监控访问权限，请联系工作区管理员。",
         () => goKbs(),
         <L.Activity size={16} />,
       )
@@ -1514,32 +1709,41 @@ function AppContent(p: {
   };
 
   const isKbM = modal.kind === "kb";
+  const showScope =
+    !isImmersive &&
+    (route.section === "kb" ||
+      route.section === "users" ||
+      route.section === "system" ||
+      route.section === "integrations" ||
+      route.section === "governance" ||
+      (route.section === "chat" && !route.shareToken));
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-white">
+      <a
+        href="#workspace-content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("workspace-content")?.focus();
+        }}
+        className="fixed top-2 left-3 z-50 -translate-y-[150%] rounded-md bg-white px-3 py-2 font-medium text-[#1B5FD6] focus:translate-y-0"
+      >
+        前往主要内容
+      </a>
       {!isImmersive && (
         <>
           <aside
             data-chrome="dark"
             className={cn(
-              "hidden h-full shrink-0 flex-col border-r border-[#262626] bg-[#0F0F10] text-sidebar-foreground transition-[width] duration-150 ease-out min-[861px]:flex",
-              collapsed ? "w-[64px]" : "w-[240px]",
+              "hidden h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-150 ease-out min-[861px]:flex",
+              collapsed ? "w-[64px]" : "w-[224px]",
             )}
           >
             {collapsed ? (
               <div className="flex h-full flex-col items-center py-3">
-                {mode === "primary" ? (
-                  <div className="flex h-9 w-full items-center justify-center">
-                    <BrandEmblem size={26} />
-                  </div>
-                ) : (
-                  tipBtn(
-                    backLabel,
-                    "size-9 rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white",
-                    () => goKbs(),
-                    ico(L.ArrowLeft, 16),
-                  )
-                )}
+                <div className="flex h-9 w-full items-center justify-center">
+                  <BrandEmblem />
+                </div>
                 <div className="mt-1.5 flex flex-col items-center">
                   {tipBtn(
                     "展开菜单栏",
@@ -1548,16 +1752,20 @@ function AppContent(p: {
                     ico(L.PanelLeftOpen, 17),
                   )}
                 </div>
-                <div className="my-2 h-px w-8 bg-[#262626]" />
-                {mode === "kb" && (
-                  <>
-                    {renderSwitcher("kb", true)}
-                    <div className="my-2 h-px w-8 bg-[#262626]" />
-                  </>
-                )}
+                <div className="my-2 h-px w-8 bg-sidebar-border" />
+                {renderSwitcher("ws", true)}
+                {mode === "kb" && renderSwitcher("kb", true)}
+                {activeWs &&
+                  tipBtn(
+                    "快速查找",
+                    RAIL,
+                    () => setFinding(true),
+                    ico(L.Search, 16),
+                  )}
+                <div className="my-2 h-px w-8 bg-sidebar-border" />
                 <nav
                   aria-label={navAria}
-                  className="flex flex-1 flex-col items-center gap-1.5"
+                  className="flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto"
                 >
                   {navGroups
                     .flatMap((g) => g.items)
@@ -1567,11 +1775,11 @@ function AppContent(p: {
                         cn(
                           RAIL,
                           it.active &&
-                            "bg-[#3782FF]/15 text-white [&>svg]:text-[#3782FF]",
+                            "bg-sidebar-active text-white [&>svg]:text-[#A4CEFF]",
                         ),
                         it.onClick,
                         <>
-                          {ico(it.Icon, iconSz)}
+                          {ico(it.Icon, 17)}
                           {it.dot && (
                             <span
                               className={cn(
@@ -1600,11 +1808,11 @@ function AppContent(p: {
               side="left"
               showCloseButton={false}
               data-chrome="dark"
-              className="w-[260px] gap-0 border-r border-[#262626] bg-[#0F0F10] p-0 text-sidebar-foreground sm:max-w-[260px]"
+              className="w-[min(86vw,288px)] gap-0 border-r border-sidebar-border bg-sidebar p-0 text-sidebar-foreground sm:max-w-[288px]"
             >
-              <Sh.SheetTitle className="sr-only">项目导航栏</Sh.SheetTitle>
+              <Sh.SheetTitle className="sr-only">工作区导航栏</Sh.SheetTitle>
               <Sh.SheetDescription className="sr-only">
-                切换项目空间与控制台功能模块
+                切换工作区与控制台功能模块
               </Sh.SheetDescription>
               {renderExpanded(true)}
             </Sh.SheetContent>
@@ -1613,126 +1821,125 @@ function AppContent(p: {
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
-        {!isImmersive &&
-          ((route.section === "chat" && !route.shareToken) ||
-            (route.section === "kb" && route.kbView === "ask")) && (
-            <div className="hidden h-11 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={openMobile}
-                aria-label="打开项目导航栏"
+        {showScope && (
+          <div className="hidden h-11 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={openMobile}
+              aria-label="打开工作区导航栏"
+            >
+              {ico(L.Menu, 18)}
+            </Button>
+            <div className="flex min-w-0 items-center justify-center gap-1.5 text-[13px]">
+              <button
+                type="button"
+                className="min-w-0 cursor-pointer truncate font-medium text-gray-600"
+                onClick={() => goKbs()}
               >
-                {ico(L.Menu, 18)}
-              </Button>
-              <span className="truncate text-[13.5px] font-semibold text-[#0F0F10]">
-                {route.section === "kb"
-                  ? (activeKb?.name ?? "智能问答")
-                  : (activeWs?.name ?? "跨库智能问答")}
-              </span>
-              <span className="size-7" aria-hidden="true" />
+                {activeWs?.name ?? "工作区"}
+              </button>
+              {activeKb && (
+                <>
+                  {ico(L.ChevronRight, 12, "shrink-0 text-gray-400")}
+                  <span className="min-w-0 truncate font-semibold text-gray-950">
+                    {activeKb.name}
+                  </span>
+                </>
+              )}
             </div>
-          )}
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-          <MobileNavProvider onOpen={isImmersive ? null : openMobile}>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="快速查找"
+              onClick={() => setFinding(true)}
+              disabled={!activeWs}
+            >
+              {ico(L.Search, 17)}
+            </Button>
+          </div>
+        )}
+        <main
+          id="workspace-content"
+          tabIndex={-1}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white outline-none"
+        >
+          <PageNavProvider
+            value={{
+              onOpen: isImmersive || showScope ? null : openMobile,
+              group:
+                !isImmersive && activeSection && activeSection.items.length > 1
+                  ? activeSection
+                  : undefined,
+            }}
+          >
             <ErrorBoundary
               resetKey={`${route.section}:${wsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
             >
-              <Suspense
-                fallback={
-                  <div className="flex flex-1 items-center justify-center gap-2 bg-white text-[13px] text-[#6B7280]">
-                    {ico(L.Loader2, 15, "animate-spin text-[#3782FF]")}
-                    <span>正在加载视图...</span>
-                  </div>
-                }
-              >
-                {renderView()}
-              </Suspense>
+              <Suspense fallback={<PageLoading />}>{renderView()}</Suspense>
             </ErrorBoundary>
-          </MobileNavProvider>
+          </PageNavProvider>
         </main>
       </div>
 
+      {activeWs && finding && (
+        <WorkspaceFinder
+          config={config}
+          workspace={activeWs}
+          kbs={kbs}
+          onClose={() => setFinding(false)}
+          navigate={navigate}
+        />
+      )}
       <D.Dialog
         open={modal.kind !== null}
         onOpenChange={(o) => {
-          if (!o) setModal((s) => ({ ...s, kind: null }));
+          if (!o && !modal.busy) setModal(INIT_MODAL);
         }}
       >
         <D.DialogBackdrop />
         <D.DialogContent>
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <D.DialogTitle>{isKbM ? "新建知识库" : "新建项目"}</D.DialogTitle>
+              <D.DialogTitle>
+                {isKbM ? "新建知识库" : "新建工作区"}
+              </D.DialogTitle>
               <D.DialogDescription>
                 {isKbM
-                  ? `在项目「${activeWs?.name ?? "默认项目"}」下新建知识库。`
-                  : "按项目隔离知识库、成员权限与 API 密钥。"}
+                  ? `在工作区「${activeWs?.name ?? "默认工作区"}」下新建知识库。`
+                  : "按工作区隔离知识库、成员权限与 API 密钥。"}
               </D.DialogDescription>
             </div>
             <D.DialogClose
-              aria-label={isKbM ? "关闭新建知识库弹窗" : "关闭新建项目弹窗"}
+              aria-label={isKbM ? "关闭新建知识库弹窗" : "关闭新建工作区弹窗"}
               className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
             >
               {ico(L.X, 15)}
             </D.DialogClose>
           </div>
-          <form className="flex flex-col gap-3" onSubmit={submitModal}>
-            {isKbM && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {KB_PRESETS.map(([label, m, name]) => (
-                  <Button
-                    key={label}
-                    type="button"
-                    variant={modal.mode === m ? "secondary" : "outline"}
-                    size="xs"
-                    className={cn(
-                      "h-7 rounded-full px-2.5 text-[12px]",
-                      modal.mode === m &&
-                        "border-[#b8d4ff] bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#d6e7ff]",
-                    )}
-                    onClick={() =>
-                      setModal((s) => ({
-                        ...s,
-                        mode: m,
-                        name: s.name.trim() ? s.name : name,
-                      }))
-                    }
-                  >
-                    {label}
-                  </Button>
-                ))}
-              </div>
-            )}
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={submitModal}
+            aria-busy={modal.busy}
+          >
             <Field name={isKbM ? "modalKbName" : "newProjectName"}>
-              <FieldLabel>{isKbM ? "知识库名称" : "项目名称"}</FieldLabel>
+              <FieldLabel>{isKbM ? "知识库名称" : "工作区名称"}</FieldLabel>
               <Input
+                autoFocus
+                maxLength={120}
                 value={modal.name}
-                onValueChange={(name) => setModal((s) => ({ ...s, name }))}
+                onValueChange={(name) =>
+                  setModal((s) => ({ ...s, name, error: undefined }))
+                }
                 placeholder={
                   isKbM
                     ? "例如：支付网关架构与接口规范"
-                    : "输入项目名称或点选下方模板"
+                    : "输入团队或工作区名称"
                 }
                 required
               />
             </Field>
-            {!isKbM ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {PROJ_PRESETS.map((preset) => (
-                  <Button
-                    key={preset}
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="h-6 rounded-full px-2.5 text-[11.5px] font-normal text-[#4B5563]"
-                    onClick={() => setModal((s) => ({ ...s, name: preset }))}
-                  >
-                    {preset}
-                  </Button>
-                ))}
-              </div>
-            ) : (
+            {isKbM && (
               <div className="grid grid-cols-2 gap-2.5">
                 {(
                   [
@@ -1780,43 +1987,76 @@ function AppContent(p: {
                 ))}
               </div>
             )}
-            {modal.showDesc ? (
-              <Field name={isKbM ? "modalKbDesc" : "newProjectDesc"}>
-                <FieldLabel>
-                  {isKbM ? "知识库描述（可选）" : "项目描述（可选）"}
-                </FieldLabel>
-                <Input
-                  value={modal.desc}
-                  onValueChange={(desc) => setModal((s) => ({ ...s, desc }))}
-                  placeholder={
-                    isKbM
-                      ? "涵盖文档、代码仓与运维手册"
-                      : "沉淀架构设计、API 文档与核心代码知识库"
-                  }
-                />
-              </Field>
-            ) : (
-              <div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 px-1.5 text-[12px] text-[#6B7280] hover:text-[#0F0F10]"
-                  onClick={() => setModal((s) => ({ ...s, showDesc: true }))}
-                >
-                  {ico(L.Plus, 12)}添加{isKbM ? "知识库" : "项目"}描述（可选）
-                </Button>
-              </div>
+            <Field name={isKbM ? "modalKbDesc" : "newProjectDesc"}>
+              <FieldLabel>简介（可选）</FieldLabel>
+              <Input
+                maxLength={1000}
+                value={modal.desc}
+                onValueChange={(desc) => setModal((s) => ({ ...s, desc }))}
+                placeholder={
+                  isKbM ? "这个库有哪些内容，适合谁查阅？" : "说明工作区的用途"
+                }
+              />
+            </Field>
+            {isKbM && (
+              <fieldset className="flex flex-col gap-1.5">
+                <legend className="mb-2 text-[13px] font-medium">
+                  从哪里开始
+                </legend>
+                {CONTENT_START.map(([value, Icon, label, hint]) => (
+                  <label
+                    key={value}
+                    className={cn(
+                      "flex cursor-pointer items-center gap-3 rounded-lg border border-[#E5E7EB] px-3 py-2.5 hover:bg-[#FAFAFB]",
+                      modal.start === value && "border-[#88B4F9] bg-[#F3F8FF]",
+                    )}
+                  >
+                    <Icon
+                      size={17}
+                      className="shrink-0 text-[#4B5563]"
+                      aria-hidden
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="text-[13px] font-medium text-[#0F0F10]">
+                        {label}
+                      </span>
+                      <span className="text-xs leading-relaxed text-[#6B7280]">
+                        {hint}
+                      </span>
+                    </span>
+                    <input
+                      type="radio"
+                      name="start"
+                      value={value}
+                      checked={modal.start === value}
+                      className="size-4 shrink-0 accent-[#1B5FD6]"
+                      onChange={() => setModal((s) => ({ ...s, start: value }))}
+                    />
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            {modal.error && (
+              <p role="alert" className="text-sm text-[#B42318]">
+                {modal.error}
+              </p>
             )}
             <div className="mt-1 flex items-center justify-end gap-2">
               <D.DialogClose
+                disabled={modal.busy}
                 className={buttonVariants({ variant: "ghost", size: "sm" })}
               >
                 取消
               </D.DialogClose>
-              <Button type="submit" size="sm" disabled={modal.busy}>
-                {ico(L.Plus, 14)}
-                {modal.busy ? "创建中..." : isKbM ? "立即创建" : "创建项目"}
+              <Button
+                type="submit"
+                size="sm"
+                disabled={modal.busy || !modal.name.trim()}
+              >
+                {modal.busy
+                  ? ico(L.Loader2, 14, "animate-spin")
+                  : ico(L.Plus, 14)}
+                {modal.busy ? "创建中..." : isKbM ? "立即创建" : "创建工作区"}
               </Button>
             </div>
           </form>
@@ -1837,23 +2077,50 @@ export function App() {
     ),
   );
 
+  const unsaved = useRef<string | null>(null);
+  const step = useRef<number>(window.history.state?.okfStep ?? 0);
+  const [leave, setLeave] = useState<{
+    label: string;
+    proceed: () => void;
+  } | null>(null);
+
   const navigate = useCallback((next: R.AppRoute, replace = false) => {
-    const u = R.buildAppUrl(next);
-    if (u !== `${window.location.pathname}${window.location.search}`) {
-      if (replace) window.history.replaceState(null, "", u);
-      else window.history.pushState(null, "", u);
-    }
-    setRoute(next);
+    const url = R.buildAppUrl(next);
+    if (url === window.location.pathname + window.location.search) return;
+    const proceed = () => {
+      if (replace)
+        window.history.replaceState({ okfStep: step.current }, "", url);
+      else window.history.pushState({ okfStep: ++step.current }, "", url);
+      setRoute(next);
+    };
+    if (unsaved.current && !R.isStandaloneAuthRoute(next))
+      setLeave({ label: unsaved.current, proceed });
+    else proceed();
   }, []);
 
   useEffect(() => {
-    const u = R.buildAppUrl(route);
-    if (`${window.location.pathname}${window.location.search}` !== u)
-      window.history.replaceState(null, "", u);
+    const url = R.buildAppUrl(route);
+    if (
+      window.history.state?.okfStep === undefined ||
+      window.location.pathname + window.location.search !== url
+    )
+      window.history.replaceState({ okfStep: step.current }, "", url);
   }, [route]);
 
   useEffect(() => {
-    const onPop = () =>
+    const onPop = (event: PopStateEvent) => {
+      const index = event.state?.okfStep ?? 0;
+      const delta = index - step.current;
+      if (unsaved.current && delta) {
+        window.history.go(-delta);
+        setLeave({
+          label: unsaved.current,
+          proceed: () => window.history.go(delta),
+        });
+        return;
+      }
+      if (!delta && unsaved.current) return;
+      step.current = index;
       setRoute(
         R.parseAppRoute(
           window.location.pathname,
@@ -1861,6 +2128,7 @@ export function App() {
           lsGet(WS_KEY) ?? "ws-default",
         ),
       );
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -1886,12 +2154,41 @@ export function App() {
 
   return (
     <AuthProvider config={config} onUnauthorized={onUnauth}>
-      <AppContent
-        config={config}
-        route={route}
-        navigate={navigate}
-        onSaveConfig={onSave}
-      />
+      <UnsavedContext.Provider value={unsaved}>
+        <AppContent
+          config={config}
+          route={route}
+          navigate={navigate}
+          onSaveConfig={onSave}
+        />
+      </UnsavedContext.Provider>
+      <AD.AlertDialog
+        open={!!leave}
+        onOpenChange={(open) => {
+          if (!open) setLeave(null);
+        }}
+      >
+        <AD.AlertDialogBackdrop />
+        <AD.AlertDialogContent>
+          <AD.AlertDialogTitle>放弃未保存的修改？</AD.AlertDialogTitle>
+          <AD.AlertDialogDescription>
+            {leave?.label}有未保存的修改，离开后将丢失。
+          </AD.AlertDialogDescription>
+          <div className="flex justify-end gap-2">
+            <AD.AlertDialogClose>继续编辑</AD.AlertDialogClose>
+            <AD.AlertDialogClose
+              value="confirm"
+              data-agent-confirm="放弃当前修改并离开页面"
+              onClick={() => {
+                unsaved.current = null;
+                leave?.proceed();
+              }}
+            >
+              放弃修改
+            </AD.AlertDialogClose>
+          </div>
+        </AD.AlertDialogContent>
+      </AD.AlertDialog>
     </AuthProvider>
   );
 }

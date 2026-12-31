@@ -4,6 +4,7 @@ import { createKbClient, enc, K } from "../client.js";
 const USAGE = `Usage: okfkb source <subcommand> [options]
 Subcommands:
   list [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
+  read <sourceId> [--kb <kbId>] [--json]
   sync <sourceId> [--kb <kbId>] [--json]  |  delete <sourceId> [--kb <kbId>] [--json]
   chunks <sourceId> [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]`;
 type Chunk = {
@@ -20,6 +21,7 @@ type ChunksRes = {
 export async function sourceCommand(argv: readonly string[]): Promise<void> {
   const m = A.matchSub(argv, USAGE, "source", {
     list: `all:b ${A.KB_PAGE_OPT_SPEC}`,
+    read: A.KB_OPT_SPEC,
     sync: A.KB_OPT_SPEC,
     chunks: `all:b ${A.KB_PAGE_OPT_SPEC}`,
     delete: A.KB_OPT_SPEC,
@@ -50,6 +52,16 @@ export async function sourceCommand(argv: readonly string[]): Promise<void> {
     );
   }
   const sid = A.reqPos(pos, `Source ID is required.\n\n${USAGE}`);
+  if (sub === "read") {
+    const res = await client.g<{
+      source: S.DataSource;
+      markdown: string;
+      untrusted: true;
+    }>(K(kbId, `/sources/${enc(sid)}/content`));
+    if (b.json) return A.printJson({ kbId, ...res });
+    process.stdout.write(res.markdown);
+    return;
+  }
   if (sub === "sync") {
     const res = await client.p<{
       source: S.DataSource;

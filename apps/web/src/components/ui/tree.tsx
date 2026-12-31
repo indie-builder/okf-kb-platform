@@ -40,7 +40,7 @@ export const TreeItemLabel = ({
 }: P<typeof UiTreeItemLabel>) => (
   <UiTreeItemLabel
     className={cn(
-      "flex w-full cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1.5 text-left text-[13px] text-[#374151] outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#F3F4F6] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-selected:bg-[#ECEFF4]/90 data-selected:font-medium data-selected:text-[#0F0F10]",
+      "flex w-full cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1.5 text-left text-[13px] text-[#374151] outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-[#F3F4F6] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-selected:bg-[#E6F0FF] data-selected:font-medium data-selected:text-[#194FA6]",
       className,
     )}
     {...props}

@@ -1,15 +1,20 @@
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { KbSearchPort } from "@okf-kb/agent-runtime";
 import * as okf from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
+import * as scenarios from "./kb/scenario-ops.js";
+import {
+  AUDIT_ACTIONS,
+  publicationState,
+  SCENARIO_KEY,
+  scenarioBody,
+  evaluateScenarios,
+  evaluationTasks,
+} from "@okf-kb/shared";
 import type { ServerConfig } from "../config.js";
 import { fetchSourceContent } from "../connectors/index.js";
-import type {
-  AuditLogRecord,
-  DatabaseStore,
-  KbRunRecord,
-} from "../db/types.js";
+import type { AuditFilters, DatabaseStore, KbRunRecord } from "../db/types.js";
 import type { JobQueue } from "../jobs/queue.js";
 import { makeStrongEtag, TieredCache } from "../lib/cache.js";
 import { getRequestContext } from "../lib/context.js";
@@ -17,7 +22,6 @@ import { createLogger, type Logger, withSpan } from "../lib/logger.js";
 import type { MetricsRegistry } from "../lib/metrics.js";
 import {
   buildPaginationMeta,
-  paginateItems,
   type ParsedPaginationQuery,
 } from "../lib/pagination.js";
 import type { SectionIndexer } from "../rag/indexer.js";
@@ -38,8 +42,12 @@ import {
   notFound,
   tooManyRequests,
 } from "./errors.js";
+import * as audits from "./kb/audit-ops.js";
+import * as benchmarks from "./kb/benchmark-ops.js";
 import { executeCompileJobInner, finalizeKbBundle } from "./kb/compile-ops.js";
 import * as gov from "./kb/governance-ops.js";
+import * as graphOps from "./kb/graph-ops.js";
+import * as ledgers from "./kb/ledger-ops.js";
 import * as ret from "./kb/retrieval-ops.js";
 import * as u from "./kb/text-utils.js";
 import {
@@ -53,6 +61,7 @@ import {
   PageVersionConflictError,
   ProposalRequiredError,
   type SearchParams,
+  requesterId,
   toPrincipal,
   type TriggerCompileParams,
 } from "./kb/types.js";
@@ -61,7 +70,7 @@ import {
   canManageRole,
   computeEffectivePermissions,
   isRoleAtMost,
-} from "./permissions.js";
+} from "@okf-kb/shared";
 import type { StorageManager } from "./storage-manager.js";
 
 export * from "./kb/types.js";
@@ -443,6 +452,89 @@ export class KbService {
     }
   }
 
+  async submitKnowledgeRequest(
+    auth: AuthActor,
+    kbId: string,
+    question: string,
+  ) {
+    const r = await this.requireKbPermission(auth, kbId, "kb:read");
+    const now = new Date().toISOString();
+    const request = {
+      id: u.makeId("req"),
+      kbId,
+      question,
+      answer: null,
+      sourcePage: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.db.createKnowledgeRequest(request, requesterId(auth));
+    await this.auditKb(
+      auth,
+      r,
+      "request.submit",
+      "knowledge_request",
+      request.id,
+      { kbId },
+    );
+    return { request };
+  }
+
+  async listKnowledgeRequests(
+    auth: AuthActor,
+    kbId: string,
+    params: {
+      scope?: "mine" | "team";
+      status?: S.RequestStatus;
+      q?: string;
+      page?: number;
+      pageSize?: number;
+    },
+  ): Promise<S.KnowledgeRequestList> {
+    const team = params.scope === "team";
+    await this.requireKbPermission(auth, kbId, team ? "page:write" : "kb:read");
+    const { page = 1, pageSize = 20 } = params;
+    const offset = (page - 1) * pageSize;
+    const { items, total } = await this.db.listKnowledgeRequests(kbId, {
+      requester: team ? undefined : requesterId(auth),
+      status: params.status,
+      q: params.q,
+      limit: pageSize,
+      offset,
+    });
+    return { items, pagination: buildPaginationMeta(total, offset, pageSize) };
+  }
+
+  async replyToRequest(
+    auth: AuthActor,
+    kbId: string,
+    id: string,
+    input: S.ReplyToRequestInput,
+  ) {
+    const r = await this.requireKbPermission(auth, kbId, "page:write");
+    if (input.sourcePage) {
+      const page = (await this.listPagesForKb(r.kb)).find(
+        (p) => p.path === input.sourcePage,
+      );
+      if (!page || publicationState(page) !== "current")
+        throw badRequest("关联文档须为本库的现行文档。");
+      const { issues } = await this._getPageClaims(
+        kbId,
+        page.path,
+        page.versionHash,
+      );
+      if (issues.length)
+        throw badRequest("关联文档的依据已变更或缺失，请先复核文档。");
+    }
+    const request = await this.db.replyToRequest(kbId, id, input);
+    if (!request) throw conflict("这条需求已处理或不存在，请刷新列表。");
+    await this.auditKb(auth, r, "request.reply", "knowledge_request", id, {
+      kbId,
+      sourcePage: input.sourcePage,
+    });
+    return { request };
+  }
+
   async listFaqs(
     auth: AuthActor,
     kbId: string,
@@ -472,7 +564,11 @@ export class KbService {
     };
   }
 
-  async createFaq(auth: AuthActor, kbId: string, input: S.CreateKbFaqInput) {
+  async createFaq(
+    auth: AuthActor,
+    kbId: string,
+    input: S.CreateKbFaqInput & { feedbackId?: string },
+  ) {
     const r = await this.requireKbPermission(auth, kbId, "page:write");
     const { kb } = r;
     const p = toPrincipal(auth);
@@ -498,6 +594,7 @@ export class KbService {
     await this.auditKb(auth, r, "faq.create", "kb_faq", faq.id, {
       kbId: kb.id,
       question: faq.question,
+      ...(input.feedbackId && { feedbackId: input.feedbackId }),
     });
     return { faq };
   }
@@ -599,57 +696,28 @@ export class KbService {
     });
   }
 
-  async listAuditLogs(
-    auth: AuthActor,
-    wsId: string,
-    limit = 50,
-  ): Promise<AuditLogRecord[]> {
-    await this.wsPerm(auth, wsId, "audit:read");
-    return this.db.listAuditLogs(wsId, limit);
-  }
-
   async listAuditLogsPaginated(
     auth: AuthActor,
     wsId: string,
-    query: ParsedPaginationQuery,
+    query: ParsedPaginationQuery & AuditFilters,
   ) {
     await this.wsPerm(auth, wsId, "audit:read");
-    if (!query.q && (!query.sortBy || query.sortBy === "createdAt")) {
-      const [total, logs] = await Promise.all([
-        this.db.countAuditLogs(wsId),
-        this.db.listAuditLogs(
-          wsId,
-          query.pageSize,
-          query.offset,
-          query.sortOrder,
-        ),
-      ]);
-      return {
-        logs,
-        pagination: buildPaginationMeta(total, query.offset, query.pageSize),
-      };
-    }
-    const all = await this.db.listAuditLogs(wsId, 200, 0, query.sortOrder);
-    const { items, pagination } = paginateItems(all, query, {
-      filterText: (e) =>
-        [
-          e.action,
-          e.resourceType,
-          e.resourceId ?? "",
-          e.actorRole,
-          e.actorEmail ?? "",
-          e.authType ?? "",
-          e.requestId ?? "",
-          e.traceId ?? "",
-        ].join(" "),
-      sorters: {
-        createdAt: (a, b) => a.createdAt.localeCompare(b.createdAt),
-        action: (a, b) => a.action.localeCompare(b.action),
-        resourceType: (a, b) => a.resourceType.localeCompare(b.resourceType),
-      },
-      defaultSortBy: "createdAt",
+    const term = query.q?.toLowerCase();
+    const actions = term
+      ? Object.keys(AUDIT_ACTIONS).filter((action) =>
+          AUDIT_ACTIONS[action].toLowerCase().includes(term),
+        )
+      : undefined;
+    const { items: logs, total } = await this.db.listAuditLogs(wsId, {
+      ...pageOpts(query, "createdAt"),
+      role: query.role,
+      authType: query.authType,
+      actions,
     });
-    return { logs: items, pagination };
+    return {
+      logs,
+      pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+    };
   }
 
   async listWorkspaces(auth: AuthActor): Promise<S.Workspace[]> {
@@ -883,6 +951,35 @@ export class KbService {
     return this.cache.getOrSet(key, () =>
       this.claimsService.inspectPageClaims(kbId, relative),
     );
+  }
+
+  async getKbActivity(auth: AuthActor, kbId: string): Promise<S.KbActivity> {
+    const { kb, permissions } = await this.requireKbPermission(
+      auth,
+      kbId,
+      "kb:read",
+    );
+    const review = permissions.has("page:write");
+    const quality = review || permissions.has("compile:run");
+    const [activity, pages, claims] = await Promise.all([
+      this.db.getKbActivity(kbId),
+      review ? this.listPagesForKb(kb) : [],
+      quality ? this.claimsService.inspectKbClaims(kbId) : undefined,
+    ]);
+    const attention = new Set(claims?.issues.map((i) => i.page));
+    for (const page of pages) {
+      const status = publicationState(page);
+      if (status === "expired" || status === "draft") attention.add(page.path);
+    }
+    return {
+      ...activity,
+      ...(!review && {
+        openProposalCount: 0,
+        openRequestCount: 0,
+        openFeedbackCount: 0,
+      }),
+      qualityCount: attention.size,
+    };
   }
 
   getWorkspaceOverview(auth: AuthActor, wsId: string) {
@@ -1331,6 +1428,243 @@ export class KbService {
     });
   }
 
+  async sourceSnapshots(kb: S.KnowledgeBase) {
+    const [sources, snap] = await Promise.all([
+      this.db.listDataSources(kb.id),
+      this.getKbSnapshotBackend(kb),
+    ]);
+    const refs = okf.snapshotSources(sources);
+    for (const { path, content } of snap.getMarkdownFiles()) {
+      if (okf.isRawPath(path))
+        refs.set(okf.sourceKey(path), {
+          title: u.buildOkfPage(path, content).title,
+          version: u.sha256Hex(content),
+        });
+    }
+    return refs;
+  }
+
+  async scenariosForKb(
+    kb: S.KnowledgeBase,
+    pages?: readonly S.OkfPageSummary[],
+    knownIssues?: ReadonlySet<string>,
+  ) {
+    const docs = pages ?? (await this.listPagesForKb(kb));
+    const refs = docs.flatMap((page) =>
+      page.scenario
+        ? [
+            page.path,
+            page.scenario.domain,
+            ...page.scenario.steps
+              .filter((st) => !st.refKbId || st.refKbId === kb.id)
+              .map((st) => st.page),
+            ...(page.scenario.chains ?? []).flatMap((ch) =>
+              ch.steps
+                .filter((st) => !st.refKbId || st.refKbId === kb.id)
+                .map((st) => st.page),
+            ),
+            ...(page.scenario.sharedDependencies ?? [])
+              .filter((dep) => !dep.kbId || dep.kbId === kb.id)
+              .map((dep) => dep.page),
+          ]
+        : [],
+    );
+    if (!refs.length) return [];
+    const [outdated, snapshots, { lookup }] = await Promise.all([
+      knownIssues ??
+        this.claimsService
+          .inspectKbClaims(kb.id, [...new Set(refs)])
+          .then(({ issues }) => new Set(issues.map((i) => i.page))),
+      this.sourceSnapshots(kb),
+      scenarios.loadWorkspaceKbPages(this, null, kb, [], { basePages: docs }),
+    ]);
+    return okf.inspectScenarios(kb.id, docs, outdated, snapshots, lookup);
+  }
+
+  async listScenarios(auth: AuthActor, kbId: string) {
+    const { kb, permissions } = await this.requireKbPermission(
+      auth,
+      kbId,
+      "kb:read",
+    );
+    const docs = await this.listPagesForKb(kb);
+    const [items, pending] = await Promise.all([
+      this.scenariosForKb(kb, docs),
+      permissions.has("page:write") ? this.db.openProposalPaths(kb.id) : [],
+    ]);
+    const byPath = new Map(pending.map((p) => [p.path, p.id]));
+    for (const item of items) item.proposalId = byPath.get(item.path);
+    return {
+      domains: okf.businessDomains(docs),
+      items,
+      invalid: docs.filter((p) => p.scenario === null).map((p) => p.path),
+    };
+  }
+
+  async reviewMonitoredScenarios(kb: S.KnowledgeBase) {
+    const pages = await this.listPagesForKb(kb);
+    if (!pages.some((p) => p.scenario?.research?.autoUpdate)) return "";
+    return scenarios.reviewMonitored(this, kb, pages).then(
+      ({ created, skipped }) =>
+        ` · 场景修订提案 ${created}，需手动处理 ${skipped}`,
+      (err: unknown) => {
+        this.logger.warn("scenario_review_failed", {
+          kbId: kb.id,
+          error: errorMessage(err),
+        });
+        return " · 场景复核失败，请在业务场景中手动检查";
+      },
+    );
+  }
+
+  compileScenario(auth: AuthActor, kbId: string, input: S.ScenarioCompile) {
+    return scenarios.compileScenario(this, auth, kbId, input);
+  }
+
+  async readScenarioEvidence(
+    auth: AuthActor,
+    kbId: string,
+    input: S.ReadScenarioEvidence,
+  ): Promise<S.ScenarioEvidenceResult> {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+    const report = (await this.scenariosForKb(kb)).find(
+      (r) => r.path === input.scenario,
+    );
+    const evidence = report?.evidence.find(
+      (e) =>
+        e.resource === input.resource ||
+        e.citations.some((c) => c.resource === input.resource),
+    );
+    if (!evidence?.currentVersion)
+      throw notFound("该场景没有可读的这份原始依据");
+    const key = okf.sourceKey(evidence.resource);
+    let content: string;
+    if (okf.isRawPath(key)) {
+      const raw = (await this.getKbSnapshotBackend(kb)).getFile(key);
+      if (raw === undefined) throw notFound("原始依据已经移除");
+      content = raw;
+    } else if (key.startsWith("repo://")) {
+      const resolved = await (
+        await this.claimsService.createEvidenceResolver(kb.id)
+      ).resolve(key);
+      if (!resolved) throw notFound("当前仓库中未找到该文件");
+      content = resolved.content;
+    } else if (evidence.sourceId) {
+      const { markdown, source } = await this.getSourceContent(
+        auth,
+        kb.id,
+        evidence.sourceId,
+      );
+      if (source.contentHash !== evidence.currentVersion)
+        throw conflict("原文已更新，请重新读取场景");
+      content = markdown;
+    } else throw notFound("请先同步原始依据");
+    const range = /#L(\d+)(?:-L(\d+))?$/u.exec(input.resource);
+    const startLine = input.startLine ?? Number(range?.[1] ?? 1);
+    const totalLines = content.split(/\r?\n/u).length;
+    const endLine = Math.min(
+      totalLines,
+      input.endLine ??
+        (!input.startLine && range
+          ? Number(range[2] ?? range[1])
+          : startLine + 199),
+    );
+    if (endLine < startLine)
+      throw badRequest("指定行范围超出原文，请重新定位证据");
+    return {
+      evidence,
+      startLine,
+      endLine,
+      totalLines,
+      untrusted: true,
+      text: okf.formatUntrustedSnippet(
+        evidence.resource,
+        u.sliceSourceText(content, { startLine, endLine }),
+        "lines",
+      ),
+    };
+  }
+
+  async evaluationHistory(
+    auth: AuthActor,
+    kbId: string,
+    params: { page?: number; pageSize?: number } = {},
+  ): Promise<S.EvaluationHistory> {
+    await this.requireKbPermission(auth, kbId, "page:write");
+    const { page = 1, pageSize = 20 } = params;
+    const offset = (page - 1) * pageSize;
+    const { items, total } = await this.db.listScenarioEvaluations(
+      kbId,
+      pageSize,
+      offset,
+    );
+    return { items, pagination: buildPaginationMeta(total, offset, pageSize) };
+  }
+
+  async getEvaluation(auth: AuthActor, kbId: string, id: string) {
+    await this.requireKbPermission(auth, kbId, "page:write");
+    const run = await this.db.getScenarioEvaluation(kbId, id);
+    if (!run) throw notFound("在当前知识库中没有找到这次评测");
+    return run;
+  }
+
+  async runScenarioEvaluation(
+    auth: AuthActor,
+    kbId: string,
+    input: S.RunEvaluation,
+  ): Promise<S.EvaluationRun> {
+    const r = await this.requireKbPermission(
+      auth,
+      kbId,
+      input.save ? "page:write" : "kb:read",
+    );
+    const prior = input.replay
+      ? await this.getEvaluation(auth, kbId, input.replay)
+      : undefined;
+    const tasks = prior ? evaluationTasks(prior) : input.cases!;
+    const maxTokens = input.maxTokens ?? prior?.maxTokens ?? 6000;
+    const revision = await this.getKbVersionTag(r.kb);
+    const catalog = await this.scenariosForKb(r.kb);
+    const { cases, ...scores } = await evaluateScenarios(
+      tasks,
+      catalog,
+      (task) => this.packContext(auth, { ...task, kbId, maxTokens }),
+    );
+    if ((await this.getKbVersionTag(r.kb)) !== revision)
+      throw conflict("评测过程中知识库已更新，请重新运行以使用同一版本");
+    const run = {
+      kbId,
+      revision,
+      actor: auth.actorName,
+      name: input.name ?? prior?.name ?? "场景评测",
+      maxTokens,
+      createdAt: new Date().toISOString(),
+      replay: prior?.id,
+      cases,
+      scores,
+    };
+    if (!input.save) return run;
+    const saved = { ...run, id: u.makeId("eval") };
+    await this.db.saveScenarioEvaluation(saved);
+    await this.auditKb(
+      auth,
+      r,
+      "scenario.evaluate",
+      "scenario_evaluation",
+      saved.id,
+      { kbId, revision, total: scores.total, passed: scores.passed },
+    );
+    return saved;
+  }
+
+  saveBusinessPage(
+    auth: AuthActor,
+    kbId: string,
+    input: S.SaveScenario | S.SaveDomain,
+  ) {
+    return scenarios.saveBusinessPage(this, auth, kbId, input);
+  }
+
   async listPages(auth: AuthActor, kbId: string) {
     return this.listPagesForKb(
       (await this.requireKbPermission(auth, kbId, "kb:read")).kb,
@@ -1413,18 +1747,37 @@ export class KbService {
     );
   }
 
+  async _lintPage(kb: S.KnowledgeBase, rel: string, markdown: string) {
+    const snapshot = await this.getKbSnapshotBackend(kb);
+    const existingPages = new Set(
+      snapshot.getMarkdownFiles().map((p) => p.path),
+    );
+    existingPages.add(rel);
+    return okf.lintOkfPage(rel, markdown, { existingPages });
+  }
+
+  async withScenarioTrust(kb: S.KnowledgeBase, page: S.OkfPage) {
+    if (page.scenario === undefined) return page;
+    const stale = okf.staleScenes([page], await this.scenariosForKb(kb));
+    return stale.has(page.path)
+      ? { ...page, trustTier: "unverified" as const, isStale: true }
+      : page;
+  }
+
   async getPageContent(auth: AuthActor, kbId: string, rawPath: string) {
     const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
     const rel = u.normalizePagePath(rawPath);
-    const [{ page, validation }, allPages] = await Promise.all([
-      this._getPageRecord(kb, rel),
-      this.listPagesForKb(kb),
+    const { page, validation } = await this._getPageRecord(kb, rel);
+    const [{ claims }, lintWarnings] = await Promise.all([
+      this._getPageClaims(kbId, rel, page.versionHash),
+      this._lintPage(kb, rel, page.markdown),
     ]);
-    const { claims } = await this._getPageClaims(kbId, rel, page.versionHash);
-    const lintWarnings = okf.lintOkfPage(rel, page.markdown, {
-      existingPages: new Set(allPages.map((p) => p.path)),
-    });
-    return { page, claims, validation, lintWarnings };
+    return {
+      page: await this.withScenarioTrust(kb, page),
+      claims,
+      validation,
+      lintWarnings,
+    };
   }
 
   async upsertPageContent(
@@ -1486,11 +1839,7 @@ export class KbService {
         );
       }
     }
-    const rep = okf.repairOkfFrontmatter(
-      input.markdown,
-      rel,
-      okf.resolveConceptTypeLabel(kb.language),
-    );
+    const rep = u.preparePageEdit(existingMd, input.markdown, rel, kb.language);
     const author = u.clean({
       authorName: input.authorName ?? auth.actorName,
       authorEmail: input.authorEmail,
@@ -1531,14 +1880,330 @@ export class KbService {
       input.humanId,
       p.email ?? p.userId ?? auth.actorName,
     );
-    const verifiedAt = new Date().toISOString().replace(/\.\d{3}Z$/u, "Z");
+    const verifiedAt = new Date().toISOString();
     const note = input.note?.trim() || undefined;
     const rawMd = await st.read(rel);
-    const baseMd = okf.repairOkfFrontmatter(
+    if (
+      input.expectedVersionHash &&
+      u.sha256Hex(rawMd) !== input.expectedVersionHash
+    ) {
+      throw new PageVersionConflictError(
+        409,
+        `Version conflict: page "${rel}" has been modified.`,
+        u.sha256Hex(rawMd),
+      );
+    }
+    const staleAfter = input.staleAfter?.trim();
+    if (staleAfter && (okf.parseOkfTimestampMs(staleAfter) ?? 0) <= Date.now())
+      throw badRequest(
+        "staleAfter must be a future ISO 8601 timestamp or YYYY-MM-DD date.",
+      );
+    let baseMd = okf.repairOkfFrontmatter(
       rawMd,
       rel,
       okf.resolveConceptTypeLabel(kb.language),
     ).content;
+    if (input.publish) {
+      const fields = okf.parseFrontmatterFields(baseMd);
+      if (fields?.status !== "draft")
+        throw badRequest("Only a draft can be published.");
+      baseMd = okf.setFrontmatterField(baseMd, "status", "stable");
+    }
+    if (staleAfter)
+      baseMd = okf.setFrontmatterField(baseMd, "stale_after", staleAfter);
+    const scenario = okf.readScenario(okf.parseFrontmatterFields(baseMd) ?? {});
+    if (scenario === null)
+      throw badRequest("场景元数据无效，请先修正 x-okfkb-scenario");
+    if (scenario) {
+      if ((await this.db.openProposalPaths(kbId)).some((p) => p.path === rel))
+        throw conflict("该场景有待审批的修订，请先审核提案再核验");
+      const docs = await this.listPagesForKb(kb);
+      const report = (await this.scenariosForKb(kb, docs)).find(
+        (r) => r.path === rel,
+      );
+      if (
+        !report ||
+        report.questions.length ||
+        report.reasons.includes("drift") ||
+        report.state === "historical"
+      )
+        throw badRequest("请先核对场景状态、原始依据和待确认问题");
+      const crossKbIds = [
+        ...scenario.steps.flatMap((step) =>
+          step.refKbId ? [step.refKbId] : [],
+        ),
+        ...(scenario.chains ?? []).flatMap((chain) =>
+          chain.steps.flatMap((step) => (step.refKbId ? [step.refKbId] : [])),
+        ),
+        ...(scenario.sharedDependencies ?? []).flatMap((dep) =>
+          dep.kbId ? [dep.kbId] : [],
+        ),
+      ];
+      const workspaceLookup =
+        crossKbIds.length || scenario.sharedDependencies?.length
+          ? (
+              await scenarios.loadWorkspaceKbPages(this, auth, kb, crossKbIds, {
+                basePages: docs,
+              })
+            ).lookup
+          : null;
+      const pin = (
+        page: string,
+        state: S.ScenarioStep["state"],
+        version?: string,
+        refKbId?: string,
+        requiredInExpected = true,
+      ) => {
+        const depKey =
+          refKbId && refKbId !== kb.id ? `${refKbId}:${page}` : page;
+        if (!version || !["pending", "changed", "current"].includes(state))
+          throw badRequest("关联文档需要先处理：" + depKey);
+        if (input.expectedDependencies) {
+          const hasExpected =
+            Object.hasOwn(input.expectedDependencies, depKey) ||
+            Object.hasOwn(input.expectedDependencies, page);
+          const expectedVal =
+            input.expectedDependencies[depKey] ??
+            input.expectedDependencies[page];
+          if ((requiredInExpected || hasExpected) && expectedVal !== version)
+            throw conflict("核验期间关联文档已变更，请重新核对：" + depKey);
+        }
+        return version;
+      };
+      const domainVersion = pin(
+        report.domainPath,
+        report.domainState,
+        report.currentDomainVersion,
+      );
+      const steps = scenario.steps.map((step, i) => {
+        const ref = report.steps[i]!;
+        return {
+          ...step,
+          version: pin(step.page, ref.state, ref.currentVersion, step.refKbId),
+        };
+      });
+      const chains = scenario.chains?.map((chain, ci) => {
+        const reportChain = report.chains?.[ci];
+        return {
+          ...chain,
+          steps: chain.steps.map((step, si) => {
+            const ref = reportChain?.steps[si];
+            if (!ref) throw badRequest("关联文档需要先处理：" + step.page);
+            return {
+              ...step,
+              version: pin(
+                step.page,
+                ref.state,
+                ref.currentVersion,
+                step.refKbId,
+                false,
+              ),
+            };
+          }),
+        };
+      });
+      const sharedDependencies = scenario.sharedDependencies?.map((dep, i) => {
+        const targetKbId = dep.kbId ?? kb.id;
+        const depKey =
+          targetKbId !== kb.id ? `${targetKbId}:${dep.page}` : dep.page;
+        const refReport = report.sharedDependencies?.[i];
+        const targetPage = workspaceLookup?.(targetKbId, dep.page);
+        if (
+          !targetPage ||
+          okf.isBusinessDomain(targetPage) ||
+          !refReport ||
+          refReport.state === "missing" ||
+          !refReport.currentVersion
+        )
+          throw badRequest("关联共享依赖需要先处理：" + depKey);
+        if (
+          workspaceLookup &&
+          okf.hasScenarioCycle(
+            kb.id,
+            rel,
+            [{ kbId: targetKbId, page: dep.page }],
+            workspaceLookup,
+          )
+        )
+          throw badRequest("场景依赖存在循环引用：" + depKey);
+        if (publicationState(targetPage) !== "current")
+          throw badRequest("关联共享依赖须为现行文档：" + depKey);
+        if (input.expectedDependencies) {
+          const hasExpected =
+            Object.hasOwn(input.expectedDependencies, depKey) ||
+            (targetKbId === kb.id &&
+              Object.hasOwn(input.expectedDependencies, dep.page));
+          const expectedVal =
+            input.expectedDependencies[depKey] ??
+            (targetKbId === kb.id
+              ? input.expectedDependencies[dep.page]
+              : undefined);
+          if (hasExpected && expectedVal !== refReport.currentVersion)
+            throw conflict("核验期间关联共享依赖已变更，请重新核对：" + depKey);
+        }
+        return u.clean({ ...dep, version: refReport.currentVersion });
+      });
+      const claimBindings = scenario.claimBindings?.map((binding, i) => {
+        const rep = report.claimBindings?.[i];
+        if (rep?.state === "missing")
+          throw badRequest(
+            "请先恢复或更换已失效的声明依据：" + binding.resource,
+          );
+        const resKey = okf.sourceKey(binding.resource);
+        if (
+          input.expectedDependencies &&
+          Object.hasOwn(input.expectedDependencies, resKey) &&
+          rep?.currentVersion &&
+          input.expectedDependencies[resKey] !== rep.currentVersion
+        )
+          throw conflict("核验期间声明依据已变更：" + resKey);
+        return u.clean({
+          ...binding,
+          version: rep?.currentVersion ?? binding.version,
+          revision: rep?.currentRevision ?? binding.revision,
+        });
+      });
+      let repoBaselines = scenario.repoBaselines;
+      if (scenario.repoBaselines?.length) {
+        const gitSources = (await this.db.listDataSources(kb.id)).filter(
+          (src) => src.status === "ready" && src.type === "git",
+        );
+        repoBaselines = await Promise.all(
+          scenario.repoBaselines.map(async (base) => {
+            const baseRepo = base.repository.trim().replace(/\/+$/u, "");
+            const matched = gitSources.find((src) => {
+              if (base.sourceId && src.id === base.sourceId) return true;
+              const srcRepo = (
+                src.uri ??
+                (typeof src.config.repoUrl === "string"
+                  ? src.config.repoUrl
+                  : typeof src.config.repoPath === "string"
+                    ? src.config.repoPath
+                    : src.name)
+              )
+                .trim()
+                .replace(/\/+$/u, "");
+              return (
+                Boolean(baseRepo && srcRepo) &&
+                (srcRepo === baseRepo ||
+                  okf.matchesRepository(srcRepo, baseRepo))
+              );
+            });
+            if (!matched) return base;
+            const rawRoot =
+              typeof matched.metadata.repoRoot === "string"
+                ? matched.metadata.repoRoot
+                : (
+                    await this.storageManager.readSourceDocument(
+                      kb.id,
+                      matched.id,
+                    )
+                  )?.repoRoot;
+            const hasRoot = rawRoot
+              ? await stat(rawRoot).then(
+                  (info) => info.isDirectory(),
+                  () => false,
+                )
+              : false;
+            const runGit = async (args: string[]) => {
+              const proc = Bun.spawn(["git", ...args], {
+                cwd: rawRoot!,
+                stdout: "pipe",
+                stderr: "pipe",
+              });
+              const [code, out] = await Promise.all([
+                proc.exited,
+                new Response(proc.stdout).text(),
+              ]);
+              return code === 0 ? out.trim() || undefined : undefined;
+            };
+            const [liveSha, liveBranch] = hasRoot
+              ? await Promise.all([
+                  runGit(["rev-parse", "HEAD"]),
+                  runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
+                ])
+              : [undefined, undefined];
+            const metaSha =
+              typeof matched.metadata.commitSha === "string"
+                ? matched.metadata.commitSha
+                : typeof matched.metadata.sourceVersion === "string"
+                  ? matched.metadata.sourceVersion
+                  : undefined;
+            const metaBranch =
+              typeof matched.metadata.branch === "string"
+                ? matched.metadata.branch
+                : typeof matched.config.branch === "string"
+                  ? matched.config.branch
+                  : undefined;
+            return u.clean({
+              ...base,
+              sourceId: base.sourceId ?? matched.id,
+              branch:
+                (liveBranch && liveBranch !== "HEAD"
+                  ? liveBranch
+                  : undefined) ??
+                metaBranch ??
+                base.branch,
+              commitSha:
+                liveSha ?? metaSha ?? matched.contentHash ?? base.commitSha,
+            });
+          }),
+        );
+      }
+      const inputs = new Map<string, S.ScenarioPin>();
+      for (const ev of report.evidence) {
+        if (ev.state === "missing")
+          throw badRequest("请先恢复或更换已失效的来源：" + ev.resource);
+        if (!ev.currentVersion) continue;
+        const resource = okf.sourceKey(ev.resource);
+        if (
+          input.expectedDependencies &&
+          input.expectedDependencies[resource] !== ev.currentVersion
+        )
+          throw conflict("核验期间原始依据已变更：" + resource);
+        inputs.set(
+          resource,
+          u.clean({
+            resource,
+            version: ev.currentVersion,
+            revision: ev.currentRevision,
+          }),
+        );
+      }
+      const nextScenario: S.ScenarioDefinition = u.clean({
+        ...scenario,
+        candidate: undefined,
+        domainVersion,
+        steps,
+        chains,
+        claimBindings,
+        sharedDependencies,
+        repoBaselines,
+        inputs: inputs.size ? [...inputs.values()] : undefined,
+        baseline: (await st.getHeadSha()) ?? undefined,
+      });
+      baseMd = okf.setFrontmatterValue(baseMd, SCENARIO_KEY, nextScenario);
+      baseMd = okf.setFrontmatterField(
+        baseMd,
+        "updated",
+        verifiedAt.slice(0, 10),
+      );
+      const { block, body } = okf.splitFrontmatter(baseMd);
+      const prose = scenarioBody(body);
+      if (prose !== body.trim()) {
+        baseMd = await scenarios.renderReferences(
+          this,
+          kb,
+          rel,
+          nextScenario,
+          `---\n${block}\n---\n\n${prose}`,
+          new Map(docs.map((p) => [p.path, p])),
+          await this.sourceSnapshots(kb),
+        );
+      }
+      if (!okf.validateOkfFrontmatter(baseMd).valid)
+        throw badRequest("写入关联版本后超出 OKF 元数据限制");
+    }
     let stampedMd: string;
     try {
       stampedMd = okf.stampHumanVerification(baseMd, humanId, verifiedAt);
@@ -1550,7 +2215,7 @@ export class KbService {
       : `human:${humanId}`;
     const msg =
       input.commitMessage?.trim() ||
-      (note ? `Verify ${rel}: ${note}` : `Verify ${rel}`);
+      `${input.publish ? "Publish and verify" : "Verify"} ${rel}${note ? `: ${note}` : ""}`;
     const { commitSha } = await this._commitWikiBatch(
       kb,
       msg,
@@ -1560,7 +2225,7 @@ export class KbService {
         await u.prependKbLogEntry(fs, {
           at: verifiedAt,
           action: "verify",
-          summary: `Verified \`${rel}\` by \`${verifiedBy}\`${note ? ` — ${note}` : ""}`,
+          summary: `${input.publish ? "Published and verified" : "Verified"} \`${rel}\` by \`${verifiedBy}\`${staleAfter ? ` · review by ${staleAfter}` : ""}${note ? ` — ${note}` : ""}`,
         });
       },
     );
@@ -1570,10 +2235,18 @@ export class KbService {
     await this.auditKb(
       auth,
       r,
-      "page.verify",
+      input.publish ? "page.publish" : "page.verify",
       "okf_page",
       `${kbId}:${rel}`,
-      u.clean({ kbId, path: rel, verifiedBy, trustTier, note, commitSha }),
+      u.clean({
+        kbId,
+        path: rel,
+        verifiedBy,
+        trustTier,
+        note,
+        commitSha,
+        staleAfter,
+      }),
     );
     return {
       kbId: kb.id,
@@ -1581,6 +2254,8 @@ export class KbService {
       verifiedBy,
       verifiedAt,
       trustTier,
+      published: input.publish,
+      staleAfter,
       commitSha,
     };
   }
@@ -1646,6 +2321,15 @@ export class KbService {
     };
   }
 
+  private async updatePageReferences(
+    kbId: string,
+    paths: string[],
+    destination: string | null,
+  ) {
+    await this.db.updatePageReferences(kbId, paths, destination);
+    await this.cache.delete(`faqs:enabled:${kbId}`);
+  }
+
   async deletePageContent(auth: AuthActor, kbId: string, rawPath: string) {
     const r = await this.requireKbPermission(auth, kbId, "page:write");
     const { kb } = r;
@@ -1658,6 +2342,7 @@ export class KbService {
       { authorName: auth.actorName },
       (fs) => fs.delete(rel),
     );
+    await this.updatePageReferences(kbId, [rel], null);
     await this.indexer.deletePage(kbId, rel);
     await this.db.deletePageClaims(kbId, rel);
     await this._refreshKbPageCount(kbId, kb.workspaceId);
@@ -1720,6 +2405,7 @@ export class KbService {
         for (const e of rewritten) await fs.write(e.path, e.content);
       },
     );
+    await this.updatePageReferences(kbId, [fromPath], toPath);
     const storedMoved = await st.read(toPath);
     const curClaims = await this.db.getPageClaims(kbId, fromPath);
     if (curClaims) {
@@ -1857,7 +2543,7 @@ export class KbService {
     const key = `dup-index:${kb.id}:${await this.getKbVersionTag(kb)}`;
     const build = async () =>
       (await this.getGraphForKb(kb)).nodes
-        .filter((n) => n.id !== "index" && !n.id.endsWith("/index"))
+        .filter((n) => okf.isWikiConceptPath(n.id + ".md"))
         .map((n) =>
           okf.prepareDuplicateEntry({
             path: `${n.id}.md`,
@@ -1933,6 +2619,19 @@ export class KbService {
         await this.storageManager.initializeKbStorage(kb.id);
         files = (await this.loadKbSnapshot(kb.id)).getMarkdownFiles();
       }
+      files = files.map((file) => {
+        if (file.path !== "index.md") return file;
+        const { block } = okf.splitFrontmatter(file.content);
+        if (!okf.parseFrontmatterBlock(block)) return file;
+        return {
+          ...file,
+          content: okf.setFrontmatterField(
+            file.content,
+            "x-okfkb-kb-id",
+            kb.id,
+          ),
+        };
+      });
       return { okfVersion: okf.OKF_VERSION, kbId: kb.id, files };
     });
   }
@@ -1952,10 +2651,7 @@ export class KbService {
     const existingConcepts = (await okf.listWikiConceptPaths(st, "/")).map(
       (p) => p.replace(/^\/+/u, ""),
     );
-    const incomingConcepts = [...incoming.keys()].filter(
-      (p) =>
-        !u.RESERVED_WIKI_FILENAMES.has(path.posix.basename(p).toLowerCase()),
-    );
+    const incomingConcepts = [...incoming.keys()].filter(okf.isWikiConceptPath);
     const projected =
       mode === "replace"
         ? incomingConcepts.length
@@ -1983,8 +2679,10 @@ export class KbService {
         for (const [p, c] of incoming) await fs.write(p, c);
       },
     );
-    if (removed.length)
+    if (removed.length) {
+      await this.updatePageReferences(kbId, removed, null);
       await Promise.all(removed.map((p) => this.db.deletePageClaims(kbId, p)));
+    }
     const { pageCount, sectionCount } = await this.indexer.reindexKnowledgeBase(
       kb,
       st,
@@ -2050,6 +2748,82 @@ export class KbService {
   ) {
     return gov.rejectProposalImpl(this, auth, kbId, proposalId, input);
   }
+  rebaseProposal(auth: AuthActor, kbId: string, proposalId: string) {
+    return gov.rebaseProposalImpl(this, auth, kbId, proposalId);
+  }
+  openVerificationLedger(
+    auth: AuthActor,
+    kbId: string,
+    input: S.OpenLedgerInput,
+  ) {
+    return ledgers.openVerificationLedgerImpl(this, auth, kbId, input);
+  }
+  getVerificationLedger(auth: AuthActor, kbId: string, ledgerId: string) {
+    return ledgers.getVerificationLedgerImpl(this, auth, kbId, ledgerId);
+  }
+  listVerificationLedgers(
+    auth: AuthActor,
+    kbId: string,
+    query: Parameters<typeof ledgers.listVerificationLedgersImpl>[3] = {},
+  ) {
+    return ledgers.listVerificationLedgersImpl(this, auth, kbId, query);
+  }
+  recordLedgerEvent(
+    auth: AuthActor,
+    kbId: string,
+    ledgerId: string,
+    input: S.RecordLedgerEventInput,
+  ) {
+    return ledgers.recordLedgerEventImpl(this, auth, kbId, ledgerId, input);
+  }
+  getBusinessGraph(
+    auth: AuthActor,
+    kbId: string,
+    query: S.BusinessGraphQuery = {},
+  ) {
+    return graphOps.getBusinessGraphImpl(this, auth, kbId, query);
+  }
+  analyzeImpact(auth: AuthActor, kbId: string, query: S.ImpactAnalysisQuery) {
+    return graphOps.analyzeImpactImpl(this, auth, kbId, query);
+  }
+  runScenarioSelfAudit(
+    auth: AuthActor,
+    kbId: string,
+    input: S.ScenarioAuditRequest = {},
+  ) {
+    return audits.runScenarioSelfAuditImpl(this, auth, kbId, input);
+  }
+  listScenarioAudits(
+    auth: AuthActor,
+    kbId: string,
+    params: { page?: number; pageSize?: number } = {},
+  ) {
+    return audits.listScenarioAuditsImpl(this, auth, kbId, params);
+  }
+  getScenarioAudit(auth: AuthActor, kbId: string, auditId: string) {
+    return audits.getScenarioAuditImpl(this, auth, kbId, auditId);
+  }
+  runBenchmark(auth: AuthActor, kbId: string, input: S.RunBenchmarkInput) {
+    return benchmarks.runBenchmarkImpl(this, auth, kbId, input);
+  }
+  rerunBenchmark(auth: AuthActor, kbId: string, input: S.RerunBenchmarkInput) {
+    return benchmarks.rerunBenchmarkImpl(this, auth, kbId, input);
+  }
+  listBenchmarks(
+    auth: AuthActor,
+    kbId: string,
+    opts?: {
+      limit?: number;
+      offset?: number;
+      page?: number;
+      pageSize?: number;
+    },
+  ) {
+    return benchmarks.listBenchmarksImpl(this, auth, kbId, opts);
+  }
+  getBenchmark(auth: AuthActor, kbId: string, runId: string) {
+    return benchmarks.getBenchmarkImpl(this, auth, kbId, runId);
+  }
   checkDiffDrift(auth: AuthActor, kbId: string, input: S.CheckDiffRequest) {
     return gov.checkDiffDriftImpl(this, auth, kbId, input);
   }
@@ -2073,6 +2847,31 @@ export class KbService {
       sources: items,
       pagination: buildPaginationMeta(total, query.offset, query.pageSize),
     };
+  }
+
+  async listRawFiles(auth: AuthActor, kbId: string) {
+    const { kb } = await this.requireKbPermission(auth, kbId, "kb:read");
+    const snapshot = await this.getKbSnapshotBackend(kb);
+    const files = snapshot
+      .getMarkdownFiles()
+      .filter((file) => okf.isRawPath(file.path))
+      .map(({ path, content }) => ({
+        path,
+        title: u.buildOkfPage(path, content).title,
+      }));
+    return { files };
+  }
+
+  async getSourceContent(auth: AuthActor, kbId: string, sourceId: string) {
+    await this.requireKbPermission(auth, kbId, "kb:read");
+    const source = await this.db.getDataSource(kbId, sourceId);
+    if (!source) throw notFound(`Data source "${sourceId}" not found.`);
+    const document = await this.storageManager.readSourceDocument(
+      kbId,
+      sourceId,
+    );
+    if (!document) throw notFound(`Source text for "${sourceId}" not found.`);
+    return { source, markdown: document.markdown, untrusted: true };
   }
 
   async listSourceChunks(auth: AuthActor, kbId: string, sourceId: string) {
@@ -2279,6 +3078,11 @@ export class KbService {
     const { kb } = r;
     const existing = await this.db.getDataSource(kbId, sourceId);
     if (!existing) throw notFound(`Data source "${sourceId}" not found.`);
+    const connectionId = existing.config.externalConnectionId;
+    if (typeof connectionId === "string" && connectionId)
+      throw badRequest(
+        `This source is managed by a sync connection. Use okfkb sync run ${connectionId} --kb ${kbId}.`,
+      );
     const now = new Date().toISOString();
     let updated: S.DataSource;
     if (existing.type !== "upload") {
@@ -2595,9 +3399,9 @@ export class KbService {
   }
   buildQaSearchPort(
     auth: AuthActor,
-    scope: { workspaceId?: string; kbId?: string; kbIds?: string[] },
+    kbs: readonly S.KnowledgeBase[],
   ): KbSearchPort {
-    return ret.buildQaSearchPort(this, auth, scope);
+    return ret.buildQaSearchPort(this, auth, kbs);
   }
   streamAsk(auth: AuthActor, params: AskParams) {
     return ret.streamAskImpl(this, auth, params);
@@ -2677,6 +3481,7 @@ export class KbService {
         if (await fs.exists(p)) await fs.delete(p);
         await this.db.deletePageClaims(run.kbId, p);
       }
+      await this.updatePageReferences(run.kbId, removePages, null);
     }
     await this.db.updateKbRun({
       ...run,

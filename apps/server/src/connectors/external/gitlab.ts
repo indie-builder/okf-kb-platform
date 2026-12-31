@@ -69,7 +69,7 @@ async function listTree(
 ) {
   const all: P.Dict[] = [];
   const seen = new Set<string>();
-  for (let page = "1"; page && !seen.has(page) && seen.size < 100;) {
+  for (let page = "1"; page;) {
     seen.add(page);
     const q = P.qs({
       ref,
@@ -81,6 +81,8 @@ async function listTree(
     const r = await get<P.Dict[]>(`${base}/repository/tree?${q}`);
     all.push(...r.data);
     page = (r.headers.get("x-next-page") ?? "").trim();
+    if (page && (seen.has(page) || seen.size >= 100))
+      throw new Error("GitLab 未能返回完整文件清单，请缩小仓库范围后重试。");
   }
   return all;
 }

@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "@/lib/unsaved";
 import {
   Activity,
   Check,
@@ -179,6 +180,7 @@ export function SystemMonitorView({
   const isDirty =
     apiKey.trim() !== config.apiKey.trim() ||
     resolvedServerUrl !== config.serverUrl.trim();
+  useUnsavedChanges(isDirty ? "服务连接设置" : null);
   const isDefaultDraft = !apiKey.trim() && endpointPreset === "same-origin";
 
   const hasApiKeyOverride = Boolean(config.apiKey.trim());
@@ -290,19 +292,19 @@ export function SystemMonitorView({
         )}
 
         <PageSettingSection
-          title="子系统就绪探针 (/health/ready)"
-          description="实时检测核心运行时、关系数据库、缓存、文档解析服务及对象存储的就绪状态与响应延迟。"
+          title="服务运行状态"
+          description="检测服务、数据库和文档处理依赖的可用性。"
           actions={
             lastCheckedAt ? (
-              <span className="font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
+              <span className="font-mono text-xs tabular-nums text-[#657286]">
                 上次检测：{formatRelativeTime(lastCheckedAt)}
               </span>
             ) : undefined
           }
         >
           <PageSettingRow
-            label="Server Runtime"
-            description={`${health?.runtime ?? "bun"} · role=${health?.role ?? "all"} · storage=${health?.storageMode ?? "sqlite"}`}
+            label="服务端"
+            description={`${health?.runtime ?? "bun"} · role=${health?.role ?? "all"} · storage=${health?.storageMode ?? "postgres"}`}
           >
             <div className="flex items-center justify-end gap-3">
               {initialProbeLoading ? (
@@ -340,7 +342,7 @@ export function SystemMonitorView({
           </PageSettingRow>
 
           <PageSettingRow
-            label="Database"
+            label="PostgreSQL 数据库"
             description="核心元数据、RBAC 权限、同步任务与检索索引存储。"
           >
             <ProbeResultCell
@@ -366,7 +368,7 @@ export function SystemMonitorView({
           </PageSettingRow>
 
           <PageSettingRow
-            label="Python Docreader"
+            label="文档解析服务"
             description="PDF / DOCX / XLSX / PPTX 多格式文档结构化解析服务。"
           >
             <ProbeResultCell
@@ -382,7 +384,7 @@ export function SystemMonitorView({
           </PageSettingRow>
 
           <PageSettingRow
-            label="ObjectStore"
+            label="对象存储"
             description={
               health?.checks?.objectStore?.backend
                 ? `${health.checks.objectStore.backend}${health.checks.objectStore.bucket ? ` (${health.checks.objectStore.bucket})` : ""}`
@@ -399,8 +401,8 @@ export function SystemMonitorView({
 
         <form onSubmit={handleSave}>
           <PageSettingSection
-            title="认证状态与控制台连接"
-            description="控制台默认使用当前登录会话通信；仅在本地联调或排查特定密钥权限时需手动覆盖 API 密钥。"
+            title="当前浏览器连接"
+            description="连接设置仅对当前浏览器生效。默认使用登录会话，调试时可改用 API 密钥。"
             actions={
               <>
                 {isDirty && <Badge variant="warning">未保存修改</Badge>}
@@ -538,7 +540,7 @@ export function SystemMonitorView({
                       )}
                     </Button>
                   </InputGroup>
-                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#6B7280]">
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#6B7280]">
                     <span>
                       填入后会附加 Authorization Bearer
                       请求头并覆盖当前会话，点击上方「保存连接配置」生效。

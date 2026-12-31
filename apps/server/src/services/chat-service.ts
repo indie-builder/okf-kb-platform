@@ -5,17 +5,15 @@ import {
   buildPaginationMeta,
   type ParsedPaginationQuery,
 } from "../lib/pagination.js";
-import {
-  type AuthPrincipal,
-  type AuthService,
-  authContextToPrincipal,
-} from "./auth.js";
+import type { AuthPrincipal, AuthService } from "./auth.js";
+import { extractFaqPageId, extractSourceChunkPageId } from "./kb/text-utils.js";
+import { toPrincipal } from "./kb/types.js";
 import { badRequest, forbidden, notFound } from "./errors.js";
 import type { AuthActor, KbService } from "./kb-service.js";
 
 type Pq = ParsedPaginationQuery;
 type TurnParams = {
-  sessionId?: string;
+  existing?: S.ChatSession;
   parentMessageId?: string | null;
   workspaceId?: string;
   requestedKbIds: string[];
@@ -36,10 +34,6 @@ type AssistParams = Omit<
 const uid = (p: string) =>
   `${p}_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 const nowIso = () => new Date().toISOString();
-const toP = (a: AuthActor): AuthPrincipal =>
-  "kind" in a && typeof a.kind === "string" && !("role" in a)
-    ? a
-    : authContextToPrincipal(a);
 const deriveTitle = (t: string) => {
   const s = t.replace(/\s+/gu, " ").trim();
   return !s ? "New conversation" : s.length > 80 ? `${s.slice(0, 77)}...` : s;
@@ -92,8 +86,12 @@ export class ChatService {
     perm: "kb:read" | "page:write" = "kb:read",
   ) {
     await this.wsPerm(a, s.workspaceId, perm);
-    const p = toP(a);
-    if (p.allowedKbIds != null && s.kbIds.length) {
+    const p = toPrincipal(a);
+    if (p.allowedKbIds != null) {
+      if (!s.kbIds.length)
+        throw forbidden(
+          "A library-scoped API key cannot open a workspace-wide conversation.",
+        );
       const ok = new Set(p.allowedKbIds);
       const bad = s.kbIds.find((id) => !ok.has(id));
       if (bad)
@@ -103,7 +101,7 @@ export class ChatService {
     }
     return p;
   }
-  private async reqSession(
+  async reqSession(
     a: AuthActor,
     id: string,
     perm: "kb:read" | "page:write" = "kb:read",
@@ -183,24 +181,15 @@ export class ChatService {
       const { kb } = await this.kbPerm(a, kbId, "kb:read");
       if (kb.workspaceId !== wsId) throw wrongWs("Knowledge base", kbId, wsId);
     }
-    const { allowedKbIds } = toP(a);
+    const { allowedKbIds } = toPrincipal(a);
     const { items, total } = await this.d.db.listChatSessions(wsId, {
       ...pageOpts(q),
       kbId,
+      allowedKbIds,
     });
-    const ok = allowedKbIds != null ? new Set(allowedKbIds) : null;
-    const sessions = ok
-      ? items.filter(
-          (s) => !s.kbIds.length || s.kbIds.every((id) => ok.has(id)),
-        )
-      : items;
-    const adj =
-      sessions.length < items.length
-        ? Math.max(0, total - (items.length - sessions.length))
-        : total;
     return {
-      sessions,
-      pagination: buildPaginationMeta(adj, q.offset, q.pageSize),
+      sessions: items,
+      pagination: buildPaginationMeta(total, q.offset, q.pageSize),
     };
   }
   async createSession(
@@ -209,7 +198,12 @@ export class ChatService {
     inp: S.CreateChatSessionInput,
   ) {
     await this.reqWs(a, wsId);
-    const kbIds = [...new Set(inp.kbIds ?? [])];
+    const principal = toPrincipal(a);
+    const kbIds = [
+      ...new Set(
+        inp.kbIds?.length ? inp.kbIds : (principal.allowedKbIds ?? []),
+      ),
+    ];
     const activeProfile = await this.resolveProfile(
       a,
       wsId,
@@ -218,7 +212,7 @@ export class ChatService {
     );
     const title = inp.title?.trim() || "New conversation";
     return this.d.db.createChatSession(
-      this.mkSession(toP(a), {
+      this.mkSession(principal, {
         workspaceId: wsId,
         title,
         kbIds,
@@ -238,13 +232,17 @@ export class ChatService {
         k,
       ]),
     );
-    const p = toP(a);
+    const p = toPrincipal(a);
     const now = nowIso();
     const entries = await Promise.all(
       inp.sessions.map(async (raw) => {
         const sessionId = raw.id?.trim() || uid("cs");
         const kbIds = [
-          ...new Set((raw.kbIds ?? []).filter((id) => kbMap.has(id))),
+          ...new Set(
+            (raw.kbIds?.length ? raw.kbIds : (p.allowedKbIds ?? [])).filter(
+              (id) => kbMap.has(id),
+            ),
+          ),
         ];
         let activeProfile: S.EffectiveQaProfile =
           raw.activeProfile ?? "cross-kb";
@@ -325,7 +323,16 @@ export class ChatService {
   }
   async updateSession(a: AuthActor, id: string, inp: S.UpdateChatSessionInput) {
     const { session } = await this.reqSession(a, id);
-    const kbIds = inp.kbIds !== undefined ? [...new Set(inp.kbIds)] : undefined;
+    const kbIds =
+      inp.kbIds !== undefined
+        ? [
+            ...new Set(
+              inp.kbIds.length
+                ? inp.kbIds
+                : (toPrincipal(a).allowedKbIds ?? []),
+            ),
+          ]
+        : undefined;
     const activeProfile =
       kbIds !== undefined
         ? await this.resolveProfile(
@@ -420,6 +427,14 @@ export class ChatService {
     const cited = targetKbId
       ? msg.citations.find((c) => c.kbId === targetKbId)
       : msg.citations[0];
+    let targetPage = inp.targetPage ?? cited?.page ?? null;
+    if (targetPage) {
+      const faqId = extractFaqPageId(targetPage);
+      if (faqId && targetKbId)
+        targetPage =
+          (await this.d.db.getKbFaq(targetKbId, faqId))?.sourcePage ?? null;
+      else if (extractSourceChunkPageId(targetPage)) targetPage = null;
+    }
     const now = nowIso();
     return this.d.db.upsertChatFeedback({
       id: uid("cfb"),
@@ -432,7 +447,7 @@ export class ChatService {
       tags: [...new Set(inp.tags ?? [])],
       comment: inp.comment?.trim() || null,
       targetKbId,
-      targetPage: inp.targetPage ?? cited?.page ?? null,
+      targetPage,
       governanceStatus: "open",
       createdAt: now,
       updatedAt: now,
@@ -442,7 +457,11 @@ export class ChatService {
     a: AuthActor,
     kbId: string,
     q: Pq,
-    filters: { status?: S.ChatGovernanceStatus; rating?: S.ChatFeedbackRating },
+    filters: {
+      status?: S.ChatGovernanceStatus | "pending";
+      feedbackId?: string;
+      rating?: S.ChatFeedbackRating;
+    },
   ) {
     await this.kbPerm(a, kbId, "page:write");
     const { items, total } = await this.d.db.listKbChatFeedback(kbId, {
@@ -478,10 +497,10 @@ export class ChatService {
     return updated;
   }
   async prepareChatTurn(a: AuthActor, params: TurnParams) {
-    const p = toP(a);
+    const p = toPrincipal(a);
     const now = nowIso();
     const {
-      sessionId,
+      existing: ex,
       parentMessageId: reqParent,
       workspaceId: reqWs,
       requestedKbIds: kbIds,
@@ -490,10 +509,9 @@ export class ChatService {
       traceId,
     } = params;
     let session: S.ChatSession;
-    if (sessionId) {
-      const { session: ex } = await this.reqSession(a, sessionId);
+    if (ex) {
       if (reqWs && ex.workspaceId !== reqWs)
-        throw wrongWs("Chat session", sessionId, reqWs);
+        throw wrongWs("Chat session", ex.id, reqWs);
       const scopeChg =
         kbIds.length > 0 &&
         (ex.kbIds.length !== kbIds.length ||

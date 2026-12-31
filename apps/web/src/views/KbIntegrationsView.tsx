@@ -1,66 +1,105 @@
+import {
+  KbSearchResponseSchema,
+  type KbSearchResponse,
+  type KbSearchTrust,
+  MCP_CLIENTS,
+  MCP_INSTALL_TARGETS,
+  MCP_PROFILES,
+  type McpInstallTarget as Client,
+  type McpProfile as Profile,
+  mcpConnection,
+  mcpJsonEntry,
+  mcpTomlBlock,
+} from "@okf-kb/shared";
+import { useAuth, usePermissions } from "@/lib/auth-context";
+import * as Sel from "@/components/ui/select";
 import * as L from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { getHealthReady } from "@/api";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  getHealthReady,
+  getPageSample,
+  getSourceSample,
+  listScenarios,
+} from "@/api";
+import {
+  filterSelect,
+  useLoad,
+} from "@/components/quality/QualitySectionShell";
+import { readPageCommand, shellArg } from "@/utils/cli";
 import * as CB from "@/components/ai-elements/code-block";
 import * as P from "@/components/layout/PageShell";
 import { Button } from "@/components/ui/button";
+import { SearchTrustPicker } from "@/components/SearchTrustPicker";
+import { Input } from "@/components/ui/input";
 import * as Col from "@/components/ui/collapsible";
 import * as SC from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import * as TUI from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import type { ApiConfig, KnowledgeBase, Workspace } from "@/types";
+import type {
+  ApiConfig,
+  KnowledgeBase,
+  Workspace,
+  OkfPageSummary,
+} from "@/types";
 
 interface KbIntegrationsViewProps {
   config: ApiConfig;
   workspace: Workspace | null;
-  kb: KnowledgeBase;
-  onOpenApiKeys: () => void;
+  kb?: KnowledgeBase;
+  kbs: KnowledgeBase[];
+  wsId: string;
+  onSelectScope: (kbId?: string) => void;
+  onOpenApiKeys?: () => void;
+  onOpenPage: (kbId: string, page: string, section?: string) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
-type Scope = "kb" | "workspace";
 type TabId = "mcp" | "cli" | "rest";
-type Profile = "agent" | "read" | "full";
-type Client = "claude-code" | "cursor" | "codex" | "antigravity";
-type CliPreset = "init" | "login" | "push" | "search" | "pull" | "mcp";
+type CliPreset =
+  | "init"
+  | "login"
+  | "account"
+  | "push"
+  | "search"
+  | "scenarios"
+  | "pull"
+  | "mcp"
+  | "sources"
+  | "request";
 type CurlPreset = "search" | "ask" | "pages";
 type Probe =
   | { ok: true; latencyMs: number; detail: string; serverMeta?: string }
   | { ok: false; detail: string };
 
-const FILES: Record<Client, string> = {
-  "claude-code": ".mcp.json",
-  cursor: ".cursor/mcp.json",
-  codex: "~/.codex/config.toml",
-  antigravity: "mcp_config.json",
-};
-
-const TOOLS: Record<Profile, [number, string[]]> = {
+const TOOLS: Record<Profile, string[]> = {
   agent: [
-    6,
-    [
-      "检索与上下文|kb_context kb_search kb_read_batch|获取知识包上下文、按章节检索并批量读取原文",
-      "治理与提案|kb_check_diff kb_check_duplicate kb_propose_page|检测变更漂移、写前查重并提交修订提案",
-    ],
+    "业务场景|kb_list_scenarios kb_read_evidence kb_compile_scenario|按域定位场景，查阅来源并预览编纂结果",
+    "知识需求|kb_request_knowledge kb_list_requests|向本库维护者提交问题，查看当前身份收到的回复",
+    "检索与上下文|kb_context kb_search kb_read_batch|获取知识包上下文、按章节检索并批量读取原文",
+    "治理与提案|kb_check_diff kb_check_duplicate kb_propose_page|检测变更漂移、写前查重并提交修订提案",
   ],
   read: [
-    4,
-    [
-      "只读检索|kb_context kb_search kb_read kb_read_batch|只读获取知识上下文、检索章节与读取文档正文",
-    ],
+    "业务场景|kb_list_scenarios kb_read_evidence|浏览业务域、场景的核验步骤和原始依据",
+    "只读检索|kb_context kb_search kb_read kb_read_batch|只读获取知识上下文、检索章节与读取文档正文",
   ],
   full: [
-    21,
-    [
-      "检索与问答|kb_context kb_search kb_read kb_read_batch kb_ask kb_list_faqs|上下文打包、章节检索、批量读取、知识问答与 FAQ 查询",
-      "治理与提案|kb_propose_page kb_list_proposals kb_check_diff kb_check_duplicate kb_fact_sweep|提交/列出修订提案、变更漂移巡检、写前查重与事实纠偏",
-      "资料与编译|kb_list_workspaces kb_list_kbs kb_ingest_source kb_compile_status|查询项目与知识库、接入资料与跟踪编译进度",
-      "编辑与校验|kb_begin kb_submit_plan kb_next_page kb_inspect_page_claims kb_submit_page kb_finish|按编排计划读写文档、检查引用依据并完成校验提交",
-    ],
+    "业务场景|kb_list_scenarios kb_read_evidence kb_compile_scenario kb_save_domain kb_save_scenario|查阅与编纂业务知识，维护场景和业务域",
+    "复核与评测|kb_review_proposal kb_evaluate_scenarios kb_scenario_runs|审核修订、运行任务集和复查历次结果",
+    "检索与问答|kb_context kb_search kb_read kb_read_batch kb_ask kb_list_faqs|上下文打包、章节检索、批量读取、知识问答与 FAQ 查询",
+    "知识需求|kb_request_knowledge kb_list_requests|向本库维护者提交问题，查看当前身份收到的回复",
+    "治理与提案|kb_propose_page kb_list_proposals kb_check_diff kb_check_duplicate kb_fact_sweep|提交/列出修订提案、变更漂移巡检、写前查重与事实纠偏",
+    "资料与编译|kb_list_workspaces kb_list_kbs kb_ingest_source kb_compile_status|查询工作区与知识库、接入资料与跟踪编译进度",
+    "编辑与校验|kb_begin kb_submit_plan kb_next_page kb_inspect_page_claims kb_submit_page kb_finish|按编排计划读写文档、检查引用依据并完成校验提交",
+    "核验与共享|kb_verify_page kb_migrate_v03 kb_share_pattern kb_pull_patterns|人工核验、迁移 OKF v0.3、脱敏共享与跨库拉取",
   ],
 };
 
+const countTools = (profile: Profile) =>
+  TOOLS[profile].reduce(
+    (sum, group) => sum + group.split("|")[1].split(" ").length,
+    0,
+  );
 const INIT_BODY = JSON.stringify({
   jsonrpc: "2.0",
   id: 1,
@@ -79,31 +118,21 @@ const parseOpts = <T extends string>(spec: string) =>
   });
 
 const OPTS = {
-  scope: parseOpts<Scope>("kb:当前知识库|workspace:整个项目"),
-  profile: parseOpts<Profile>(
-    "agent:agent 精简 · 6 工具（推荐）|read:read 只读 · 4 工具|full:full 全量 · 21 工具",
+  profile: MCP_PROFILES.map(
+    (key) =>
+      [
+        key,
+        { agent: "智能体", read: "只读", full: "全量" }[key] +
+          " · " +
+          countTools(key),
+      ] as const,
   ),
-  client: parseOpts<Client>(
-    "claude-code:Claude Code|cursor:Cursor|codex:Codex|antigravity:Antigravity",
-  ),
+  client: MCP_INSTALL_TARGETS.map((key) => [key, MCP_CLIENTS[key][0]] as const),
   cli: parseOpts<CliPreset>(
-    "init:一键初始化|login:登录认证|push:推送与编译|search:检索与问答|pull:拉取导出|mcp:安装 MCP",
+    "account:个人账号登录|login:API 密钥登录|search:检索与上下文|scenarios:业务场景|request:知识需求|sources:查看资料和同步连接|pull:导出 OKF 文档|mcp:安装 MCP|init:初始化智能体配置|push:推送资料并编译",
   ),
   tabs: parseOpts<TabId>("mcp:MCP 接入|cli:CLI 命令行|rest:REST API"),
 };
-
-const aliasOf = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 28);
-const maskKey = (s: string) =>
-  s.startsWith("okf_")
-    ? "okf_••••••"
-    : s.length > 6
-      ? `${s.slice(0, 4)}••••••`
-      : "••••••";
 
 function parseMcpInit(raw: string): string | null {
   const t = raw.trim();
@@ -148,22 +177,41 @@ const Picker = <T extends string>(p: {
   v: T;
   opts: ReadonlyArray<readonly [T, string]>;
   set: (v: T) => void;
-}) => (
-  <SC.SegmentedControl
-    aria-label={p.aria}
-    value={p.v}
-    onValueChange={(val) => {
-      const h = p.opts.find(([k]) => k === val);
-      if (h) p.set(h[0]);
-    }}
-  >
-    {p.opts.map(([k, txt]) => (
-      <SC.SegmentedControlItem key={k} value={k}>
-        {txt}
-      </SC.SegmentedControlItem>
-    ))}
-  </SC.SegmentedControl>
-);
+}) =>
+  p.opts.length > 3 ? (
+    <Sel.Select
+      items={p.opts.map(([value, label]) => ({ value, label }))}
+      value={p.v}
+      onValueChange={(v) => v && p.set(v)}
+    >
+      <Sel.SelectTrigger aria-label={p.aria} className="max-w-[244px]">
+        <Sel.SelectValue />
+      </Sel.SelectTrigger>
+      <Sel.SelectContent>
+        {p.opts.map(([key, label]) => (
+          <Sel.SelectItem key={key} value={key}>
+            {label}
+          </Sel.SelectItem>
+        ))}
+      </Sel.SelectContent>
+    </Sel.Select>
+  ) : (
+    <SC.SegmentedControl
+      aria-label={p.aria}
+      className="max-w-full max-[440px]:[&>button]:px-1.5"
+      value={p.v}
+      onValueChange={(val) => {
+        const h = p.opts.find(([k]) => k === val);
+        if (h) p.set(h[0]);
+      }}
+    >
+      {p.opts.map(([k, txt]) => (
+        <SC.SegmentedControlItem key={k} value={k}>
+          {txt}
+        </SC.SegmentedControlItem>
+      ))}
+    </SC.SegmentedControl>
+  );
 
 const CopyIcon = (p: { ok: boolean; sz?: number }) =>
   p.ok ? (
@@ -182,7 +230,7 @@ const Snippet = (p: {
   <CB.CodeBlock
     code={p.code}
     language={p.lang}
-    className="rounded-xl border-[#EAECEF]"
+    className="rounded-xl border-[#EAECEF] [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre_code]:text-[13px]"
   >
     <CB.CodeBlockHeader className="bg-[#FAFAFB]">
       <CB.CodeBlockTitle>
@@ -200,25 +248,396 @@ const Snippet = (p: {
   </CB.CodeBlock>
 );
 
+function ScenarioCommands(p: {
+  config: ApiConfig;
+  kbId: string;
+  onCopy: (target: string) => void;
+}) {
+  const [path, choose] = useState("");
+  const [catalog, , loading, failed] = useLoad(
+    p,
+    null,
+    () => listScenarios(p.config, p.kbId),
+    "场景目录加载失败",
+  );
+  if (loading) return <P.PageLoading />;
+  if (failed) return failed;
+  const ready = catalog?.items.filter((r) => r.state === "ready") ?? [];
+  const selected = ready.find((r) => r.path === path) ?? ready[0];
+  const evidence = selected?.evidence.find((e) => e.state === "current");
+  const read = `okfkb context --kb ${p.kbId} --trust current`;
+  const commands = [`okfkb scenario list --kb ${p.kbId}`];
+  if (selected) {
+    const scene = shellArg(selected.path);
+    commands.push(
+      `${read} --scenarios ${shellArg(selected.aliases[0] ?? selected.title)} --json`,
+      `${read} --scenario ${scene} --json`,
+    );
+    if (evidence)
+      commands.push(
+        `okfkb scenario evidence ${scene} --resource ${shellArg(evidence.resource)} --kb ${p.kbId}`,
+      );
+  }
+  return (
+    <>
+      {selected ? (
+        <div className="flex flex-wrap items-center gap-3 text-[13px] text-[#4B5563]">
+          <span>已核验场景</span>
+          {filterSelect(
+            selected.path,
+            choose,
+            ready.map((s) => [s.path, s.domain + " / " + s.title]),
+            "选择已核验场景",
+            "max-w-full h-8 w-[290px] bg-white",
+          )}
+          <span>
+            {selected.steps.length} 个核验步骤
+            {evidence ? " · 包含原文读取命令" : ""}
+          </span>
+        </div>
+      ) : (
+        <span className="text-[13px] text-muted-foreground">
+          当前库暂无可用场景。可用以下命令查看全部场景和复核状态。
+        </span>
+      )}
+      <Snippet
+        code={commands.join("\n")}
+        lang="bash"
+        file="shell · okfkb"
+        target="CLI 命令"
+        onCopy={p.onCopy}
+      />
+    </>
+  );
+}
+
+function McpCheck({
+  config,
+  kb,
+  endpointUrl,
+  headers,
+  onOpenPage,
+  onCopyUrl,
+  copied,
+}: Pick<KbIntegrationsViewProps, "config" | "kb" | "onOpenPage"> &
+  ReturnType<typeof mcpConnection> & {
+    onCopyUrl: () => void;
+    copied: boolean;
+  }) {
+  const [testing, setTesting] = useState(false);
+  const [probe, setProbe] = useState<Probe | null>(null);
+  const [query, setQuery] = useState("");
+  const [trust, setTrust] = useState<KbSearchTrust>("all");
+  const [results, setResults] = useState<KbSearchResponse | null>(null);
+  const [failure, setFailure] = useState("");
+  const [running, setRunning] = useState(false);
+  const hasKey = !!config.apiKey.trim();
+  const call = (body: string) =>
+    fetch(endpointUrl, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...headers,
+      },
+      body,
+    });
+  const testEndpoint = async () => {
+    setTesting(true);
+    setProbe(null);
+    const t0 = performance.now();
+    try {
+      const res = await call(INIT_BODY);
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+      if (res.ok) {
+        const detail = kb
+          ? `MCP 端点已连通（已绑定 ${kb.name}）`
+          : "MCP 端点已连通";
+        const serverMeta =
+          parseMcpInit(await res.text().catch(() => "")) ?? undefined;
+        if (!serverMeta) {
+          setProbe({
+            ok: false,
+            detail: "未收到有效的 MCP 初始化结果，请检查服务地址。",
+          });
+          return;
+        }
+        setProbe({
+          ok: true,
+          latencyMs,
+          detail:
+            detail +
+            (hasKey ? " · 使用已配置的 API 密钥" : " · 使用当前登录会话"),
+          serverMeta,
+        });
+      } else {
+        const ok =
+          (await getHealthReady(config).catch(() => null))?.status === "ok";
+        setProbe({
+          ok: false,
+          detail: ok
+            ? `服务在线，但 MCP 端点返回状态码 ${res.status}（请检查 API Key 权限）`
+            : `端点返回状态码 ${res.status}`,
+        });
+      }
+    } catch (err) {
+      setProbe({
+        ok: false,
+        detail:
+          err instanceof Error ? err.message : "网络连接失败，请检查服务端状态",
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const search = async () => {
+    if (!query.trim() || running) return;
+    setFailure("");
+    setRunning(true);
+    setResults(null);
+    try {
+      const response = await call(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "kb_search",
+            arguments: {
+              query: query.trim(),
+              trust,
+              limit: 3,
+              mode: "graph",
+              includeRaw: false,
+            },
+          },
+        }),
+      );
+      if (!response.ok)
+        return setFailure(
+          `MCP 返回 ${response.status}，请检查当前身份能否访问所选范围。`,
+        );
+      const reply = (await response.json()) as {
+        result?: { isError?: boolean; content?: { text?: string }[] };
+        error?: { message?: string };
+      };
+      const body = reply.result?.content?.[0]?.text;
+      if (reply.result?.isError || !body)
+        return setFailure(
+          reply.error?.message ||
+            "检索工具未能完成请求，请核对所选范围和凭据。",
+        );
+      const parsed = KbSearchResponseSchema.safeParse(JSON.parse(body));
+      if (!parsed.success)
+        return setFailure("接入端返回的内容不符合检索结果格式。");
+      setResults(parsed.data);
+    } catch {
+      setFailure("未能读取 MCP 的检索结果。请检查连接后重试。");
+    } finally {
+      setRunning(false);
+    }
+  };
+  return (
+    <aside className="flex min-w-0 flex-col gap-5 border-t border-[#E0E6EE] pt-5 @min-[840px]/access:border-t-0 @min-[840px]/access:border-l @min-[840px]/access:pt-0 @min-[840px]/access:pl-6">
+      <section className="flex flex-col gap-3">
+        <h2 className="flex items-center gap-2 text-base font-semibold">
+          <L.Cable size={17} aria-hidden />
+          验证连接
+        </h2>
+        <p className="text-[13px] leading-relaxed text-[#53647A]">
+          {hasKey ? "使用已配置的 API 密钥" : "使用当前登录会话"}
+          测试此端点。本地客户端仍需配置授权。
+        </p>
+        <div className="rounded-[8px] border border-[#E1E6EF] bg-[#F6F8FB] px-3 py-2">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-[#475872]">
+              MCP 端点
+            </span>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={onCopyUrl}
+              aria-label="复制 MCP 端点"
+            >
+              <CopyIcon ok={copied} />
+              {copied ? "已复制" : "复制"}
+            </Button>
+          </div>
+          <code className="block font-mono text-xs leading-relaxed wrap-anywhere text-[#203348]">
+            {endpointUrl}
+          </code>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={testing}
+          onClick={() => void testEndpoint()}
+        >
+          {testing ? (
+            <L.Loader2 size={14} className="animate-spin" aria-hidden />
+          ) : (
+            <L.Wifi size={14} aria-hidden />
+          )}
+          {testing ? "测试中…" : "测试连通性"}
+        </Button>
+        {probe && (
+          <div
+            role="status"
+            className={cn(
+              "flex items-start gap-2 text-[13px] leading-relaxed wrap-anywhere",
+              probe.ok ? "text-[#007A33]" : "text-[#B42318]",
+            )}
+          >
+            {probe.ok ? (
+              <L.CheckCircle2
+                size={15}
+                className="mt-0.5 shrink-0"
+                aria-hidden
+              />
+            ) : (
+              <L.AlertCircle
+                size={15}
+                className="mt-0.5 shrink-0"
+                aria-hidden
+              />
+            )}
+            <div>
+              {probe.detail}
+              {probe.ok && (
+                <p className="mt-1 text-xs text-[#57677B]">
+                  {probe.serverMeta} · {probe.latencyMs} ms
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+      <section className="flex min-w-0 flex-col gap-3 border-t border-[#E0E6EE] pt-5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">试查知识库</h2>
+          <SearchTrustPicker
+            value={trust}
+            disabled={running}
+            onChange={(v) => {
+              setTrust(v);
+              setResults(null);
+              setFailure("");
+            }}
+          />
+        </div>
+        <p className="text-[13px] leading-relaxed text-[#53647A]">
+          调用 <code className="text-xs">kb_search</code>
+          ，核对智能体能查到的文档。
+        </p>
+        <form
+          className="flex min-w-0 gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void search();
+          }}
+        >
+          <Input
+            aria-label="MCP 试查关键词"
+            className="min-w-0 flex-1"
+            maxLength={2000}
+            value={query}
+            disabled={running}
+            onValueChange={(q) => {
+              setQuery(q);
+              setResults(null);
+              setFailure("");
+            }}
+            placeholder="输入业务关键词"
+          />
+          <Button size="sm" type="submit" disabled={running || !query.trim()}>
+            {running ? "试查中" : failure ? "重试" : "试查"}
+          </Button>
+        </form>
+        {failure && (
+          <p
+            role="alert"
+            className="text-[13px] leading-5 wrap-anywhere text-[#B42318]"
+          >
+            {failure}
+          </p>
+        )}
+        {results && (
+          <div
+            aria-live="polite"
+            className="divide-y divide-[#EBEFF5] text-[13px] text-[#596A7D]"
+          >
+            <p className="pb-2">
+              {results.total
+                ? `命中 ${results.total} 条，展示 ${results.results.length} 条`
+                : "工具调用成功，当前范围没有匹配结果。"}
+            </p>
+            {results.results.map((r) => {
+              const faq = r.page.startsWith("faq/");
+              const path = faq ? r.sources?.[0] : r.page;
+              return (
+                <div
+                  key={[r.kbId, r.page, r.section].join("/")}
+                  className="py-2"
+                >
+                  <div className="truncate text-xs">
+                    {r.kbName ?? kb?.name} ·{" "}
+                    {faq ? "标准问答" : r.heading || "文档"}
+                  </div>
+                  {path ? (
+                    <Button
+                      size="sm"
+                      variant="link"
+                      className="h-auto max-w-full justify-start px-0 py-0.5 text-left whitespace-normal"
+                      onClick={() =>
+                        onOpenPage(r.kbId, path, faq ? undefined : r.section)
+                      }
+                    >
+                      <span className="line-clamp-2 wrap-anywhere">
+                        {r.title}
+                      </span>
+                      <L.ArrowUpRight size={13} aria-hidden />
+                    </Button>
+                  ) : (
+                    <p className="font-medium text-[#17212F]">{r.title}</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </aside>
+  );
+}
+
 export function KbIntegrationsView({
   config,
   workspace,
   kb,
+  kbs,
+  wsId,
+  onSelectScope,
+  onOpenPage,
   onOpenApiKeys,
   onNotify,
 }: KbIntegrationsViewProps) {
+  const { hasPermission } = usePermissions(wsId);
+  const { user } = useAuth();
   const [st, setSt] = useState({
-    scope: "kb" as Scope,
     tab: "mcp" as TabId,
-    profile: "agent" as Profile,
-    client: "claude-code" as Client,
-    cli: "init" as CliPreset,
+    profile: (hasPermission("page:write") ? "agent" : "read") as Profile,
+    client: "claude" as Client,
+    cli: (user && !config.apiKey ? "account" : "login") as CliPreset,
+    page: undefined as OkfPageSummary | undefined,
+    sourceId: undefined as string | undefined,
     curl: "search" as CurlPreset,
     reveal: false,
     toolsOpen: false,
     copied: null as string | null,
-    testing: false,
-    probe: null as Probe | null,
+    viaCli: false,
+    trust: "all" as KbSearchTrust,
   });
   const set = (p: Partial<typeof st>) => setSt((s) => ({ ...s, ...p }));
   const timerRef = useRef<number | null>(null);
@@ -234,59 +653,109 @@ export function KbIntegrationsView({
     (typeof window !== "undefined"
       ? window.location.origin
       : "http://localhost:3100");
-  const hasKey = config.apiKey.trim().length > 0;
-  const rawKey = hasKey ? config.apiKey.trim() : "okf_dev_local_key";
-  const displayKey = st.reveal ? rawKey : maskKey(rawKey);
-  const wsId = workspace?.id ?? "ws-default";
+  const rawKey = config.apiKey.trim();
+  const hasKey = !!rawKey;
+  const displayKey = st.reveal && hasKey ? rawKey : "YOUR_OKF_API_KEY";
+  const kbId = kb?.id ?? "";
+  const single = !!kb;
+  useLayoutEffect(() => {
+    setSt((s) => ({
+      ...s,
+      page: undefined,
+      sourceId: undefined,
+      reveal: false,
+      copied: null,
+      cli:
+        !kbId && ["sources", "pull", "push", "request"].includes(s.cli)
+          ? "search"
+          : s.cli,
+    }));
+  }, [kbId]);
+  useEffect(() => {
+    if (!kbId || st.tab !== "cli") return;
+    let active = true;
+    void Promise.all([
+      getPageSample(config, kbId).then(
+        (r) => r.pages[0],
+        () => undefined,
+      ),
+      getSourceSample(config, kbId).then(
+        (r) => r.sources[0]?.id,
+        () => undefined,
+      ),
+    ]).then(([page, sourceId]) => {
+      if (active) setSt((s) => ({ ...s, page, sourceId }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [kbId, config, st.tab]);
+  const scopes = [
+    { value: "", label: "整个工作区" },
+    ...kbs.map((k) => ({ value: k.id, label: k.name })),
+  ];
+  const sf = { workspaceId: wsId, ...(single && { kbId }) };
   const hidden = st.reveal && hasKey ? "" : undefined;
-  const mcpUrl = `${origin}/mcp?${st.scope === "kb" ? `kbId=${encodeURIComponent(kb.id)}&` : ""}profile=${st.profile}`;
-  const [toolCount, toolGroups] = TOOLS[st.profile];
-  const suffix = aliasOf(kb.slug || kb.id.slice(-6)) || kb.id.slice(-6);
-  const alias =
-    st.scope === "workspace"
-      ? "okf-kb"
-      : suffix.startsWith("okf-kb-")
-        ? suffix
-        : `okf-kb-${suffix}`;
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${displayKey}`,
-    ...(st.scope === "kb" ? { "X-OKF-KB-Id": kb.id } : {}),
-  };
+  const connection = { serverUrl: origin, profile: st.profile, ...sf };
+  const { endpointUrl: mcpUrl, headers } = mcpConnection({
+    ...connection,
+    apiKey: displayKey,
+  });
+  const toolGroups = TOOLS[st.profile];
+  const alias = "okf-" + (single ? kbId : wsId);
+  const { key, entry } = mcpJsonEntry(st.client, mcpUrl, headers);
   const mcpSnippet =
     st.client === "codex"
-      ? `[mcp_servers.${alias.replace(/-/g, "_")}]\nurl = "${mcpUrl}"\nhttp_headers = { ${Object.entries(
-          headers,
-        )
-          .map(([k, v]) => `"${k}" = "${v}"`)
-          .join(", ")} }`
-      : JSON.stringify(
-          {
-            mcpServers: {
-              [alias]:
-                st.client === "claude-code"
-                  ? { type: "http", url: mcpUrl, headers }
-                  : st.client === "cursor"
-                    ? { url: mcpUrl, headers }
-                    : { serverUrl: mcpUrl, headers },
-            },
-          },
-          null,
-          2,
-        );
-
-  const kbFlag = st.scope === "kb" ? ` --kb ${kb.id}` : "";
-  const initCmd = `okfkb init --kb ${kb.id} --profile ${st.profile} --ci github --hook pre-push`;
-  const installCmd = `okfkb mcp install ${st.client}${kbFlag} --profile ${st.profile}`;
+      ? mcpTomlBlock(alias, mcpUrl, headers)
+      : JSON.stringify({ [key]: { [alias]: entry } }, null, 2);
+  const targetFlag = " --workspace " + wsId + (single ? " --kb " + kbId : "");
+  const initCmd =
+    "okfkb init" +
+    targetFlag +
+    " --targets " +
+    st.client +
+    " --profile " +
+    st.profile +
+    " --dry-run";
+  const installCmd =
+    "okfkb mcp install " +
+    st.client +
+    targetFlag +
+    " --profile " +
+    st.profile +
+    " --name " +
+    alias;
+  const login = `okfkb login --server ${shellArg(origin)} --workspace ${wsId}`;
+  const selectLibrary =
+    "\nokfkb kb list" + (single ? "\nokfkb kb use " + kbId : "");
+  const query = shellArg(st.page?.title || "查询关键词");
+  const trustFlag = st.trust === "all" ? "" : ` --trust ${st.trust}`;
   const cliMap: Record<CliPreset, string> = {
     init: initCmd,
-    login: `okfkb login --server ${origin} --api-key ${displayKey} --workspace ${wsId}`,
-    push: `okfkb push ./docs${kbFlag} --compile`,
-    search: `okfkb search "核心架构说明"${kbFlag} --mode bm25\nokfkb ask "总结当前知识库的关键设计"${kbFlag}`,
-    pull: `okfkb pull ./okf-export${kbFlag} --format okf`,
+    account: login + selectLibrary,
+    login: login + " --api-key " + displayKey + selectLibrary,
+    request: `okfkb request list --kb ${kbId}\nokfkb request submit "$QUESTION" --kb ${kbId}`,
+    scenarios: `okfkb context --workspace ${wsId} --scenarios --trust current --json`,
+    sources:
+      "okfkb sync list --kb " +
+      kbId +
+      "\nokfkb source list --kb " +
+      kbId +
+      (st.sourceId ? `\nokfkb source read ${st.sourceId} --kb ${kbId}` : ""),
+    push: "okfkb push ./docs --kb " + kbId + " --compile",
+    search:
+      `okfkb search ${query}${targetFlag}${trustFlag} --mode graph --json\nokfkb context ${query}${targetFlag}${trustFlag} --format markdown` +
+      (st.page && !trustFlag ? "\n" + readPageCommand(st.page.path, kbId) : ""),
+    pull: "okfkb pull ./okf-export --kb " + kbId + " --format okf",
     mcp: installCmd,
   };
-
-  const sf = st.scope === "kb" ? { kbId: kb.id } : { workspaceId: wsId };
+  const cliOpts = OPTS.cli.filter(
+    ([key]) =>
+      (single || !["sources", "pull", "push", "request"].includes(key)) &&
+      (key !== "account" || !!user) &&
+      (key !== "push" ||
+        (hasPermission("source:write") && hasPermission("compile:run"))),
+  );
   const postCurl = (path: string, body: Record<string, unknown>) => ({
     label: `POST ${path}`,
     code: `curl -X POST "${origin}${path}" \\\n  -H "Authorization: Bearer ${displayKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(body)}'`,
@@ -301,19 +770,17 @@ export function KbIntegrationsView({
         })
       : st.curl === "ask"
         ? postCurl("/api/v1/ask", {
-            question:
-              st.scope === "kb"
-                ? "梳理当前知识库的核心能力与接入方式"
-                : "梳理当前项目的核心知识库能力",
+            question: single
+              ? "梳理当前知识库的核心能力与接入方式"
+              : "梳理当前工作区的核心知识库能力",
             ...sf,
             stream: false,
           })
         : {
-            label:
-              st.scope === "workspace"
-                ? `GET /api/v1/workspaces/${wsId}/kbs`
-                : `GET /api/v1/kbs/${kb.id}/pages`,
-            code: `curl "${origin}${st.scope === "workspace" ? `/api/v1/workspaces/${encodeURIComponent(wsId)}/kbs` : `/api/v1/kbs/${encodeURIComponent(kb.id)}/pages`}" \\\n  -H "Authorization: Bearer ${displayKey}"`,
+            label: !single
+              ? `GET /api/v1/workspaces/${wsId}/kbs`
+              : `GET /api/v1/kbs/${kbId}/pages`,
+            code: `curl "${origin}${!single ? `/api/v1/workspaces/${encodeURIComponent(wsId)}/kbs` : `/api/v1/kbs/${encodeURIComponent(kbId)}/pages`}" \\\n  -H "Authorization: Bearer ${displayKey}"`,
           };
 
   const copyText = async (
@@ -337,108 +804,108 @@ export function KbIntegrationsView({
 
   const onCopySnippet = (target: string) =>
     onNotify(
-      st.reveal
-        ? `已复制${target}（含当前 API 密钥）`
-        : `已复制${target}（已脱敏，开启「显示密钥」可复制明文）`,
+      st.reveal && hasKey
+        ? "已复制" + target + "（含 API 密钥）"
+        : "已复制" + target,
       "success",
     );
 
-  const testEndpoint = async () => {
-    set({ testing: true, probe: null });
-    const t0 = performance.now();
-    try {
-      const res = await fetch(mcpUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-          Authorization: `Bearer ${rawKey}`,
-          ...(st.scope === "kb" ? { "X-OKF-KB-Id": kb.id } : {}),
-        },
-        body: INIT_BODY,
-      });
-      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-      if (res.ok) {
-        const detail =
-          st.scope === "kb"
-            ? `MCP 端点已连通（已绑定 ${kb.name}）`
-            : "MCP 端点已连通";
-        const serverMeta =
-          parseMcpInit(await res.text().catch(() => "")) ?? undefined;
-        set({ probe: { ok: true, latencyMs, detail, serverMeta } });
-        onNotify(`MCP 端点连通性测试通过（${latencyMs} ms）`, "success");
-      } else {
-        const ok =
-          (await getHealthReady(config).catch(() => null))?.status === "ok";
-        set({
-          probe: {
-            ok: false,
-            detail: ok
-              ? `服务在线，但 MCP 端点返回状态码 ${res.status}（请检查 API Key 权限）`
-              : `端点返回状态码 ${res.status}`,
-          },
-        });
-      }
-    } catch (err) {
-      set({
-        probe: {
-          ok: false,
-          detail:
-            err instanceof Error
-              ? err.message
-              : "网络连接失败，请检查服务端状态",
-        },
-      });
-    } finally {
-      set({ testing: false });
-    }
-  };
-
+  const credentialHint = !hasKey &&
+    (st.tab !== "cli" || st.cli === "login") && (
+      <div className="flex flex-wrap min-h-[34px] items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#4B5563]">
+        <div className="flex min-w-0 flex-1 basis-[220px] items-center gap-2">
+          <L.AlertTriangle
+            size={13}
+            className="shrink-0 text-[#D97706]"
+            aria-hidden
+          />
+          <span>
+            {onOpenApiKeys
+              ? "示例使用占位密钥，请替换为授权范围内的 API 密钥。"
+              : "请向工作区管理员申请 API 密钥。CLI 也支持个人账号登录。"}
+          </span>
+        </div>
+        {onOpenApiKeys && (
+          <button
+            type="button"
+            onClick={onOpenApiKeys}
+            className="shrink-0 cursor-pointer font-medium text-[#1B5FD6] hover:underline"
+          >
+            去签发密钥
+          </button>
+        )}
+      </div>
+    );
   const quickCli = [
-    ["mcp-cli-init", "一键初始化：", initCmd, "已复制初始化命令"],
-    ["mcp-cli-install", "CLI 安装：", installCmd, "已复制安装命令"],
+    ["mcp-cli-init", "预览配置", initCmd],
+    ["mcp-cli-install", "CLI 安装", installCmd],
   ] as const;
 
   return (
     <P.PageShell>
       <P.PageHeader
         icon={<L.Workflow size={16} />}
-        title="API 与 MCP"
+        title="MCP 与 CLI"
         meta={
-          <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
+          <span className="truncate text-[12px] text-[#6B7280]">
+            {workspace?.name}
+            {kb && " / " + kb.name}
+          </span>
         }
         actions={
-          <Button variant="outline" size="sm" onClick={onOpenApiKeys}>
-            <L.KeyRound size={13} aria-hidden />
-            管理 API 密钥
-            <L.ArrowRight size={12} aria-hidden />
-          </Button>
+          onOpenApiKeys && (
+            <Button variant="outline" size="sm" onClick={onOpenApiKeys}>
+              <L.KeyRound size={13} aria-hidden />
+              管理 API 密钥
+              <L.ArrowRight size={12} aria-hidden />
+            </Button>
+          )
         }
       />
       <P.PageToolbar
         left={
           <div className="flex flex-wrap items-center gap-2.5 text-[12px]">
-            <Picker
-              aria="选择接入作用域"
-              v={st.scope}
-              opts={OPTS.scope}
-              set={(scope) => set({ scope, probe: null })}
-            />
+            <span className="text-[13px] font-medium">接入范围</span>
+            <Sel.Select
+              items={scopes}
+              value={kbId}
+              onValueChange={(v) => {
+                if (v !== null && v !== kbId) onSelectScope(v || undefined);
+              }}
+            >
+              <Sel.SelectTrigger
+                aria-label="选择接入范围"
+                className="w-[230px] max-w-full bg-white max-[400px]:w-[185px]"
+              >
+                <Sel.SelectValue />
+              </Sel.SelectTrigger>
+              <Sel.SelectContent>
+                {scopes.map((scope) => (
+                  <Sel.SelectItem key={scope.value} value={scope.value}>
+                    {scope.label}
+                  </Sel.SelectItem>
+                ))}
+              </Sel.SelectContent>
+            </Sel.Select>
             <span
               className="h-3.5 w-px bg-[#D8DCE3] max-[640px]:hidden"
               aria-hidden
             />
             <div className="flex items-center gap-1.5">
-              <span className="text-[#6B7280]">KB ID</span>
-              <code className="rounded border border-[#EAECEF] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F0F10]">
-                {kb.id}
+              <span className="text-[#6B7280]">
+                {single ? "知识库 ID" : "工作区 ID"}
+              </span>
+              <code className="rounded border border-[#EAECEF] bg-white px-1.5 py-0.5 font-mono text-xs text-[#0F0F10]">
+                {single ? kbId : wsId}
               </code>
               <Button
                 variant="ghost"
                 size="icon-sm"
                 className="size-6"
-                aria-label="复制知识库 ID"
-                onClick={() => void copyText("kb-id", kb.id, "已复制知识库 ID")}
+                aria-label={single ? "复制知识库 ID" : "复制工作区 ID"}
+                onClick={() =>
+                  void copyText("kb-id", single ? kbId : wsId, "已复制 ID")
+                }
               >
                 <CopyIcon ok={st.copied === "kb-id"} />
               </Button>
@@ -446,40 +913,20 @@ export function KbIntegrationsView({
           </div>
         }
         right={
-          <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[#4B5563]">
-            <span>显示密钥</span>
-            <Switch
-              size="sm"
-              aria-label="在代码示例中显示明文 API 密钥"
-              checked={st.reveal}
-              onCheckedChange={(reveal) => set({ reveal })}
-            />
-          </label>
+          hasKey && (
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[#4B5563]">
+              <span>显示密钥</span>
+              <Switch
+                size="sm"
+                aria-label="在代码示例中显示明文 API 密钥"
+                checked={st.reveal}
+                onCheckedChange={(reveal) => set({ reveal })}
+              />
+            </label>
+          )
         }
       />
-      <P.PageSettingBody className="max-w-[900px] gap-5 py-6">
-        {!hasKey && (
-          <div className="flex min-h-[34px] items-center justify-between gap-3 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#4B5563]">
-            <div className="flex min-w-0 items-center gap-2">
-              <L.AlertTriangle
-                size={13}
-                className="shrink-0 text-[#D97706]"
-                aria-hidden
-              />
-              <span className="truncate">
-                当前未配置个人 API
-                密钥，示例暂用本地占位密钥，生产接入请先签发密钥。
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenApiKeys}
-              className="shrink-0 cursor-pointer font-medium text-[#1B5FD6] hover:underline"
-            >
-              去签发密钥
-            </button>
-          </div>
-        )}
+      <P.PageSettingBody className="@container/access max-w-[1180px] gap-5 py-5">
         <TUI.Tabs
           value={st.tab}
           onValueChange={(v) =>
@@ -495,90 +942,13 @@ export function KbIntegrationsView({
               ))}
             </TUI.TabsList>
           </div>
-          <TUI.TabsPanel value="mcp" className="flex flex-col gap-6 pt-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[12.5px] font-medium text-[#0F0F10]">
-                工具档位（Profile）
-              </span>
-              <Picker
-                aria="选择 MCP 工具档位"
-                v={st.profile}
-                opts={OPTS.profile}
-                set={(profile) => set({ profile, probe: null })}
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <div className="text-[12.5px] font-medium text-[#0F0F10]">
-                端点地址
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="min-w-0 flex-1 truncate rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 font-mono text-[12px] text-[#0F0F10]">
-                  {mcpUrl}
-                </code>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void copyText("mcp-url", mcpUrl)}
-                >
-                  <CopyIcon ok={st.copied === "mcp-url"} sz={13} />
-                  {st.copied === "mcp-url" ? "已复制" : "复制"}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={st.testing}
-                  onClick={() => void testEndpoint()}
-                >
-                  {st.testing ? (
-                    <L.Loader2 size={13} className="animate-spin" aria-hidden />
-                  ) : (
-                    <L.Wifi size={13} aria-hidden />
-                  )}
-                  {st.testing ? "测试中..." : "测试连通性"}
-                </Button>
-              </div>
-              {st.probe && (
-                <div
-                  className={
-                    st.probe.ok
-                      ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#9BE8BA] bg-[#E6F9EE]/60 px-3 py-2 text-[12px] text-[#007A33]"
-                      : "flex items-center gap-2 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-[12px] text-[#B42318]"
-                  }
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
-                    {st.probe.ok ? (
-                      <L.CheckCircle2
-                        size={13}
-                        className="shrink-0"
-                        aria-hidden
-                      />
-                    ) : (
-                      <L.AlertCircle
-                        size={13}
-                        className="shrink-0"
-                        aria-hidden
-                      />
-                    )}
-                    <span>{st.probe.detail}</span>
-                    {st.probe.ok && st.probe.serverMeta && (
-                      <span className="font-mono text-[11.5px] font-normal opacity-85">
-                        ({st.probe.serverMeta})
-                      </span>
-                    )}
-                  </div>
-                  {st.probe.ok && (
-                    <span className="font-mono text-[11.5px] tabular-nums">
-                      {st.probe.latencyMs} ms
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="flex flex-col gap-2.5" data-agent-hidden={hidden}>
+          <TUI.TabsPanel
+            value="mcp"
+            className="grid min-w-0 grid-cols-1 gap-7 pt-6 @min-[840px]/access:grid-cols-[minmax(0,1fr)_minmax(290px,33%)]"
+          >
+            <div className="flex min-w-0 flex-col gap-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12.5px] font-medium text-[#0F0F10]">
-                  客户端配置
-                </span>
+                <h2 className="text-base font-semibold">配置本地客户端</h2>
                 <Picker
                   aria="MCP 客户端配置格式"
                   v={st.client}
@@ -586,116 +956,250 @@ export function KbIntegrationsView({
                   set={(client) => set({ client })}
                 />
               </div>
-              <Snippet
-                code={mcpSnippet}
-                lang={st.client === "codex" ? "toml" : "json"}
-                file={FILES[st.client]}
-                target="MCP 配置"
-                onCopy={onCopySnippet}
-              />
-              <div className="flex flex-col gap-1.5">
-                {quickCli.map(([id, lbl, cmd, toast]) => (
-                  <div
-                    key={id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5 text-[12px] text-[#6B7280]"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <L.Terminal size={13} className="shrink-0" aria-hidden />
-                      <span className="shrink-0">{lbl}</span>
-                      <code className="truncate font-mono text-[11.5px] text-[#0F0F10]">
-                        {cmd}
-                      </code>
-                    </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-medium text-[#142437]">
+                  工具集
+                </span>
+                <Picker
+                  aria="选择 MCP 工具集"
+                  v={st.profile}
+                  opts={OPTS.profile}
+                  set={(profile) => set({ profile })}
+                />
+              </div>
+              <p className="-mt-3 text-[13px] leading-relaxed text-[#586A82]">
+                {st.profile === "read"
+                  ? "只开放检索与阅读工具。"
+                  : st.profile === "agent"
+                    ? "可读取上下文、检查重复内容并提交修订提案。"
+                    : "展示所有工具，包括内容维护、编译和核验。"}{" "}
+                实际权限由登录身份和密钥范围决定。
+              </p>
+              <div
+                className="flex min-w-0 flex-col gap-3"
+                data-agent-hidden={hidden}
+              >
+                <SC.SegmentedControl
+                  aria-label="安装方式"
+                  value={st.viaCli ? "cli" : "file"}
+                  className="self-start"
+                  onValueChange={(v) => {
+                    if (v) set({ viaCli: v === "cli" });
+                  }}
+                >
+                  <SC.SegmentedControlItem value="file">
+                    配置文件
+                  </SC.SegmentedControlItem>
+                  <SC.SegmentedControlItem value="cli">
+                    用 CLI 安装
+                  </SC.SegmentedControlItem>
+                </SC.SegmentedControl>
+                {st.viaCli ? (
+                  <div className="flex min-w-0 flex-col gap-4">
+                    <p className="text-[13px] leading-relaxed text-[#53637A]">
+                      在已登录 okfkb 的终端先预览变更，再安装到{" "}
+                      {MCP_CLIENTS[st.client][0]}
+                      。配置包含登录凭据，请勿分享或提交。
+                    </p>
+                    {quickCli.map(([id, lbl, cmd]) => (
+                      <Snippet
+                        key={id}
+                        code={cmd}
+                        lang="bash"
+                        file={lbl}
+                        target={lbl}
+                        onCopy={onCopySnippet}
+                      />
+                    ))}
                     <Button
-                      variant="ghost"
-                      size="xs"
-                      className="h-6 shrink-0 px-2 text-[11.5px]"
-                      onClick={() => void copyText(id, cmd, toast)}
+                      variant="link"
+                      className="self-start px-0"
+                      onClick={() =>
+                        set({
+                          tab: "cli",
+                          cli: user && !hasKey ? "account" : "login",
+                        })
+                      }
                     >
-                      <CopyIcon ok={st.copied === id} />
-                      {st.copied === id ? "已复制" : "复制"}
+                      查看 CLI 登录命令
+                      <L.ArrowRight size={14} />
                     </Button>
                   </div>
-                ))}
+                ) : (
+                  <>
+                    {credentialHint}
+                    <Snippet
+                      code={mcpSnippet}
+                      lang={st.client === "codex" ? "toml" : "json"}
+                      file={"~/" + MCP_CLIENTS[st.client][2]}
+                      target="MCP 配置"
+                      onCopy={onCopySnippet}
+                    />
+                  </>
+                )}
               </div>
-            </div>
-            <Col.Collapsible
-              open={st.toolsOpen}
-              onOpenChange={(toolsOpen) => set({ toolsOpen })}
-            >
-              <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-[#0F0F10]">
-                <span>可用工具列表 ({toolCount})</span>
-                <L.ChevronRight
-                  size={14}
-                  className={cn(
-                    "text-[#6B7280] transition-transform duration-150",
-                    st.toolsOpen && "rotate-90",
-                  )}
-                  aria-hidden
-                />
-              </Col.CollapsibleTrigger>
-              <Col.CollapsiblePanel className="p-0">
-                <div className="divide-y divide-[#ECEEF2]">
-                  {toolGroups.map((line) => {
-                    const [cat = "", tools = "", summary = ""] =
-                      line.split("|");
-                    return (
-                      <div
-                        key={cat}
-                        className="grid grid-cols-[100px_1fr] items-center gap-3 px-4 py-2.5 text-[12.5px] max-[640px]:grid-cols-1 max-[640px]:gap-1"
-                      >
-                        <span className="font-medium text-[#0F0F10]">
-                          {cat}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          {tools.split(" ").map((t) => (
-                            <code
-                              key={t}
-                              className="rounded border border-[#EAECEF] bg-[#FAFAFB] px-1.5 py-0.5 font-mono text-[11px] text-[#1B5FD6]"
-                            >
-                              {t}
-                            </code>
-                          ))}
-                          <span className="text-[12px] text-[#6B7280]">
-                            — {summary}
+              <Col.Collapsible
+                open={st.toolsOpen}
+                onOpenChange={(toolsOpen) => set({ toolsOpen })}
+              >
+                <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-[#0F0F10]">
+                  <span>工具清单 ({countTools(st.profile)})</span>
+                  <L.ChevronRight
+                    size={14}
+                    className={cn(
+                      "text-[#6B7280] transition-transform duration-150",
+                      st.toolsOpen && "rotate-90",
+                    )}
+                    aria-hidden
+                  />
+                </Col.CollapsibleTrigger>
+                <Col.CollapsiblePanel className="p-0">
+                  <div className="divide-y divide-[#ECEEF2]">
+                    {toolGroups.map((line) => {
+                      const [cat = "", tools = "", summary = ""] =
+                        line.split("|");
+                      return (
+                        <div
+                          key={cat}
+                          className="grid grid-cols-[100px_1fr] items-center gap-3 px-4 py-2.5 text-[12.5px] max-[640px]:grid-cols-1 max-[640px]:gap-1"
+                        >
+                          <span className="font-medium text-[#0F0F10]">
+                            {cat}
                           </span>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            {tools.split(" ").map((t) => (
+                              <code
+                                key={t}
+                                className="rounded border border-[#EAECEF] bg-[#FAFAFB] px-1.5 py-0.5 font-mono text-xs text-[#1B5FD6]"
+                              >
+                                {t}
+                              </code>
+                            ))}
+                            <span className="text-[12px] text-[#6B7280]">
+                              — {summary}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </Col.CollapsiblePanel>
-            </Col.Collapsible>
+                      );
+                    })}
+                  </div>
+                </Col.CollapsiblePanel>
+              </Col.Collapsible>
+            </div>
+            <McpCheck
+              key={mcpUrl}
+              {...mcpConnection({ ...connection, apiKey: rawKey })}
+              config={config}
+              kb={kb}
+              onOpenPage={onOpenPage}
+              copied={st.copied === "mcp-url"}
+              onCopyUrl={() => void copyText("mcp-url", mcpUrl)}
+            />
           </TUI.TabsPanel>
           <TUI.TabsPanel
             value="cli"
             className="flex flex-col gap-3 pt-5"
             data-agent-hidden={hidden}
           >
-            <Picker
-              aria="选择 CLI 命令场景"
-              v={st.cli}
-              opts={OPTS.cli}
-              set={(cli) => set({ cli })}
-            />
-            <Snippet
-              code={cliMap[st.cli]}
-              lang="bash"
-              file="shell · okfkb"
-              target="CLI 命令"
-              onCopy={onCopySnippet}
-            />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-semibold">在终端使用 okfkb</h2>
+              <Picker
+                aria="选择 CLI 命令场景"
+                v={st.cli}
+                opts={cliOpts}
+                set={(cli) => set({ cli })}
+              />
+            </div>
+            {credentialHint}
+            <p className="m-0 text-[13px] leading-relaxed text-[#4B5563]">
+              {st.cli === "account"
+                ? "在终端运行登录命令，按提示输入邮箱和密码。会话过期后需重新登录。"
+                : st.cli === "login"
+                  ? "使用工作区签发的密钥登录。密钥的角色和知识库范围决定可执行的操作。"
+                  : st.cli === "scenarios"
+                    ? single
+                      ? "先查目录，再按任务定位场景，最后读取核验步骤与可用原文。"
+                      : "查看当前工作区各知识库中可用的场景。切换到单个知识库，可生成场景和原文读取命令。"
+                    : st.cli === "search" && !st.page
+                      ? "将查询关键词换成要查找的内容。"
+                      : st.cli === "mcp" || st.cli === "init"
+                        ? "请先登录 CLI。配置会使用当前凭据，请勿提交到代码仓库。"
+                        : "在已登录的终端中运行以下命令。"}
+            </p>
+            {st.cli === "search" && (
+              <div className="flex items-center gap-3 text-[13px]">
+                文档可信范围{" "}
+                <SearchTrustPicker
+                  value={st.trust}
+                  onChange={(trust) => set({ trust })}
+                />
+              </div>
+            )}
+            {(st.cli === "init" || st.cli === "mcp") && (
+              <div className="flex flex-wrap gap-3">
+                <Picker
+                  aria="CLI 安装目标客户端"
+                  opts={OPTS.client}
+                  v={st.client}
+                  set={(client) => set({ client })}
+                />
+                <Picker
+                  aria="CLI 安装工具集"
+                  opts={OPTS.profile}
+                  v={st.profile}
+                  set={(profile) => set({ profile })}
+                />
+              </div>
+            )}
+            {st.cli === "scenarios" && single ? (
+              <ScenarioCommands
+                key={kbId}
+                config={config}
+                kbId={kbId}
+                onCopy={onCopySnippet}
+              />
+            ) : (
+              <Snippet
+                code={cliMap[st.cli]}
+                lang="bash"
+                file="shell · okfkb"
+                target="CLI 命令"
+                onCopy={onCopySnippet}
+              />
+            )}
+            <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-[#E4EAF0] pt-5">
+              {(st.cli === "account" || st.cli === "login") && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => set({ cli: "search" })}
+                >
+                  登录后试查文档
+                  <L.ArrowRight size={14} aria-hidden />
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="link"
+                onClick={() => set({ tab: "mcp", viaCli: true })}
+              >
+                安装到本地智能体
+                <L.ArrowRight size={14} aria-hidden />
+              </Button>
+            </div>
           </TUI.TabsPanel>
           <TUI.TabsPanel
             value="rest"
             className="flex flex-col gap-3 pt-5"
             data-agent-hidden={hidden}
           >
+            <h2 className="text-base font-semibold">调用 REST API</h2>
+            {credentialHint}
             <Picker
               aria="选择 REST API 示例接口"
               v={st.curl}
               opts={parseOpts<CurlPreset>(
-                `search:文档检索|ask:智能问答|pages:${st.scope === "workspace" ? "知识库列表" : "文档列表"}`,
+                `search:文档检索|ask:智能问答|pages:${!single ? "知识库列表" : "文档列表"}`,
               )}
               set={(curl) => set({ curl })}
             />

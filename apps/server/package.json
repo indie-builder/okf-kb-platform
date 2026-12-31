@@ -4,11 +4,11 @@
   "type": "module",
   "main": "./dist/index.js",
   "scripts": {
-    "start": "bun run src/index.ts",
-    "dev": "bun --watch src/index.ts",
-    "db:migrate": "bun run src/migrate.ts",
+    "start": "bun --env-file=../../.env --env-file=../../.env.local run src/index.ts",
+    "dev": "bun --env-file=../../.env --env-file=../../.env.local --watch src/index.ts",
+    "db:migrate": "bun --env-file=../../.env --env-file=../../.env.local run src/migrate.ts",
     "db:generate": "drizzle-kit generate",
-    "db:studio": "drizzle-kit studio",
+    "db:studio": "bun --env-file=../../.env --env-file=../../.env.local run drizzle-kit studio",
     "build": "tsc -b",
     "typecheck": "tsc --noEmit"
   },

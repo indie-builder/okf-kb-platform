@@ -3,7 +3,6 @@ import type { AuthRegistrationMode } from "@okf-kb/shared";
 import { z } from "zod";
 import type { LogFormat, LogLevel } from "./lib/logger.js";
 
-export type StorageMode = "sqlite" | "postgres";
 export type ServerRole = "all" | "api" | "worker";
 export type CookieSecureMode = "auto" | "true" | "false";
 export type CookieSameSiteMode = "Lax" | "Strict" | "None";
@@ -18,7 +17,6 @@ export interface ServerConfig {
   nodeEnv: string;
   host?: string;
   port: number;
-  storageMode: StorageMode;
   serverRole: ServerRole;
   logLevel: LogLevel;
   logFormat: LogFormat;
@@ -43,7 +41,7 @@ export interface ServerConfig {
   s3Region?: string;
   s3AccessKeyId?: string;
   s3SecretAccessKey?: string;
-  databaseUrl?: string;
+  databaseUrl: string;
   redisUrl?: string;
   docreaderUrl?: string;
   docreaderAuthToken?: string;
@@ -75,6 +73,12 @@ const optionalNonEmpty = z.preprocess((value) => {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }, z.string().min(1).optional());
+
+export const postgresUrl = z.url({
+  protocol: /^postgres(?:ql)?$/u,
+  hostname: /./u,
+  error: "Expected a PostgreSQL connection URL (postgres:// or postgresql://).",
+});
 
 const optionalUrl = z.preprocess((value) => {
   if (typeof value !== "string") return undefined;
@@ -122,11 +126,6 @@ const EnvSchema = z
     NODE_ENV: z.string().trim().default("development"),
     HOST: optionalNonEmpty,
     PORT: intInRange(3100, 1, 65535),
-    STORAGE_MODE: z.preprocess(
-      (v) =>
-        typeof v === "string" && v.trim() ? v.trim().toLowerCase() : "sqlite",
-      z.enum(["sqlite", "postgres"]),
-    ),
     SERVER_ROLE: z.preprocess(
       (v) =>
         typeof v === "string" && v.trim() ? v.trim().toLowerCase() : "all",
@@ -169,7 +168,7 @@ const EnvSchema = z
     S3_REGION: optionalNonEmpty,
     S3_ACCESS_KEY_ID: optionalNonEmpty,
     S3_SECRET_ACCESS_KEY: optionalNonEmpty,
-    DATABASE_URL: optionalUrl,
+    DATABASE_URL: postgresUrl,
     REDIS_URL: optionalUrl,
     DOCREADER_URL: optionalUrl,
     DOCREADER_AUTH_TOKEN: optionalNonEmpty,
@@ -230,13 +229,6 @@ const EnvSchema = z
     MAX_GIT_FILES: intInRange(2000, 50, 10_000),
   })
   .superRefine((env, ctx) => {
-    if (env.STORAGE_MODE === "postgres" && !env.DATABASE_URL) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["DATABASE_URL"],
-        message: "DATABASE_URL is required when STORAGE_MODE=postgres.",
-      });
-    }
     if (env.S3_BUCKET && (!env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY)) {
       ctx.addIssue({
         code: "custom",
@@ -308,7 +300,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     nodeEnv: data.NODE_ENV,
     host: data.HOST,
     port: data.PORT,
-    storageMode: data.STORAGE_MODE,
     serverRole: data.SERVER_ROLE,
     logLevel: data.LOG_LEVEL,
     logFormat: data.LOG_FORMAT,

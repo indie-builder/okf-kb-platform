@@ -84,7 +84,7 @@ export type GitHubSyncConfig = I<typeof GitHubSyncConfigSchema>;
 export const GitLabSyncConfigSchema = lo(gitBase, { projectId: uni([s1, pi]) });
 export type GitLabSyncConfig = I<typeof GitLabSyncConfigSchema>;
 export const FeishuSyncConfigSchema = lo(
-  "baseUrl:s1? spaceId:s1? folderToken:s1? documentIds:s1A? appId:s1? appSecret:s? accessToken:s?",
+  "baseUrl:s1? spaceId:s1? wikiNodeTokens:s1A? folderToken:s1? documentIds:s1A? appId:s1? appSecret:s? accessToken:s?",
 );
 export type FeishuSyncConfig = I<typeof FeishuSyncConfigSchema>;
 export const ExternalSyncConfigInputSchema = rec;

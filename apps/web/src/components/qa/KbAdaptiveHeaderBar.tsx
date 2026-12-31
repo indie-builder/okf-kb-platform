@@ -12,17 +12,12 @@ import {
 } from "./OkfInlineCitationTag";
 import { copyText, type NotifyFn } from "./qa-helpers";
 
-const WARN =
-  "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#FCD99B] bg-[#FFF7E6] px-2.5 py-0.5 text-[11.5px] font-medium text-[#9A4A00] transition-colors hover:bg-[#FEF3C7]";
 const CROSS =
   "h-7 gap-1 rounded-[8px] px-2 text-xs font-medium text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]";
 
 export function KbAdaptiveHeaderBar(p: {
   workspaceId: string;
   lockedKbId?: string;
-  allKbsSelected: boolean;
-  selectedKbCount: number;
-  singleKbProfile: T.KbQaProfileResponse | null;
   activeSession: T.ChatSession | null;
   hasMessages: boolean;
   isBusy: boolean;
@@ -38,8 +33,6 @@ export function KbAdaptiveHeaderBar(p: {
   onToggleSidebar: () => void;
   onOpenSessionsSheet: () => void;
   onToggleInspector: () => void;
-  onOpenKbJobs: (kbId: string) => void;
-  onOpenKbSources?: (kbId: string) => void;
   onExpandToCrossKb?: (kbId: string) => void;
   onNotify: NotifyFn;
 }) {
@@ -63,8 +56,8 @@ export function KbAdaptiveHeaderBar(p: {
     try {
       const tok = await p.onCreateShare();
       if (tok) {
-        await copyText(mkUrl(tok));
-        flash();
+        if (await copyText(mkUrl(tok))) flash();
+        else p.onNotify("链接已生成，请手动复制。", "info");
       }
     } finally {
       setSharing(false);
@@ -78,13 +71,6 @@ export function KbAdaptiveHeaderBar(p: {
     } else p.onNotify("复制失败，请手动复制链接", "error");
   };
 
-  const sp = p.singleKbProfile;
-  const uncompiled =
-    !p.allKbsSelected &&
-    p.selectedKbCount === 1 &&
-    sp &&
-    !sp.readiness.compiled;
-  const noSrc = Boolean(uncompiled && sp.sourceStats.totalSources === 0);
   const navLbl = p.isMobile
     ? "打开会话列表"
     : p.sidebarCollapsed
@@ -93,7 +79,7 @@ export function KbAdaptiveHeaderBar(p: {
 
   return (
     <>
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-4">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-4">
         <div className="flex min-w-0 items-center gap-2">
           {iconBtn(
             I.PanelLeft,
@@ -104,23 +90,8 @@ export function KbAdaptiveHeaderBar(p: {
           <h1
             className={`m-0 max-w-[360px] truncate tracking-[-0.015em] text-[#0F0F10] ${p.activeSession ? "text-[14px] font-medium" : "text-[14.5px] font-semibold"}`}
           >
-            {p.activeSession?.title || "智能问答"}
+            {p.activeSession?.title || (p.lockedKbId ? "库内问答" : "跨库问答")}
           </h1>
-          {uncompiled && (
-            <button
-              type="button"
-              className={WARN}
-              onClick={() =>
-                noSrc && p.onOpenKbSources
-                  ? p.onOpenKbSources(sp.kbId)
-                  : p.onOpenKbJobs(sp.kbId)
-              }
-            >
-              <I.AlertTriangle size={11} aria-hidden />
-              {noSrc ? "暂无资料 · 前往接入" : "未编译 · 前往编译"}
-              <I.ArrowUpRight size={11} aria-hidden />
-            </button>
-          )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {p.lockedKbId && p.onExpandToCrossKb && (
@@ -177,12 +148,12 @@ export function KbAdaptiveHeaderBar(p: {
         shareOpen,
         setShareOpen,
         "只读分享链接",
-        "项目成员可通过该链接只读查看完整问答与证据溯源，隐藏内部调用凭据。",
+        "工作区成员可通过该链接只读查看完整问答与证据溯源，隐藏内部调用凭据。",
         "关闭分享弹窗",
         shareUrl ? (
           <div className="flex flex-col gap-3">
             <div className="flex items-center gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1.5">
-              <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[#374151]">
+              <code className="min-w-0 flex-1 truncate font-mono text-xs text-[#374151]">
                 {shareUrl}
               </code>
               <Button

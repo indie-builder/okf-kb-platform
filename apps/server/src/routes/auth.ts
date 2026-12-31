@@ -6,7 +6,6 @@ import type { Logger } from "../lib/logger.js";
 import { buildPaginationMeta } from "../lib/pagination.js";
 import * as A from "../services/auth.js";
 import * as E from "../services/errors.js";
-import * as P from "../services/permissions.js";
 import * as H from "./helpers.js";
 
 export interface AuthRouteDeps {
@@ -451,18 +450,18 @@ async function resolveWs(
     (await db.listWorkspaces()).map((w) => ({ ...w, role, permissions }));
   if (pr.kind !== "api_key") {
     if (pr.kind !== "session" || pr.systemRole === "platform_admin")
-      return all("owner", [...P.ROLE_PERMISSIONS.owner]);
+      return all("owner", [...S.ROLE_PERMISSIONS.owner]);
     if (!pr.userId) return [];
     const rows = await db.listUserWorkspaces(pr.userId);
     return rows.map(({ workspace: w, member: m }) => ({
       ...w,
       role: m.role,
-      permissions: [...P.ROLE_PERMISSIONS[m.role]],
+      permissions: [...S.ROLE_PERMISSIONS[m.role]],
     }));
   }
   const role = pr.scopedRole ?? "viewer";
   const perms = [
-    ...P.computeEffectivePermissions(role, pr.allowedScopes ?? null),
+    ...S.computeEffectivePermissions(role, pr.allowedScopes ?? null),
   ];
   if (pr.isGlobalDev) return all(role, perms);
   const ws = pr.scopedWorkspaceId

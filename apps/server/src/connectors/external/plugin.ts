@@ -34,6 +34,9 @@ export interface ExternalFetchResult {
   truncated?: boolean;
   totalDiscovered?: number;
 }
+export type SyncBatchWriter = (
+  items: Pick<ExternalFetchResult, "added" | "updated">,
+) => Promise<void>;
 export interface ConnectorPlugin<TConfig extends Obj = Obj> {
   readonly manifest: S.ConnectorPluginManifest;
   validateConfig(raw: Obj): TConfig;
@@ -45,6 +48,7 @@ export interface ConnectorPlugin<TConfig extends Obj = Obj> {
     c: TConfig,
     cur: Obj | null,
     m: S.SyncMode,
+    write?: SyncBatchWriter,
   ): Promise<ExternalFetchResult>;
 }
 
@@ -52,7 +56,7 @@ export const DEFAULT_TEXT_EXTENSIONS: readonly string[] =
   ".md .mdx .txt .rst .adoc .json .yaml .yml .toml .ts .tsx .js .jsx .py .go .rs .java .sql .sh .html .csv".split(
     " ",
   );
-export const DEFAULT_MAX_SYNC_ITEMS = 200;
+const SYNC_BATCH_SIZE = 200;
 export const DEFAULT_FETCH_CONCURRENCY = 6;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const FKEYS = "key label type group placeholder helpText defaultValue".split(
@@ -285,19 +289,28 @@ async function loadBatch<C extends Keyed, P>(
   prev: Record<string, P>,
   next: Record<string, P>,
   load: Loader<C, P>,
+  write?: SyncBatchWriter,
 ) {
   const added: ExternalSyncItem[] = [];
   const updated: ExternalSyncItem[] = [];
   let skipped = 0;
   const run = async (c: C) => [c[0], await load(c, prev[c[0]])] as const;
-  for (const [k, { val, item }] of await mapWithConcurrency(
-    batch,
-    DEFAULT_FETCH_CONCURRENCY,
-    run,
-  )) {
-    next[k] = val;
-    if (!item) skipped += 1;
-    else (k in prev ? updated : added).push(item);
+  for (let start = 0; start < batch.length; start += SYNC_BATCH_SIZE) {
+    const rows = await mapWithConcurrency(
+      batch.slice(start, start + SYNC_BATCH_SIZE),
+      DEFAULT_FETCH_CONCURRENCY,
+      run,
+    );
+    for (const [k, { val, item }] of rows) {
+      next[k] = val;
+      if (!item) skipped += 1;
+      else (k in prev ? updated : added).push(item);
+    }
+    if (write && start + SYNC_BATCH_SIZE < batch.length) {
+      await write({ added, updated });
+      added.length = 0;
+      updated.length = 0;
+    }
   }
   return { added, updated, skipped };
 }
@@ -310,28 +323,31 @@ export async function diffSync<C extends Keyed, P>(
     cur: (m: Record<string, P>) => Obj;
     del?: (k: string) => string;
     trunc?: boolean;
+    write?: SyncBatchWriter;
   },
 ): Promise<ExternalFetchResult> {
   const next: Record<string, P> = {};
   const batch: C[] = [];
   let pre = 0;
-  for (const c of cands.slice(0, DEFAULT_MAX_SYNC_ITEMS)) {
+  for (const c of cands) {
     const p = prev[c[0]];
     if (p !== undefined && skip(c, p)) {
       next[c[0]] = p;
       pre += 1;
     } else batch.push(c);
   }
-  const res = await loadBatch(batch, prev, next, load);
-  const deleted = Object.keys(prev)
-    .filter((k) => !(k in next))
-    .map(o.del ?? ((k) => k));
+  const res = await loadBatch(batch, prev, next, load, o.write);
+  const deleted = o.trunc
+    ? []
+    : Object.keys(prev)
+        .filter((k) => !(k in next))
+        .map(o.del ?? ((k) => k));
   return {
     ...res,
     deleted,
     skipped: pre + res.skipped,
     nextCursor: o.cur(next),
-    truncated: Boolean(o.trunc) || cands.length > DEFAULT_MAX_SYNC_ITEMS,
+    truncated: Boolean(o.trunc),
     totalDiscovered: cands.length,
   };
 }
@@ -495,7 +511,7 @@ export function createGitPlugin<T extends GitBase>(
       }
       return s.files(c, base, await brOf(c, base, get), get, pid);
     },
-    async fetchChanges(c, cur, mode) {
+    async fetchChanges(c, cur, mode, write) {
       const { h, get, base } = conn(c);
       const br = await brOf(c, base, get);
       const p = await s.sync(c, base, br, get, h);
@@ -569,7 +585,7 @@ export function createGitPlugin<T extends GitBase>(
             }
           }
         }
-        const res = await loadBatch(batch, prev, next, load);
+        const res = await loadBatch(batch, prev, next, load, write);
         const skipped = prevKeys.filter((k) => !seen.has(k)).length;
         return {
           ...res,
@@ -592,6 +608,7 @@ export function createGitPlugin<T extends GitBase>(
         cur: mkCur,
         del: uri,
         trunc: tr.truncated,
+        write,
       });
     },
   };

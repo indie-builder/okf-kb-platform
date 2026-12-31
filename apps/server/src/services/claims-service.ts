@@ -150,15 +150,13 @@ export class ClaimsService {
   }
 
   async inspectKbClaims(kbId: string, knownPages?: readonly string[]) {
+    const records = await this.db.listKbPageClaims(kbId);
+    if (records.size === 0) return { pages: [], issues: [] };
     const raw =
       knownPages ??
       (await Core.listWikiConceptPaths(this.sm.getKbStorage(kbId), "/"));
     const existing = raw.map(stripSlash);
-    const pre = await this.preflight(
-      kbId,
-      existing,
-      await this.db.listKbPageClaims(kbId),
-    );
+    const pre = await this.preflight(kbId, existing, records);
     const byKey = new Map(
       pre.issues.map((i) => [`${i.page}::${i.claimId}`, i]),
     );

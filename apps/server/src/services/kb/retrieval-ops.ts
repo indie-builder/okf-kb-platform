@@ -5,9 +5,9 @@ import {
   streamKbQaAgent,
 } from "@okf-kb/agent-runtime";
 import * as okf from "@okf-kb/okf-core";
-import { RETRIEVAL_LIMITS } from "@okf-kb/shared";
+import { publicationState, RETRIEVAL_LIMITS } from "@okf-kb/shared";
 import type * as S from "@okf-kb/shared";
-import { errorMessage, notFound } from "../errors.js";
+import { badRequest, errorMessage, notFound } from "../errors.js";
 import type { KbService } from "../kb-service.js";
 import * as d from "./diff-utils.js";
 import * as u from "./text-utils.js";
@@ -75,7 +75,7 @@ async function loadReadablePage(
     const sections = chunks.map((c) => ({
       anchor: `chunk-${c.chunkIndex}`,
       heading: `Source Chunk #${c.chunkIndex + 1}`,
-      content: c.content,
+      content: okf.formatUntrustedSnippet(res, c.content),
     }));
     return {
       kind: "source",
@@ -84,7 +84,10 @@ async function loadReadablePage(
       type: "source_chunk",
       description: "Uncompiled source chunk",
       tags: [src.type],
-      fullText: chunks.map((c) => c.content).join("\n\n"),
+      fullText: okf.formatUntrustedSnippet(
+        res,
+        chunks.map((c) => c.content).join("\n\n"),
+      ),
       sections,
       sources: [{ resource: res, label: src.name }],
       sourceResources: [res],
@@ -94,10 +97,13 @@ async function loadReadablePage(
     };
   }
   const rel = u.normalizePagePath(rawPage);
-  const { page, parsedSections } = await svc._getPageRecord(kb, rel);
-  const ci = needClaims
-    ? await svc._getPageClaims(kb.id, rel, page.versionHash)
-    : null;
+  const { page: stored, parsedSections } = await svc._getPageRecord(kb, rel);
+  const page = await svc.withScenarioTrust(kb, stored);
+  const raw = okf.isRawPath(rel);
+  const ci =
+    needClaims && !raw
+      ? await svc._getPageClaims(kb.id, rel, page.versionHash)
+      : null;
   const trust = ci
     ? u.computePageTrustMetadata(page, ci.issues)
     : { trustStatus: "generated" as const };
@@ -105,7 +111,7 @@ async function loadReadablePage(
     u.clean({
       anchor: s.anchor,
       heading: s.heading || undefined,
-      content: s.raw,
+      content: raw ? okf.formatUntrustedSnippet(rel, s.raw) : s.raw,
     }),
   );
   return u.clean({
@@ -115,11 +121,14 @@ async function loadReadablePage(
     type: page.type,
     description: page.description,
     tags: page.tags,
-    fullText: page.markdown,
+    fullText: raw
+      ? okf.formatUntrustedSnippet(rel, page.markdown)
+      : page.markdown,
     sections,
     sources: page.sources,
     sourceResources: page.sources.map((s) => s.resource),
-    verified: page.verified.map((v) => v.by),
+    verified:
+      trust.trustStatus === "verified" ? page.verified.map((v) => v.by) : [],
     ...trust,
     inspectedClaims: ci?.claims ?? [],
   });
@@ -153,7 +162,7 @@ function nodeToEnrichMeta(n: okf.WikiNode): u.PageEnrichMeta {
     status: n.status,
     supersededBy: n.supersededBy,
     trustTier: n.trustTier,
-    isStale: n.isStale,
+    isStale: n.isStale || publicationState(n) === "expired",
   });
 }
 
@@ -214,13 +223,44 @@ function synthesizeGraphNeighborHit(
     aliases: node.aliases.length ? node.aliases : undefined,
     tags: node.tags.length ? node.tags : undefined,
     trustTier: node.trustTier,
-    isStale: node.isStale,
+    isStale: node.isStale || publicationState(node) === "expired",
     bm25Score: eh.bm25Score,
     graphBoost: eh.graphBoost,
     graphExpanded: eh.graphExpanded,
     viaEdges: eh.viaEdges.length ? eh.viaEdges : undefined,
     epistemicAlerts: eh.epistemicAlerts.length ? eh.epistemicAlerts : undefined,
   });
+}
+
+async function documentScope(
+  svc: KbService,
+  kbs: readonly S.KnowledgeBase[],
+  trust?: S.KbSearchTrust,
+) {
+  if (!trust || trust === "all") return;
+  const refs = await Promise.all(
+    kbs.map(async (kb) => {
+      const graph = await svc.getGraphForKb(kb);
+      const candidates = graph.nodes
+        .filter((n) => okf.meetsSearchTrust(n, trust))
+        .map((n) => n.id + ".md");
+      if (!candidates.length) return [];
+      const { issues } = await svc.claimsService.inspectKbClaims(
+        kb.id,
+        candidates,
+      );
+      const outdated = new Set(issues.map((i) => i.page));
+      const docs = await svc.listPagesForKb(kb);
+      for (const page of docs)
+        if (page.scenario === null) outdated.add(page.path);
+      for (const report of await svc.scenariosForKb(kb, docs, outdated))
+        if (!okf.scenarioEligible(report, trust)) outdated.add(report.path);
+      return candidates
+        .filter((page) => !outdated.has(page))
+        .map((page) => kb.id + "/" + page);
+    }),
+  );
+  return new Set(refs.flat());
 }
 
 async function enrichAndExpandSearchResults(
@@ -231,6 +271,7 @@ async function enrichAndExpandSearchResults(
     query: string;
     expandHops: 0 | 1;
     includeRaw: boolean;
+    eligiblePages?: ReadonlySet<string>;
     limit: number;
     kbNameById: ReadonlyMap<string, string>;
   },
@@ -310,7 +351,7 @@ async function enrichAndExpandSearchResults(
         h.page,
         meta?.noteType,
         meta?.status,
-        false,
+        okf.isRawPath(h.page),
       );
       const bm25Score = Number((h.score * mult).toFixed(6));
       return u.clean({
@@ -355,6 +396,9 @@ async function enrichAndExpandSearchResults(
       seedK: 3,
       limit: Math.min(RETRIEVAL_LIMITS.searchResults, options.limit * 2),
       includeRaw: options.includeRaw,
+      acceptPage: options.eligiblePages
+        ? (page) => options.eligiblePages!.has(kbId + "/" + page)
+        : undefined,
     });
     const kbName = options.kbNameById.get(kbId);
     for (const eh of exp.hits) {
@@ -405,7 +449,10 @@ export async function searchInner(
   const mode = u.normalizeSearchMode(params.mode);
   const expandHops: 0 | 1 = params.expandHops ?? (mode === "graph" ? 1 : 0);
   const includeRaw = Boolean(params.includeRaw);
-  if (!scopedKbIds.length)
+  if (includeRaw && params.trust && params.trust !== "all")
+    throw badRequest("includeRaw requires trust=all.");
+  const eligiblePages = await documentScope(svc, accessibleKbs, params.trust);
+  if (!scopedKbIds.length || eligiblePages?.size === 0)
     return { results: [], total: 0, expandHops, epistemicAlerts: [] };
 
   const kbNameById = new Map(accessibleKbs.map((kb) => [kb.id, kb.name]));
@@ -428,6 +475,7 @@ export async function searchInner(
         m: mode,
         h: expandHops,
         r: includeRaw,
+        allowed: eligiblePages ? [...eligiblePages] : undefined,
       }),
     )
     .slice(0, 24);
@@ -442,6 +490,7 @@ export async function searchInner(
     const raw = await svc.indexer.search({
       kbIds: scopedKbIds,
       query: params.query,
+      eligiblePages,
       paths: params.paths,
       limit: Math.min(RETRIEVAL_LIMITS.searchResults, effLimit * 2),
       mode,
@@ -456,19 +505,29 @@ export async function searchInner(
         query: params.query,
         expandHops,
         includeRaw,
+        eligiblePages,
         limit: effLimit,
         kbNameById,
       },
     );
     return {
-      results: expanded.results,
+      results: expanded.results.map((hit) =>
+        okf.isRawPath(hit.page)
+          ? {
+              ...hit,
+              untrusted: true,
+              trustTier: "unverified" as const,
+              content: okf.formatUntrustedSnippet(hit.page, hit.content),
+            }
+          : hit,
+      ),
       total: expanded.results.length,
       expandHops,
       epistemicAlerts: expanded.epistemicAlerts,
     };
   });
 
-  const faqs = await svc._getEnabledFaqs(scopedKbIds);
+  const faqs = eligiblePages ? [] : await svc._getEnabledFaqs(scopedKbIds);
   let finalRes: S.KbSearchResponse = base;
   if (faqs.length) {
     const matched = faqs
@@ -508,6 +567,37 @@ export async function searchInner(
         epistemicAlerts: collectDeduplicatedAlerts(results),
       };
     }
+  }
+  if (!eligiblePages && finalRes.results.length) {
+    const hits = new Map<string, Set<string>>();
+    for (const hit of finalRes.results) {
+      const set = hits.get(hit.kbId) ?? new Set<string>();
+      set.add(hit.page);
+      hits.set(hit.kbId, set);
+    }
+    const stale = new Map<string, Set<string>>();
+    await Promise.all(
+      accessibleKbs.map(async (kb) => {
+        const matched = hits.get(kb.id);
+        if (!matched) return;
+        const pages = await svc.listPagesForKb(kb);
+        if (!pages.some((p) => p.scenario !== undefined && matched.has(p.path)))
+          return;
+        stale.set(
+          kb.id,
+          okf.staleScenes(pages, await svc.scenariosForKb(kb, pages)),
+        );
+      }),
+    );
+    if (stale.size)
+      finalRes = {
+        ...finalRes,
+        results: finalRes.results.map((h) =>
+          stale.get(h.kbId)?.has(h.page)
+            ? { ...h, isStale: true, trustTier: "unverified" }
+            : h,
+        ),
+      };
   }
   svc.metrics?.recordSearch(mode, expandHops > 0);
   return finalRes;
@@ -662,7 +752,7 @@ type PackCand = {
   page: string;
   title: string;
   description?: string;
-  reason: "file_match" | "search_match";
+  reason: "file_match" | "search_match" | "scenario";
   score: number;
   preferredSections: string[];
   chunkContent?: string;
@@ -687,6 +777,8 @@ async function collectPackCandidates(
   scopedKbIds: readonly string[],
   extractedPaths: readonly string[],
   effectiveQuery: string,
+  eligiblePages?: ReadonlySet<string>,
+  repository?: string,
 ) {
   const kbById = new Map(accessibleKbs.map((kb) => [kb.id, kb]));
   const kbNameById = new Map(accessibleKbs.map((kb) => [kb.id, kb.name]));
@@ -694,6 +786,7 @@ async function collectPackCandidates(
   const matchPaths = (resources: Iterable<string>) => {
     const hits = new Set<string>();
     for (const r of resources) {
+      if (!okf.matchesRepository(r, repository)) continue;
       const rp = d.extractPathFromResource(r);
       for (const t of extractedPaths) if (d.pathsMatch(rp, t)) hits.add(t);
     }
@@ -702,20 +795,29 @@ async function collectPackCandidates(
   if (extractedPaths.length) {
     await Promise.all(
       accessibleKbs.map(async (kb) => {
-        const [pages, claimsMap] = await Promise.all([
+        const [pages, claimsMap, sources] = await Promise.all([
           svc.listPagesForKb(kb),
           svc.db.listKbPageClaims(kb.id),
+          svc.db.listDataSources(kb.id).then(okf.snapshotSources),
         ]);
         const byPath = new Map(pages.map((p) => [p.path, p]));
         for (const p of new Set([...byPath.keys(), ...claimsMap.keys()])) {
+          if (eligiblePages && !eligiblePages.has(kb.id + "/" + p)) continue;
           const pg = byPath.get(p);
           const sHits = pg
-            ? matchPaths([...pg.sources.map((s) => s.resource), pg.path])
+            ? matchPaths([
+                ...pg.sources.map((s) =>
+                  okf.canonicalEvidence(s.resource, sources),
+                ),
+                pg.path,
+              ])
             : new Set<string>();
           const cRes = (claimsMap.get(p)?.claims ?? []).flatMap((c) =>
             c.evidence.map((e) => e.resource),
           );
-          const cHits = matchPaths(cRes);
+          const cHits = matchPaths(
+            cRes.map((r) => okf.canonicalEvidence(r, sources)),
+          );
           const cnt = new Set([...cHits, ...sHits]).size;
           if (!cnt) continue;
           const title = pg?.title ?? path.posix.basename(p, ".md");
@@ -744,6 +846,7 @@ async function collectPackCandidates(
     const res = await svc.indexer.search({
       kbIds: [...scopedKbIds],
       query: effectiveQuery,
+      eligiblePages,
       paths: hints,
       limit: RETRIEVAL_LIMITS.searchResults,
       mode: "graph",
@@ -755,8 +858,9 @@ async function collectPackCandidates(
       res.results,
       {
         query: effectiveQuery,
+        eligiblePages,
         expandHops: 1,
-        includeRaw: true,
+        includeRaw: false,
         limit: RETRIEVAL_LIMITS.searchResults,
         kbNameById,
       },
@@ -795,7 +899,12 @@ async function collectPackCandidates(
       }
     }
   }
-  if (!map.size) {
+  if (
+    !map.size &&
+    !eligiblePages &&
+    !effectiveQuery &&
+    !extractedPaths.length
+  ) {
     for (const kb of accessibleKbs.slice(0, 5)) {
       for (const p of (await svc.listPagesForKb(kb)).slice(0, 6)) {
         map.set(
@@ -835,6 +944,7 @@ async function applyGraphToPack(
   details: PackDetail[],
   warnings: string[],
   includeNeighbors: boolean,
+  eligiblePages?: ReadonlySet<string>,
 ): Promise<S.ContextPackNeighborPage[]> {
   const matchedByKb = new Map<string, Set<string>>();
   for (const det of details) {
@@ -942,8 +1052,9 @@ async function applyGraphToPack(
       for (const e of idx.edges.get(nid) ?? []) {
         if (
           matchedIds.has(e.otherId) ||
-          e.otherId === "index" ||
-          e.otherId.endsWith("/index")
+          (eligiblePages &&
+            !eligiblePages.has(kbId + "/" + e.otherId + ".md")) ||
+          !okf.isWikiConceptPath(e.otherId + ".md")
         )
           continue;
         const adj = idx.nodes.get(e.otherId);
@@ -1002,6 +1113,50 @@ async function applyGraphToPack(
     });
 }
 
+const SCENARIO_VERIFICATION_PROTOCOL: S.VerificationProtocol = {
+  maxEvidenceReads: 12,
+  stopConditions: [
+    "Stop once all claims for the active chain and target environment are confirmed against live sources in the task ledger.",
+    "Stop when visited evidence reads reach maxEvidenceReads (12) or ledger returns stopRecommended=true.",
+    "Stop immediately on an unresolved contradiction between KB claims and live code/config, or when required scope is uncovered.",
+  ],
+  dedupRule:
+    "Record every visited scenario and evidence resource via kb_ledger_record(op='mark_visited'); never re-read a target when deduplicated=true.",
+  contradictionRule:
+    "When live code/config conflicts with a confirmed fact or KB claim, record via kb_ledger_record(op='record_contradiction'), halt assumptions, and escalate.",
+  gapReportTool: "kb_ledger_record",
+};
+
+function findScenarioChain(
+  chains: readonly S.ScenarioReportChain[] | undefined,
+  requested?: string,
+) {
+  const needle = requested?.trim();
+  if (!needle || !chains?.length) return undefined;
+  const lower = needle.toLowerCase();
+  return chains.find(
+    (c) =>
+      c.id === needle ||
+      c.entry === needle ||
+      c.id.toLowerCase() === lower ||
+      c.entry.toLowerCase() === lower ||
+      c.name.toLowerCase() === lower,
+  );
+}
+
+function controlAppliesToEnvironment(
+  environments: readonly string[],
+  targetEnv?: string,
+) {
+  const target = targetEnv?.trim().toLowerCase();
+  if (!target) return undefined;
+  if (!environments.length) return true;
+  return environments.some((env) => {
+    const val = env.trim().toLowerCase();
+    return val === "*" || val === "all" || val === target;
+  });
+}
+
 export async function packContextInner(
   svc: KbService,
   auth: AuthActor,
@@ -1032,17 +1187,268 @@ export async function packContextInner(
   const trimmedQuery = input.query?.trim() ?? "";
   const effectiveQuery =
     trimmedQuery || d.deriveContextQuery(extractedPaths, input.gitDiff);
-  const { candidates: ranked, epistemicAlerts: searchAlerts } =
-    await collectPackCandidates(
-      svc,
-      accessibleKbs,
-      scopedKbIds,
-      extractedPaths,
-      effectiveQuery,
-    );
+  const eligiblePages = await documentScope(svc, accessibleKbs, input.trust);
 
+  if (input.scenario && (accessibleKbs.length !== 1 || input.scenariosOnly))
+    throw badRequest(
+      "Select one knowledge base and omit scenariosOnly when opening a scenario.",
+    );
+  const [scope, initial] = await Promise.all([
+    Promise.all(accessibleKbs.map((kb) => svc.scenariosForKb(kb))),
+    input.scenario || (input.scenariosOnly && !extractedPaths.length)
+      ? { candidates: [], epistemicAlerts: [] }
+      : collectPackCandidates(
+          svc,
+          accessibleKbs,
+          scopedKbIds,
+          extractedPaths,
+          input.scenariosOnly ? "" : effectiveQuery,
+          eligiblePages,
+          input.repository,
+        ),
+  ]);
+  const reports = scope.flat();
+  const touched = new Set(
+    initial.candidates
+      .filter((p) => p.reason === "file_match")
+      .map((p) => p.kb.id + "/" + p.page),
+  );
+  const routes = okf.routeScenarios(
+    reports,
+    input,
+    touched,
+    extractedPaths.length > 0,
+  );
+  const chosen = input.scenario ? routes[0] : undefined;
+  if (input.scenariosOnly || (input.scenario && !chosen))
+    return okf.scenarioIndex(routes, maxTokens, u.estimateTokens);
+  const suggestions = okf.scenarioIndex(routes, maxTokens, u.estimateTokens);
+  const searchAlerts = initial.epistemicAlerts;
+  const ranked: PackCand[] = initial.candidates;
+  const expandedKbById = new Map(kbById);
+  const crossKbCache = new Map<string, S.KnowledgeBase | null>();
+  const crossEligibleCache = new Map<string, ReadonlySet<string> | undefined>();
+  const guidance = chosen
+    ? okf.scenarioGuide(chosen, {
+        chain: input.chain,
+        environment: input.environment,
+      })
+    : undefined;
+  const warnings: string[] = [...(guidance?.warnings ?? [])];
+  let activeChain: S.ContextPackActiveChain | undefined;
+  let excludedChains: S.ContextPackExcludedChain[] | undefined;
+  let activeControls: S.ContextPackActiveControl[] | undefined;
+  const sharedEntries = new Map<
+    string,
+    {
+      kbId: string;
+      page: string;
+      title: string;
+      kind: S.ScenarioSharedRefKind;
+      role: string;
+    }
+  >();
+  const acceptedSharedKeys = new Set<string>();
+
+  if (chosen) {
+    const baseKb = kbById.get(chosen.kbId)!;
+    crossKbCache.set(baseKb.id, baseKb);
+    crossEligibleCache.set(baseKb.id, eligiblePages);
+    const matchedChain = findScenarioChain(chosen.chains, input.chain);
+    if (matchedChain) {
+      activeChain = u.clean({
+        id: matchedChain.id,
+        name: matchedChain.name,
+        entry: matchedChain.entry,
+        kind: matchedChain.kind,
+        condition: matchedChain.condition,
+      });
+      excludedChains = (chosen.chains ?? [])
+        .filter((c) => c.id !== matchedChain.id)
+        .map((ex) => {
+          const branch = matchedChain.branches?.find(
+            (b) => b.targetChainId === ex.id,
+          );
+          const reason =
+            branch?.rationale ??
+            branch?.condition ??
+            ex.condition ??
+            `Not selected while active chain is ${matchedChain.id}`;
+          return {
+            id: ex.id,
+            name: ex.name,
+            entry: ex.entry,
+            kind: ex.kind,
+            reason,
+          };
+        });
+    }
+    if (chosen.controls?.length) {
+      activeControls = chosen.controls.map((ctrl) =>
+        u.clean({
+          ...ctrl,
+          appliesToEnvironment: controlAppliesToEnvironment(
+            ctrl.environments,
+            input.environment,
+          ),
+        }),
+      );
+    }
+
+    const shouldExpandShared =
+      input.includeShared !== false || input.expandDependencies === true;
+    const visited = new Set<string>();
+    const stepQueuedKeys = new Set<string>();
+
+    const queueBasePage = (page: string, score = 1, isStep = false) => {
+      const key = `${baseKb.id}\0${page}`;
+      if (visited.has(key)) return;
+      if (eligiblePages && !eligiblePages.has(`${baseKb.id}/${page}`)) return;
+      visited.add(key);
+      if (isStep) stepQueuedKeys.add(key);
+      ranked.push({
+        kb: baseKb,
+        page,
+        title: page,
+        reason: "scenario",
+        score,
+        preferredSections: [],
+      });
+    };
+
+    const resolveWorkspaceKb = async (targetKbId: string) => {
+      if (crossKbCache.has(targetKbId)) return crossKbCache.get(targetKbId)!;
+      const perm = await svc
+        .requireKbPermission(auth, targetKbId, "kb:read")
+        .catch(() => null);
+      const resolved =
+        perm && perm.kb.workspaceId === baseKb.workspaceId ? perm.kb : null;
+      crossKbCache.set(targetKbId, resolved);
+      if (resolved) expandedKbById.set(resolved.id, resolved);
+      return resolved;
+    };
+
+    const isEligibleInKb = async (targetKb: S.KnowledgeBase, page: string) => {
+      if (!input.trust || input.trust === "all") return true;
+      if (!crossEligibleCache.has(targetKb.id)) {
+        crossEligibleCache.set(
+          targetKb.id,
+          await documentScope(svc, [targetKb], input.trust),
+        );
+      }
+      const allowed = crossEligibleCache.get(targetKb.id);
+      return !allowed || allowed.has(`${targetKb.id}/${page}`);
+    };
+
+    const tryQueueRefPage = async (
+      targetKbId: string,
+      page: string,
+      meta: {
+        kind: S.ScenarioSharedRefKind;
+        role: string;
+        title?: string;
+        shouldInclude: boolean;
+      },
+    ) => {
+      const key = `${targetKbId}\0${page}`;
+      const prev = sharedEntries.get(key);
+      sharedEntries.set(key, {
+        kbId: targetKbId,
+        page,
+        title: prev?.title ?? meta.title ?? page,
+        kind: meta.kind,
+        role: meta.role,
+      });
+      if (!meta.shouldInclude) return;
+      if (visited.has(key)) {
+        if (stepQueuedKeys.has(key)) acceptedSharedKeys.add(key);
+        return;
+      }
+      const targetKb = await resolveWorkspaceKb(targetKbId);
+      if (!targetKb) {
+        warnings.push(
+          `[shared:forbidden] Cannot access workspace dependency ${targetKbId}:${page}.`,
+        );
+        return;
+      }
+      if (!(await svc.storageManager.getKbStorage(targetKb.id).exists(page)))
+        return;
+      if (!(await isEligibleInKb(targetKb, page))) return;
+      const rec = await svc._getPageRecord(targetKb, page).catch(() => null);
+      if (!rec || okf.isBusinessDomain(rec.page)) return;
+      const cur = sharedEntries.get(key);
+      if (cur) cur.title = rec.page.title;
+      visited.add(key);
+      stepQueuedKeys.add(key);
+      acceptedSharedKeys.add(key);
+      ranked.push(
+        u.clean({
+          kb: targetKb,
+          page,
+          title: rec.page.title,
+          description: rec.page.description,
+          reason: "scenario" as const,
+          score: 0.95,
+          preferredSections: [],
+        }),
+      );
+    };
+
+    queueBasePage(chosen.path);
+    visited.add(`${baseKb.id}\0${chosen.path}`);
+    if (chosen.currentDomainVersion && chosen.domainState !== "missing") {
+      queueBasePage(chosen.domainPath);
+    }
+
+    const activeSteps: S.ScenarioStep[] = matchedChain
+      ? matchedChain.steps.length
+        ? matchedChain.steps
+        : (() => {
+            const tagged = chosen.steps.filter(
+              (s) => s.chainId === matchedChain.id,
+            );
+            return tagged.length
+              ? tagged
+              : chosen.steps.filter((s) => !s.chainId);
+          })()
+      : [
+          ...chosen.steps,
+          ...(chosen.chains ?? []).flatMap((chain) => chain.steps),
+        ];
+
+    for (const step of activeSteps) {
+      if (step.state === "nested" || step.state === "cycle") continue;
+      const targetKbId = step.refKbId ?? chosen.kbId;
+      const isRefStep =
+        step.refKind === "scenario" ||
+        step.refKind === "shared_capability" ||
+        targetKbId !== chosen.kbId;
+      if (isRefStep) {
+        await tryQueueRefPage(targetKbId, step.page, {
+          kind: step.refKind === "scenario" ? "scenario" : "shared_capability",
+          role: step.action,
+          title: step.title,
+          shouldInclude: shouldExpandShared,
+        });
+      } else if (step.currentVersion) {
+        queueBasePage(step.page, 1, true);
+      }
+    }
+
+    for (const dep of chosen.sharedDependencies ?? []) {
+      const targetKbId = dep.kbId ?? chosen.kbId;
+      const excludedByChain = Boolean(
+        matchedChain && dep.chainId && dep.chainId !== matchedChain.id,
+      );
+      await tryQueueRefPage(targetKbId, dep.page, {
+        kind: dep.kind,
+        role: dep.role,
+        title: dep.title,
+        shouldInclude: shouldExpandShared && !excludedByChain,
+      });
+    }
+  }
   const details: PackDetail[] = [];
-  const warnings: string[] = [];
   for (const cand of ranked) {
     if (cand.chunkContent !== undefined) {
       const sec = u.clean({
@@ -1070,6 +1476,21 @@ export async function packContextInner(
       page.versionHash,
     );
     const trust = u.computePageTrustMetadata(page, issues);
+    const scenario =
+      page.scenario &&
+      reports.find((r) => r.path === cand.page && r.kbId === cand.kb.id);
+    if (scenario && scenario.state !== "ready") {
+      trust.trustStatus = "unresolved";
+      if (!chosen) warnings.push(...okf.scenarioGuide(scenario).warnings);
+    }
+    if (publicationState(page) === "draft")
+      warnings.push(
+        `[draft] ${cand.kb.name}/${cand.page}: this page is a draft.`,
+      );
+    if (publicationState(page) === "expired")
+      warnings.push(
+        `[stale] ${cand.kb.name}/${cand.page}: stale_after has passed or is invalid.`,
+      );
     if (trust.driftIssueCount)
       warnings.push(
         `[stale] ${cand.kb.name}/${cand.page}: ${trust.driftIssueCount} stale claim(s) detected against source evidence.`,
@@ -1105,13 +1526,25 @@ export async function packContextInner(
     }
     const h2 = parsedSections.filter(
       (s) =>
-        s.depth === 2 &&
-        !/^(related (pages|reading|links)|see also|navigation)$/iu.test(
-          s.heading.trim(),
-        ),
+        s.depth === 0 ||
+        (s.depth === 2 &&
+          !/^(related (pages|reading|links)|see also|navigation)$/iu.test(
+            s.heading.trim(),
+          )),
     );
-    const maxSec = cand.reason === "file_match" ? 4 : 2;
-    for (const sec of h2.length ? h2 : parsedSections) {
+    const maxSec =
+      cand.reason === "scenario"
+        ? Infinity
+        : cand.reason === "file_match"
+          ? 4
+          : 2;
+    const ordered =
+      cand.reason === "scenario"
+        ? okf.topLevelSections(parsedSections)
+        : h2.length
+          ? h2
+          : parsedSections;
+    for (const sec of ordered) {
       if (selected.length >= maxSec) break;
       addSec(sec);
     }
@@ -1119,7 +1552,7 @@ export async function packContextInner(
       selected.push({
         anchor: "section",
         heading: page.title,
-        content: page.markdown,
+        content: okf.stripFrontmatter(page.markdown) || page.markdown,
       });
     details.push(
       u.clean({
@@ -1137,9 +1570,30 @@ export async function packContextInner(
     );
   }
 
+  const mergedEligiblePages = eligiblePages
+    ? new Set([
+        ...eligiblePages,
+        ...[...crossEligibleCache.values()].flatMap((set) =>
+          set ? [...set] : [],
+        ),
+      ])
+    : undefined;
   const neighborCands = details.length
-    ? await applyGraphToPack(svc, kbById, details, warnings, includeNeighbors)
+    ? await applyGraphToPack(
+        svc,
+        expandedKbById,
+        details,
+        warnings,
+        includeNeighbors,
+        mergedEligiblePages,
+      )
     : [];
+  if (!details.length)
+    warnings.push(
+      eligiblePages
+        ? `No matching knowledge met the selected trust filter (${input.trust}).`
+        : "No knowledge matched this query or the provided files.",
+    );
   for (const alert of searchAlerts) {
     const label = `[${alert.type}] \`${alert.source}\` <-> \`${alert.related}\`${alert.relatedStatus ? ` (${alert.relatedStatus})` : ""}`;
     if (
@@ -1183,6 +1637,21 @@ export async function packContextInner(
     "",
     `- Scope: ${accessibleKbs.map((kb) => `${kb.name} (\`${kb.id}\`)`).join(", ")}`,
   ];
+  const targetEnv = input.environment?.trim();
+  if (targetEnv) {
+    l0.push(`- Environment: ${targetEnv}`);
+    const matchingControls = (activeControls ?? []).filter(
+      (c) => c.appliesToEnvironment,
+    );
+    if (matchingControls.length) {
+      l0.push(
+        `- Active Runtime Controls (${targetEnv}): ${matchingControls.map((c) => `\`${c.key}\` (${c.kind}: ${c.condition})`).join("; ")}`,
+      );
+    }
+  }
+  if (guidance) l0.push("", guidance.guide);
+  else if (suggestions.scenarios?.length)
+    l0.push("", "## Business scenarios", suggestions.packedMarkdown);
   if (trimmedQuery) l0.push(`- Query: ${trimmedQuery}`);
   if (extractedPaths.length) {
     const shown = extractedPaths
@@ -1209,14 +1678,21 @@ export async function packContextInner(
   let truncated = false;
   const l2Budget = Math.max(1, maxTokens - resWarn);
   const contentBudget = Math.max(1, l2Budget - resNeigh);
+  const hasRichScenarioMeta = Boolean(
+    chosen &&
+    (chosen.chains?.length ||
+      chosen.controls?.length ||
+      chosen.sharedDependencies?.length),
+  );
+  const l0Ratio = hasRichScenarioMeta ? 0.35 : 0.25;
   const l0Trim = u.trimTextToTokenBudget(
     l0.join("\n"),
-    Math.min(contentBudget, Math.max(80, Math.floor(maxTokens * 0.25))),
+    Math.min(contentBudget, Math.max(80, Math.floor(maxTokens * l0Ratio))),
   );
+  truncated ||= l0Trim.truncated;
   if (l0Trim.content) {
     parts.push(l0Trim.content);
     usedTokens += l0Trim.tokens;
-    truncated ||= l0Trim.truncated;
   }
 
   const matchedPages: S.ContextPackMatchedPage[] = [];
@@ -1360,8 +1836,40 @@ export async function packContextInner(
     used = tr.tokens;
     truncated = true;
   }
+  const packedPageKeys = new Set(
+    matchedPages
+      .filter((m) => m.sections.length > 0)
+      .map((m) => `${m.kbId}\0${m.page}`),
+  );
+  const loadedTitleByKey = new Map(
+    matchedPages.map((m) => [`${m.kbId}\0${m.page}`, m.title]),
+  );
+  const sharedDependencies: S.ContextPackSharedDependency[] | undefined =
+    sharedEntries.size
+      ? [...sharedEntries.entries()].map(([key, entry]) => ({
+          kbId: entry.kbId,
+          page: entry.page,
+          title: loadedTitleByKey.get(key) ?? entry.title,
+          kind: entry.kind,
+          role: entry.role,
+          included: acceptedSharedKeys.has(key) && packedPageKeys.has(key),
+        }))
+      : undefined;
+
   return {
     packedMarkdown,
+    ...(chosen
+      ? {
+          scenario: chosen,
+          ...(activeChain ? { activeChain } : {}),
+          ...(excludedChains ? { excludedChains } : {}),
+          ...(activeControls?.length ? { activeControls } : {}),
+          ...(sharedDependencies?.length ? { sharedDependencies } : {}),
+          verificationProtocol: SCENARIO_VERIFICATION_PROTOCOL,
+        }
+      : suggestions.scenarios?.length
+        ? { scenarios: suggestions.scenarios }
+        : {}),
     budget: { maxTokens, usedTokens: used, truncated },
     matchedPages,
     neighborPages,
@@ -1373,30 +1881,36 @@ export async function packContextInner(
 export function buildQaSearchPort(
   svc: KbService,
   auth: AuthActor,
-  scope: { workspaceId?: string; kbId?: string; kbIds?: string[] },
+  kbs: readonly S.KnowledgeBase[],
 ): KbSearchPort {
+  const modes = new Map(kbs.map((kb) => [kb.id, kb.mode]));
+  const check = (id: string) => {
+    if (!modes.has(id))
+      throw badRequest(
+        "Choose a knowledge base in the current question scope.",
+      );
+  };
   return {
     search: async (input) => {
-      const target = {
-        workspaceId: scope.workspaceId,
-        kbId: input.kbId ?? scope.kbId,
-        kbIds: input.kbIds ?? scope.kbIds,
-      };
-      const [res, val] = await Promise.all([
-        svc.search(auth, {
-          ...target,
-          query: input.query,
-          paths: input.paths,
-          limit: input.limit,
-          mode: "graph",
-        }),
-        svc.validateRetrievalScope(auth, target),
-      ]);
-      const modeById = new Map(val.accessibleKbs.map((kb) => [kb.id, kb.mode]));
+      const requested = [
+        ...(input.kbId ? [input.kbId] : []),
+        ...(input.kbIds ?? []),
+      ];
+      requested.forEach(check);
+      if (!modes.size) return [];
+      const res = await svc.search(auth, {
+        kbIds: requested.length ? requested : [...modes.keys()],
+        query: input.query,
+        paths: input.paths,
+        limit: input.limit,
+        mode: input.mode ?? "graph",
+        expandHops: input.expandHops === 0 ? 0 : undefined,
+        includeRaw: input.includeRaw,
+      });
       return res.results.map((h) => ({
         kbId: h.kbId,
         kbName: h.kbName,
-        kbMode: modeById.get(h.kbId),
+        kbMode: modes.get(h.kbId),
         pagePath: h.page,
         title: h.title,
         sectionAnchor: h.section,
@@ -1404,9 +1918,16 @@ export function buildQaSearchPort(
         excerpt: h.content,
         score: h.score,
         sources: h.sources,
+        trustTier: h.trustTier,
+        isStale: h.isStale,
+        status: h.status,
+        supersededBy: h.supersededBy,
+        epistemicAlerts: h.epistemicAlerts,
+        untrusted: h.untrusted,
       }));
     },
     read: async (input) => {
+      check(input.kbId);
       const { kb } = await svc.requireKbPermission(auth, input.kbId, "kb:read");
       const rp = await loadReadablePage(svc, kb, input.pagePath, true);
       const wanted =
@@ -1454,7 +1975,7 @@ export function buildQaSearchPort(
       });
     },
     listKbs: async () =>
-      (await svc.listKnowledgeBases(auth, scope.workspaceId)).map((kb) => ({
+      kbs.map((kb) => ({
         id: kb.id,
         workspaceId: kb.workspaceId,
         name: kb.name,
@@ -1463,8 +1984,10 @@ export function buildQaSearchPort(
         mode: kb.mode,
         pageCount: kb.pageCount,
       })),
-    listPages: async (kbId) =>
-      (await svc.listPages(auth, kbId)).map((p) => p.path),
+    listPages: async (kbId) => {
+      check(kbId);
+      return (await svc.listPages(auth, kbId)).map((p) => p.path);
+    },
   };
 }
 
@@ -1480,7 +2003,7 @@ async function prepareAsk(svc: KbService, auth: AuthActor, params: AskParams) {
   for (const wsId of wsIds) await svc.assertWorkspaceTokenQuota(wsId);
   const opts = {
     question: params.question,
-    ports: buildQaSearchPort(svc, auth, params),
+    ports: buildQaSearchPort(svc, auth, accessibleKbs),
     kbId: params.kbId,
     kbIds: params.kbIds,
     history: params.history,

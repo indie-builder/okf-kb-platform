@@ -25,7 +25,7 @@ export function createSyncRoutes(s: SyncService) {
     return pag(
       c,
       all,
-      "connections|name type status|createdAt updatedAt name type",
+      "connections|id name type status|createdAt updatedAt name type",
     );
   });
   pj("", S.CreateSyncConnectionInputSchema, s.createConnection.bind(s), [

@@ -12,6 +12,8 @@ import {
 } from "./commands/auth.js";
 import { compileCommand as compile } from "./commands/compile.js";
 import { contextCommand as context } from "./commands/context.js";
+import { scenarioCommand } from "./commands/scenario.js";
+import { evaluateScenarioCommand } from "./commands/eval-scenarios.js";
 import { doctorCommand as doctor } from "./commands/doctor.js";
 import { factSweepCommand as factSweep } from "./commands/fact-sweep.js";
 import { faqCommand as faq } from "./commands/faq.js";
@@ -22,6 +24,7 @@ import { pageCommand as page } from "./commands/page.js";
 import { proposalCommand as proposal } from "./commands/proposal.js";
 import { pullCommand as pull } from "./commands/pull.js";
 import { pushCommand as push } from "./commands/push.js";
+import { requestCommand as request } from "./commands/request.js";
 import { readCommand as read } from "./commands/read.js";
 import { searchCommand as search } from "./commands/search.js";
 import { sourceCommand as source } from "./commands/source.js";
@@ -39,25 +42,28 @@ Usage: okfkb [--timeout <ms>] [--no-color] <command> [subcommand] [options]
 Commands:
   login      --server <url> [--email <email> | --api-key <key>] [--workspace <wsId>]
   whoami     [--json]  |  logout [--json]  |  status [--json]  |  doctor [--json]
-  audit      [--workspace <wsId>] [--limit <n>] [--json]
+  audit      [--workspace <wsId>] [--q <query>] [--role <role>] [--auth-type <type>] [--limit <n>] [--json]
   workspace  list | create <name> | use <wsId> | usage [wsId] | api-key <list|create|revoke>
   api-key    list | create <name> | revoke <keyId>
   kb         list | create <name> | update [kbId] | delete [kbId] | use <kbId> | pages | claims | graph | lint [kbId] | reindex [kbId] | import <bundleJsonOrDir> | verify <kbId> <page> | migrate-v03 <kbId> | share-pattern <kbId> <page> | pull-patterns <kbId> --from <sourceKbId>
+  request    submit <question> | list [--team] [--status open|answered] | reply <id> --answer <text> [--source-page <path>]
   faq        list | add --question <q> --answer <a> | delete <faqId>
-  source     list | sync <sourceId> | chunks <sourceId> | delete <sourceId>
+  source     list | read <sourceId> | sync <sourceId> | chunks <sourceId> | delete <sourceId>
   page       read <path> | put <path> | delete <path> | history [path] | diff <path> | rollback <path> | move <fromPath> <toPath>
   proposal   create <pagePath> | list | approve <proposalId> | reject <proposalId>
   fact-sweep --target <path> --stale <oldClaim> --new <newFact> [--kb <kbId>] [--propose] [--summary <text>] [--json]
   verify     --diff [range] [--kb <kbId>] [--files <csv>] [--fail-on-drift] [--prompt] [--json]
   push       <fileOrDir> [--kb <kbId>] [--max-size <size>] [--concurrency <n>] [--dry-run] [--compile]
   compile    [status <jobId> | jobs] [--kb <kbId>] [--mode init|update] [--compiler-mode ...] [--wait]
-  search     <query> [--local <dir>] [--kb <kbId>] [--path <hint>] [--limit <n>] [--mode graph|bm25|exact] [--expand-hops 0|1] [--include-raw] [--json]
+  search     <query> [--local <dir>] [--kb <kbId>] [--trust all|current|reviewed] [--path <hint>] [--limit <n>] [--mode graph|bm25|exact] [--expand-hops 0|1] [--include-raw] [--json]
   read       <page> [--section <anchor>] [--kb <kbId>] [--provenance] [--json]
-  context    [query] [--local <dir>] [--kb <kbId>] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]
+  scenario  domains | domain | list | show | compile | save | evidence
+  eval-scenarios <tasks.json> [--save <name>] [--kb <kbId> | --local <dir>] [--fail-on-miss] | --list | --show <id> | --replay <id>
+  context    [query] [--scenarios | --scenario <path>] [--local <dir>] [--kb <kbId>] [--trust all|current|reviewed] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]
   ask        [<question>] [--stdin] [--kb <kbId>] [--max-turns <n>] [--no-stream]
   pull       <outDir> [--kb <kbId>] [--format okf]
   sync       plugins | list | add <type> | update <connId> | pause | resume | browse | test | run | logs | delete
-  mcp        install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--profile <agent|read|full>] [--dry-run] [--project <path>] | serve
+  mcp        install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--workspace <wsId>] [--profile <agent|read|full>] [--dry-run] [--project <path>] | serve
   init       [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--profile <agent|read|full>] [--ci <github|gitlab>] [--hook <pre-push>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
 
 Global Options: --timeout <ms>, --no-color
@@ -77,6 +83,7 @@ const CMDS: Record<string, (argv: readonly string[]) => Promise<void>> = {
   page,
   proposal,
   "fact-sweep": factSweep,
+  request,
   faq,
   verify,
   push,
@@ -84,6 +91,8 @@ const CMDS: Record<string, (argv: readonly string[]) => Promise<void>> = {
   search,
   read,
   context,
+  scenario: scenarioCommand,
+  "eval-scenarios": evaluateScenarioCommand,
   ask,
   pull,
   sync,

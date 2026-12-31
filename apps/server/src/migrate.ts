@@ -16,12 +16,11 @@ try {
   const result = await withSpan(
     logger,
     "db.migrate",
-    { storageMode: config.storageMode },
+    { storageMode: "postgres" },
     () => db.init(),
   );
   logger.info("database_migrations_complete", {
-    storageMode: config.storageMode,
-    dialect: result.dialect,
+    storageMode: "postgres",
     applied: result.applied,
     skipped: result.skipped,
   });

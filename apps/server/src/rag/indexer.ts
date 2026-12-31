@@ -2,6 +2,7 @@ import {
   extractQueryTerms,
   extractRelevantExcerpt,
   formatUntrustedSnippet,
+  isRawPath,
   listWikiConceptPaths,
   normalizeSearchText,
   type OkfStorageBackend,
@@ -27,6 +28,7 @@ type SearchInput = {
   limit?: number;
   mode?: KbSearchMode;
   includeRaw?: boolean;
+  eligiblePages?: ReadonlySet<string>;
   kbNameById: ReadonlyMap<string, string>;
 };
 
@@ -96,7 +98,7 @@ export class SectionIndexer {
   }
 
   async reindexKnowledgeBase(kb: KnowledgeBase, storage: OkfStorageBackend) {
-    const paths = await listWikiConceptPaths(storage, "/");
+    const paths = await listWikiConceptPaths(storage, "/", true);
     const entries: SectionIndexEntry[] = [];
     for (const p of paths) {
       entries.push(
@@ -108,7 +110,10 @@ export class SectionIndexer {
       );
     }
     await this.db.replaceKbSectionsBatch(kb.id, entries);
-    return { pageCount: paths.length, sectionCount: entries.length };
+    return {
+      pageCount: paths.filter((p) => !isRawPath(p)).length,
+      sectionCount: entries.length,
+    };
   }
 
   async deletePage(kbId: string, pagePath: string) {
@@ -130,6 +135,8 @@ export class SectionIndexer {
       : extractQueryTerms(input.query, RETRIEVAL_LIMITS.queryTerms);
     const dbMode = mode === "exact" ? "exact" : "bm25";
     const lexical = await this.db.searchSections({
+      includeRaw: Boolean(input.includeRaw),
+      eligiblePages: input.eligiblePages,
       workspaceId: input.workspaceId,
       kbIds: input.kbIds,
       query: input.query,
@@ -164,7 +171,7 @@ export class SectionIndexer {
       };
     });
 
-    if (input.includeRaw !== false) {
+    if (input.includeRaw !== false && !input.eligiblePages) {
       await this.appendFallbackSourceChunks(
         results,
         input,

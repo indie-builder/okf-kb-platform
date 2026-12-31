@@ -26,6 +26,7 @@ import { SectionIndexer } from "./rag/indexer.js";
 import { createAuthRoutes } from "./routes/auth.js";
 import { createChatRoutes } from "./routes/chat.js";
 import { createKbRoutes } from "./routes/kbs.js";
+import { createLiveXRoutes } from "./routes/livex.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
 import { createSyncRoutes, createWebhookRoutes } from "./routes/sync.js";
 import { createWorkspaceRoutes } from "./routes/workspaces.js";
@@ -79,20 +80,18 @@ export async function createServerRuntime(
   metrics.startPeriodicFlush(logger, config.metricsLogIntervalMs);
 
   const db = createDatabaseStore(config);
+  const authService = new AuthService(db, config);
   const migrationResult = await withSpan(
     logger,
     "db.migrate",
-    { storageMode: config.storageMode },
-    () => db.init(),
+    { storageMode: "postgres" },
+    () => db.init((tx) => authService.seedDefaults(tx)),
   );
   logger.info("database_ready", {
-    storageMode: config.storageMode,
+    storageMode: "postgres",
     appliedMigrations: migrationResult.applied,
     skippedMigrations: migrationResult.skipped,
   });
-
-  const authService = new AuthService(db, config);
-  await authService.seedDefaults();
 
   const objectStore = createObjectStore(config);
   const storageManager = new StorageManager(config.dataDir, objectStore);
@@ -283,7 +282,7 @@ export async function createServerRuntime(
   const healthPayload = () => ({
     status: "ok",
     runtime: "bun",
-    storageMode: config.storageMode,
+    storageMode: "postgres",
     version: "0.1.0",
   });
 
@@ -334,7 +333,7 @@ export async function createServerRuntime(
         status,
         runtime: "bun" as const,
         role: config.serverRole,
-        storageMode: config.storageMode,
+        storageMode: "postgres",
         version: "0.1.0",
         checks: {
           database,
@@ -419,6 +418,7 @@ export async function createServerRuntime(
   apiV1.use("*", idempotencyMiddleware);
   apiV1.route("/", createWorkspaceRoutes(kbService));
   apiV1.route("/", createKbRoutes(kbService));
+  apiV1.route("/", createLiveXRoutes(kbService));
   apiV1.route("/", createChatRoutes(chatService));
   apiV1.route("/", createSyncRoutes(syncService));
   apiV1.route("/", createRetrievalRoutes(kbService, chatService));

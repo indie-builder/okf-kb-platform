@@ -22,7 +22,11 @@ import { useDefaultLayout, usePanelRef } from "react-resizable-panels";
 import * as api from "@/api";
 import * as Conv from "@/components/ai-elements/conversation";
 import * as PI from "@/components/ai-elements/prompt-input";
-import { PageShell } from "@/components/layout/PageShell";
+import {
+  PageLoading,
+  PageState,
+  PageShell,
+} from "@/components/layout/PageShell";
 import { KbAdaptiveEmptyHero } from "@/components/qa/KbAdaptiveEmptyHero";
 import { KbAdaptiveHeaderBar } from "@/components/qa/KbAdaptiveHeaderBar";
 import { KbMentionCommand } from "@/components/qa/KbMentionCommand";
@@ -73,16 +77,16 @@ type ViewportMode = "desktop" | "tablet" | "mobile";
 const PANEL_IDS = ["qa-sessions", "qa-main"];
 const S = {
   input:
-    "[&_[data-slot=input-group]]:rounded-[20px] [&_[data-slot=input-group]]:border-[#E2E5EB] [&_[data-slot=input-group]]:bg-white [&_[data-slot=input-group]]:shadow-[0_4px_20px_-6px_rgba(15,15,16,0.08)] [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-150 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_6px_24px_-6px_rgba(55,130,255,0.16),inset_0_0_0_1px_#3782FF]",
+    "[&_[data-slot=input-group]]:rounded-[12px] [&_[data-slot=input-group]]:border-[#D1D5DB] [&_[data-slot=input-group]]:bg-white [&_[data-slot=input-group]]:shadow-sm [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-150 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[inset_0_0_0_1px_#3782FF]",
   kbRow:
     "flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[#374151] hover:bg-[#F5F7FA]",
   tBtn: "size-7 rounded-full text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10]",
   chipB:
-    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium bg-[#EBF2FF] text-[#1B5FD6]",
+    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium bg-[#EBF2FF] text-[#1B5FD6]",
   chipM:
-    "inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-[11px] font-medium bg-[#EBF2FF] text-[#1B5FD6]",
+    "inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-xs font-medium bg-[#EBF2FF] text-[#1B5FD6]",
   chipG:
-    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium bg-[#E6F9EE] text-[#007A33]",
+    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium bg-[#E6F9EE] text-[#007A33]",
   xB: "cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]",
   xG: "cursor-pointer text-[#007A33]/70 hover:text-[#007A33]",
 };
@@ -105,8 +109,8 @@ const STRAT_DEFS = [
   [
     "docs",
     "strict",
-    "严格引用合规模式",
-    "严格引用合规模式",
+    "严格引用",
+    "严格引用",
     "严格引用",
     "关闭严格引用",
     null,
@@ -115,10 +119,10 @@ const STRAT_DEFS = [
   [
     "docs",
     "verified",
-    "优先已校验文档",
-    "仅优先已校验文档",
-    "优先已校验",
-    "关闭优先已校验",
+    "优先已核验文档",
+    "优先已核验文档",
+    "优先已核验",
+    "关闭优先已核验",
     ShieldCheck,
     true,
   ],
@@ -165,6 +169,12 @@ export function CrossKbChatView({
       {...rest}
       wsId={wsId}
       requestedKbId={rest.lockedKbId ?? rest.requestedKbId}
+      onJumpToKbJobs={
+        hasPermission("compile:run") ? rest.onJumpToKbJobs : undefined
+      }
+      onJumpToKbSources={
+        hasPermission("source:write") ? rest.onJumpToKbSources : undefined
+      }
       canShare={hasPermission("page:write")}
       canCreateKb={hasPermission("kb:create")}
     />
@@ -199,7 +209,8 @@ function QaWorkbenchInner(p: InnerProps) {
   const [kbCtx, setKbCtx] = useState<{
     profile: T.KbQaProfileResponse | null;
     pages: T.OkfPageSummary[];
-  }>({ profile: null, pages: [] });
+    faqs: T.KbFaq[];
+  }>({ profile: null, pages: [], faqs: [] });
   const [strat, setStrat] = useState({
     hints: [] as string[],
     draft: "",
@@ -220,6 +231,11 @@ function QaWorkbenchInner(p: InnerProps) {
     inspectedIdx: 0,
     importing: false,
     loading: false,
+    listFailed: false,
+    nextPage: 0,
+    detailPending: !!requestedSessionId,
+    detailError: "",
+    retryDetail: 0,
   });
   const [legacyCount, setLegacyCount] = useState(
     () => qa.detectLegacyLocalSessions(wsId).length,
@@ -239,6 +255,8 @@ function QaWorkbenchInner(p: InnerProps) {
   const pendingParentRef = useRef<string | null | undefined>(undefined);
   const skipDetailRef = useRef(false);
   const lastRouteKbRef = useRef(requestedKbId);
+  const listRequest = useRef(0);
+  const detailRequest = useRef(0);
   const keyFnRef = useRef<(e: KeyboardEvent) => void>(() => {});
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
@@ -287,14 +305,24 @@ function QaWorkbenchInner(p: InnerProps) {
   useEffect(() => {
     if (lockedKbId) setScope({ all: false, ids: [lockedKbId] });
     else if (requestedKbId && requestedKbId !== lastRouteKbRef.current) {
-      lastRouteKbRef.current = requestedKbId;
       setScope({ all: false, ids: [requestedKbId] });
     }
-    if (requestedSessionId && requestedSessionId !== sessionId) {
-      setSessionId(requestedSessionId);
-      setChatKey(requestedSessionId);
+    lastRouteKbRef.current = requestedKbId;
+    if ((requestedSessionId ?? null) !== sessionId) {
+      setSessionId(requestedSessionId ?? null);
+      setChatKey(requestedSessionId ?? `draft-${Date.now()}`);
+      setServerMsgs([]);
+      setBranches({});
+      patchUi({
+        inspectedMsgId: null,
+        inspectedIdx: 0,
+        inspector: false,
+        detailError: "",
+      });
+      if (!requestedSessionId && !requestedKbId && !lockedKbId)
+        setScope({ all: true, ids: [] });
     }
-  }, [lockedKbId, requestedKbId, requestedSessionId, sessionId]);
+  }, [lockedKbId, requestedKbId, requestedSessionId, sessionId, patchUi]);
 
   const effectiveAll = lockedKbId ? false : scope.all;
   const effectiveIds = lockedKbId ? [lockedKbId] : scope.ids;
@@ -325,18 +353,21 @@ function QaWorkbenchInner(p: InnerProps) {
           : "cross-kb";
 
   useEffect(() => {
-    if (!singleKbId) {
-      setKbCtx({ profile: null, pages: [] });
-      return;
-    }
+    setKbCtx({ profile: null, pages: [], faqs: [] });
+    if (!singleKbId) return;
     let off = false;
     void Promise.allSettled([
       api.getKbQaProfile(config, singleKbId),
       api.listPages(config, singleKbId),
-    ]).then(([pr, pg]) => {
+      api.listKbFaqs(config, singleKbId, { enabledOnly: true }),
+    ]).then(([pr, pg, faq]) => {
       if (off) return;
       const profile = pr.status === "fulfilled" ? pr.value : null;
-      setKbCtx({ profile, pages: pg.status === "fulfilled" ? pg.value : [] });
+      setKbCtx({
+        profile,
+        faqs: faq.status === "fulfilled" ? faq.value.items : [],
+        pages: pg.status === "fulfilled" ? pg.value : [],
+      });
       if (profile?.qaConfig.defaultStrictCitation !== undefined) {
         setStrat((s) => ({
           ...s,
@@ -349,21 +380,32 @@ function QaWorkbenchInner(p: InnerProps) {
     };
   }, [config, singleKbId]);
 
-  const loadSessions = useCallback(async () => {
-    patchUi({ loading: true });
-    try {
-      const res = await api.listChatSessions(config, wsId, {
-        q: ui.debounced || undefined,
-        kbId: lockedKbId,
-        pageSize: 50,
-      });
-      setSessions(res.sessions);
-    } catch (e) {
-      onNotify(e instanceof Error ? e.message : "加载历史会话失败", "error");
-    } finally {
-      patchUi({ loading: false });
-    }
-  }, [config, wsId, ui.debounced, lockedKbId, onNotify, patchUi]);
+  const loadSessions = useCallback(
+    async (page = 1) => {
+      const request = ++listRequest.current;
+      patchUi({ loading: true, listFailed: false });
+      try {
+        const res = await api.listChatSessions(config, wsId, {
+          q: ui.debounced || undefined,
+          kbId: lockedKbId,
+          page,
+          pageSize: 50,
+        });
+        if (request !== listRequest.current) return;
+        setSessions((old) =>
+          page === 1 ? res.sessions : [...old, ...res.sessions],
+        );
+        patchUi({
+          loading: false,
+          nextPage: res.pagination?.hasNext ? page + 1 : 0,
+        });
+      } catch {
+        if (request === listRequest.current)
+          patchUi({ loading: false, listFailed: true, nextPage: page });
+      }
+    },
+    [config, wsId, ui.debounced, lockedKbId, patchUi],
+  );
 
   useEffect(() => {
     void loadSessions();
@@ -411,9 +453,22 @@ function QaWorkbenchInner(p: InnerProps) {
   );
 
   const hydrateSession = useCallback(
-    async (sid: string, syncScope: boolean) => {
+    async (sid: string, syncScope: boolean, opening = false) => {
+      const request = ++detailRequest.current;
       try {
         const detail = await api.getChatSession(config, sid);
+        if (request !== detailRequest.current) return null;
+        if (
+          detail.session.workspaceId !== wsId ||
+          (lockedKbId && !detail.session.kbIds.includes(lockedKbId))
+        ) {
+          patchUi({
+            detailError: "会话不属于当前范围。请从当前工作区的会话列表中选择。",
+            detailPending: false,
+          });
+          return null;
+        }
+        patchUi({ detailPending: false, detailError: "" });
         setServerMsgs(detail.messages);
         if (syncScope) {
           const empty = detail.session.kbIds.length === 0;
@@ -421,11 +476,22 @@ function QaWorkbenchInner(p: InnerProps) {
         }
         return detail;
       } catch (e) {
-        onNotify(e instanceof Error ? e.message : "加载会话消息失败", "error");
+        if (request === detailRequest.current) {
+          if (opening)
+            patchUi({
+              detailPending: false,
+              detailError:
+                e instanceof Error ? e.message : "请检查网络后重试。",
+            });
+          else {
+            patchUi({ detailPending: false });
+            onNotify("历史记录未能同步，请重新加载会话。", "error");
+          }
+        }
         return null;
       }
     },
-    [config, onNotify],
+    [config, wsId, lockedKbId, patchUi, onNotify],
   );
 
   const { messages, status, error, sendMessage, stop, setMessages } =
@@ -472,6 +538,8 @@ function QaWorkbenchInner(p: InnerProps) {
 
   useEffect(() => {
     if (!sessionId) {
+      detailRequest.current++;
+      patchUi({ detailError: "", detailPending: false });
       setServerMsgs([]);
       setBranches({});
       return;
@@ -481,7 +549,8 @@ function QaWorkbenchInner(p: InnerProps) {
       return;
     }
     let off = false;
-    void hydrateSession(sessionId, !lockedKbId && !requestedKbId).then(
+    patchUi({ detailPending: true, detailError: "" });
+    void hydrateSession(sessionId, !lockedKbId && !requestedKbId, true).then(
       (detail) => {
         if (off || !detail) return;
         setBranches({});
@@ -493,7 +562,15 @@ function QaWorkbenchInner(p: InnerProps) {
     return () => {
       off = true;
     };
-  }, [sessionId, hydrateSession, lockedKbId, requestedKbId, setMessages]);
+  }, [
+    sessionId,
+    hydrateSession,
+    lockedKbId,
+    requestedKbId,
+    setMessages,
+    patchUi,
+    ui.retryDetail,
+  ]);
 
   const branchNodes = useMemo(
     () => qa.buildBranchPath(serverMsgs, branches),
@@ -564,7 +641,7 @@ function QaWorkbenchInner(p: InnerProps) {
     const text = raw.trim();
     if (!text || isBusy) return;
     if (!branchFromParent && !kbs.length) {
-      onNotify("当前项目暂无知识库，请先创建并编译知识库", "error");
+      onNotify("当前工作区暂无知识库，请先创建并编译知识库", "error");
       return;
     }
     if (branchFromParent) {
@@ -599,22 +676,21 @@ function QaWorkbenchInner(p: InnerProps) {
       );
   };
 
-  const toggleKb = (kbId: string, checked: boolean) =>
-    setScope((prev) => {
-      const base = prev.all ? [] : prev.ids;
-      const next = checked
-        ? base.includes(kbId)
-          ? base
-          : [...base, kbId]
-        : base.filter((id) => id !== kbId);
-      const empty = !next.length;
-      syncRoute(
-        empty || next.length !== 1 ? undefined : next[0],
-        sessionId ?? undefined,
-        true,
-      );
-      return { all: empty, ids: next };
-    });
+  const toggleKb = (kbId: string, checked: boolean) => {
+    const base = scope.all ? [] : scope.ids;
+    const next = checked
+      ? base.includes(kbId)
+        ? base
+        : [...base, kbId]
+      : base.filter((id) => id !== kbId);
+    const empty = !next.length;
+    syncRoute(
+      empty || next.length !== 1 ? undefined : next[0],
+      sessionId ?? undefined,
+      true,
+    );
+    setScope({ all: empty, ids: next });
+  };
 
   const addPathHint = () => {
     const t = strat.draft.trim();
@@ -791,16 +867,16 @@ function QaWorkbenchInner(p: InnerProps) {
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <Pop.PopoverTitle>检索知识库范围</Pop.PopoverTitle>
-            <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+            <span className="font-mono text-xs tabular-nums text-[#6B7280]">
               {selectedKbs.length}/{kbs.length}
             </span>
           </div>
           <Pop.PopoverDescription>
-            单选自动匹配专属问答策略，多选或全选进入跨库协同。
+            选择回答时可以引用的知识库。
           </Pop.PopoverDescription>
           {!kbs.length ? (
             <p className="m-0 py-2 text-xs text-[#6B7280]">
-              当前项目暂无知识库。
+              当前工作区暂无知识库。
             </p>
           ) : (
             <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto pt-1">
@@ -823,8 +899,8 @@ function QaWorkbenchInner(p: InnerProps) {
                     onCheckedChange={(n) => toggleKb(kb.id, Boolean(n))}
                   />
                   <span className="min-w-0 flex-1 truncate">{kb.name}</span>
-                  <span className="shrink-0 font-mono text-[10.5px] text-[#9CA3AF]">
-                    {kb.mode}
+                  <span className="shrink-0 font-mono text-xs text-[#657287]">
+                    {kb.pageCount ?? 0} 篇
                   </span>
                 </label>
               ))}
@@ -856,7 +932,7 @@ function QaWorkbenchInner(p: InnerProps) {
           <div>
             <Pop.PopoverTitle>{stratTitle}</Pop.PopoverTitle>
             <Pop.PopoverDescription>
-              按需微调检索权重与输出格式，仅在激活时显示于底栏。
+              选择需要的引用和输出格式。
             </Pop.PopoverDescription>
           </div>
           <div className="flex flex-col gap-2">
@@ -924,7 +1000,12 @@ function QaWorkbenchInner(p: InnerProps) {
   );
 
   const composerNode = (
-    <div className="relative z-10 -mt-5 w-full shrink-0 bg-gradient-to-t from-white via-white via-75% to-white/0 pt-5 pb-5">
+    <div
+      className={cn(
+        "relative z-10 w-full shrink-0 bg-white",
+        messages.length > 0 && "py-4",
+      )}
+    >
       <div className="mx-auto w-full max-w-[740px] px-6 max-[860px]:px-4">
         <div className="relative">
           <KbMentionCommand
@@ -954,8 +1035,8 @@ function QaWorkbenchInner(p: InnerProps) {
               ref={textareaRef}
               value={ui.input}
               disabled={isBusy}
-              className="min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed placeholder:text-[#9CA3AF]"
-              aria-label="向智能问答 Agent 提问"
+              className="min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed placeholder:text-[#657287]"
+              aria-label="输入问题"
               onChange={(e) => {
                 const v = e.target.value;
                 patchUi({
@@ -965,8 +1046,8 @@ function QaWorkbenchInner(p: InnerProps) {
               }}
               placeholder={
                 singleKb
-                  ? `向「${singleKb.name}」提问，输入 @ 定向文档...`
-                  : "跨知识库提问，输入 @ 指定范围..."
+                  ? `向「${singleKb.name}」提问，用 @ 指定文档`
+                  : "输入问题，或用 @ 指定知识库"
               }
             />
             <PI.PromptInputFooter className="border-0 bg-transparent px-3 pt-1 pb-2.5">
@@ -1014,7 +1095,7 @@ function QaWorkbenchInner(p: InnerProps) {
                     ? "bg-[#0F0F10] text-white hover:bg-[#27272A]"
                     : ui.input.trim()
                       ? "bg-[#256FE8] text-white hover:bg-[#1B5FD6]"
-                      : "bg-[#E5E7EB] text-[#9CA3AF] disabled:opacity-100",
+                      : "bg-[#E5E7EB] text-[#657287] disabled:opacity-100",
                 )}
               >
                 {isBusy ? (
@@ -1034,6 +1115,10 @@ function QaWorkbenchInner(p: InnerProps) {
     <QaSessionSidebar
       sessions={sessions}
       loading={ui.loading}
+      failed={ui.listFailed}
+      onLoadNext={
+        ui.nextPage ? () => void loadSessions(ui.nextPage) : undefined
+      }
       activeSessionId={sessionId}
       searchQuery={ui.search}
       kbs={kbs}
@@ -1089,104 +1174,133 @@ function QaWorkbenchInner(p: InnerProps) {
 
   const centerNode = (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-white">
-      <Conv.Conversation>
-        {!messages.length ? (
-          <KbAdaptiveEmptyHero
-            kbs={kbs}
-            activeProfile={activeProfile}
-            singleKbProfile={kbCtx.profile}
-            busy={isBusy}
-            canCreateKb={p.canCreateKb}
-            onSelectPrompt={sendText}
-            onOpenCreateKb={p.onOpenCreateKb}
-            onOpenKbJobs={(kbId) =>
-              kbCtx.profile?.kbId === kbId &&
-              !kbCtx.profile.sourceStats.totalSources &&
-              p.onJumpToKbSources
-                ? p.onJumpToKbSources(kbId)
-                : p.onJumpToKbJobs?.(kbId)
-            }
-          />
-        ) : (
-          <Conv.ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-12 max-[860px]:px-4">
-            {messages.map((msg, i) => {
-              const b = branchByMsgId.get(msg.id);
-              const activeRef =
-                ui.inspector && inspectedMsg?.id === msg.id
-                  ? (inspectedCites[ui.inspectedIdx]?.ref ?? null)
-                  : null;
-              return (
-                <QaMessageItem
-                  key={msg.id}
-                  config={config}
-                  message={msg}
-                  serverMessage={b?.message}
-                  profile={activeProfile}
-                  isStreaming={
-                    i === messages.length - 1 &&
-                    msg.role === "assistant" &&
-                    isBusy
-                  }
-                  isLatestAssistant={msg.id === lastAssistant?.id}
-                  isBusy={isBusy}
-                  canGovern={p.canShare}
-                  branchInfo={
-                    b && {
-                      branchKey: b.branchKey,
-                      siblings: b.siblings,
-                      currentIndex: b.currentIndex,
+      {ui.detailPending ? (
+        <PageLoading label="正在加载会话" />
+      ) : ui.detailError ? (
+        <PageState
+          title="无法打开会话"
+          description={ui.detailError}
+          retry={() => patchUi({ retryDetail: ui.retryDetail + 1 })}
+        >
+          <Button size="sm" variant="outline" onClick={newSession}>
+            新建会话
+          </Button>
+        </PageState>
+      ) : !messages.length ? (
+        <KbAdaptiveEmptyHero
+          kbs={selectedKbs}
+          singleKb={singleKb}
+          profile={kbCtx.profile}
+          faqs={kbCtx.faqs}
+          canCreateKb={p.canCreateKb}
+          onClearScope={
+            !lockedKbId && !effectiveAll
+              ? () => {
+                  setScope({ all: true, ids: [] });
+                  syncRoute(undefined, undefined, true);
+                }
+              : undefined
+          }
+          onSelectPrompt={(input) => {
+            patchUi({ input });
+            textareaRef.current?.focus();
+          }}
+          onOpenCreateKb={p.onOpenCreateKb}
+          onOpenPage={p.onJumpToCitation}
+          onOpenKbSources={p.onJumpToKbSources}
+          onOpenKbJobs={p.onJumpToKbJobs}
+          onFocusKb={(id) => {
+            setScope({ all: false, ids: [id] });
+            syncRoute(id, undefined, true);
+          }}
+        >
+          {composerNode}
+        </KbAdaptiveEmptyHero>
+      ) : (
+        <>
+          <Conv.Conversation>
+            <Conv.ConversationContent className="mx-auto w-full max-w-[740px] gap-8 px-6 pt-6 pb-12 max-[860px]:px-4">
+              {messages.map((msg, i) => {
+                const b = branchByMsgId.get(msg.id);
+                const activeRef =
+                  ui.inspector && inspectedMsg?.id === msg.id
+                    ? (inspectedCites[ui.inspectedIdx]?.ref ?? null)
+                    : null;
+                return (
+                  <QaMessageItem
+                    key={msg.id}
+                    config={config}
+                    message={msg}
+                    serverMessage={b?.message}
+                    profile={activeProfile}
+                    isStreaming={
+                      i === messages.length - 1 &&
+                      msg.role === "assistant" &&
+                      isBusy
                     }
-                  }
-                  inspectedMessageId={ui.inspector ? ui.inspectedMsgId : null}
-                  inspectedCitationRef={activeRef}
-                  onSelectBranch={selectBranch}
-                  onInspectCitation={inspectCite}
-                  onRegenerate={
-                    msg.role === "assistant" ? () => regenerateAt(i) : undefined
-                  }
-                  onEditAndBranch={
-                    msg.role === "user"
-                      ? (pid, txt) => sendText(txt, pid, true)
-                      : undefined
-                  }
-                  onFeedbackSaved={(id, fb) =>
-                    setServerMsgs((prev) =>
-                      prev.map((m) =>
-                        m.id === id ? { ...m, feedback: fb } : m,
-                      ),
-                    )
-                  }
-                  onOpenKbJobs={(kbId: string, fid?: string) =>
-                    p.onJumpToKbJobs?.(kbId, fid)
-                  }
-                  onOpenWikiPage={p.onJumpToCitation}
-                  onNotify={onNotify}
-                />
-              );
-            })}
-            {error && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
-                <span className="min-w-0 flex-1">
-                  {error.message || "对话请求失败，请检查服务连接或重试。"}
-                </span>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  className="border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
-                  onClick={() =>
-                    messages.length > 0 && regenerateAt(messages.length - 1)
-                  }
-                >
-                  <RotateCcw size={12} aria-hidden />
-                  重试本轮
-                </Button>
-              </div>
-            )}
-          </Conv.ConversationContent>
-        )}
-        <Conv.ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
-      </Conv.Conversation>
-      {composerNode}
+                    isLatestAssistant={msg.id === lastAssistant?.id}
+                    isBusy={isBusy}
+                    canGovern={p.canShare}
+                    branchInfo={
+                      b && {
+                        branchKey: b.branchKey,
+                        siblings: b.siblings,
+                        currentIndex: b.currentIndex,
+                      }
+                    }
+                    inspectedMessageId={ui.inspector ? ui.inspectedMsgId : null}
+                    inspectedCitationRef={activeRef}
+                    onSelectBranch={selectBranch}
+                    onInspectCitation={inspectCite}
+                    onRegenerate={
+                      msg.role === "assistant"
+                        ? () => regenerateAt(i)
+                        : undefined
+                    }
+                    onEditAndBranch={
+                      msg.role === "user"
+                        ? (pid, txt) => sendText(txt, pid, true)
+                        : undefined
+                    }
+                    onFeedbackSaved={(id, fb) =>
+                      setServerMsgs((prev) =>
+                        prev.map((m) =>
+                          m.id === id ? { ...m, feedback: fb } : m,
+                        ),
+                      )
+                    }
+                    onOpenKbJobs={(kbId: string, fid?: string) =>
+                      p.onJumpToKbJobs?.(kbId, fid)
+                    }
+                    onOpenWikiPage={p.onJumpToCitation}
+                    onNotify={onNotify}
+                  />
+                );
+              })}
+              {error && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+                  <span className="min-w-0 flex-1">
+                    {error.message || "对话请求失败，请检查服务连接或重试。"}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
+                    onClick={() =>
+                      messages.length > 0 && regenerateAt(messages.length - 1)
+                    }
+                  >
+                    <RotateCcw size={12} aria-hidden />
+                    重试本轮
+                  </Button>
+                </div>
+              )}
+            </Conv.ConversationContent>
+            <Conv.ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
+          </Conv.Conversation>
+          {composerNode}
+        </>
+      )}
     </section>
   );
 
@@ -1205,9 +1319,6 @@ function QaWorkbenchInner(p: InnerProps) {
         <KbAdaptiveHeaderBar
           workspaceId={wsId}
           lockedKbId={lockedKbId}
-          allKbsSelected={effectiveAll}
-          selectedKbCount={selectedKbs.length}
-          singleKbProfile={kbCtx.profile}
           activeSession={activeSession}
           hasMessages={messages.length > 0}
           isBusy={isBusy}
@@ -1223,8 +1334,6 @@ function QaWorkbenchInner(p: InnerProps) {
           onToggleSidebar={onToggleSidebar}
           onOpenSessionsSheet={() => patchUi({ sheet: true })}
           onToggleInspector={() => patchUi({ inspector: !ui.inspector })}
-          onOpenKbJobs={(kbId) => p.onJumpToKbJobs?.(kbId)}
-          onOpenKbSources={p.onJumpToKbSources}
           onExpandToCrossKb={p.onExpandToCrossKb}
           onNotify={onNotify}
         />

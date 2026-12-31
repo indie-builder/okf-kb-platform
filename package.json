@@ -12,8 +12,8 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "fmt": "bun fmt --no-script --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' --ignore-pattern '.agents/**' --ignore-pattern '.claude/**' .",
-    "fmt:check": "bun fmt --no-script --check --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' --ignore-pattern '.agents/**' --ignore-pattern '.claude/**' .",
+    "fmt": "bun fmt --no-script --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' --ignore-pattern '.agents/**' --ignore-pattern '.claude/**' --ignore-pattern '.e2e/**' .",
+    "fmt:check": "bun fmt --no-script --check --ignore-pattern 'services/docreader/**' --ignore-pattern 'docker-compose*.yml' --ignore-pattern '.agents/**' --ignore-pattern '.claude/**' --ignore-pattern '.e2e/**' .",
     "lint": "bun lint --no-script .",
     "guard": "bun scripts/arch-guard.ts",
     "typecheck": "bun check --no-script -p packages/shared/tsconfig.json && bun check --no-script -p packages/okf-core/tsconfig.json && bun check --no-script -p packages/agent-runtime/tsconfig.json && bun check --no-script -p apps/server/tsconfig.json && bun check --no-script -p apps/cli/tsconfig.json && bun check --no-script -p apps/web/tsconfig.json",
@@ -21,6 +21,7 @@
     "build:cli-bin": "bun compile apps/cli/src/index.ts --outfile dist/okfkb",
     "check": "bun run guard && bun run fmt:check && bun run lint && bun run build && bun run typecheck",
     "db:migrate": "bun --cwd apps/server run db:migrate",
+    "db:import-sqlite": "bun apps/server/src/import-sqlite.ts",
     "dev:server": "bun --filter @okf-kb/server dev",
     "dev:worker": "SERVER_ROLE=worker bun --cwd apps/server run dev",
     "start:server": "bun --filter @okf-kb/server start",
@@ -31,12 +32,20 @@
     "dev:portless:web": "sh -c 'OKF_API_URL=\"$(portless get api.okf-kb)\" portless okf-kb bun --cwd apps/web run dev'",
     "dev:portless:docreader": "sh -c 'cd services/docreader && portless docreader.okf-kb sh -c \"exec uv run --locked --extra parsers uvicorn app.main:app --host \\\"\\${HOST:-127.0.0.1}\\\" --port \\\"\\${PORT:-8090}\\\" --reload\"'",
     "test": "bun run test:e2e",
-    "test:e2e": "bun test tests/e2e",
+    "test:e2e": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --exclude-tag agent",
+    "test:e2e:system": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --target system",
+    "test:e2e:web": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --target web --exclude-tag agent",
+    "test:e2e:strict": "E2E_TELEMETRY_DISABLED=1 bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --strict-cache --exclude-tag agent",
+    "test:e2e:agent": "E2E_TELEMETRY_DISABLED=1 E2E_ACP_AGENT=claude-code E2E_ACP_MODEL=opus bun --bun --env-file=.env --env-file=.env.local ./node_modules/.bin/e2e run --target web --no-cache tests/e2e/web/livex-agent.e2e.ts",
     "bench": "bun run scripts/bench.ts",
     "eval:retrieval": "bun scripts/eval-retrieval.ts"
   },
   "devDependencies": {
+    "@agentclientprotocol/claude-agent-acp": "^0.120.1",
+    "@e2e-dev/acp": "^0.1.5",
+    "@e2e-dev/web": "^0.17.2",
     "@types/node": "^24.0.0",
+    "e2e": "^0.26.1",
     "typescript": "^7.1.2"
   }
 }

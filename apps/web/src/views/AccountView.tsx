@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "@/lib/unsaved";
 import {
   ArrowLeft,
   Eye,
@@ -23,6 +24,7 @@ import {
 } from "@/api";
 import {
   PageHeader,
+  PageState,
   PageSettingBody,
   PageSettingRow,
   PageSettingSection,
@@ -177,6 +179,7 @@ export function AccountView({
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [sessionError, setSessionError] = useState("");
   const [pendingRevokeSession, setPendingRevokeSession] =
     useState<SessionInfo | null>(null);
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
@@ -197,18 +200,18 @@ export function AccountView({
       return;
     }
     setLoadingSessions(true);
+    setSessionError("");
     try {
       const list = await listSessions(config);
       setSessions(list);
     } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : "加载活跃会话失败",
-        "error",
+      setSessionError(
+        err instanceof Error ? err.message : "暂时无法读取记录。",
       );
     } finally {
       setLoadingSessions(false);
     }
-  }, [config, isSessionAuth, onNotify]);
+  }, [config, isSessionAuth]);
 
   useEffect(() => {
     void loadSessions();
@@ -216,6 +219,11 @@ export function AccountView({
 
   const isProfileDirty =
     Boolean(user) && displayName.trim() !== (user?.name ?? "").trim();
+  useUnsavedChanges(
+    isProfileDirty || currentPassword || newPassword || confirmPassword
+      ? "账号与会话"
+      : null,
+  );
 
   const handleSaveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -255,7 +263,14 @@ export function AccountView({
       await loadSessions();
       onNotify("密码已更新，其他设备会话已自动失效", "success");
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "修改密码失败", "error");
+      onNotify(
+        err instanceof Error
+          ? err.message.startsWith("Current password is incorrect")
+            ? "当前密码不正确，请重新输入。"
+            : err.message
+          : "修改密码失败",
+        "error",
+      );
     } finally {
       setChangingPassword(false);
     }
@@ -343,7 +358,7 @@ export function AccountView({
           >
             <PageSettingRow
               label="账号身份"
-              description="账号唯一登录标识，用于项目邀请与审计记录归属。"
+              description="账号唯一登录标识，用于工作区邀请与审计记录归属。"
             >
               <div className="flex items-center gap-3">
                 <Avatar size="lg">
@@ -378,7 +393,7 @@ export function AccountView({
 
             <PageSettingRow
               label="系统权限级别"
-              description="平台管理员可跨项目管理用户与工作区空间。"
+              description="平台管理员可跨工作区管理用户与工作区。"
             >
               <Badge
                 variant={
@@ -529,6 +544,12 @@ export function AccountView({
                   </div>
                 ))}
               </div>
+            ) : sessionError ? (
+              <PageState
+                title="未能加载登录记录"
+                description={sessionError}
+                retry={() => void loadSessions()}
+              />
             ) : sessions.length === 0 ? (
               <div className="py-8 text-center text-[13px] text-[#6B7280]">
                 暂无活跃会话记录。
@@ -562,7 +583,7 @@ export function AccountView({
                             {session.current && (
                               <Badge variant="accent">当前会话</Badge>
                             )}
-                            <span className="font-mono text-[11.5px] tabular-nums text-[#6B7280]">
+                            <span className="font-mono text-xs tabular-nums text-[#6B7280]">
                               {session.ipAddress || "未知 IP"}
                             </span>
                           </div>
@@ -579,13 +600,13 @@ export function AccountView({
                                     </span>
                                   }
                                 />
-                                <TooltipContent className="max-w-[360px] break-all font-mono text-[11px]">
+                                <TooltipContent className="max-w-[360px] break-all font-mono text-xs">
                                   {session.userAgent}
                                 </TooltipContent>
                               </Tooltip>
                             </div>
                           )}
-                          <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[11.5px] tabular-nums text-[#9CA3AF]">
+                          <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-[#657286]">
                             <span>
                               最近活跃：{formatRelativeTime(session.lastSeenAt)}
                             </span>

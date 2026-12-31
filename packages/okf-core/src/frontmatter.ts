@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse as parseYaml, stringify } from "yaml";
+import {
+  isMap,
+  isNode,
+  isScalar,
+  parseDocument,
+  parse as parseYaml,
+  Scalar,
+  stringify,
+  YAMLMap,
+} from "yaml";
 import {
   normalizeVirtualPath,
   normRel,
@@ -11,6 +20,8 @@ import {
 const px = path.posix;
 const COMPACT_SEQ = /^-(?:\s|$)/u;
 const FM_KEY = /^([^:\s][^:]*?)\s*:(.*)$/u;
+const FAST_YAML_KEY = /^[A-Za-z_][A-Za-z0-9_.-]*$/u;
+const YAML_CORE_KEYWORD = /^(?:true|false|null)$/iu;
 const STR_FIELDS = [
   "type",
   "title",
@@ -49,7 +60,12 @@ const TS_DESC =
   "an ISO 8601 datetime with an explicit UTC offset or a `YYYY-MM-DD` date";
 const INDEX_FILE = "index.md";
 const RESERVED_BUNDLE = new Set([INDEX_FILE, "log.md"]);
-const EXCLUDED = new Set([INDEX_FILE, "log.md", "INSTRUCTIONS.md"]);
+const EXCLUDED = new Set([INDEX_FILE, "log.md", "instructions.md"]);
+export const isRawPath = (p: string) => /^\/?raw\//iu.test(p);
+export const isWikiConceptPath = (p: string) =>
+  !isRawPath(p) &&
+  !/^\/?(?:purpose|gemini)\.md$/iu.test(p) &&
+  !EXCLUDED.has(px.basename(p).toLowerCase());
 const bunYaml = (() => {
   const b = (globalThis as { Bun?: { YAML?: { parse?: unknown } } }).Bun;
   return typeof b?.YAML?.parse === "function"
@@ -432,12 +448,13 @@ function assertSafeYamlFrontmatter(block: string, strict: boolean): void {
   if (strict && flowStack.length > 0)
     throw new Error("Unclosed flow collection in YAML frontmatter.");
 }
-function canFastYaml(block: string, allowNested: boolean): boolean {
+function canFastYaml(block: string): boolean {
   if (
     block.includes("*") ||
     block.includes("&") ||
     block.includes("<<") ||
-    block.includes("\t")
+    block.includes("\t") ||
+    block.includes("{")
   )
     return false;
   const seen = new Set<string>();
@@ -445,8 +462,9 @@ function canFastYaml(block: string, allowNested: boolean): boolean {
     if (!l.trim() || /^\s*#/u.test(l)) continue;
     if (/^\s/u.test(l) || COMPACT_SEQ.test(l)) {
       if (
-        !allowNested &&
-        (/^\s+[^-\s][^:]*:/u.test(l) || /^-\s+[^:]+:/u.test(l))
+        seen.size === 0 ||
+        /:(?:\s|$)/u.test(l) ||
+        /^\s*(?:-\s+)*\?(?:\s|$)/u.test(l)
       )
         return false;
       continue;
@@ -454,8 +472,9 @@ function canFastYaml(block: string, allowNested: boolean): boolean {
     const m = FM_KEY.exec(l);
     if (
       !m ||
-      `"'?`.includes(m[1]![0]!) ||
-      (!allowNested && m[2]!.includes("{")) ||
+      !FAST_YAML_KEY.test(m[1]!) ||
+      YAML_CORE_KEYWORD.test(m[1]!) ||
+      (m[2]! !== "" && !/^\s/u.test(m[2]!)) ||
       seen.has(m[1]!)
     )
       return false;
@@ -463,16 +482,17 @@ function canFastYaml(block: string, allowNested: boolean): boolean {
   }
   return true;
 }
+const YAML_OPTS = {
+  maxAliasCount: 0,
+  merge: false,
+  schema: "core",
+  uniqueKeys: true,
+} as const;
 export const parseYamlFast = (block: string, strict = false): unknown => {
   assertSafeYamlFrontmatter(block, strict);
-  return bunYaml && canFastYaml(block, !strict)
+  return bunYaml && canFastYaml(block)
     ? bunYaml(block)
-    : parseYaml(`\n${block}`, {
-        maxAliasCount: 0,
-        merge: false,
-        schema: "core",
-        uniqueKeys: true,
-      });
+    : parseYaml(`\n${block}`, YAML_OPTS);
 };
 export const parseFrontmatterBlock = (
   block?: string,
@@ -564,7 +584,7 @@ const okDate = (y: number, m: number, d: number) =>
           ? 3
           : 2
         : ((m - 1) % 7) % 2);
-function parseOkfTimestampMs(v: unknown): number | null {
+export function parseOkfTimestampMs(v: unknown): number | null {
   if (v instanceof Date) {
     const ms = v.getTime();
     return Number.isNaN(ms) ? null : ms;
@@ -796,10 +816,42 @@ export const readFrontmatterField = (
   const v = parseFrontmatterFields(c)?.[k];
   return typeof v === "string" ? v : undefined;
 };
+function quoteDoubleScalar(value: string): Scalar<string> {
+  const scalar = new Scalar(value);
+  scalar.type = Scalar.QUOTE_DOUBLE;
+  return scalar;
+}
+function updateYamlFrontmatter(
+  c: string,
+  mutate: (doc: ReturnType<typeof parseDocument>) => boolean,
+): string | undefined {
+  const { block, body } = splitFrontmatter(c);
+  if (block === undefined) return undefined;
+  const doc = parseDocument(block, {
+    ...YAML_OPTS,
+    intAsBigInt: true,
+    prettyErrors: false,
+  });
+  if (doc.errors.length > 0 || !isMap(doc.contents)) return undefined;
+  if (!mutate(doc)) return c;
+  const bom = c.startsWith("\ufeff") ? "\ufeff" : "";
+  if (doc.contents.items.length === 0)
+    return `${bom}${body.replace(/^\r?\n/u, "")}`;
+  const nl = /^\ufeff?---[ \t]*\r\n/u.test(c) ? "\r\n" : "\n";
+  const rendered = doc
+    .toString({ directives: false, lineWidth: 0 })
+    .replace(/\n$/u, "")
+    .replaceAll("\n", nl);
+  return `${bom}---${nl}${rendered}${nl}---${nl}${body}`;
+}
 function replaceBlock(c: string, key: string, repl: readonly string[]): string {
+  const bom = c.startsWith("\ufeff") ? "\ufeff" : "";
   const { block, body } = splitFrontmatter(c);
   if (block === undefined)
-    return repl.length ? `---\n${repl.join("\n")}\n---\n\n${c}` : c;
+    return repl.length
+      ? `${bom}---\n${repl.join("\n")}\n---\n\n${c.slice(bom.length)}`
+      : c;
+  const nl = /^\ufeff?---[ \t]*\r\n/u.test(c) ? "\r\n" : "\n";
   const ls = block ? block.split(/\r?\n/u) : [];
   const start = ls.findIndex((l) =>
     new RegExp(
@@ -809,7 +861,7 @@ function replaceBlock(c: string, key: string, repl: readonly string[]): string {
   );
   if (start === -1)
     return repl.length
-      ? `---\n${[...ls, ...repl].join("\n")}\n---\n${body}`
+      ? `${bom}---${nl}${[...ls, ...repl].join(nl)}${nl}---${nl}${body}`
       : c;
   let end = start + 1;
   while (
@@ -819,8 +871,8 @@ function replaceBlock(c: string, key: string, repl: readonly string[]): string {
     end += 1;
   const next = [...ls.slice(0, start), ...repl, ...ls.slice(end)];
   return next.length
-    ? `---\n${next.join("\n")}\n---\n${body}`
-    : body.replace(/^\r?\n/u, "");
+    ? `${bom}---${nl}${next.join(nl)}${nl}---${nl}${body}`
+    : `${bom}${body.replace(/^\r?\n/u, "")}`;
 }
 const setList = (
   c: string,
@@ -828,25 +880,232 @@ const setList = (
   items: readonly Record<string, unknown>[],
 ) =>
   items.length
-    ? replaceBlock(c, k, [
+    ? (updateYamlFrontmatter(c, (doc) => {
+        doc.set(
+          k,
+          doc.createNode([...items], { aliasDuplicateObjects: false }),
+        );
+        return true;
+      }) ??
+      replaceBlock(c, k, [
         `${k}:`,
-        ...stringify([...items], { lineWidth: 0 })
+        ...stringify([...items], {
+          aliasDuplicateObjects: false,
+          lineWidth: 0,
+        })
           .trimEnd()
           .split("\n")
           .map((l) => `  ${l}`),
-      ])
-    : replaceBlock(c, k, []);
-const setVal = (c: string, k: string, v: unknown) =>
+      ]))
+    : removeFrontmatterField(c, k);
+export const setFrontmatterValue = (c: string, k: string, v: unknown) =>
+  updateYamlFrontmatter(c, (doc) => {
+    doc.set(k, doc.createNode(v, { aliasDuplicateObjects: false }));
+    return true;
+  }) ??
   replaceBlock(
     c,
     k,
-    stringify({ [k]: v }, { lineWidth: 0 })
+    stringify({ [k]: v }, { aliasDuplicateObjects: false, lineWidth: 0 })
       .trimEnd()
       .split("\n"),
   );
+function patchYamlScalarField(
+  c: string,
+  key: string,
+  value: string,
+): string | undefined {
+  const { block, body } = splitFrontmatter(c);
+  if (block === undefined) return undefined;
+  const doc = parseDocument(block, {
+    ...YAML_OPTS,
+    intAsBigInt: true,
+    keepSourceTokens: true,
+    prettyErrors: false,
+  });
+  if (doc.errors.length > 0 || !isMap(doc.contents)) return undefined;
+  const map = doc.contents;
+  const bom = c.startsWith("\ufeff") ? "\ufeff" : "";
+  const nl = /^\ufeff?---[ \t]*\r\n/u.test(c) ? "\r\n" : "\n";
+  const formatted = JSON.stringify(value);
+  const formattedKey =
+    FAST_YAML_KEY.test(key) && !YAML_CORE_KEYWORD.test(key)
+      ? key
+      : JSON.stringify(key);
+  const entry = `${formattedKey}: ${formatted}`;
+  const pair = map.items.find((p) => isScalar(p.key) && p.key.value === key);
+  let nextBlock: string | undefined;
+
+  if (pair) {
+    const sep = pair.srcToken?.sep ?? [];
+    const colon = sep.find((t) => t.type === "map-value-ind");
+    const valRange = isNode(pair.value) ? pair.value.range : undefined;
+    const hasVal = Boolean(valRange && valRange[1] > valRange[0]);
+    if (colon) {
+      const colonEnd = colon.offset + colon.source.length;
+      const postColonSep = sep.filter((t) => t.offset >= colonEnd);
+      const comments = postColonSep
+        .filter((t) => t.type === "comment")
+        .map((t) => t.source);
+      let endPos = colonEnd;
+      if (hasVal) {
+        let valEnd = valRange![1];
+        if (valEnd > valRange![0] && block[valEnd - 1] === "\n") {
+          valEnd -= 1;
+          if (valEnd > valRange![0] && block[valEnd - 1] === "\r") valEnd -= 1;
+        }
+        endPos = Math.max(endPos, valEnd);
+      }
+      endPos = postColonSep
+        .filter(
+          (t) =>
+            t.type === "tag" || t.type === "anchor" || t.type === "comment",
+        )
+        .reduce((max, t) => Math.max(max, t.offset + t.source.length), endPos);
+      const tail = block.slice(endPos);
+      const commentText = comments.length ? ` ${comments.join(`${nl} `)}` : "";
+      const breakTail =
+        comments.length > 0 &&
+        tail.length > 0 &&
+        !tail.startsWith("\n") &&
+        !tail.startsWith("\r")
+          ? nl
+          : "";
+      nextBlock = `${block.slice(0, colonEnd)} ${formatted}${commentText}${breakTail}${tail}`;
+    } else if (isNode(pair.key) && pair.key.range) {
+      if (map.flow) {
+        const keyEnd = pair.key.range[1];
+        nextBlock = `${block.slice(0, keyEnd)}: ${formatted}${block.slice(keyEnd)}`;
+      } else {
+        const startOff =
+          pair.srcToken?.start?.find((t) => t.type === "explicit-key-ind")
+            ?.offset ?? pair.key.range[0];
+        const lineStart =
+          startOff > 0 ? block.lastIndexOf("\n", startOff - 1) + 1 : 0;
+        const indent = block.slice(lineStart, startOff);
+        if (!/^[ ]*$/u.test(indent)) return undefined;
+        const afterKey = pair.key.range[2];
+        nextBlock =
+          afterKey > 0 && block[afterKey - 1] === "\n"
+            ? `${block.slice(0, afterKey)}${indent}: ${formatted}${nl}${block.slice(afterKey)}`
+            : `${block.slice(0, afterKey)}${nl}${indent}: ${formatted}${block.slice(afterKey)}`;
+      }
+    }
+  } else if (map.flow) {
+    const flowToken =
+      map.srcToken?.type === "flow-collection" ? map.srcToken : undefined;
+    const closeToken = flowToken?.end.find((t) => t.type === "flow-map-end");
+    const closePos = closeToken
+      ? closeToken.offset
+      : map.range
+        ? map.range[1] - 1
+        : -1;
+    if (closePos < 1 || block[closePos] !== "}") return undefined;
+    if (map.items.length === 0) {
+      const openEnd = flowToken
+        ? flowToken.start.offset + flowToken.start.source.length
+        : map.range
+          ? map.range[0] + 1
+          : -1;
+      if (openEnd < 1 || block[openEnd - 1] !== "{") return undefined;
+      if (/^\s*$/u.test(block.slice(openEnd, closePos))) {
+        nextBlock = `${block.slice(0, openEnd)} ${entry} ${block.slice(closePos)}`;
+      } else {
+        const leadNl = block[closePos - 1] === "\n" ? "" : nl;
+        nextBlock = `${block.slice(0, closePos)}${leadNl}${entry}${nl}${block.slice(closePos)}`;
+      }
+    } else {
+      const lastPair = map.items[map.items.length - 1]!;
+      const lastIdx =
+        flowToken && lastPair.srcToken
+          ? flowToken.items.indexOf(lastPair.srcToken)
+          : -1;
+      const trailingComma =
+        flowToken && lastIdx !== -1
+          ? flowToken.items
+              .slice(lastIdx + 1)
+              .flatMap((it) => it.start)
+              .find((t) => t.type === "comma")
+          : undefined;
+      if (trailingComma) {
+        const commaEnd = trailingComma.offset + trailingComma.source.length;
+        nextBlock = `${block.slice(0, commaEnd)} ${entry}${block.slice(commaEnd)}`;
+      } else {
+        const lastValRange = isNode(lastPair.value)
+          ? lastPair.value.range
+          : undefined;
+        let insertPos: number | undefined;
+        if (lastValRange && lastValRange[1] > lastValRange[0]) {
+          insertPos = lastValRange[1];
+        } else {
+          const lastSig = [...(lastPair.srcToken?.sep ?? [])]
+            .reverse()
+            .find(
+              (t) =>
+                t.type === "map-value-ind" ||
+                t.type === "tag" ||
+                t.type === "anchor",
+            );
+          if (lastSig) insertPos = lastSig.offset + lastSig.source.length;
+          else if (isNode(lastPair.key) && lastPair.key.range)
+            insertPos = lastPair.key.range[1];
+        }
+        if (insertPos === undefined) return undefined;
+        nextBlock = `${block.slice(0, insertPos)}, ${entry}${block.slice(insertPos)}`;
+      }
+    }
+  } else {
+    const mapRange = map.range;
+    if (!mapRange) return undefined;
+    let indent: string;
+    if (map.srcToken?.type === "block-map") {
+      indent = " ".repeat(map.srcToken.indent);
+    } else {
+      const firstOff = mapRange[0];
+      const lineStart =
+        firstOff > 0 ? block.lastIndexOf("\n", firstOff - 1) + 1 : 0;
+      indent = block.slice(lineStart, firstOff);
+      if (!/^[ ]*$/u.test(indent)) return undefined;
+    }
+    const insertPos = mapRange[1];
+    nextBlock =
+      insertPos > 0 && block[insertPos - 1] === "\n"
+        ? `${block.slice(0, insertPos)}${indent}${entry}${nl}${block.slice(insertPos)}`
+        : `${block.slice(0, insertPos)}${nl}${indent}${entry}${block.slice(insertPos)}`;
+  }
+
+  if (nextBlock === undefined) return undefined;
+  const check = parseDocument(nextBlock, { ...YAML_OPTS, prettyErrors: false });
+  const expectedLen = pair ? map.items.length : map.items.length + 1;
+  if (
+    check.errors.length > 0 ||
+    !isMap(check.contents) ||
+    check.contents.items.length !== expectedLen
+  )
+    return undefined;
+  const checked = check.contents.items.find(
+    (p) => isScalar(p.key) && p.key.value === key,
+  );
+  if (!checked || !isScalar(checked.value) || checked.value.value !== value)
+    return undefined;
+  return `${bom}---${nl}${nextBlock}${nl}---${nl}${body}`;
+}
 export const setFrontmatterField = (c: string, k: string, v: string) =>
+  patchYamlScalarField(c, k, v) ??
+  updateYamlFrontmatter(c, (doc) => {
+    doc.set(k, quoteDoubleScalar(v));
+    return true;
+  }) ??
   replaceBlock(c, k, [`${k}: ${JSON.stringify(v)}`]);
 export const setGeneratedEvent = (c: string, by: string, at?: string) =>
+  updateYamlFrontmatter(c, (doc) => {
+    const gen = new YAMLMap();
+    gen.flow = true;
+    gen.set("by", quoteDoubleScalar(by));
+    if (at !== undefined) gen.set("at", quoteDoubleScalar(at));
+    doc.set("generated", gen);
+    return true;
+  }) ??
   replaceBlock(c, "generated", [
     `generated: { by: ${JSON.stringify(by)}${at === undefined ? "" : `, at: ${JSON.stringify(at)}`} }`,
   ]);
@@ -859,7 +1118,7 @@ export const setOkfVerified = (
   e: readonly Record<string, unknown>[],
 ) => setList(c, "verified", e);
 export const removeFrontmatterField = (c: string, k: string) =>
-  replaceBlock(c, k, []);
+  updateYamlFrontmatter(c, (doc) => doc.delete(k)) ?? replaceBlock(c, k, []);
 export function stampHumanVerification(
   markdown: string,
   humanId: string,
@@ -932,7 +1191,7 @@ export function bumpGeneratedAt(markdown: string, at?: string): string {
     ? Object.keys(gen).filter((k) => k !== "by" && k !== "at")
     : [];
   if (extraKeys.length === 0) return setGeneratedEvent(markdown, by, ts);
-  return setVal(markdown, "generated", { ...gen, by, at: ts });
+  return setFrontmatterValue(markdown, "generated", { ...gen, by, at: ts });
 }
 function resolveRelPosixChecked(baseDir: string, rel: string): string | null {
   const segs = [
@@ -1191,7 +1450,7 @@ export function repairOkfFrontmatter(
   let r = content;
   const noType = !isNonEmpty(f.type);
   if (noType)
-    r = setVal(
+    r = setFrontmatterValue(
       setFrontmatterField(r, "type", d.type),
       OKF_GENERATED_FIELD,
       true,
@@ -1212,13 +1471,13 @@ export function repairOkfFrontmatter(
         ? [f.tags]
         : [];
     r = tags.length
-      ? setVal(r, "tags", tags)
+      ? setFrontmatterValue(r, "tags", tags)
       : removeFrontmatterField(r, "tags");
   }
   if (has(f, "aliases")) {
     const aliases = readAliases(f.aliases);
     r = aliases.length
-      ? setVal(r, "aliases", aliases)
+      ? setFrontmatterValue(r, "aliases", aliases)
       : removeFrontmatterField(r, "aliases");
   }
   if (has(f, "verified"))
@@ -1236,6 +1495,11 @@ const INDEX_MAP = Object.fromEntries(
   "en:Files|Directories,ar:ملفات|مجلدات,bg:Файлове|Директории,ca:Fitxers|Directoris,cs:Soubory|Adresáře,da:Filer|Mapper,de:Dateien|Verzeichnisse,el:Αρχεία|Κατάλογοι,es:Archivos|Directorios,fi:Tiedostot|Hakemistot,fr:Fichiers|Répertoires,he:קבצים|תיקיות,hi:फ़ाइलें|निर्देशिकाएँ,hr:Datoteke|Direktoriji,hu:Fájlok|Könyvtárak,id:Berkas|Direktori,it:File|Cartelle,ja:ファイル|ディレクトリ,ko:파일|디렉터리,ms:Fail|Direktori,nb:Filer|Mapper,nl:Bestanden|Mappen,no:Filer|Mapper,pl:Pliki|Katalogi,pt:Arquivos|Diretórios,pt-PT:Ficheiros|Diretórios,ro:Fișiere|Directoare,ru:Файлы|Каталоги,sk:Súbory|Adresáre,sl:Datoteke|Mape,sr:Датотеке|Директоријуми,sv:Filer|Kataloger,th:ไฟล์|ไดเรกทอรี,tr:Dosyalar|Dizinler,uk:Файли|Каталоги,vi:Tập tin|Thư mục,zh:文件|目录,zh-TW:檔案|目錄"
     .split(",")
     .map((e) => e.split(":") as [string, string]),
+);
+const INDEX_HEADINGS = new Set(
+  Object.values(INDEX_MAP).flatMap((pair) =>
+    pair.split("|").map((label) => "# " + label),
+  ),
 );
 const TYPE_MAP = Object.fromEntries(
   "en:Reference,ar:مرجع,ca:Referència,cs:Reference,da:Reference,de:Referenz,el:Αναφορά,es:Referencia,fr:Référence,hi:संदर्भ,hr:Referenca,id:Referensi,it:Riferimento,ja:リファレンス,ko:참조,ms:Rujukan,nb:Referanse,nl:Referentie,no:Referanse,pt:Referência,ro:Referință,ru:Справочник,sk:Referencia,sr:Референца,sv:Referens,th:อ้างอิง,tr:Referans,uk:Довідник,vi:Tham khảo,zh:参考,zh-TW:參考"
@@ -1260,12 +1524,11 @@ export const resolveIndexLabels = (lang?: string): IndexLabels => {
 export const resolveConceptTypeLabel = (lang?: string): string =>
   pickLang(TYPE_MAP, lang) ?? ENGLISH_CONCEPT_TYPE;
 const eName = (e: OkfFileEntry) => px.basename(e.path.replace(/\/$/u, ""));
-const isConcept = (e: OkfFileEntry, n: string) =>
+const isMarkdownFile = (e: OkfFileEntry, n: string) =>
   !e.isDir &&
   Boolean(n) &&
   !n.startsWith(".") &&
-  px.extname(n).toLowerCase() === ".md" &&
-  !EXCLUDED.has(n);
+  px.extname(n).toLowerCase() === ".md";
 async function normalizeFile(
   b: OkfStorageBackend,
   p: string,
@@ -1317,26 +1580,32 @@ export async function synchronizeWikiIndexes(
     generatedPages: [],
     missingDescriptionPages: [],
   };
+  const wikiFiles: [string, string][] = [];
   for (const dir of await collectDirs(b, root)) {
+    if (isRawPath(px.relative(root, dir.path) + "/")) continue;
     const files: [string, string, string?][] = [];
     const dirs: [string, string][] = [];
     for (const e of dir.entries) {
       const n = eName(e);
       if (!n || n.startsWith(".")) continue;
       if (e.isDir) {
+        if (dir.path === root && isRawPath(n + "/")) continue;
         dirs.push([`${encodeURIComponent(n)}/`, n]);
         continue;
       }
-      if (!isConcept(e, n)) continue;
+      if (!isMarkdownFile(e, n)) continue;
       const fp = px.join(dir.path, n);
+      if (!isWikiConceptPath(px.relative(root, fp))) continue;
       const f = parseFrontmatterFields(await normalizeFile(b, fp, t));
       const d = isNonEmpty(f?.description) ? f.description : undefined;
-      files.push([
-        encodeURIComponent(n),
-        isNonEmpty(f?.title) ? f.title : px.basename(n, ".md"),
-        d,
-      ]);
+      const title = isNonEmpty(f?.title) ? f.title : px.basename(n, ".md");
+      files.push([encodeURIComponent(n), title, d]);
       const rel = px.relative(root, fp);
+      if (rel.startsWith("wiki/"))
+        wikiFiles.push([
+          rel.split("/").map(encodeURIComponent).join("/"),
+          title,
+        ]);
       if (f?.[OKF_GENERATED_FIELD] === true) report.generatedPages.push(rel);
       if (d === undefined) report.missingDescriptionPages.push(rel);
     }
@@ -1344,6 +1613,19 @@ export async function synchronizeWikiIndexes(
     const ex = dir.entries.some((e) => !e.isDir && eName(e) === INDEX_FILE)
       ? await b.read(idx)
       : null;
+    if (ex) {
+      const lines = splitFrontmatter(ex).body.trim().split(/\r?\n/u);
+      if (
+        lines.some(
+          (line) =>
+            line &&
+            !INDEX_HEADINGS.has(line) &&
+            !/^- \[.+\]\(.+\)(?: - .*)?$/u.test(line),
+        )
+      )
+        continue;
+    }
+    if (dir.path === root) files.push(...wikiFiles);
     const secs = [
       renderLinks(labels.files, files),
       renderLinks(labels.directories, dirs),
@@ -1368,13 +1650,19 @@ export async function migrateWikiToOkf(
 export async function listWikiConceptPaths(
   b: OkfStorageBackend,
   rootPath = "/",
+  includeRaw = false,
 ): Promise<string[]> {
-  return (await collectDirs(b, normalizeVirtualPath(rootPath)))
+  const root = normalizeVirtualPath(rootPath);
+  return (await collectDirs(b, root))
     .flatMap((d) =>
       d.entries.flatMap((e) =>
-        isConcept(e, eName(e)) ? [px.join(d.path, eName(e))] : [],
+        isMarkdownFile(e, eName(e)) ? [px.join(d.path, eName(e))] : [],
       ),
     )
+    .filter((p) => {
+      const rel = px.relative(root, p);
+      return isWikiConceptPath(rel) || (includeRaw && isRawPath(rel));
+    })
     .sort(cmp);
 }
 const copyGen = (g?: GeneratedEvent) =>

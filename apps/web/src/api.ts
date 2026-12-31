@@ -3,7 +3,7 @@ import type * as T from "./types";
 type C = T.ApiConfig;
 type S = string;
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-type QVal = S | number | boolean | undefined;
+type QVal = S | number | boolean | readonly S[] | undefined;
 type Pg = { page?: number; pageSize?: number };
 interface Opts {
   body?: unknown;
@@ -111,7 +111,16 @@ const NO_PRE = [
   "/api/v1/users/me",
   "/api/v1/chat/",
 ];
-const NO_SUB = ["/chat/sessions", "/proposals", "/faqs", "/usage", "/lint"];
+const NO_SUB = [
+  "/chat/sessions",
+  "/proposals",
+  "/faqs",
+  "/usage",
+  "/lint",
+  "/ledgers",
+  "/scenarios/audits",
+  "/benchmarks",
+];
 const cacheable = (p: S) =>
   !NO_PRE.some((x) => p.startsWith(x)) && !NO_SUB.some((x) => p.includes(x));
 const genIdem = () =>
@@ -122,7 +131,15 @@ const genIdem = () =>
 function qs(p: Record<S, QVal>) {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(p)) {
-    const val = typeof v === "string" ? v.trim() : v;
+    const val =
+      typeof v === "object"
+        ? v
+            .map((x) => x.trim())
+            .filter(Boolean)
+            .join(",")
+        : typeof v === "string"
+          ? v.trim()
+          : v;
     if (val !== undefined && val !== "") sp.set(k, String(val));
   }
   const s = sp.toString();
@@ -330,14 +347,10 @@ export async function getHealthReady(c: C): Promise<T.HealthReadyResponse> {
     return parsed as T.HealthReadyResponse;
   if (res.status === 404) {
     const fb = await checkHealth(c);
-    const sm =
-      fb.storageMode === "postgres" || fb.storageMode === "sqlite"
-        ? fb.storageMode
-        : undefined;
     return {
       status: fb.status === "ok" ? "ok" : "degraded",
       runtime: fb.runtime,
-      storageMode: sm,
+      storageMode: fb.storageMode,
       version: fb.version,
     };
   }
@@ -405,12 +418,27 @@ export const createInvitation = (
   b: T.CreateWorkspaceInvitationInput,
 ) => post<T.CreateInvitationResponse>(c, wsP(id, "/invitations"), b);
 export const revokeInvitation = wsDel("/invitations");
-export const listAuditLogs = (c: C, id: S, o: Pg = {}) =>
+export const listPlatformUsers = (c: C, page: number, q: string) =>
+  getP<"users", T.User>(
+    c,
+    `/api/v1/admin/users${qs({ page, q: q || undefined, pageSize: 25 })}`,
+    "users",
+  );
+export const updatePlatformUser = (
+  c: C,
+  id: S,
+  patch: T.AdminUpdateUserInput,
+) => patchK<T.User>(c, `/api/v1/admin/users/${e(id)}`, "user", patch);
+export const listAuditLogs = (
+  c: C,
+  id: S,
+  o: Pg & { q?: string; role?: T.RbacRole; authType?: T.AuthType } = {},
+) =>
   getP<"logs", T.AuditLog>(
     c,
     wsP(
       id,
-      `/audit-logs${qs({ page: o.page ?? 1, pageSize: o.pageSize ?? 25 })}`,
+      `/audit-logs${qs({ ...o, page: o.page ?? 1, pageSize: o.pageSize ?? 25 })}`,
     ),
     "logs",
   );
@@ -434,6 +462,8 @@ export async function getWorkspaceOverview(
         pageCount: kb.pageCount ?? 0,
         sourceCount: 0,
         claimIssueCount: 0,
+        pendingSourceCount: 0,
+        errorSourceCount: 0,
         lastJobStatus: null,
         lastCompiledAt: null,
       },
@@ -486,6 +516,84 @@ export const deleteKb = (c: C, id: S) => del(c, kbP(id));
 export const reindexKnowledgeBase = (c: C, id: S) =>
   post<T.KbReindexResult>(c, kbP(id, "/reindex"));
 
+export const getPageSample = (c: C, id: S) =>
+  getP<"pages", T.OkfPageSummary>(c, kbP(id, "/pages?pageSize=1"), "pages");
+export const getSourceSample = (c: C, id: S) =>
+  getP<"sources", T.DataSource>(c, kbP(id, "/sources?pageSize=1"), "sources");
+export const checkScenarioImpact = kbPost<
+  T.CheckDiffResponse,
+  T.CheckDiffRequest
+>("/claims/check-diff");
+export const listScenarios = kbGet<T.ScenarioList>("/scenarios");
+export const saveScenario = kbPost<
+  T.UpsertPageResponse | { proposal: T.KbProposal },
+  T.SaveScenario
+>("/scenarios", true);
+export const saveDomain = kbPost<
+  T.UpsertPageResponse | { proposal: T.KbProposal },
+  T.SaveDomain
+>("/domains", true);
+export const compileScenario = (c: C, id: S, b: T.ScenarioCompile = {}) =>
+  post<T.ScenarioCompilation>(
+    c,
+    kbP(id, "/scenarios/compile"),
+    b,
+    b.escalateGaps ? { clear: true } : undefined,
+  );
+export const readScenarioEvidence = kbPost<
+  T.ScenarioEvidenceResult,
+  T.ReadScenarioEvidence
+>("/scenarios/evidence");
+export const evaluateScenarios = kbPost<T.EvaluationRun, T.RunEvaluation>(
+  "/scenarios/evaluate",
+  true,
+);
+export const getScenarioEvaluations = (c: C, id: S, page: number) =>
+  get<T.EvaluationHistory>(
+    c,
+    kbP(id, `/scenarios/evaluations${qs({ page, pageSize: 10 })}`),
+  );
+export const getScenarioEvaluation = (c: C, id: S, run: S) =>
+  get<T.EvaluationRun>(c, kbP(id, `/scenarios/evaluations/${e(run)}`));
+export const runScenarioAudit = (c: C, id: S, b: T.ScenarioAuditRequest = {}) =>
+  post<T.ScenarioAuditRun>(c, kbP(id, "/scenarios/audit"), b, { clear: true });
+export const listScenarioAudits = (c: C, id: S, q: T.PaginationQuery = {}) =>
+  get<T.ScenarioAuditHistory>(c, kbP(id, `/scenarios/audits${qs(q)}`));
+export const getScenarioAudit = (c: C, id: S, auditId: S) =>
+  get<T.ScenarioAuditRun>(c, kbP(id, `/scenarios/audits/${e(auditId)}`));
+export const openLedger = kbPost<T.VerificationLedger, T.OpenLedgerInput>(
+  "/ledgers",
+);
+export const listLedgers = (c: C, id: S, q: T.ListLedgersQuery = {}) =>
+  get<T.LedgerListResponse>(c, kbP(id, `/ledgers${qs(q)}`));
+export const getLedger = (c: C, id: S, ledgerId: S) =>
+  get<T.VerificationLedger>(c, kbP(id, `/ledgers/${e(ledgerId)}`));
+export const recordLedgerEvent = (
+  c: C,
+  id: S,
+  ledgerId: S,
+  b: T.RecordLedgerEventInput,
+) =>
+  post<T.LedgerEventResponse>(c, kbP(id, `/ledgers/${e(ledgerId)}/events`), b);
+export const getBusinessGraph = (c: C, id: S, q: T.BusinessGraphQuery = {}) =>
+  get<T.BusinessGraphResponse>(c, kbP(id, `/business-graph${qs(q)}`));
+export const analyzeImpact = kbPost<
+  T.ImpactAnalysisResponse,
+  T.ImpactAnalysisQuery
+>("/impact-analysis");
+export const runBenchmark = (c: C, id: S, b: T.RunBenchmarkInput) =>
+  post<T.BenchmarkRun>(c, kbP(id, "/benchmarks/run"), b, {
+    clear: b.save !== false,
+  });
+export const rerunBenchmark = (c: C, id: S, b: T.RerunBenchmarkInput) =>
+  post<T.BenchmarkRun>(c, kbP(id, "/benchmarks/rerun"), b, {
+    clear: b.save !== false,
+  });
+export const listBenchmarks = (c: C, id: S, q: T.PaginationQuery = {}) =>
+  get<T.BenchmarkHistory>(c, kbP(id, `/benchmarks${qs(q)}`));
+export const getBenchmark = (c: C, id: S, runId: S) =>
+  get<T.BenchmarkRun>(c, kbP(id, `/benchmarks/${e(runId)}`));
+
 export const listPages = kbAll<T.OkfPageSummary>("/pages", "pages");
 export const getPageContent = (c: C, id: S, path: S) =>
   get<T.PageContentResponse>(c, kbP(id, `/pages/content${rawQs({ path })}`));
@@ -500,11 +608,7 @@ export const savePageContent = (
       ? { "If-Match": `"${b.expectedVersionHash}"` }
       : undefined,
   });
-export const verifyPage = (
-  c: C,
-  id: S,
-  b: { page: S; humanId?: S; note?: S; commitMessage?: S },
-) =>
+export const verifyPage = (c: C, id: S, b: T.VerifyPageInput & { page: S }) =>
   post<T.VerifyPageResponse>(
     c,
     kbP(id, "/pages/verify"),
@@ -550,6 +654,13 @@ export const rollbackPage = (c: C, id: S, path: S, sha: S, message?: S) =>
     revisionSha: sha,
     message,
   });
+export const getKbActivity = kbGet<T.KbActivity>("/activity");
+export const getPageLinks = kbGet<{
+  nodes: Pick<T.WikiNode, "id" | "title" | "links" | "backlinks">[];
+}>("/graph?view=links");
+export const getClaimIssues = kbGet<{ issues: T.GroundingIssue[] }>(
+  "/claims?view=issues",
+);
 export const getGraph = kbGet<T.WikiGraph>("/graph");
 export const getClaims = kbGet<T.KbClaimsResponse>("/claims");
 export const exportOkf = kbGet<T.OkfExportResponse>("/export/okf");
@@ -577,6 +688,14 @@ export const runFactSweep = (c: C, id: S, b: T.FactSweepInput) =>
   });
 
 export const listSources = kbAll<T.DataSource>("/sources", "sources");
+export const listRawFiles = kbGet<{ files: { path: string; title: string }[] }>(
+  "/raw-files",
+);
+export const getSourceContent = (c: C, k: S, id: S) =>
+  get<{ source: T.DataSource; markdown: string; untrusted: true }>(
+    c,
+    kbP(k, `/sources/${e(id)}/content`),
+  );
 export const listSourceChunks = (c: C, k: S, id: S, o: Pg & { q?: S } = {}) =>
   get<T.SourceChunkListResponse>(c, kbP(k, `/sources/${e(id)}/chunks${qs(o)}`));
 export function uploadSourceFile(c: C, id: S, file: File, name?: S) {
@@ -626,6 +745,7 @@ export const searchKb = (
     limit = 10,
     query,
     mode = "graph",
+    trust,
     expandHops,
     includeRaw,
   }: {
@@ -634,6 +754,7 @@ export const searchKb = (
     kbId?: S;
     limit?: number;
     mode?: T.KbSearchMode;
+    trust?: T.KbSearchTrust;
     expandHops?: 0 | 1;
     includeRaw?: boolean;
     signal?: AbortSignal;
@@ -645,6 +766,7 @@ export const searchKb = (
     {
       query,
       mode,
+      trust,
       limit,
       ...(expandHops !== undefined && { expandHops }),
       ...(includeRaw !== undefined && { includeRaw }),
@@ -672,6 +794,10 @@ export const readKbSections = (
     { ...p, includeProvenance: p.includeProvenance ?? true },
     { signal },
   );
+export const packContext = (
+  c: C,
+  { signal, ...b }: T.ContextPackRequest & { signal?: AbortSignal },
+) => post<T.ContextPackResponse>(c, "/api/v1/context/pack", b, { signal });
 export const getChatEndpointConfig = (c: C) => ({
   api: `${baseUrl(c)}/api/v1/chat`,
   headers: authHeaders(c),
@@ -709,11 +835,29 @@ export const getSharedChatSession = (c: C, t: S) =>
 export const submitChatFeedback = (c: C, id: S, b: T.SubmitChatFeedbackInput) =>
   postK<T.ChatFeedback>(c, chatP(`messages/${e(id)}/feedback`), "feedback", b);
 export const getKbQaProfile = kbGet<T.KbQaProfileResponse>("/qa-profile");
+export const listKnowledgeRequests = (
+  c: C,
+  id: S,
+  o: Pg & { scope?: "team" | "mine"; status?: T.RequestStatus; q?: S } = {},
+) => get<T.KnowledgeRequestList>(c, kbP(id, `/requests${qs(o)}`));
+export const submitKnowledgeRequest = kbPostK<
+  T.KnowledgeRequest,
+  { question: S }
+>("/requests", "request");
+export const replyToRequest = (c: C, id: S, rid: S, b: T.ReplyToRequestInput) =>
+  postK<T.KnowledgeRequest>(
+    c,
+    kbP(id, `/requests/${e(rid)}/reply`),
+    "request",
+    b,
+  );
+
 export const listKbFeedback = (
   c: C,
   id: S,
   o: Pg & {
-    status?: T.ChatGovernanceStatus;
+    status?: T.ChatGovernanceStatus | "pending";
+    feedbackId?: S;
     rating?: T.ChatFeedbackRating;
     q?: S;
   } = {},
@@ -727,7 +871,7 @@ export const updateKbFeedback = kbPatchK<
 export async function listKbProposals(
   c: C,
   id: S,
-  p: Pg & { status?: T.KbProposalStatus | "all" } = {},
+  p: Pg & { status?: T.KbProposalStatus | "all"; q?: S } = {},
 ): Promise<T.KbProposalListResponse> {
   const d = await get<T.KbProposalListResponse | T.KbProposal[]>(
     c,
@@ -758,6 +902,13 @@ export const rejectKbProposal = (
   b: T.ReviewProposalInput = {},
 ) =>
   postK<T.KbProposal>(c, kbP(k, `/proposals/${e(id)}/reject`), "proposal", b);
+export const rebaseProposal = (c: C, k: S, id: S) =>
+  post<T.RebaseProposalResult>(
+    c,
+    kbP(k, `/proposals/${e(id)}/rebase`),
+    {},
+    { clear: true },
+  );
 
 export const listConnectorPlugins = (c: C) =>
   reqL<T.ConnectorPluginManifest>(
@@ -766,7 +917,7 @@ export const listConnectorPlugins = (c: C) =>
     "/api/v1/connectors/plugins",
     "plugins",
   );
-export const listSyncConnections = (c: C, id: S, o: Pg = {}) =>
+export const listSyncConnections = (c: C, id: S, o: Pg & { q?: string } = {}) =>
   getP<"connections", T.ExternalSyncConnection>(
     c,
     kbP(id, `/sync-connections${qs(o)}`),
@@ -791,10 +942,22 @@ export const testSyncConnection = (c: C, k: S, id: S) =>
     kbP(k, `/sync-connections/${e(id)}/test`),
     {},
   );
-export const browseSyncResources = kbPost<
-  T.BrowseSyncResourcesResponse,
-  T.BrowseSyncResourcesInput
->("/sync-connections/browse");
+export const browseSyncResources = (
+  c: C,
+  k: S,
+  b: T.BrowseSyncResourcesInput,
+  connectionId?: string,
+) =>
+  post<T.BrowseSyncResourcesResponse>(
+    c,
+    kbP(
+      k,
+      connectionId
+        ? `/sync-connections/${e(connectionId)}/browse`
+        : "/sync-connections/browse",
+    ),
+    connectionId ? { parentId: b.parentId } : b,
+  );
 export const runSyncConnection = (c: C, k: S, id: S, mode?: T.SyncMode) =>
   post<T.TriggerSyncRunResponse>(
     c,

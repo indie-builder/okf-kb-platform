@@ -25,11 +25,18 @@ const TYPE_COLORS: Record<string, string> = {
 };
 const OKF_TYPES: Record<string, string> = {
   "orientation-guide": "导览指南",
+  "attested computation": "可核验计算",
+  "raw-source": "原始资料",
+  "source-summary": "资料摘要",
+  entity: "实体",
+  synthesis: "综合分析",
+  pattern: "实践模式",
   overview: "总览文档",
   concept: "概念文档",
   reference: "参考文档",
   section: "目录索引",
   guide: "操作指南",
+  scenario: "业务场景",
   architecture: "架构设计",
   runbook: "运维手册",
   tutorial: "上手教程",
@@ -59,38 +66,19 @@ const JOB_STATUS: Record<string, string> = {
   complete: "已完成",
   failed: "执行失败",
 };
-const AUDIT_ACTIONS: Record<string, string> = {
-  "workspace.create": "创建项目空间",
-  "kb.create": "新建知识库",
-  "kb.update": "更新知识库配置",
-  "kb.delete": "删除知识库",
-  "page.upsert": "保存并提交 OKF 文档",
-  "page.delete": "删除 OKF 文档",
-  "page.rollback": "回滚文档版本",
-  "source.create": "接入新资料源",
-  "source.sync": "同步数据源",
-  "source.delete": "移除数据源",
-  "compile.trigger": "触发 OKF v0.3 编译",
-  "sync_connection.create": "接入外部平台同步",
-  "sync_connection.update": "更新同步连接配置",
-  "sync_connection.delete": "删除外部同步连接",
-  "sync_connection.run": "执行外部平台同步",
-  "member.add": "添加项目成员",
-  "member.update": "调整成员权限",
-  "member.role_update": "调整成员角色",
-  "member.remove": "移除项目成员",
-  "api_key.create": "创建 API 密钥",
-  "api_key.delete": "吊销 API 密钥",
-  "api_key.revoke": "吊销 API 密钥",
-};
-
 const lookup = (m: Record<string, string>) => (v: string) =>
   m[v.trim().toLowerCase()] ?? v;
 export const localizeOkfType = lookup(OKF_TYPES);
 export const localizeSourceType = lookup(SRC_TYPES);
+export function evidenceOrigin(resource?: string) {
+  if (!resource) return "OKF 文档";
+  const scheme = resource.match(/^([a-z]+):\/\//iu)?.[1]?.toLowerCase();
+  if (!scheme || scheme === "doc") return "原始文档";
+  if (scheme === "repo") return SRC_TYPES.git;
+  return localizeSourceType(scheme);
+}
 export const localizeSourceStatus = lookup(SRC_STATUS);
 export const localizeJobStatus = lookup(JOB_STATUS);
-export const localizeAuditAction = (a: string) => AUDIT_ACTIONS[a] ?? a;
 
 export function colorForType(
   type: string,
@@ -274,6 +262,8 @@ export function renderMarkdownHtml(
   }
 }
 
+export const isRawPath = (path: string) => /^\/?raw\//i.test(path);
+
 export const normalizeWikiPath = (p: string) =>
   p.replace(/^\/+/, "").replace(/\/+/g, "/");
 
@@ -370,6 +360,12 @@ export function resolveSourceReference(
   const detail = formatSourceAnchor(
     hi >= 0 ? resource.slice(hi + 1) : undefined,
   );
+  if (isRawPath(base))
+    return {
+      name: fallback || base.split("/").pop() || base,
+      detail,
+      sourceId: normalizeWikiPath(base),
+    };
   const byBase = sourceMap.get(base);
   if (byBase) return { name: byBase.name, detail, sourceId: byBase.id };
   const doc = /^doc:\/\/(src_[a-zA-Z0-9_-]+)/.exec(base);

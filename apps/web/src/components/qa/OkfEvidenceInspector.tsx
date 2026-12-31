@@ -17,22 +17,22 @@ import * as H from "./qa-helpers";
 export type InspectorTab = "source" | "claims" | "trace";
 const EV: ReadonlyArray<[string, string]> = [
   [
-    "cursor-pointer rounded-md bg-[#EBF2FF] px-2 py-0.5 font-mono text-[11px] text-[#1B5FD6] transition-colors hover:bg-[#DCE9FF]",
-    "break-all rounded-md bg-[#F5F7FA] px-2 py-0.5 font-mono text-[11px] text-[#374151]",
+    "cursor-pointer rounded-md bg-[#EBF2FF] px-2 py-0.5 font-mono text-xs text-[#1B5FD6] transition-colors hover:bg-[#DCE9FF]",
+    "break-all rounded-md bg-[#F5F7FA] px-2 py-0.5 font-mono text-xs text-[#374151]",
   ],
   [
-    "cursor-pointer rounded bg-[#EBF2FF] px-1.5 py-0.5 font-mono text-[11px] text-[#1B5FD6] transition-colors hover:bg-[#DCE9FF]",
-    "break-all rounded bg-[#F5F7FA] px-1.5 py-0.5 font-mono text-[11px] text-[#4B5563]",
+    "cursor-pointer rounded bg-[#EBF2FF] px-1.5 py-0.5 font-mono text-xs text-[#1B5FD6] transition-colors hover:bg-[#DCE9FF]",
+    "break-all rounded bg-[#F5F7FA] px-1.5 py-0.5 font-mono text-xs text-[#4B5563]",
   ],
   [
-    "cursor-pointer font-mono text-[11px] text-[#1B5FD6] hover:underline",
-    "break-all font-mono text-[11px] text-[#374151]",
+    "cursor-pointer font-mono text-xs text-[#1B5FD6] hover:underline",
+    "break-all font-mono text-xs text-[#374151]",
   ],
 ];
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("zh-CN");
 const SKELS = ["h-4 w-2/3", "h-3 w-full", "h-3 w-5/6", "h-24 w-full"];
-const SUB = "mb-2 text-[11.5px] font-medium text-[#6B7280]";
-const EMPTY = "py-6 text-center text-xs text-[#9CA3AF]";
+const SUB = "mb-2 text-xs font-medium text-[#6B7280]";
+const EMPTY = "py-6 text-center text-xs text-[#647187]";
 
 export function OkfEvidenceInspector(p: {
   config: T.ApiConfig;
@@ -67,7 +67,7 @@ export function OkfEvidenceInspector(p: {
     if (!cit || !kbId)
       return setSt({ loading: false, error: null, data: null });
     const ac = new AbortController();
-    setSt((s) => ({ ...s, loading: true, error: null }));
+    setSt({ loading: true, error: null, data: null });
     readKbSections(p.config, {
       kbId,
       page: cit.page,
@@ -121,8 +121,8 @@ export function OkfEvidenceInspector(p: {
   const metaRows = m
     ? [
         [
-          "推理模式",
-          m.mode === "claude-agent-sdk" ? "Claude Agent" : "快速检索综合",
+          "回答方式",
+          m.mode === "claude-agent-sdk" ? "Claude Agent" : "原文摘录",
           "text-xs font-medium text-[#0F0F10]",
         ],
         [
@@ -138,16 +138,22 @@ export function OkfEvidenceInspector(p: {
         m.traceId && [
           "Trace ID",
           m.traceId,
-          "truncate font-mono text-[11px] tabular-nums text-[#4B5563]",
+          "truncate font-mono text-xs tabular-nums text-[#4B5563]",
         ],
       ].filter((r): r is [string, string, string] => Boolean(r))
     : [];
 
-  const prov = st.data?.provenance;
+  const prov =
+    st.data?.page === cit?.page && st.data?.kbId === kbId
+      ? st.data?.provenance
+      : undefined;
+  const isFaq = cit?.page.startsWith("faq/");
+  const doc = isFaq ? prov?.sources[0]?.resource : cit?.page;
+  const canOpen = kbId && doc && doc.toLowerCase().endsWith(".md");
   const tabs: ReadonlyArray<[InspectorTab, string, number]> = [
     ["source", "原文", 0],
-    ["claims", "Claims", prov?.claims.length ?? 0],
-    ["trace", "轨迹", p.toolHits.length],
+    ["claims", "依据", prov?.claims.length ?? 0],
+    ["trace", "检索记录", p.toolHits.length],
   ];
   const step = (d: number) => () => p.onSelectIndex((idx + d + len) % len);
 
@@ -157,7 +163,7 @@ export function OkfEvidenceInspector(p: {
         <div className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-[#F1F2F4] pb-4">
           {metaRows.map(([l, v, c]) => (
             <div key={l}>
-              <div className="text-[11px] text-[#9CA3AF]">{l}</div>
+              <div className="text-xs text-[#647187]">{l}</div>
               <div className={`mt-0.5 ${c}`}>{v}</div>
             </div>
           ))}
@@ -169,35 +175,50 @@ export function OkfEvidenceInspector(p: {
           <div className={EMPTY}>当前回答暂无结构化检索命中记录。</div>
         ) : (
           <div className="divide-y divide-[#F1F2F4]">
-            {p.toolHits.map((h, i) => (
-              <button
-                key={`${h.kbId}:${h.page}:${h.section ?? ""}:${i}`}
-                type="button"
-                onClick={() => p.onOpenInWiki(h.kbId, h.page, h.section)}
-                className="flex w-full cursor-pointer flex-col gap-1 py-2.5 text-left transition-colors hover:bg-[#FAFAFB]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[13px] font-medium text-[#0F0F10]">
-                    <span className="mr-1.5 font-mono text-[11px] text-[#9CA3AF]">
-                      #{i + 1}
+            {p.toolHits.map((h, i) => {
+              const open = H.hitAction(
+                h,
+                p.citations,
+                p.onOpenInWiki,
+                (index) => {
+                  p.onSelectIndex(index);
+                  setTab("source");
+                },
+              );
+              return (
+                <button
+                  key={`${h.kbId}:${h.page}:${h.section ?? ""}:${i}`}
+                  type="button"
+                  disabled={!open}
+                  onClick={open}
+                  className="flex w-full flex-col gap-1 py-2.5 text-left transition-colors enabled:cursor-pointer enabled:hover:bg-[#FAFAFB]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[13px] font-medium text-[#0F0F10]">
+                      <span className="mr-1.5 font-mono text-xs text-[#647187]">
+                        #{i + 1}
+                      </span>
+                      {h.title || h.page}
                     </span>
-                    {h.title || h.page}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[#1B5FD6]">
-                    {h.score.toFixed(2)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 text-[11.5px] text-[#6B7280]">
-                  {h.kbName && (
-                    <span className="truncate text-[#4B5563]">{h.kbName}</span>
-                  )}
-                  <span className="truncate font-mono text-[11px] text-[#9CA3AF]">
-                    {h.page}
-                    {h.section ? `#${h.section}` : ""}
-                  </span>
-                </div>
-              </button>
-            ))}
+                    <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-[#1B5FD6]">
+                      {h.score.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs text-[#6B7280]">
+                    {h.kbName && (
+                      <span className="truncate text-[#4B5563]">
+                        {h.kbName}
+                      </span>
+                    )}
+                    <span className="truncate font-mono text-xs text-[#647187]">
+                      {h.page.startsWith("faq/")
+                        ? "标准问答"
+                        : h.page + (h.section ? `#${h.section}` : "")}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -206,10 +227,10 @@ export function OkfEvidenceInspector(p: {
 
   const sourceBody = cit && (
     <div className="flex flex-col gap-4">
-      {!!cit.sources?.length && (
+      {!isFaq && !!cit.sources?.length && (
         <div className="flex flex-col gap-1.5 border-b border-[#F1F2F4] pb-3.5">
-          <div className="text-[11px] font-medium text-[#9CA3AF]">
-            {p.profile === "code" ? "代码与仓库定位" : "原始证据 URI"}
+          <div className="text-xs font-medium text-[#647187]">
+            {p.profile === "code" ? "代码与仓库定位" : "来源地址"}
           </div>
           <div className="flex flex-wrap gap-1.5">
             {cit.sources.map((s) => evNode(s, s, 0))}
@@ -220,17 +241,19 @@ export function OkfEvidenceInspector(p: {
         <div className="divide-y divide-[#F1F2F4]">
           {st.data.sections.map((sec) => (
             <div key={sec.section} className="py-3.5 first:pt-0 last:pb-0">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[13.5px] font-semibold text-[#0F0F10]">
-                  {sec.heading ?? sec.section}
-                </span>
-                <code
-                  className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${cit.section && sec.section === cit.section ? "bg-[#EBF2FF] text-[#1B5FD6]" : "bg-[#F5F7FA] text-[#6B7280]"}`}
-                >
-                  #{sec.section}
-                </code>
-              </div>
-              <div className="text-[13.5px] leading-[1.7] text-[#1A1B1E]">
+              {!isFaq && (
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[#0F0F10]">
+                    {sec.heading ?? sec.section}
+                  </span>
+                  <code
+                    className={`rounded px-1.5 py-0.5 font-mono text-xs ${cit.section && sec.section === cit.section ? "bg-[#EBF2FF] text-[#1B5FD6]" : "bg-[#F5F7FA] text-[#6B7280]"}`}
+                  >
+                    #{sec.section}
+                  </code>
+                </div>
+              )}
+              <div className="text-sm leading-[1.7] text-[#1A1B1E]">
                 <MessageResponse mode="static" linkSafety={{ enabled: false }}>
                   {sec.content}
                 </MessageResponse>
@@ -239,7 +262,7 @@ export function OkfEvidenceInspector(p: {
           ))}
         </div>
       ) : cit.excerpt ? (
-        <div className="text-[13.5px] leading-[1.7] text-[#374151]">
+        <div className="text-sm leading-[1.7] text-[#374151]">
           {cit.excerpt}
         </div>
       ) : null}
@@ -249,19 +272,25 @@ export function OkfEvidenceInspector(p: {
   const claimsBody = cit && (
     <div className="flex flex-col gap-4">
       {!prov?.claims.length ? (
-        <div className={EMPTY}>该页面暂未关联 Grounded Claims。</div>
+        <div className={EMPTY}>
+          {isFaq
+            ? canOpen
+              ? "请打开关联文档核对原文与依据。"
+              : "这条标准问答未关联文档。"
+            : "这篇文档还没有关联核验依据。"}
+        </div>
       ) : (
         <div className="divide-y divide-[#F1F2F4]">
           {prov.claims.map((cl) => (
             <div key={cl.id} className="py-3 first:pt-0 last:pb-0">
               <div className="mb-1.5 flex items-center justify-between gap-2">
-                <code className="font-mono text-[11px] text-[#6B7280]">
+                <code className="font-mono text-xs text-[#6B7280]">
                   {cl.id}
                 </code>
                 <TrustDot
                   status={cit.trustStatus}
                   withLabel
-                  className="text-[11px] text-[#6B7280]"
+                  className="text-xs text-[#6B7280]"
                 />
               </div>
               {cl.statement && (
@@ -312,7 +341,7 @@ export function OkfEvidenceInspector(p: {
             <SC.SegmentedControlItem key={v} value={v} className="px-2 py-0.5">
               {l}
               {n > 0 && (
-                <span className="font-mono text-[10.5px] tabular-nums text-[#6B7280]">
+                <span className="font-mono text-xs tabular-nums text-[#6B7280]">
                   {n}
                 </span>
               )}
@@ -330,7 +359,7 @@ export function OkfEvidenceInspector(p: {
                 "size-6",
                 len <= 1,
               )}
-              <span className="min-w-[28px] text-center font-mono text-[11px] tabular-nums text-[#4B5563]">
+              <span className="min-w-[28px] text-center font-mono text-xs tabular-nums text-[#4B5563]">
                 {idx + 1}/{len}
               </span>
               {iconBtn(
@@ -351,9 +380,8 @@ export function OkfEvidenceInspector(p: {
         {tab === "trace" ? (
           traceBody
         ) : !cit ? (
-          <div className="px-6 py-12 text-center text-xs leading-relaxed text-[#9CA3AF]">
-            点击回答中的上标引用（如 [1]）或底部引用来源，即可在此核验完整 OKF
-            章节、Grounded Claims 与原始资料。
+          <div className="px-6 py-12 text-center text-xs leading-relaxed text-[#647187]">
+            选择回答中的引用编号或下方的来源，查看对应章节、核验依据和原始资料。
           </div>
         ) : (
           <div className="flex flex-col">
@@ -362,7 +390,7 @@ export function OkfEvidenceInspector(p: {
                 [
                   <span
                     key="i"
-                    className="font-mono text-[11.5px] font-semibold tabular-nums text-[#1B5FD6]"
+                    className="font-mono text-xs font-semibold tabular-nums text-[#1B5FD6]"
                   >
                     [{cit.index ?? idx + 1}]
                   </span>,
@@ -376,42 +404,68 @@ export function OkfEvidenceInspector(p: {
                       {cit.kbName ?? kbId ?? "知识库"}
                     </span>
                   </span>,
+                  isFaq && "标准问答",
                   <TrustDot key="t" status={cit.trustStatus} withLabel />,
                 ],
-                "flex flex-wrap items-center gap-1.5 text-[12px] text-[#6B7280]",
+                "flex flex-wrap items-center gap-1.5 text-xs text-[#6B7280]",
               )}
               <div>
                 <h3 className="m-0 text-[15px] font-semibold leading-snug tracking-[-0.01em] text-[#0F0F10]">
                   {cit.title ?? cit.page}
                 </h3>
-                <div className="mt-1 break-all font-mono text-[11.5px] text-[#6B7280]">
-                  {cit.page}
-                  {cit.section ? `#${cit.section}` : ""}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
-                  {cit.verifiedAt && (
-                    <span className="inline-flex items-center gap-1 text-[#007A33]">
-                      <I.ShieldCheck size={11} aria-hidden />
-                      核验于 {fmtDate(cit.verifiedAt)}
-                    </span>
-                  )}
-                  {cit.generatedAt && (
-                    <span>编译于 {fmtDate(cit.generatedAt)}</span>
-                  )}
-                </div>
-                {kbId && (
-                  <button
-                    type="button"
-                    onClick={() => p.onOpenInWiki(kbId, cit.page, cit.section)}
-                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[#1B5FD6] transition-colors hover:text-[#256FE8]"
-                  >
-                    在 Wiki 中打开
-                    <I.ArrowUpRight size={12} aria-hidden />
-                  </button>
+                {!isFaq && (
+                  <div className="mt-1 break-all font-mono text-xs text-[#6B7280]">
+                    {cit.page}
+                    {cit.section ? `#${cit.section}` : ""}
+                  </div>
                 )}
               </div>
+              {(cit.verifiedAt || cit.generatedAt || canOpen) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs tabular-nums text-[#647187]">
+                    {isFaq && doc && (
+                      <span
+                        title={doc}
+                        className="inline-flex min-w-0 items-center gap-1"
+                      >
+                        <I.FileText
+                          size={13}
+                          className="shrink-0"
+                          aria-hidden
+                        />
+                        <span className="truncate">
+                          {doc.split("/").at(-1)?.replace(/\.md$/iu, "")}
+                        </span>
+                      </span>
+                    )}
+                    {cit.verifiedAt && (
+                      <span className="inline-flex items-center gap-1 text-[#007A33]">
+                        <I.ShieldCheck size={11} aria-hidden />
+                        核验于 {fmtDate(cit.verifiedAt)}
+                      </span>
+                    )}
+                    {cit.generatedAt && (
+                      <span>编译于 {fmtDate(cit.generatedAt)}</span>
+                    )}
+                  </div>
+                  {canOpen && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        p.onOpenInWiki(
+                          kbId,
+                          doc,
+                          isFaq ? undefined : cit.section,
+                        )
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[#1B5FD6] transition-colors hover:text-[#256FE8]"
+                    >
+                      在文档中打开
+                      <I.ArrowUpRight size={12} aria-hidden />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             <div className="px-5 py-4">
               {st.loading && (

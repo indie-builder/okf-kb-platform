@@ -6,12 +6,14 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
+  getChatSession,
   createKbFaqFromFeedback,
   listKbFeedback,
   updateKbFeedback,
 } from "@/api";
+import { MessageResponse } from "@/components/ai-elements/message";
 import { Badge } from "@/components/ui/badge";
 import type {
   ApiConfig,
@@ -22,7 +24,7 @@ import type {
 import { formatRelativeTime, normalizeWikiPath } from "@/utils/markdown";
 import * as Q from "./QualitySectionShell";
 
-type FeedbackFilter = "pending" | ChatGovernanceStatus | "all";
+type FeedbackFilter = "pending" | ChatGovernanceStatus | "all" | "selected";
 const TAGS: Record<ChatFeedbackTag, string> = {
   content_stale: "内容已过期",
   citation_inaccurate: "引用不准",
@@ -36,7 +38,7 @@ const STATUS: Record<
   [string, "warning" | "accent" | "success", string]
 > = {
   open: ["待处理", "warning", "已重新打开该反馈工单"],
-  triaged: ["已分诊", "accent", "已标记为分诊中"],
+  triaged: ["处理中", "accent", "已标记为分诊中"],
   resolved: ["已解决", "success", "已标记为已解决"],
 };
 const CONV_F: Q.FieldSpec[] = [
@@ -48,7 +50,6 @@ const CONV_F: Q.FieldSpec[] = [
   ["a", "标准答案", "填写准确、可直接复用的标准答案...", "r5 req"],
   ["src", "关联 OKF 文档路径（可选）", "例如：architecture/auth.md", "mono"],
 ];
-const EMPTY: ChatFeedback[] = [];
 const DOC_CLS =
   "rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs text-blue-600 hover:border-blue-300 hover:bg-blue-50/50";
 
@@ -63,7 +64,6 @@ interface KbFeedbackQueueProps {
   highlightFeedbackId?: string | null;
   onTriggerCompile: () => void;
   onNavigateWiki: (pagePath: string, openProvenance?: boolean) => void;
-  onOpenCountChange?: (count: number) => void;
   onFeedbackUpdated?: () => void;
   onFaqCreated?: () => void;
   onNotify: Q.NotifyFn;
@@ -71,85 +71,71 @@ interface KbFeedbackQueueProps {
 
 export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
   const { config, kbId, canGovern, onNotify } = p;
-  const [filter, setFilter] = useState<FeedbackFilter>("pending");
+  const [filter, setFilter] = useState<FeedbackFilter>(
+    p.highlightFeedbackId ? "selected" : "pending",
+  );
   const [busyId, runBusy] = Q.useBusy(onNotify);
   const [conv, setConv] = useState<ChatFeedback | null>(null);
-  const rowRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
-  const scrolledRef = useRef<string | null>(null);
-  const openCb = useRef(p.onOpenCountChange);
-  openCb.current = p.onOpenCountChange;
-
-  const syncOpen = (list: ChatFeedback[]) =>
-    openCb.current?.(
-      list.filter((i) => i.governanceStatus !== "resolved").length,
-    );
-  useEffect(() => {
-    if (!canGovern) openCb.current?.(0);
-  }, [canGovern, p.refreshSignal]);
-
-  const [items, setItems, loading] = Q.useLoad(
+  const [original, setOriginal] = useState<{
+    id: string;
+    question: string;
+    answer: string;
+  } | null>(null);
+  const queue = Q.useQueue(
     p,
-    EMPTY,
-    async () => {
-      const r = await listKbFeedback(config, kbId, {
+    "问答反馈",
+    filter,
+    (opts) =>
+      listKbFeedback(config, kbId, {
+        ...opts,
         rating: "down",
-        pageSize: 100,
-      });
-      syncOpen(r.feedback);
-      return r.feedback;
-    },
-    "加载问答反馈工单失败",
-    canGovern,
+        status: filter === "all" || filter === "selected" ? undefined : filter,
+        feedbackId:
+          filter === "selected"
+            ? (p.highlightFeedbackId ?? undefined)
+            : undefined,
+      }),
+    filter === "pending"
+      ? "暂无待处理反馈"
+      : filter === "resolved"
+        ? "暂无已解决反馈"
+        : "暂无问答反馈",
   );
-
-  useEffect(() => {
-    const id = p.highlightFeedbackId;
-    const t = id ? items.find((i) => i.id === id) : null;
-    if (!id || !t) return;
-    if (
-      (filter === "pending" && t.governanceStatus === "resolved") ||
-      (filter !== "all" &&
-        filter !== "pending" &&
-        t.governanceStatus !== filter)
-    )
-      return setFilter("all");
-    if (scrolledRef.current === id) return;
-    const el = rowRefs.current.get(id);
-    if (el) {
-      scrolledRef.current = id;
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
+  const inspect = (item: ChatFeedback, convert = false) => {
+    if (original?.id === item.id) {
+      if (convert) setConv(item);
+      else setOriginal(null);
+      return;
     }
-  }, [p.highlightFeedbackId, items, filter]);
-
-  const resolvedCount = items.filter(
-    (i) => i.governanceStatus === "resolved",
-  ).length;
-  const pendingCount = items.length - resolvedCount;
-  const visible = items.filter((i) =>
-    filter === "all"
-      ? true
-      : filter === "pending"
-        ? i.governanceStatus !== "resolved"
-        : i.governanceStatus === filter,
-  );
-  const patch = (id: string, next: ChatFeedback) =>
-    setItems((prev) => {
-      const list = prev.map((e) => (e.id === id ? next : e));
-      syncOpen(list);
-      return list;
-    });
-
+    void runBusy(
+      item.id,
+      async () => {
+        const { messages } = await getChatSession(config, item.sessionId);
+        const idx = messages.findIndex((m) => m.id === item.messageId);
+        const answer = messages[idx];
+        if (!answer) throw new Error("未找到原问答。");
+        const question =
+          messages.find((m) => m.id === answer.parentMessageId) ??
+          messages.slice(0, idx).findLast((m) => m.role === "user");
+        setOriginal({
+          id: item.id,
+          question: question?.plainText ?? "",
+          answer: answer.plainText,
+        });
+        if (convert) setConv(item);
+      },
+      "暂时无法读取原问答",
+    );
+  };
   const setStatus = (item: ChatFeedback, next: ChatGovernanceStatus) =>
     canGovern &&
     void runBusy(
       item.id,
       async () => {
-        patch(
-          item.id,
-          await updateKbFeedback(config, kbId, item.id, {
-            governanceStatus: next,
-          }),
-        );
+        await updateKbFeedback(config, kbId, item.id, {
+          governanceStatus: next,
+        });
+        queue.refresh();
         p.onFeedbackUpdated?.();
         onNotify(STATUS[next][2], "success");
       },
@@ -164,14 +150,14 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
     void runBusy(
       "conv",
       async () => {
-        const r = await createKbFaqFromFeedback(config, kbId, {
+        await createKbFaqFromFeedback(config, kbId, {
           feedbackId: t.id,
           ...(q ? { question: q } : {}),
           answer: v.a.trim(),
           ...(sp ? { sourcePage: sp } : {}),
           resolveFeedback: true,
         });
-        patch(t.id, r.feedback ?? { ...t, governanceStatus: "resolved" });
+        queue.refresh();
         setConv(null);
         p.onFeedbackUpdated?.();
         p.onFaqCreated?.();
@@ -198,27 +184,30 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
     const b = Q.btn;
     const btns = (
       <>
-        {doc && b("去文档修订", navDoc, ExternalLink)}
+        {b(
+          original?.id === item.id ? "收起问答" : "查看原问答",
+          () => inspect(item),
+          undefined,
+          busy,
+        )}
+        {doc && b("核对文档", navDoc, ExternalLink)}
         {p.canCompile &&
           !res &&
           b("增量重编", p.onTriggerCompile, Play, p.compileBusy)}
         {item.governanceStatus === "open" &&
-          b("标记分诊", st("triaged"), Flag, busy)}
-        {!res && b("转为 FAQ", () => setConv(item), BookPlus, busy, "muted")}
+          b("开始处理", st("triaged"), Flag, busy)}
+        {!res &&
+          b("转为 FAQ", () => inspect(item, true), BookPlus, busy, "muted")}
         {!res && b("标记已解决", st("resolved"), CheckCircle2, busy, "muted")}
         {res && b("重新打开", st("open"), RotateCcw, busy, "ghost")}
       </>
     );
     return (
-      <div
-        key={item.id}
-        ref={(n) => void rowRefs.current.set(item.id, n)}
-        className={`${Q.CLS.row} ${hi}`}
-      >
+      <div key={item.id} className={`${Q.CLS.row} ${hi}`}>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
             {res ? (
-              Q.dot("bg-emerald-500", statusLabel, "text-slate-600")
+              Q.dot("bg-emerald-500", statusLabel, "text-emerald-700")
             ) : (
               <Badge variant={statusVariant}>{statusLabel}</Badge>
             )}
@@ -227,7 +216,7 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
                 key={t ?? "d"}
                 className={`inline-flex rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs ${t ? "font-medium text-slate-700" : "text-slate-500"}`}
               >
-                {t ? (TAGS[t] ?? t) : "问答点踩"}
+                {t ? (TAGS[t] ?? t) : "回答有误"}
               </span>
             ))}
             <span className={`${Q.CLS.mono} text-slate-400`}>
@@ -243,14 +232,23 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
           >
             {item.comment || "用户未填写额外备注"}
           </p>
+          {original?.id === item.id && (
+            <div className="mt-1 max-h-64 overflow-auto rounded-md bg-[#F5F8FB] p-3 text-[13px] leading-relaxed wrap-anywhere">
+              <h3 className="mb-2 font-medium whitespace-pre-wrap">
+                {original.question || "原提问不可用"}
+              </h3>
+              <MessageResponse
+                mode="static"
+                className="h-auto space-y-2 text-[#42546F] [&_h3]:text-sm"
+              >
+                {original.answer || "未保存回答正文"}
+              </MessageResponse>
+            </div>
+          )}
           {doc && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-slate-500">关联文档：</span>
-              {Q.pageLink(
-                title !== doc ? `${title} (${doc})` : doc,
-                navDoc,
-                DOC_CLS,
-              )}
+              {Q.pageLink(title ?? doc, navDoc, DOC_CLS)}
             </div>
           )}
         </div>
@@ -262,37 +260,41 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
   };
 
   const convBusy = busyId === "conv";
-  const empty = !canGovern
-    ? "仅编辑者及以上角色可处理"
-    : filter === "pending"
-      ? "暂无待处理反馈"
-      : filter === "resolved"
-        ? "暂无已解决反馈"
-        : "暂无问答反馈";
-  const fOpts: Array<readonly [FeedbackFilter, string]> = [
-    ["pending", `待处理 (${pendingCount})`],
-    ["all", `全部 (${items.length})`],
-    ["resolved", `已解决 (${resolvedCount})`],
+  const filters: Array<readonly [FeedbackFilter, string]> = [
+    ["pending", "待处理"],
+    ["all", "全部状态"],
+    ["open", "未处理"],
+    ["triaged", "处理中"],
+    ["resolved", "已解决"],
   ];
+  if (p.highlightFeedbackId) filters.unshift(["selected", "指定反馈"]);
   const initConv = {
-    q: conv?.comment?.trim() ?? "",
+    q: conv?.id === original?.id ? (original?.question ?? "") : "",
     a: "",
     src: conv?.targetPage?.trim() ?? "",
   };
 
   return (
-    <Q.QualitySectionShell
-      title="问答反馈"
-      loading={canGovern && loading && items.length === 0}
-      collapsed={!canGovern || visible.length === 0}
-      empty={empty}
-      total={items.length}
-      summary={`${pendingCount} 条待处理 · 共 ${items.length} 条`}
-      filter={
-        canGovern ? [filter, setFilter, "按状态筛选问答反馈", fOpts] : undefined
-      }
-    >
-      <div className="divide-y divide-slate-200">{visible.map(renderItem)}</div>
+    <>
+      {queue.toolbar(
+        Q.filterSelect(
+          filter,
+          setFilter,
+          filters,
+          "按状态筛选问答反馈",
+          "h-9 w-28",
+        ),
+        null,
+        () => {
+          queue.refresh();
+          p.onFeedbackUpdated?.();
+        },
+      )}
+      {queue.state || (
+        <div className="divide-y divide-slate-200">
+          {queue.data?.feedback.map(renderItem)}
+        </div>
+      )}
       <Q.Modal
         open={conv !== null}
         onClose={() => setConv(null)}
@@ -313,12 +315,12 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
             )}
             {conv.tags.length > 0 && (
               <div className="mt-1 text-slate-500">
-                标签：{conv.tags.map((t) => TAGS[t] ?? t).join(" · ")}
+                标签 · {conv.tags.map((t) => TAGS[t] ?? t).join(" · ")}
               </div>
             )}
           </div>
         )}
       </Q.Modal>
-    </Q.QualitySectionShell>
+    </>
   );
 }

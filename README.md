@@ -1,11 +1,15 @@
 # OKF Knowledge Base Platform
 
-Multi-tenant enterprise Knowledge Base & Wiki platform built natively on **Bun 1.5.0**, **OKF v0.3** (Open Knowledge Format) Knowledge Compiler foundation, **Grounded Claims**, **Git-backed revision history**, zero-vector multi-field BM25 + 1-hop typed epistemic graph retrieval, and **`@anthropic-ai/claude-agent-sdk`** autonomous agents.
+OKF-KB is a multi-team knowledge platform. Each workspace contains its own members, credentials and knowledge bases. Connect Feishu, Lark, GitLab or GitHub, inspect stored source text, compile Git-backed OKF v0.3 documents, then search and read them from a local agent over MCP or with `okfkb`. The built-in reader and Q&A use the same scoped knowledge.
 
 ## Documentation
 
-- [System Architecture](docs/architecture.md) — package boundaries, Bun 1.5 native runtime (`Bun.serve`, **Drizzle ORM** via `drizzle-orm/bun-sqlite` & `drizzle-orm/bun-sql` over `Bun.SQL`, `Bun.RedisClient`, `Bun.S3Client`, `Bun.YAML`, multi-core `bun check`), pure zero-vector OKF v0.3 Knowledge Compiler architecture (multi-field BM25 + 1-hop epistemic graph, `<untrusted-snippet>` fencing, YAML security, 10-code linter, sanitized pattern federation), Grounded Claims drift loop, and API/Worker split topology.
-- [API, Remote MCP & CLI Reference](docs/api-and-mcp.md) — REST `/api/v1/*`, `/health/live`, `/health/ready`, `/openapi.json`, `/docs`, RBAC matrix, all 25 Remote MCP tools, and `okfkb` CLI usage.
+- [产品定位、工作区、角色与用户动线](PRODUCT.md)
+- [Google Knowledge Compiler 对照、已验证的往返结果与差距](docs/knowledge-compiler.md)
+- [System architecture](docs/architecture.md) covers PostgreSQL, Git, object storage, retrieval, and worker coordination.
+- [从旧 SQLite 库迁移到 PostgreSQL](docs/deployment.md#legacy-import)
+- [业务场景与任务评测](docs/business-scenarios.md) covers domain pages, compilation, version checks, the agent workflow and scored tasks.
+- [API, Remote MCP & CLI Reference](docs/api-and-mcp.md) — REST `/api/v1/*`, `/health/live`, `/health/ready`, `/openapi.json`, `/docs`, RBAC matrix, all 35 Remote MCP tools, and `okfkb` CLI usage.
 - [Deployment & Operations Guide](docs/deployment.md) — local Bun 1.5 mode, Docker Compose default & split production stack, migrations, backup/restore, and security checklist.
 
 ## Monorepo Layout
@@ -14,15 +18,15 @@ Multi-tenant enterprise Knowledge Base & Wiki platform built natively on **Bun 1
 okf-kb-platform/
 ├── packages/
 │   ├── shared/          # @okf-kb/shared — Zod v4 DTOs, audit/health/error envelopes, OKF v0.3 & MCP schemas
-│   ├── okf-core/        # @okf-kb/okf-core — OKF v0.3 frontmatter (Bun.YAML fast path + YAML security), provenance, Git storage, epistemic graph, sections, 10-code linter, pattern sanitizer, Claims
+│   ├── okf-core/        # @okf-kb/okf-core — OKF v0.3 frontmatter (Bun.YAML fast path + YAML security), provenance, Git storage, epistemic graph, sections, document linter, pattern sanitizer, Claims
 │   └── agent-runtime/   # @okf-kb/agent-runtime — @anthropic-ai/claude-agent-sdk Q&A & wiki compiler
 ├── apps/
-│   ├── server/          # @okf-kb/server — Bun 1.5 + Hono API, Drizzle ORM (bun-sqlite/bun-sql + drizzle-kit), Bun.RedisClient, Bun.S3Client, SQL migrations, audit logs, Remote MCP
+│   ├── server/          # @okf-kb/server — Bun 1.5 + Hono API, PostgreSQL via Bun.SQL and Drizzle schema tools, Bun.RedisClient, Bun.S3Client, SQL migrations, audit logs, Remote MCP
 │   ├── web/             # @okf-kb/web — React 19 + Vite console, knowledge graph, diff/rollback, Q&A, audit logs
 │   └── cli/             # @okf-kb/cli — okfkb CLI & bun compile standalone binary (push, compile, search, read, ask, pull, doctor, audit, mcp)
 ├── services/
 │   └── docreader/       # Python FastAPI + PyMuPDF document parser (PDF, DOCX, XLSX, PPTX, HTML, CSV, Markdown, OCR)
-├── docker/              # Non-root multi-stage Bun Dockerfiles, Nginx proxy, ParadeDB init SQL
+├── docker/              # Non-root multi-stage Bun Dockerfiles, Nginx proxy
 ├── docs/                # Architecture, API/MCP, and deployment guides
 ├── bunfig.toml          # Bun 1.5 workspace formatter, linter, and installer config
 ├── portless.json        # Named .localhost dev routing (okf-kb, api.okf-kb, docreader.okf-kb)
@@ -31,17 +35,22 @@ okf-kb-platform/
 
 ## Quickstart
 
-### Local Mode (Bun 1.5 + SQLite, Zero Docker)
+### Local development with PostgreSQL
 
-Prerequisites: **Bun 1.5.0+** and **Git** (optional: `uv` for Python docreader).
+Install Bun 1.5.0 or later and Git. Use an existing PostgreSQL database or start the bundled PostgreSQL 18 service. The API, worker and migration command require `DATABASE_URL`. Keep the same `DATA_DIR` and secrets when [moving an existing installation](docs/deployment.md#legacy-import).
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env.local
 bun install
-make check        # bun fmt --check + bun lint + bun check (multi-core typecheck) + build
-make migrate      # apply versioned SQLite migrations
-make dev          # start Bun API server (:3100) + Web UI (:5173)
+docker compose up -d --wait postgres
+make check
+make migrate
+make dev
 ```
+
+The API listens on `http://localhost:3100` and Vite serves the console on `http://localhost:5173`. Edit `.env.local` if your PostgreSQL address differs. The default relative data directory for the server resolves to `apps/server/data`.
+
+`make test-e2e` and `make bench` use `TEST_DATABASE_URL`. The test role needs `CREATEDB`. Each suite creates a temporary database and drops it after the run. The offline retrieval evaluation reads fixtures without a database.
 
 Optional local workflows:
 
@@ -59,26 +68,9 @@ make dev-portless
 okfkb login --server "$(portless get api.okf-kb)" --api-key okf_dev_local_key
 ```
 
-### Docker Compose (ParadeDB + Redis + Docreader + Bun 1.5 + Nginx)
+### Docker Compose
 
-Deploy a production-ready stack in 5 minutes:
-
-```bash
-cp .env.example .env
-
-# 1. Configure secrets & first-run admin bootstrap in .env:
-#    AUTH_REQUIRED=true
-#    API_KEY_SECRET=$(openssl rand -hex 32)
-#    DOCREADER_AUTH_TOKEN=$(openssl rand -hex 24)
-#    METRICS_TOKEN=$(openssl rand -hex 24)
-#    BOOTSTRAP_ADMIN_EMAIL=admin@company.com
-#    BOOTSTRAP_ADMIN_PASSWORD='ChangeMe-StrongPassword123!'
-#    ANTHROPIC_API_KEY=sk-ant-...
-
-# 2. Boot single-process stack OR production split API + Worker topology
-make up        # single-process server
-make up-prod   # split api + worker (docker-compose.prod.yml)
-```
+Compose runs PostgreSQL, Redis, Docreader, the API and Nginx. For a new local stack run `make up`. For a split API and worker, [configure production credentials](docs/deployment.md#3-production-split-api-and-worker) and run `make up-prod`. Compose uses `postgres:5432` on its internal network. Leave `DATABASE_URL` unset in the Compose environment unless the API and worker should use an external PostgreSQL server.
 
 | Service                                               | Default URL                     |
 | ----------------------------------------------------- | ------------------------------- |
@@ -97,6 +89,12 @@ okfkb login --server http://localhost:8080 --email admin@company.com
 okfkb kb create "Engineering Wiki" --mode hybrid --use
 okfkb push ./docs --compile
 okfkb search "authentication" --mode graph
+okfkb search "authentication" --trust current
+okfkb context "session rotation" --trust reviewed --json
+okfkb request list --status answered
+okfkb source list
+okfkb source read "$SOURCE_ID"
+okfkb mcp install codex --workspace "$WORKSPACE_ID" --kb "$KB_ID" --profile read --dry-run
 okfkb ask "How does session rotation work?"
 
 # Human verification, OKF v0.3 migration, sanitized pattern federation & backup/restore
@@ -112,12 +110,21 @@ okfkb kb import ./okf-backup --mode merge
 okfkb init --profile agent --ci github
 ```
 
-### Pure Zero-Vector OKF v0.3 Capabilities & Production Add-Ons
+### Daily use
 
-- **Zero-Vector Multi-Field BM25 + 1-Hop Epistemic Graph**: No external embedding APIs or vector databases required. Search combines bilingual `aliases`/title/heading/body BM25 + CJK trigram matching with 1-hop typed epistemic graph expansion (`SUPERSEDES` replacement promotion, `CONTRADICTS` `epistemicAlerts`, `viaEdges`, `graphBoost`, `trustTier`) and `<untrusted-snippet>` fencing for raw source fallback.
-- **Human Verification, OKF v0.3 Migration & Pattern Federation**: Stamp `human-reviewed` trust tiers with newest-first `log.md` entries (`verify`), upgrade bundles with RFC-3986 portable relative `.md` links (`migrate-v03`), and exchange DLP-checked, entity-anonymized, link-defanged patterns across KBs (`patterns/share` and `patterns/pull`).
-- **Prometheus Monitoring**: Scrape `GET /metrics` with `Authorization: Bearer $METRICS_TOKEN` (see [Deployment Guide](docs/deployment.md#5-prometheus-metrics--observability)).
-- **OKF Disaster Recovery**: Export via `okfkb pull <dir>` or `GET /api/v1/kbs/:kbId/export/okf` and restore with `okfkb kb import <bundleJsonOrDir> --mode replace` (see [Deployment Guide](docs/deployment.md#7-backup-restore--okf-disaster-recovery)).
+| Goal                      | Starting point                                                                                                                                                                                                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Find a policy             | Choose a workspace, search across libraries, and follow a result to its source. Choose `current` for active OKF documents or `reviewed` for current documents with a valid human review.                                                |
+| Keep a library up to date | Connect a remote source or upload a file. Check the saved original, compile and inspect the resulting OKF pages. Use workspace tasks to recover interrupted syncs, review drafts, renew expired pages and investigate changed evidence. |
+| Connect a local agent     | Use MCP or the CLI with the intended workspace or library. The console starts new credentials at read access. Test a query and confirm access with the credential used by the client.                                                   |
+| Fill a gap                | Submit a question from an empty search, `okfkb request submit "<question>"` or `kb_request_knowledge`. Maintainers can reply with a current page. Check replies with the original account or key.                                       |
+
+### OKF v0.3 capabilities and operations
+
+- **Retrieval** uses weighted PostgreSQL full-text search and exact matching. Optional ParadeDB adds BM25. Graph expansion uses one-hop relationships and highlights replacements and contradictions. The [Knowledge Compiler comparison](docs/knowledge-compiler.md) describes offline retrieval and format compatibility.
+- **Review** records a human check using `okfkb kb verify`. Use `--publish` to release a draft and `--stale-after` to schedule another check. An edit to the body requires another review.
+- **Monitoring** exposes `GET /metrics`. See [metrics and observability](docs/deployment.md#5-prometheus-metrics--observability) for token setup.
+- **Content transfer** uses `okfkb pull <dir>` and `okfkb kb import <dir> --mode merge`. To recover the full service, [back up PostgreSQL, the data directory and object storage](docs/deployment.md#7-backup-restore--okf-disaster-recovery).
 
 ## Common Makefile Workflows
 
@@ -126,5 +133,5 @@ Run `make help` to view all targets:
 - `make fmt` / `make fmt-check` / `make lint` / `make typecheck` / `make build` / `make check`
 - `make build-cli-bin` — compile standalone `dist/okfkb` executable with `bun compile`
 - `make migrate` — run versioned SQL migrations (`bun run db:migrate`)
-- `make test-e2e` — run end-to-end test suite (`bun test tests/e2e`)
+- `make test-e2e` — run unified end-to-end test suite (`system` + `web`)
 - `make up` / `make up-prod` / `make down` / `make logs` / `make clean`

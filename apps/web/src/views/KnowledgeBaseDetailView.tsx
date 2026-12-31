@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "@/lib/unsaved";
 import * as L from "lucide-react";
 import {
   type ChangeEvent,
@@ -27,7 +28,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { usePermissions } from "@/lib/auth-context";
-import type { KbSubView, WikiMode } from "@/lib/router";
+import {
+  KB_VIEW_LABELS,
+  type KbSubView,
+  type SearchOptions,
+} from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
 
@@ -40,14 +45,22 @@ const CrossKbChatView = lv(
   () => import("@/views/CrossKbChatView"),
   "CrossKbChatView",
 );
+const ScenariosView = lv(
+  () => import("@/views/ScenariosView"),
+  "ScenariosView",
+);
 const GraphView = lv(() => import("@/views/GraphView"), "GraphView");
-const KbIntegrationsView = lv(
-  () => import("@/views/KbIntegrationsView"),
-  "KbIntegrationsView",
+const KnowledgeRequestsView = lv(
+  () => import("@/views/KnowledgeRequestsView"),
+  "KnowledgeRequestsView",
 );
 const KbSearchLabView = lv(
   () => import("@/views/KbSearchLabView"),
   "KbSearchLabView",
+);
+const ExternalSyncPanel = lv(
+  () => import("@/components/ExternalSyncPanel"),
+  "ExternalSyncPanel",
 );
 const SourcesJobsView = lv(
   () => import("@/views/SourcesJobsView"),
@@ -66,11 +79,6 @@ const LANG_ITEMS = itemsOf(
   "zh-CN:简体中文|zh-TW:繁體中文|en:English|ja:日本語|ko:한국어",
 );
 const QA_MODES = itemsOf("auto:自动|code:代码研发|docs:文档业务");
-const WIKI_MODES = [
-  ["docs", L.BookOpen, "文档"],
-  ["search", L.Search, "检索"],
-  ["graph", L.Network, "图谱"],
-] as const;
 const MAX_PINNED = 12;
 
 const nonEmpty = (s: string) =>
@@ -114,16 +122,6 @@ function toQaConfig(d: KbDraft): T.KbQaConfig {
     defaultStrictCitation: d.defaultStrict,
     ...pick("customInstructions", d.customInstructions),
   };
-}
-
-function isImportFile(x: unknown): x is T.ImportOkfFile {
-  if (!x || typeof x !== "object") return false;
-  const r = x as { path?: unknown; content?: unknown };
-  return (
-    typeof r.path === "string" &&
-    typeof r.content === "string" &&
-    !!r.path.trim()
-  );
 }
 
 const SubViewFallback = () => (
@@ -195,32 +193,38 @@ interface KnowledgeBaseDetailViewProps {
   workspace: T.Workspace | null;
   kb: T.KnowledgeBase;
   kbs: T.KnowledgeBase[];
-  kbStats?: { pageCount: number; sourceCount: number };
-  activeView: KbSubView;
-  wikiMode: WikiMode;
+  activeView: Exclude<KbSubView, "integrations">;
   searchQuery?: string;
+  searchOptions?: SearchOptions;
   requestedPage?: string;
+  scenarioReview?: boolean;
+  onScenarioChange: (
+    path?: string,
+    query?: string,
+    review?: boolean,
+    replace?: boolean,
+  ) => void;
   requestedSection?: string;
   openProvenance?: boolean;
-  focusSync?: boolean;
+  connectionId?: string;
+  jobId?: string;
+  onOpenSources: (connectionId?: string) => void;
   highlightFeedbackId?: string | null;
   requestedSessionId?: string;
   immersive: boolean;
   onToggleImmersive: () => void;
-  onNavigateView: (view: KbSubView) => void;
-  onChangeWikiMode: (mode: WikiMode, query?: string) => void;
-  onSyncSearchQuery?: (query: string) => void;
+  onNavigateView: (view: KbSubView, targetId?: string) => void;
+  onSearchFullText: (query: string) => void;
+  onSyncSearchQuery: (query: string, options?: SearchOptions) => void;
   onSyncAskSession?: (sessionId?: string, replace?: boolean) => void;
   onExpandToCrossKbChat: (kbId: string) => void;
-  onOpenGovernanceApiKeys: () => void;
   onOpenWikiPage: (p: string, s?: string, prov?: boolean) => void;
   onOpenExternalWikiPage?: (kbId: string, p: string, s?: string) => void;
-  onNavigateQuality: (feedbackId?: string) => void;
-  onNavigateSources: (focusSync?: boolean) => void;
-  onOpenExternalKbQuality?: (kbId: string, feedbackId?: string) => void;
-  onOpenExternalKbSources?: (kbId: string) => void;
-  onSyncWikiPath?: (pagePath: string) => void;
-  onOpenFeedbackCountChange?: (count: number) => void;
+  onJumpToKbJobs: (kbId: string, feedbackId?: string) => void;
+  onJumpToKbSources: (kbId: string) => void;
+  onSyncWikiPath?: (pagePath: string, title?: string) => void;
+  myRequests?: boolean;
+  onRequestScope: (mine: boolean, open?: boolean) => void;
   onOpenProposalCountChange?: (count: number) => void;
   onKbUpdated: () => Promise<void>;
   onKbDeleted: () => Promise<void>;
@@ -234,7 +238,6 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     workspace,
     kb,
     activeView,
-    wikiMode,
     onNavigateView,
     onKbUpdated,
     onNotify,
@@ -251,22 +254,19 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     reindexing: false,
     reindexMsg: null as string | null,
     copiedId: false,
-    leaveView: null as KbSubView | null,
     createPath: null as string | null,
     importDraft: null as { filename: string; files: T.ImportOkfFile[] } | null,
     importMode: "merge" as T.ImportOkfBundleMode,
     importMsg: "",
     importing: false,
+    importResult: null as T.ImportOkfBundleResponse | null,
   });
   const setU = (p: Partial<typeof ui>) => setUi((s) => ({ ...s, ...p }));
   const patch = (p: Partial<KbDraft>) => setDraft((d) => ({ ...d, ...p }));
   const resetDraft = useCallback(() => setDraft(toDraft(kb)), [kb]);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const prevViewRef = useRef(activeView);
-  const prevKbRef = useRef(kb.id);
-  const bypassRef = useRef(false);
-
+  const directoryRef = useRef<HTMLInputElement | null>(null);
   const guard = useCallback(
     async (fn: () => Promise<void>, fb: string) => {
       try {
@@ -282,7 +282,6 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     setDraft(toDraft(kb));
     setUi((s) => ({
       ...s,
-      leaveView: null,
       createPath: null,
       reindexMsg: null,
     }));
@@ -299,36 +298,12 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
       draft.protectStablePages !== base.protectStablePages ||
       JSON.stringify(draftQa) !== JSON.stringify(toQaConfig(base)));
 
+  useUnsavedChanges(
+    activeView === "settings" && isDirty ? `「${kb.name}」的知识库设置` : null,
+  );
   useEffect(() => {
-    if (prevKbRef.current !== kb.id) {
-      prevKbRef.current = kb.id;
-      prevViewRef.current = activeView;
-      bypassRef.current = false;
-      return;
-    }
-    if (
-      prevViewRef.current === "settings" &&
-      activeView !== "settings" &&
-      isDirty &&
-      !bypassRef.current
-    ) {
-      setUi((s) => ({ ...s, leaveView: activeView }));
-      onNavigateView("settings");
-      return;
-    }
-    bypassRef.current = false;
-    prevViewRef.current = activeView;
-  }, [activeView, isDirty, kb.id, onNavigateView]);
-
-  useEffect(() => {
-    if (activeView !== "settings" || !isDirty) return undefined;
-    const h = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", h);
-    return () => window.removeEventListener("beforeunload", h);
-  }, [activeView, isDirty]);
+    if (activeView !== "settings") resetDraft();
+  }, [activeView, resetDraft]);
 
   const saveSettings = useCallback(async () => {
     if (!canUpdate || !draft.name.trim() || !isDirty || ui.saving) return;
@@ -394,28 +369,46 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     }, "导出知识包失败");
 
   const onImportFile = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const selection = Array.from(e.target.files ?? []);
     e.target.value = "";
-    if (!file) return;
+    if (!selection.length) return;
     void guard(async () => {
-      const parsed: unknown = JSON.parse(await file.text());
-      const raw =
-        parsed && typeof parsed === "object" && "files" in parsed
-          ? (parsed as { files?: unknown }).files
-          : null;
-      if (!Array.isArray(raw) || !raw.length)
-        return onNotify("备份文件格式无效：缺少非空 files 数组", "error");
-      const files = raw
-        .filter(isImportFile)
-        .map(({ path, content }) => ({ path, content }));
-      if (!files.length)
-        return onNotify("备份文件中未解析到有效文档条目", "error");
+      const [file] = selection;
+      const folder = file.webkitRelativePath.split("/")[0];
+      const bundle = folder
+        ? {
+            files: await Promise.all(
+              selection
+                .filter(
+                  (f) =>
+                    /\.md$/i.test(f.name) &&
+                    !f.webkitRelativePath.includes("/.") &&
+                    !f.webkitRelativePath.includes("/node_modules/"),
+                )
+                .map(async (f) => ({
+                  path: f.webkitRelativePath.slice(folder.length + 1),
+                  content: await f.text(),
+                })),
+            ),
+          }
+        : JSON.parse(await file.text());
+      const { ImportOkfBundleInputSchema } = await import("@okf-kb/shared/okf");
+      const result = ImportOkfBundleInputSchema.safeParse(bundle);
+      if (!result.success)
+        return onNotify(
+          "请检查知识包，需包含 1 至 2000 个有效的 Markdown 文件。",
+          "error",
+        );
       setU({
         importMode: "merge",
         importMsg: "",
-        importDraft: { filename: file.name, files },
+        importResult: null,
+        importDraft: {
+          filename: folder || file.name,
+          files: result.data.files,
+        },
       });
-    }, "解析 OKF 备份 JSON 失败");
+    }, "无法读取知识包，请检查文件格式");
   };
 
   const onConfirmImport = async (e: FormEvent) => {
@@ -428,15 +421,8 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         mode: ui.importMode,
         ...(ui.importMsg.trim() ? { commitMessage: ui.importMsg.trim() } : {}),
       });
-      setU({ importDraft: null, importMsg: "" });
+      setU({ importDraft: null, importMsg: "", importResult: res });
       await onKbUpdated();
-      props.onBadgesChanged();
-      onNotify(
-        res.removedFiles > 0
-          ? `已导入 ${res.importedFiles} 个文件，清理 ${res.removedFiles} 个旧文件（共 ${res.pageCount} 篇文档）`
-          : `已导入 ${res.importedFiles} 个文件（共 ${res.pageCount} 篇文档）`,
-        "success",
-      );
     }, "导入 OKF 备份失败");
     setU({ importing: false });
   };
@@ -467,53 +453,71 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
   );
   const shared = { config, kb, onNotify };
 
-  if (activeView === "wiki") {
-    const sw = (
-      <SC.SegmentedControl
-        aria-label="切换知识文档视图"
-        value={wikiMode}
-        onValueChange={(v) =>
-          (v === "docs" || v === "search" || v === "graph") &&
-          props.onChangeWikiMode(v)
-        }
-      >
-        {WIKI_MODES.map(([val, Icon, lbl]) => (
-          <SC.SegmentedControlItem key={val} value={val}>
-            <Icon size={12.5} aria-hidden />
-            {lbl}
-          </SC.SegmentedControlItem>
-        ))}
-      </SC.SegmentedControl>
+  if (activeView === "scenarios")
+    return wrap(
+      "scenarios",
+      "业务场景",
+      <ScenariosView
+        {...shared}
+        key={kb.id}
+        canWrite={canWrite}
+        page={props.requestedPage}
+        query={props.searchQuery ?? ""}
+        review={!!props.scenarioReview}
+        onChange={props.onScenarioChange}
+        onOpenPage={props.onOpenWikiPage}
+        onView={onNavigateView}
+        onUpdated={onKbUpdated}
+        onRequested={() => {
+          props.onBadgesChanged();
+          props.onRequestScope(true, true);
+        }}
+      />,
     );
-    if (wikiMode === "graph")
-      return wrap(
-        "graph",
-        "知识图谱",
-        <GraphView
-          key={kb.id}
-          {...shared}
-          modeSwitcher={sw}
-          onOpenInWiki={props.onOpenWikiPage}
-        />,
-      );
-    if (wikiMode === "search")
-      return wrap(
-        "search",
-        "知识检索",
-        <KbSearchLabView
-          key={kb.id}
-          config={config}
-          workspace={workspace}
-          kb={kb}
-          initialQuery={props.searchQuery}
-          modeSwitcher={sw}
-          onQueryExecuted={props.onSyncSearchQuery}
-          onOpenInWiki={props.onOpenWikiPage}
-        />,
-      );
+  if (activeView === "graph")
+    return wrap(
+      "graph",
+      "知识图谱",
+      <GraphView key={kb.id} {...shared} onOpenInWiki={props.onOpenWikiPage} />,
+    );
+  if (activeView === "requests")
+    return wrap(
+      "requests",
+      "知识需求",
+      <KnowledgeRequestsView
+        {...shared}
+        key={kb.id}
+        canReply={canWrite}
+        mine={props.myRequests}
+        onScopeChange={props.onRequestScope}
+        onOpenPage={props.onOpenWikiPage}
+        onChanged={props.onBadgesChanged}
+      />,
+    );
+  if (activeView === "search")
+    return wrap(
+      "search",
+      "知识检索",
+      <KbSearchLabView
+        key={kb.id}
+        config={config}
+        workspace={workspace}
+        kb={kb}
+        initialQuery={props.searchQuery}
+        options={props.searchOptions}
+        onNotify={onNotify}
+        onRequested={() => {
+          props.onBadgesChanged();
+          props.onRequestScope(true, true);
+        }}
+        onQueryExecuted={props.onSyncSearchQuery}
+        onOpenInWiki={props.onOpenWikiPage}
+      />,
+    );
+  if (activeView === "wiki")
     return wrap(
       "wiki",
-      "知识文档",
+      "OKF 文档",
       <WikiView
         key={kb.id}
         {...shared}
@@ -522,14 +526,14 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         initialCreatePath={ui.createPath}
         onInitialCreatePathConsumed={() => setU({ createPath: null })}
         openProvenance={props.openProvenance}
-        modeSwitcher={!props.immersive ? sw : undefined}
         immersive={props.immersive}
         onToggleImmersive={props.onToggleImmersive}
         onPathChange={props.onSyncWikiPath}
-        onSearchFullText={(q) => props.onChangeWikiMode("search", q)}
+        onSearchFullText={props.onSearchFullText}
+        onAddContent={onNavigateView}
+        onPagesChanged={onKbUpdated}
       />,
     );
-  }
 
   if (activeView === "ask")
     return wrap(
@@ -550,64 +554,242 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
             ? props.onOpenWikiPage(p, s)
             : props.onOpenExternalWikiPage?.(id, p, s)
         }
-        onJumpToKbJobs={(id, f) =>
-          id === kb.id
-            ? props.onNavigateQuality(f)
-            : props.onOpenExternalKbQuality?.(id, f)
-        }
-        onJumpToKbSources={(id) =>
-          id === kb.id
-            ? props.onNavigateSources()
-            : props.onOpenExternalKbSources?.(id)
-        }
+        onJumpToKbJobs={props.onJumpToKbJobs}
+        onJumpToKbSources={props.onJumpToKbSources}
         onNotify={onNotify}
       />,
     );
 
-  if (activeView === "sources" || activeView === "quality") {
-    const openProv = (p: string, prov?: boolean) =>
-      props.onOpenWikiPage(p, undefined, prov);
+  if (activeView === "sync")
+    return wrap(
+      "sync",
+      KB_VIEW_LABELS.sync,
+      <ExternalSyncPanel
+        key={props.connectionId ?? kb.id}
+        connectionId={props.connectionId}
+        onShowAll={() => onNavigateView("sync")}
+        {...shared}
+        onNavigateJobs={
+          hasPermission("compile:run")
+            ? (id) => onNavigateView("jobs", id)
+            : undefined
+        }
+        onOpenSources={props.onOpenSources}
+        onSyncCompleted={onKbUpdated}
+      />,
+    );
+
+  if (activeView !== "settings")
     return wrap(
       activeView,
-      activeView === "sources" ? "资料接入" : "更新与质量",
+      KB_VIEW_LABELS[activeView],
       <SourcesJobsView
-        key={kb.id}
+        key={props.connectionId ?? activeView}
         {...shared}
         kbs={props.kbs}
         section={activeView}
-        focusSync={activeView === "sources" ? props.focusSync : undefined}
-        highlightFeedbackId={
-          activeView === "quality" ? (props.highlightFeedbackId ?? null) : null
+        connectionId={props.connectionId}
+        jobId={props.jobId}
+        highlightFeedbackId={props.highlightFeedbackId}
+        onNavigateSection={onNavigateView}
+        onNavigateWiki={(path, prov) =>
+          props.onOpenWikiPage(path, undefined, prov)
         }
-        onNavigateSection={(n) =>
-          (n === "sources" || n === "quality") && onNavigateView(n)
-        }
-        onNavigateQuality={props.onNavigateQuality}
-        onOpenInWiki={openProv}
-        onNavigateWiki={openProv}
-        onCreatePageFromLint={(p) => {
-          setU({ createPath: p });
+        onCreatePageFromLint={(path) => {
+          setU({ createPath: path });
           onNavigateView("wiki");
-          props.onChangeWikiMode("docs");
         }}
         onKbUpdated={() => void onKbUpdated()}
         onBadgesChanged={props.onBadgesChanged}
-        onOpenFeedbackCountChange={props.onOpenFeedbackCountChange}
         onOpenProposalCountChange={props.onOpenProposalCountChange}
-      />,
-    );
-  }
-
-  if (activeView === "integrations")
-    return wrap(
-      "integrations",
-      "API 与 MCP",
-      <KbIntegrationsView
-        key={kb.id}
-        {...shared}
-        workspace={workspace}
-        onOpenApiKeys={props.onOpenGovernanceApiKeys}
-      />,
+      >
+        {activeView === "exchange" && (
+          <div className="border-b border-[#EAECEF] px-6 max-[860px]:px-4">
+            <Row
+              label="导入与导出"
+              description="导入 Knowledge Compiler 目录中的 Markdown 文件，或用 JSON 备份和恢复文档。不含附件与同步配置。"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void onExport()}
+                >
+                  <L.Download size={13} aria-hidden />
+                  导出 JSON
+                </Button>
+                {canWrite && (
+                  <>
+                    <input
+                      ref={directoryRef}
+                      type="file"
+                      multiple
+                      {...{ webkitdirectory: "" }}
+                      aria-label="选择 Knowledge Compiler 目录"
+                      className="hidden"
+                      onChange={onImportFile}
+                    />
+                    <Button
+                      size="sm"
+                      onClick={() => directoryRef.current?.click()}
+                    >
+                      <L.FolderOpen size={13} aria-hidden />
+                      导入目录
+                    </Button>
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      accept=".json,application/json"
+                      aria-label="选择 OKF 备份 JSON 文件"
+                      className="hidden"
+                      onChange={onImportFile}
+                    />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => fileRef.current?.click()}
+                    >
+                      <L.Upload size={13} aria-hidden />
+                      导入 JSON
+                    </Button>
+                  </>
+                )}
+              </div>
+            </Row>
+            {ui.importResult && (
+              <div
+                role="status"
+                className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-[#ECF7F3] px-3 py-2.5 text-[13px] text-[#17664A]"
+              >
+                <L.CircleCheck size={16} aria-hidden />
+                <div className="min-w-0 flex-1 basis-44">
+                  已导入 {ui.importResult.importedFiles} 个文件
+                  {ui.importResult.removedFiles > 0 &&
+                    `，移除 ${ui.importResult.removedFiles} 个旧文件`}
+                  <div className="mt-0.5 text-xs">
+                    导入后共 {ui.importResult.pageCount} 篇文档，
+                    {ui.importResult.sectionCount} 个章节
+                  </div>
+                </div>
+                {ui.importResult.pageCount > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onNavigateView("wiki")}
+                  >
+                    阅读文档
+                    <L.ArrowRight size={13} aria-hidden />
+                  </Button>
+                )}
+              </div>
+            )}
+            <Dlg.Dialog
+              open={ui.importDraft !== null}
+              onOpenChange={(o) =>
+                !o &&
+                !ui.importing &&
+                setU({ importDraft: null, importMsg: "" })
+              }
+            >
+              <Dlg.DialogBackdrop />
+              <Dlg.DialogContent className="max-w-md">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-col gap-1 break-all">
+                    <Dlg.DialogTitle>导入知识包</Dlg.DialogTitle>
+                    <Dlg.DialogDescription>
+                      {ui.importDraft?.filename ?? ""} · 共{" "}
+                      {ui.importDraft?.files.length ?? 0} 个文件
+                    </Dlg.DialogDescription>
+                  </div>
+                  <Dlg.DialogClose
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="关闭导入备份弹窗"
+                        className="text-[#6B7280] hover:text-[#0F0F10]"
+                      />
+                    }
+                  >
+                    <L.X size={15} aria-hidden />
+                  </Dlg.DialogClose>
+                </div>
+                <form
+                  className="flex flex-col gap-3.5"
+                  onSubmit={onConfirmImport}
+                >
+                  <Field name="importMode">
+                    <FieldLabel>导入模式</FieldLabel>
+                    <SC.SegmentedControl
+                      aria-label="选择 OKF 导入模式"
+                      value={ui.importMode}
+                      onValueChange={(v) =>
+                        (v === "merge" || v === "replace") &&
+                        setU({ importMode: v })
+                      }
+                    >
+                      <SC.SegmentedControlItem value="merge">
+                        合并导入
+                      </SC.SegmentedControlItem>
+                      <SC.SegmentedControlItem value="replace">
+                        覆盖替换
+                      </SC.SegmentedControlItem>
+                    </SC.SegmentedControl>
+                  </Field>
+                  <p className="m-0 text-[12px] leading-relaxed text-[#6B7280]">
+                    {ui.importMode === "merge"
+                      ? "同路径文件将被更新，包括目录和日志。保留其他文件。"
+                      : "更新同路径文件并删除包中未包含的旧文档。未包含的原始资料和目录会保留。"}
+                  </p>
+                  <Field name="importCommitMessage">
+                    <FieldLabel>提交说明（可选）</FieldLabel>
+                    <Input
+                      value={ui.importMsg}
+                      disabled={ui.importing}
+                      onValueChange={(importMsg) => setU({ importMsg })}
+                      placeholder="留空则自动记录导入文件数量"
+                    />
+                  </Field>
+                  <div className="mt-1 flex justify-end gap-2">
+                    <Dlg.DialogClose
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={ui.importing}
+                        />
+                      }
+                    >
+                      取消
+                    </Dlg.DialogClose>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant={
+                        ui.importMode === "replace" ? "destructive" : "default"
+                      }
+                      disabled={ui.importing}
+                    >
+                      {ui.importing && (
+                        <L.Loader2
+                          size={12}
+                          className="animate-spin"
+                          aria-hidden
+                        />
+                      )}
+                      {ui.importing
+                        ? "导入中..."
+                        : ui.importMode === "replace"
+                          ? "确认覆盖替换"
+                          : "确认合并导入"}
+                    </Button>
+                  </div>
+                </form>
+              </Dlg.DialogContent>
+            </Dlg.Dialog>
+          </div>
+        )}
+      </SourcesJobsView>,
     );
 
   const selRow = (
@@ -690,15 +872,6 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     draft.answerTemplate.trim(),
     draft.customInstructions.trim(),
   ].filter(Boolean).length;
-  const onLeave = () => {
-    const t = ui.leaveView;
-    setU({ leaveView: null });
-    resetDraft();
-    if (t) {
-      bypassRef.current = true;
-      onNavigateView(t);
-    }
-  };
 
   return (
     <P.PageShell>
@@ -767,7 +940,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
             {canWrite && (
               <Row
                 label="OKF 索引"
-                description="重建全部 OKF 文档章节的多字段 BM25 与图谱索引"
+                description="重建全部 OKF 文档的章节检索与图谱索引"
               >
                 <div className="flex flex-wrap items-center gap-3">
                   <Button
@@ -847,7 +1020,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                           "梳理核心调用链路与鉴权流程\n总结常见故障排查步骤"
                         }
                       />
-                      <div className="flex items-center justify-end gap-2 text-[11.5px]">
+                      <div className="flex items-center justify-end gap-2 text-xs">
                         {pinnedCount > MAX_PINNED && (
                           <span className="font-medium text-[#B42318]">
                             超出 {MAX_PINNED} 条将自动截断
@@ -882,7 +1055,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
           </Section>
         </form>
 
-        <Section title="数据与导出">
+        <Section title="知识库标识">
           <Row label="知识库 ID">
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5">
               <code className="truncate font-mono text-[12.5px] text-[#0F0F10]">
@@ -901,38 +1074,6 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                 )}
                 {ui.copiedId ? "已复制" : "复制"}
               </Button>
-            </div>
-          </Row>
-          <Row label="OKF 知识包备份" description="导出或导入标准 JSON 归档">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void onExport()}
-              >
-                <L.Download size={13} aria-hidden />
-                导出 OKF 备份
-              </Button>
-              {canWrite && (
-                <>
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept=".json,application/json"
-                    aria-label="选择 OKF 备份 JSON 文件"
-                    className="sr-only"
-                    onChange={onImportFile}
-                  />
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => fileRef.current?.click()}
-                  >
-                    <L.Upload size={13} aria-hidden />
-                    导入 OKF 备份
-                  </Button>
-                </>
-              )}
             </div>
           </Row>
         </Section>
@@ -965,110 +1106,6 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
           </Section>
         )}
       </P.PageSettingBody>
-
-      <Dlg.Dialog
-        open={ui.importDraft !== null}
-        onOpenChange={(o) =>
-          !o && !ui.importing && setU({ importDraft: null, importMsg: "" })
-        }
-      >
-        <Dlg.DialogBackdrop />
-        <Dlg.DialogContent className="max-w-md">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex flex-col gap-1">
-              <Dlg.DialogTitle>导入 OKF 备份</Dlg.DialogTitle>
-              <Dlg.DialogDescription>
-                {ui.importDraft?.filename ?? ""} · 共{" "}
-                {ui.importDraft?.files.length ?? 0} 个文件
-              </Dlg.DialogDescription>
-            </div>
-            <Dlg.DialogClose
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="关闭导入备份弹窗"
-                  className="text-[#6B7280] hover:text-[#0F0F10]"
-                />
-              }
-            >
-              <L.X size={15} aria-hidden />
-            </Dlg.DialogClose>
-          </div>
-          <form className="flex flex-col gap-3.5" onSubmit={onConfirmImport}>
-            <Field name="importMode">
-              <FieldLabel>导入模式</FieldLabel>
-              <SC.SegmentedControl
-                aria-label="选择 OKF 导入模式"
-                value={ui.importMode}
-                onValueChange={(v) =>
-                  (v === "merge" || v === "replace") && setU({ importMode: v })
-                }
-              >
-                <SC.SegmentedControlItem value="merge">
-                  合并导入
-                </SC.SegmentedControlItem>
-                <SC.SegmentedControlItem value="replace">
-                  覆盖替换
-                </SC.SegmentedControlItem>
-              </SC.SegmentedControl>
-            </Field>
-            <p className="m-0 text-[12px] leading-relaxed text-[#6B7280]">
-              {ui.importMode === "merge"
-                ? "仅新增或更新备份中包含的文档，保留知识库内其他现有文档。"
-                : "将删除知识库中未包含在本次备份内的现有文档，并以备份内容为准重建索引。"}
-            </p>
-            <Field name="importCommitMessage">
-              <FieldLabel>提交说明（可选）</FieldLabel>
-              <Input
-                value={ui.importMsg}
-                disabled={ui.importing}
-                onValueChange={(importMsg) => setU({ importMsg })}
-                placeholder="留空则自动记录导入文件数量"
-              />
-            </Field>
-            <div className="mt-1 flex justify-end gap-2">
-              <Dlg.DialogClose
-                render={
-                  <Button variant="ghost" size="sm" disabled={ui.importing} />
-                }
-              >
-                取消
-              </Dlg.DialogClose>
-              <Button
-                type="submit"
-                size="sm"
-                variant={
-                  ui.importMode === "replace" ? "destructive" : "default"
-                }
-                disabled={ui.importing}
-              >
-                {ui.importing && (
-                  <L.Loader2 size={12} className="animate-spin" aria-hidden />
-                )}
-                {ui.importing
-                  ? "导入中..."
-                  : ui.importMode === "replace"
-                    ? "确认覆盖替换"
-                    : "确认合并导入"}
-              </Button>
-            </div>
-          </form>
-        </Dlg.DialogContent>
-      </Dlg.Dialog>
-
-      <AD.AlertDialog
-        open={ui.leaveView !== null}
-        onOpenChange={(o) => !o && setU({ leaveView: null })}
-      >
-        <ConfirmContent
-          title="放弃未保存的修改？"
-          desc="离开当前页面将丢弃尚未保存的更改。"
-          cancel="继续编辑"
-          ok="放弃并离开"
-          onOk={onLeave}
-        />
-      </AD.AlertDialog>
     </P.PageShell>
   );
 }

@@ -126,23 +126,20 @@ function AuthCardShell({
   children,
 }: AuthCardShellProps) {
   return (
-    <div className="flex min-h-full w-full flex-col items-center justify-center overflow-y-auto bg-[#F5F7FA] px-4 py-10">
-      <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
-        <div className="mb-6 flex flex-col items-start gap-3">
+    <div className="flex h-full w-full flex-col items-center justify-center-safe overflow-y-auto bg-[#F4F7FB] px-4 py-8 max-[520px]:bg-white max-[520px]:px-5">
+      <div className="w-full max-w-[438px] shrink-0 rounded-[14px] border border-[#DDE5EF] bg-white p-9 shadow-[0_6px_24px_rgb(34_62_94/0.05)] max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:p-0 max-[520px]:shadow-none">
+        <div className="mb-7 flex flex-col items-start gap-7">
           <div className="flex items-center gap-2.5">
             <BrandEmblem size={32} />
-            <div className="flex items-baseline gap-2">
-              <span className="text-[16px] font-bold tracking-tight text-[#0F0F10]">
-                OKF-KB
-              </span>
-              <span className="font-mono text-[11px] text-[#6B7280]">v0.3</span>
-            </div>
+            <span className="text-[18px] font-semibold tracking-tight text-[#18253A]">
+              OKF-KB
+            </span>
           </div>
           <div>
-            <h1 className="m-0 text-[20px] font-bold tracking-[-0.02em] text-[#0F0F10]">
+            <h1 className="m-0 text-[20px] font-bold tracking-[-0.02em] text-[#14243A]">
               {title}
             </h1>
-            <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#6B7280]">
+            <p className="m-0 mt-1.5 text-sm leading-relaxed text-[#566781]">
               {description}
             </p>
           </div>
@@ -222,7 +219,7 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
   return (
     <AuthCardShell
       title="初始化平台管理员"
-      description="首次启动需创建平台管理员账号与默认项目空间，完成后即可登录使用。"
+      description="首次启动需创建平台管理员账号与默认工作区，完成后即可登录使用。"
       error={error}
     >
       <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
@@ -278,17 +275,17 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
         </Field>
 
         <Field name="setupWorkspaceName">
-          <FieldLabel>初始项目名称（可选）</FieldLabel>
+          <FieldLabel>初始工作区名称（可选）</FieldLabel>
           <Input
             value={workspaceName}
             onValueChange={setWorkspaceName}
-            placeholder="默认项目"
+            placeholder="默认工作区"
           />
         </Field>
 
         <Button
           type="submit"
-          className="mt-1 h-9 w-full rounded-[10px]"
+          className="mt-1 h-10 w-full text-sm"
           disabled={submitting}
         >
           {submitting ? (
@@ -338,7 +335,10 @@ export function LoginView({
       await onSuccess(redirect);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "登录失败，请检查邮箱和密码",
+        err instanceof Error &&
+          !err.message.startsWith("Invalid email or password")
+          ? err.message
+          : "邮箱或密码不正确，请重新输入。",
       );
     } finally {
       setSubmitting(false);
@@ -347,8 +347,8 @@ export function LoginView({
 
   return (
     <AuthCardShell
-      title="登录 OKF-KB 控制台"
-      description="使用企业邮箱与密码登录，访问授权项目与知识库。"
+      title="登录团队知识库"
+      description="使用账号邮箱和密码进入你已加入的工作区。"
       error={error}
       footer={
         status?.setupRequired ? (
@@ -373,7 +373,7 @@ export function LoginView({
             </Button>
           </div>
         ) : (
-          <span>需要访问权限？请联系项目管理员发送邀请链接。</span>
+          <span>需要访问权限？请联系工作区管理员发送邀请链接。</span>
         )
       }
     >
@@ -403,7 +403,7 @@ export function LoginView({
 
         <Button
           type="submit"
-          className="mt-1 h-9 w-full rounded-[10px]"
+          className="mt-1 h-10 w-full text-sm"
           disabled={submitting}
         >
           {submitting ? (
@@ -473,7 +473,7 @@ export function RegisterView({
     return (
       <AuthCardShell
         title="暂未开放自助注册"
-        description="当前实例已配置为仅受邀加入模式，请通过项目管理员分享的邀请链接激活账号。"
+        description="当前实例已配置为仅受邀加入模式，请通过工作区管理员分享的邀请链接激活账号。"
       >
         <Button
           variant="outline"
@@ -489,7 +489,7 @@ export function RegisterView({
   return (
     <AuthCardShell
       title="注册新账号"
-      description="创建个人账号后，系统将自动为您建立专属项目空间。"
+      description="创建个人账号后，系统将自动为您建立专属工作区。"
       error={error}
       footer={
         <div className="flex items-center justify-center gap-1">
@@ -559,7 +559,7 @@ export function RegisterView({
 
         <Button
           type="submit"
-          className="mt-1 h-9 w-full rounded-[10px]"
+          className="mt-1 h-10 w-full text-sm"
           disabled={submitting}
         >
           {submitting ? (
@@ -693,7 +693,7 @@ export function InviteAcceptView({
     return (
       <AuthCardShell
         title="正在验证邀请链接"
-        description="请稍候，正在核验您的项目邀请信息..."
+        description="请稍候，正在核验您的工作区邀请信息..."
       >
         <div className="flex flex-col gap-4">
           <div className="divide-y divide-[#F1F2F4] border-y border-[#F1F2F4]">
@@ -739,7 +739,7 @@ export function InviteAcceptView({
   return (
     <AuthCardShell
       title={`受邀加入「${preview.workspaceName}」`}
-      description="确认以下邀请信息后，即可获得该项目的访问与协作权限。"
+      description="确认以下邀请信息后，即可获得该工作区的访问与协作权限。"
       error={error}
       footer={
         <Button
@@ -789,7 +789,7 @@ export function InviteAcceptView({
                 />
                 <span className="truncate">当前已登录：{user.name}</span>
               </div>
-              <div className="truncate font-mono text-[11.5px] text-[#6B7280]">
+              <div className="truncate font-mono text-xs text-[#6B7280]">
                 {user.email}
               </div>
             </div>
@@ -879,7 +879,7 @@ export function InviteAcceptView({
 
         <Button
           type="submit"
-          className="mt-1 h-9 w-full rounded-[10px]"
+          className="mt-1 h-10 w-full text-sm"
           disabled={submitting || expiry.expired}
         >
           {submitting ? (
@@ -889,7 +889,7 @@ export function InviteAcceptView({
           ) : (
             <KeyRound size={15} aria-hidden="true" />
           )}
-          {submitting ? "正在加入..." : "接受邀请并进入项目"}
+          {submitting ? "正在加入..." : "接受邀请并进入工作区"}
         </Button>
       </form>
     </AuthCardShell>

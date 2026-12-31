@@ -10,6 +10,9 @@ type P<K extends keyof T.DatabaseStore> = Parameters<T.DatabaseStore[K]>;
 
 const MEM_JOIN =
   "SELECT wm.*, u.email AS user_email, u.name AS user_name FROM workspace_members wm LEFT JOIN users u ON wm.user_id = u.id";
+const REVIEW_COUNTS = `(SELECT COUNT(*) FROM kb_proposals p WHERE p.kb_id = kb.id AND p.status = 'open') AS proposals,
+  (SELECT COUNT(*) FROM kb_requests r WHERE r.kb_id = kb.id AND r.answer IS NULL) AS requests,
+  (SELECT COUNT(*) FROM chat_feedback f WHERE f.target_kb_id = kb.id AND f.rating = 'down' AND f.governance_status IN ('open', 'triaged')) AS feedback`;
 const CHUNK_SQL =
   "SELECT sc.id AS chunk_id, sc.kb_id, kb.workspace_id, sc.source_id, ds.name AS source_name, ds.uri AS source_uri, sc.chunk_index, sc.content FROM source_chunks sc JOIN data_sources ds ON ds.id = sc.source_id JOIN knowledge_bases kb ON kb.id = sc.kb_id";
 const ph = (n: number) => Array(n).fill("?").join(", ");
@@ -35,12 +38,11 @@ const C = {
     "id workspaceId actorKeyId actorUserId title activeProfile pinned shareToken shareExpiresAt messageCount lastMessageAt createdAt updatedAt",
   cmsg: "id parentMessageId role plainText mode profileUsed inputTokens outputTokens latencyMs ttftMs aborted traceId createdAt",
   cfb: "id workspaceId sessionId messageId actorKeyId actorUserId rating comment targetKbId targetPage governanceStatus createdAt updatedAt",
-  prop: "id kbId workspaceId path title summary status baseVersionHash proposedMarkdown diffText proposerUserId proposerEmail proposerKeyId proposerKind reviewerUserId reviewerEmail reviewNote appliedCommitSha createdAt updatedAt reviewedAt",
+  prop: "id kbId workspaceId path title summary status baseVersionHash proposedMarkdown diffText proposerUserId proposerEmail proposerKeyId proposerKind reviewerUserId reviewerEmail reviewNote appliedCommitSha candidateBranch candidateCommitSha candidateBaseSha rebasedFromSha reverifiedAt createdAt updatedAt reviewedAt",
   faq: "id kbId workspaceId question answer sourcePage enabled hitCount createdBy createdAt updatedAt",
 } as const;
 
 export abstract class BaseDatabaseStore implements T.DatabaseStore {
-  protected abstract readonly isPg: boolean;
   protected abstract queryAll<R extends object = DbRow>(
     sql: string,
     params?: readonly SqlParam[],
@@ -61,7 +63,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     candidateLimit: number,
   ): Promise<T.IndexedSectionHit[]>;
 
-  abstract init(): Promise<MigrationResult>;
+  abstract init(...args: P<"init">): Promise<MigrationResult>;
   abstract close(): Promise<void>;
   abstract replaceSourceChunks(
     kbId: string,
@@ -120,12 +122,8 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       .slice(0, search.limit);
   }
 
-  protected bool = (v: boolean): SqlParam => (this.isPg ? v : v ? 1 : 0);
-  protected jb = () => (this.isPg ? "?::jsonb" : "?");
-  protected ilike = (e: string) =>
-    this.isPg ? `${e} ILIKE ? ESCAPE '\\'` : `lower(${e}) LIKE ? ESCAPE '\\'`;
-  protected likePat = (q: string) =>
-    `%${M.escapeLike(this.isPg ? q : q.toLowerCase())}%`;
+  protected ilike = (e: string) => `${e} ILIKE ? ESCAPE '\\'`;
+  protected likePat = (q: string) => `%${M.escapeLike(q)}%`;
   private pushLike(
     conds: string[],
     params: SqlParam[],
@@ -147,13 +145,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const rec = obj as DbRow;
     const out: Record<string, SqlParam> = {};
     for (const k of spec.split(" ")) {
-      const v = rec[k];
-      out[M.toSnake(k)] =
-        typeof v === "boolean"
-          ? this.bool(v)
-          : v === undefined
-            ? null
-            : (v as SqlParam);
+      out[M.toSnake(k)] = (rec[k] ?? null) as SqlParam;
     }
     return extra ? { ...out, ...extra } : out;
   }
@@ -218,7 +210,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   ) {
     const cols = Object.keys(row);
     const jbs = new Set(opts?.jb ?? []);
-    let sql = `INSERT INTO ${t} (${cols.join(", ")}) VALUES (${cols.map((c) => (jbs.has(c) ? this.jb() : "?")).join(", ")})`;
+    let sql = `INSERT INTO ${t} (${cols.join(", ")}) VALUES (${cols.map((c) => (jbs.has(c) ? "?::text::jsonb" : "?")).join(", ")})`;
     if (opts?.conflict) {
       const skip = new Set([
         ...opts.conflict.split(",").map((c) => c.trim()),
@@ -244,7 +236,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const es = Object.entries(patch).filter(
       (e): e is [string, SqlParam] => e[1] !== undefined,
     );
-    const sql = `UPDATE ${t} SET ${es.map(([c]) => `${c} = ${jbs.has(c) ? this.jb() : "?"}`).join(", ")} WHERE ${w}`;
+    const sql = `UPDATE ${t} SET ${es.map(([c]) => `${c} = ${jbs.has(c) ? "?::text::jsonb" : "?"}`).join(", ")} WHERE ${w}`;
     const p = [...es.map(([, v]) => v), ...wp];
     return opts?.tx ? opts.tx.run(sql, p) : this.execSql(sql, p);
   }
@@ -284,7 +276,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     if (byId) return byId.id;
     const email = m.email.trim().toLowerCase();
     const byEmail = await tx.one<{ id: string }>(
-      `SELECT id FROM users WHERE ${this.isPg ? "LOWER(email) = ?" : "email = ?"} LIMIT 1`,
+      "SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1",
       [email],
     );
     if (byEmail) return byEmail.id;
@@ -375,7 +367,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   getUserByEmail(email: string) {
     return this.by(
       "users",
-      this.isPg ? "LOWER(email) = ?" : "email = ?",
+      "LOWER(email) = ?",
       [email.trim().toLowerCase()],
       M.mapUser,
     );
@@ -479,7 +471,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   completeFirstRunSetup(i: T.SetupBootstrapInput) {
     const email = i.user.email.trim().toLowerCase();
     return this.inTx(async (tx) => {
-      if (this.isPg) await tx.run("SELECT pg_advisory_xact_lock(7061501)");
+      await tx.run("SELECT pg_advisory_xact_lock(7061501)");
       const c = await tx.one<{ count: number | string }>(
         "SELECT count(*) AS count FROM users WHERE status = 'active' AND password_hash IS NOT NULL",
       );
@@ -921,7 +913,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         key_hash: keyHash,
         scopes_json: jn(k.scopes),
         allowed_kb_ids_json: jn(k.allowedKbIds),
-        is_global_dev_key: this.bool(isGlobalDevKey),
+        is_global_dev_key: isGlobalDevKey,
       }),
       { jb: ["scopes_json", "allowed_kb_ids_json"] },
     );
@@ -955,7 +947,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         git_branch: kb.gitBranch ?? "main",
         page_count: kb.pageCount ?? 0,
         qa_config_json: jn(kb.qaConfig),
-        protect_stable_pages: this.bool(Boolean(kb.protectStablePages)),
+        protect_stable_pages: Boolean(kb.protectStablePages),
       }),
       { jb: ["qa_config_json"] },
     );
@@ -974,7 +966,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       this.pickRow(next, "name description mode language updatedAt", {
         page_count: next.pageCount ?? 0,
         qa_config_json: jn(next.qaConfig),
-        protect_stable_pages: this.bool(Boolean(next.protectStablePages)),
+        protect_stable_pages: Boolean(next.protectStablePages),
       }),
       "id = ?",
       [kbId],
@@ -1118,14 +1110,11 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     o: T.SqlPaginationOptions,
   ) {
     const q = o.q?.trim();
-    const h = this.isPg
-      ? "metadata_json->>'heading'"
-      : "json_extract(metadata_json, '$.heading')";
     const pat = q ? this.likePat(q) : "";
     return this.page(
       "source_chunks",
       q
-        ? `kb_id = ? AND source_id = ? AND (${this.ilike("content")} OR ${this.ilike(`coalesce(${h}, '')`)})`
+        ? `kb_id = ? AND source_id = ? AND (${this.ilike("content")} OR ${this.ilike("coalesce(metadata_json->>'heading', '')")})`
         : "kb_id = ? AND source_id = ?",
       q ? [kbId, srcId, pat, pat] : [kbId, srcId],
       `chunk_index ${o.sortOrder === "desc" ? "DESC" : "ASC"}`,
@@ -1163,27 +1152,71 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       M.mapCompileJob,
     );
   }
-  async getWorkspaceKbAggregates(wsId: string) {
-    const tie = this.isPg ? "id" : "rowid";
-    const [sources, claims, latest, complete] = await Promise.all([
-      this.queryAll(
-        "SELECT ds.kb_id, ds.id, ds.content_hash, ds.updated_at FROM data_sources ds JOIN knowledge_bases kb ON kb.id = ds.kb_id WHERE kb.workspace_id = ? ORDER BY ds.kb_id ASC, ds.id ASC",
-        [wsId],
-      ),
-      this.queryAll(
-        "SELECT pc.kb_id, pc.page, pc.updated_at FROM page_claims pc JOIN knowledge_bases kb ON kb.id = pc.kb_id WHERE kb.workspace_id = ? ORDER BY pc.kb_id ASC, pc.page ASC",
-        [wsId],
-      ),
-      this.queryAll(
-        `SELECT kb_id, status FROM (SELECT kb_id, status, ROW_NUMBER() OVER (PARTITION BY kb_id ORDER BY created_at DESC, ${tie} DESC) AS rn FROM compile_jobs WHERE workspace_id = ?) ranked WHERE rn = 1`,
-        [wsId],
-      ),
-      this.queryAll(
-        "SELECT kb_id, MAX(coalesce(finished_at, updated_at)) AS compiled_at FROM compile_jobs WHERE workspace_id = ? AND status = 'complete' GROUP BY kb_id",
-        [wsId],
-      ),
-    ]);
-    return M.buildWorkspaceKbAggregates(sources, claims, latest, complete);
+  async getKbActivity(kbId: string) {
+    const r = await this.queryOne(
+      `SELECT ${REVIEW_COUNTS},
+        (EXISTS(SELECT 1 FROM data_sources d WHERE d.kb_id=kb.id) OR EXISTS(SELECT 1 FROM wiki_sections s WHERE s.kb_id=kb.id AND lower(s.page) LIKE 'raw/%')) AS has_sources,
+        (SELECT j.id FROM compile_jobs j WHERE j.kb_id=kb.id AND j.status IN ('pending','planning','generating','finalizing') ORDER BY j.created_at DESC LIMIT 1) AS job_id
+       FROM knowledge_bases kb WHERE kb.id=?`,
+      [kbId],
+    );
+    if (!r) throw notFound("Knowledge base not found.");
+    return {
+      hasSources: r.has_sources === true,
+      activeJobId: r.job_id as string | null,
+      openProposalCount: Number(r.proposals),
+      openRequestCount: Number(r.requests),
+      openFeedbackCount: Number(r.feedback),
+    };
+  }
+
+  async getWorkspaceKbAggregates(
+    wsId: string,
+    includeTasks: boolean,
+    requester: string,
+  ) {
+    const [sources, claims, latest, complete, reviews, raw, mine] =
+      await Promise.all([
+        this.queryAll(
+          "SELECT ds.kb_id, ds.id, ds.content_hash, ds.updated_at, ds.last_synced_at, ds.status FROM data_sources ds JOIN knowledge_bases kb ON kb.id = ds.kb_id WHERE kb.workspace_id = ? ORDER BY ds.kb_id ASC, ds.id ASC",
+          [wsId],
+        ),
+        this.queryAll(
+          "SELECT pc.kb_id, pc.page, pc.updated_at FROM page_claims pc JOIN knowledge_bases kb ON kb.id = pc.kb_id WHERE kb.workspace_id = ? ORDER BY pc.kb_id ASC, pc.page ASC",
+          [wsId],
+        ),
+        this.queryAll(
+          `SELECT kb_id, status FROM (SELECT kb_id, status, ROW_NUMBER() OVER (PARTITION BY kb_id ORDER BY created_at DESC, id DESC) AS rn FROM compile_jobs WHERE workspace_id = ?) ranked WHERE rn = 1`,
+          [wsId],
+        ),
+        this.queryAll(
+          "SELECT kb_id, MAX(coalesce(finished_at, updated_at)) AS compiled_at FROM compile_jobs WHERE workspace_id = ? AND type = 'compile' AND status = 'complete' GROUP BY kb_id",
+          [wsId],
+        ),
+        includeTasks
+          ? this.queryAll(
+              `SELECT kb.id AS kb_id, ${REVIEW_COUNTS}, (SELECT COUNT(*) FROM external_sync_connections c WHERE c.kb_id = kb.id AND c.status = 'error') AS failed_connections, (SELECT COUNT(*) FROM external_sync_connections c WHERE c.kb_id = kb.id AND c.status = 'active' AND c.last_sync_status = 'partial') AS partial_connections FROM knowledge_bases kb WHERE kb.workspace_id = ?`,
+              [wsId],
+            )
+          : [],
+        this.queryAll(
+          "SELECT kb_id, COUNT(DISTINCT page) AS raw_files FROM wiki_sections WHERE workspace_id = ? AND lower(page) LIKE 'raw/%' GROUP BY kb_id",
+          [wsId],
+        ),
+        this.queryAll(
+          "SELECT r.kb_id, COUNT(*) AS total, COUNT(r.answer) AS answered FROM kb_requests r JOIN knowledge_bases kb ON kb.id = r.kb_id WHERE kb.workspace_id = ? AND r.requester = ? GROUP BY r.kb_id",
+          [wsId, requester],
+        ),
+      ]);
+    return M.buildWorkspaceKbAggregates(
+      sources,
+      claims,
+      latest,
+      complete,
+      reviews,
+      raw,
+      mine,
+    );
   }
   getCompileJob(id: string) {
     return this.by("compile_jobs", "id = ?", [id], M.mapCompileJob);
@@ -1229,22 +1262,45 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       { jb: ["metadata_json"] },
     );
   }
-  listAuditLogs(
-    wsId: string,
-    limit: number,
-    offset = 0,
-    sortOrder: "asc" | "desc" = "desc",
-  ) {
-    const d = sortOrder === "asc" ? "ASC" : "DESC";
-    return this.listBy(
+  listAuditLogs(wsId: string, o: P<"listAuditLogs">[1]) {
+    const where = ["workspace_id = ?"];
+    const p: SqlParam[] = [wsId];
+    if (o.role) {
+      where.push("actor_role = ?");
+      p.push(o.role);
+    }
+    if (o.authType) {
+      where.push("auth_type = ?");
+      p.push(o.authType);
+    }
+    if (o.q) {
+      const term = this.ilike(
+        "concat_ws(' ',actor_email,actor_user_id,actor_key_id,actor_role,auth_type,action,resource_type,resource_id,request_id,trace_id)",
+      );
+      p.push(this.likePat(o.q));
+      if (o.actions?.length) {
+        where.push(
+          `(${term} OR action IN (${o.actions.map(() => "?").join(",")}))`,
+        );
+        p.push(...o.actions);
+      } else where.push(term);
+    }
+    const d = o.sortOrder === "asc" ? "ASC" : "DESC";
+    const sort =
+      o.sortBy === "resourceType"
+        ? "resource_type"
+        : o.sortBy === "action"
+          ? "action"
+          : "created_at";
+    return this.page(
       "audit_logs",
-      `WHERE workspace_id = ? ORDER BY ${this.isPg ? `created_at ${d}` : `created_at ${d}, rowid ${d}`} LIMIT ? OFFSET ?`,
-      [wsId, M.clampLimit(limit), M.clampOffset(offset)],
+      where.join(" AND "),
+      p,
+      `${sort} ${d}, id ${d}`,
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
       M.mapAuditLog,
     );
-  }
-  countAuditLogs(wsId: string) {
-    return this.cnt("audit_logs", "workspace_id = ?", [wsId]);
   }
 
   async createKbRun(r: T.KbRunRecord) {
@@ -1399,7 +1455,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listSyncRunLogs(connId: string, limit: number, offset = 0) {
     return this.listBy(
       "sync_run_logs",
-      `WHERE connection_id = ? ORDER BY started_at DESC, ${this.isPg ? "id" : "rowid"} DESC LIMIT ? OFFSET ?`,
+      `WHERE connection_id = ? ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`,
       [connId, M.clampLimit(limit), M.clampOffset(offset)],
       M.mapSyncRunLog,
     );
@@ -1410,17 +1466,22 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
 
   listChatSessions(
     wsId: string,
-    o: T.SqlPaginationOptions & { kbId?: string },
+    o: T.SqlPaginationOptions & {
+      kbId?: string;
+      allowedKbIds?: readonly string[] | null;
+    },
   ) {
     const conds = ["workspace_id = ?"];
     const p: SqlParam[] = [wsId];
     if (o.kbId) {
+      conds.push("kb_ids_json @> ?::text::jsonb");
+      p.push(js([o.kbId]));
+    }
+    if (o.allowedKbIds != null) {
       conds.push(
-        this.isPg
-          ? "kb_ids_json @> ?::jsonb"
-          : "EXISTS (SELECT 1 FROM json_each(kb_ids_json) WHERE json_each.value = ?)",
+        "kb_ids_json <> '[]'::jsonb AND kb_ids_json <@ ?::text::jsonb",
       );
-      p.push(this.isPg ? js([o.kbId]) : o.kbId);
+      p.push(js(o.allowedKbIds));
     }
     const q = o.q?.trim();
     if (q) {
@@ -1615,7 +1676,13 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listKbChatFeedback(kbId: string, o: P<"listKbChatFeedback">[1]) {
     const conds = ["target_kb_id = ?"];
     const p: SqlParam[] = [kbId];
-    if (o.status) {
+    if (o.feedbackId) {
+      conds.push("id = ?");
+      p.push(o.feedbackId);
+    }
+    if (o.status === "pending")
+      conds.push("governance_status IN ('open', 'triaged')");
+    else if (o.status) {
       conds.push("governance_status = ?");
       p.push(o.status);
     }
@@ -1626,18 +1693,14 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     this.pushLike(
       conds,
       p,
-      [
-        "coalesce(comment, '')",
-        "coalesce(target_page, '')",
-        this.isPg ? "tags_json::text" : "tags_json",
-      ],
+      ["coalesce(comment, '')", "coalesce(target_page, '')", "tags_json::text"],
       o.q,
     );
     return this.page(
       "chat_feedback",
       conds.join(" AND "),
       p,
-      "created_at DESC",
+      "created_at DESC, id DESC",
       M.clampLimit(o.limit),
       M.clampOffset(o.offset),
       M.mapChatFeedback,
@@ -1711,12 +1774,16 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       conds.push("status = ?");
       p.push(o.status);
     }
+    if (o.path) {
+      conds.push("path = ?");
+      p.push(o.path);
+    }
     this.pushLike(conds, p, ["path", "title", "summary"], o.q);
     return this.page(
       "kb_proposals",
       conds.join(" AND "),
       p,
-      "created_at DESC",
+      "created_at DESC, id DESC",
       M.clampLimit(o.limit),
       M.clampOffset(o.offset),
       M.mapKbProposal,
@@ -1744,8 +1811,309 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     await this.upd("kb_proposals", u, "id = ?", [id]);
     return M.mapKbProposal({ ...cur, ...M.pickDefined(u) });
   }
+  async updateKbProposalRebase(
+    kbId: string,
+    id: string,
+    patch: P<"updateKbProposalRebase">[2],
+  ) {
+    const cur = await this.queryOne(
+      "SELECT * FROM kb_proposals WHERE id = ? AND kb_id = ? LIMIT 1",
+      [id, kbId],
+    );
+    if (!cur) return null;
+    const u: Record<string, SqlParam | undefined> = {
+      base_version_hash: patch.baseVersionHash,
+      proposed_markdown: patch.proposedMarkdown,
+      diff_text: patch.diffText,
+      lint_warnings_json:
+        patch.lintWarnings !== undefined ? js(patch.lintWarnings) : undefined,
+      candidate_commit_sha: patch.candidateCommitSha,
+      candidate_base_sha: patch.candidateBaseSha,
+      rebased_from_sha: patch.rebasedFromSha,
+      reverified_at: patch.reverifiedAt,
+      updated_at: patch.updatedAt,
+    };
+    await this.upd("kb_proposals", u, "id = ?", [id], {
+      jb: ["lint_warnings_json"],
+    });
+    return M.mapKbProposal({ ...cur, ...M.pickDefined(u) });
+  }
+  openProposalPaths(kbId: string) {
+    return this.queryAll<{ path: string; id: string }>(
+      "SELECT path,id FROM kb_proposals WHERE kb_id = ? AND status = 'open' ORDER BY created_at",
+      [kbId],
+    );
+  }
   countOpenKbProposals(kbId: string) {
     return this.cnt("kb_proposals", "kb_id = ? AND status = 'open'", [kbId]);
+  }
+
+  updatePageReferences(
+    kbId: string,
+    paths: readonly string[],
+    destination: string | null,
+  ) {
+    return this.inTx(async (tx) => {
+      const values = [kbId, ...paths];
+      const ids = ph(paths.length);
+      const match = `kb_id = ? AND source_page IN (${ids})`;
+      const patch = { source_page: destination };
+      await this.upd("kb_requests", patch, match, values, { tx });
+      await this.upd("kb_faqs", patch, match, values, { tx });
+      await this.upd(
+        "chat_feedback",
+        { target_page: destination },
+        `target_kb_id = ? AND target_page IN (${ids})`,
+        values,
+        { tx },
+      );
+    });
+  }
+
+  async saveScenarioEvaluation({
+    cases,
+    ...run
+  }: S.EvaluationRun & { id: string }) {
+    await this.ins(
+      "scenario_evaluations",
+      {
+        id: run.id,
+        kb_id: run.kbId,
+        created_at: run.createdAt,
+        summary: js(run),
+        cases: js(cases),
+      },
+      { jb: ["summary", "cases"] },
+    );
+  }
+  async getScenarioEvaluation(kbId: string, id: string) {
+    const row = await this.queryOne(
+      "SELECT summary, cases FROM scenario_evaluations WHERE kb_id = ? AND id = ?",
+      [kbId, id],
+    );
+    return row
+      ? {
+          ...M.parseJsonValue<S.RunSummary>(row.summary)!,
+          cases: M.parseJsonValue<S.EvaluationRun["cases"]>(row.cases)!,
+        }
+      : null;
+  }
+  async listScenarioEvaluations(kbId: string, limit: number, offset: number) {
+    const [total, items] = await Promise.all([
+      this.cnt("scenario_evaluations", "kb_id = ?", [kbId]),
+      this.queryAll(
+        "SELECT summary FROM scenario_evaluations WHERE kb_id = ? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
+        [kbId, limit, offset],
+      ),
+    ]);
+    return {
+      total,
+      items: items.map((r) => M.parseJsonValue<S.RunSummary>(r.summary)!),
+    };
+  }
+
+  async upsertVerificationLedger(ledger: S.VerificationLedger) {
+    await this.ins(
+      "verification_ledgers",
+      {
+        id: ledger.id,
+        kb_id: ledger.kbId,
+        workspace_id: ledger.workspaceId,
+        task_key: ledger.taskKey,
+        scenario_path: ledger.scenarioPath ?? null,
+        status: ledger.status,
+        actor: ledger.actor,
+        ledger_json: js(ledger),
+        created_at: ledger.createdAt,
+        updated_at: ledger.updatedAt,
+      },
+      {
+        jb: ["ledger_json"],
+        conflict: "id",
+        noUp: ["kb_id", "workspace_id", "task_key", "actor", "created_at"],
+      },
+    );
+    return ledger;
+  }
+  getVerificationLedger(kbId: string, id: string) {
+    return this.by(
+      "verification_ledgers",
+      "kb_id = ? AND id = ?",
+      [kbId, id],
+      M.mapVerificationLedger,
+    );
+  }
+  findVerificationLedgerByTaskKey(
+    kbId: string,
+    taskKey: string,
+    status?: S.VerificationLedgerStatus,
+  ) {
+    return this.by(
+      "verification_ledgers",
+      status
+        ? "kb_id = ? AND task_key = ? AND status = ? ORDER BY updated_at DESC, id DESC"
+        : "kb_id = ? AND task_key = ? ORDER BY updated_at DESC, id DESC",
+      status ? [kbId, taskKey, status] : [kbId, taskKey],
+      M.mapVerificationLedger,
+    );
+  }
+  listVerificationLedgers(
+    kbId: string,
+    o: P<"listVerificationLedgers">[1] = {},
+  ) {
+    const conds = ["kb_id = ?"];
+    const p: SqlParam[] = [kbId];
+    if (o.status) {
+      conds.push("status = ?");
+      p.push(o.status);
+    }
+    if (o.taskKey) {
+      conds.push("task_key = ?");
+      p.push(o.taskKey);
+    }
+    if (o.scenarioPath) {
+      conds.push("scenario_path = ?");
+      p.push(o.scenarioPath);
+    }
+    this.pushLike(
+      conds,
+      p,
+      ["task_key", "coalesce(scenario_path, '')", "actor"],
+      o.q,
+    );
+    return this.page(
+      "verification_ledgers",
+      conds.join(" AND "),
+      p,
+      "updated_at DESC, id DESC",
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapVerificationLedger,
+    );
+  }
+
+  async saveScenarioAudit(audit: S.ScenarioAuditRun) {
+    await this.ins(
+      "scenario_audits",
+      {
+        id: audit.id,
+        kb_id: audit.kbId,
+        trigger: audit.trigger,
+        mode: audit.mode,
+        status: audit.status,
+        summary_json: js(audit.summary),
+        findings_json: js(audit.findings),
+        created_at: audit.createdAt,
+      },
+      { jb: ["summary_json", "findings_json"] },
+    );
+    return audit;
+  }
+  getScenarioAudit(kbId: string, id: string) {
+    return this.by(
+      "scenario_audits",
+      "kb_id = ? AND id = ?",
+      [kbId, id],
+      M.mapScenarioAudit,
+    );
+  }
+  listScenarioAudits(kbId: string, limit?: number, offset?: number) {
+    return this.page(
+      "scenario_audits",
+      "kb_id = ?",
+      [kbId],
+      "created_at DESC, id DESC",
+      M.clampLimit(limit),
+      M.clampOffset(offset),
+      M.mapScenarioAudit,
+    );
+  }
+
+  async saveBenchmarkRun(run: S.BenchmarkRun) {
+    const { tasks, ...summary } = run;
+    await this.ins(
+      "benchmark_runs",
+      {
+        id: run.id,
+        kb_id: run.kbId,
+        name: run.name,
+        dataset_version: run.datasetVersion,
+        sut_version: run.sutVersion,
+        evaluator_version: run.evaluatorVersion,
+        parent_run_id: run.parentRunId ?? null,
+        created_at: run.createdAt,
+        summary_json: js(summary),
+        tasks_json: js(tasks),
+      },
+      { jb: ["summary_json", "tasks_json"] },
+    );
+    return run;
+  }
+  getBenchmarkRun(kbId: string, id: string) {
+    return this.by(
+      "benchmark_runs",
+      "kb_id = ? AND id = ?",
+      [kbId, id],
+      M.mapBenchmarkRun,
+    );
+  }
+  async listBenchmarkRuns(kbId: string, limit?: number, offset?: number) {
+    const lim = M.clampLimit(limit);
+    const off = M.clampOffset(offset);
+    const [total, rows] = await Promise.all([
+      this.cnt("benchmark_runs", "kb_id = ?", [kbId]),
+      this.queryAll(
+        "SELECT id, kb_id, name, dataset_version, sut_version, evaluator_version, parent_run_id, created_at, summary_json FROM benchmark_runs WHERE kb_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        [kbId, lim, off],
+      ),
+    ]);
+    return { total, items: rows.map(M.mapBenchmarkRunSummary) };
+  }
+
+  async createKnowledgeRequest(request: S.KnowledgeRequest, requester: string) {
+    await this.ins(
+      "kb_requests",
+      this.pickRow(request, "id kbId question createdAt updatedAt", {
+        requester,
+      }),
+    );
+  }
+
+  listKnowledgeRequests(kbId: string, o: P<"listKnowledgeRequests">[1]) {
+    const clauses = ["kb_id = ?"];
+    const args: SqlParam[] = [kbId];
+    if (o.requester) {
+      clauses.push("requester = ?");
+      args.push(o.requester);
+    }
+    if (o.status)
+      clauses.push(
+        o.status === "open" ? "answer IS NULL" : "answer IS NOT NULL",
+      );
+    this.pushLike(clauses, args, ["question", "answer"], o.q);
+    return this.page(
+      "kb_requests",
+      clauses.join(" AND "),
+      args,
+      "created_at DESC, id DESC",
+      M.clampLimit(o.limit),
+      M.clampOffset(o.offset),
+      M.mapKnowledgeRequest,
+    );
+  }
+
+  async replyToRequest(kbId: string, id: string, input: S.ReplyToRequestInput) {
+    const row = await this.queryOne(
+      "UPDATE kb_requests SET answer = ?, source_page = ?, updated_at = ? WHERE kb_id = ? AND id = ? AND answer IS NULL RETURNING *",
+      [
+        input.answer,
+        input.sourcePage ?? null,
+        new Date().toISOString(),
+        kbId,
+        id,
+      ],
+    );
+    return row ? M.mapKnowledgeRequest(row) : null;
   }
 
   async createKbFaq(f: S.KbFaq) {
@@ -1768,19 +2136,25 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const vals: SqlParam[] = [p.kbId];
     if (p.enabledOnly) {
       conds.push("enabled = ?");
-      vals.push(this.bool(true));
+      vals.push(true);
     }
     this.pushLike(
       conds,
       vals,
-      ["question", "similar_questions_json", "answer", "tags_json"],
+      [
+        "question",
+        "similar_questions_json",
+        "answer",
+        "tags_json",
+        "source_page",
+      ],
       p.q,
     );
     return this.page(
       "kb_faqs",
       conds.join(" AND "),
       vals,
-      "updated_at DESC, created_at DESC",
+      "updated_at DESC, created_at DESC, id DESC",
       size,
       (page - 1) * size,
       M.mapKbFaq,
@@ -1803,8 +2177,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
             ? (patch.sourcePage ?? null)
             : undefined,
         tags_json: patch.tags !== undefined ? js(patch.tags) : undefined,
-        enabled:
-          patch.enabled !== undefined ? this.bool(patch.enabled) : undefined,
+        enabled: patch.enabled,
         hit_count: patch.hitCount,
         created_by:
           patch.createdBy !== undefined ? (patch.createdBy ?? null) : undefined,
@@ -1828,7 +2201,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     return this.listBy(
       "kb_faqs",
       `WHERE kb_id IN (${ph(kbIds.length)}) AND enabled = ? ORDER BY hit_count DESC, updated_at DESC`,
-      [...kbIds, this.bool(true)],
+      [...kbIds, true],
       M.mapKbFaq,
     );
   }

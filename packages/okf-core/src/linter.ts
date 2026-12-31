@@ -1,6 +1,11 @@
 import path from "node:path";
+import { marked } from "marked";
 import * as FM from "./frontmatter.js";
-import { maskMarkdownCodeAndComments, tokenizeOkfBm25 } from "./markdown.js";
+import {
+  maskMarkdownCodeAndComments,
+  parseMarkdownSections,
+  tokenizeOkfBm25,
+} from "./markdown.js";
 import {
   normalizeVirtualPath,
   normRel,
@@ -17,7 +22,6 @@ const INVIS =
 const TABLE_WL = /\[\[[^\]]*\\\|[^\]]*\]\]/gu;
 const FOOTNOTE_DEF = /^[ \t]*\[\^([^\]\s]+)\]:/gmu;
 const FOOTNOTE_REF = /\[\^([^\]\s]+)\](?!:)/gu;
-const COMPUTATION_HEADING = /^[ \t]{0,3}#{1,6}[ \t]+Computation\b/mu;
 const CJK =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
 const FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})(.*)$/u;
@@ -545,7 +549,7 @@ const encodeRfc3986Segment = (seg: string): string =>
     /[!'()*]/gu,
     (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-const encodeRfc3986Path = (relPath: string): string =>
+export const encodeRfc3986Path = (relPath: string): string =>
   relPath
     .replaceAll("\\", "/")
     .split("/")
@@ -761,6 +765,7 @@ export async function migrateBundleToOkfV03(
   let portableLinksConverted = 0;
   for (const fp of allPaths) {
     const rel = relByFull.get(fp)!;
+    if (!FM.isWikiConceptPath(rel) && !FM.isReservedBundleFile(rel)) continue;
     const base = px.basename(rel).toLowerCase();
     const orig = await storage.read(fp);
     let next = orig;
@@ -942,16 +947,35 @@ function lintPageInternal(
     typeof f.type === "string" &&
     f.type.trim() === "Attested Computation"
   ) {
-    const comp = f.computation;
-    const hasCompField =
-      FM.isNonEmpty(comp) ||
-      (FM.isRecord(comp) && Object.keys(comp).length > 0);
-    const hasCompHeading = COMPUTATION_HEADING.test(proseOnly);
-    if (!hasCompField && !hasCompHeading) {
+    const present = (v: unknown) =>
+      FM.isNonEmpty(v) || (FM.isRecord(v) && Object.keys(v).length > 0);
+    const section = parseMarkdownSections(md).find(
+      (s) => s.heading.trim().toLowerCase() === "computation",
+    );
+    const inline = section
+      ? marked
+          .lexer(section.raw)
+          .filter(
+            (tok) =>
+              tok.type === "code" &&
+              FENCE_OPEN.test(tok.raw.split("\n", 1)[0]!),
+          ).length
+      : 0;
+    const problems = [];
+    if (!present(f.runtime)) problems.push("missing runtime");
+    if (!present(f.computation) && inline === 0)
+      problems.push(
+        "missing computation file or fenced code under Computation",
+      );
+    if (present(f.computation) && inline > 0)
+      problems.push("both file and inline computation declared");
+    if (inline > 1) problems.push("multiple computation blocks");
+    if (problems.length) {
       out.push({
         code: "invalid_attested_computation",
         page,
-        message: `Attested Computation page "${page}" is missing both a "computation" frontmatter field and a "## Computation" heading.`,
+        message:
+          'Attested Computation "' + page + '": ' + problems.join(", ") + ".",
       });
     }
   }
@@ -959,7 +983,7 @@ function lintPageInternal(
     ...scanDlpLeaks(page, md),
     ...lintFencedBody(page, body, body.includes("```"), body.includes("\\|")),
   );
-  const cl = existing ? stripFenced(body) : "";
+  const cl = existing ? proseOnly : "";
   if (existing && cl.includes("](")) {
     const dir = px.dirname(`/${page}`);
     const seen = new Set<string>();
@@ -1014,7 +1038,7 @@ export async function lintOkfBundle(
     collectAllMdFiles(b, root),
   ]);
   const pages = paths.map((p) => px.relative(root, p).replace(/^\/+/u, ""));
-  const existing = new Set(pages);
+  const existing = new Set(allMd.map((p) => px.relative(root, p)));
   const contents = await Promise.all(paths.map((p) => b.read(p)));
   const inbound = new Map<string, number>(pages.map((p) => [p, 0]));
   const wanted = new Map<string, Set<string>>();
@@ -1039,7 +1063,10 @@ export async function lintOkfBundle(
   const reservedPaths = allMd.filter((fp) => {
     const rel = px.relative(root, fp).replace(/^\/+/u, "");
     const base = px.basename(rel).toLowerCase();
-    return base === "log.md" || (base === "index.md" && rel.includes("/"));
+    return (
+      !FM.isRawPath(rel) &&
+      (base === "log.md" || (base === "index.md" && rel.includes("/")))
+    );
   });
   await Promise.all(
     reservedPaths.map(async (fp) => {
@@ -1056,7 +1083,11 @@ export async function lintOkfBundle(
   );
   if (pages.length > 1)
     for (const page of pages)
-      if (page !== "quickstart.md" && (inbound.get(page) ?? 0) === 0)
+      if (
+        page !== "quickstart.md" &&
+        page !== "wiki/quickstart.md" &&
+        (inbound.get(page) ?? 0) === 0
+      )
         warnings.push({
           code: "orphan_page",
           page,

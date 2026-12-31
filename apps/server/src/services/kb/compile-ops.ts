@@ -8,7 +8,7 @@ import {
 } from "@okf-kb/agent-runtime";
 import * as okf from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
-import { errorMessage } from "../errors.js";
+import { badRequest, errorMessage } from "../errors.js";
 import type { KbService } from "../kb-service.js";
 import * as u from "./text-utils.js";
 import type { TriggerCompileParams } from "./types.js";
@@ -55,23 +55,41 @@ export async function finalizeKbBundle(
 ) {
   const { db, claimsService: cs, storageManager: sm, indexer } = s;
   const st = await sm.initializeKbStorage(kb.id);
-  const now = new Date().toISOString();
-  const [resByPage, allClaims, { issues }] = await Promise.all([
+  const [resByPage, allClaims, { pages, issues }] = await Promise.all([
     cs.collectSourceResourcesByPage(kb.id),
     db.listKbPageClaims(kb.id),
     cs.inspectKbClaims(kb.id),
   ]);
+  const now = new Date().toISOString();
   const issuePages = new Set(issues.map((i) => i.page));
-  const verByPage = new Map<string, okf.ClaimsVerificationEvent | null>();
-  for (const [pg, rec] of allClaims) {
-    const ev =
-      rec.claims.length && !issuePages.has(pg)
-        ? {
-            by: rec.verification?.by ?? o.producerActor,
-            at: rec.verification?.at ?? now,
-          }
-        : null;
-    verByPage.set(`/${pg.replace(/^\/+/u, "")}`, ev);
+  const verByPage = new Map<string, okf.ClaimsVerificationEvent>();
+  for (const { page } of pages) {
+    const record = allClaims.get(page);
+    if (!record?.claims.length || issuePages.has(page)) continue;
+    const path = `/${page}`;
+    const bodyHash = okf.hashConceptBody(await st.read(path));
+    if (bodyHash !== record.pageVersion) continue;
+    const prior = o.initialProvenance.get(path);
+    const generatedAt =
+      prior?.bodyHash === bodyHash ? prior.generated?.at : now;
+    const verification = {
+      by: record.verification?.by ?? o.producerActor,
+      at: record.verification?.at ?? now,
+    };
+    if (
+      verification.by.startsWith("okf-kb/") &&
+      (okf.parseOkfTimestampMs(verification.at) ?? 0) <
+        (okf.parseOkfTimestampMs(generatedAt) ?? 0)
+    ) {
+      const checked = { by: o.producerActor, at: now };
+      await db.upsertPageClaims(kb.id, page, {
+        ...record,
+        verification: checked,
+      });
+      verByPage.set(path, checked);
+    } else {
+      verByPage.set(path, verification);
+    }
   }
   let lintWarnings: okf.OkfLintWarning[] = [];
   const { revision } = await st.runBatch(
@@ -382,8 +400,10 @@ export async function executeCompileJobInner(
       [kbInstr, params.instructions?.trim()].filter(Boolean).join("\n\n") ||
       undefined;
 
+    const managedPages = new Set<string>();
     const protectedVerifiedPages: string[] = [];
     const existingPageTitles: Record<string, string> = {};
+    const existingTemplatePaths: Record<string, string> = {};
     const refIds = new Set<string>();
     const addRef = (r: string) => {
       const id = /^doc:\/\/([^/#]+)/u.exec(r)?.[1];
@@ -393,13 +413,31 @@ export async function executeCompileJobInner(
       const f = okf.parseFrontmatterFields(await fs.read(rel)) ?? {};
       if (typeof f.title === "string" && f.title.trim())
         existingPageTitles[rel] = f.title.trim();
+      if (
+        okf.readScenario(f) !== undefined ||
+        okf.isBusinessDomain({
+          type: String(f.type),
+          tags: okf.readTags(f.tags, true),
+        })
+      )
+        managedPages.add(rel);
       if (u.hasHumanVerification(u.extractActorEvents(f.verified)))
         protectedVerifiedPages.push(rel);
-      for (const src of u.extractOkfSources(f.sources)) addRef(src.resource);
+      const refs = u.extractOkfSources(f.sources);
+      for (const src of refs) addRef(src.resource);
+      if (
+        rel !== "quickstart.md" &&
+        rel !== "wiki/quickstart.md" &&
+        refs[0] &&
+        u.extractSingleActorEvent(f.generated)?.by ===
+          "okf-kb/template-fallback"
+      )
+        existingTemplatePaths[refs[0].resource.replace(/#.*$/u, "")] ??= rel;
     }
     const protSet = params.force
       ? new Set<string>()
       : new Set(protectedVerifiedPages);
+    for (const page of managedPages) protSet.add(page);
     const { issues: driftIssues } = existingPages.length
       ? await cs.inspectKbClaims(kb.id, existingPages)
       : { issues: [] };
@@ -546,6 +584,8 @@ export async function executeCompileJobInner(
       },
       submitPage: async (i) => {
         const c = u.normalizePagePath(i.path);
+        if (managedPages.has(c))
+          throw badRequest("业务域与场景请通过场景修订流程更新：" + c);
         donePaths.add(c);
         const content = (await fs.exists(c)) ? await fs.read(c) : "";
         const byStmt = new Map(
@@ -570,7 +610,11 @@ export async function executeCompileJobInner(
           const ev = prop.evidence.map((e) => ({
             resource: mapEv(e.resource),
           }));
-          const dup = byStmt.get(prop.statement.trim());
+          const dup =
+            byStmt.get(prop.statement.trim()) ??
+            (prop.id && Array.from(byStmt.values()).includes(prop.id)
+              ? prop.id
+              : undefined);
           if (dup && !seen.has(dup)) {
             seen.add(dup);
             ops.push({
@@ -612,8 +656,11 @@ export async function executeCompileJobInner(
         changedSourceIds,
         driftPages,
         driftSummary,
-        protectedVerifiedPages,
+        protectedVerifiedPages: [
+          ...new Set([...protectedVerifiedPages, ...managedPages]),
+        ],
         existingPageTitles,
+        existingTemplatePaths,
         maxPages: params.maxPages,
         instructions,
         anthropicApiKey: s.config.anthropicApiKey,
@@ -679,6 +726,9 @@ export async function executeCompileJobInner(
       logAction: "compile",
       logSummary: `Compiled (${compileMode}, ${res.mode}): ${res.completedCount} page(s) updated`,
     });
+    const review = managedPages.size
+      ? await s.reviewMonitoredScenarios(kb)
+      : "";
     const warn = fin.lintWarnings.length
       ? ` (${fin.lintWarnings.length} lint warning(s))`
       : "";
@@ -689,7 +739,7 @@ export async function executeCompileJobInner(
       completedPages: res.completedCount,
       currentStep: "complete",
       finishedAt: new Date().toISOString(),
-      message: `Compiled ${res.completedCount} page(s) and indexed ${fin.sectionCount} H2 section(s)${warn}`,
+      message: `Compiled ${res.completedCount} page(s) and indexed ${fin.sectionCount} H2 section(s)${warn}${review}`,
     });
     s.metrics?.recordJobOutcome(
       "complete",

@@ -135,6 +135,33 @@ export function createKbRoutes(s: KbService) {
   g("", async (a, id) => ({
     kb: (await s.requireKbPermission(a, id, "kb:read")).kb,
   }));
+  g("/activity", s.getKbActivity.bind(s));
+  pj("/domains", S.SaveDomainSchema, (a, id, data, _, c) =>
+    s
+      .saveBusinessPage(a, id, data)
+      .catch((error: unknown) => conflictRes(c, error, true)),
+  );
+  pj("/scenarios/compile", S.ScenarioCompileSchema, s.compileScenario.bind(s));
+  pj(
+    "/scenarios/evidence",
+    S.ReadScenarioEvidenceSchema,
+    s.readScenarioEvidence.bind(s),
+  );
+  pj(
+    "/scenarios/evaluate",
+    S.RunEvaluationSchema,
+    s.runScenarioEvaluation.bind(s),
+  );
+  g("/scenarios/evaluations", (a, id, _, c) =>
+    s.evaluationHistory(a, id, pq(c)),
+  );
+  g("/scenarios/evaluations/:runId", s.getEvaluation.bind(s));
+  g("/scenarios", s.listScenarios.bind(s));
+  pj("/scenarios", S.SaveScenarioSchema, (a, id, data, _, c) =>
+    s
+      .saveBusinessPage(a, id, data)
+      .catch((error: unknown) => conflictRes(c, error, true)),
+  );
   g("/qa-profile", s.getKbQaProfile.bind(s));
   pa("", S.UpdateKnowledgeBaseInputSchema, s.updateKnowledgeBase.bind(s), "kb");
   del("", s.deleteKnowledgeBase.bind(s));
@@ -164,7 +191,9 @@ export function createKbRoutes(s: KbService) {
       return conflictRes(c, err, true);
     }
   });
-  pj("/pages/verify", VerifyBody, s.verifyPage.bind(s));
+  pj("/pages/verify", VerifyBody, (a, id, data, _, c) =>
+    s.verifyPage(a, id, data).catch((err: unknown) => conflictRes(c, err)),
+  );
   pj("/pages/claims", ClaimsBody, s.applyPageClaims.bind(s));
   pj("/pages/check-duplicate", DupBody, s.checkDuplicatePages.bind(s));
   del("/pages/content", (a, id, _, c) =>
@@ -200,7 +229,24 @@ export function createKbRoutes(s: KbService) {
       }),
     "page",
   );
-  cached("/graph", "graph", s.getGraphForKb.bind(s));
+  cached(
+    "/graph",
+    "graph",
+    async (kb, c) => {
+      const graph = await s.getGraphForKb(kb);
+      return c.req.query("view") === "links"
+        ? {
+            nodes: graph.nodes.map(({ id, title, links, backlinks }) => ({
+              id,
+              title,
+              links,
+              backlinks,
+            })),
+          }
+        : graph;
+    },
+    true,
+  );
   cached("/lint", "lint", s.lintKnowledgeBaseForKb.bind(s));
   pj("/facts/sweep", SweepBody, async (a, id, d, _, c) => {
     const res = await s.runFactSweep(a, id, d);
@@ -211,7 +257,10 @@ export function createKbRoutes(s: KbService) {
   pj("/patterns/pull", S.PullPatternsInputSchema, s.pullPatterns.bind(s));
   cached("/export/okf", "export", s.exportOkfBundleForKb.bind(s));
   pj("/import/okf", S.ImportOkfBundleInputSchema, s.importOkfBundle.bind(s));
-  g("/claims", s.getClaims.bind(s));
+  g("/claims", async (a, id, _, c) => {
+    const data = await s.getClaims(a, id);
+    return c.req.query("view") === "issues" ? { issues: data.issues } : data;
+  });
   pj("/claims/check-diff", S.CheckDiffRequestSchema, s.checkDiffDrift.bind(s));
   pj("/proposals", ProposalBody, s.createProposal.bind(s), 201);
   g("/proposals", (a, id, _, c) =>
@@ -271,6 +320,8 @@ export function createKbRoutes(s: KbService) {
     },
     [201, "source"],
   );
+  g("/raw-files", s.listRawFiles.bind(s));
+  g("/sources/:sourceId/content", s.getSourceContent.bind(s));
   g("/sources/:sourceId/chunks", (a, id, sid, c) => {
     const q = pq(c, { sortBy: "chunkIndex", sortOrder: "asc" });
     return s.listSourceChunksPaginated(a, id, sid, q);
@@ -281,6 +332,24 @@ export function createKbRoutes(s: KbService) {
   p("/reindex", s.reindexKnowledgeBase.bind(s));
   g("/jobs", (a, id, _, c) =>
     s.listCompileJobsPaginated(a, id, pq(c, { sortBy: "createdAt" })),
+  );
+  pj(
+    "/requests",
+    S.RequestKnowledgeInputSchema,
+    (a, id, d) => s.submitKnowledgeRequest(a, id, d.question),
+    201,
+  );
+  g("/requests", (a, id, _, c) =>
+    s.listKnowledgeRequests(a, id, {
+      ...pq(c),
+      status: S.RequestStatusSchema.optional().parse(c.req.query("status")),
+      scope: z.enum(["mine", "team"]).optional().parse(c.req.query("scope")),
+    }),
+  );
+  pj(
+    "/requests/:requestId/reply",
+    S.ReplyToRequestInputSchema,
+    (a, id, d, rid) => s.replyToRequest(a, id, rid, d),
   );
   g("/faqs", (a, id, _, c) => {
     const { q, page, pageSize } = pq(c, { sortBy: "updatedAt" });

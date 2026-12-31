@@ -32,14 +32,12 @@ interface ConnectionPopoverProps {
 function renderProbeValue(probe?: HealthCheckStatus) {
   if (!probe) {
     return (
-      <span className="font-mono text-[11px] font-medium text-[#6B7280]">
-        未知
-      </span>
+      <span className="font-mono text-xs font-medium text-[#6B7280]">未知</span>
     );
   }
   if (probe.configured === false) {
     return (
-      <span className="font-mono text-[11px] font-medium text-[#6B7280]">
+      <span className="font-mono text-xs font-medium text-[#6B7280]">
         未配置
       </span>
     );
@@ -48,13 +46,13 @@ function renderProbeValue(probe?: HealthCheckStatus) {
     probe.latencyMs !== undefined ? ` · ${Math.round(probe.latencyMs)}ms` : "";
   const extra = probe.backend ? ` ${probe.backend}` : "";
   return probe.ok ? (
-    <span className="font-mono text-[11px] font-medium tabular-nums text-[#007A33]">
+    <span className="font-mono text-xs font-medium tabular-nums text-[#007A33]">
       就绪{extra}
       {latency}
     </span>
   ) : (
     <span
-      className="font-mono text-[11px] font-medium tabular-nums text-[#B42318]"
+      className="font-mono text-xs font-medium tabular-nums text-[#B42318]"
       title={probe.detail}
     >
       异常{latency}
@@ -93,9 +91,9 @@ export function ConnectionPopover({
       className={cn(
         "inline-flex cursor-pointer items-center text-[12.5px] font-medium outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
         compact
-          ? "size-9 justify-center rounded-[10px] text-white/75 hover:bg-[#1C1C1D] hover:text-white data-open:bg-[#1C1C1D] data-open:text-white"
+          ? "size-9 justify-center rounded-[10px] text-white/75 hover:bg-sidebar-hover hover:text-white data-open:bg-sidebar-hover data-open:text-white"
           : tone === "sidebar"
-            ? "h-8 w-full justify-start gap-2 rounded-[8px] px-2.5 text-white/65 hover:bg-[#1C1C1D] hover:text-white data-open:bg-[#1C1C1D] data-open:text-white"
+            ? "h-8 w-full justify-start gap-2 rounded-[8px] px-2.5 text-sidebar-muted hover:bg-sidebar-hover hover:text-white data-open:bg-sidebar-hover data-open:text-white"
             : "h-8 justify-between gap-2 rounded-[8px] border border-[#D8DCE3] bg-white px-2.5 text-[#0F0F10] hover:border-[#B8C0CC]",
       )}
     >
@@ -177,9 +175,9 @@ export function ConnectionPopover({
 
         <div className="border-t border-[#F1F2F4] px-3.5 py-2.5 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-mono text-[11.5px] text-[#6B7280]">
-              {health?.runtime ?? "bun"} · {health?.storageMode ?? "sqlite"} · v
-              {health?.version ?? "0.1.0"}
+            <span className="truncate font-mono text-xs text-[#6B7280]">
+              {health?.runtime ?? "bun"} · {health?.storageMode ?? "postgres"} ·
+              v{health?.version ?? "0.1.0"}
             </span>
             {isHealthy ? (
               <Badge variant="success">就绪</Badge>
@@ -200,7 +198,7 @@ export function ConnectionPopover({
             </p>
           )}
           {lastCheckedAt && (
-            <div className="mt-1 font-mono text-[11px] tabular-nums text-[#9CA3AF]">
+            <div className="mt-1 font-mono text-xs tabular-nums text-[#9CA3AF]">
               上次检测：{formatRelativeTime(lastCheckedAt)}
             </div>
           )}
@@ -218,7 +216,7 @@ export function ConnectionPopover({
                   probe.configured !== false &&
                   !probe.ok &&
                   probe.detail && (
-                    <p className="m-0 break-words text-[11px] leading-snug text-[#B42318]">
+                    <p className="m-0 break-words text-xs leading-snug text-[#B42318]">
                       {probe.detail}
                     </p>
                   )}

@@ -1,6 +1,8 @@
+import { validateCandidate } from "./scenario-ops.js";
 import path from "node:path";
 import * as okf from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
+import { publicationState } from "@okf-kb/shared";
 import {
   buildPaginationMeta,
   type ParsedPaginationQuery,
@@ -9,6 +11,7 @@ import {
   AppError,
   badRequest,
   conflict,
+  type ErrorCode,
   errorMessage,
   notFound,
 } from "../errors.js";
@@ -23,8 +26,8 @@ import {
   type FactSweepPlannedEdit,
   type FactSweepResponse,
   PageVersionConflictError,
+  requesterId,
   toPrincipal,
-  type WorkspaceOverview,
 } from "./types.js";
 
 export async function createFaqFromFeedbackImpl(
@@ -33,7 +36,7 @@ export async function createFaqFromFeedbackImpl(
   kbId: string,
   i: CreateFaqFromFeedbackInput,
 ) {
-  const { db, cache } = s;
+  const { db } = s;
   const { kb } = await s.requireKbPermission(a, kbId, "page:write");
   const fb = await db.getChatFeedbackById(i.feedbackId);
   if (
@@ -66,25 +69,19 @@ export async function createFaqFromFeedbackImpl(
       "Unable to infer question from feedback; provide 'question' explicitly.",
     );
   const { faq } = await s.createFaq(a, kbId, {
+    feedbackId: fb.id,
     question,
     answer: i.answer,
     similarQuestions: i.similarQuestions,
     sourcePage: i.sourcePage ?? fb.targetPage ?? undefined,
     tags: i.tags ?? fb.tags,
   });
-  await cache.delete(`faqs:enabled:${kbId}`);
   let feedback = fb;
   if (i.resolveFeedback !== false) {
-    const now = new Date().toISOString();
-    const note = `Resolved via FAQ ${faq.id}`;
-    const comment = fb.comment?.trim()
-      ? `${fb.comment.trim()} (${note})`
-      : note;
     const targetKbId = fb.targetKbId ?? kb.id;
     const patch = {
       governanceStatus: "resolved" as const,
-      comment,
-      updatedAt: now,
+      updatedAt: new Date().toISOString(),
     };
     feedback =
       (await db.updateChatFeedbackGovernance(targetKbId, fb.id, patch)) ??
@@ -97,9 +94,15 @@ export async function getWorkspaceOverviewImpl(
   s: KbService,
   a: AuthActor,
   wsId: string,
-): Promise<WorkspaceOverview> {
+): Promise<S.WorkspaceOverview> {
   const { db, cache, claimsService: cs } = s;
-  await s.authService.assertWorkspacePermission(a, wsId, "workspace:read");
+  const { permissions } = await s.authService.assertWorkspacePermission(
+    a,
+    wsId,
+    "workspace:read",
+  );
+  const canReview = permissions.has("page:write");
+  const canSync = permissions.has("sync:manage");
   const workspace = await db.getWorkspace(wsId);
   if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
   const allow = toPrincipal(a).allowedKbIds;
@@ -108,27 +111,52 @@ export async function getWorkspaceOverviewImpl(
     db.listKnowledgeBases(wsId),
     db.listWorkspaceMembers(wsId),
     db.listApiKeys(wsId),
-    db.getWorkspaceKbAggregates(wsId),
+    db.getWorkspaceKbAggregates(wsId, canReview || canSync, requesterId(a)),
   ]);
   const kbs = await Promise.all(
     (allowSet ? allKbs.filter((kb) => allowSet.has(kb.id)) : allKbs).map(
       async (kb) => {
         const agg = aggs.get(kb.id);
-        const claimIssueCount =
+        const claimIssuePages =
           agg && agg.claimsPageCount > 0
             ? await cache.getOrSet(
-                `claims-issues-count:${kb.id}:${await s.getKbVersionTag(kb)}:${agg.sourcesDigest}:${agg.claimsDigest}`,
-                async () => (await cs.inspectKbClaims(kb.id)).issues.length,
+                `claims-issues-pages:${kb.id}:${await s.getKbVersionTag(kb)}:${agg.sourcesDigest}:${agg.claimsDigest}`,
+                async () =>
+                  (await cs.inspectKbClaims(kb.id)).issues.map((i) => i.page),
               )
-            : 0;
+            : [];
         const pageCount = kb.pageCount ?? 0;
+        const pages =
+          canReview && pageCount > 0 ? await s.listPagesForKb(kb) : [];
+        const states = pages.map(publicationState);
+        const scenarioReviewCount = (
+          await s.scenariosForKb(kb, pages, new Set(claimIssuePages))
+        ).filter((r) => r.state === "review").length;
         return {
           ...kb,
           pageCount,
           stats: {
             pageCount,
             sourceCount: agg?.sourceCount ?? 0,
-            claimIssueCount,
+            claimIssueCount: claimIssuePages.length,
+            myRequestCount: agg?.myRequestCount ?? 0,
+            myAnsweredCount: agg?.myAnsweredCount ?? 0,
+            pendingSourceCount: agg?.pendingSourceCount ?? 0,
+            errorSourceCount: agg?.errorSourceCount ?? 0,
+            ...(canSync && {
+              failedConnectionCount: agg?.failedConnectionCount ?? 0,
+              partialConnectionCount: agg?.partialConnectionCount ?? 0,
+            }),
+            ...(canReview && {
+              scenarioReviewCount,
+              expiredPageCount: states.filter((status) => status === "expired")
+                .length,
+              draftPageCount: states.filter((status) => status === "draft")
+                .length,
+              openProposalCount: agg?.openProposalCount ?? 0,
+              openRequestCount: agg?.openRequestCount ?? 0,
+              openFeedbackCount: agg?.openFeedbackCount ?? 0,
+            }),
             lastJobStatus: agg?.lastJobStatus ?? null,
             lastCompiledAt: agg?.lastCompiledAt ?? null,
           },
@@ -296,7 +324,7 @@ export async function runFactSweepImpl(
   if (!i.newFact.trim()) throw badRequest("newFact must not be empty.");
   const st = s.storageManager.getKbStorage(kbId);
   const pages = await Promise.all(
-    (await okf.listWikiConceptPaths(st, "/")).map(async (fp) => {
+    (await okf.listWikiConceptPaths(st, "/", true)).map(async (fp) => {
       const markdown = await st.read(fp);
       return {
         path: fp.replace(/^\/+/u, ""),
@@ -305,6 +333,10 @@ export async function runFactSweepImpl(
       };
     }),
   );
+  const target = pages.find((page) => page.path === targetPath);
+  if (!target) throw notFound("Target page not found: " + targetPath);
+  if (okf.historicalReason(targetPath, target.markdown))
+    throw badRequest("A historical record cannot be the authoritative page.");
   const plan = okf.planTriStateFactSweep({
     targetPath,
     staleClaim: i.staleClaim,
@@ -747,15 +779,7 @@ export async function createProposalImpl(
   const exMd = (await st.exists(rel)) ? await st.read(rel) : null;
   const baseVersionHash =
     i.baseVersionHash?.trim() || (exMd !== null ? u.sha256Hex(exMd) : null);
-  const exPages = new Set(
-    (await okf.listWikiConceptPaths(st, "/")).map((p) =>
-      p.replace(/^\/+/u, ""),
-    ),
-  );
-  exPages.add(rel);
-  const lintWarnings = okf.lintOkfPage(rel, i.markdown, {
-    existingPages: exPages,
-  });
+  const lintWarnings = await s._lintPage(kb, rel, i.markdown);
   const dlp = lintWarnings.filter((w) => w.code === "dlp_leak");
   if (i.blockOnDlp && dlp.length) {
     throw new AppError(
@@ -803,8 +827,44 @@ export async function createProposalImpl(
   }
   const p = toPrincipal(a);
   const now = new Date().toISOString();
+  const proposalId = u.makeId("prop", 14);
+  const scenarioDef = okf.readScenario(
+    okf.parseFrontmatterFields(i.markdown) ?? {},
+  );
+  let candidateBranch: string | null = null;
+  let candidateCommitSha: string | null = null;
+  let candidateBaseSha: string | null = null;
+  if (scenarioDef && st instanceof okf.GitOkfStorage) {
+    const rawSlug = path.posix
+      .basename(rel, ".md")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, 40);
+    const branchSlug = rawSlug || `scn-${u.sha256Hex(rel).slice(0, 8)}`;
+    const branchName = `okf/candidate/${branchSlug}/${proposalId}`;
+    const prepared = u.preparePageEdit(
+      exMd,
+      i.markdown,
+      rel,
+      kb.language,
+    ).content;
+    const committed = await st.commitToCandidateBranch(
+      branchName,
+      "HEAD",
+      { [rel]: prepared },
+      u.clean({
+        message: `Candidate proposal ${proposalId}: ${i.summary?.trim() || rel}`,
+        authorName: a.actorName,
+        authorEmail: p.email,
+      }),
+    );
+    candidateBranch = committed.branch;
+    candidateCommitSha = committed.commitSha;
+    candidateBaseSha = committed.baseSha;
+  }
   const proposal: S.KbProposal = {
-    id: u.makeId("prop", 14),
+    id: proposalId,
     kbId,
     workspaceId: kb.workspaceId,
     path: rel,
@@ -824,6 +884,11 @@ export async function createProposalImpl(
     reviewerEmail: null,
     reviewNote: null,
     appliedCommitSha: null,
+    candidateBranch,
+    candidateCommitSha,
+    candidateBaseSha,
+    rebasedFromSha: null,
+    reverifiedAt: null,
     createdAt: now,
     updatedAt: now,
     reviewedAt: null,
@@ -840,10 +905,118 @@ export async function createProposalImpl(
       path: rel,
       lintWarningCount: lintWarnings.length,
       hasClaimOps: Boolean(claimOps),
+      ...(candidateBranch ? { candidateBranch, candidateCommitSha } : {}),
     },
     r,
   );
   return { proposal };
+}
+
+export async function rebaseProposalImpl(
+  s: KbService,
+  a: AuthActor,
+  kbId: string,
+  pid: string,
+): Promise<S.RebaseProposalResult> {
+  const { r, proposal, claimOps } = await reviewBase(s, a, kbId, pid);
+  const { kb } = r;
+  const st = await s.storageManager.initializeKbStorage(kbId);
+  if (!proposal.candidateBranch || !(st instanceof okf.GitOkfStorage)) {
+    throw badRequest(
+      `Proposal "${pid}" does not have an isolated candidate branch to rebase.`,
+    );
+  }
+  const headBefore = (await st.getHeadSha()) ?? "";
+  const previousBaseSha = proposal.candidateBaseSha ?? headBefore;
+  const p = toPrincipal(a);
+  const rebased = await st.rebaseCandidateBranch(
+    proposal.candidateBranch,
+    u.clean({ authorName: a.actorName, authorEmail: p.email }),
+  );
+  if (!rebased.rebased) {
+    return {
+      proposal,
+      rebased: false,
+      conflictFiles: rebased.conflictFiles,
+      headSha: headBefore || rebased.baseSha,
+      dependenciesCurrent: false,
+    };
+  }
+  const rebasedMd =
+    (await st.readFileAtBranch(proposal.candidateBranch, proposal.path)) ??
+    proposal.proposedMarkdown;
+  const mainMd = (await st.exists(proposal.path))
+    ? await st.read(proposal.path)
+    : null;
+  const baseVersionHash = mainMd !== null ? u.sha256Hex(mainMd) : null;
+  const lintWarnings = await s._lintPage(kb, proposal.path, rebasedMd);
+  let dependenciesCurrent = await validateCandidate(s, kb, rebasedMd).then(
+    () => true,
+    () => false,
+  );
+  if (dependenciesCurrent && claimOps?.length) {
+    dependenciesCurrent = await (async () => {
+      const [cur, resolver] = await Promise.all([
+        s.db.getPageClaims(kbId, proposal.path),
+        s.claimsService.createEvidenceResolver(kbId),
+      ]);
+      const claims = await okf.applyClaimOperations({
+        claims: cur?.claims ?? [],
+        operations: claimOps,
+        resolver,
+      });
+      const prev: S.PageClaims = {
+        schemaVersion: okf.CODE_CLAIMS_SCHEMA_VERSION,
+        pageVersion: okf.hashConceptBody(rebasedMd),
+        claims,
+      };
+      const pre = await okf.runClaimsPreflight(
+        okf.createMapClaimsPreflightStore(
+          [proposal.path],
+          new Map([[proposal.path, prev]]),
+        ),
+        resolver,
+      );
+      return pre.issues.length === 0;
+    })().catch(() => false);
+  }
+  const now = new Date().toISOString();
+  const updated = await s.db.updateKbProposalRebase(kbId, pid, {
+    baseVersionHash,
+    proposedMarkdown: rebasedMd,
+    diffText: d.buildUnifiedDiff(proposal.path, mainMd, rebasedMd),
+    lintWarnings,
+    candidateCommitSha: rebased.commitSha,
+    candidateBaseSha: rebased.baseSha,
+    rebasedFromSha: previousBaseSha || null,
+    reverifiedAt: now,
+    updatedAt: now,
+  });
+  if (!updated) throw notFound(`Proposal "${pid}" not found.`);
+  await s._audit(
+    a,
+    kb.workspaceId,
+    "proposal.rebase",
+    "kb_proposal",
+    pid,
+    {
+      kbId,
+      path: proposal.path,
+      candidateBranch: proposal.candidateBranch,
+      rebasedFromSha: previousBaseSha || null,
+      candidateBaseSha: rebased.baseSha,
+      candidateCommitSha: rebased.commitSha,
+      dependenciesCurrent,
+    },
+    r,
+  );
+  return {
+    proposal: updated,
+    rebased: true,
+    conflictFiles: [],
+    headSha: rebased.baseSha,
+    dependenciesCurrent,
+  };
 }
 
 export async function listProposalsImpl(
@@ -933,7 +1106,32 @@ export async function approveProposalImpl(
   const st = await s.storageManager.initializeKbStorage(kbId);
   const exists = await st.exists(proposal.path);
   s._assertKbPageLimit(kb, exists);
-  const curHash = exists ? u.sha256Hex(await st.read(proposal.path)) : null;
+  const current = exists ? await st.read(proposal.path) : null;
+  const curHash = current !== null ? u.sha256Hex(current) : null;
+  const hasCandidateBranch =
+    Boolean(proposal.candidateBranch) && st instanceof okf.GitOkfStorage;
+  if (hasCandidateBranch) {
+    const currentHeadSha = await st.getHeadSha();
+    if (
+      !i.force &&
+      proposal.candidateBaseSha &&
+      currentHeadSha &&
+      proposal.candidateBaseSha !== currentHeadSha
+    ) {
+      throw new AppError(
+        409,
+        "rebase_required" as unknown as ErrorCode,
+        `Candidate branch "${proposal.candidateBranch}" is behind main HEAD (${currentHeadSha.slice(0, 12)} vs ${proposal.candidateBaseSha.slice(0, 12)}); rebase required before approving.`,
+        {
+          code: "rebase_required",
+          reason: "rebase_required",
+          candidateBranch: proposal.candidateBranch,
+          candidateBaseSha: proposal.candidateBaseSha,
+          currentHeadSha,
+        },
+      );
+    }
+  }
   if (!i.force && proposal.baseVersionHash !== curHash) {
     throw new PageVersionConflictError(
       409,
@@ -941,11 +1139,13 @@ export async function approveProposalImpl(
       curHash,
     );
   }
+  await validateCandidate(s, kb, proposal.proposedMarkdown);
   const now = new Date().toISOString();
-  const finalMd = okf.repairOkfFrontmatter(
+  const finalMd = u.preparePageEdit(
+    current,
     proposal.proposedMarkdown,
     proposal.path,
-    okf.resolveConceptTypeLabel(kb.language),
+    kb.language,
   ).content;
   const cs = claimOps?.length
     ? await s._reconcileClaimsForSync(
@@ -957,21 +1157,76 @@ export async function approveProposalImpl(
         now,
       )
     : null;
-  const { commitSha } = await s._commitWikiBatch(
-    kb,
-    `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
-    u.clean({ authorName: a.actorName, authorEmail: toPrincipal(a).email }),
-    async (fs) => {
-      await fs.write(proposal.path, finalMd);
-      if (cs) {
-        await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
-        await okf.synchronizeClaimsVerification(
-          okf.createStorageVerificationPageStore(fs, "/"),
-          cs.verByPage,
-        );
-      }
-    },
-  );
+  let commitSha: string | null;
+  const branchExists =
+    hasCandidateBranch &&
+    (await st.listBranches(proposal.candidateBranch!)).includes(
+      proposal.candidateBranch!,
+    );
+  if (branchExists) {
+    const merged = await st
+      .mergeCandidateBranch(
+        proposal.candidateBranch!,
+        proposal.candidateBaseSha ?? undefined,
+        u.clean({
+          message: `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
+          authorName: a.actorName,
+          authorEmail: toPrincipal(a).email,
+          force: i.force,
+        }),
+      )
+      .catch((err: unknown) => {
+        const msg = errorMessage(err);
+        if (msg.startsWith("rebase_required:")) {
+          throw new AppError(
+            409,
+            "rebase_required" as unknown as ErrorCode,
+            msg,
+            {
+              code: "rebase_required",
+              reason: "rebase_required",
+              candidateBranch: proposal.candidateBranch,
+              candidateBaseSha: proposal.candidateBaseSha,
+            },
+          );
+        }
+        throw err;
+      });
+    commitSha = merged.commitSha;
+    s.storageManager.setHeadSha(kbId, commitSha);
+    if (cs) {
+      const synced = await s._commitWikiBatch(
+        kb,
+        `Sync claims for proposal ${pid}: ${proposal.path}`,
+        u.clean({ authorName: a.actorName, authorEmail: toPrincipal(a).email }),
+        async (fs) => {
+          await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
+          await okf.synchronizeClaimsVerification(
+            okf.createStorageVerificationPageStore(fs, "/"),
+            cs.verByPage,
+          );
+        },
+      );
+      commitSha = synced.commitSha ?? commitSha;
+    }
+  } else {
+    const committed = await s._commitWikiBatch(
+      kb,
+      `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
+      u.clean({ authorName: a.actorName, authorEmail: toPrincipal(a).email }),
+      async (fs) => {
+        await fs.write(proposal.path, finalMd);
+        if (cs) {
+          await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
+          await okf.synchronizeClaimsVerification(
+            okf.createStorageVerificationPageStore(fs, "/"),
+            cs.verByPage,
+          );
+        }
+      },
+    );
+    commitSha = committed.commitSha;
+  }
   const storedMd = await st.read(proposal.path);
   await s.indexer.indexPage(kb, proposal.path, storedMd);
   await s._refreshKbPageCount(kbId, kb.workspaceId);
@@ -997,6 +1252,9 @@ export async function approveProposalImpl(
       path: proposal.path,
       appliedCommitSha: commitSha,
       forced: Boolean(i.force),
+      ...(proposal.candidateBranch
+        ? { candidateBranch: proposal.candidateBranch }
+        : {}),
     },
     r,
   );
@@ -1011,6 +1269,14 @@ export async function rejectProposalImpl(
   i: S.ReviewProposalInput = {},
 ) {
   const { r, proposal } = await reviewBase(s, a, kbId, pid);
+  if (proposal.candidateBranch) {
+    const st = await s.storageManager.initializeKbStorage(kbId);
+    if (st instanceof okf.GitOkfStorage) {
+      await st
+        .deleteCandidateBranch(proposal.candidateBranch)
+        .catch(() => undefined);
+    }
+  }
   const updated = await saveStatus(
     s,
     a,
@@ -1027,7 +1293,14 @@ export async function rejectProposalImpl(
     "proposal.reject",
     "kb_proposal",
     pid,
-    { kbId, path: proposal.path, reviewNote: i.note?.trim() || null },
+    {
+      kbId,
+      path: proposal.path,
+      reviewNote: i.note?.trim() || null,
+      ...(proposal.candidateBranch
+        ? { deletedCandidateBranch: proposal.candidateBranch }
+        : {}),
+    },
     r,
   );
   return { proposal: updated };
@@ -1048,13 +1321,15 @@ export async function checkDiffDriftImpl(
       kbName: kb.name,
       checkedFiles: [],
       affectedPages: [],
+      affectedScenarios: [],
       hasDrift: false,
       totalAffectedPages: 0,
       totalAffectedClaims: 0,
     };
-  const [pages, allClaims] = await Promise.all([
+  const [pages, allClaims, sources] = await Promise.all([
     s.listPagesForKb(kb),
     s.db.listKbPageClaims(kb.id),
+    s.db.listDataSources(kb.id).then(okf.snapshotSources),
   ]);
   const byPath = new Map(pages.map((p) => [p.path, p]));
   const affectedPages: S.DiffAffectedPage[] = [];
@@ -1064,7 +1339,9 @@ export async function checkDiffDriftImpl(
     const seen = new Set<string>();
     for (const cl of allClaims.get(pp)?.claims ?? []) {
       for (const ev of cl.evidence) {
-        const pev = d.parseEvidenceFileAndRange(ev.resource);
+        const uri = okf.canonicalEvidence(ev.resource, sources);
+        if (!okf.matchesRepository(uri, i.repository)) continue;
+        const pev = d.parseEvidenceFileAndRange(uri);
         if (!pev) continue;
         for (const ch of parsed) {
           if (!d.pathsMatch(pev.path, ch.path)) continue;
@@ -1098,12 +1375,15 @@ export async function checkDiffDriftImpl(
       new Set(
         (sum?.sources ?? [])
           .filter((src) => {
-            const ps = d.parseEvidenceFileAndRange(src.resource);
+            if (src.id?.startsWith(okf.SCENE_SOURCE_PREFIX)) return false;
+            const uri = okf.canonicalEvidence(src.resource, sources);
+            if (!okf.matchesRepository(uri, i.repository)) return false;
+            const ps = d.parseEvidenceFileAndRange(uri);
             return Boolean(
               ps && parsed.some((c) => d.pathsMatch(ps.path, c.path)),
             );
           })
-          .map((src) => src.resource),
+          .map((src) => okf.canonicalEvidence(src.resource, sources)),
       ),
     );
     if (!affectedClaims.length && !matchedSources.length) continue;
@@ -1142,6 +1422,34 @@ export async function checkDiffDriftImpl(
     0,
   );
   const hasDrift = totalAffectedPages > 0;
+  const impacted = new Set(affectedPages.map((p) => p.path));
+  const affectedScenarios = pages.flatMap((p) => {
+    if (!p.scenario) return [];
+    const matches = [
+      ...new Set(
+        [
+          p.path,
+          p.scenario.domain,
+          ...p.scenario.steps.map((s) => s.page),
+        ].filter((v) => impacted.has(v)),
+      ),
+    ];
+    return matches.length
+      ? [
+          {
+            path: p.path,
+            title: p.title,
+            domain: byPath.get(p.scenario.domain)?.title ?? p.scenario.domain,
+            owner: p.scenario.owner,
+            affectedPages: matches,
+          },
+        ]
+      : [];
+  });
+  const prompt =
+    i.includePrompt && hasDrift
+      ? d.buildDriftRepairPrompt(kb, checkedFiles, affectedPages)
+      : undefined;
   return u.clean({
     kbId: kb.id,
     kbName: kb.name,
@@ -1150,9 +1458,18 @@ export async function checkDiffDriftImpl(
     hasDrift,
     totalAffectedPages,
     totalAffectedClaims,
+    affectedScenarios,
     repairPrompt:
-      i.includePrompt && hasDrift
-        ? d.buildDriftRepairPrompt(kb, checkedFiles, affectedPages)
-        : undefined,
+      prompt && affectedScenarios.length
+        ? [
+            prompt,
+            "",
+            "Review the affected scenarios against current sources:",
+            ...affectedScenarios.map(
+              (r) =>
+                `- ${r.domain} / ${r.title} (${r.path}, ${r.owner}): ${r.affectedPages.join(", ")}`,
+            ),
+          ].join("\n")
+        : prompt,
   });
 }

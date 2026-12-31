@@ -1,4 +1,5 @@
-import { E, arr as a, en, o } from "./_z.js";
+import { z } from "zod";
+import { E, arr as a, en, ew, nni, o, obj, s, trim } from "./_z.js";
 import type { I } from "./_z.js";
 import { PaginationMetaSchema } from "./common.js";
 import { ClaimOperationSchema } from "./okf.js";
@@ -30,7 +31,7 @@ const preflight = o("totalClaims:nni staleCount:nni unresolvedCount:nni");
 export const KbProposalPreflightSummarySchema = preflight;
 export type KbProposalPreflightSummary = I<typeof preflight>;
 export const KbProposalSchema = o(
-  "id:s1 kbId:s1 workspaceId:s1 path:s1 title:s summary:s baseVersionHash:s~ proposedMarkdown:s diffText:s proposerUserId:s~ proposerEmail:s~ proposerKeyId:s~ proposerKind:s1 reviewerUserId:s~ reviewerEmail:s~ reviewNote:s~ appliedCommitSha:s~ createdAt:s1 updatedAt:s1 reviewedAt:s~",
+  "id:s1 kbId:s1 workspaceId:s1 path:s1 title:s summary:s baseVersionHash:s~ proposedMarkdown:s diffText:s proposerUserId:s~ proposerEmail:s~ proposerKeyId:s~ proposerKind:s1 reviewerUserId:s~ reviewerEmail:s~ reviewNote:s~ appliedCommitSha:s~ candidateBranch:s~? candidateCommitSha:s~? candidateBaseSha:s~? rebasedFromSha:s~? reverifiedAt:s~? createdAt:s1 updatedAt:s1 reviewedAt:s~",
   {
     status: KbProposalStatusSchema,
     lintWarnings: a(OkfLintWarningSchema),
@@ -38,6 +39,11 @@ export const KbProposalSchema = o(
   },
 );
 export type KbProposal = I<typeof KbProposalSchema>;
+export const RebaseProposalResultSchema = o(
+  "rebased:b conflictFiles:sA headSha:s1 dependenciesCurrent:b",
+  { proposal: KbProposalSchema },
+);
+export type RebaseProposalResult = I<typeof RebaseProposalResultSchema>;
 export const KbProposalListResponseSchema = o("openCount:nni", {
   items: a(KbProposalSchema),
   pagination: PaginationMetaSchema,
@@ -56,9 +62,12 @@ export const CheckDiffChangedFileSchema = o("path:s1 deleted:b?", {
   hunks: a(CheckDiffHunkSchema).optional(),
 });
 export type CheckDiffChangedFile = I<typeof CheckDiffChangedFileSchema>;
-export const CheckDiffRequestSchema = o("gitDiff:s? includePrompt:b?", {
-  changedFiles: a(CheckDiffChangedFileSchema).optional(),
-});
+export const CheckDiffRequestSchema = o(
+  "repository:t1000? gitDiff:s? includePrompt:b?",
+  {
+    changedFiles: a(CheckDiffChangedFileSchema).optional(),
+  },
+);
 export type CheckDiffRequest = I<typeof CheckDiffRequestSchema>;
 export const [DIFF_AFFECTED_CLAIM_REASONS, DiffAffectedClaimReasonSchema] = E(
   "line_overlap file_changed file_deleted",
@@ -76,6 +85,59 @@ export const DiffAffectedPageSchema = o(
 export type DiffAffectedPage = I<typeof DiffAffectedPageSchema>;
 export const CheckDiffResponseSchema = o(
   "kbId:s1 kbName:s checkedFiles:sA hasDrift:b totalAffectedPages:nni totalAffectedClaims:nni repairPrompt:s?",
-  { affectedPages: a(DiffAffectedPageSchema) },
+  {
+    affectedPages: a(DiffAffectedPageSchema),
+    affectedScenarios: a(
+      o("path:s1 title:s1 domain:s1 owner:s1 affectedPages:s1A"),
+    ).optional(),
+  },
 );
 export type CheckDiffResponse = I<typeof CheckDiffResponseSchema>;
+
+export const [SCENARIO_AUDIT_FINDING_KINDS, ScenarioAuditFindingKindSchema] = E(
+  "unregistered_consumer unregistered_entrypoint unregistered_compensation config_control_changed repo_baseline_behind shared_dependency_changed",
+);
+export type ScenarioAuditFindingKind = I<typeof ScenarioAuditFindingKindSchema>;
+export const ScenarioAuditFindingSchema = o(
+  "id:s1 scenarioPath:s1 scenarioTitle:s1? message:s1 resource:s1? symbol:s1? repository:s1? controlKey:s1? chainId:s1? recommendedAction:s1? proposalId:s1? requestId:s1?",
+  {
+    kind: ScenarioAuditFindingKindSchema,
+    severity: ew("info warning critical"),
+  },
+);
+export type ScenarioAuditFinding = I<typeof ScenarioAuditFindingSchema>;
+export const [SCENARIO_AUDIT_MODES, ScenarioAuditModeSchema] = E(
+  "incremental full_self_audit",
+);
+export type ScenarioAuditMode = I<typeof ScenarioAuditModeSchema>;
+export const [SCENARIO_AUDIT_TRIGGERS, ScenarioAuditTriggerSchema] = E(
+  "manual scheduled sync",
+);
+export type ScenarioAuditTrigger = I<typeof ScenarioAuditTriggerSchema>;
+export const [SCENARIO_AUDIT_STATUSES, ScenarioAuditStatusSchema] = E(
+  "clean findings_detected proposed failed",
+);
+export type ScenarioAuditStatus = I<typeof ScenarioAuditStatusSchema>;
+export const ScenarioAuditRequestSchema = o("autoPropose:b? escalateGaps:b?", {
+  mode: ScenarioAuditModeSchema.optional(),
+  scenarioPaths: a(trim(1000)).optional(),
+});
+export type ScenarioAuditRequest = I<typeof ScenarioAuditRequestSchema>;
+export const ScenarioAuditSummarySchema = o(
+  "scannedScenarios:nni scannedFiles:nni totalFindings:nni createdProposalIds:s1A createdRequestIds:s1A",
+  { countsByKind: z.record(s, nni) },
+);
+export type ScenarioAuditSummary = I<typeof ScenarioAuditSummarySchema>;
+export const ScenarioAuditRunSchema = o("id:s1 kbId:s1 createdAt:s1", {
+  trigger: ScenarioAuditTriggerSchema,
+  mode: ScenarioAuditModeSchema,
+  status: ScenarioAuditStatusSchema,
+  summary: ScenarioAuditSummarySchema,
+  findings: a(ScenarioAuditFindingSchema),
+});
+export type ScenarioAuditRun = I<typeof ScenarioAuditRunSchema>;
+export const ScenarioAuditHistorySchema = obj({
+  items: a(ScenarioAuditRunSchema),
+  pagination: PaginationMetaSchema,
+});
+export type ScenarioAuditHistory = I<typeof ScenarioAuditHistorySchema>;

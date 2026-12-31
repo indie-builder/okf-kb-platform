@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, ChevronRight, Loader2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiClientError,
   approveKbProposal,
@@ -11,25 +11,18 @@ import type { ApiConfig, KbProposal, KbProposalStatus } from "@/types";
 import { formatRelativeTime, normalizeWikiPath } from "@/utils/markdown";
 import * as Q from "./QualitySectionShell";
 
-type ProposalFilter = "open" | "all" | "approved" | "rejected";
-const EMPTY: Record<ProposalFilter, string> = {
-  open: "暂无待审批提案",
-  approved: "暂无已合并提案",
-  rejected: "暂无已驳回提案",
-  all: "暂无修订提案",
-};
+type ProposalFilter = KbProposalStatus | "all";
 const CLOSED: Record<
   Exclude<KbProposalStatus, "open">,
   [string, string, string]
 > = {
-  approved: ["bg-emerald-500", "已合并", "text-slate-600"],
-  rejected: ["bg-red-600", "已驳回", "text-slate-500"],
+  approved: ["bg-emerald-500", "已合并", "text-emerald-700"],
+  rejected: ["bg-red-600", "已驳回", "text-red-700"],
   superseded: ["bg-slate-400", "已替代", "text-slate-500"],
 };
 const REJECT_F: Q.FieldSpec[] = [
   ["note", "驳回说明（可选）", "填写需要补充或修正的原因...", "r3"],
 ];
-const INIT = { items: [] as KbProposal[], open: null as number | null };
 
 interface KbProposalQueueProps {
   config: ApiConfig;
@@ -53,49 +46,29 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
   const openCb = useRef(p.onOpenCountChange);
   openCb.current = p.onOpenCountChange;
 
-  const [data, setData, loading] = Q.useLoad(
+  const queue = Q.useQueue(
     p,
-    INIT,
-    async () => {
-      const r = await listKbProposals(config, kbId, {
-        status: "all",
-        pageSize: 100,
-      });
-      const open =
-        r.openCount ?? r.items.filter((e) => e.status === "open").length;
-      openCb.current?.(open);
-      return { items: r.items, open };
-    },
-    "加载修订提案队列失败",
+    "修订提案",
+    filter,
+    (opts) => listKbProposals(config, kbId, { ...opts, status: filter }),
+    filter === "open" ? "暂无待审批提案" : "当前状态下没有提案",
   );
-
-  const { items } = data;
-  const cnt = (s: KbProposalStatus) =>
-    items.filter((i) => i.status === s).length;
-  const openCount = data.open ?? cnt("open");
-  const visible =
-    filter === "all" ? items : items.filter((i) => i.status === filter);
-
-  const apply = (u: KbProposal) =>
-    setData((prev) => {
-      const next = prev.items.map((e) => (e.id === u.id ? u : e));
-      const open = next.filter((e) => e.status === "open").length;
-      openCb.current?.(open);
-      return { items: next, open };
-    });
+  const openCount = queue.data?.openCount;
+  useEffect(() => {
+    if (openCount !== undefined) openCb.current?.(openCount);
+  }, [openCount]);
 
   const approve = async (item: KbProposal, force = false) => {
     if (!canWritePages || busyId) return;
     setBusyId(item.id);
     try {
-      apply(
-        await approveKbProposal(
-          config,
-          kbId,
-          item.id,
-          force ? { force: true } : {},
-        ),
+      await approveKbProposal(
+        config,
+        kbId,
+        item.id,
+        force ? { force: true } : {},
       );
+      queue.refresh();
       p.onProposalApplied?.();
       onNotify(`已合入提案「${item.title || item.path}」`, "success");
     } catch (e) {
@@ -119,7 +92,8 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     void runBusy(
       t.id,
       async () => {
-        apply(await rejectKbProposal(config, kbId, t.id, note ? { note } : {}));
+        await rejectKbProposal(config, kbId, t.id, note ? { note } : {});
+        queue.refresh();
         setReject(null);
         onNotify(`已驳回提案「${t.title || t.path}」`, "info");
       },
@@ -262,28 +236,28 @@ export function KbProposalQueue(p: KbProposalQueueProps) {
     );
   };
 
-  const fOpts: Array<readonly [ProposalFilter, string]> = [
-    ["open", `待审批 (${openCount})`],
-    ["all", `全部 (${items.length})`],
-    ["approved", `已合并 (${cnt("approved")})`],
-    ["rejected", `已驳回 (${cnt("rejected")})`],
-  ];
-
   return (
     <>
-      <Q.QualitySectionShell
-        title="修订提案"
-        loading={loading && items.length === 0}
-        collapsed={visible.length === 0}
-        empty={EMPTY[filter]}
-        total={items.length}
-        summary={`${openCount} 条待审批 · 共 ${items.length} 条`}
-        filter={[filter, setFilter, "按状态筛选修订提案", fOpts]}
-      >
+      {queue.toolbar(
+        Q.filterSelect(
+          filter,
+          setFilter,
+          [
+            ["open", "待审批"],
+            ["all", "全部状态"],
+            ["approved", "已合并"],
+            ["rejected", "已驳回"],
+            ["superseded", "已替代"],
+          ],
+          "按状态筛选修订提案",
+          "h-9 w-30",
+        ),
+      )}
+      {queue.state || (
         <div className="divide-y divide-slate-200">
-          {visible.map(renderItem)}
+          {queue.data?.items.map(renderItem)}
         </div>
-      </Q.QualitySectionShell>
+      )}
 
       <Q.Confirm
         open={conflict !== null}

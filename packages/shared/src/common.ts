@@ -26,7 +26,7 @@ export type PaginationMeta = I<typeof PaginationMetaSchema>;
 
 export const [SERVER_ROLES, ServerRoleSchema] = E("all api worker");
 export type ServerRole = I<typeof ServerRoleSchema>;
-export const [STORAGE_MODES, StorageModeSchema] = E("sqlite postgres");
+export const [STORAGE_MODES, StorageModeSchema] = E("postgres");
 export type StorageMode = I<typeof StorageModeSchema>;
 export const AuditLogSchema = o(
   "id:s1 workspaceId:s1 actorKeyId:s1~ actorUserId:s1~? actorEmail:s1~? action:s1 resourceType:s1 resourceId:s1~ requestId:s1~ traceId:s1~? metadata:rec createdAt:s1",
@@ -88,6 +88,21 @@ export const DocreaderHealthResponseSchema = o(
   "status:s1 service:s1 supported_formats:s1A",
 );
 export type DocreaderHealthResponse = I<typeof DocreaderHealthResponseSchema>;
+
+export const KnowledgeRequestSchema = o(
+  "id:s1 kbId:s1 question:s1 answer:s~ sourcePage:s~ createdAt:s1 updatedAt:s1",
+);
+export type KnowledgeRequest = I<typeof KnowledgeRequestSchema>;
+export const RequestKnowledgeInputSchema = o("question:t2000");
+export const ReplyToRequestInputSchema = o("answer:t50000 sourcePage:page?");
+export type ReplyToRequestInput = I<typeof ReplyToRequestInputSchema>;
+export const RequestStatusSchema = ew("open answered");
+export type RequestStatus = I<typeof RequestStatusSchema>;
+export const KnowledgeRequestListSchema = obj({
+  items: a(KnowledgeRequestSchema),
+  pagination: PaginationMetaSchema,
+});
+export type KnowledgeRequestList = I<typeof KnowledgeRequestListSchema>;
 
 export const KbFaqSchema = o(
   "id:s1 kbId:s1 workspaceId:s1 question:s1 similarQuestions:sA answer:s1 sourcePage:s~? tags:sA enabled:b hitCount:nni createdBy:s~? createdAt:s1 updatedAt:s1",

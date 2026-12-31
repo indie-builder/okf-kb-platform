@@ -3,7 +3,6 @@ import path from "node:path";
 import * as C from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import { CliError } from "./args.js";
-const EXCL = new Set(["index.md", "log.md", "INSTRUCTIONS.md"]);
 const BOILER = /^(related (pages|reading|links)|see also|navigation)$/iu;
 const DIFF_RE = /^(?:diff --git a\/(.+?) b\/(.+)|(?:\+\+\+ b|--- a)\/(.+))$/u;
 type Rel = C.EpistemicRelation | "link";
@@ -14,8 +13,6 @@ const lm = (st?: string) =>
   C.isDemotedOkfStatus(st) ? C.LIFECYCLE_DEMOTION_MULTIPLIER : 1;
 const sf = (v: unknown) => (C.isNonEmpty(v) ? v.trim() : undefined);
 const lc = (s: string) => s.toLowerCase();
-const isRawPath = (p: string) =>
-  p.replaceAll("\\", "/").replace(/^\/+/u, "").toLowerCase().startsWith("raw/");
 const np = (r: string) => {
   const s = r
     .trim()
@@ -34,7 +31,11 @@ const atOf = (v: unknown) =>
     .map((x) => sf(x.at))
     .findLast(Boolean);
 const uniq = (a: string[]) => [...new Set(a.filter(Boolean))];
-async function loadBundle(dir: string) {
+async function loadBundle(
+  dir: string,
+  trustFilter: S.KbSearchTrust = "all",
+  rootKbId?: string,
+) {
   const rootDir = path.resolve(dir);
   const info = await stat(rootDir).catch(() => {
     throw new CliError(`Local OKF directory not found: ${rootDir}`);
@@ -43,23 +44,77 @@ async function loadBundle(dir: string) {
     throw new CliError(`Local OKF path is not a directory: ${rootDir}`);
   const st = new C.FsOkfStorage(rootDir);
   const name = path.basename(rootDir) || "local";
+  const explicitRootIds = new Set<string>();
+  const optRootKbId = sf(rootKbId);
+  if (optRootKbId) {
+    if (optRootKbId !== "local") explicitRootIds.add(optRootKbId);
+  } else if (await st.exists("/index.md")) {
+    const idx = C.parseFrontmatterFields(await st.read("/index.md")) ?? {};
+    const idxKbId = sf(idx["x-okfkb-kb-id"]) ?? sf(idx.kb_id) ?? sf(idx.kbId);
+    if (idxKbId && idxKbId !== "local") explicitRootIds.add(idxKbId);
+  }
   const graph = await C.buildGraphFromStorage(st, { rootName: name });
-  const pages = [];
+  const rawNodes = (
+    await Promise.all(
+      graph.nodes.map(async (n) => {
+        const rel = `${n.id}.md`;
+        const status = n.status?.toLowerCase();
+        if (
+          !n.body.trim() ||
+          rel.includes("node_modules/") ||
+          (!C.isCurrentOkfStatus(n.status) && !C.isDemotedOkfStatus(status))
+        )
+          return null;
+        const raw = await st.read(`/${rel}`);
+        const f = C.parseFrontmatterFields(raw) ?? {};
+        return { n, rel, raw, f, scenario: C.readScenario(f) };
+      }),
+    )
+  ).filter((x): x is NonNullable<typeof x> => x !== null);
+  const allRels = new Set(rawNodes.map((x) => x.rel));
+  const topDirs = new Set(
+    rawNodes.flatMap((x) => {
+      const i = x.rel.indexOf("/");
+      return i > 0 ? [x.rel.slice(0, i)] : [];
+    }),
+  );
+  const subKbIds = new Set<string>();
+  for (const { rel, scenario } of rawNodes) {
+    if (!scenario) continue;
+    for (const refKbId of [
+      ...scenario.steps.map((s) => s.refKbId),
+      ...(scenario.chains ?? []).flatMap((c) => c.steps.map((s) => s.refKbId)),
+      ...(scenario.sharedDependencies ?? []).map((d) => d.kbId),
+    ]) {
+      if (
+        refKbId &&
+        refKbId !== "local" &&
+        !explicitRootIds.has(refKbId) &&
+        topDirs.has(refKbId)
+      )
+        subKbIds.add(refKbId);
+    }
+    const slash = rel.indexOf("/");
+    if (slash > 0) {
+      const seg = rel.slice(0, slash);
+      if (
+        !explicitRootIds.has(seg) &&
+        !scenario.domain.startsWith(`${seg}/`) &&
+        allRels.has(`${seg}/${scenario.domain}`)
+      )
+        subKbIds.add(seg);
+    }
+  }
+  const catalog = [];
   const units: C.WikiSearchUnit[] = [];
   const firstUnitByPage = new Map<string, C.WikiSearchUnit>();
-  for (const n of graph.nodes) {
-    const rel = `${n.id}.md`;
-    const status = n.status?.toLowerCase();
-    if (
-      !n.body.trim() ||
-      rel.includes("node_modules/") ||
-      EXCL.has(path.posix.basename(rel))
-    )
-      continue;
-    if (!C.isCurrentOkfStatus(n.status) && !C.isDemotedOkfStatus(status))
-      continue;
-    const raw = await st.read(`/${rel}`);
-    const f = C.parseFrontmatterFields(raw) ?? {};
+  for (const { n, rel, raw, f, scenario } of rawNodes) {
+    const slash = rel.indexOf("/");
+    const prefix = slash > 0 ? rel.slice(0, slash) : undefined;
+    const kbId = prefix && subKbIds.has(prefix) ? prefix : "local";
+    const localPath = kbId === "local" ? rel : rel.slice(kbId.length + 1);
+    const isRaw = C.isRawPath(localPath);
+    if (!C.isWikiConceptPath(localPath) && !isRaw) continue;
     const srcs = uniq([
       ...C.readTags(f.sources, true),
       ...C.asRecArr(f.sources).map((x) => sf(x.resource) ?? ""),
@@ -67,7 +122,7 @@ async function loadBundle(dir: string) {
     const sp = uniq(srcs.map(np));
     const trust: S.CitationTrustStatus = n.isStale
       ? "stale"
-      : n.trustTier !== "unverified"
+      : S.publicationState(n) === "current" && n.trustTier === "human-reviewed"
         ? "verified"
         : "generated";
     for (const u of C.splitH2Sections(raw, rel, { includeNonCurrent: true })) {
@@ -85,11 +140,15 @@ async function loadBundle(dir: string) {
       units.push(u);
       if (!firstUnitByPage.has(rel)) firstUnitByPage.set(rel, u);
     }
-    pages.push({
+    catalog.push({
       n,
       rel,
+      kbId,
+      localPath,
+      isRaw,
       raw,
       f,
+      scenario,
       srcs,
       sp,
       trust,
@@ -97,11 +156,96 @@ async function loadBundle(dir: string) {
       contra: new Set<string>(),
     });
   }
+  const scenePagesByKb = new Map<string, C.ScenarioPage[]>();
+  const sceneByKbAndPath = new Map<string, Map<string, C.ScenarioPage>>();
+  for (const item of catalog) {
+    const page: C.ScenarioPage = {
+      ...item.n,
+      path: item.localPath,
+      versionHash: C.sha256(item.raw),
+      domainOwner: sf(item.f[S.DOMAIN_OWNER_KEY]),
+      sources: C.asRecArr(item.f.sources).flatMap((src) =>
+        typeof src.resource === "string"
+          ? [{ resource: src.resource, id: sf(src.id) }]
+          : [],
+      ),
+      scenario: item.scenario,
+    };
+    const list = scenePagesByKb.get(item.kbId) ?? [];
+    list.push(page);
+    scenePagesByKb.set(item.kbId, list);
+    const byLocal = sceneByKbAndPath.get(item.kbId) ?? new Map();
+    byLocal.set(page.path, page);
+    sceneByKbAndPath.set(item.kbId, byLocal);
+  }
+  const rootKbIds = new Set<string>(["local", ...explicitRootIds]);
+  const isRootKb = (kbId?: string) => !kbId || rootKbIds.has(kbId);
+  const canonicalKbId = (kbId?: string) => (isRootKb(kbId) ? "local" : kbId!);
+  const bundlePath = (pagePath: string, kbId?: string) =>
+    isRootKb(kbId) ? pagePath : `${kbId}/${pagePath}`;
+  const resolveLocalCrossKb: C.CrossKbPageLookup = (targetKbId, pagePath) =>
+    sceneByKbAndPath.get(canonicalKbId(targetKbId))?.get(pagePath);
+  const rootScenePages = scenePagesByKb.get("local") ?? [];
+  const scenarios = C.inspectScenarios(
+    "local",
+    rootScenePages,
+    new Set(),
+    undefined,
+    resolveLocalCrossKb,
+  );
+  const scenarioByPath = new Map<string, S.ScenarioReport>(
+    scenarios.map((r) => [r.path, r]),
+  );
+  const stale = new Set<string>(C.staleScenes(rootScenePages, scenarios));
+  const excluded = new Set<string>(
+    scenarios
+      .filter((r) => !C.scenarioEligible(r, trustFilter))
+      .map((r) => r.path),
+  );
+  const invalidSet = new Set<string>(
+    rootScenePages.filter((p) => p.scenario === null).map((p) => p.path),
+  );
+  for (const subKbId of subKbIds) {
+    const subPages = scenePagesByKb.get(subKbId) ?? [];
+    const subReports = C.inspectScenarios(
+      subKbId,
+      subPages,
+      new Set(),
+      undefined,
+      resolveLocalCrossKb,
+    );
+    const qualify = (p: string) => `${subKbId}/${p}`;
+    for (const r of subReports) scenarioByPath.set(qualify(r.path), r);
+    for (const p of C.staleScenes(subPages, subReports)) stale.add(qualify(p));
+    for (const r of subReports)
+      if (!C.scenarioEligible(r, trustFilter)) excluded.add(qualify(r.path));
+    for (const p of subPages)
+      if (p.scenario === null) invalidSet.add(qualify(p.path));
+  }
+  if (trustFilter !== "all") for (const rel of invalidSet) excluded.add(rel);
+  for (const p of catalog)
+    if (stale.has(p.rel)) {
+      p.n.isStale = true;
+      p.n.trustTier = "unverified";
+      p.trust = "stale";
+    }
+  for (const unit of units)
+    if (stale.has(unit.page)) {
+      unit.isStale = true;
+      unit.trustTier = "unverified";
+    }
+  const allByPath = new Map(catalog.map((p) => [p.rel, p]));
+  const pages = catalog.filter(
+    (p) =>
+      (trustFilter === "all" ||
+        (!p.isRaw && C.meetsSearchTrust(p.n, trustFilter))) &&
+      !excluded.has(p.rel),
+  );
   const byPath = new Map(pages.map((p) => [p.rel, p]));
   for (const e of graph.edges) {
     const s = byPath.get(`${e.source}.md`);
     const d = byPath.get(`${e.target}.md`);
-    if (!s || !d || s === d) continue;
+    if (!s || !d || s === d || s.kbId !== d.kbId) continue;
     const r: Rel =
       e.relation && e.relation !== "links_to" ? e.relation : "link";
     const cur = s.edges.get(d.rel);
@@ -120,7 +264,38 @@ async function loadBundle(dir: string) {
     )
       d.n.supersededBy = s.n.id;
   }
-  return { rootDir, name, graph, pages, units, byPath, firstUnitByPage };
+  return {
+    rootDir,
+    name,
+    graph,
+    pages,
+    units: units.filter((u) => byPath.has(u.page)),
+    byPath,
+    allByPath,
+    firstUnitByPage,
+    scenarios,
+    scenarioByPath,
+    domains: C.businessDomains(rootScenePages),
+    invalid: rootScenePages
+      .filter((p) => p.scenario === null)
+      .map((p) => p.path),
+    invalidSet,
+    rootKbIds,
+    isRootKb,
+    canonicalKbId,
+    bundlePath,
+  };
+}
+export async function listLocalScenarios(
+  dir: string,
+  rootKbId?: string,
+): Promise<S.ScenarioList> {
+  const { scenarios, domains, invalid } = await loadBundle(
+    dir,
+    "all",
+    rootKbId,
+  );
+  return { items: scenarios, domains, invalid };
 }
 type Bundle = Awaited<ReturnType<typeof loadBundle>>;
 type Page = Bundle["pages"][number];
@@ -138,7 +313,7 @@ function buildSearchResult(
 ): S.KbSearchResult {
   const pg = b.byPath.get(u.page);
   const srcs = pg?.srcs ?? [];
-  const raw = isRawPath(u.page);
+  const raw = pg ? pg.isRaw : C.isRawPath(u.page);
   const content = raw ? C.formatUntrustedSnippet(u.page, u.prose) : u.prose;
   return {
     kind: "section",
@@ -178,6 +353,7 @@ function scoreUnits(
     mode?: S.KbSearchMode;
     expandHops?: 0 | 1;
     includeRaw?: boolean;
+    trust?: S.KbSearchTrust;
   },
 ): S.KbSearchResponse {
   const q = o.query.trim();
@@ -192,18 +368,21 @@ function scoreUnits(
   const hints = (o.paths ?? []).map(np).filter(Boolean);
   const activeUnits = includeRaw
     ? b.units
-    : b.units.filter((u) => !isRawPath(u.page));
+    : b.units.filter(
+        (u) => !(b.byPath.get(u.page)?.isRaw ?? C.isRawPath(u.page)),
+      );
   if (!q || !activeUnits.length) return { results: [], total: 0, expandHops };
   const multOf = (u: C.WikiSearchUnit, s: number) => {
     const h = hints.filter(
       (x) => pm(np(u.page), x) || u.sourcePaths.some((p) => pm(p, x)),
     ).length;
     const withHints = h ? s * (1 + 0.35 * h) + 1.5 * h : s;
+    const pg = b.byPath.get(u.page);
     const docMult = C.computeOkfDocumentMultiplier(
-      u.page,
+      pg?.localPath ?? u.page,
       u.noteType,
       u.status,
-      isRawPath(u.page),
+      pg?.isRaw ?? C.isRawPath(u.page),
     );
     return r6(withHints * docMult);
   };
@@ -287,6 +466,8 @@ function scoreUnits(
     const expanded = C.expandHitsWithEpistemicGraph(baseHits, b.graph, {
       limit: lim,
       includeRaw,
+      acceptPage:
+        o.trust && o.trust !== "all" ? (page) => b.byPath.has(page) : undefined,
     });
     const results: S.KbSearchResult[] = [];
     for (const eh of expanded.hits) {
@@ -302,7 +483,7 @@ function scoreUnits(
           }),
         );
       } else if (eh.node) {
-        const raw = isRawPath(eh.page);
+        const raw = C.isRawPath(eh.page);
         const body = eh.node.body.trim().slice(0, RL.excerptCharacters);
         results.push({
           kind: "section",
@@ -352,12 +533,12 @@ function scoreUnits(
 export const searchLocalOkfBundle = async (
   dir: string,
   o: Parameters<typeof scoreUnits>[1],
-) => scoreUnits(await loadBundle(dir), o);
+) => scoreUnits(await loadBundle(dir, o.trust), o);
 function pickSecs(p: Page, pref: readonly string[], isFile: boolean) {
   const secs = C.parseMarkdownSections(p.raw);
   const byA = new Map(secs.map((s) => [lc(s.anchor), s]));
   const h2 = secs.filter(
-    (s) => s.depth === 2 && !BOILER.test(s.heading.trim()),
+    (s) => s.depth === 0 || (s.depth === 2 && !BOILER.test(s.heading.trim())),
   );
   const out = new Map<string, C.ParsedHeadingSection>();
   const add = (s?: C.ParsedHeadingSection) => {
@@ -372,22 +553,106 @@ function pickSecs(p: Page, pref: readonly string[], isFile: boolean) {
     ? [...out.values()]
     : [{ anchor: "section", depth: 2, heading: "", raw: p.n.body.trim() }];
 }
+const DEFAULT_VERIFICATION_PROTOCOL: S.VerificationProtocol = {
+  maxEvidenceReads: 12,
+  stopConditions: [
+    "Stop once all claims on the active chain are confirmed against current evidence.",
+    "Stop and escalate immediately if a contradiction or stopRecommended flag is raised in the ledger.",
+    "Stop reading new evidence after reaching maxEvidenceReads (12) and record uncovered scope.",
+  ],
+  dedupRule:
+    "Never re-read a scenario or resource already marked visited (deduplicated: true) in the verification ledger.",
+  contradictionRule:
+    "Record conflicting facts via record_contradiction and halt edits until reconciled with the scenario owner.",
+  gapReportTool: "kb_ledger_record",
+};
+const envApplies = (environments: readonly string[], targetEnv?: string) => {
+  if (!targetEnv) return undefined;
+  if (!environments.length) return true;
+  const target = lc(targetEnv.trim());
+  return environments.some((env) => {
+    const v = lc(env.trim());
+    return v === "*" || v === "all" || v === target;
+  });
+};
+function collectCrossKbIssues(b: Bundle, start: S.ScenarioReport) {
+  const missing: Array<{ kbId: string; page: string }> = [];
+  const other: Array<{ kbId: string; page: string; state: string }> = [];
+  const seenMissing = new Set<string>();
+  const seenOther = new Set<string>();
+  const visited = new Set<string>();
+  const walk = (rep: S.ScenarioReport) => {
+    const repKey = b.bundlePath(rep.path, rep.kbId);
+    if (visited.has(repKey)) return;
+    visited.add(repKey);
+    const repKb = b.canonicalKbId(rep.kbId);
+    const refs = [
+      ...[...rep.steps, ...(rep.chains ?? []).flatMap((c) => c.steps)].map(
+        (s) => ({
+          kbId: s.refKbId,
+          page: s.page,
+          state: s.state,
+          ok: s.state === "current",
+        }),
+      ),
+      ...(rep.sharedDependencies ?? []).map((d) => ({
+        kbId: d.kbId,
+        page: d.page,
+        state: d.state,
+        ok: d.state === "confirmed",
+      })),
+    ];
+    for (const ref of refs) {
+      const targetKb = ref.kbId ?? repKb;
+      const targetKey = b.bundlePath(ref.page, targetKb);
+      const subReport = b.scenarioByPath.get(targetKey);
+      if (subReport) walk(subReport);
+      if (!ref.kbId || b.canonicalKbId(ref.kbId) === repKb) continue;
+      if (
+        !b.isRootKb(ref.kbId) &&
+        (ref.state === "missing" || !b.allByPath.has(targetKey))
+      ) {
+        if (!seenMissing.has(targetKey)) {
+          seenMissing.add(targetKey);
+          missing.push({ kbId: ref.kbId, page: ref.page });
+        }
+      } else if (!ref.ok) {
+        const okKey = `${targetKey}\0${ref.state}`;
+        if (!seenOther.has(okKey)) {
+          seenOther.add(okKey);
+          other.push({ kbId: ref.kbId, page: ref.page, state: ref.state });
+        }
+      }
+    }
+  };
+  walk(start);
+  return { missing, other };
+}
 export async function packLocalOkfContext(
   dir: string,
   o: {
+    rootKbId?: string;
     query?: string;
+    scenario?: string;
+    scenariosOnly?: boolean;
+    repository?: string;
+    trust?: S.KbSearchTrust;
     activeFiles?: readonly string[];
     gitDiff?: string;
     maxTokens?: number;
     maxPages?: number;
     includeNeighbors?: boolean;
     includeProvenance?: boolean;
+    chain?: string;
+    includeShared?: boolean;
+    expandDependencies?: boolean;
+    environment?: string;
   } = {},
 ) {
   const maxTokens = o.maxTokens ?? 8_000;
   const incNb = o.includeNeighbors ?? true;
   const incPr = o.includeProvenance ?? true;
-  const b = await loadBundle(dir);
+  const b = await loadBundle(dir, o.trust, o.rootKbId);
   const warnings: string[] = [];
   const warn = (s: string) => warnings.push(s);
   const citations: S.KbCitation[] = [];
@@ -411,11 +676,21 @@ export async function packLocalOkfContext(
       added.push(l.slice(1).trim());
   }
   const tgts = uniq([...(o.activeFiles ?? []).map(np), ...diffPs]);
-  type Cand = [Page, "file_match" | "search_match", number, string[]];
+  type Cand = [
+    Page,
+    "file_match" | "search_match" | "scenario",
+    number,
+    string[],
+  ];
   const cands = new Map<string, Cand>();
   for (const p of tgts.length ? b.pages : []) {
+    if (p.isRaw) continue;
     const m = tgts.filter(
-      (t) => pm(np(p.rel), t) || p.sp.some((x) => pm(x, t)),
+      (t) =>
+        (!o.repository && pm(np(p.rel), t)) ||
+        p.srcs.some(
+          (x) => C.matchesRepository(x, o.repository) && pm(np(x), t),
+        ),
     );
     if (m.length)
       cands.set(p.rel, [
@@ -425,15 +700,376 @@ export async function packLocalOkfContext(
         [],
       ]);
   }
+  const touchedFiles = new Set<string>();
+  for (const [p] of cands.values()) {
+    if (b.isRootKb(p.kbId)) {
+      for (const rk of b.rootKbIds) touchedFiles.add(`${rk}/${p.localPath}`);
+    } else {
+      touchedFiles.add(`${p.kbId}/${p.localPath}`);
+    }
+  }
+  const routes = C.routeScenarios(
+    b.scenarios,
+    o,
+    touchedFiles,
+    tgts.length > 0,
+  );
+  const selected = o.scenario ? routes[0] : undefined;
+  if (o.scenariosOnly || (o.scenario && !selected)) {
+    const idx = C.scenarioIndex(routes, maxTokens, est);
+    if (o.scenario && !selected) {
+      const rejected = b.scenarioByPath.get(o.scenario);
+      if (rejected) {
+        const { missing, other } = collectCrossKbIssues(b, rejected);
+        const reasonText = rejected.reasons.join(", ") || rejected.state;
+        return {
+          ...idx,
+          warnings: [
+            `[scenario:${rejected.state}] ${rejected.path} excluded under --trust ${o.trust ?? "current"} (${reasonText}).`,
+            ...missing.map(
+              ({ kbId, page }) =>
+                `[missing:cross-kb] Missing local cross-KB dependency ${kbId}/${page}; export KB "${kbId}" under ${b.rootDir}/${kbId} to resolve locally.`,
+            ),
+            ...other.map(
+              ({ kbId, page, state }) =>
+                `[cross-kb] Cross-KB dependency ${kbId}/${page} (${state}) is not current in the local bundle.`,
+            ),
+          ],
+        };
+      }
+      if (b.invalidSet.has(o.scenario))
+        return {
+          ...idx,
+          warnings: [
+            `[scenario:invalid] ${o.scenario} excluded under --trust ${o.trust ?? "current"} (invalid scenario frontmatter).`,
+          ],
+        };
+    }
+    return idx;
+  }
+  const guidance = selected
+    ? C.scenarioGuide(selected, {
+        chain: o.chain,
+        environment: o.environment,
+      })
+    : undefined;
+  const reqChain = o.chain?.trim();
+  const allChains = selected?.chains ?? [];
+  const matchedChain =
+    selected && reqChain
+      ? allChains.find((c) => {
+          const needle = lc(reqChain);
+          return (
+            c.id === reqChain ||
+            c.entry === reqChain ||
+            lc(c.id) === needle ||
+            lc(c.entry) === needle ||
+            lc(c.name) === needle
+          );
+        })
+      : undefined;
+  const activeChain: S.ContextPackActiveChain | undefined = matchedChain
+    ? {
+        id: matchedChain.id,
+        name: matchedChain.name,
+        entry: matchedChain.entry,
+        kind: matchedChain.kind,
+        ...(matchedChain.condition
+          ? { condition: matchedChain.condition }
+          : {}),
+      }
+    : undefined;
+  const excludedChains: S.ContextPackExcludedChain[] | undefined = matchedChain
+    ? allChains
+        .filter((c) => c.id !== matchedChain.id)
+        .map((ex) => {
+          const br = matchedChain.branches?.find(
+            (x) => x.targetChainId === ex.id,
+          );
+          return {
+            id: ex.id,
+            name: ex.name,
+            entry: ex.entry,
+            kind: ex.kind,
+            reason:
+              br?.rationale ??
+              br?.condition ??
+              ex.condition ??
+              `Not selected while active chain is ${matchedChain.id}`,
+          };
+        })
+    : undefined;
+  const activeControls: S.ContextPackActiveControl[] | undefined = selected
+    ?.controls?.length
+    ? selected.controls
+        .map((ctrl) => {
+          const applies = envApplies(ctrl.environments, o.environment);
+          return {
+            ...ctrl,
+            ...(applies !== undefined ? { appliesToEnvironment: applies } : {}),
+          };
+        })
+        .sort(
+          (a, z) =>
+            Number(z.appliesToEnvironment === true) -
+            Number(a.appliesToEnvironment === true),
+        )
+    : undefined;
+  const sharedEntries: S.ContextPackSharedDependency[] = [];
+  const sharedSeen = new Set<string>();
+  const addSharedRecord = (entry: S.ContextPackSharedDependency) => {
+    const k = `${b.canonicalKbId(entry.kbId)}\0${entry.page}`;
+    if (sharedSeen.has(k)) return;
+    sharedSeen.add(k);
+    sharedEntries.push(entry);
+  };
+  if (selected) {
+    const includeShared = o.includeShared !== false;
+    const expandDeps = Boolean(o.expandDependencies);
+    const resolvePage = (pagePath: string, refKbId?: string) =>
+      b.byPath.get(b.bundlePath(pagePath, refKbId));
+    const crossWarned = new Set<string>();
+    const warnSubCrossKbIssues = (sub: S.ScenarioReport) => {
+      const { missing, other } = collectCrossKbIssues(b, sub);
+      for (const dep of missing) {
+        const depRef = `${dep.kbId}/${dep.page}`;
+        if (crossWarned.has(depRef)) continue;
+        crossWarned.add(depRef);
+        warn(
+          `[missing:cross-kb] ${selected.path}: missing local cross-KB dependency ${depRef}; export KB "${dep.kbId}" under ${b.rootDir}/${dep.kbId} to resolve locally.`,
+        );
+      }
+      for (const dep of other) {
+        const depRef = `${dep.kbId}/${dep.page}`;
+        const okKey = `other:${depRef}:${dep.state}`;
+        if (crossWarned.has(okKey)) continue;
+        crossWarned.add(okKey);
+        warn(
+          `[cross-kb] ${selected.path}: cross-KB dependency ${depRef} (${dep.state}) is not current in the local bundle.`,
+        );
+      }
+    };
+    const warnMissingOrExcludedCrossKb = (
+      kbId: string | undefined,
+      pagePath: string,
+    ) => {
+      if (!kbId || b.isRootKb(kbId)) {
+        const localSub = b.scenarioByPath.get(pagePath);
+        if (localSub) warnSubCrossKbIssues(localSub);
+        return;
+      }
+      const ref = `${kbId}/${pagePath}`;
+      if (crossWarned.has(ref)) return;
+      crossWarned.add(ref);
+      if (b.allByPath.has(ref)) {
+        const sub = b.scenarioByPath.get(ref);
+        const detail =
+          sub && sub.state !== "ready"
+            ? `scenario ${sub.state}: ${sub.reasons.join(", ") || sub.state}`
+            : `trust filter (${o.trust ?? "all"})`;
+        warn(
+          `[excluded:cross-kb] ${selected.path}: cross-KB dependency ${ref} excluded under --trust ${o.trust ?? "all"} (${detail}).`,
+        );
+        if (sub) warnSubCrossKbIssues(sub);
+      } else {
+        warn(
+          `[missing:cross-kb] ${selected.path}: missing local cross-KB dependency ${ref}; export KB "${kbId}" under ${b.rootDir}/${kbId} to resolve locally.`,
+        );
+      }
+    };
+    cands.clear();
+    const visited = new Set<string>();
+    const addCand = (p: Page | undefined) => {
+      if (!p || visited.has(p.rel)) return false;
+      visited.add(p.rel);
+      cands.set(p.rel, [p, "scenario", 1, []]);
+      return true;
+    };
+    const expandNestedScenario = (refPage: Page) => {
+      const sub = b.scenarioByPath.get(refPage.rel);
+      if (!sub) return;
+      const subKb = b.isRootKb(sub.kbId) ? undefined : sub.kbId;
+      if (sub.currentDomainVersion && sub.domainState !== "missing")
+        addCand(resolvePage(sub.domainPath, subKb));
+      for (const s of [
+        ...sub.steps,
+        ...(sub.chains ?? []).flatMap((c) => c.steps),
+      ]) {
+        if (s.state === "nested" || s.state === "cycle") continue;
+        const stepPage = resolvePage(s.page, s.refKbId ?? subKb);
+        if (!stepPage) {
+          if (s.refKbId && !b.isRootKb(s.refKbId) && s.refKbId !== subKb)
+            warnMissingOrExcludedCrossKb(s.refKbId, s.page);
+          else {
+            const nestedSub = b.scenarioByPath.get(
+              b.bundlePath(s.page, s.refKbId ?? subKb),
+            );
+            if (nestedSub) warnSubCrossKbIssues(nestedSub);
+          }
+          continue;
+        }
+        if (!s.currentVersion) continue;
+        const added = addCand(stepPage);
+        if (
+          added &&
+          (s.refKind === "scenario" || b.scenarioByPath.has(stepPage.rel))
+        )
+          expandNestedScenario(stepPage);
+      }
+      if (includeShared)
+        for (const dep of sub.sharedDependencies ?? []) {
+          const depPage = resolvePage(dep.page, dep.kbId ?? subKb);
+          if (!depPage) {
+            if (dep.kbId && !b.isRootKb(dep.kbId) && dep.kbId !== subKb)
+              warnMissingOrExcludedCrossKb(dep.kbId, dep.page);
+            else {
+              const nestedSub = b.scenarioByPath.get(
+                b.bundlePath(dep.page, dep.kbId ?? subKb),
+              );
+              if (nestedSub) warnSubCrossKbIssues(nestedSub);
+            }
+            continue;
+          }
+          const added = addCand(depPage);
+          if (
+            added &&
+            (dep.kind === "scenario" || b.scenarioByPath.has(depPage.rel))
+          )
+            expandNestedScenario(depPage);
+        }
+    };
+    addCand(b.byPath.get(selected.path));
+    if (selected.currentDomainVersion && selected.domainState !== "missing")
+      addCand(b.byPath.get(selected.domainPath));
+    const activeSteps = matchedChain
+      ? matchedChain.steps.length
+        ? matchedChain.steps
+        : selected.steps.filter(
+            (s) => !s.chainId || s.chainId === matchedChain.id,
+          )
+      : [...selected.steps, ...(selected.chains ?? []).flatMap((c) => c.steps)];
+    for (const step of activeSteps) {
+      if (step.state === "cycle") {
+        warn(
+          `[cycle] ${selected.path}: cyclic reference skipped (${step.page}).`,
+        );
+        continue;
+      }
+      if (step.state === "nested") continue;
+      const target = resolvePage(step.page, step.refKbId);
+      const isCrossKb = Boolean(step.refKbId && !b.isRootKb(step.refKbId));
+      const isShared =
+        step.refKind === "shared_capability" ||
+        (target ? C.isSharedCapability({ tags: target.n.tags }) : false);
+      const isSubScene =
+        step.refKind === "scenario" ||
+        Boolean(target && b.scenarioByPath.has(target.rel));
+      if (!step.currentVersion && !isShared && !isSubScene && !isCrossKb)
+        continue;
+      if ((isShared || isCrossKb) && !includeShared) {
+        addSharedRecord({
+          kbId: step.refKbId ?? "local",
+          page: step.page,
+          title: step.title ?? target?.n.title ?? step.page,
+          kind: isSubScene ? "scenario" : "shared_capability",
+          role: step.action,
+          included: false,
+        });
+        continue;
+      }
+      if (!target) {
+        if (isCrossKb || isSubScene)
+          warnMissingOrExcludedCrossKb(step.refKbId, step.page);
+        if (isShared || isSubScene || isCrossKb)
+          addSharedRecord({
+            kbId: step.refKbId ?? "local",
+            page: step.page,
+            title: step.title ?? step.page,
+            kind: isSubScene ? "scenario" : "shared_capability",
+            role: step.action,
+            included: false,
+          });
+        continue;
+      }
+      if (target.rel === selected.path) {
+        warn(
+          `[cycle] ${selected.path}: self-reference skipped (${step.page}).`,
+        );
+        continue;
+      }
+      const added = addCand(target);
+      if (isShared || isSubScene || isCrossKb) {
+        addSharedRecord({
+          kbId: step.refKbId ?? "local",
+          page: step.page,
+          title: step.title ?? target.n.title,
+          kind: isSubScene ? "scenario" : "shared_capability",
+          role: step.action,
+          included: true,
+        });
+        if (isSubScene && expandDeps && added) expandNestedScenario(target);
+      }
+    }
+    for (const dep of selected.sharedDependencies ?? []) {
+      const depKbId = dep.kbId ?? "local";
+      const chainAllowed =
+        !matchedChain || !dep.chainId || dep.chainId === matchedChain.id;
+      const target = resolvePage(dep.page, dep.kbId);
+      if (target?.rel === selected.path) {
+        warn(
+          `[cycle] ${selected.path}: cyclic shared dependency skipped (${dep.page}).`,
+        );
+        addSharedRecord({
+          kbId: depKbId,
+          page: dep.page,
+          title: dep.title ?? target.n.title,
+          kind: dep.kind,
+          role: dep.role,
+          included: false,
+        });
+        continue;
+      }
+      if (includeShared && chainAllowed && target) {
+        const added = addCand(target);
+        if (dep.kind === "scenario" && expandDeps && added)
+          expandNestedScenario(target);
+        addSharedRecord({
+          kbId: depKbId,
+          page: dep.page,
+          title: dep.title ?? target.n.title,
+          kind: dep.kind,
+          role: dep.role,
+          included: true,
+        });
+      } else {
+        if (
+          includeShared &&
+          chainAllowed &&
+          !target &&
+          ((dep.kbId && !b.isRootKb(dep.kbId)) || dep.kind === "scenario")
+        )
+          warnMissingOrExcludedCrossKb(dep.kbId, dep.page);
+        addSharedRecord({
+          kbId: depKbId,
+          page: dep.page,
+          title: dep.title ?? target?.n.title ?? dep.page,
+          kind: dep.kind,
+          role: dep.role,
+          included: false,
+        });
+      }
+    }
+  }
   const tq = o.query?.trim() ?? "";
   const stems = tgts.slice(0, 10).map((t) => t.replace(/\.[^./]+$/u, ""));
   const effQ =
     tq ||
     [...stems, added.join(" ").slice(0, 400)].filter(Boolean).join(" ").trim();
-  if (effQ && b.pages.length) {
+  if (!selected && effQ && b.pages.length) {
     const hits = scoreUnits(b, {
       query: effQ,
       paths: tgts,
+      trust: o.trust,
       limit: S.RETRIEVAL_LIMITS.searchResults,
       mode: "bm25",
       expandHops: 0,
@@ -447,20 +1083,22 @@ export async function packLocalOkfContext(
       cands.set(p.rel, c);
     }
   }
-  const ranked = [...cands.values()]
-    .sort((x, y) =>
-      x[1] !== y[1]
-        ? x[1] === "file_match"
-          ? -1
-          : 1
-        : y[2] - x[2] || C.cmp(x[0].rel, y[0].rel),
-    )
-    .slice(0, Math.max(1, o.maxPages ?? 12));
+  const ranked = selected
+    ? [...cands.values()]
+    : [...cands.values()]
+        .sort((x, y) =>
+          x[1] !== y[1]
+            ? x[1] === "file_match"
+              ? -1
+              : 1
+            : y[2] - x[2] || C.cmp(x[0].rel, y[0].rel),
+        )
+        .slice(0, Math.max(1, o.maxPages ?? 12));
   const nbMap = new Map<string, [number, Rel, number]>();
   for (const c of incNb ? ranked : []) {
     for (const [k, rel] of c[0].edges) {
       const nPage = b.byPath.get(k);
-      if (!nPage || ranked.some((r) => r[0] === nPage)) continue;
+      if (!nPage || nPage.isRaw || ranked.some((r) => r[0] === nPage)) continue;
       const bw = ew(rel);
       const x = nbMap.get(k) ?? [0, rel, 0];
       x[0] = r6(x[0] + bw * lm(nPage.n.status));
@@ -468,7 +1106,7 @@ export async function packLocalOkfContext(
       nbMap.set(k, x);
     }
   }
-  cur = `# OKF Local Context Pack (${b.name})${tq ? `\n- Query: ${tq}` : ""}${tgts.length ? `\n- Active files: ${tgts.slice(0, 10).join(", ")}` : ""}`;
+  cur = `# OKF Local Context Pack (${b.name})${tq ? `\n- Query: ${tq}` : ""}${tgts.length ? `\n- Active files: ${tgts.slice(0, 10).join(", ")}` : ""}${activeChain ? `\n- Chain: ${activeChain.id}` : ""}${o.environment ? `\n- Environment: ${o.environment}` : ""}`;
   const append = (blk: string, tr: boolean) => {
     const nxt = cur ? `${cur}\n\n${blk}` : blk;
     if (est(nxt) <= maxTokens) {
@@ -482,16 +1120,44 @@ export async function packLocalOkfContext(
     cur = `${cur ? `${cur}\n\n` : ""}${blk.slice(0, avail - suf.length).trimEnd()}${suf}`;
     return 2;
   };
+  const hints = C.scenarioIndex(routes, maxTokens, est);
+  if (guidance) {
+    append(guidance.guide, true);
+    warnings.push(...guidance.warnings);
+  } else if (hints.scenarios?.length)
+    append("## Business scenarios\n" + hints.packedMarkdown, true);
   let ci = 1;
   const seenC = new Set<string>();
   for (const [p, reason, score, pref] of ranked) {
     if (truncated) break;
     const st = p.n.status?.toLowerCase();
     const sup = p.n.supersededBy ? `${p.n.supersededBy}.md` : undefined;
-    if (p.trust === "stale")
-      warn(
-        `[stale] ${p.rel}: stale_after (${sf(p.f.stale_after)}) has passed.`,
-      );
+    if (p.trust === "stale") {
+      const staleAfter =
+        p.f.stale_after instanceof Date
+          ? p.f.stale_after.toISOString()
+          : sf(p.f.stale_after);
+      if (
+        staleAfter &&
+        p.n.staleAfterMs !== undefined &&
+        Date.now() >= p.n.staleAfterMs
+      )
+        warn(`[stale] ${p.rel}: stale_after (${staleAfter}) has passed.`);
+      else if (staleAfter && C.isStaleOkf(p.f))
+        warn(`[stale] ${p.rel}: stale_after (${staleAfter}) is invalid.`);
+      else {
+        const sc = b.scenarioByPath.get(p.rel);
+        if (sc && sc.state !== "ready")
+          warn(
+            `[stale] ${p.rel}: scenario requires review (${sc.reasons.join(", ") || sc.state}).`,
+          );
+        else if (b.invalidSet.has(p.rel))
+          warn(
+            `[stale] ${p.rel}: scenario metadata is invalid and requires review.`,
+          );
+        else warn(`[stale] ${p.rel}: page is stale and requires review.`);
+      }
+    }
     if (C.isDemotedOkfStatus(st))
       warn(
         `[${st}] ${p.rel}: page is ${st}${sup ? `; superseded by ${sup}` : ""}.`,
@@ -511,13 +1177,15 @@ export async function packLocalOkfContext(
     if (!append(hdr, false)) break;
     const sections: string[] = [];
     const base = {
-      kbId: "local",
-      kbName: b.name,
-      page: p.rel,
+      kbId: p.kbId,
+      kbName: p.kbId === "local" ? b.name : p.kbId,
+      page: p.localPath,
       title: p.n.title,
       trustStatus: p.trust,
     };
-    for (const s of pickSecs(p, pref, reason === "file_match")) {
+    for (const s of selected
+      ? C.topLevelSections(C.parseMarkdownSections(p.raw))
+      : pickSecs(p, pref, reason === "file_match")) {
       const r = append(s.raw, true);
       if (r) {
         sections.push(s.anchor);
@@ -526,7 +1194,7 @@ export async function packLocalOkfContext(
           ...base,
           section: s.anchor,
           heading: s.heading || undefined,
-          ref: `${p.rel}#${s.anchor}`,
+          ref: `${p.localPath}#${s.anchor}`,
           verifiedAt: atOf(p.f.verified),
           generatedAt: atOf(p.f.generated),
           sources: p.srcs.length ? p.srcs : undefined,
@@ -554,8 +1222,8 @@ export async function packLocalOkfContext(
       }
       ls.push(line);
       neighborPages.push({
-        kbId: "local",
-        page: p.rel,
+        kbId: p.kbId,
+        page: p.localPath,
         title: p.n.title,
         description: p.n.description || undefined,
         reason: "link_neighbor" as const,
@@ -573,8 +1241,39 @@ export async function packLocalOkfContext(
         : `No OKF markdown pages found in ${b.rootDir}.`,
     );
   }
+  if (est(cur) > maxTokens) {
+    cur = cur.slice(0, maxTokens * 4).trimEnd();
+    truncated = true;
+  }
+  const packedKeys = new Set(
+    matchedPages
+      .filter((m) => m.sections.length > 0)
+      .map((m) => `${b.canonicalKbId(m.kbId)}\0${m.page}`),
+  );
+  const sharedDependencies: S.ContextPackSharedDependency[] | undefined =
+    sharedEntries.length
+      ? sharedEntries.map((entry) => ({
+          ...entry,
+          included: Boolean(
+            entry.included &&
+            packedKeys.has(`${b.canonicalKbId(entry.kbId)}\0${entry.page}`),
+          ),
+        }))
+      : undefined;
   return {
     packedMarkdown: cur,
+    ...(selected
+      ? {
+          scenario: selected,
+          ...(activeChain ? { activeChain } : {}),
+          ...(excludedChains ? { excludedChains } : {}),
+          ...(activeControls ? { activeControls } : {}),
+          ...(sharedDependencies ? { sharedDependencies } : {}),
+          verificationProtocol: DEFAULT_VERIFICATION_PROTOCOL,
+        }
+      : hints.scenarios?.length
+        ? { scenarios: hints.scenarios }
+        : {}),
     budget: { maxTokens, usedTokens: est(cur), truncated },
     matchedPages,
     neighborPages,

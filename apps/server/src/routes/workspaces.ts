@@ -68,7 +68,17 @@ export function createWorkspaceRoutes(s: KbService) {
   del("/api-keys/:keyId", s.revokeApiKey.bind(s));
   g("/audit-logs", (a, id, _, c) => {
     const q = pq(c, { pageSize: 50, sortBy: "createdAt" });
-    return s.listAuditLogsPaginated(a, id, q);
+    const role = S.RbacRoleSchema.optional().safeParse(c.req.query("role"));
+    const authType = S.AuthTypeSchema.optional().safeParse(
+      c.req.query("authType"),
+    );
+    if (!role.success || !authType.success)
+      throw badRequest("Invalid audit role or authType.");
+    return s.listAuditLogsPaginated(a, id, {
+      ...q,
+      role: role.data,
+      authType: authType.data,
+    });
   });
   g("/kbs", async (a, id, _, c) => {
     const all = await s.listKnowledgeBases(a, id);

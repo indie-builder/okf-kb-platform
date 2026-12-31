@@ -1,7 +1,14 @@
-import { API_KEY_SCOPES } from "@okf-kb/shared";
+import { useUnsavedChanges } from "@/lib/unsaved";
+import {
+  API_KEY_SCOPES,
+  AUDIT_ACTIONS,
+  ROLE_WEIGHT,
+  ROLE_PERMISSIONS,
+  SCOPE_TO_PERMISSIONS,
+} from "@okf-kb/shared";
 import * as L from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import * as api from "@/api";
 import * as PS from "@/components/layout/PageShell";
 import * as AD from "@/components/ui/alert-dialog";
@@ -9,7 +16,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import * as Coll from "@/components/ui/collapsible";
+import * as SC from "@/components/ui/segmented-control";
 import * as Dlg from "@/components/ui/dialog";
 import * as Menu from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -21,19 +28,19 @@ import * as SelUI from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import * as Tbl from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import * as Tip from "@/components/ui/tooltip";
 import { useAuth, usePermissions } from "@/lib/auth-context";
 import type { GovernanceSubView } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type * as T from "@/types";
-import { formatRelativeTime, localizeAuditAction } from "@/utils/markdown";
+import { formatRelativeTime } from "@/utils/markdown";
 
 interface ProjectGovernanceViewProps {
   config: T.ApiConfig;
   workspace: T.Workspace | null;
   kbs: T.KnowledgeBase[];
   activeView: GovernanceSubView;
-  onOpenKbIntegrations?: () => void;
+  sourceKb?: T.KnowledgeBase;
+  onOpenKbIntegrations: (kbId: string) => void;
   onWorkspaceUpdated?: () => Promise<void>;
   onWorkspaceDeleted?: () => Promise<void>;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
@@ -52,7 +59,6 @@ type ConfirmSpec = {
   run: () => Promise<unknown>;
 };
 
-const ROLE_W = { owner: 4, admin: 3, editor: 2, viewer: 1 } as const;
 const RL = {
   owner: "所有者",
   admin: "管理员",
@@ -97,35 +103,50 @@ const EXP_OPTS: Opt<Expiry>[] = [
   ["never", "永不过期"],
 ];
 const SCOPE_DESC: Record<T.ApiKeyScope, string> = {
-  "kb:read": "读取知识库、文档、检索与智能问答",
+  "kb:read": "读取知识、检索、提问和提交需求",
   "kb:write": "创建/编辑知识库、文档与原始资料",
   "kb:compile": "触发知识编译与校验任务",
   "kb:admin": "删除知识库及其存储",
   "sync:manage": "管理外部同步连接并触发同步",
-  "audit:read": "查询项目审计日志",
-  "workspace:admin": "管理成员、邀请、API 密钥与项目信息",
-  "workspace:owner": "删除项目或转让所有权",
+  "audit:read": "查询工作区审计日志",
+  "workspace:admin": "管理成员、邀请、API 密钥与工作区信息",
+  "workspace:owner": "删除工作区或转让所有权",
 };
-const EXTRA_AUDIT: Record<string, string> = {
-  "workspace.update": "更新项目配置",
-  "workspace.delete": "删除项目空间",
-  "workspace.transfer_ownership": "转让项目所有权",
-  "member.invite_create": "发送成员邀请",
-  "member.invite_accept": "成员接受邀请",
-  "member.invite_revoke": "撤销成员邀请",
+const KEY_PRESETS = [
+  {
+    label: "只读集成",
+    role: "viewer",
+    scopes: ["kb:read"],
+    desc: "可查阅知识、提问和提交需求，不能修改知识或触发编译。",
+  },
+  {
+    label: "维护文档",
+    role: "editor",
+    scopes: ["kb:read", "kb:write"],
+    desc: "可查阅、接入资料、编辑与核验文档，管理修订提案。含新建知识库权限。",
+  },
+  {
+    label: "同步与编译",
+    role: "editor",
+    scopes: ["kb:read", "sync:manage", "kb:compile"],
+    desc: "可读取资料、配置连接、执行同步与编译，不能直接编辑文档。",
+  },
+] as const;
+const DEFAULT_KEY = {
+  keyName: "",
+  keyRole: "viewer" as T.RbacRole,
+  keyScopes: ["kb:read"] as T.ApiKeyScope[],
+  keyCustom: false,
+  keyLimited: false,
+  keyKbIds: [] as string[],
+  keyExpiry: "90d" as Expiry,
 };
-const KEY_PRESETS: readonly Opt<T.RbacRole>[] = [
-  ["editor", "Cursor IDE"],
-  ["editor", "Claude Code"],
-  ["editor", "Codex CLI"],
-  ["admin", "CI 流水线"],
-  ["viewer", "只读集成"],
-];
 
-const ROW_CLS = "group border-[#ECEEF2] hover:bg-[#F8FAFC]";
+const ROW_CLS =
+  "group border-[#ECEEF2] hover:bg-[#F8FAFC] @max-[920px]:block @max-[920px]:px-4 @max-[920px]:py-3";
 const MONO_N = "font-mono text-[12px] tabular-nums";
 const MONO_M = `${MONO_N} text-[#6B7280]`;
-const MONO_XS = "font-mono text-[11.5px] tabular-nums";
+const MONO_XS = "font-mono text-xs tabular-nums";
 const REVEAL =
   "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100";
 const EMPTY_CLS = "py-14 text-center text-[13px] text-[#6B7280]";
@@ -135,38 +156,29 @@ const COLS = {
   mem: [
     ["成员", "min-w-[180px] pl-6", "pl-6"],
     ["邮箱", "min-w-[200px]", "font-mono text-[12px] text-[#6B7280]"],
-    ["RBAC 角色", "w-[168px]"],
+    ["工作区角色", "w-[168px]"],
     ["加入时间", "w-[120px]", MONO_M],
     ["操作", "w-[68px] pr-6 text-right", "pr-6"],
   ] as Col[],
   inv: [
-    ["e", "", "min-w-[200px] pl-6 font-mono text-[12.5px] text-[#0F0F10]"],
-    ["r", "", "w-[116px]"],
-    ["x", "", `w-[176px] ${MONO_N}`],
-    ["t", "", `w-[120px] ${MONO_M}`],
-    ["a", "", "w-[68px] pr-6"],
+    [
+      "邀请邮箱",
+      "",
+      "min-w-[200px] pl-6 font-mono text-[12.5px] text-[#0F0F10]",
+    ],
+    ["角色", "", "w-[116px]"],
+    ["有效期", "", `w-[176px] ${MONO_N}`],
+    ["邀请时间", "", `w-[120px] ${MONO_M}`],
+    ["操作", "", "w-[68px] pr-6"],
   ] as Col[],
   key: [
     ["密钥名称", "min-w-[170px] pl-6", "pl-6"],
     ["角色", "w-[104px]"],
-    ["权限范围 (Scopes)", "min-w-[190px]"],
+    ["操作权限", "min-w-[190px]"],
     ["知识库范围", "w-[112px]", `${MONO_N} text-[#4B5563]`],
     ["最近使用", "w-[108px]", MONO_M],
     ["有效期", "w-[144px]", MONO_N],
     ["操作", "w-[64px] pr-6 text-right", "pr-6"],
-  ] as Col[],
-  audit: [
-    ["时间", "w-[104px] pl-6", `pl-6 ${MONO_M}`],
-    ["操作主体", "min-w-[180px]"],
-    ["操作动作", "min-w-[160px]"],
-    ["目标资源", "min-w-[160px]", "max-w-[200px] truncate text-[12.5px]"],
-    ["角色", "w-[96px]"],
-    [
-      "Request ID",
-      "w-[128px]",
-      `max-w-[128px] truncate ${MONO_XS} text-[#6B7280]`,
-    ],
-    ["Trace ID", "w-[128px] pr-6 text-right", `pr-6 ${MONO_XS}`],
   ] as Col[],
 };
 
@@ -177,7 +189,7 @@ const errMsg = (e: unknown, fb: string) =>
   e instanceof Error ? e.message : fb;
 const toggleArr = <V,>(a: V[], v: V, on: boolean) =>
   on ? (a.includes(v) ? a : [...a, v]) : a.filter((x) => x !== v);
-const auditLabel = (a: string) => EXTRA_AUDIT[a] ?? localizeAuditAction(a);
+const auditLabel = (a: string) => AUDIT_ACTIONS[a] ?? a;
 const fullUrl = (u: string) =>
   /^https?:\/\//i.test(u)
     ? u
@@ -303,42 +315,57 @@ function DataTable(p: {
       )
     : p.rows;
   return (
-    <Tbl.Table>
-      {!p.hideHeader && (
-        <Tbl.TableHeader>
-          <Tbl.TableRow
-            className={cn(
-              "bg-[#FAFAFB] hover:bg-[#FAFAFB]",
-              !p.loading && "border-b border-[#EAECEF]",
-            )}
-          >
-            {p.cols.map(([l, hc]) => (
-              <Tbl.TableHead key={l} className={hc}>
-                {l}
-              </Tbl.TableHead>
-            ))}
-          </Tbl.TableRow>
-        </Tbl.TableHeader>
-      )}
-      <Tbl.TableBody>
-        {list.map((r) => (
-          <Tbl.TableRow key={r.key} className={p.loading ? undefined : ROW_CLS}>
-            {r.cells.map((node, i) => (
-              <Tbl.TableCell
-                key={p.cols[i][0]}
-                className={
-                  p.loading
-                    ? cn(i === 0 && "pl-6", i === p.cols.length - 1 && "pr-6")
-                    : p.cols[i][2]
-                }
-              >
-                {node}
-              </Tbl.TableCell>
-            ))}
-          </Tbl.TableRow>
-        ))}
-      </Tbl.TableBody>
-    </Tbl.Table>
+    <div className="@container">
+      <Tbl.Table className="@max-[920px]:block">
+        {!p.hideHeader && (
+          <Tbl.TableHeader className="@max-[920px]:sr-only">
+            <Tbl.TableRow
+              className={cn(
+                "bg-[#FAFAFB] hover:bg-[#FAFAFB]",
+                !p.loading && "border-b border-[#EAECEF]",
+              )}
+            >
+              {p.cols.map(([l, hc]) => (
+                <Tbl.TableHead key={l} className={hc}>
+                  {l}
+                </Tbl.TableHead>
+              ))}
+            </Tbl.TableRow>
+          </Tbl.TableHeader>
+        )}
+        <Tbl.TableBody className="@max-[920px]:block">
+          {list.map((r) => (
+            <Tbl.TableRow
+              key={r.key}
+              className={p.loading ? undefined : ROW_CLS}
+            >
+              {r.cells.map((node, i) => (
+                <Tbl.TableCell
+                  key={p.cols[i][0]}
+                  className={cn(
+                    p.loading
+                      ? cn(i === 0 && "pl-6", i === p.cols.length - 1 && "pr-6")
+                      : p.cols[i][2],
+                    "@max-[920px]:grid @max-[920px]:w-full @max-[920px]:min-w-0 @max-[920px]:max-w-none @max-[920px]:grid-cols-[5rem_minmax(0,1fr)] @max-[920px]:items-center @max-[920px]:gap-3 @max-[920px]:whitespace-normal @max-[920px]:px-0 @max-[920px]:py-1",
+                    node === false && "@max-[920px]:hidden",
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className="hidden font-sans text-xs text-gray-500 @max-[920px]:block"
+                  >
+                    {p.cols[i][0]}
+                  </span>
+                  <div className="contents @max-[920px]:block @max-[920px]:min-w-0 @max-[920px]:[overflow-wrap:anywhere] @max-[920px]:[&>div]:justify-start">
+                    {node}
+                  </div>
+                </Tbl.TableCell>
+              ))}
+            </Tbl.TableRow>
+          ))}
+        </Tbl.TableBody>
+      </Tbl.Table>
+    </div>
   );
 }
 
@@ -347,7 +374,7 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
   return (
     <div className="flex flex-wrap items-center gap-1">
       {scopes.slice(0, 3).map((s) => (
-        <Badge key={s} variant="accent" className="font-mono text-[11px]">
+        <Badge key={s} variant="accent" className="font-mono text-xs">
           {s}
         </Badge>
       ))}
@@ -357,7 +384,7 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
             <button
               type="button"
               aria-label={`查看全部 ${scopes.length} 项权限范围`}
-              className="inline-flex cursor-pointer items-center rounded-full border border-[#EAECEF] bg-[#F3F4F6] px-2 py-0.5 font-mono text-[11px] font-medium text-[#4B5563] outline-none hover:bg-[#E5E7EB] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
+              className="inline-flex cursor-pointer items-center rounded-full border border-[#EAECEF] bg-[#F3F4F6] px-2 py-0.5 font-mono text-xs font-medium text-[#4B5563] outline-none hover:bg-[#E5E7EB] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
             >
               +{scopes.length - 3}
             </button>
@@ -368,7 +395,7 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
             </div>
             <div className="flex flex-col gap-1.5">
               {scopes.map((s) => (
-                <div key={s} className="flex flex-col text-[11.5px]">
+                <div key={s} className="flex flex-col text-xs">
                   <span className="font-mono font-medium text-[#0F0F10]">
                     {s}
                   </span>
@@ -405,7 +432,7 @@ function SubView(p: {
             无权访问「{p.title}」
           </h2>
           <p className="m-0 max-w-sm text-[13px] text-[#6B7280]">
-            当前项目角色缺少该模块的访问权限，请切换其他治理模块或联系项目所有者调整角色。
+            当前工作区角色缺少该模块的访问权限，请切换其他治理模块或联系工作区所有者调整角色。
           </p>
         </div>
       </>
@@ -434,7 +461,7 @@ const INIT = {
   busy: "" as Busy,
   modal: "" as "" | "inv" | "key" | "del",
   invEmail: "",
-  invRole: "editor" as T.InvitationRole,
+  invRole: "viewer" as T.InvitationRole,
   createdInv: null as {
     email: string;
     role: T.InvitationRole;
@@ -444,12 +471,7 @@ const INIT = {
   xferTarget: null as T.WorkspaceMember | null,
   xferDemote: "admin" as "admin" | "editor",
   secret: null as string | null,
-  keyName: "",
-  keyRole: "editor" as T.RbacRole,
-  keyAdv: false,
-  keyScopes: [] as T.ApiKeyScope[],
-  keyKbIds: [] as string[],
-  keyExpiry: "90d" as Expiry,
+  ...DEFAULT_KEY,
   copiedId: null as string | null,
   auditLogs: [] as T.AuditLog[],
   auditMeta: null as T.PaginationMeta | null,
@@ -458,6 +480,9 @@ const INIT = {
   auditPage: 1,
   auditSize: 25,
   auditQ: "",
+  auditTerm: "",
+  auditEntry: null as T.AuditLog | null,
+  loadError: "",
   auditAuth: "all" as "all" | T.AuthType,
   auditRole: "all" as "all" | T.RbacRole,
   wsName: "",
@@ -637,139 +662,193 @@ function AuditFooter(p: {
 function KeyFields(p: {
   s: State;
   set: (patch: Partial<State> | ((x: State) => Partial<State>)) => void;
-  callerW: number;
+  canAll: boolean;
+  allowed: T.ApiKeyScope[];
   memberRoles: Opt<T.RbacRole>[];
   kbs: T.KnowledgeBase[];
 }) {
-  const { s, set, callerW, memberRoles, kbs } = p;
-  const hasAdv = s.keyScopes.length > 0 || s.keyKbIds.length > 0;
-  const kbTxt =
-    s.keyKbIds.length > 0 ? `${s.keyKbIds.length} 个知识库` : "全部知识库";
-  const grp = (
-    title: string,
-    cls: string,
-    items: ReactNode[],
-    empty?: string,
-  ) => (
-    <div className="flex flex-col gap-1">
-      <div className="text-[12px] font-semibold text-[#0F0F10]">{title}</div>
-      {items.length ? (
-        <div className={cls}>{items}</div>
-      ) : (
-        <span className="text-[12px] text-[#6B7280]">{empty}</span>
-      )}
-    </div>
+  const { s, set, memberRoles, kbs } = p;
+  const presets = KEY_PRESETS.filter((preset) =>
+    preset.scopes.every((scope) => p.allowed.includes(scope)),
   );
+  const preset =
+    !s.keyCustom &&
+    presets.find(
+      (preset) =>
+        preset.role === s.keyRole &&
+        preset.scopes.length === s.keyScopes.length &&
+        preset.scopes.every((scope) => s.keyScopes.includes(scope)),
+    );
+  const available = (role: T.RbacRole) =>
+    p.allowed.filter((sc) =>
+      SCOPE_TO_PERMISSIONS[sc].every((perm) =>
+        ROLE_PERMISSIONS[role].has(perm),
+      ),
+    );
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {KEY_PRESETS.filter(([r]) => ROLE_W[r] <= callerW).map(
-          ([role, label]) => (
-            <Button
-              key={label}
-              type="button"
-              variant={s.keyName === label ? "secondary" : "outline"}
-              size="xs"
-              className="h-6 rounded-full px-2.5 text-[11.5px] font-normal"
-              onClick={() => set({ keyName: label, keyRole: role })}
-            >
-              {label}
-            </Button>
-          ),
-        )}
-      </div>
-      {fld(
-        "dialogKeyName",
-        "密钥名称",
-        <Input
-          value={s.keyName}
-          onValueChange={(keyName) => set({ keyName })}
-          placeholder="点选上方常用用途或自定义名称"
-          required
-        />,
-      )}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-[1fr_124px] gap-3 max-[399px]:grid-cols-1">
         {fld(
-          "dialogKeyRole",
-          "权限角色",
-          sel(memberRoles, s.keyRole, (keyRole) => set({ keyRole })),
+          "dialogKeyName",
+          "密钥名称",
+          <Input
+            value={s.keyName}
+            onValueChange={(keyName) => set({ keyName })}
+            placeholder="例如 客服团队的本地助手"
+            required
+            maxLength={120}
+          />,
         )}
         {fld(
           "dialogKeyExpiry",
           "有效期",
-          sel(EXP_OPTS, s.keyExpiry, (keyExpiry) => set({ keyExpiry })),
+          sel(
+            EXP_OPTS,
+            s.keyExpiry,
+            (keyExpiry) => set({ keyExpiry }),
+            "有效期",
+          ),
         )}
       </div>
-      <Coll.Collapsible
-        open={s.keyAdv}
-        onOpenChange={(keyAdv) => set({ keyAdv })}
-        className="border-0 bg-transparent"
-      >
-        <Coll.CollapsibleTrigger className="justify-between rounded-[8px] px-0 py-1.5 text-[12.5px] font-medium text-[#0F0F10] hover:bg-transparent hover:text-[#1B5FD6]">
-          <span>
-            细粒度权限范围与知识库白名单
-            {hasAdv
-              ? `（已选 ${s.keyScopes.length} 项 Scope · ${kbTxt}）`
-              : "（默认继承角色全权限）"}
-          </span>
-          {ic(
-            L.ChevronDown,
-            14,
-            cn("transition-transform", s.keyAdv && "rotate-180"),
-          )}
-        </Coll.CollapsibleTrigger>
-        <Coll.CollapsiblePanel className="flex max-h-[260px] flex-col gap-3.5 overflow-y-auto border-t border-[#F1F2F4] bg-transparent px-0 pt-3 pb-1">
-          {grp(
-            "Scopes 限制（留空默认授予所选角色的全部权限）",
-            "grid grid-cols-2 gap-x-2 gap-y-0.5 max-[520px]:grid-cols-1",
-            API_KEY_SCOPES.map((sc) => (
-              <label
-                key={sc}
-                className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-[#F8FAFC]"
-              >
-                <Checkbox
-                  className="mt-0.5"
-                  checked={s.keyScopes.includes(sc)}
-                  onCheckedChange={(c) =>
-                    set((x) => ({
-                      keyScopes: toggleArr(x.keyScopes, sc, Boolean(c)),
-                    }))
-                  }
-                />
-                <span className="min-w-0">
-                  <span className="block font-mono text-[11.5px] font-medium text-[#0F0F10]">
-                    {sc}
+      <fieldset className="min-w-0 space-y-2">
+        <legend className="mb-1.5 text-[13px] font-medium">使用权限</legend>
+        <div className="grid grid-cols-4 gap-1.5 max-[519px]:grid-cols-2">
+          {presets.map((b) => (
+            <Button
+              type="button"
+              size="sm"
+              key={b.label}
+              aria-pressed={b === preset}
+              variant={preset === b ? "secondary" : "outline"}
+              className="aria-pressed:bg-[#E8F0FF] aria-pressed:text-[#1555BE]"
+              onClick={() =>
+                set({
+                  keyRole: b.role,
+                  keyScopes: [...b.scopes],
+                  keyCustom: false,
+                })
+              }
+            >
+              {b.label}
+            </Button>
+          ))}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="aria-pressed:bg-[#E8F0FF] aria-pressed:text-[#1555BE]"
+            aria-pressed={s.keyCustom}
+            onClick={() => set({ keyCustom: true })}
+          >
+            自定义
+          </Button>
+        </div>
+        {preset && (
+          <div className="rounded-lg bg-[#F4F7FC] px-3 py-2.5 text-[13px] leading-5 text-[#42546F]">
+            <p className="mb-1 font-medium text-[#263953]">
+              {RL[s.keyRole]}
+              <span className="ml-2 font-mono text-xs">
+                {s.keyScopes.join(" · ")}
+              </span>
+            </p>
+            {preset.desc}
+          </div>
+        )}
+        {s.keyCustom && (
+          <>
+            {fld(
+              "dialogKeyRole",
+              "权限角色",
+              sel(
+                memberRoles,
+                s.keyRole,
+                (keyRole) =>
+                  set({
+                    keyRole,
+                    keyScopes: s.keyScopes.filter((sc) =>
+                      available(keyRole).includes(sc),
+                    ),
+                  }),
+                "权限角色",
+              ),
+            )}
+            <div className="grid max-h-56 grid-cols-2 gap-1 overflow-auto max-[520px]:grid-cols-1">
+              {available(s.keyRole).map((sc) => (
+                <label
+                  key={sc}
+                  className="flex cursor-pointer items-start gap-2 rounded-lg px-1.5 py-2 hover:bg-[#F5F8FC]"
+                >
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={s.keyScopes.includes(sc)}
+                    onCheckedChange={(c) =>
+                      set((x) => ({
+                        keyScopes: toggleArr(x.keyScopes, sc, Boolean(c)),
+                      }))
+                    }
+                  />
+                  <span className="min-w-0 text-xs">
+                    <span className="block font-mono font-medium">{sc}</span>
+                    <span className="text-[#5B6980]">{SCOPE_DESC[sc]}</span>
                   </span>
-                  <span className="block text-[11px] text-[#6B7280]">
-                    {SCOPE_DESC[sc]}
-                  </span>
-                </span>
-              </label>
-            )),
-          )}
-          {grp(
-            "知识库白名单（留空默认可访问项目内全部知识库）",
-            "flex flex-col gap-0.5",
-            kbs.map((kb) => (
-              <label
-                key={kb.id}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-[12.5px] text-[#0F0F10] hover:bg-[#F8FAFC]"
-              >
-                <Checkbox
-                  checked={s.keyKbIds.includes(kb.id)}
-                  onCheckedChange={(c) =>
-                    set((x) => ({
-                      keyKbIds: toggleArr(x.keyKbIds, kb.id, Boolean(c)),
-                    }))
-                  }
-                />
-                <span className="truncate">{kb.name}</span>
-              </label>
-            )),
-            "当前项目暂无知识库。",
-          )}
-        </Coll.CollapsiblePanel>
-      </Coll.Collapsible>
+                </label>
+              ))}
+            </div>
+            {!s.keyScopes.length && (
+              <p className="text-xs text-[#965518]">请至少选择一项可用权限。</p>
+            )}
+          </>
+        )}
+      </fieldset>
+      <fieldset className="flex min-w-0 flex-col gap-2">
+        <legend className="mb-1.5 text-[13px] font-medium">知识库范围</legend>
+        {p.canAll && (
+          <SC.SegmentedControl
+            aria-label="知识库范围"
+            className="self-start"
+            value={s.keyLimited ? "selected" : "all"}
+            onValueChange={(v) => set({ keyLimited: v === "selected" })}
+          >
+            <SC.SegmentedControlItem value="selected" className="h-8 px-3">
+              指定知识库
+            </SC.SegmentedControlItem>
+            <SC.SegmentedControlItem value="all" className="h-8 px-3">
+              全部知识库
+            </SC.SegmentedControlItem>
+          </SC.SegmentedControl>
+        )}
+        {s.keyLimited ? (
+          <>
+            <div className="max-h-40 overflow-y-auto rounded-lg border border-[#DFE6EF] p-1">
+              {kbs.map((k) => (
+                <label
+                  key={k.id}
+                  className="flex min-h-9 cursor-pointer items-center gap-2 rounded px-2 py-1 text-[13px] hover:bg-[#F4F7FC]"
+                >
+                  <Checkbox
+                    checked={s.keyKbIds.includes(k.id)}
+                    onCheckedChange={(c) =>
+                      set((x) => ({
+                        keyKbIds: toggleArr(x.keyKbIds, k.id, Boolean(c)),
+                      }))
+                    }
+                  />
+                  <span className="min-w-0 wrap-anywhere">{k.name}</span>
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-[#526580]">
+              {s.keyKbIds.length
+                ? `已选 ${s.keyKbIds.length} 个知识库`
+                : "请至少选择一个知识库。"}
+            </p>
+          </>
+        ) : (
+          <p className="text-xs leading-relaxed text-[#526580]">
+            可访问本工作区内现有和将来新增的知识库。
+          </p>
+        )}
+      </fieldset>
     </>
   );
 }
@@ -779,14 +858,15 @@ export function ProjectGovernanceView({
   workspace,
   kbs,
   activeView,
+  sourceKb,
   onOpenKbIntegrations,
   onWorkspaceUpdated,
   onWorkspaceDeleted,
   onNotify,
 }: ProjectGovernanceViewProps) {
-  const { user, refreshAuth } = useAuth();
+  const { user, refreshAuth, principal } = useAuth();
   const { role: wsRole, hasPermission } = usePermissions(workspace?.id);
-  const callerW = ROLE_W[wsRole ?? "viewer"];
+  const callerW = ROLE_WEIGHT[wsRole ?? "viewer"];
   const can = {
     mem: hasPermission("member:manage"),
     key: hasPermission("apikey:manage"),
@@ -797,11 +877,11 @@ export function ProjectGovernanceView({
   };
   const canSettings = can.upd || can.del;
   const memberRoles = useMemo(
-    () => ROLE_OPTS.filter(([r]) => ROLE_W[r] <= callerW),
+    () => ROLE_OPTS.filter(([r]) => ROLE_WEIGHT[r] <= callerW),
     [callerW],
   );
   const inviteRoles = useMemo(
-    () => INV_OPTS.filter(([r]) => ROLE_W[r] <= callerW),
+    () => INV_OPTS.filter(([r]) => ROLE_WEIGHT[r] <= callerW),
     [callerW],
   );
   const [s, set] = useReducer(mergeState, {
@@ -827,9 +907,13 @@ export function ProjectGovernanceView({
       lk?: "loadingMembers" | "loadingKeys",
     ) => {
       if (busy) set({ busy });
-      if (lk) set({ [lk]: true });
+      if (lk) set({ [lk]: true, loadError: "" });
       return fn()
-        .catch((e: unknown) => onNotify(errMsg(e, fb), "error"))
+        .catch((e: unknown) =>
+          lk
+            ? set({ loadError: errMsg(e, fb) })
+            : onNotify(errMsg(e, fb), "error"),
+        )
         .finally(() => {
           if (busy) set({ busy: "" });
           if (lk) set({ [lk]: false });
@@ -845,16 +929,14 @@ export function ProjectGovernanceView({
       async () => {
         const [d, ls] = await Promise.all([
           api.getWorkspaceWithMembers(config, workspace.id),
-          api
-            .listInvitations(config, workspace.id)
-            .catch((): T.WorkspaceInvitation[] => []),
+          api.listInvitations(config, workspace.id),
         ]);
         set({
           members: d.members ?? [],
           invites: ls.filter((i) => !i.acceptedAt && !i.revokedAt),
         });
       },
-      "加载项目成员失败",
+      "加载工作区成员失败",
       undefined,
       "loadingMembers",
     );
@@ -870,23 +952,30 @@ export function ProjectGovernanceView({
     );
   }, [workspace, config, can.key, run]);
 
+  const auditRequest = useRef(0);
   const loadAudit = useCallback(() => {
     if (!workspace || !can.audit)
       return set({ auditLogs: [], auditMeta: null });
+    const current = ++auditRequest.current;
     set({ loadingAudit: true, auditError: null });
     void api
       .listAuditLogs(config, workspace.id, {
         page: s.auditPage,
         pageSize: s.auditSize,
+        q: s.auditTerm || undefined,
+        authType: s.auditAuth === "all" ? undefined : s.auditAuth,
+        role: s.auditRole === "all" ? undefined : s.auditRole,
       })
       .then(
         (r) =>
+          current === auditRequest.current &&
           set({
             auditLogs: r.logs,
             auditMeta: r.pagination ?? null,
             loadingAudit: false,
           }),
         (e: unknown) =>
+          current === auditRequest.current &&
           set({
             auditLogs: [],
             auditMeta: null,
@@ -894,7 +983,16 @@ export function ProjectGovernanceView({
             auditError: errMsg(e, "加载审计日志失败"),
           }),
       );
-  }, [workspace, can.audit, config, s.auditPage, s.auditSize]);
+  }, [
+    workspace,
+    can.audit,
+    config,
+    s.auditPage,
+    s.auditSize,
+    s.auditTerm,
+    s.auditAuth,
+    s.auditRole,
+  ]);
 
   const loadUsage = useCallback(() => {
     if (!workspace || !canSettings)
@@ -912,36 +1010,36 @@ export function ProjectGovernanceView({
   }, [workspace, canSettings, config]);
 
   useEffect(() => {
-    set({ auditPage: 1 });
-    void loadMembers();
-    void loadKeys();
-  }, [workspace?.id, loadMembers, loadKeys]);
-  useEffect(() => {
+    if (activeView === "members") void loadMembers();
+    if (activeView === "api-keys") void loadKeys();
     if (activeView === "settings") loadUsage();
-  }, [activeView, loadUsage]);
+    if (activeView === "audit") loadAudit();
+  }, [activeView, loadMembers, loadKeys, loadAudit, loadUsage]);
+
   useEffect(() => {
-    loadAudit();
-  }, [loadAudit]);
-
-  const filteredLogs = useMemo(() => {
-    const q = s.auditQ.trim().toLowerCase();
-    return s.auditLogs.filter(
-      (l) =>
-        (s.auditAuth === "all" || (l.authType ?? "api_key") === s.auditAuth) &&
-        (s.auditRole === "all" || l.actorRole === s.auditRole) &&
-        (!q ||
-          `${l.actorEmail ?? ""} ${l.actorKeyId ?? ""} ${l.actorUserId ?? ""} ${l.action} ${auditLabel(l.action)} ${l.resourceType} ${l.resourceId ?? ""} ${l.requestId ?? ""} ${l.traceId ?? ""}`
-            .toLowerCase()
-            .includes(q)),
+    if (s.auditQ.trim() === s.auditTerm) return;
+    const t = window.setTimeout(
+      () => set({ auditTerm: s.auditQ.trim(), auditPage: 1 }),
+      230,
     );
-  }, [s.auditLogs, s.auditQ, s.auditAuth, s.auditRole]);
-
+    return () => window.clearTimeout(t);
+  }, [s.auditQ, s.auditTerm]);
   const hasFilter =
     Boolean(s.auditQ.trim()) || s.auditAuth !== "all" || s.auditRole !== "all";
   const resetFilter = () =>
-    set({ auditQ: "", auditAuth: "all", auditRole: "all" });
+    set({
+      auditQ: "",
+      auditTerm: "",
+      auditPage: 1,
+      auditAuth: "all",
+      auditRole: "all",
+    });
   const copy = async (id: string, val: string) => {
-    await navigator.clipboard.writeText(val);
+    const copied = await navigator.clipboard.writeText(val).then(
+      () => true,
+      () => false,
+    );
+    if (!copied) return onNotify("无法复制，请手动选择内容。", "error");
     set({ copiedId: id });
     onNotify("已复制到剪贴板", "success");
     window.setTimeout(
@@ -1003,9 +1101,9 @@ export function ProjectGovernanceView({
   const askRemove = (m: T.WorkspaceMember) =>
     ask(
       `移除成员「${m.email}」？`,
-      "该成员将失去当前项目的访问权限（系统自动保护最后一位所有者不被误删）。",
+      "该成员将失去当前工作区的访问权限（系统自动保护最后一位所有者不被误删）。",
       "确认移除",
-      `从项目中移除成员 ${m.email}`,
+      `从工作区中移除成员 ${m.email}`,
       (id) => api.removeWorkspaceMember(config, id, m.id),
       loadMembers,
       `已移除成员 ${m.email}`,
@@ -1014,9 +1112,9 @@ export function ProjectGovernanceView({
   const askRevokeInv = (it: T.WorkspaceInvitation) =>
     ask(
       `撤销对「${it.email}」的邀请？`,
-      "撤销后原有邀请链接将立即失效，对方无法再通过该链接加入项目。",
+      "撤销后原有邀请链接将立即失效，对方无法再通过该链接加入工作区。",
       "确认撤销",
-      `撤销发送给 ${it.email} 的项目邀请`,
+      `撤销发送给 ${it.email} 的工作区邀请`,
       (id) => api.revokeInvitation(config, id, it.id),
       loadMembers,
       `已撤销 ${it.email} 的邀请`,
@@ -1046,7 +1144,7 @@ export function ProjectGovernanceView({
         set({
           modal: "",
           invEmail: "",
-          invRole: "editor",
+          invRole: "viewer",
           createdInv: {
             email: r.invitation.email,
             role: r.invitation.role,
@@ -1057,26 +1155,30 @@ export function ProjectGovernanceView({
       },
       "创建成员邀请失败",
     );
+  const grantable = API_KEY_SCOPES.filter((sc) =>
+    SCOPE_TO_PERMISSIONS[sc].every(hasPermission),
+  );
+  const validKey =
+    !!s.keyName.trim() &&
+    !!s.keyScopes.length &&
+    s.keyScopes.every((sc) => grantable.includes(sc)) &&
+    (!s.keyLimited || s.keyKbIds.length > 0);
   const onCreateKey = (e: FormEvent) =>
     sub(
       e,
-      s.keyName.trim() && s.busy !== "key",
+      validKey && s.busy !== "key",
       "key",
       async (id) => {
         const r = await api.createApiKey(config, id, {
           name: s.keyName.trim(),
           role: s.keyRole,
-          scopes: s.keyScopes.length ? s.keyScopes : undefined,
-          allowedKbIds: s.keyKbIds.length ? s.keyKbIds : undefined,
+          scopes: s.keyScopes,
+          allowedKbIds: s.keyLimited ? s.keyKbIds : undefined,
           expiresAt: expiresIso(s.keyExpiry),
         });
         set({
           secret: r.secretKey,
-          keyName: "",
-          keyScopes: [],
-          keyKbIds: [],
-          keyExpiry: "90d",
-          keyAdv: false,
+          ...DEFAULT_KEY,
           modal: "",
         });
         await after(loadKeys, `已创建 API 密钥「${r.apiKey.name}」`);
@@ -1087,6 +1189,7 @@ export function ProjectGovernanceView({
     Boolean(workspace) &&
     (s.wsName.trim() !== (workspace?.name ?? "").trim() ||
       s.wsDesc.trim() !== (workspace?.description ?? "").trim());
+  useUnsavedChanges(activeView === "settings" && isDirty ? "工作区设置" : null);
   const onSaveWs = (e: FormEvent) =>
     sub(
       e,
@@ -1100,10 +1203,10 @@ export function ProjectGovernanceView({
         await refreshAuth();
         await after(
           () => Promise.resolve(onWorkspaceUpdated?.()),
-          "项目信息已更新",
+          "工作区信息已更新",
         );
       },
-      "更新项目信息失败",
+      "更新工作区信息失败",
     );
   const onTransfer = () => {
     const t = s.xferTarget;
@@ -1117,7 +1220,7 @@ export function ProjectGovernanceView({
         set({ xferTarget: null });
         await after(
           () => Promise.all([refreshAuth(), loadMembers()]),
-          `已将项目所有权转让给 ${t.email}`,
+          `已将工作区所有权转让给 ${t.email}`,
         );
       },
       "转让所有权失败",
@@ -1132,13 +1235,13 @@ export function ProjectGovernanceView({
         set({ modal: "", delSlug: "" });
         await refreshAuth();
         await onWorkspaceDeleted?.();
-        onNotify(`已永久删除项目「${workspace.name}」`, "info");
+        onNotify(`已永久删除工作区「${workspace.name}」`, "info");
       },
-      "删除项目失败",
+      "删除工作区失败",
       "del",
     );
 
-  const wsTitle = workspace?.name ?? "默认项目";
+  const wsTitle = workspace?.name ?? "默认工作区";
   const totalPages = Math.max(1, s.auditMeta?.totalPages ?? 1);
   const rfBtn = (on: boolean, click: () => void) => (
     <Button variant="outline" size="sm" disabled={on} onClick={click}>
@@ -1186,15 +1289,34 @@ export function ProjectGovernanceView({
   );
 
   const renderPage = () => {
+    if (s.loadError && (activeView === "members" || activeView === "api-keys"))
+      return (
+        <>
+          <PS.PageHeader
+            title={activeView === "members" ? "成员与权限" : "API 密钥"}
+          />
+          <PS.PageState
+            title={
+              activeView === "members"
+                ? "未能加载成员与邀请"
+                : "未能加载 API 密钥"
+            }
+            description={s.loadError}
+            retry={() =>
+              void (activeView === "members" ? loadMembers() : loadKeys())
+            }
+          />
+        </>
+      );
     if (activeView === "members") {
       const rows = s.members.map((m) => {
-        const canEdit = can.mem && callerW >= ROLE_W[m.role];
+        const canEdit = can.mem && callerW >= ROLE_WEIGHT[m.role];
         const canXfer = can.xfer && m.role !== "owner" && m.userId !== user?.id;
         return tr(
           m.id,
           <div className="flex min-w-0 items-center gap-2.5">
             <Avatar size="sm">
-              <AvatarFallback className="bg-[#E6F0FF] font-mono text-[10.5px] font-semibold text-[#1B5FD6]">
+              <AvatarFallback className="bg-[#E6F0FF] font-mono text-xs font-semibold text-[#1B5FD6]">
                 {initials(m)}
               </AvatarFallback>
             </Avatar>
@@ -1236,7 +1358,7 @@ export function ProjectGovernanceView({
         <SubView
           allowed={can.mem}
           icon={L.Users}
-          title="成员与权限 (RBAC)"
+          title="成员与权限"
           count={s.members.length}
           meta={wsTitle}
           actions={
@@ -1267,8 +1389,7 @@ export function ProjectGovernanceView({
               empty={
                 !s.members.length && (
                   <div className={EMPTY_CLS}>
-                    当前项目暂无成员记录，点击右上角「邀请成员」即可分配 RBAC
-                    权限。
+                    当前工作区暂无成员，可邀请同事并分配角色。
                   </div>
                 )
               }
@@ -1280,7 +1401,7 @@ export function ProjectGovernanceView({
                     {ic(L.Mail, 13, "text-[#6B7280]")}待接受邀请 (
                     {s.invites.length})
                   </span>
-                  <span className="text-[11.5px] text-[#6B7280]">
+                  <span className="text-xs text-[#6B7280]">
                     邀请链接有效期 7 天，接受后自动加入成员列表
                   </span>
                 </div>
@@ -1323,7 +1444,12 @@ export function ProjectGovernanceView({
           </>,
           <Badge variant={roleVar(k.role)}>{RL[k.role] ?? k.role}</Badge>,
           <ScopesCell scopes={k.scopes ?? []} />,
-          n > 0 ? `${n} 个知识库` : "全部知识库",
+          k.allowedKbIds == null
+            ? "全部知识库"
+            : n === 1
+              ? (kbs.find((kb) => kb.id === k.allowedKbIds?.[0])?.name ??
+                "1 个知识库")
+              : `${n} 个知识库`,
           formatRelativeTime(k.lastUsedAt),
           expirySpan(k.expiresAt),
           rowMenu(`更多操作 ${k.name}`, ["吊销密钥", () => askRevokeKey(k)]),
@@ -1338,16 +1464,34 @@ export function ProjectGovernanceView({
           meta={`${wsTitle} · REST / MCP / CLI 鉴权凭据`}
           actions={
             <>
-              {onOpenKbIntegrations && (
+              {sourceKb ? (
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="text-[#4B5563] hover:text-[#1B5FD6]"
-                  onClick={onOpenKbIntegrations}
+                  className="max-w-56 text-[#1B5FD6]"
+                  onClick={() => onOpenKbIntegrations(sourceKb.id)}
                 >
-                  <span>前往知识库配置 MCP / CLI 接入</span>
-                  {ic(L.ArrowRight)}
+                  {ic(L.ArrowLeft)}
+                  <span className="truncate">返回{sourceKb.name}接入配置</span>
                 </Button>
+              ) : (
+                kbs.length > 0 && (
+                  <Menu.DropdownMenu>
+                    <Menu.DropdownMenuTrigger className="h-8 w-auto shrink-0 gap-1.5 whitespace-nowrap rounded-lg border border-[#D8DCE3] px-2.5 text-[13px]">
+                      MCP 与 CLI {ic(L.ChevronDown)}
+                    </Menu.DropdownMenuTrigger>
+                    <Menu.DropdownMenuContent>
+                      {kbs.map((kb) => (
+                        <Menu.DropdownMenuItem
+                          key={kb.id}
+                          onSelect={() => onOpenKbIntegrations(kb.id)}
+                        >
+                          {kb.name}
+                        </Menu.DropdownMenuItem>
+                      ))}
+                    </Menu.DropdownMenuContent>
+                  </Menu.DropdownMenu>
+                )
               )}
               {rfBtn(s.loadingKeys, () => void loadKeys())}
               <Button
@@ -1355,9 +1499,11 @@ export function ProjectGovernanceView({
                 onClick={() =>
                   set({
                     modal: "key",
-                    keyRole: memberRoles.some(([r]) => r === "editor")
-                      ? "editor"
-                      : (memberRoles[0]?.[0] ?? "viewer"),
+                    ...DEFAULT_KEY,
+                    keyLimited: !!sourceKb || principal?.allowedKbIds != null,
+                    keyKbIds: sourceKb ? [sourceKb.id] : [],
+                    keyCustom: !grantable.includes("kb:read"),
+                    keyScopes: grantable.includes("kb:read") ? ["kb:read"] : [],
                   })
                 }
               >
@@ -1383,7 +1529,8 @@ export function ProjectGovernanceView({
               empty={
                 !s.apiKeys.length && (
                   <div className={EMPTY_CLS}>
-                    当前项目尚未创建 API 密钥，点击右上角「创建 API 密钥」生成。
+                    当前工作区尚未创建 API 密钥，点击右上角「创建 API
+                    密钥」生成。
                   </div>
                 )
               }
@@ -1394,72 +1541,29 @@ export function ProjectGovernanceView({
     }
 
     if (activeView === "audit") {
-      const rows = filteredLogs.map((l) => {
-        const tid = l.traceId?.trim() || null;
-        const ck = `trace-${l.id}`;
-        const auth = l.authType ?? "api_key";
-        const actor = l.actorEmail || l.actorKeyId || l.actorUserId || "系统";
-        return tr(
-          l.id,
-          <span title={l.createdAt}>{formatRelativeTime(l.createdAt)}</span>,
-          <div className="min-w-0">
-            <div
-              className="max-w-[220px] truncate font-mono text-[12px] text-[#0F0F10]"
-              title={actor}
-            >
-              {actor}
-            </div>
-            <div className="text-[11px] text-[#9CA3AF]">{AL[auth] ?? auth}</div>
-          </div>,
-          <Tip.Tooltip>
-            <Tip.TooltipTrigger
-              render={
-                <span
-                  tabIndex={0}
-                  className="inline-block max-w-[200px] cursor-default truncate text-[13px] font-medium text-[#0F0F10] outline-none"
-                >
-                  {auditLabel(l.action)}
-                </span>
-              }
-            />
-            <Tip.TooltipContent className="font-mono text-[11px]">
-              {l.action}
-            </Tip.TooltipContent>
-          </Tip.Tooltip>,
-          <>
-            <span className="font-medium text-[#0F0F10]">{l.resourceType}</span>
-            {l.resourceId && (
-              <span className="font-mono text-[11.5px] text-[#6B7280]">
-                {" / "}
-                {l.resourceId}
-              </span>
-            )}
-          </>,
-          <Badge variant={roleVar(l.actorRole)}>
-            {RL[l.actorRole] ?? l.actorRole}
-          </Badge>,
-          l.requestId ?? "-",
-          <div className="flex justify-end">
-            {tid ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="h-6 gap-1.5 px-1.5 font-mono text-[11px] text-[#6B7280] hover:text-[#0F0F10]"
-                title={`${tid}（点击复制）`}
-                aria-label={`复制 Trace ID ${tid.slice(0, 12)}`}
-                onClick={() => void copy(ck, tid)}
-              >
-                <span>{tid.slice(0, 12)}</span>
-                {s.copiedId === ck
-                  ? ic(L.Check, 11, "text-[#007A33]")
-                  : ic(L.Copy, 11, REVEAL)}
-              </Button>
-            ) : (
-              <span className="text-[#9CA3AF]">-</span>
-            )}
-          </div>,
-        );
-      });
+      const entry = s.auditEntry;
+      const targets: Record<string, string> = {
+        workspace: "工作区",
+        workspace_invitation: "成员邀请",
+        workspace_member: "工作区成员",
+        api_key: "API 密钥",
+        knowledge_base: "知识库",
+        knowledge_request: "知识需求",
+        okf_page: "OKF 文档",
+        kb_page: "文档",
+        page: "文档",
+        kb_faq: "标准问答",
+        kb_proposal: "修订提案",
+        data_source: "资料",
+        sync_connection: "同步连接",
+        compile_job: "编译任务",
+        user: "用户",
+      };
+      const resource = (l: T.AuditLog) =>
+        kbs.find((k) => k.id === l.resourceId)?.name ??
+        (l.resourceId === workspace?.id ? wsTitle : l.resourceId);
+      const actor = (l: T.AuditLog) =>
+        l.actorEmail || l.actorKeyId || l.actorUserId || "系统";
       return (
         <SubView
           allowed={can.audit}
@@ -1479,7 +1583,7 @@ export function ProjectGovernanceView({
                     className="h-8 text-[12.5px]"
                     value={s.auditQ}
                     onValueChange={(auditQ) => set({ auditQ })}
-                    placeholder="按主体、动作、Trace ID 筛选..."
+                    placeholder="搜索人员、操作、请求或资源 ID"
                   />
                   <InputClear aria-label="清空审计日志搜索">
                     {ic(L.X, 11)}
@@ -1488,14 +1592,14 @@ export function ProjectGovernanceView({
                 {sel(
                   AUTH_OPTS,
                   s.auditAuth,
-                  (auditAuth) => set({ auditAuth }),
+                  (auditAuth) => set({ auditAuth, auditPage: 1 }),
                   "按认证方式筛选",
                   "h-8 w-[112px] bg-white text-[12.5px]",
                 )}
                 {sel(
                   AUDIT_ROLE_OPTS,
                   s.auditRole,
-                  (auditRole) => set({ auditRole }),
+                  (auditRole) => set({ auditRole, auditPage: 1 }),
                   "按角色筛选",
                   "h-8 w-[108px] bg-white text-[12.5px]",
                 )}
@@ -1512,34 +1616,149 @@ export function ProjectGovernanceView({
               </>
             }
           />
-          {s.auditError && (
-            <div
-              role="alert"
-              className="shrink-0 border-b border-[#fecdca] bg-[#FEF3F2] px-6 py-2.5 text-[13px] text-[#B42318]"
-            >
-              {s.auditError}
-            </div>
-          )}
-          <ScrollArea className="min-h-0 flex-1 bg-white">
-            <DataTable
-              cols={COLS.audit}
-              loading={s.loadingAudit}
-              rows={rows}
-              empty={
-                !s.auditLogs.length ? (
-                  <div className={EMPTY_CLS}>当前项目暂无治理审计记录。</div>
-                ) : !filteredLogs.length ? (
-                  <div className="flex flex-col items-center gap-2.5 py-14 text-center text-[13px] text-[#6B7280]">
-                    <span>当前页没有符合筛选条件的审计记录。</span>
-                    <Button variant="outline" size="xs" onClick={resetFilter}>
-                      清空筛选
-                    </Button>
-                  </div>
-                ) : undefined
-              }
+          {s.auditError ? (
+            <PS.PageState
+              title="未能加载审计记录"
+              description={s.auditError}
+              retry={loadAudit}
             />
-          </ScrollArea>
-          {s.auditLogs.length > 0 && (
+          ) : s.loadingAudit ? (
+            <PS.PageLoading label="正在加载审计记录" />
+          ) : !s.auditLogs.length ? (
+            <PS.PageState
+              icon={<L.ScrollText size={20} />}
+              title={hasFilter ? "没有匹配的审计记录" : "工作区还没有审计记录"}
+            >
+              {hasFilter && (
+                <Button size="sm" variant="outline" onClick={resetFilter}>
+                  清空筛选
+                </Button>
+              )}
+            </PS.PageState>
+          ) : (
+            <ScrollArea className="@container min-h-0 flex-1 bg-white">
+              <div className="grid grid-cols-[1.1fr_1.1fr_1fr_130px_16px] items-center gap-6 border-b border-[#EAECEF] px-7 py-3 text-xs font-medium text-[#5B6A7E] @max-[800px]:hidden">
+                <span>操作</span>
+                <span>操作人</span>
+                <span>对象</span>
+                <span>操作时间</span>
+              </div>
+              <div className="divide-y divide-[#E7ECF2]">
+                {s.auditLogs.map((l) => (
+                  <Button
+                    variant="ghost"
+                    key={l.id}
+                    className="grid h-auto w-full grid-cols-[1.1fr_1.1fr_1fr_130px_16px] items-center gap-x-6 gap-y-1 rounded-none px-7 py-3.5 text-left font-normal hover:bg-[#F7FAFD] @max-[800px]:grid-cols-[minmax(0,1fr)_auto] @max-[800px]:gap-x-2 @max-[800px]:px-4"
+                    onClick={() => set({ auditEntry: l })}
+                  >
+                    <span className="min-w-0 truncate text-sm font-semibold text-[#1E2D44]">
+                      {auditLabel(l.action)}
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5 @max-[800px]:col-start-1 @max-[800px]:row-start-2">
+                      <span className="truncate text-[13px] text-[#384C64]">
+                        {actor(l)}
+                      </span>
+                      <span className="truncate text-xs text-[#617085] @max-[800px]:hidden">
+                        {RL[l.actorRole]} · {AL[l.authType ?? "api_key"]}
+                      </span>
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5 @max-[800px]:col-span-2 @max-[800px]:flex-row @max-[800px]:gap-2">
+                      <span className="text-[13px] text-[#465B73]">
+                        {targets[l.resourceType] ?? l.resourceType}
+                      </span>
+                      <span className="truncate text-xs text-[#647187]">
+                        {resource(l)}
+                      </span>
+                    </span>
+                    <time
+                      dateTime={l.createdAt}
+                      title={new Date(l.createdAt).toLocaleString()}
+                      className="text-[13px] tabular-nums text-[#52657F] @max-[800px]:col-start-2 @max-[800px]:row-start-1"
+                    >
+                      {formatRelativeTime(l.createdAt)}
+                    </time>
+                    <L.ChevronRight
+                      size={15}
+                      className="text-[#70839C] @max-[800px]:hidden"
+                      aria-hidden
+                    />
+                  </Button>
+                ))}
+              </div>
+            </ScrollArea>
+          )}
+          <Dlg.Dialog
+            open={!!entry}
+            onOpenChange={(o) => !o && set({ auditEntry: null })}
+          >
+            <Dlg.DialogBackdrop />
+            {entry && (
+              <Dlg.DialogContent className="max-w-lg">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <Dlg.DialogTitle>
+                      {auditLabel(entry.action)}
+                    </Dlg.DialogTitle>
+                    <Dlg.DialogDescription>
+                      {wsTitle} · {new Date(entry.createdAt).toLocaleString()}
+                    </Dlg.DialogDescription>
+                  </div>
+                  <Dlg.DialogClose
+                    aria-label="关闭记录详情"
+                    className={buttonVariants({
+                      variant: "ghost",
+                      size: "icon-sm",
+                    })}
+                  >
+                    {ic(L.X, 15)}
+                  </Dlg.DialogClose>
+                </div>
+                <dl className="divide-y divide-[#E8EDF2]">
+                  {(
+                    [
+                      ["操作人", actor(entry)],
+                      ["认证方式", AL[entry.authType ?? "api_key"]],
+                      ["工作区角色", RL[entry.actorRole]],
+                      ["操作标识", entry.action],
+                      [
+                        "资源类型",
+                        targets[entry.resourceType] ?? entry.resourceType,
+                      ],
+                      ["资源 ID", entry.resourceId],
+                      ["Request ID", entry.requestId],
+                      ["Trace ID", entry.traceId],
+                    ] as const
+                  ).map(
+                    ([label, value]) =>
+                      value && (
+                        <div
+                          className="grid grid-cols-[82px_minmax(0,1fr)_auto] items-center gap-2 py-2.5 text-[13px]"
+                          key={label}
+                        >
+                          <dt className="text-[#627185]">{label}</dt>
+                          <dd className="wrap-anywhere text-[#192A43]">
+                            {value}
+                          </dd>
+                          {label.endsWith("ID") && (
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              aria-label={`复制 ${label}`}
+                              onClick={() => void copy(label, value)}
+                            >
+                              {s.copiedId === label
+                                ? ic(L.Check, 14, "text-[#007A33]")
+                                : ic(L.Copy, 14)}
+                            </Button>
+                          )}
+                        </div>
+                      ),
+                  )}
+                </dl>
+              </Dlg.DialogContent>
+            )}
+          </Dlg.Dialog>
+          {!s.auditError && s.auditLogs.length > 0 && (
             <AuditFooter s={s} set={set} totalPages={totalPages} />
           )}
         </SubView>
@@ -1551,7 +1770,7 @@ export function ProjectGovernanceView({
       <SubView
         allowed={canSettings}
         icon={L.Settings}
-        title="项目设置"
+        title="工作区设置"
         meta={wsTitle}
         actions={
           can.upd ? (
@@ -1579,15 +1798,15 @@ export function ProjectGovernanceView({
             onSubmit={onSaveWs}
           >
             <Section
-              title="项目基本信息"
-              description="管理当前项目空间的名称、简介与只读唯一标识。"
+              title="工作区基本信息"
+              description="管理当前工作区的名称、简介与只读唯一标识。"
             >
               <Row
-                label="项目名称"
+                label="工作区名称"
                 description="用于侧边栏切换器、成员邀请页与审计报告展示。"
               >
                 <Input
-                  aria-label="项目名称"
+                  aria-label="工作区名称"
                   value={s.wsName}
                   onValueChange={(wsName) => set({ wsName })}
                   disabled={!can.upd}
@@ -1595,20 +1814,20 @@ export function ProjectGovernanceView({
                 />
               </Row>
               <Row
-                label="项目 Slug"
-                description="项目空间唯一标识，删除项目时需输入该标识进行二次校验。"
+                label="工作区 Slug"
+                description="工作区唯一标识，删除工作区时需输入该标识进行二次校验。"
               >
                 <code className="font-mono text-[13px] text-[#0F0F10]">
                   {workspace?.slug ?? "-"}
                 </code>
               </Row>
               <Row
-                label="项目描述"
-                description="简要说明该项目空间所属的团队或业务域。"
+                label="工作区描述"
+                description="简要说明该工作区所属的团队或业务域。"
                 align="start"
               >
                 <Textarea
-                  aria-label="项目描述"
+                  aria-label="工作区描述"
                   rows={3}
                   value={s.wsDesc}
                   onValueChange={(wsDesc) => set({ wsDesc })}
@@ -1621,12 +1840,12 @@ export function ProjectGovernanceView({
           {workspace && (
             <Section
               title="用量与配额（近 30 天）"
-              description="统计当前项目空间近 30 天的模型调用次数、Token 消耗及月度配额使用状态。"
+              description="统计当前工作区近 30 天的模型调用次数、Token 消耗及月度配额使用状态。"
               actions={
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="刷新项目用量统计"
+                  aria-label="刷新工作区用量统计"
                   disabled={s.loadingUsage}
                   onClick={loadUsage}
                 >
@@ -1640,10 +1859,10 @@ export function ProjectGovernanceView({
           {can.del && workspace && (
             <Section
               title="危险操作"
-              description="以下操作仅项目所有者可执行，删除后数据不可恢复。"
+              description="以下操作仅工作区所有者可执行，删除后数据不可恢复。"
             >
               <Row
-                label="删除当前项目"
+                label="删除当前工作区"
                 description={`永久删除「${workspace.name}」及其下属全部知识库、文档、原始资料、成员与 API 密钥。`}
                 className="[&>div:first-child>div:first-child]:text-[#B42318]"
               >
@@ -1654,7 +1873,7 @@ export function ProjectGovernanceView({
                     className="border-[#FECDCA] text-[#B42318] hover:border-[#F97066] hover:bg-[#FEF3F2] hover:text-[#B42318]"
                     onClick={() => set({ delSlug: "", modal: "del" })}
                   >
-                    {ic(L.Trash2)}删除项目
+                    {ic(L.Trash2)}删除工作区
                   </Button>
                 </div>
               </Row>
@@ -1686,12 +1905,12 @@ export function ProjectGovernanceView({
     : s.xferTarget
       ? {
           title: `确认将所有权转让给「${s.xferTarget.email}」？`,
-          desc: `对方将成为「${workspace?.name ?? "当前项目"}」的新所有者，您的角色将调整为下方所选角色。` as ReactNode,
+          desc: `对方将成为「${workspace?.name ?? "当前工作区"}」的新所有者，您的角色将调整为下方所选角色。` as ReactNode,
           label: "确认转让所有权",
           busyLabel: "转让中...",
           busy: s.busy === "xfer",
           disabled: false,
-          agent: `将项目 ${workspace?.name ?? ""} 的所有权转让给 ${s.xferTarget.email}`,
+          agent: `将工作区 ${workspace?.name ?? ""} 的所有权转让给 ${s.xferTarget.email}`,
           body: fld(
             "transferDemoteSelfTo",
             "转让后您的角色",
@@ -1702,11 +1921,11 @@ export function ProjectGovernanceView({
         }
       : s.modal === "del"
         ? {
-            title: `永久删除项目「${workspace?.name ?? ""}」？`,
+            title: `永久删除工作区「${workspace?.name ?? ""}」？`,
             desc: (
               <>
-                此操作将不可逆地删除该项目下的所有知识库、文档、原始资料、成员与
-                API 密钥。请输入项目标识{" "}
+                此操作将不可逆地删除该工作区下的所有知识库、文档、原始资料、成员与
+                API 密钥。请输入工作区标识{" "}
                 <code className="rounded bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-xs text-[#0F0F10]">
                   {workspace?.slug ?? ""}
                 </code>{" "}
@@ -1717,10 +1936,10 @@ export function ProjectGovernanceView({
             busyLabel: "删除中...",
             busy: s.busy === "del",
             disabled: !workspace || s.delSlug.trim() !== workspace.slug,
-            agent: `永久删除项目 ${workspace?.name ?? ""} (${workspace?.slug ?? ""})`,
+            agent: `永久删除工作区 ${workspace?.name ?? ""} (${workspace?.slug ?? ""})`,
             body: fld(
               "deleteWorkspaceSlugConfirm",
-              "确认项目标识 (Slug)",
+              "确认工作区标识 (Slug)",
               <Input
                 value={s.delSlug}
                 onValueChange={(delSlug) => set({ delSlug })}
@@ -1746,11 +1965,11 @@ export function ProjectGovernanceView({
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
               <Dlg.DialogTitle>
-                {isKeyDlg ? "创建项目 API 密钥" : "邀请项目成员"}
+                {isKeyDlg ? "创建工作区 API 密钥" : "邀请工作区成员"}
               </Dlg.DialogTitle>
               <Dlg.DialogDescription>
                 {isKeyDlg
-                  ? "用于 Cursor、Claude Code Remote MCP 或 okfkb CLI 鉴权访问。"
+                  ? `为「${wsTitle}」的 MCP、CLI 或 API 客户端选择权限和访问范围。`
                   : `生成一次性邀请链接发送给团队成员，对方接受邀请后将自动加入「${wsTitle}」。`}
               </Dlg.DialogDescription>
             </div>
@@ -1769,7 +1988,8 @@ export function ProjectGovernanceView({
               <KeyFields
                 s={s}
                 set={set}
-                callerW={callerW}
+                canAll={principal?.allowedKbIds == null}
+                allowed={grantable}
                 memberRoles={memberRoles}
                 kbs={kbs}
               />
@@ -1788,9 +2008,20 @@ export function ProjectGovernanceView({
                 )}
                 {fld(
                   "dialogInviteRole",
-                  "授予 RBAC 角色",
+                  "工作区角色",
                   sel(inviteRoles, s.invRole, (invRole) => set({ invRole })),
                 )}
+                <p className="m-0 text-[13px] leading-relaxed text-[#4B5563]">
+                  {
+                    {
+                      viewer: "可查阅原文与文档、检索、提问和提交知识需求。",
+                      editor:
+                        "可创建知识库、接入与编译资料、修改和核验文档、审批提案。",
+                      admin:
+                        "拥有编辑权限，还能管理成员和密钥、查看审计记录以及删除知识库。",
+                    }[s.invRole]
+                  }
+                </p>
               </>
             )}
             <div className="mt-1 flex justify-end gap-2">
@@ -1802,7 +2033,10 @@ export function ProjectGovernanceView({
               <Button
                 type="submit"
                 size="sm"
-                disabled={s.busy === (isKeyDlg ? "key" : "inv")}
+                disabled={
+                  s.busy === (isKeyDlg ? "key" : "inv") ||
+                  (isKeyDlg && !validKey)
+                }
               >
                 {isKeyDlg
                   ? s.busy === "key"

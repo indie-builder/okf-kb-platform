@@ -7,6 +7,60 @@ export const [AUTH_TYPES, AuthTypeSchema] = E(
 );
 export type AuthType = I<typeof AuthTypeSchema>;
 
+export const AUDIT_ACTIONS: Record<string, string> = {
+  "workspace.create": "创建工作区",
+  "kb.create": "新建知识库",
+  "kb.update": "更新知识库配置",
+  "kb.delete": "删除知识库",
+  "page.upsert": "保存并提交 OKF 文档",
+  "page.delete": "删除 OKF 文档",
+  "page.rollback": "回滚文档版本",
+  "source.create": "接入新资料源",
+  "source.sync": "同步数据源",
+  "source.delete": "移除数据源",
+  "compile.trigger": "触发 OKF v0.3 编译",
+  "sync_connection.create": "接入外部平台同步",
+  "sync_connection.update": "更新同步连接配置",
+  "sync_connection.delete": "删除外部同步连接",
+  "sync_connection.run": "执行外部平台同步",
+  "member.add": "添加工作区成员",
+  "member.update": "调整成员权限",
+  "member.role_update": "调整成员角色",
+  "member.remove": "移除工作区成员",
+  "api_key.create": "创建 API 密钥",
+  "api_key.delete": "吊销 API 密钥",
+  "api_key.revoke": "吊销 API 密钥",
+  "workspace.update": "更新工作区配置",
+  "workspace.delete": "删除工作区",
+  "workspace.transfer_ownership": "转让工作区所有权",
+  "member.invite_create": "发送成员邀请",
+  "member.invite_accept": "成员接受邀请",
+  "member.invite_revoke": "撤销成员邀请",
+  "kb.import_okf": "导入 OKF 知识包",
+  "kb.migrate_v03": "升级知识包格式",
+  "kb.reindex": "重建知识库索引",
+  "page.move": "移动或重命名文档",
+  "page.verify": "核验文档",
+  "page.publish": "核验并发布草稿",
+  "page.claims_update": "更新引用依据",
+  "request.submit": "提交知识需求",
+  "request.reply": "回复知识需求",
+  "faq.create": "新建标准问答",
+  "faq.update": "更新标准问答",
+  "faq.delete": "删除标准问答",
+  "proposal.create": "提交修订提案",
+  "proposal.approve": "批准修订提案",
+  "proposal.reject": "驳回修订提案",
+  "auth.setup": "设置初始管理员",
+  "auth.login": "登录",
+  "auth.logout": "退出登录",
+  "auth.register": "创建账号",
+  "auth.login_failed": "登录失败",
+  "auth.login_locked": "登录已锁定",
+  "auth.logout_all": "退出全部会话",
+  "auth.password_change": "修改密码",
+};
+
 export const [RBAC_ROLES, RbacRoleSchema] = E("owner admin editor viewer");
 export type RbacRole = I<typeof RbacRoleSchema>;
 export const [PERMISSIONS, PermissionSchema] = E(
@@ -56,6 +110,52 @@ export const KnowledgeBaseSchema = o(
   { mode: KnowledgeBaseModeSchema, qaConfig: KbQaConfigSchema.optional() },
 );
 export type KnowledgeBase = I<typeof KnowledgeBaseSchema>;
+export interface KbActivity {
+  hasSources: boolean;
+  activeJobId: string | null;
+  openProposalCount: number;
+  openFeedbackCount: number;
+  openRequestCount: number;
+  qualityCount: number;
+}
+
+export interface KbStats {
+  pageCount: number;
+  sourceCount: number;
+  claimIssueCount: number;
+  scenarioReviewCount?: number;
+  expiredPageCount?: number;
+  draftPageCount?: number;
+  pendingSourceCount: number;
+  errorSourceCount: number;
+  failedConnectionCount?: number;
+  partialConnectionCount?: number;
+  openProposalCount?: number;
+  openRequestCount?: number;
+  myRequestCount?: number;
+  myAnsweredCount?: number;
+  openFeedbackCount?: number;
+  lastJobStatus: string | null;
+  lastCompiledAt: string | null;
+}
+
+export type KbWithStats = KnowledgeBase & { stats: KbStats };
+
+export interface WorkspaceOverviewSummary {
+  kbCount: number;
+  totalSources: number;
+  totalPages: number;
+  totalClaimIssues: number;
+  memberCount: number;
+  apiKeyCount: number;
+}
+
+export interface WorkspaceOverview {
+  workspace: Workspace;
+  summary: WorkspaceOverviewSummary;
+  kbs: KbWithStats[];
+}
+
 export const CreateKnowledgeBaseInputSchema = o(
   "name:n120 slug:slug? description:d1000? language:n32?",
   {

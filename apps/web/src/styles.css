@@ -34,8 +34,8 @@
   --card-foreground: #0f0f10;
   --popover: #ffffff;
   --popover-foreground: #0f0f10;
-  --primary: #3782ff;
-  --primary-hover: #256fe8;
+  --primary: #1b5fd6;
+  --primary-hover: #184faf;
   --primary-foreground: #ffffff;
   --secondary: #f1f2f4;
   --secondary-foreground: #0f0f10;
@@ -51,14 +51,14 @@
   --radius: 0.75rem;
 
   --bg-dark: #0f0f10;
-  --sidebar: #0f0f10;
-  --sidebar-elevated: #161617;
-  --sidebar-active: #1c1c1d;
-  --sidebar-hover: #262626;
-  --sidebar-border: #303032;
-  --sidebar-border-strong: #3e3e3f;
+  --sidebar: #182436;
+  --sidebar-elevated: #202e43;
+  --sidebar-active: #2b456b;
+  --sidebar-hover: #24354c;
+  --sidebar-border: #2d3c51;
+  --sidebar-border-strong: #42536b;
   --sidebar-foreground: #ffffff;
-  --sidebar-muted: rgba(255, 255, 255, 0.7);
+  --sidebar-muted: #c5d1e2;
   --sidebar-accent: #00c352;
 
   --ok: #007a33;
@@ -141,12 +141,22 @@
     scrollbar-color: #c6c8cb transparent;
   }
 
-  aside[data-chrome="dark"] * {
-    scrollbar-color: #3e3e3f transparent;
+  [data-chrome="dark"] * {
+    scrollbar-color: var(--sidebar-border-strong) transparent;
   }
 
   a {
     text-underline-offset: 3px;
+  }
+
+  :where(a, button, summary, [tabindex="0"]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  button:enabled,
+  [role="button"]:not([aria-disabled="true"]) {
+    touch-action: manipulation;
   }
 
   svg.lucide {
@@ -207,12 +217,12 @@
 }
 
 .md-prose h1 {
-  font-size: 22px;
+  font-size: 1.25rem;
   font-weight: 700;
 }
 
 .md-prose h2 {
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 600;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
@@ -256,7 +266,7 @@
   font-size: 0.86em;
   background: var(--secondary);
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--foreground);
 }
 
@@ -288,7 +298,36 @@
 
 .md-anchor-highlight {
   background: var(--brand-blue-soft);
-  border-radius: 6px;
+  border-radius: 8px;
+}
+
+@media (pointer: coarse) {
+  [data-slot="switch"],
+  [data-slot="checkbox"] {
+    position: relative;
+  }
+  [data-slot="switch"]::after,
+  [data-slot="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 32px;
+    height: 32px;
+    transform: translate(-50%, -50%);
+  }
+  :where(button, [role="menuitem"], [role="option"], [role="tab"]):not(
+    [role="switch"],
+    [role="checkbox"],
+    [aria-hidden="true"]
+  ) {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]),
+  textarea {
+    font-size: max(1rem, 16px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

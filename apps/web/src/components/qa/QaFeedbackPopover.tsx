@@ -41,8 +41,16 @@ export function QaFeedbackPopover(p: {
   const [comment, setComment] = useState(p.initialFeedback?.comment ?? "");
   const [targetRef, setTargetRef] = useState(() => {
     const i = p.initialFeedback;
-    if (i?.targetKbId && i.targetPage)
-      return `${i.targetKbId}::${i.targetPage}`;
+    const target = i?.targetPage;
+    if (i?.targetKbId && target) {
+      const saved = p.citations.find(
+        (c) =>
+          c.kbId === i.targetKbId &&
+          (c.page === target ||
+            (c.page.startsWith("faq/") && c.sources?.includes(target))),
+      );
+      if (saved) return `${i.targetKbId}::${saved.page}`;
+    }
     const c = p.citations.find((x) => x.kbId);
     return c?.kbId ? `${c.kbId}::${c.page}` : "";
   });
@@ -75,7 +83,7 @@ export function QaFeedbackPopover(p: {
     tags.includes("content_stale") || tags.includes("citation_inaccurate");
   const [refKb, refPg] = targetRef ? targetRef.split("::") : [];
   const kbId = fb?.targetKbId ?? refKb ?? p.citations[0]?.kbId;
-  const page = fb?.targetPage ?? refPg ?? p.citations[0]?.page;
+  const page = fb?.targetPage;
   const close = () => setOpen(false);
 
   const submit = async (rating: "up" | "down") => {
@@ -122,7 +130,7 @@ export function QaFeedbackPopover(p: {
     p.onOpenKbJobs &&
       kbId && [
         I.Wrench,
-        "前往更新与质量处置",
+        "查看反馈",
         () => {
           close();
           p.onOpenKbJobs?.(kbId, fb?.id);
@@ -130,9 +138,9 @@ export function QaFeedbackPopover(p: {
       ],
     p.onOpenWikiPage &&
       kbId &&
-      page && [
+      page?.toLowerCase().endsWith(".md") && [
         I.ArrowUpRight,
-        "去 Wiki 修订",
+        "修订文档",
         () => {
           close();
           p.onOpenWikiPage?.(kbId, page);
@@ -192,7 +200,7 @@ export function QaFeedbackPopover(p: {
             {opts.length > 0 && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-[#374151]">
-                  关联问题文档
+                  关联引用
                 </span>
                 <S.Select
                   items={opts}
@@ -201,7 +209,7 @@ export function QaFeedbackPopover(p: {
                     typeof v === "string" && setTargetRef(v)
                   }
                 >
-                  <S.SelectTrigger aria-label="选择关联问题文档">
+                  <S.SelectTrigger aria-label="选择关联引用">
                     <S.SelectValue />
                   </S.SelectTrigger>
                   <S.SelectContent>

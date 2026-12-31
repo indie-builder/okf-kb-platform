@@ -64,11 +64,11 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
 
   const summary = result
     ? `${result.dryRun ? "上次预览" : "上次执行"}：${result.migratedPages.length} 篇文档 · ${result.portableLinksConverted} 处链接`
-    : "升级 frontmatter 结构并将 Wikilink 转为相对路径便携链接";
+    : "更新文档元数据，可将双链转换为相对路径";
 
   return (
     <Q.QualitySectionShell
-      title="OKF v0.3 迁移与便携链接"
+      title="迁移到 OKF v0.3"
       summary={summary}
       toggle={[
         expanded,
@@ -123,7 +123,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                 ) : (
                   <ArrowRightLeft size={12} aria-hidden />
                 )}
-                {busyId === "preview" ? "预览中..." : "Dry-Run 预览"}
+                {busyId === "preview" ? "预览中..." : "预览变更"}
               </Button>
               {p.canWritePages && (
                 <Button
@@ -149,7 +149,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={result.dryRun ? "accent" : "success"}>
                     <CheckCircle2 size={11} aria-hidden />
-                    {result.dryRun ? "Dry-Run 预览结果" : "迁移已提交"}
+                    {result.dryRun ? "预览变更结果" : "迁移已提交"}
                   </Badge>
                   <span className="font-mono tabular-nums text-slate-700">
                     迁移文档 {result.migratedPages.length} 篇
@@ -160,7 +160,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                   </span>
                 </div>
                 {result.commitSha && (
-                  <code className="font-mono text-[11px] text-slate-500">
+                  <code className="font-mono text-xs text-slate-500">
                     commit {result.commitSha.slice(0, 8)}
                   </code>
                 )}
@@ -173,7 +173,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                       key={pg}
                       type="button"
                       onClick={() => p.onNavigateWiki(pg)}
-                      className="cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-blue-700 hover:border-blue-300 hover:bg-blue-50"
+                      className="cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-xs text-blue-700 hover:border-blue-300 hover:bg-blue-50"
                     >
                       {pg}
                     </button>
@@ -192,7 +192,7 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                     <span>迁移提醒 ({result.warnings.length})</span>
                   </div>
                   {result.warnings.map((w, i) => (
-                    <div key={`${w}-${i}`} className="text-[11.5px]">
+                    <div key={`${w}-${i}`} className="text-xs">
                       {w}
                     </div>
                   ))}

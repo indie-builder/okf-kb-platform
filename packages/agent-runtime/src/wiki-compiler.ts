@@ -22,7 +22,6 @@ export const WIKI_WORKER_ALLOWED_TOOLS = [
   "mcp__okf-wiki-worker__inspect_claims",
   "mcp__okf-wiki-worker__submit_page",
 ] as const;
-const QS = "quickstart.md";
 const LINE_S = { startLine: U.iMin(1), endLine: U.iMin(1) };
 const repoFn =
   <A, R>(fn: ((a: A) => Promise<R>) | undefined, w: string) =>
@@ -286,19 +285,6 @@ const normPlan = (p: T.WikiPlan): T.WikiPlan => ({
     relatedPages: x.relatedPages?.map(U.normPath),
   })),
 });
-const qsPlanOf = (
-  kb: string,
-  sdk: boolean,
-  seedSourceIds: string[],
-  relatedPages: string[],
-): T.PlannedPage => ({
-  path: QS,
-  title: `${kb} Quickstart`,
-  type: "orientation-guide",
-  purpose: `${sdk ? "Top-level orientation guide and navigation map" : "Orientation guide and knowledge map"} for ${kb}.`,
-  seedSourceIds,
-  relatedPages,
-});
 function mkGate(m: number) {
   const max = Math.max(1, m);
   let [cur, act, okN] = [max, 0, 0];
@@ -424,15 +410,14 @@ const dash = (s: string, re: RegExp) =>
     .toLowerCase()
     .replace(re, "-")
     .replace(/^-+|-+$/gu, "");
-const slug = (v: string, fb: string) => {
-  const s = dash(v.replace(/\.[a-z0-9]{1,8}$/iu, ""), /[^a-z0-9]+/gu).slice(
-    0,
-    48,
-  );
+const slug = (v: string, fb: string, separators = /[^a-z0-9]+/gu) => {
+  const s = dash(v.replace(/\.[a-z0-9]{1,8}$/iu, ""), separators).slice(0, 48);
   return s.length >= 2 ? s : dash(fb, /[^a-z0-9]+/gu).slice(0, 32) || "topic";
 };
+const evidenceBase = (s: T.SourceDescriptor) =>
+  s.kind === "git" && s.path ? `repo://${U.normPath(s.path)}` : `doc://${s.id}`;
 const evUri = (s: T.SourceDescriptor, a: number, b: number) =>
-  `${s.kind === "git" && s.path ? `repo://${U.normPath(s.path)}` : `doc://${s.id}`}#L${Math.max(1, a)}-L${Math.max(1, a, b)}`;
+  `${evidenceBase(s)}#L${Math.max(1, a)}-L${Math.max(1, a, b)}`;
 const rel = (from: string, to: string) => {
   const r = path.posix.relative(
     path.posix.dirname(from).replace(/^\.$/u, ""),
@@ -546,6 +531,23 @@ async function runCompile(
       : [[], []];
   const ex = rawEx.map(U.normPath);
   const exSet = new Set(ex);
+  const zh = /^zh(?:-|$)/i.test(o.language ?? "");
+  const QS =
+    exSet.has("quickstart.md") ||
+    o.initialPlan?.pages.some((p) => p.path === "quickstart.md")
+      ? "quickstart.md"
+      : "wiki/quickstart.md";
+  const qsPlanOf = (
+    seedSourceIds: string[],
+    relatedPages: string[],
+  ): T.PlannedPage => ({
+    path: QS,
+    title: zh ? `${o.kbName}导览` : `${o.kbName} Quickstart`,
+    type: "orientation-guide",
+    purpose: `Orientation guide and knowledge map for ${o.kbName}.`,
+    seedSourceIds,
+    relatedPages,
+  });
   const isInc = o.compileMode === "incremental" && ex.length > 0;
   const cands = srcs.slice(0, Math.max(0, (o.maxPages ?? 25) - 1));
   let plan: T.WikiPlan;
@@ -577,7 +579,7 @@ async function runCompile(
     });
     const mp = o.maxPages ?? 12;
     const sys = U.joinLines([
-      `You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.\nInspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.\nFor Git repository sources (especially large repositories), use list_repo_files to discover the directory structure and read_repo_file (with line ranges) to inspect key files on demand instead of reading huge concatenated source blobs.\n${isInc ? `This is an INCREMENTAL compilation run (at most ${mp} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.` : `Design a clean, non-overlapping concept graph of Markdown pages (at most ${mp} pages) that always includes quickstart.md as the top-level orientation-guide.`}\nOrganize topic pages under concise category folders such as architecture/, concepts/, workflows/, guides/, or topics/.\nNever plan reserved bundle files (subdir \`index.md\` or \`log.md\`) as frontmattered topic pages — they must remain free of YAML frontmatter.\nAssign every planned page concrete seedSourceIds and relatedPages for cross-linking (including epistemic relationships where newer docs supersede or contradict older ones).\nYou are strictly read-only over pages. Call submit_plan exactly once when your plan is ready.`,
+      `You are an Open Knowledge Format (OKF v0.3) Knowledge Base Architect.\nInspect available sources using list_sources and read_source, and inspect existing wiki pages using list_existing_pages and read_page.\nFor Git repository sources (especially large repositories), use list_repo_files to discover the directory structure and read_repo_file (with line ranges) to inspect key files on demand instead of reading huge concatenated source blobs.\n${isInc ? `This is an INCREMENTAL compilation run (at most ${mp} pages). Plan ONLY pages affected by new/changed sources or claim drift issues; omit untouched pages so they remain intact.` : `Design a clean, non-overlapping concept graph of Markdown pages (at most ${mp} pages) that always includes ${QS} as the top-level orientation-guide.`}\nCreate new pages inside wiki/ (wiki/concepts/, wiki/entities/, wiki/patterns/, or wiki/guides/). Keep existing paths when updating pages.\nNever plan reserved bundle files (subdir \`index.md\` or \`log.md\`) as frontmattered topic pages — they must remain free of YAML frontmatter.\nAssign every planned page concrete seedSourceIds and relatedPages for cross-linking (including epistemic relationships where newer docs supersede or contradict older ones).\nYou are strictly read-only over pages. Call submit_plan exactly once when your plan is ready.`,
       prot.size > 0 &&
         `Do NOT plan or overwrite these human-verified pages: ${[...prot].join(", ")}.`,
       o.language &&
@@ -617,9 +619,19 @@ async function runCompile(
         "Wiki planner agent finished without calling submit_plan",
       );
     const raw = sub as T.WikiPlan;
-    const flt = raw.pages.filter((p) => !prot.has(U.normPath(p.path)));
-    let chg = flt.length !== raw.pages.length;
-    plan = { summary: raw.summary, pages: flt };
+    const canonical = (p: string) =>
+      exSet.has(p) || p === QS || p.startsWith("wiki/") ? p : "wiki/" + p;
+    const flt = new Map<string, T.PlannedPage>();
+    for (const page of raw.pages) {
+      const path = canonical(page.path);
+      if (!prot.has(path))
+        flt.set(path, {
+          ...page,
+          path,
+          relatedPages: page.relatedPages?.map(canonical),
+        });
+    }
+    plan = { summary: raw.summary, pages: [...flt.values()] };
     if (
       (!isInc || !exSet.has(QS)) &&
       !prot.has(QS) &&
@@ -629,17 +641,15 @@ async function runCompile(
         summary: plan.summary,
         pages: [
           qsPlanOf(
-            o.kbName,
-            true,
             srcs.map((s) => s.id),
             plan.pages.map((p) => p.path),
           ),
           ...plan.pages,
         ],
       };
-      chg = true;
     }
-    if (chg) await o.ports.submitPlan(plan);
+    if (JSON.stringify(raw) !== JSON.stringify(plan))
+      await o.ports.submitPlan(plan);
   } else {
     await prog("planning", `Building deterministic OKF plan for ${o.kbName}`);
     const [tS, cS, dS] = [
@@ -647,12 +657,20 @@ async function runCompile(
       new Set(o.changedSourceIds),
       pSet(o.driftPages),
     ];
-    const used = new Set([QS]);
-    allE = cands.map((s, idx) => {
-      const dir = s.kind === "git" ? "code" : "topics";
-      const base = slug(s.title || s.path || s.id, `source-${idx + 1}`);
-      let fp = `${dir}/${base}.md`;
-      for (let n = 2; used.has(fp); n++) fp = `${dir}/${base}-${n}.md`;
+    const used = new Set([QS, ...ex]);
+    allE = cands.map((s) => {
+      const dir = s.kind === "git" ? "wiki/code" : "wiki/concepts";
+      const base = slug(s.title || s.path || s.id, s.id, /[^\p{L}\p{N}]+/gu);
+      let fp = o.existingTemplatePaths?.[evidenceBase(s)];
+      if (!fp) {
+        fp = `${dir}/${base}.md`;
+        for (
+          let n = 2;
+          used.has(fp) || /\/(?:index|log|instructions)\.md$/u.test(fp);
+          n++
+        )
+          fp = `${dir}/${base}-${n}.md`;
+      }
       used.add(fp);
       return {
         s,
@@ -667,9 +685,6 @@ async function runCompile(
       };
     });
     const allP = allE.map((e) => e.p.path);
-    allE.forEach((e, i) => {
-      e.p.relatedPages = [QS, ...allP.filter((_, j) => j !== i).slice(0, 4)];
-    });
     topE = allE.filter(
       ({ s, p }) =>
         !prot.has(p.path) &&
@@ -684,8 +699,6 @@ async function runCompile(
       !prot.has(QS) &&
       (!isInc || topE.length > 0 || dS.has(QS) || !exSet.has(QS))
         ? qsPlanOf(
-            o.kbName,
-            false,
             cands.map((s) => s.id),
             [...new Set([...allP, ...ex.filter((p) => p !== QS)])],
           )
@@ -820,7 +833,9 @@ async function runCompile(
     const pending = topE.filter(({ p }) => !preSet.has(p.path));
     const runT = ({ s, p }: (typeof allE)[number]) =>
       runP(p, async () => {
-        await o.ports.inspectClaims(p.path);
+        const existing = await o.ports.inspectClaims(p.path);
+        const old = existing.length ? await o.ports.readPage(p.path) : null;
+        const oldSections = old ? extractSecs(U.stripFm(old), p.title) : [];
         const raw = await o.ports.readSource(s.id);
         const secs = extractSecs(raw, p.title);
         const ov =
@@ -835,13 +850,13 @@ async function runCompile(
         const rls = (p.relatedPages ?? [])
           .map(
             (t) =>
-              `- [${plan.pages.find((c) => c.path === t)?.title ?? t}](${rel(p.path, t)})`,
+              `- [${plan.pages.find((c) => c.path === t)?.title ?? o.existingPageTitles?.[t] ?? t}](${rel(p.path, t)})`,
           )
           .join("\n");
         const sMd = secs
           .map(
             (x) =>
-              `## ${x.heading}\n\n${U.trunc(x.body, 1800)}\n\n> Source evidence: \`${evUri(s, x.startLine, x.endLine)}\`\n`,
+              `## ${x.heading}\n\n${U.trunc(x.body, 1800)}\n\n> ${zh ? "原文" : "Source evidence"}: \`${evUri(s, x.startLine, x.endLine)}\`\n`,
           )
           .join("\n");
         const srcId = slug(s.id, "src-1");
@@ -858,19 +873,47 @@ async function runCompile(
           ],
           [{ id: srcId, resource: uri }],
         );
-        const md = `${fm}\n\n# ${p.title}\n\n## Overview\n\n${ov}[^${srcId}]\n\n${sMd}\n## Evidence & Sources\n\n- \`${uri}\` — ${s.title} (${s.kind})[^${srcId}]${s.uri ? `\n- Original URI: ${s.uri}` : ""}\n\n## Related Pages\n\n${rls}\n`;
+        const overview =
+          secs[0]?.body.trim() === ov
+            ? ""
+            : `## ${zh ? "概述" : "Overview"}\n\n${ov}[^${srcId}]\n\n`;
+        const origin = s.uri
+          ? `\n- ${zh ? "原始地址" : "Original URI"}: ${s.uri}`
+          : "";
+        const md = `${fm}\n\n# ${p.title}\n\n${overview}${sMd}\n## ${zh ? "来源" : "Evidence & Sources"}\n\n- \`${uri}\` — ${s.title}[^${srcId}]${origin}\n\n## ${zh ? "相关文档" : "Related Pages"}\n\n${rls}\n`;
         const cl = secs
           .flatMap((x) => {
             const st = sumTxt(x.body, 220);
-            return st
-              ? [
-                  mkClaim(
-                    `${s.title} (${x.heading}): ${st}`,
-                    evUri(s, x.startLine, x.endLine),
-                    sumTxt(x.body, 160),
+            if (!st) return [];
+            const prefix = `${s.title} (${x.heading}): `;
+            const claim = mkClaim(
+              prefix + st,
+              evUri(s, x.startLine, x.endLine),
+              sumTxt(x.body, 160),
+            );
+            const previous = oldSections.filter(
+              (section) => section.heading === x.heading,
+            );
+            if (
+              previous.length === 1 &&
+              secs.filter((section) => section.heading === x.heading).length ===
+                1
+            ) {
+              const text = previous[0]!.body.split(
+                /\n>\s*(?:原文|Source evidence):/u,
+              )[0]!;
+              const prior = existing.find(
+                (c) =>
+                  c.status === "stale" &&
+                  c.statement === prefix + sumTxt(text, 220) &&
+                  c.evidence.length === 1 &&
+                  [evidenceBase(s), s.uri].includes(
+                    c.evidence[0]!.resource.split("#")[0]!,
                   ),
-                ]
-              : [];
+              );
+              if (prior) claim.id = prior.id;
+            }
+            return [claim];
           })
           .slice(0, 5);
         sums.set(p.path, { d: sumTxt(ov, 140), u: uri });
@@ -885,7 +928,9 @@ async function runCompile(
             await o.ports.inspectClaims(QS);
             const desc =
               o.kbDescription?.trim() ||
-              `Orientation guide and grounded concept map for ${o.kbName}.`;
+              (zh
+                ? `${o.kbName}的文档目录和原始资料。`
+                : `Orientation guide and grounded concept map for ${o.kbName}.`);
             const kn = new Map<string, [string, string]>();
             for (const p of ex)
               if (p !== QS)
@@ -902,15 +947,16 @@ async function runCompile(
               ? [...kn.entries()]
                   .map(([p, [t, sf]]) => `- [${t}](${rel(QS, p)})${sf}`)
                   .join("\n")
-              : "- No source documents have been ingested yet. Upload documents or connect a repository and recompile.";
+              : zh
+                ? "- 暂无文档"
+                : "- No documents yet.";
             const sLs = cands.length
               ? cands
-                  .map(
-                    (s) =>
-                      `- **${s.title}** (\`${s.kind}\`): \`${evUri(s, 1, 20)}\``,
-                  )
+                  .map((s) => `- **${s.title}** · \`${evidenceBase(s)}\``)
                   .join("\n")
-              : "- None";
+              : zh
+                ? "- 暂无原始资料"
+                : "- None";
             const fm = mkFm(
               "orientation-guide",
               qsP.title,
@@ -918,7 +964,7 @@ async function runCompile(
               ["quickstart", "orientation", o.kbMode ?? "docs"],
               [o.kbName, qsP.title, "quickstart", "overview"],
             );
-            const md = `${fm}\n\n# ${qsP.title}\n\n## Overview\n\n${desc}\n\n## Knowledge Map\n\n${mLs}\n\n## Indexed Sources\n\n${sLs}\n`;
+            const md = `${fm}\n\n# ${qsP.title}\n\n${desc}\n\n## ${zh ? "文档目录" : "Knowledge Map"}\n\n${mLs}\n\n## ${zh ? "原始资料" : "Indexed Sources"}\n\n${sLs}\n`;
             const cl = topE.slice(0, 8).map(({ s, p }) => {
               const m = sums.get(p.path);
               return mkClaim(

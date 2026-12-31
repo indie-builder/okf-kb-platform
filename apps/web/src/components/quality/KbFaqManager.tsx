@@ -1,8 +1,7 @@
-import { Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { createKbFaq, deleteKbFaq, listKbFaqs, updateKbFaq } from "@/api";
 import { Button } from "@/components/ui/button";
-import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import type { ApiConfig, KbFaq } from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
@@ -33,30 +32,16 @@ const FAQ_F: Q.FieldSpec[] = [
     "mono",
   ],
 ];
-const EMPTY: KbFaq[] = [];
 
 export function KbFaqManager(p: KbFaqManagerProps) {
   const { config, kbId, canWritePages, onNotify } = p;
-  const [query, setQuery] = useState("");
   const [editor, setEditor] = useState<KbFaq | "new" | null>(null);
   const [busyId, runBusy] = Q.useBusy(onNotify);
   const [pendingDelete, setPendingDelete] = useState<KbFaq | null>(null);
 
-  const [items, setItems, loading] = Q.useLoad(
-    p,
-    EMPTY,
-    async () => (await listKbFaqs(config, kbId, { pageSize: 100 })).items,
-    "加载标准问答 FAQ 失败",
+  const queue = Q.useQueue(p, "标准问答 FAQ", "", (opts) =>
+    listKbFaqs(config, kbId, opts),
   );
-  const trimmed = query.trim().toLowerCase();
-  const visible = trimmed
-    ? items.filter((i) =>
-        [i.question, ...i.similarQuestions, i.answer, i.sourcePage ?? ""]
-          .join(" ")
-          .toLowerCase()
-          .includes(trimmed),
-      )
-    : items;
   const editing = editor && editor !== "new" ? editor : null;
 
   const onSave = (v: Record<string, string>) => {
@@ -74,7 +59,7 @@ export function KbFaqManager(p: KbFaqManagerProps) {
     void runBusy(
       "save",
       async () => {
-        const saved = editing
+        editing
           ? await updateKbFaq(config, kbId, editing.id, {
               ...base,
               sourcePage: src || null,
@@ -83,15 +68,9 @@ export function KbFaqManager(p: KbFaqManagerProps) {
               ...base,
               ...(src ? { sourcePage: src } : {}),
             });
-        setItems((prev) =>
-          editing
-            ? prev.map((i) => (i.id === saved.id ? saved : i))
-            : [saved, ...prev],
-        );
-        onNotify(
-          editing ? "已更新标准问答 FAQ" : "已新增标准问答 FAQ",
-          "success",
-        );
+        if (editing) queue.refresh();
+        else queue.reset();
+        onNotify(editing ? "已更新标准问答" : "已新增标准问答", "success");
         setEditor(null);
       },
       "保存标准问答 FAQ 失败",
@@ -102,8 +81,8 @@ export function KbFaqManager(p: KbFaqManagerProps) {
     void runBusy(
       faq.id,
       async () => {
-        const u = await updateKbFaq(config, kbId, faq.id, { enabled });
-        setItems((prev) => prev.map((i) => (i.id === u.id ? u : i)));
+        await updateKbFaq(config, kbId, faq.id, { enabled });
+        queue.refresh();
         onNotify(enabled ? "已启用该 FAQ" : "已停用该 FAQ", "success");
       },
       "更新 FAQ 状态失败",
@@ -117,7 +96,7 @@ export function KbFaqManager(p: KbFaqManagerProps) {
       t.id,
       async () => {
         await deleteKbFaq(config, kbId, t.id);
-        setItems((prev) => prev.filter((i) => i.id !== t.id));
+        queue.refresh();
         onNotify("已删除标准问答 FAQ", "info");
       },
       "删除 FAQ 失败",
@@ -131,7 +110,7 @@ export function KbFaqManager(p: KbFaqManagerProps) {
       src &&
       (p.onNavigateWiki ? (
         Q.pageLink(
-          src,
+          src.split("/").at(-1)?.replace(/\.md$/iu, "") || src,
           () => p.onNavigateWiki?.(src),
           "font-mono text-xs font-normal text-blue-600 hover:underline",
         )
@@ -143,13 +122,15 @@ export function KbFaqManager(p: KbFaqManagerProps) {
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`text-[13.5px] font-medium ${faq.enabled ? "text-slate-900" : "text-slate-500"}`}
+              className={`text-sm font-semibold wrap-anywhere ${faq.enabled ? "text-slate-900" : "text-slate-500"}`}
             >
               {faq.question}
             </span>
             {!faq.enabled && Q.dot("bg-slate-300", "已停用", "text-slate-400")}
           </div>
-          <p className="line-clamp-2 text-xs text-slate-600">{faq.answer}</p>
+          <p className="line-clamp-2 text-[13px] leading-5 wrap-anywhere text-slate-600">
+            {faq.answer}
+          </p>
           {Q.meta([
             faq.similarQuestions.length > 0 &&
               `${faq.similarQuestions.length} 条相似问`,
@@ -195,7 +176,6 @@ export function KbFaqManager(p: KbFaqManagerProps) {
       新增 FAQ
     </Button>
   );
-  const isEmpty = items.length === 0 && !trimmed;
   const initVals: Record<string, string> = editing
     ? {
         q: editing.question,
@@ -204,55 +184,14 @@ export function KbFaqManager(p: KbFaqManagerProps) {
         src: editing.sourcePage ?? "",
       }
     : {};
-  const ctrl = isEmpty ? (
-    createBtn
-  ) : (
-    <div className="flex items-center gap-2">
-      <InputGroup className="h-7 w-40 bg-white sm:w-[200px]">
-        <Search size={12} className="shrink-0 text-slate-500" />
-        <Input
-          aria-label="筛选标准问答 FAQ"
-          className="h-7 text-xs"
-          value={query}
-          onValueChange={setQuery}
-          placeholder="搜索问题或答案..."
-        />
-        <InputClear aria-label="清空 FAQ 搜索">
-          <X size={11} />
-        </InputClear>
-      </InputGroup>
-      {createBtn}
-    </div>
-  );
-
   return (
     <>
-      <Q.QualitySectionShell
-        title="标准问答 FAQ"
-        loading={loading && isEmpty}
-        collapsed={isEmpty}
-        empty="暂无 FAQ 条目"
-        summary={`${items.filter((i) => i.enabled).length} 条已启用 · 共 ${items.length} 条`}
-        controls={ctrl}
-      >
-        {visible.length === 0 ? (
-          <div className="flex min-h-[44px] items-center justify-between gap-3 px-4 text-xs text-slate-500 md:px-6">
-            <span>未找到匹配的 FAQ 条目</span>
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              className="cursor-pointer text-blue-600 hover:underline"
-            >
-              清空搜索
-            </button>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-200">
-            {visible.map(renderItem)}
-          </div>
-        )}
-      </Q.QualitySectionShell>
-
+      {queue.toolbar(null, createBtn, queue.refresh)}
+      {queue.state || (
+        <div className="divide-y divide-slate-200">
+          {queue.data?.items.map(renderItem)}
+        </div>
+      )}
       <Q.Modal
         open={editor !== null}
         onClose={() => setEditor(null)}

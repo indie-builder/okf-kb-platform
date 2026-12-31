@@ -45,7 +45,7 @@ export const DropdownMenuContent = ({
     align={align}
     sideOffset={sideOffset}
     className={cn(
-      "z-50 min-w-[168px] overflow-hidden rounded-[10px] border border-[#E5E7EB] bg-white p-1 text-[#0F0F10] shadow-[0_8px_24px_-4px_rgba(15,15,16,0.12)] outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
+      "z-50 min-w-[168px] max-h-[min(calc(100dvh-1rem),var(--available-height))] max-w-[calc(100vw-1rem)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[10px] border border-[#E5E7EB] bg-white p-1 text-[#0F0F10] shadow-[0_8px_24px_-4px_rgba(15,15,16,0.12)] outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
       className,
     )}
     {...props}
@@ -76,7 +76,7 @@ export const DropdownMenuLabel = ({
 }: P<typeof UiMenuGroupLabel>) => (
   <UiMenuGroupLabel
     className={cn(
-      "px-2.5 py-1 text-[11px] font-semibold text-muted-foreground",
+      "px-2.5 py-1 text-xs font-semibold text-muted-foreground",
       className,
     )}
     {...props}

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import {
   access,
   lstat,
@@ -17,6 +18,13 @@ const execFileAsync = promisify(execFile);
 const px = path.posix;
 const SAFE_REF = /^(?:[0-9a-fA-F]{4,64}|HEAD(?:~\d+)?)$/u;
 const SHA_RE = /^[0-9a-f]{40,64}$/iu;
+const BAD_BRANCH_CHARS_RE = /[~^:?*[\]\\]/u;
+const hasControlOrSpace = (s: string) =>
+  /\s/u.test(s) ||
+  [...s].some((ch) => {
+    const c = ch.codePointAt(0) ?? 0;
+    return c <= 0x1f || c === 0x7f;
+  });
 type BunFileReader = (p: string) => { text(): Promise<string> };
 const bunFile = (() => {
   const b = (globalThis as { Bun?: { file?: unknown } }).Bun;
@@ -75,6 +83,41 @@ const reqRel = (p: string, msg: string) => {
   const r = toRel(p);
   if (!r) throw new Error(msg);
   return r;
+};
+const validBranch = (branch: string): string => {
+  if (
+    !branch ||
+    branch === "@" ||
+    branch.startsWith("-") ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.includes("..") ||
+    branch.includes("//") ||
+    branch.includes("@{") ||
+    hasControlOrSpace(branch) ||
+    BAD_BRANCH_CHARS_RE.test(branch) ||
+    branch
+      .split("/")
+      .some((seg) => !seg || seg.startsWith(".") || seg.endsWith(".lock"))
+  ) {
+    throw new Error(`Invalid Git branch name: ${branch}`);
+  }
+  return branch;
+};
+const validBaseRef = (ref: string): string =>
+  SAFE_REF.test(ref) ? ref : validBranch(ref);
+const sanitizeCandidatePath = (fp: string, emptyMsg: string): string => {
+  if (fp.includes("\0")) throw new Error(`Invalid file path: ${fp}`);
+  const raw = fp.replaceAll("\\", "/").trim();
+  const stripped = raw.replace(/^\/+/u, "");
+  const probe = px.normalize(stripped || ".");
+  if (probe === ".." || probe.startsWith("../"))
+    throw new Error(`Path escapes storage root: ${fp}`);
+  const rel = reqRel(fp, emptyMsg);
+  if (rel === ".git" || rel.startsWith(".git/"))
+    throw new Error(`Invalid storage file path: ${fp}`);
+  return rel;
 };
 const insideRoot = (root: string, cand: string) => {
   const r = path.relative(root, cand);
@@ -223,12 +266,78 @@ export class GitOkfStorage implements OkfStorageBackend {
         await this.git(["init", "-b", this.branch]);
     })());
   }
-  private git(args: readonly string[]) {
+  private git(args: readonly string[], cwd = this.rootDir) {
     return execFileAsync("git", [...args], {
-      cwd: this.rootDir,
+      cwd,
       maxBuffer: 32 * 1024 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
+  }
+  private authorArgs(o?: Omit<GitCommitOptions, "message">) {
+    return [
+      "-c",
+      `user.name=${o?.authorName ?? this.authorName}`,
+      "-c",
+      `user.email=${o?.authorEmail ?? this.authorEmail}`,
+      "-c",
+      "commit.gpgsign=false",
+    ];
+  }
+  private resolveRefSha(
+    ref: string,
+    cwd = this.rootDir,
+  ): Promise<string | null> {
+    return this.git(
+      ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
+      cwd,
+    ).then(
+      ({ stdout }) => stdout.trim() || null,
+      () => null,
+    );
+  }
+  private async currentMainBranch(): Promise<string> {
+    const { stdout } = await this.git([
+      "symbolic-ref",
+      "--quiet",
+      "--short",
+      "HEAD",
+    ]).catch(() => ({ stdout: "" }));
+    return stdout.trim() || this.branch;
+  }
+  private async requireCandidateBranch(branch: string): Promise<{
+    branch: string;
+    mainBranch: string;
+  }> {
+    const b = validBranch(branch);
+    const mainBranch = await this.currentMainBranch();
+    if (b === "HEAD" || b === mainBranch)
+      throw new Error(`Candidate branch cannot be active branch: ${branch}`);
+    return { branch: b, mainBranch };
+  }
+  private async withWorktree<T>(
+    branch: string,
+    startPoint: string,
+    task: (wtDir: string) => Promise<T>,
+  ): Promise<T> {
+    const worktreesRoot = path.join(
+      path.dirname(this.rootDir),
+      ".okf-worktrees",
+    );
+    const wtDir = path.join(
+      worktreesRoot,
+      `${path.basename(this.rootDir)}-${crypto.randomUUID().slice(0, 8)}`,
+    );
+    await mkdir(worktreesRoot, { recursive: true });
+    try {
+      await this.git(["worktree", "add", "-B", branch, wtDir, startPoint]);
+      return await task(wtDir);
+    } finally {
+      await this.git(["worktree", "remove", "--force", wtDir]).catch(
+        () => undefined,
+      );
+      await rm(wtDir, { recursive: true, force: true }).catch(() => undefined);
+      await this.git(["worktree", "prune"]).catch(() => undefined);
+    }
   }
   private async stageCommit(
     add: readonly string[],
@@ -380,7 +489,7 @@ export class GitOkfStorage implements OkfStorageBackend {
       reqRel(fp, "Cannot diff storage root directory."),
     ];
     const [{ stdout: u }, b, a] = await Promise.all([
-      this.git(["diff", from, to, "--", rel]),
+      this.git(["-c", "core.quotePath=false", "diff", from, to, "--", rel]),
       this.readAtRevision(fp, from).catch(() => undefined),
       this.readAtRevision(fp, to).catch(() => undefined),
     ]);
@@ -416,4 +525,232 @@ export class GitOkfStorage implements OkfStorageBackend {
         throw new Error(`No revision found after rollback of ${rel}.`);
       return latest;
     });
+  commitToCandidateBranch = (
+    branch: string,
+    baseRef: string | undefined,
+    files: Record<string, string>,
+    opts?: GitCommitOptions,
+  ): Promise<{ branch: string; baseSha: string; commitSha: string }> =>
+    this.runGit(async () => {
+      const { branch: b } = await this.requireCandidateBranch(branch);
+      const target = baseRef !== undefined ? validBaseRef(baseRef) : "HEAD";
+      const baseSha = await this.resolveRefSha(target);
+      if (!baseSha)
+        throw new Error(`Base revision "${target}" could not be resolved.`);
+      const entries = Object.entries(files).map(([fp, content]) => ({
+        rel: sanitizeCandidatePath(
+          fp,
+          "Cannot write file content to storage root directory.",
+        ),
+        content,
+      }));
+      const commitSha = await this.withWorktree(b, baseSha, async (wtDir) => {
+        if (entries.length) {
+          const wtFs = new FsOkfStorage(wtDir);
+          for (const e of entries) await wtFs.write(e.rel, e.content);
+          const rels = [...new Set(entries.map((e) => e.rel))];
+          await this.git(["add", "--", ...rels], wtDir);
+          if (
+            (await this.git(["status", "--porcelain"], wtDir)).stdout.trim()
+          ) {
+            const msg =
+              opts?.message ??
+              (rels.length === 1
+                ? `Update ${rels[0]}`
+                : `Update ${rels.length} pages on ${b}`);
+            await this.git(
+              [...this.authorArgs(opts), "commit", "-m", msg],
+              wtDir,
+            );
+          }
+        }
+        const sha = await this.resolveRefSha("HEAD", wtDir);
+        if (!sha)
+          throw new Error(`Failed to resolve commit SHA for branch "${b}".`);
+        return sha;
+      });
+      return { branch: b, baseSha, commitSha };
+    });
+  rebaseCandidateBranch = (
+    branch: string,
+    opts?: Omit<GitCommitOptions, "message">,
+  ): Promise<{
+    rebased: boolean;
+    baseSha: string;
+    commitSha: string;
+    conflictFiles: string[];
+  }> =>
+    this.runGit(async () => {
+      const { branch: b, mainBranch } =
+        await this.requireCandidateBranch(branch);
+      const [previousSha, mainHeadSha] = await Promise.all([
+        this.resolveRefSha(`refs/heads/${b}`),
+        this.resolveRefSha("HEAD"),
+      ]);
+      if (!previousSha)
+        throw new Error(`Candidate branch "${b}" does not exist.`);
+      if (!mainHeadSha)
+        throw new Error("Cannot rebase candidate branch without main HEAD.");
+      const previousBaseSha =
+        (await this.git(["merge-base", mainHeadSha, previousSha]).then(
+          ({ stdout }) => stdout.trim(),
+          () => "",
+        )) || previousSha;
+      const onto = (await this.resolveRefSha(`refs/heads/${mainBranch}`))
+        ? mainBranch
+        : mainHeadSha;
+      return this.withWorktree(b, previousSha, async (wtDir) => {
+        const rebaseErr = await this.git(
+          [...this.authorArgs(opts), "rebase", onto],
+          wtDir,
+        ).then(
+          () => null,
+          (err: unknown) => err,
+        );
+        if (!rebaseErr) {
+          const newSha = await this.resolveRefSha("HEAD", wtDir);
+          if (!newSha)
+            throw new Error(`Failed to resolve rebased SHA for branch "${b}".`);
+          return {
+            rebased: true,
+            baseSha: mainHeadSha,
+            commitSha: newSha,
+            conflictFiles: [],
+          };
+        }
+        const { stdout: unmerged } = await this.git(
+          [
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            "--diff-filter=U",
+          ],
+          wtDir,
+        ).catch(() => ({ stdout: "" }));
+        const conflictFiles = unmerged
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        await this.git(["rebase", "--abort"], wtDir).catch(() => undefined);
+        if (conflictFiles.length) {
+          return {
+            rebased: false,
+            baseSha: previousBaseSha,
+            commitSha: previousSha,
+            conflictFiles,
+          };
+        }
+        throw rebaseErr;
+      });
+    });
+  mergeCandidateBranch = (
+    branch: string,
+    expectedBaseSha: string | undefined,
+    opts?: GitCommitOptions & { force?: boolean },
+  ): Promise<{ commitSha: string }> =>
+    this.runGit(async () => {
+      const { branch: b, mainBranch } =
+        await this.requireCandidateBranch(branch);
+      const [candidateSha, currentMainHead] = await Promise.all([
+        this.resolveRefSha(`refs/heads/${b}`),
+        this.resolveRefSha("HEAD"),
+      ]);
+      if (!candidateSha)
+        throw new Error(`Candidate branch "${b}" does not exist.`);
+      if (!currentMainHead)
+        throw new Error("Cannot merge candidate branch without main HEAD.");
+      if (
+        !opts?.force &&
+        expectedBaseSha !== undefined &&
+        currentMainHead !== expectedBaseSha.trim()
+      ) {
+        throw new Error(
+          `rebase_required: branch "${b}" expected base ${expectedBaseSha}, but "${mainBranch}" is at ${currentMainHead}.`,
+        );
+      }
+      const isFastForward = await this.git([
+        "merge-base",
+        "--is-ancestor",
+        currentMainHead,
+        candidateSha,
+      ]).then(
+        () => true,
+        () => false,
+      );
+      if (isFastForward) {
+        await this.git(["merge", "--ff-only", `refs/heads/${b}`]);
+      } else {
+        const mergeErr = await this.git([
+          ...this.authorArgs(opts),
+          "merge",
+          "--no-edit",
+          ...(opts?.force ? ["-X", "theirs"] : []),
+          "-m",
+          opts?.message ?? `Merge candidate branch ${b}`,
+          `refs/heads/${b}`,
+        ]).then(
+          () => null,
+          (err: unknown) => err,
+        );
+        if (mergeErr) {
+          await this.git(["merge", "--abort"]).catch(() => undefined);
+          if (!opts?.force) {
+            throw new Error(
+              `rebase_required: unable to merge branch "${b}" into "${mainBranch}" cleanly.`,
+            );
+          }
+          throw mergeErr;
+        }
+      }
+      const commitSha = await this.resolveRefSha("HEAD");
+      if (!commitSha)
+        throw new Error(`Failed to resolve merged HEAD SHA for branch "${b}".`);
+      await this.git(["branch", "-D", "--", b]);
+      return { commitSha };
+    });
+  deleteCandidateBranch = (branch: string): Promise<void> =>
+    this.runGit(async () => {
+      const { branch: b } = await this.requireCandidateBranch(branch);
+      const exists = await this.git([
+        "show-ref",
+        "--verify",
+        "--quiet",
+        `refs/heads/${b}`,
+      ]).then(
+        () => true,
+        () => false,
+      );
+      if (!exists) return;
+      await this.git(["branch", "-D", "--", b]);
+    });
+  async listBranches(prefix?: string): Promise<string[]> {
+    await this.ensureInitialized();
+    const { stdout } = await this.git([
+      "for-each-ref",
+      "--format=%(refname:strip=2)",
+      "refs/heads",
+    ]);
+    const branches = stdout
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return prefix ? branches.filter((b) => b.startsWith(prefix)) : branches;
+  }
+  async readFileAtBranch(
+    branch: string,
+    filePath: string,
+  ): Promise<string | null> {
+    const b = validBranch(branch);
+    const rel = sanitizeCandidatePath(
+      filePath,
+      "Cannot read directory as a branch file.",
+    );
+    await this.ensureInitialized();
+    return this.git(["show", `refs/heads/${b}:${rel}`]).then(
+      ({ stdout }) =>
+        stdout.startsWith(`tree refs/heads/${b}:${rel}\n`) ? null : stdout,
+      () => null,
+    );
+  }
 }
