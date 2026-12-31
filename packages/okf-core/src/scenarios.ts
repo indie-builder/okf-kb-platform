@@ -110,8 +110,47 @@ export function canonicalEvidence(
     : uri;
 }
 
+const compareSourceTimestamp = (a?: string, b?: string) => {
+  const pa = a ? Date.parse(a) : Number.NaN;
+  const pb = b ? Date.parse(b) : Number.NaN;
+  if (!Number.isNaN(pa) && !Number.isNaN(pb)) return pa - pb;
+  if (!Number.isNaN(pa)) return 1;
+  if (!Number.isNaN(pb)) return -1;
+  return (a ?? "").localeCompare(b ?? "");
+};
+
+export function shouldPreferSource(
+  candidate: Pick<DataSource, "status" | "updatedAt" | "createdAt">,
+  current: Pick<DataSource, "status" | "updatedAt" | "createdAt">,
+): boolean {
+  const candReady = candidate.status === "ready";
+  const curReady = current.status === "ready";
+  if (candReady !== curReady) return candReady;
+  const updatedCmp = compareSourceTimestamp(
+    candidate.updatedAt,
+    current.updatedAt,
+  );
+  if (updatedCmp !== 0) return updatedCmp > 0;
+  return compareSourceTimestamp(candidate.createdAt, current.createdAt) > 0;
+}
+
+const gitSourceRepoKey = (s: DataSource) => {
+  const raw =
+    s.uri?.trim() ||
+    (typeof s.config.repoUrl === "string" ? s.config.repoUrl.trim() : "") ||
+    (typeof s.config.repoPath === "string" ? s.config.repoPath.trim() : "") ||
+    s.name.trim();
+  return raw.replace(/\/+$/u, "");
+};
+
 export function snapshotSources(sources: readonly DataSource[]) {
   const byKey = new Map<string, SourceSnapshot>();
+  const selectedByKey = new Map<string, DataSource>();
+  const repoEntries = new Map<
+    string,
+    { source: DataSource; repoKey: string; ambiguous: boolean }
+  >();
+  const legacyAliases: Array<[string, SourceSnapshot]> = [];
   for (const s of sources) {
     const revision = s.metadata.sourceVersion ?? s.metadata.commitSha;
     const current: SourceSnapshot = {
@@ -127,18 +166,67 @@ export function snapshotSources(sources: readonly DataSource[]) {
       typeof s.metadata.externalUri === "string"
         ? s.metadata.externalUri
         : s.uri;
-    if (uri && (s.type !== "git" || typeof s.metadata.externalUri === "string"))
-      byKey.set(sourceKey(uri), current);
-    if (s.type === "git" && Array.isArray(s.metadata.files))
-      for (const file of s.metadata.files) {
-        const k = "repo://" + file;
-        byKey.set(
-          k,
-          byKey.has(k)
-            ? { title: "多个仓库存在同名文件，请指定来源" }
-            : current,
-        );
+    if (
+      uri &&
+      (s.type !== "git" || typeof s.metadata.externalUri === "string")
+    ) {
+      const k = sourceKey(uri);
+      const existing = selectedByKey.get(k);
+      if (!existing || shouldPreferSource(s, existing)) {
+        selectedByKey.set(k, s);
+        byKey.set(k, current);
       }
+    }
+    if (Array.isArray(s.metadata.legacyExternalUris)) {
+      const perSource = new Set<string>();
+      for (const raw of s.metadata.legacyExternalUris) {
+        if (typeof raw !== "string") continue;
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        perSource.add(sourceKey(trimmed));
+      }
+      for (const alias of perSource) legacyAliases.push([alias, current]);
+    }
+    if (s.type === "git" && Array.isArray(s.metadata.files)) {
+      const repoKey = gitSourceRepoKey(s);
+      for (const file of s.metadata.files) {
+        if (typeof file !== "string") continue;
+        const k = "repo://" + file;
+        const prev = repoEntries.get(k);
+        if (!prev) {
+          const existing = selectedByKey.get(k);
+          if (!existing || shouldPreferSource(s, existing)) {
+            repoEntries.set(k, { source: s, repoKey, ambiguous: false });
+            selectedByKey.set(k, s);
+            byKey.set(k, current);
+          }
+        } else if (prev.source.status !== "ready" && s.status === "ready") {
+          repoEntries.set(k, { source: s, repoKey, ambiguous: false });
+          selectedByKey.set(k, s);
+          byKey.set(k, current);
+        } else if (prev.source.status === "ready" && s.status !== "ready") {
+          continue;
+        } else if (prev.repoKey === repoKey) {
+          if (shouldPreferSource(s, prev.source)) {
+            prev.source = s;
+            selectedByKey.set(k, s);
+            if (!prev.ambiguous) byKey.set(k, current);
+          }
+        } else {
+          prev.ambiguous = true;
+          byKey.set(k, { title: "多个仓库存在同名文件，请指定来源" });
+        }
+      }
+    }
+  }
+  const aliasCounts = new Map<string, number>();
+  for (const [alias] of legacyAliases) {
+    aliasCounts.set(alias, (aliasCounts.get(alias) ?? 0) + 1);
+  }
+  for (const [alias, snap] of legacyAliases) {
+    if (!byKey.has(alias) && aliasCounts.get(alias) === 1) {
+      byKey.set(alias, snap);
+    }
   }
   return byKey;
 }

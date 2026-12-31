@@ -1,6 +1,11 @@
 import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
-import { API_KEY_SCOPES, USAGE_EVENT_KINDS } from "@okf-kb/shared";
+import {
+  API_KEY_SCOPES,
+  PROVISION_RUN_STATUSES,
+  PROVISION_STAGE_STATUSES,
+  USAGE_EVENT_KINDS,
+} from "@okf-kb/shared";
 import type * as T from "./types.js";
 
 export type SqlParam = string | number | boolean | null;
@@ -304,8 +309,10 @@ export const mapSyncConnection = (r: DbRow): T.StoredSyncConnection =>
     r,
     {
       str: "id workspaceId kbId name type status syncMode encryptedConfig createdAt updatedAt",
-      nulStr: "syncSchedule lastSyncAt lastSyncStatus errorMessage",
-      bool: "autoCompile syncDeletions",
+      nulStr:
+        "sourceIdentityKey syncSchedule lastSyncAt lastSyncStatus errorMessage",
+      num: "pendingResyncSeq",
+      bool: "autoCompile autoGenerateScenarios syncDeletions pendingResync needsCompile needsReconcile",
     },
     {
       lastSyncCursor: r.last_sync_cursor_json
@@ -316,6 +323,45 @@ export const mapSyncConnection = (r: DbRow): T.StoredSyncConnection =>
         : null,
     },
   );
+
+const toProvisionStage = (value: unknown): S.ProvisionStage => {
+  const rec = asRecord(value);
+  const st = typeof rec.status === "string" ? rec.status : "";
+  return {
+    status: (PROVISION_STAGE_STATUSES as readonly string[]).includes(st)
+      ? (st as S.ProvisionStageStatus)
+      : "pending",
+    startedAt: typeof rec.startedAt === "string" ? rec.startedAt : null,
+    finishedAt: typeof rec.finishedAt === "string" ? rec.finishedAt : null,
+    detail: typeof rec.detail === "string" ? rec.detail : null,
+    error: typeof rec.error === "string" ? rec.error : null,
+  };
+};
+
+export const mapProvisioningOperation = (r: DbRow): S.ProvisioningOperation => {
+  const st = s(r, "status");
+  const rawStages = asRecord(r.stages_json);
+  return readRow(
+    r,
+    {
+      str: "id workspaceId kbId connectionId sourceIdentityKey connectorType createdAt updatedAt",
+      nulStr:
+        "syncRunId compileJobId evaluatedRevisionSha errorMessage traceId finishedAt",
+      num: "generatedDomainCount generatedScenarioCount proposalCount",
+      bool: "reusedKb reusedConnection",
+    },
+    {
+      status: (PROVISION_RUN_STATUSES as readonly string[]).includes(st)
+        ? (st as S.ProvisionRunStatus)
+        : "queued",
+      stages: {
+        sync: toProvisionStage(rawStages.sync),
+        compile: toProvisionStage(rawStages.compile),
+        scenarios: toProvisionStage(rawStages.scenarios),
+      },
+    },
+  );
+};
 
 export const mapSyncRunLog = (r: DbRow): S.SyncRunLog =>
   readRow(r, {

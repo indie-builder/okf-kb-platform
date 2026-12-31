@@ -24,6 +24,7 @@ import {
   type McpProfile,
   MigrateOkfV03InputSchema,
   OpenLedgerInputSchema,
+  ProvisionExternalKbInputSchema,
   PullPatternsInputSchema,
   ReadScenarioEvidenceSchema,
   RecordLedgerEventInputSchema,
@@ -46,6 +47,7 @@ import type { AppVariables } from "../services/auth.js";
 import { badRequest, errorMessage, HttpError } from "../services/errors.js";
 import type { AuthActor, KbService } from "../services/kb-service.js";
 import { toPrincipal } from "../services/kb/types.js";
+import type { SyncService } from "../services/sync-service.js";
 import { formatUntrustedSnippet, isRawPath } from "@okf-kb/okf-core";
 
 const toJson = (v: unknown) => JSON.stringify(v, null, 2);
@@ -258,6 +260,16 @@ const TOOL_SCHEMAS = {
     rootCauses: z.array(FirstDivergenceKindSchema).optional(),
   }),
   kb_benchmark_runs: kbObj({ runId: s1.optional(), ...pageArgs }),
+  kb_sync_provision: ProvisionExternalKbInputSchema.extend({
+    workspaceId: s1.optional(),
+  }),
+  kb_sync_provision_status: z.object({
+    workspaceId: s1.optional(),
+    operationId: s1.optional(),
+    kbId: s1.optional(),
+    connectionId: s1.optional(),
+    ...pageArgs,
+  }),
 };
 
 const TOOL_DESC: Record<string, string> = Object.fromEntries(
@@ -306,6 +318,8 @@ const TOOL_DESC: Record<string, string> = Object.fromEntries(
     "kb_proposal_rebase: Rebase a pending scenario proposal's isolated candidate Git branch onto the latest main HEAD and re-verify dependencies, lint warnings, and grounded claims preflight before approval.",
     "kb_benchmark_run: Run a reproducible 3-arm delivery benchmark (no-kb, rag, scenario-kb) with explicit datasetVersion/sutVersion/evaluatorVersion and first-divergence attribution, or selectively rerun diverged/affected tasks by supplying parentRunId.",
     "kb_benchmark_runs: List saved benchmark runs for a knowledge base, or provide runId to fetch full per-task traces, 4-dimension scores, and first-divergence attributions.",
+    "kb_sync_provision: Auto-provision or incrementally re-sync an OKF knowledge base from an external source (GitHub, GitLab, Feishu/Lark), triggering compilation and grounded scenario draft generation.",
+    "kb_sync_provision_status: Inspect a specific external auto-provisioning operation by operationId, or list recent provisioning operations in a workspace filtered by kbId or connectionId.",
   ].map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)]),
 );
 const RES_META: Record<string, string[]> = Object.fromEntries(
@@ -355,10 +369,10 @@ export { MCP_PROFILES, type McpProfile } from "@okf-kb/shared";
 const pSet = (s: string) => new Set(s.split(" "));
 const MCP_PROFILE_TOOLS: Record<McpProfile, ReadonlySet<string> | null> = {
   agent: pSet(
-    "kb_list_scenarios kb_read_evidence kb_compile_scenario kb_context kb_search kb_read_batch kb_check_diff kb_check_duplicate kb_propose_page kb_request_knowledge kb_list_requests kb_ledger_open kb_ledger_record kb_ledger_get kb_business_graph kb_impact_analysis kb_scenario_audit kb_benchmark_runs",
+    "kb_list_scenarios kb_read_evidence kb_compile_scenario kb_context kb_search kb_read_batch kb_check_diff kb_check_duplicate kb_propose_page kb_request_knowledge kb_list_requests kb_ledger_open kb_ledger_record kb_ledger_get kb_business_graph kb_impact_analysis kb_scenario_audit kb_benchmark_runs kb_sync_provision_status",
   ),
   read: pSet(
-    "kb_context kb_search kb_read kb_read_batch kb_list_scenarios kb_read_evidence kb_ledger_get kb_business_graph kb_impact_analysis kb_benchmark_runs",
+    "kb_context kb_search kb_read kb_read_batch kb_list_scenarios kb_read_evidence kb_ledger_get kb_business_graph kb_impact_analysis kb_benchmark_runs kb_sync_provision_status",
   ),
   full: null,
 };
@@ -375,12 +389,18 @@ type ToolArgs<K extends ToolKey> = z.infer<(typeof TOOL_SCHEMAS)[K]>;
 type OmitKb<K extends ToolKey> = Omit<ToolArgs<K>, "kbId">;
 type Vars = Record<string, string | string[]>;
 
+export interface ScopedMcpOptions {
+  rawActor?: AuthActor;
+}
+
 export function createScopedMcpServer(
   kbService: KbService,
   auth: AuthActor,
   defaultKbId?: string,
   profile: McpProfile = "full",
   workspaceId?: string,
+  syncService?: SyncService,
+  mcpOpts?: ScopedMcpOptions,
 ): McpServer {
   const server = new McpServer({ name: "okf-kb-platform", version: "0.1.0" });
   const allowed = MCP_PROFILE_TOOLS[profile];
@@ -585,6 +605,50 @@ export function createScopedMcpServer(
   skb("kb_benchmark_runs", (k, i) =>
     i.runId ? s.getBenchmark(auth, k, i.runId) : s.listBenchmarks(auth, k, i),
   );
+  if (syncService) {
+    const provisionActor = kb0 ? auth : (mcpOpts?.rawActor ?? auth);
+    const resolveWsId = (requested?: string) => {
+      const req = requested?.trim();
+      if (workspaceId && req && req !== workspaceId)
+        fail("workspaceId does not match the scoped MCP workspace.");
+      return workspaceId ?? req ?? fail("workspaceId is required.");
+    };
+    add("kb_sync_provision", (a) => {
+      const { workspaceId: reqWsId, ...input } = a;
+      return syncService.provisionFromExternal(
+        provisionActor,
+        resolveWsId(reqWsId),
+        input,
+        { denyNewKb: Boolean(kb0) },
+      );
+    });
+    add("kb_sync_provision_status", async (a) => {
+      const targetWsId = resolveWsId(a.workspaceId);
+      if (a.operationId) {
+        const operation = await syncService.getProvisioningOperation(
+          provisionActor,
+          targetWsId,
+          a.operationId,
+        );
+        return { operation };
+      }
+      const page = a.page ?? 1;
+      const pageSize = a.pageSize ?? 20;
+      return syncService.listProvisioningOperations(
+        provisionActor,
+        targetWsId,
+        {
+          page,
+          pageSize,
+          offset: (page - 1) * pageSize,
+          sortBy: "createdAt",
+          sortOrder: "desc",
+          ...(a.kbId ? { kbId: a.kbId } : kb0 ? { kbId: kb0 } : {}),
+          ...(a.connectionId ? { connectionId: a.connectionId } : {}),
+        },
+      );
+    });
+  }
   const reqKb = (v: Vars) =>
     decodeVar(v.kbId).trim() || fail("kbId is required.");
   const reqKbPath = (v: Vars) => {
@@ -729,7 +793,10 @@ export function createScopedMcpServer(
   return server;
 }
 
-export function createMcpRequestHandler(kbService: KbService) {
+export function createMcpRequestHandler(
+  kbService: KbService,
+  syncService?: SyncService,
+) {
   return async (c: Context<{ Variables: AppVariables }>): Promise<Response> => {
     const actor = c.get("principal") ?? c.get("auth");
     const req = c.req;
@@ -770,6 +837,8 @@ export function createMcpRequestHandler(kbService: KbService) {
       kbId,
       profile,
       workspaceId,
+      syncService,
+      { rawActor: actor },
     );
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

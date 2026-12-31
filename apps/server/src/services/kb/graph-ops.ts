@@ -4,6 +4,7 @@ import * as okf from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
 import { forbidden } from "../errors.js";
 import type { KbService } from "../kb-service.js";
+import { readSourceDocumentWithRetry } from "../storage-manager.js";
 import * as d from "./diff-utils.js";
 import * as u from "./text-utils.js";
 import type { AuthActor } from "./types.js";
@@ -61,19 +62,23 @@ async function loadKbRepoFiles(
 
   const groups = await Promise.all(
     gitSources.map(async (source): Promise<okf.ScenarioRepoFile[]> => {
-      const repository =
-        (typeof source.metadata.externalUri === "string" &&
-        source.metadata.externalUri.trim()
-          ? source.metadata.externalUri.trim()
-          : source.uri?.trim()) || source.name;
-      const branch =
-        typeof source.metadata.branch === "string" &&
-        source.metadata.branch.trim()
-          ? source.metadata.branch.trim()
-          : undefined;
-      const rawRev = source.metadata.commitSha ?? source.metadata.sourceVersion;
-      const commitSha =
-        typeof rawRev === "string" && rawRev.trim() ? rawRev.trim() : undefined;
+      const extractGitFields = (src: S.DataSource) => {
+        const repository =
+          (typeof src.metadata.externalUri === "string" &&
+          src.metadata.externalUri.trim()
+            ? src.metadata.externalUri.trim()
+            : src.uri?.trim()) || src.name;
+        const branch =
+          typeof src.metadata.branch === "string" && src.metadata.branch.trim()
+            ? src.metadata.branch.trim()
+            : undefined;
+        const rawRev = src.metadata.commitSha ?? src.metadata.sourceVersion;
+        const commitSha =
+          typeof rawRev === "string" && rawRev.trim()
+            ? rawRev.trim()
+            : undefined;
+        return { repository, branch, commitSha };
+      };
       const repoRoot =
         typeof source.metadata.repoRoot === "string" &&
         source.metadata.repoRoot.trim()
@@ -83,6 +88,7 @@ async function loadKbRepoFiles(
       if (repoRoot) {
         const info = await stat(repoRoot).catch(() => null);
         if (info?.isDirectory()) {
+          const { repository, branch, commitSha } = extractGitFields(source);
           const entries = await u.walkRepoFilesSafe(
             repoRoot,
             MAX_GRAPH_REPO_FILES,
@@ -111,11 +117,19 @@ async function loadKbRepoFiles(
         }
       }
 
-      const doc = await s.storageManager.readSourceDocument(kbId, source.id);
-      if (!doc?.markdown) return [];
-      return parseInlinedGitMarkdown(
+      const resolved = await readSourceDocumentWithRetry(
+        s.db,
+        s.storageManager,
+        kbId,
         source,
-        doc.markdown,
+      );
+      if (!resolved?.document.markdown) return [];
+      const { repository, branch, commitSha } = extractGitFields(
+        resolved.source,
+      );
+      return parseInlinedGitMarkdown(
+        resolved.source,
+        resolved.document.markdown,
         repository,
         branch,
         commitSha,

@@ -21,27 +21,25 @@ export interface ParsedGitHubRepoUrl {
   branch?: string;
   pathPrefixes?: string[];
 }
+const GH_SHORT_RE = /^[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+(?:\.git)?$/u;
 export function parseGitHubRepoUrl(rawUrl: string): ParsedGitHubRepoUrl | null {
   const s = rawUrl.trim();
   if (!s) return null;
-  if (!s.includes("://")) {
-    const p = s
-      .replace(/^\/+|\/+$/gu, "")
-      .replace(/\.git$/iu, "")
-      .split("/")
-      .filter(Boolean);
-    if (p.length === 2 && !p[0]?.includes("."))
-      return { owner: p[0]!, repo: p[1]! };
+  const trimmedShort = s.replace(/^\/+|\/+$/gu, "");
+  if (GH_SHORT_RE.test(trimmedShort)) {
+    const [owner, rawRepo] = trimmedShort.split("/");
+    const repo = rawRepo?.replace(/\.git$/iu, "");
+    if (owner && repo) return { owner, repo };
   }
   const u = P.tryParseHttpUrl(s);
   if (!u) return null;
-  const segs = u.pathname.split("/").map(decodeURIComponent).filter(Boolean);
+  const segs = u.pathname.split("/").map(P.safeDecodeUri).filter(Boolean);
   const [owner, rawRepo] = segs;
   const repo = rawRepo?.replace(/\.git$/iu, "");
   if (!owner || !repo) return null;
   const baseUrl = PUBLIC.has(u.hostname.toLowerCase())
     ? undefined
-    : `${u.origin}/api/v3`;
+    : `${u.origin.toLowerCase()}/api/v3`;
   return {
     owner,
     repo,
@@ -89,8 +87,13 @@ pathPrefixes|Path Prefixes|string-list|advanced|docs, rfcs|Optional directory pr
 includeExtensions|File Extensions|string-list|advanced|.md, .mdx, .ts|||
 webhookSecret|Webhook Secret|secret|advanced|whsec_...|Shared secret used to verify X-Hub-Signature-256 on push webhooks.||`,
   url(out, u) {
-    const p = parseGitHubRepoUrl(u);
-    if (!p) throw new Error(`Invalid GitHub repository URL: "${u}".`);
+    const trimmedShort = u.replace(/^\/+|\/+$/gu, "");
+    const normalized = GH_SHORT_RE.test(trimmedShort)
+      ? trimmedShort
+      : P.assertHttpBaseUrl(u, "");
+    out.repoUrl = normalized;
+    const p = parseGitHubRepoUrl(normalized);
+    if (!p) throw new Error(`Invalid GitHub repository URL: "${normalized}".`);
     out.owner ||= p.owner;
     out.repo ||= p.repo;
     if (!out.baseUrl && p.baseUrl) out.baseUrl = p.baseUrl;
@@ -102,6 +105,38 @@ webhookSecret|Webhook Secret|secret|advanced|whsec_...|Shared secret used to ver
     return { ...p, owner: p.owner.trim(), repo: p.repo.trim() };
   },
   mask: (c) => ({ owner: c.owner, repo: c.repo }),
+  canonicalIdentity(c) {
+    const baseUrl = P.normalizeCanonicalBaseUrl(c.baseUrl, API);
+    const rawOwner = c.owner.trim();
+    const rawRepo = c.repo.trim();
+    const owner = rawOwner.toLowerCase();
+    const repo = rawRepo.toLowerCase();
+    const branch = c.branch?.trim() ? c.branch.trim() : null;
+    const prefixList = [
+      ...new Set(P.normalizePathPrefixes(c.pathPrefixes)),
+    ].sort();
+    const extensions = [...P.normalizeExtensions(c.includeExtensions)].sort();
+    const baseName = `${rawOwner}/${rawRepo}`;
+    const singlePrefix = prefixList.length === 1 ? prefixList[0]! : "";
+    const defaultName =
+      singlePrefix &&
+      singlePrefix.length <= 40 &&
+      baseName.length + singlePrefix.length + 3 <= 120
+        ? `${baseName} (${singlePrefix})`
+        : baseName;
+    return {
+      key: P.buildCanonicalIdentityKey("github", `${owner}/${repo}`, [
+        baseUrl,
+        owner,
+        repo,
+        branch,
+        prefixList,
+        extensions,
+      ]),
+      defaultName,
+      defaultDescription: `Auto-synced from GitHub ${baseName}`,
+    };
+  },
   hdrs: (t) => ghHdrs(t),
   repo: (c, api) => `${api}/repos/${enc(c.owner)}/${enc(c.repo)}`,
   test(c, d) {
@@ -140,10 +175,32 @@ webhookSecret|Webhook Secret|secret|advanced|whsec_...|Shared secret used to ver
   async sync(c, base, br, get) {
     const headSha =
       (await get<P.Dict>(`${base}/commits/${enc(br)}`)).data.sha ?? br;
+    const canonBase = P.normalizeCanonicalBaseUrl(c.baseUrl, API);
+    const rawOwner = c.owner.trim();
+    const rawRepo = c.repo.trim();
+    const ownerLower = rawOwner.toLowerCase();
+    const repoLower = rawRepo.toLowerCase();
+    const rawPublicBase = `github://${rawOwner}/${rawRepo}`;
+    const lowerPublicBase = `github://${ownerLower}/${repoLower}`;
+    let uriBase = lowerPublicBase;
+    const legacyUriBases: string[] = [];
+    if (canonBase !== API) {
+      const u = new URL(canonBase);
+      const hostPath = `${u.host}${u.pathname}`.replace(/\/+$/u, "");
+      uriBase = `github://${hostPath}/${ownerLower}/${repoLower}`;
+      const rawScopedBase = `github://${hostPath}/${rawOwner}/${rawRepo}`;
+      if (rawScopedBase !== uriBase) legacyUriBases.push(rawScopedBase);
+      legacyUriBases.push(rawPublicBase);
+      if (lowerPublicBase !== rawPublicBase)
+        legacyUriBases.push(lowerPublicBase);
+    } else if (rawPublicBase !== uriBase) {
+      legacyUriBases.push(rawPublicBase);
+    }
     return {
       headSha,
-      uriBase: `github://${c.owner}/${c.repo}`,
-      metaBase: { owner: c.owner, repo: c.repo },
+      uriBase,
+      ...(legacyUriBases.length ? { legacyUriBases } : {}),
+      metaBase: { owner: rawOwner, repo: rawRepo },
       compare: async (prev) => {
         const u = `${base}/compare/${enc(prev)}...${enc(headSha)}`;
         const cmp = (await get<{ files?: P.Dict[] }>(u).catch(() => null))

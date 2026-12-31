@@ -32,7 +32,9 @@ const C = {
   audit:
     "id workspaceId actorKeyId actorUserId actorEmail authType actorRole action resourceType resourceId requestId traceId createdAt",
   run: "id kbId workspaceId mode language status summary createdAt updatedAt finishedAt",
-  sync: "id workspaceId kbId name type status syncMode syncSchedule autoCompile syncDeletions encryptedConfig lastSyncAt lastSyncStatus errorMessage createdAt updatedAt",
+  sync: "id workspaceId kbId name type sourceIdentityKey status syncMode syncSchedule autoCompile autoGenerateScenarios syncDeletions pendingResync pendingResyncSeq needsCompile needsReconcile encryptedConfig lastSyncAt lastSyncStatus errorMessage createdAt updatedAt",
+  provOp:
+    "id workspaceId kbId connectionId sourceIdentityKey connectorType status reusedKb reusedConnection syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId createdAt updatedAt finishedAt",
   slog: "id connectionId kbId workspaceId status trigger syncMode itemsAdded itemsUpdated itemsDeleted itemsSkipped compileJobId driftIssueCount errorMessage traceId startedAt finishedAt",
   csess:
     "id workspaceId actorKeyId actorUserId title activeProfile pinned shareToken shareExpiresAt messageCount lastMessageAt createdAt updatedAt",
@@ -66,10 +68,20 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   abstract init(...args: P<"init">): Promise<MigrationResult>;
   abstract close(): Promise<void>;
   abstract withAdvisoryLock<R>(key: string, fn: () => Promise<R>): Promise<R>;
+  abstract tryWithAdvisoryLock<R>(
+    key: string,
+    fn: () => Promise<R>,
+  ): Promise<{ acquired: true; value: R } | { acquired: false }>;
   abstract replaceSourceChunks(
     kbId: string,
     sourceId: string,
     chunks: readonly T.SourceChunkRecord[],
+  ): Promise<void>;
+  abstract persistSyncedDataSourceAtomic(
+    kbId: string,
+    source: S.DataSource,
+    chunks: readonly T.SourceChunkRecord[],
+    syncState?: { connectionId: string; markNeedsCompile?: boolean },
   ): Promise<void>;
   abstract claimNextPendingCompileJob(): Promise<S.CompileJob | null>;
   abstract replacePageSections(
@@ -957,18 +969,60 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   getKnowledgeBase(kbId: string) {
     return this.by("knowledge_bases", "id = ?", [kbId], M.mapKnowledgeBase);
   }
+  private kbRow(kb: S.KnowledgeBase) {
+    return this.pickRow(kb, C.kb, {
+      git_branch: kb.gitBranch ?? "main",
+      page_count: kb.pageCount ?? 0,
+      qa_config_json: jn(kb.qaConfig),
+      protect_stable_pages: Boolean(kb.protectStablePages),
+    });
+  }
+  private normalizeSyncConn(r: T.StoredSyncConnection): T.StoredSyncConnection {
+    return {
+      ...r,
+      sourceIdentityKey: r.sourceIdentityKey ?? null,
+      autoGenerateScenarios: Boolean(r.autoGenerateScenarios),
+      pendingResync: Boolean(r.pendingResync),
+      pendingResyncSeq: Math.max(0, Math.trunc(r.pendingResyncSeq ?? 0)),
+      needsCompile: Boolean(r.needsCompile),
+      needsReconcile: Boolean(r.needsReconcile),
+    };
+  }
+  private syncConnRow(r: T.StoredSyncConnection) {
+    return this.pickRow(r, C.sync, {
+      pending_resync: false,
+      pending_resync_seq: 0,
+      needs_compile: false,
+      needs_reconcile: false,
+      last_sync_cursor_json: jn(r.lastSyncCursor),
+      last_sync_summary_json: jn(r.lastSyncSummary),
+    });
+  }
   async createKnowledgeBase(kb: S.KnowledgeBase) {
-    await this.ins(
-      "knowledge_bases",
-      this.pickRow(kb, C.kb, {
-        git_branch: kb.gitBranch ?? "main",
-        page_count: kb.pageCount ?? 0,
-        qa_config_json: jn(kb.qaConfig),
-        protect_stable_pages: Boolean(kb.protectStablePages),
-      }),
-      { jb: ["qa_config_json"] },
-    );
+    await this.ins("knowledge_bases", this.kbRow(kb), {
+      jb: ["qa_config_json"],
+    });
     return kb;
+  }
+  createKbAndSyncConnectionAtomic(
+    kb: S.KnowledgeBase,
+    conn: T.StoredSyncConnection,
+  ) {
+    const normalized = this.normalizeSyncConn(conn);
+    return this.inTx(async (tx) => {
+      await this.ins("knowledge_bases", this.kbRow(kb), {
+        jb: ["qa_config_json"],
+        tx,
+      });
+      await this.ins(
+        "external_sync_connections",
+        this.syncConnRow(normalized),
+        {
+          jb: ["last_sync_cursor_json", "last_sync_summary_json"],
+          tx,
+        },
+      );
+    });
   }
   async updateKnowledgeBase(kbId: string, patch: P<"updateKnowledgeBase">[1]) {
     const cur = await this.getKnowledgeBase(kbId);
@@ -1049,47 +1103,138 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       M.mapDataSource,
     );
   }
-  findDataSourceByExternalUri(kbId: string, uri: string) {
+  findDataSourceByExternalUri(
+    kbId: string,
+    uri: string,
+    externalConnectionId?: string,
+  ) {
     return this.by(
       "data_sources",
-      "kb_id = ? AND external_uri = ?",
-      [kbId, uri],
+      externalConnectionId !== undefined
+        ? "kb_id = ? AND external_uri = ? AND external_connection_id = ? AND config_json->>'externalConnectionId' = ?"
+        : "kb_id = ? AND external_uri = ? AND config_json->>'externalConnectionId' IS NOT NULL",
+      externalConnectionId !== undefined
+        ? [kbId, uri, externalConnectionId, externalConnectionId]
+        : [kbId, uri],
       M.mapDataSource,
     );
+  }
+  async findDataSourceByExternalUris(
+    kbId: string,
+    uris: readonly string[],
+    externalConnectionId?: string,
+  ) {
+    const clean = [...new Set(uris.map((u) => u.trim()).filter(Boolean))];
+    if (clean.length === 0) return null;
+    if (externalConnectionId === undefined) {
+      return this.findDataSourceByExternalUri(kbId, clean[0]!);
+    }
+    const exactRows = await this.queryAll(
+      `SELECT * FROM data_sources WHERE kb_id = ? AND external_connection_id = ? AND config_json->>'externalConnectionId' = ? AND external_uri IN (${ph(clean.length)})`,
+      [kbId, externalConnectionId, externalConnectionId, ...clean],
+    );
+    if (exactRows.length > 0) {
+      for (const candidate of clean) {
+        const hit = exactRows.find((r) => r.external_uri === candidate);
+        if (hit) return M.mapDataSource(hit);
+      }
+    }
+    const gitCandidates = clean.filter((u) => {
+      const lower = u.toLowerCase();
+      return (
+        (lower.startsWith("github://") || lower.startsWith("gitlab://")) &&
+        u.includes("@")
+      );
+    });
+    if (gitCandidates.length === 0) return null;
+    const lowerClean = [...new Set(gitCandidates.map((u) => u.toLowerCase()))];
+    const ciRows = await this.queryAll(
+      `SELECT * FROM data_sources WHERE kb_id = ? AND external_connection_id = ? AND config_json->>'externalConnectionId' = ? AND LOWER(external_uri) IN (${ph(lowerClean.length)})`,
+      [kbId, externalConnectionId, externalConnectionId, ...lowerClean],
+    );
+    for (const candidate of gitCandidates) {
+      const atIdx = candidate.indexOf("@");
+      const candPrefix = candidate.slice(0, atIdx).toLowerCase();
+      const candSuffix = candidate.slice(atIdx);
+      const hit = ciRows.find((r) => {
+        if (typeof r.external_uri !== "string") return false;
+        const rowAt = r.external_uri.indexOf("@");
+        return (
+          rowAt >= 0 &&
+          r.external_uri.slice(0, rowAt).toLowerCase() === candPrefix &&
+          r.external_uri.slice(rowAt) === candSuffix
+        );
+      });
+      if (hit) return M.mapDataSource(hit);
+    }
+    return null;
   }
   listDataSourcesByExternalConnection(kbId: string, connId: string) {
     return this.listBy(
       "data_sources",
-      "WHERE kb_id = ? AND external_connection_id = ? ORDER BY created_at DESC",
-      [kbId, connId],
+      "WHERE kb_id = ? AND external_connection_id = ? AND config_json->>'externalConnectionId' = ? ORDER BY created_at DESC",
+      [kbId, connId, connId],
       M.mapDataSource,
     );
   }
-  async upsertDataSource(s: S.DataSource) {
-    await this.ins(
+  protected upsertDataSourceWith(s: S.DataSource, tx?: SqlExec) {
+    const externalConnectionId =
+      typeof s.config.externalConnectionId === "string" &&
+      s.config.externalConnectionId.trim()
+        ? s.config.externalConnectionId.trim()
+        : null;
+    const externalUri =
+      externalConnectionId &&
+      typeof s.metadata.externalUri === "string" &&
+      s.metadata.externalUri.trim()
+        ? s.metadata.externalUri.trim()
+        : null;
+    return this.ins(
       "data_sources",
       this.pickRow(s, C.ds, {
         config_json: js(s.config),
         metadata_json: js(s.metadata),
-        external_connection_id:
-          typeof s.metadata.externalConnectionId === "string"
-            ? s.metadata.externalConnectionId
-            : null,
-        external_uri:
-          typeof s.metadata.externalUri === "string"
-            ? s.metadata.externalUri
-            : null,
+        external_connection_id: externalConnectionId,
+        external_uri: externalUri,
       }),
       {
         jb: ["config_json", "metadata_json"],
         conflict: "id",
         noUp: ["kb_id", "created_at"],
+        tx,
       },
     );
+  }
+  async upsertDataSource(s: S.DataSource) {
+    await this.upsertDataSourceWith(s);
     return s;
   }
   deleteDataSource(kbId: string, id: string) {
     return this.del("data_sources", "kb_id = ? AND id = ?", [kbId, id]);
+  }
+  deleteSyncedDataSourceAtomic(
+    kbId: string,
+    sourceId: string,
+    syncState?: { connectionId: string; markNeedsCompile?: boolean },
+  ) {
+    return this.inTx(async (tx) => {
+      const deleted =
+        (
+          await tx.all(
+            "DELETE FROM data_sources WHERE kb_id = ? AND id = ? RETURNING id",
+            [kbId, sourceId],
+          )
+        ).length > 0;
+      if (deleted && syncState?.connectionId) {
+        await tx.run(
+          syncState.markNeedsCompile
+            ? "UPDATE external_sync_connections SET needs_compile = TRUE, needs_reconcile = TRUE, updated_at = ? WHERE kb_id = ? AND id = ?"
+            : "UPDATE external_sync_connections SET needs_reconcile = TRUE, updated_at = ? WHERE kb_id = ? AND id = ?",
+          [new Date().toISOString(), kbId, syncState.connectionId],
+        );
+      }
+      return deleted;
+    });
   }
 
   listSourceChunks(kbId: string, srcId: string) {
@@ -1245,6 +1390,106 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     });
     return j;
   }
+  createCompileJobWithOptions(
+    job: S.CompileJob,
+    options: Record<string, unknown>,
+    provisioningLink?: {
+      opId: string;
+      now: string;
+      detail?: string;
+      clearNeedsCompileConnectionId?: string;
+    },
+    clearNeedsCompileConnectionId?: string,
+  ) {
+    return this.inTx(async (tx) => {
+      await this.ins("compile_jobs", this.pickRow(job, C.job), {
+        conflict: "id",
+        noUp: ["kb_id", "workspace_id", "type", "created_at"],
+        tx,
+      });
+      await this.ins(
+        "compile_job_options",
+        { job_id: job.id, options_json: js(options) },
+        { jb: ["options_json"], conflict: "job_id", noUp: [], tx },
+      );
+      if (provisioningLink) {
+        const row = await tx.one(
+          "SELECT * FROM sync_provisioning_operations WHERE id = ? LIMIT 1 FOR UPDATE",
+          [provisioningLink.opId],
+        );
+        if (row) {
+          const op = M.mapProvisioningOperation(row);
+          const stages: S.ProvisionStages = {
+            ...op.stages,
+            compile: {
+              status: "running",
+              startedAt: op.stages.compile.startedAt ?? provisioningLink.now,
+              finishedAt: null,
+              detail:
+                provisioningLink.detail ?? op.stages.compile.detail ?? null,
+              error: null,
+            },
+          };
+          await this.upd(
+            "sync_provisioning_operations",
+            {
+              compile_job_id: job.id,
+              status: "compiling",
+              stages_json: js(stages),
+              updated_at: provisioningLink.now,
+            },
+            "id = ?",
+            [provisioningLink.opId],
+            { jb: ["stages_json"], tx },
+          );
+        }
+      }
+      const clearConnId =
+        clearNeedsCompileConnectionId ??
+        provisioningLink?.clearNeedsCompileConnectionId;
+      if (clearConnId) {
+        await tx.run(
+          "UPDATE external_sync_connections SET needs_compile = FALSE, updated_at = ? WHERE kb_id = ? AND id = ?",
+          [provisioningLink?.now ?? job.createdAt, job.kbId, clearConnId],
+        );
+      }
+    });
+  }
+  completeCompileJobAndProvisioningOp(
+    job: S.CompileJob,
+    workspaceId?: string,
+    opId?: string,
+    opMutator?: (op: S.ProvisioningOperation) => S.ProvisioningOperation | null,
+  ) {
+    return this.inTx(async (tx) => {
+      await this.ins("compile_jobs", this.pickRow(job, C.job), {
+        conflict: "id",
+        noUp: ["kb_id", "workspace_id", "type", "created_at"],
+        tx,
+      });
+      if (!workspaceId || !opId || !opMutator) return null;
+      const row = await tx.one(
+        "SELECT * FROM sync_provisioning_operations WHERE workspace_id = ? AND id = ? LIMIT 1 FOR UPDATE",
+        [workspaceId, opId],
+      );
+      if (!row) return null;
+      const current = M.mapProvisioningOperation(row);
+      const next = opMutator(current);
+      if (!next) return null;
+      const updated = await this.updRet(
+        "sync_provisioning_operations",
+        this.pickRow(
+          next,
+          "status syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
+          { stages_json: js(next.stages) },
+        ),
+        "workspace_id = ? AND id = ?",
+        [workspaceId, opId],
+        { jb: ["stages_json"], tx },
+      );
+      return updated ? M.mapProvisioningOperation(updated) : next;
+    });
+  }
   saveCompileJobOptions(jobId: string, options: Record<string, unknown>) {
     return this.ins(
       "compile_job_options",
@@ -1260,13 +1505,134 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     return r ? M.asRecord(r.options_json) : {};
   }
   async recoverStaleRunningJobs(staleBeforeIso: string, errorMessage: string) {
-    const now = new Date().toISOString();
-    return (
-      await this.queryAll(
+    const recoveredJobs = await this.inTx(async (tx) => {
+      const now = new Date().toISOString();
+      const recovered = await tx.all<{ id: string }>(
         "UPDATE compile_jobs SET status = 'failed', error = ?, finished_at = ?, updated_at = ? WHERE status IN ('running', 'planning', 'generating', 'finalizing') AND updated_at < ? RETURNING id",
         [errorMessage, now, now, staleBeforeIso],
-      )
-    ).length;
+      );
+      const recoveredIds = new Set(recovered.map((r) => r.id));
+      const linkedOps = await tx.all(
+        "SELECT op.*, cj.error AS cj_error FROM sync_provisioning_operations op JOIN compile_jobs cj ON cj.id = op.compile_job_id WHERE op.status IN ('compiling', 'generating_scenarios') AND cj.status IN ('failed', 'canceled') FOR UPDATE OF op",
+      );
+      let extraLinkedOps = 0;
+      for (const row of linkedOps) {
+        const op = M.mapProvisioningOperation(row);
+        const opErr =
+          row.cj_error == null || String(row.cj_error) === ""
+            ? errorMessage
+            : String(row.cj_error);
+        const stages: S.ProvisionStages = {
+          ...op.stages,
+          compile:
+            op.stages.compile.status === "completed"
+              ? op.stages.compile
+              : {
+                  status: "failed",
+                  startedAt: op.stages.compile.startedAt ?? now,
+                  finishedAt: now,
+                  detail: op.stages.compile.detail,
+                  error: opErr,
+                },
+          scenarios:
+            op.stages.scenarios.status === "running"
+              ? {
+                  ...op.stages.scenarios,
+                  status: "failed",
+                  finishedAt: now,
+                  error: opErr,
+                }
+              : {
+                  status: "skipped",
+                  startedAt: null,
+                  finishedAt: now,
+                  detail: "Skipped due to compile failure",
+                  error: null,
+                },
+        };
+        await this.upd(
+          "sync_provisioning_operations",
+          {
+            status: "failed",
+            error_message: opErr,
+            stages_json: js(stages),
+            updated_at: now,
+            finished_at: now,
+          },
+          "id = ?",
+          [op.id],
+          { jb: ["stages_json"], tx },
+        );
+        if (op.syncRunId) {
+          await tx.run(
+            "UPDATE sync_run_logs SET status = 'failed', error_message = ?, finished_at = ? WHERE id = ? AND status = 'running'",
+            [opErr, now, op.syncRunId],
+          );
+        }
+        if (!op.compileJobId || !recoveredIds.has(op.compileJobId)) {
+          extraLinkedOps += 1;
+        }
+      }
+      return recovered.length + extraLinkedOps;
+    });
+
+    const candidateRows = await this.queryAll<{ connection_id: string }>(
+      `SELECT DISTINCT op.connection_id
+       FROM sync_provisioning_operations op
+       LEFT JOIN compile_jobs cj ON cj.id = op.compile_job_id
+       WHERE op.status IN ('queued', 'syncing', 'compiling', 'generating_scenarios')
+         AND op.updated_at < ?
+         AND (op.compile_job_id IS NULL OR cj.id IS NULL OR cj.status IN ('failed', 'canceled', 'complete'))`,
+      [staleBeforeIso],
+    );
+    let recoveredOps = 0;
+    for (const row of candidateRows) {
+      const locked = await this.tryWithAdvisoryLock(
+        `sync:conn:${row.connection_id}`,
+        () =>
+          this.reconcileConnectionOpsInTx(
+            row.connection_id,
+            staleBeforeIso,
+            true,
+          ),
+      );
+      if (locked.acquired) recoveredOps += locked.value.reconciled;
+    }
+
+    const staleLogRows = await this.queryAll<{
+      id: string;
+      connection_id: string;
+    }>(
+      "SELECT id, connection_id FROM sync_run_logs WHERE status = 'running' AND started_at < ?",
+      [staleBeforeIso],
+    );
+    const staleLogsByConn = new Map<string, string[]>();
+    for (const row of staleLogRows) {
+      const ids = staleLogsByConn.get(row.connection_id) ?? [];
+      ids.push(row.id);
+      staleLogsByConn.set(row.connection_id, ids);
+    }
+    let recoveredLogs = 0;
+    for (const [connectionId, logIds] of staleLogsByConn) {
+      const locked = await this.tryWithAdvisoryLock(
+        `sync:conn:${connectionId}`,
+        () =>
+          this.inTx(async (tx) => {
+            const now = new Date().toISOString();
+            let count = 0;
+            for (const logId of logIds) {
+              const updated = await tx.all<{ id: string }>(
+                "UPDATE sync_run_logs SET status = 'failed', error_message = ?, finished_at = ? WHERE id = ? AND status = 'running' RETURNING id",
+                [errorMessage, now, logId],
+              );
+              count += updated.length;
+            }
+            return count;
+          }),
+      );
+      if (locked.acquired) recoveredLogs += locked.value;
+    }
+    return recoveredJobs + recoveredOps + recoveredLogs;
   }
 
   createAuditLog(e: T.AuditLogRecord) {
@@ -1410,7 +1776,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listScheduledSyncConnections() {
     return this.listBy(
       "external_sync_connections",
-      "WHERE status = 'active' AND sync_schedule IS NOT NULL ORDER BY created_at ASC",
+      "WHERE (status = 'active' AND sync_schedule IS NOT NULL) OR (status != 'paused' AND pending_resync = TRUE) OR (status != 'paused' AND needs_compile = TRUE AND auto_compile = TRUE) ORDER BY created_at ASC",
       [],
       M.mapSyncConnection,
     );
@@ -1431,20 +1797,163 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       M.mapSyncConnection,
     );
   }
-  async upsertExternalSyncConnection(r: T.StoredSyncConnection) {
-    await this.ins(
+  findExternalSyncConnectionBySourceIdentity(
+    workspaceId: string,
+    sourceIdentityKey: string,
+  ) {
+    return this.by(
       "external_sync_connections",
-      this.pickRow(r, C.sync, {
-        last_sync_cursor_json: jn(r.lastSyncCursor),
-        last_sync_summary_json: jn(r.lastSyncSummary),
-      }),
-      {
-        jb: ["last_sync_cursor_json", "last_sync_summary_json"],
-        conflict: "id",
-        noUp: ["workspace_id", "kb_id", "type", "created_at"],
-      },
+      "workspace_id = ? AND source_identity_key = ?",
+      [workspaceId, sourceIdentityKey],
+      M.mapSyncConnection,
     );
-    return r;
+  }
+  async upsertExternalSyncConnection(r: T.StoredSyncConnection) {
+    const normalized = this.normalizeSyncConn(r);
+    await this.ins("external_sync_connections", this.syncConnRow(normalized), {
+      jb: ["last_sync_cursor_json", "last_sync_summary_json"],
+      conflict: "id",
+      noUp: [
+        "workspace_id",
+        "kb_id",
+        "type",
+        "created_at",
+        "pending_resync",
+        "pending_resync_seq",
+        "needs_compile",
+        "needs_reconcile",
+      ],
+    });
+    return normalized;
+  }
+  updateExternalSyncConnectionAtomic(
+    kbId: string,
+    connId: string,
+    build: P<"updateExternalSyncConnectionAtomic">[2],
+  ) {
+    return this.inTx(async (tx) => {
+      const row = await tx.one(
+        "SELECT * FROM external_sync_connections WHERE kb_id = ? AND id = ? LIMIT 1 FOR UPDATE",
+        [kbId, connId],
+      );
+      if (!row) return null;
+      const existing = M.mapSyncConnection(row);
+      const { patch, clearNeedsCompile } = await build(existing);
+      const cols: Record<string, SqlParam | undefined> = {};
+      if (patch.name !== undefined) cols.name = patch.name;
+      if (patch.status !== undefined) cols.status = patch.status;
+      if (patch.syncMode !== undefined) cols.sync_mode = patch.syncMode;
+      if (patch.syncSchedule !== undefined)
+        cols.sync_schedule = patch.syncSchedule;
+      if (patch.autoCompile !== undefined)
+        cols.auto_compile = patch.autoCompile;
+      if (patch.autoGenerateScenarios !== undefined)
+        cols.auto_generate_scenarios = Boolean(patch.autoGenerateScenarios);
+      if (patch.syncDeletions !== undefined)
+        cols.sync_deletions = patch.syncDeletions;
+      if (patch.encryptedConfig !== undefined)
+        cols.encrypted_config = patch.encryptedConfig;
+      if (patch.lastSyncCursor !== undefined)
+        cols.last_sync_cursor_json = jn(patch.lastSyncCursor);
+      if (patch.errorMessage !== undefined)
+        cols.error_message = patch.errorMessage;
+      if (patch.updatedAt !== undefined) cols.updated_at = patch.updatedAt;
+      if (clearNeedsCompile === true) cols.needs_compile = false;
+      if (Object.keys(cols).length === 0) return existing;
+      const updated = await this.updRet(
+        "external_sync_connections",
+        cols,
+        "kb_id = ? AND id = ?",
+        [kbId, connId],
+        { jb: ["last_sync_cursor_json"], tx },
+      );
+      return updated ? M.mapSyncConnection(updated) : null;
+    });
+  }
+  updateExternalSyncConnectionOutcome(
+    kbId: string,
+    connId: string,
+    patch: T.SyncConnectionOutcomePatch,
+  ) {
+    const pendingClause =
+      patch.clearPendingResyncSeq !== undefined
+        ? "CASE WHEN pending_resync_seq = ? THEN FALSE ELSE pending_resync END"
+        : patch.clearPendingResync
+          ? "FALSE"
+          : "pending_resync";
+    const pendingParams: SqlParam[] =
+      patch.clearPendingResyncSeq !== undefined
+        ? [Math.trunc(patch.clearPendingResyncSeq)]
+        : [];
+    return this.retBool(
+      `UPDATE external_sync_connections
+       SET status = CASE
+             WHEN status = 'paused' THEN 'paused'
+             WHEN ?::boolean THEN 'error'
+             WHEN ?::boolean AND status = 'error' THEN 'active'
+             ELSE status
+           END,
+           last_sync_at = ?,
+           last_sync_status = ?,
+           last_sync_cursor_json = CASE
+             WHEN ?::boolean AND encrypted_config = ? THEN ?::text::jsonb
+             ELSE last_sync_cursor_json
+           END,
+           needs_reconcile = CASE
+             WHEN ?::boolean AND encrypted_config = ? THEN FALSE
+             ELSE needs_reconcile
+           END,
+           last_sync_summary_json = ?::text::jsonb,
+           error_message = ?,
+           pending_resync = ${pendingClause},
+           updated_at = ?
+       WHERE kb_id = ? AND id = ?
+       RETURNING id`,
+      [
+        patch.markError,
+        patch.clearError,
+        patch.lastSyncAt,
+        patch.lastSyncStatus,
+        patch.updateCursor,
+        patch.expectedEncryptedConfig,
+        jn(patch.lastSyncCursor),
+        Boolean(patch.clearNeedsReconcile),
+        patch.expectedEncryptedConfig,
+        js(patch.lastSyncSummary),
+        patch.errorMessage,
+        ...pendingParams,
+        patch.lastSyncAt,
+        kbId,
+        connId,
+      ],
+    );
+  }
+  setExternalSyncConnectionPendingResync(
+    kbId: string,
+    connId: string,
+    pending: boolean,
+  ) {
+    const now = new Date().toISOString();
+    if (pending) {
+      return this.execSql(
+        "UPDATE external_sync_connections SET pending_resync = TRUE, pending_resync_seq = pending_resync_seq + 1, updated_at = ? WHERE kb_id = ? AND id = ?",
+        [now, kbId, connId],
+      );
+    }
+    return this.execSql(
+      "UPDATE external_sync_connections SET pending_resync = FALSE, updated_at = ? WHERE kb_id = ? AND id = ?",
+      [now, kbId, connId],
+    );
+  }
+  setExternalSyncConnectionNeedsCompile(
+    kbId: string,
+    connId: string,
+    needsCompile: boolean,
+  ) {
+    return this.execSql(
+      "UPDATE external_sync_connections SET needs_compile = ?, updated_at = ? WHERE kb_id = ? AND id = ?",
+      [needsCompile, new Date().toISOString(), kbId, connId],
+    );
   }
   deleteExternalSyncConnection(kbId: string, id: string) {
     return this.del("external_sync_connections", "kb_id = ? AND id = ?", [
@@ -1453,9 +1962,427 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     ]);
   }
 
+  private provFilter(
+    workspaceId: string,
+    filters: { kbId?: string; connectionId?: string },
+  ) {
+    const conds = ["workspace_id = ?"];
+    const params: SqlParam[] = [workspaceId];
+    if (filters.kbId) {
+      conds.push("kb_id = ?");
+      params.push(filters.kbId);
+    }
+    if (filters.connectionId) {
+      conds.push("connection_id = ?");
+      params.push(filters.connectionId);
+    }
+    return { where: conds.join(" AND "), params };
+  }
+  createProvisioningOperation(op: S.ProvisioningOperation) {
+    return this.ins(
+      "sync_provisioning_operations",
+      this.pickRow(op, C.provOp, { stages_json: js(op.stages) }),
+      { jb: ["stages_json"] },
+    );
+  }
+  updateProvisioningOperation(op: S.ProvisioningOperation) {
+    return this.upd(
+      "sync_provisioning_operations",
+      this.pickRow(
+        op,
+        "status syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
+        { stages_json: js(op.stages) },
+      ),
+      "id = ?",
+      [op.id],
+      { jb: ["stages_json"] },
+    );
+  }
+  updateProvisioningOperationAtomic(
+    workspaceId: string,
+    opId: string,
+    mutator: (op: S.ProvisioningOperation) => S.ProvisioningOperation | null,
+  ) {
+    return this.inTx(async (tx) => {
+      const row = await tx.one(
+        "SELECT * FROM sync_provisioning_operations WHERE workspace_id = ? AND id = ? LIMIT 1 FOR UPDATE",
+        [workspaceId, opId],
+      );
+      if (!row) return null;
+      const current = M.mapProvisioningOperation(row);
+      const next = mutator(current);
+      if (!next) return null;
+      const updated = await this.updRet(
+        "sync_provisioning_operations",
+        this.pickRow(
+          next,
+          "status syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
+          { stages_json: js(next.stages) },
+        ),
+        "workspace_id = ? AND id = ?",
+        [workspaceId, opId],
+        { jb: ["stages_json"], tx },
+      );
+      return updated ? M.mapProvisioningOperation(updated) : next;
+    });
+  }
+  getProvisioningOperation(workspaceId: string, id: string) {
+    return this.by(
+      "sync_provisioning_operations",
+      "workspace_id = ? AND id = ?",
+      [workspaceId, id],
+      M.mapProvisioningOperation,
+    );
+  }
+  findActiveProvisioningOperation(connectionId: string) {
+    return this.by(
+      "sync_provisioning_operations",
+      "connection_id = ? AND status IN ('queued', 'syncing', 'compiling', 'generating_scenarios') ORDER BY created_at DESC, id DESC",
+      [connectionId],
+      M.mapProvisioningOperation,
+    );
+  }
+  findProvisioningOperationByCompileJob(compileJobId: string) {
+    return this.by(
+      "sync_provisioning_operations",
+      "compile_job_id = ? ORDER BY created_at DESC, id DESC",
+      [compileJobId],
+      M.mapProvisioningOperation,
+    );
+  }
+  listProvisioningOperations(
+    workspaceId: string,
+    filters: { kbId?: string; connectionId?: string },
+    limit: number,
+    offset: number,
+    sortOrder?: "asc" | "desc",
+  ) {
+    const { where, params } = this.provFilter(workspaceId, filters);
+    const dir = sortOrder === "asc" ? "ASC" : "DESC";
+    return this.listBy(
+      "sync_provisioning_operations",
+      `WHERE ${where} ORDER BY created_at ${dir}, id ${dir} LIMIT ? OFFSET ?`,
+      [...params, M.clampLimit(limit), M.clampOffset(offset)],
+      M.mapProvisioningOperation,
+    );
+  }
+  countProvisioningOperations(
+    workspaceId: string,
+    filters: { kbId?: string; connectionId?: string },
+  ) {
+    const { where, params } = this.provFilter(workspaceId, filters);
+    return this.cnt("sync_provisioning_operations", where, params);
+  }
+  private classifyAbandonedProvisioningOp(
+    row: DbRow,
+    staleBeforeIso: string,
+    now: string,
+    allowStaleNonCompile: boolean,
+  ): { reason: string; stages: S.ProvisionStages } | null {
+    const op = M.mapProvisioningOperation(row);
+    const cjStatus = row.cj_status == null ? null : String(row.cj_status);
+    const cjError = row.cj_error == null ? null : String(row.cj_error);
+    const isStale = op.updatedAt < staleBeforeIso;
+
+    if (
+      op.compileJobId !== null &&
+      (cjStatus === "failed" || cjStatus === "canceled")
+    ) {
+      const reason =
+        cjError ||
+        (cjStatus === "canceled"
+          ? "Linked compile job was canceled"
+          : "Linked compile job failed");
+      return {
+        reason,
+        stages: {
+          ...op.stages,
+          compile:
+            op.stages.compile.status === "completed"
+              ? op.stages.compile
+              : {
+                  status: "failed",
+                  startedAt: op.stages.compile.startedAt ?? now,
+                  finishedAt: now,
+                  detail: op.stages.compile.detail,
+                  error: reason,
+                },
+          scenarios:
+            op.stages.scenarios.status === "running"
+              ? {
+                  ...op.stages.scenarios,
+                  status: "failed",
+                  finishedAt: now,
+                  error: reason,
+                }
+              : op.stages.scenarios.status === "pending"
+                ? {
+                    status: "skipped",
+                    startedAt: null,
+                    finishedAt: now,
+                    detail: "Skipped due to compile failure",
+                    error: null,
+                  }
+                : op.stages.scenarios,
+        },
+      };
+    }
+
+    if (!allowStaleNonCompile || !isStale) return null;
+
+    if (op.compileJobId !== null && cjStatus === "complete") {
+      const reason =
+        "Recovered stale provisioning operation after linked compile job completed";
+      return {
+        reason,
+        stages: {
+          ...op.stages,
+          compile:
+            op.stages.compile.status === "completed"
+              ? op.stages.compile
+              : {
+                  status: "completed",
+                  startedAt: op.stages.compile.startedAt ?? now,
+                  finishedAt: now,
+                  detail: op.stages.compile.detail,
+                  error: null,
+                },
+          scenarios:
+            op.stages.scenarios.status === "completed" ||
+            op.stages.scenarios.status === "skipped"
+              ? op.stages.scenarios
+              : {
+                  status: "failed",
+                  startedAt: op.stages.scenarios.startedAt ?? now,
+                  finishedAt: now,
+                  detail: op.stages.scenarios.detail,
+                  error: reason,
+                },
+        },
+      };
+    }
+
+    if (op.compileJobId !== null && cjStatus === null) {
+      const reason =
+        "Recovered abandoned provisioning operation with missing compile job";
+      return {
+        reason,
+        stages: {
+          ...op.stages,
+          compile:
+            op.stages.compile.status === "completed"
+              ? op.stages.compile
+              : {
+                  status: "failed",
+                  startedAt: op.stages.compile.startedAt ?? now,
+                  finishedAt: now,
+                  detail: op.stages.compile.detail,
+                  error: reason,
+                },
+          scenarios:
+            op.stages.scenarios.status === "pending"
+              ? {
+                  status: "skipped",
+                  startedAt: null,
+                  finishedAt: now,
+                  detail: "Skipped due to compile failure",
+                  error: null,
+                }
+              : op.stages.scenarios.status === "running"
+                ? {
+                    ...op.stages.scenarios,
+                    status: "failed",
+                    finishedAt: now,
+                    error: reason,
+                  }
+                : op.stages.scenarios,
+        },
+      };
+    }
+
+    if (op.compileJobId !== null) return null;
+
+    if (op.status === "queued" || op.status === "syncing") {
+      const reason = "Recovered abandoned provisioning sync operation";
+      return {
+        reason,
+        stages: {
+          ...op.stages,
+          sync:
+            op.stages.sync.status === "completed"
+              ? op.stages.sync
+              : {
+                  status: "failed",
+                  startedAt: op.stages.sync.startedAt ?? now,
+                  finishedAt: now,
+                  detail: op.stages.sync.detail,
+                  error: reason,
+                },
+          compile:
+            op.stages.compile.status === "pending"
+              ? {
+                  status: "skipped",
+                  startedAt: null,
+                  finishedAt: now,
+                  detail: "Skipped due to sync failure",
+                  error: null,
+                }
+              : op.stages.compile,
+          scenarios:
+            op.stages.scenarios.status === "pending"
+              ? {
+                  status: "skipped",
+                  startedAt: null,
+                  finishedAt: now,
+                  detail: "Skipped due to failure",
+                  error: null,
+                }
+              : op.stages.scenarios,
+        },
+      };
+    }
+
+    if (op.status === "compiling") {
+      const reason =
+        "Recovered abandoned provisioning compile operation without compile job";
+      return {
+        reason,
+        stages: {
+          ...op.stages,
+          compile: {
+            status: "failed",
+            startedAt: op.stages.compile.startedAt ?? now,
+            finishedAt: now,
+            detail: op.stages.compile.detail,
+            error: reason,
+          },
+          scenarios:
+            op.stages.scenarios.status === "pending"
+              ? {
+                  status: "skipped",
+                  startedAt: null,
+                  finishedAt: now,
+                  detail: "Skipped due to compile failure",
+                  error: null,
+                }
+              : op.stages.scenarios,
+        },
+      };
+    }
+
+    if (op.status === "generating_scenarios") {
+      const reason =
+        "Recovered abandoned provisioning scenario generation operation";
+      return {
+        reason,
+        stages: {
+          ...op.stages,
+          scenarios: {
+            status: "failed",
+            startedAt: op.stages.scenarios.startedAt ?? now,
+            finishedAt: now,
+            detail: op.stages.scenarios.detail,
+            error: reason,
+          },
+        },
+      };
+    }
+
+    return null;
+  }
+
+  private reconcileConnectionOpsInTx(
+    connectionId: string,
+    staleBeforeIso: string,
+    allowStaleNonCompile: boolean,
+  ) {
+    return this.inTx(async (tx) => {
+      const now = new Date().toISOString();
+      const rows = await tx.all(
+        "SELECT op.*, cj.status AS cj_status, cj.error AS cj_error FROM sync_provisioning_operations op LEFT JOIN compile_jobs cj ON cj.id = op.compile_job_id WHERE op.connection_id = ? AND op.status IN ('queued', 'syncing', 'compiling', 'generating_scenarios') FOR UPDATE OF op",
+        [connectionId],
+      );
+      let reconciled = 0;
+      let needsLockCheck = false;
+      for (const row of rows) {
+        const verdict = this.classifyAbandonedProvisioningOp(
+          row,
+          staleBeforeIso,
+          now,
+          allowStaleNonCompile,
+        );
+        if (verdict) {
+          await this.upd(
+            "sync_provisioning_operations",
+            {
+              status: "failed",
+              error_message: verdict.reason,
+              stages_json: js(verdict.stages),
+              updated_at: now,
+              finished_at: now,
+            },
+            "id = ?",
+            [String(row.id)],
+            { jb: ["stages_json"], tx },
+          );
+          if (typeof row.sync_run_id === "string" && row.sync_run_id) {
+            await tx.run(
+              "UPDATE sync_run_logs SET status = 'failed', error_message = ?, finished_at = ? WHERE id = ? AND status = 'running'",
+              [verdict.reason, now, row.sync_run_id],
+            );
+          }
+          reconciled += 1;
+        } else if (
+          !allowStaleNonCompile &&
+          this.classifyAbandonedProvisioningOp(
+            row,
+            staleBeforeIso,
+            now,
+            true,
+          ) !== null
+        ) {
+          needsLockCheck = true;
+        }
+      }
+      return { reconciled, needsLockCheck };
+    });
+  }
+
+  async reconcileAbandonedProvisioningOperations(
+    connectionId: string,
+    staleBeforeIso: string,
+  ) {
+    const first = await this.reconcileConnectionOpsInTx(
+      connectionId,
+      staleBeforeIso,
+      false,
+    );
+    if (!first.needsLockCheck) return first.reconciled;
+    const locked = await this.tryWithAdvisoryLock(
+      `sync:conn:${connectionId}`,
+      () => this.reconcileConnectionOpsInTx(connectionId, staleBeforeIso, true),
+    );
+    return first.reconciled + (locked.acquired ? locked.value.reconciled : 0);
+  }
+
   async createSyncRunLog(l: S.SyncRunLog) {
     await this.ins("sync_run_logs", this.pickRow(l, C.slog));
     return l;
+  }
+  createSyncRunLogAndAttachAtomic(
+    l: S.SyncRunLog,
+    workspaceId?: string,
+    opId?: string,
+  ) {
+    return this.inTx(async (tx) => {
+      await this.ins("sync_run_logs", this.pickRow(l, C.slog), { tx });
+      if (workspaceId && opId) {
+        await tx.run(
+          "UPDATE sync_provisioning_operations SET sync_run_id = ?, updated_at = ? WHERE workspace_id = ? AND id = ?",
+          [l.id, l.startedAt, workspaceId, opId],
+        );
+      }
+    });
   }
   async updateSyncRunLog(l: S.SyncRunLog) {
     await this.upd(

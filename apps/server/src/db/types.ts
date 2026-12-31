@@ -208,11 +208,17 @@ export interface StoredSyncConnection {
   kbId: string;
   name: string;
   type: string;
+  sourceIdentityKey?: string | null;
   status: S.SyncConnectionStatus;
   syncMode: S.SyncMode;
   syncSchedule: string | null;
   autoCompile: boolean;
+  autoGenerateScenarios?: boolean;
   syncDeletions: boolean;
+  pendingResync?: boolean;
+  pendingResyncSeq?: number;
+  needsCompile?: boolean;
+  needsReconcile?: boolean;
   encryptedConfig: string;
   lastSyncAt: string | null;
   lastSyncStatus: S.SyncRunStatus | null;
@@ -221,6 +227,43 @@ export interface StoredSyncConnection {
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SyncConnectionOutcomePatch {
+  expectedEncryptedConfig: string;
+  lastSyncAt: string;
+  lastSyncStatus: S.SyncRunStatus;
+  lastSyncCursor?: Record<string, unknown> | null;
+  updateCursor: boolean;
+  lastSyncSummary: Record<string, unknown>;
+  errorMessage: string | null;
+  markError: boolean;
+  clearError: boolean;
+  clearPendingResync?: boolean;
+  clearPendingResyncSeq?: number;
+  clearNeedsReconcile?: boolean;
+}
+
+export type ExternalSyncConnectionPatch = Partial<
+  Pick<
+    StoredSyncConnection,
+    | "name"
+    | "status"
+    | "syncMode"
+    | "syncSchedule"
+    | "autoCompile"
+    | "autoGenerateScenarios"
+    | "syncDeletions"
+    | "encryptedConfig"
+    | "lastSyncCursor"
+    | "errorMessage"
+    | "updatedAt"
+  >
+>;
+
+export interface ExternalSyncConnectionAtomicUpdate {
+  patch: ExternalSyncConnectionPatch;
+  clearNeedsCompile?: boolean;
 }
 
 export interface StoredKbProposalRecord {
@@ -246,6 +289,10 @@ export interface DatabaseStore {
   close(): Promise<void>;
   ping(): Promise<DbPingResult>;
   withAdvisoryLock<T>(key: string, fn: () => Promise<T>): Promise<T>;
+  tryWithAdvisoryLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<{ acquired: true; value: T } | { acquired: false }>;
 
   listWorkspaces(): Promise<S.Workspace[]>;
   getWorkspace(id: string): Promise<S.Workspace | null>;
@@ -408,6 +455,10 @@ export interface DatabaseStore {
   listKnowledgeBases(workspaceId?: string): Promise<S.KnowledgeBase[]>;
   getKnowledgeBase(kbId: string): Promise<S.KnowledgeBase | null>;
   createKnowledgeBase(kb: S.KnowledgeBase): Promise<S.KnowledgeBase>;
+  createKbAndSyncConnectionAtomic(
+    kb: S.KnowledgeBase,
+    conn: StoredSyncConnection,
+  ): Promise<void>;
   updateKnowledgeBase(
     kbId: string,
     patch: Partial<
@@ -440,13 +491,30 @@ export interface DatabaseStore {
   findDataSourceByExternalUri(
     kbId: string,
     externalUri: string,
+    externalConnectionId?: string,
+  ): Promise<S.DataSource | null>;
+  findDataSourceByExternalUris(
+    kbId: string,
+    uris: readonly string[],
+    externalConnectionId?: string,
   ): Promise<S.DataSource | null>;
   listDataSourcesByExternalConnection(
     kbId: string,
     connectionId: string,
   ): Promise<S.DataSource[]>;
   upsertDataSource(source: S.DataSource): Promise<S.DataSource>;
+  persistSyncedDataSourceAtomic(
+    kbId: string,
+    source: S.DataSource,
+    chunks: readonly SourceChunkRecord[],
+    syncState?: { connectionId: string; markNeedsCompile?: boolean },
+  ): Promise<void>;
   deleteDataSource(kbId: string, sourceId: string): Promise<boolean>;
+  deleteSyncedDataSourceAtomic(
+    kbId: string,
+    sourceId: string,
+    syncState?: { connectionId: string; markNeedsCompile?: boolean },
+  ): Promise<boolean>;
   replaceSourceChunks(
     kbId: string,
     sourceId: string,
@@ -479,6 +547,23 @@ export interface DatabaseStore {
   ): Promise<Map<string, WorkspaceKbAggregate>>;
   getCompileJob(jobId: string): Promise<S.CompileJob | null>;
   upsertCompileJob(job: S.CompileJob): Promise<S.CompileJob>;
+  createCompileJobWithOptions(
+    job: S.CompileJob,
+    options: Record<string, unknown>,
+    provisioningLink?: {
+      opId: string;
+      now: string;
+      detail?: string;
+      clearNeedsCompileConnectionId?: string;
+    },
+    clearNeedsCompileConnectionId?: string,
+  ): Promise<void>;
+  completeCompileJobAndProvisioningOp(
+    job: S.CompileJob,
+    workspaceId?: string,
+    opId?: string,
+    opMutator?: (op: S.ProvisioningOperation) => S.ProvisioningOperation | null,
+  ): Promise<S.ProvisioningOperation | null>;
   saveCompileJobOptions(
     jobId: string,
     options: Record<string, unknown>,
@@ -542,15 +627,81 @@ export interface DatabaseStore {
   getExternalSyncConnectionById(
     connectionId: string,
   ): Promise<StoredSyncConnection | null>;
+  findExternalSyncConnectionBySourceIdentity(
+    workspaceId: string,
+    sourceIdentityKey: string,
+  ): Promise<StoredSyncConnection | null>;
   upsertExternalSyncConnection(
     record: StoredSyncConnection,
   ): Promise<StoredSyncConnection>;
+  updateExternalSyncConnectionAtomic(
+    kbId: string,
+    connId: string,
+    build: (
+      existing: StoredSyncConnection,
+    ) =>
+      | Promise<ExternalSyncConnectionAtomicUpdate>
+      | ExternalSyncConnectionAtomicUpdate,
+  ): Promise<StoredSyncConnection | null>;
+  updateExternalSyncConnectionOutcome(
+    kbId: string,
+    connId: string,
+    patch: SyncConnectionOutcomePatch,
+  ): Promise<boolean>;
+  setExternalSyncConnectionPendingResync(
+    kbId: string,
+    connId: string,
+    pending: boolean,
+  ): Promise<void>;
+  setExternalSyncConnectionNeedsCompile(
+    kbId: string,
+    connId: string,
+    needsCompile: boolean,
+  ): Promise<void>;
   deleteExternalSyncConnection(
     kbId: string,
     connectionId: string,
   ): Promise<boolean>;
 
+  createProvisioningOperation(op: S.ProvisioningOperation): Promise<void>;
+  updateProvisioningOperation(op: S.ProvisioningOperation): Promise<void>;
+  updateProvisioningOperationAtomic(
+    workspaceId: string,
+    opId: string,
+    mutator: (op: S.ProvisioningOperation) => S.ProvisioningOperation | null,
+  ): Promise<S.ProvisioningOperation | null>;
+  getProvisioningOperation(
+    workspaceId: string,
+    id: string,
+  ): Promise<S.ProvisioningOperation | null>;
+  findActiveProvisioningOperation(
+    connectionId: string,
+  ): Promise<S.ProvisioningOperation | null>;
+  findProvisioningOperationByCompileJob(
+    compileJobId: string,
+  ): Promise<S.ProvisioningOperation | null>;
+  listProvisioningOperations(
+    workspaceId: string,
+    filters: { kbId?: string; connectionId?: string },
+    limit: number,
+    offset: number,
+    sortOrder?: "asc" | "desc",
+  ): Promise<S.ProvisioningOperation[]>;
+  countProvisioningOperations(
+    workspaceId: string,
+    filters: { kbId?: string; connectionId?: string },
+  ): Promise<number>;
+  reconcileAbandonedProvisioningOperations(
+    connectionId: string,
+    staleBeforeIso: string,
+  ): Promise<number>;
+
   createSyncRunLog(log: S.SyncRunLog): Promise<S.SyncRunLog>;
+  createSyncRunLogAndAttachAtomic(
+    log: S.SyncRunLog,
+    workspaceId?: string,
+    opId?: string,
+  ): Promise<void>;
   updateSyncRunLog(log: S.SyncRunLog): Promise<S.SyncRunLog>;
   listSyncRunLogs(
     connectionId: string,

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   bigserial,
   boolean,
@@ -295,11 +296,17 @@ export const externalSyncConnections = pgTable(
     kbId: kbFk(),
     name: req("name"),
     type: req("type"),
+    sourceIdentityKey: text("source_identity_key"),
     status: req("status").default("active"),
     syncMode: req("sync_mode").default("incremental"),
     syncSchedule: text("sync_schedule"),
     autoCompile: boolean("auto_compile").notNull().default(true),
+    autoGenerateScenarios: boolF("auto_generate_scenarios"),
     syncDeletions: boolF("sync_deletions"),
+    pendingResync: boolF("pending_resync"),
+    pendingResyncSeq: int0("pending_resync_seq"),
+    needsCompile: boolF("needs_compile"),
+    needsReconcile: boolF("needs_reconcile"),
     encryptedConfig: req("encrypted_config"),
     lastSyncAt: text("last_sync_at"),
     lastSyncStatus: text("last_sync_status"),
@@ -315,6 +322,49 @@ export const externalSyncConnections = pgTable(
   (t) => [
     ix("idx_ext_sync_conn_kb").on(t.kbId, t.createdAt),
     ix("idx_ext_sync_conn_sched").on(t.status, t.syncSchedule),
+    uix("idx_ext_sync_conn_ws_identity")
+      .on(t.workspaceId, t.sourceIdentityKey)
+      .where(sql`${t.sourceIdentityKey} IS NOT NULL`),
+  ],
+);
+
+export const syncProvisioningOperations = pgTable(
+  "sync_provisioning_operations",
+  {
+    id: pk(),
+    workspaceId: wsFk(),
+    kbId: kbFk(),
+    connectionId: req("connection_id").references(
+      () => externalSyncConnections.id,
+      CAS,
+    ),
+    sourceIdentityKey: req("source_identity_key"),
+    connectorType: req("connector_type"),
+    status: req("status"),
+    reusedKb: boolF("reused_kb"),
+    reusedConnection: boolF("reused_connection"),
+    syncRunId: text("sync_run_id"),
+    compileJobId: text("compile_job_id"),
+    evaluatedRevisionSha: text("evaluated_revision_sha"),
+    generatedDomainCount: int0("generated_domain_count"),
+    generatedScenarioCount: int0("generated_scenario_count"),
+    proposalCount: int0("proposal_count"),
+    stagesJson: jbRec("stages_json"),
+    errorMessage: text("error_message"),
+    traceId: text("trace_id"),
+    ...ts(),
+    finishedAt: text("finished_at"),
+  },
+  (t) => [
+    ix("idx_sync_prov_ops_ws_created").on(t.workspaceId, t.createdAt.desc()),
+    ix("idx_sync_prov_ops_conn_created").on(t.connectionId, t.createdAt.desc()),
+    ix("idx_sync_prov_ops_kb_created").on(t.kbId, t.createdAt.desc()),
+    ix("idx_sync_prov_ops_compile_job").on(t.compileJobId),
+    uix("idx_sync_prov_ops_active_conn")
+      .on(t.connectionId)
+      .where(
+        sql`${t.status} IN ('queued', 'syncing', 'compiling', 'generating_scenarios')`,
+      ),
   ],
 );
 
@@ -599,6 +649,7 @@ export const postgresSchema = {
   wikiSections,
   auditLogs,
   externalSyncConnections,
+  syncProvisioningOperations,
   syncRunLogs,
   chatSessions,
   chatMessages,

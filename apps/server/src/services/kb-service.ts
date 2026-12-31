@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { KbSearchPort } from "@okf-kb/agent-runtime";
@@ -72,12 +73,21 @@ import {
   computeEffectivePermissions,
   isRoleAtMost,
 } from "@okf-kb/shared";
-import type { StorageManager } from "./storage-manager.js";
+import {
+  readSourceDocumentWithRetry,
+  sourceDocKeyFromMetadata,
+  type StorageManager,
+} from "./storage-manager.js";
 
 export * from "./kb/types.js";
 export { normalizePagePath, scoreFaqMatch } from "./kb/text-utils.js";
 
 const INVITATION_TTL_MS = 7 * 86400_000;
+const makeVersionKey = (hash?: string) => {
+  const prefix = (hash ?? "").trim().slice(0, 16);
+  const suffix = randomUUID().replaceAll("-", "").slice(0, 8);
+  return prefix ? `${prefix}_${suffix}` : suffix;
+};
 const UTF8_ENCODER = new TextEncoder();
 const KB_META_TTL_SEC = 10;
 const ENABLED_FAQS_TTL_SEC = 300;
@@ -139,6 +149,10 @@ export class KbService {
   private readonly pageClaimsCacheKeys = new Map<string, Set<string>>();
   private readonly qaProfileCacheKeys = new Map<string, Set<string>>();
   private onLocalJobQueued?: () => void;
+  private onProvisioningOpFinished?: (
+    kbId: string,
+    connectionId: string,
+  ) => void;
 
   constructor(deps: {
     db: DatabaseStore;
@@ -182,6 +196,14 @@ export class KbService {
     const workspace = await this.db.getWorkspace(wsId);
     if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
     return { resolved, workspace };
+  }
+
+  requireWorkspacePermission(
+    auth: AuthActor,
+    wsId: string,
+    perm: S.Permission,
+  ) {
+    return this.wsPerm(auth, wsId, perm);
   }
 
   private trackKey(
@@ -382,6 +404,16 @@ export class KbService {
 
   setOnLocalJobQueued(handler: () => void) {
     this.onLocalJobQueued = handler;
+  }
+
+  setOnProvisioningOpFinished(
+    handler: (kbId: string, connectionId: string) => void,
+  ) {
+    this.onProvisioningOpFinished = handler;
+  }
+
+  _notifyProvisioningOpFinished(kbId: string, connectionId: string) {
+    this.onProvisioningOpFinished?.(kbId, connectionId);
   }
 
   async recordUsageBestEffort(
@@ -1333,12 +1365,12 @@ export class KbService {
     return kbs.filter((kb) => allow.has(kb.id));
   }
 
-  async createKnowledgeBase(
+  async prepareKnowledgeBaseRecord(
     auth: AuthActor,
     wsId: string,
     input: S.CreateKnowledgeBaseInput,
-  ): Promise<S.KnowledgeBase> {
-    const { resolved: r } = await this.wsPerm(auth, wsId, "kb:create");
+  ): Promise<{ kb: S.KnowledgeBase; resolved: ResolvedWorkspacePermissions }> {
+    const { resolved } = await this.wsPerm(auth, wsId, "kb:create");
     const existing = await this.db.listKnowledgeBases(wsId);
     const base = input.slug ?? u.slugify(input.name, "kb");
     let slug = base;
@@ -1361,16 +1393,29 @@ export class KbService {
       createdAt: now,
       updatedAt: now,
     });
-    await this.storageManager.initializeKbStorage(id);
+    return { kb, resolved };
+  }
+
+  async createKnowledgeBase(
+    auth: AuthActor,
+    wsId: string,
+    input: S.CreateKnowledgeBaseInput,
+  ): Promise<S.KnowledgeBase> {
+    const { kb, resolved: r } = await this.prepareKnowledgeBaseRecord(
+      auth,
+      wsId,
+      input,
+    );
+    await this.storageManager.initializeKbStorage(kb.id);
     await this.db.createKnowledgeBase(kb);
-    await this._invalidateKbMeta(id, wsId);
+    await this._invalidateKbMeta(kb.id, wsId);
     await this._audit(
       auth,
       wsId,
       "kb.create",
       "knowledge_base",
-      id,
-      { slug, name: kb.name, mode: kb.mode },
+      kb.id,
+      { slug: kb.slug, name: kb.name, mode: kb.mode },
       r,
     );
     return kb;
@@ -1451,9 +1496,12 @@ export class KbService {
     });
   }
 
-  async sourceSnapshots(kb: S.KnowledgeBase) {
+  async sourceSnapshots(
+    kb: S.KnowledgeBase,
+    preloadedSources?: readonly S.DataSource[],
+  ) {
     const [sources, snap] = await Promise.all([
-      this.db.listDataSources(kb.id),
+      preloadedSources ?? this.db.listDataSources(kb.id),
       this.getKbSnapshotBackend(kb),
     ]);
     const refs = okf.snapshotSources(sources);
@@ -1471,6 +1519,7 @@ export class KbService {
     kb: S.KnowledgeBase,
     pages?: readonly S.OkfPageSummary[],
     knownIssues?: ReadonlySet<string>,
+    preloadedSnapshots?: ReadonlyMap<string, okf.SourceSnapshot>,
   ) {
     const docs = pages ?? (await this.listPagesForKb(kb));
     const refs = docs.flatMap((page) =>
@@ -1498,7 +1547,7 @@ export class KbService {
         this.claimsService
           .inspectKbClaims(kb.id, [...new Set(refs)])
           .then(({ issues }) => new Set(issues.map((i) => i.page))),
-      this.sourceSnapshots(kb),
+      preloadedSnapshots ?? this.sourceSnapshots(kb),
       scenarios.loadWorkspaceKbPages(this, null, kb, [], { basePages: docs }),
     ]);
     return okf.inspectScenarios(kb.id, docs, outdated, snapshots, lookup);
@@ -1940,10 +1989,14 @@ export class KbService {
     if (scenario) {
       if ((await this.db.openProposalPaths(kbId)).some((p) => p.path === rel))
         throw conflict("该场景有待审批的修订，请先审核提案再核验");
-      const docs = await this.listPagesForKb(kb);
-      const report = (await this.scenariosForKb(kb, docs)).find(
-        (r) => r.path === rel,
-      );
+      const [docs, initialSources] = await Promise.all([
+        this.listPagesForKb(kb),
+        this.db.listDataSources(kb.id),
+      ]);
+      const initialSnapshots = await this.sourceSnapshots(kb, initialSources);
+      const report = (
+        await this.scenariosForKb(kb, docs, undefined, initialSnapshots)
+      ).find((r) => r.path === rel);
       if (
         !report ||
         report.questions.length ||
@@ -2088,40 +2141,179 @@ export class KbService {
       });
       let repoBaselines = scenario.repoBaselines;
       if (scenario.repoBaselines?.length) {
-        const gitSources = (await this.db.listDataSources(kb.id)).filter(
+        const gitSources = initialSources.filter(
           (src) => src.status === "ready" && src.type === "git",
         );
+        const normRepo = (value: string) => value.trim().replace(/\/+$/u, "");
+        const extGitSplitRe =
+          /^([a-z][a-z0-9+.-]*:\/\/(?:(?:[^@/]+@)?[^@/]*\/[^@]+)|(?!(?:https?|ssh|file):\/\/)[a-z][a-z0-9+.-]*:\/\/[^@]+)@(.+)$/iu;
+        const explicitCommitOf = (src: S.DataSource) =>
+          (typeof src.metadata.commitSha === "string"
+            ? src.metadata.commitSha.trim()
+            : "") ||
+          (typeof src.metadata.sourceVersion === "string"
+            ? src.metadata.sourceVersion.trim()
+            : "") ||
+          undefined;
+        const sourceBranchOf = (src: S.DataSource) => {
+          const mb =
+            typeof src.metadata.branch === "string"
+              ? src.metadata.branch.trim()
+              : "";
+          if (mb) return mb;
+          const cb =
+            typeof src.config.branch === "string"
+              ? src.config.branch.trim()
+              : "";
+          if (cb) return cb;
+          const metaPath =
+            typeof src.metadata.path === "string"
+              ? src.metadata.path.trim().replace(/^\/+/u, "")
+              : "";
+          const branchFromUri = (raw: string) => {
+            const afterAt = raw
+              ? extGitSplitRe.exec(raw.replace(/#.*$/u, ""))?.[2]?.trim()
+              : undefined;
+            if (!afterAt) return undefined;
+            if (metaPath && afterAt.endsWith(`/${metaPath}`)) {
+              const branch = afterAt
+                .slice(0, afterAt.length - metaPath.length - 1)
+                .trim();
+              if (branch) return branch;
+            }
+            const slashIdx = afterAt.indexOf("/");
+            const head = (
+              slashIdx >= 0 ? afterAt.slice(0, slashIdx) : afterAt
+            ).trim();
+            return head || undefined;
+          };
+          const extUri =
+            typeof src.metadata.externalUri === "string"
+              ? src.metadata.externalUri.trim()
+              : "";
+          const extBranch = branchFromUri(extUri);
+          if (extBranch) return extBranch;
+          return branchFromUri(src.uri?.trim() ?? "");
+        };
+        const compareIsoTimestamp = (a?: string, b?: string) => {
+          const pa = a ? Date.parse(a) : Number.NaN;
+          const pb = b ? Date.parse(b) : Number.NaN;
+          if (!Number.isNaN(pa) && !Number.isNaN(pb)) return pa - pb;
+          if (!Number.isNaN(pa)) return 1;
+          if (!Number.isNaN(pb)) return -1;
+          return (a ?? "").localeCompare(b ?? "");
+        };
+        const preferGitSource = (cand: S.DataSource, cur: S.DataSource) => {
+          const candExplicit = Boolean(explicitCommitOf(cand));
+          const curExplicit = Boolean(explicitCommitOf(cur));
+          if (candExplicit !== curExplicit) return candExplicit;
+          const syncCmp = compareIsoTimestamp(
+            cand.lastSyncedAt || cand.updatedAt || cand.createdAt,
+            cur.lastSyncedAt || cur.updatedAt || cur.createdAt,
+          );
+          if (syncCmp !== 0) return syncCmp > 0;
+          const updatedCmp = compareIsoTimestamp(cand.updatedAt, cur.updatedAt);
+          if (updatedCmp !== 0) return updatedCmp > 0;
+          return compareIsoTimestamp(cand.createdAt, cur.createdAt) > 0;
+        };
+        const matchesBaseRepo = (src: S.DataSource, baseRepo: string) => {
+          if (!baseRepo) return false;
+          const extUri =
+            typeof src.metadata.externalUri === "string"
+              ? normRepo(src.metadata.externalUri)
+              : "";
+          const uri = src.uri ? normRepo(src.uri) : "";
+          const repoUrl =
+            typeof src.config.repoUrl === "string"
+              ? normRepo(src.config.repoUrl)
+              : "";
+          const repoPath =
+            typeof src.config.repoPath === "string"
+              ? normRepo(src.config.repoPath)
+              : "";
+          const extPrefix = extUri
+            ? extGitSplitRe.exec(extUri)?.[1]
+            : undefined;
+          const uriPrefix = uri ? extGitSplitRe.exec(uri)?.[1] : undefined;
+          const candidates = [
+            extPrefix ? normRepo(extPrefix) : "",
+            extUri,
+            uriPrefix ? normRepo(uriPrefix) : "",
+            uri,
+            repoUrl,
+            repoPath,
+          ].filter(Boolean);
+          if (!candidates.length) {
+            const nameRepo = normRepo(src.name);
+            if (nameRepo) candidates.push(nameRepo, `repo://${nameRepo}`);
+          }
+          return candidates.some(
+            (cand) =>
+              cand === baseRepo || okf.matchesRepository(cand, baseRepo),
+          );
+        };
         repoBaselines = await Promise.all(
           scenario.repoBaselines.map(async (base) => {
-            const baseRepo = base.repository.trim().replace(/\/+$/u, "");
-            const matched = gitSources.find((src) => {
-              if (base.sourceId && src.id === base.sourceId) return true;
-              const srcRepo = (
-                src.uri ??
-                (typeof src.config.repoUrl === "string"
-                  ? src.config.repoUrl
-                  : typeof src.config.repoPath === "string"
-                    ? src.config.repoPath
-                    : src.name)
-              )
-                .trim()
-                .replace(/\/+$/u, "");
-              return (
-                Boolean(baseRepo && srcRepo) &&
-                (srcRepo === baseRepo ||
-                  okf.matchesRepository(srcRepo, baseRepo))
-              );
-            });
+            const baseRepo = normRepo(base.repository);
+            const baseBranch = base.branch?.trim();
+            const byId = base.sourceId
+              ? gitSources.find(
+                  (src) =>
+                    src.id === base.sourceId &&
+                    (!baseBranch ||
+                      !sourceBranchOf(src) ||
+                      sourceBranchOf(src) === baseBranch),
+                )
+              : undefined;
+            const matched =
+              byId ??
+              (() => {
+                const repoMatches = gitSources.filter((src) =>
+                  matchesBaseRepo(src, baseRepo),
+                );
+                if (!repoMatches.length) return undefined;
+                const branchMatches = baseBranch
+                  ? repoMatches.filter(
+                      (src) => sourceBranchOf(src) === baseBranch,
+                    )
+                  : [];
+                const pool = baseBranch
+                  ? branchMatches.length
+                    ? branchMatches
+                    : repoMatches.filter((src) => !sourceBranchOf(src))
+                  : repoMatches;
+                if (!pool.length) return undefined;
+                return pool.reduce((best, cand) =>
+                  preferGitSource(cand, best) ? cand : best,
+                );
+              })();
             if (!matched) return base;
+            const resolved =
+              typeof matched.metadata.repoRoot === "string"
+                ? null
+                : await readSourceDocumentWithRetry(
+                    this.db,
+                    this.storageManager,
+                    kb.id,
+                    matched,
+                  );
+            if (
+              resolved &&
+              (resolved.source.status !== "ready" ||
+                resolved.source.contentHash !== matched.contentHash ||
+                resolved.source.metadata.commitSha !==
+                  matched.metadata.commitSha ||
+                resolved.source.metadata.sourceVersion !==
+                  matched.metadata.sourceVersion ||
+                sourceDocKeyFromMetadata(resolved.source.metadata) !==
+                  sourceDocKeyFromMetadata(matched.metadata))
+            ) {
+              throw conflict("核验期间代码仓库基线已变更，请重新核对");
+            }
             const rawRoot =
               typeof matched.metadata.repoRoot === "string"
                 ? matched.metadata.repoRoot
-                : (
-                    await this.storageManager.readSourceDocument(
-                      kb.id,
-                      matched.id,
-                    )
-                  )?.repoRoot;
+                : resolved?.document.repoRoot;
             const hasRoot = rawRoot
               ? await stat(rawRoot).then(
                   (info) => info.isDirectory(),
@@ -2148,27 +2340,31 @@ export class KbService {
                   gitQuery(["rev-parse", "--abbrev-ref", "HEAD"]),
                 ])
               : [undefined, undefined];
-            const metaSha =
-              typeof matched.metadata.commitSha === "string"
-                ? matched.metadata.commitSha
-                : typeof matched.metadata.sourceVersion === "string"
-                  ? matched.metadata.sourceVersion
-                  : undefined;
-            const metaBranch =
-              typeof matched.metadata.branch === "string"
-                ? matched.metadata.branch
-                : typeof matched.config.branch === "string"
-                  ? matched.config.branch
-                  : undefined;
+            const latest = await this.db.getDataSource(kb.id, matched.id);
+            if (
+              !latest ||
+              latest.status !== "ready" ||
+              latest.contentHash !== matched.contentHash ||
+              latest.metadata.commitSha !== matched.metadata.commitSha ||
+              latest.metadata.sourceVersion !==
+                matched.metadata.sourceVersion ||
+              sourceDocKeyFromMetadata(latest.metadata) !==
+                sourceDocKeyFromMetadata(matched.metadata)
+            ) {
+              throw conflict("核验期间代码仓库基线已变更，请重新核对");
+            }
+            const metaSha = explicitCommitOf(matched);
+            const metaBranch = sourceBranchOf(matched);
+            const resolvedBranch =
+              (liveBranch && liveBranch !== "HEAD" ? liveBranch : undefined) ??
+              metaBranch;
+            if (baseBranch && resolvedBranch && resolvedBranch !== baseBranch) {
+              return base;
+            }
             return u.clean({
               ...base,
-              sourceId: base.sourceId ?? matched.id,
-              branch:
-                (liveBranch && liveBranch !== "HEAD"
-                  ? liveBranch
-                  : undefined) ??
-                metaBranch ??
-                base.branch,
+              sourceId: matched.id,
+              branch: resolvedBranch ?? base.branch,
               commitSha:
                 liveSha ?? metaSha ?? matched.contentHash ?? base.commitSha,
             });
@@ -2223,7 +2419,7 @@ export class KbService {
           nextScenario,
           `---\n${block}\n---\n\n${prose}`,
           new Map(docs.map((p) => [p.path, p])),
-          await this.sourceSnapshots(kb),
+          initialSnapshots,
         );
       }
       if (!okf.validateOkfFrontmatter(baseMd).valid)
@@ -2891,12 +3087,18 @@ export class KbService {
     await this.requireKbPermission(auth, kbId, "kb:read");
     const source = await this.db.getDataSource(kbId, sourceId);
     if (!source) throw notFound(`Data source "${sourceId}" not found.`);
-    const document = await this.storageManager.readSourceDocument(
+    const resolved = await readSourceDocumentWithRetry(
+      this.db,
+      this.storageManager,
       kbId,
-      sourceId,
+      source,
     );
-    if (!document) throw notFound(`Source text for "${sourceId}" not found.`);
-    return { source, markdown: document.markdown, untrusted: true };
+    if (!resolved) throw notFound(`Source text for "${sourceId}" not found.`);
+    return {
+      source: resolved.source,
+      markdown: resolved.document.markdown,
+      untrusted: true,
+    };
   }
 
   async listSourceChunks(auth: AuthActor, kbId: string, sourceId: string) {
@@ -2943,11 +3145,12 @@ export class KbService {
     };
   }
 
-  private async persistSourceChunks(
+  private async prepareSourceDocumentChunks(
     kbId: string,
     sourceId: string,
     sourceName: string,
     fetched: Awaited<ReturnType<typeof fetchSourceContent>>,
+    versionKey: string,
     rawObjectKey?: string,
   ) {
     const chunks = await splitSourceText(fetched.markdown, {
@@ -2959,7 +3162,15 @@ export class KbService {
       typeof fetched.metadata.repoRoot === "string"
         ? fetched.metadata.repoRoot
         : undefined;
-    await this.storageManager.saveSourceDocument(
+    const records = chunks.map((c) => ({
+      id: `${sourceId}_chunk_${c.chunkIndex}`,
+      sourceId,
+      kbId,
+      chunkIndex: c.chunkIndex,
+      content: c.content,
+      metadata: c.metadata,
+    }));
+    const sourceDocObjectKey = await this.storageManager.saveSourceDocument(
       kbId,
       u.clean({
         sourceId,
@@ -2970,17 +3181,13 @@ export class KbService {
         repoRoot,
         rawObjectKey,
       }),
+      versionKey,
     );
-    const records = chunks.map((c) => ({
-      id: `${sourceId}_chunk_${c.chunkIndex}`,
-      sourceId,
-      kbId,
-      chunkIndex: c.chunkIndex,
-      content: c.content,
-      metadata: c.metadata,
-    }));
-    await this.db.replaceSourceChunks(kbId, sourceId, records);
-    return chunks.length;
+    return {
+      records,
+      chunkCount: chunks.length,
+      sourceDocObjectKey,
+    };
   }
 
   async ingestSource(
@@ -3006,15 +3213,41 @@ export class KbService {
           (c) => c.status === "ready" && c.metadata.rawSha256 === rawSha256,
         ) ??
         null;
-      const doc = match
-        ? await this.storageManager.readSourceDocument(kbId, match.id)
+      const resolved = match
+        ? await readSourceDocumentWithRetry(
+            this.db,
+            this.storageManager,
+            kbId,
+            match,
+          )
         : null;
-      if (match && doc) {
-        deduplicatedFrom = match.id;
+      const expectedHash = direct ? rawSha256 : match?.contentHash;
+      const matchesExpectedRevision =
+        match !== null &&
+        resolved !== null &&
+        resolved.source.status === "ready" &&
+        Boolean(expectedHash) &&
+        resolved.source.contentHash === expectedHash &&
+        typeof resolved.document.contentHash === "string" &&
+        resolved.document.contentHash.length > 0 &&
+        resolved.document.contentHash === expectedHash &&
+        (direct !== null || resolved.source.metadata.rawSha256 === rawSha256);
+      if (matchesExpectedRevision && resolved) {
+        const { source: matchedSource, document: doc } = resolved;
+        deduplicatedFrom = matchedSource.id;
         const mimeType =
-          typeof match.metadata.mimeType === "string"
-            ? match.metadata.mimeType
+          typeof matchedSource.metadata.mimeType === "string"
+            ? matchedSource.metadata.mimeType
             : (input.mimeType ?? "text/markdown");
+        const {
+          externalConnectionId: _matchConnId,
+          connectorType: _matchConnectorType,
+          externalUri: _matchExternalUri,
+          legacyExternalUris: _matchLegacyUris,
+          sourceDocObjectKey: _matchDocKey,
+          rawObjectKey: _matchRawKey,
+          ...matchMeta
+        } = matchedSource.metadata;
         fetched = {
           markdown: doc.markdown,
           pages: doc.pages,
@@ -3022,8 +3255,8 @@ export class KbService {
           uri: input.uri ?? `doc://${sourceId}`,
           mimeType,
           metadata: {
-            ...match.metadata,
-            deduplicatedFrom: match.id,
+            ...matchMeta,
+            deduplicatedFrom: matchedSource.id,
             rawSha256,
           },
         };
@@ -3040,6 +3273,7 @@ export class KbService {
       );
       if (rawSha256) fetched.metadata = { ...fetched.metadata, rawSha256 };
     }
+    const versionKey = makeVersionKey(fetched.contentHash);
     const rawPayload =
       input.rawBytes ??
       (input.contentBase64
@@ -3056,39 +3290,60 @@ export class KbService {
             input.filename ?? `${input.name}.md`,
             rawPayload,
             rawMime,
+            versionKey,
           )
         : undefined;
-    const metadata = u.clean({
-      ...fetched.metadata,
-      mimeType: fetched.mimeType,
-      chunkCount: 0,
-      objectStoreBackend: this.storageManager.objectStore.backend,
-      rawObjectKey,
-      deduplicatedFrom,
-    });
-    const source: S.DataSource = u.clean({
-      id: sourceId,
-      kbId,
-      type: input.type,
-      name: input.name,
-      uri: fetched.uri || undefined,
-      status: "ready" as const,
-      config,
-      contentHash: fetched.contentHash,
-      metadata,
-      lastSyncedAt: now,
-      createdAt: now,
-      updatedAt: now,
-    });
-    await this.db.upsertDataSource(source);
-    source.metadata.chunkCount = await this.persistSourceChunks(
-      kbId,
-      sourceId,
-      source.name,
-      fetched,
-      rawObjectKey,
-    );
-    await this.db.upsertDataSource(source);
+    let sourceDocObjectKey: string | undefined;
+    let source: S.DataSource;
+    try {
+      const prepared = await this.prepareSourceDocumentChunks(
+        kbId,
+        sourceId,
+        input.name,
+        fetched,
+        versionKey,
+        rawObjectKey,
+      );
+      sourceDocObjectKey = prepared.sourceDocObjectKey;
+      const metadata = u.clean({
+        ...fetched.metadata,
+        mimeType: fetched.mimeType,
+        chunkCount: prepared.chunkCount,
+        objectStoreBackend: this.storageManager.objectStore.backend,
+        rawObjectKey,
+        sourceDocObjectKey,
+        deduplicatedFrom,
+      });
+      source = u.clean({
+        id: sourceId,
+        kbId,
+        type: input.type,
+        name: input.name,
+        uri: fetched.uri || undefined,
+        status: "ready" as const,
+        config,
+        contentHash: fetched.contentHash,
+        metadata,
+        lastSyncedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await this.db.persistSyncedDataSourceAtomic(
+        kbId,
+        source,
+        prepared.records,
+      );
+    } catch (err) {
+      await Promise.all([
+        sourceDocObjectKey
+          ? this.storageManager.deleteObjectKey(sourceDocObjectKey)
+          : Promise.resolve(),
+        rawObjectKey
+          ? this.storageManager.deleteObjectKey(rawObjectKey)
+          : Promise.resolve(),
+      ]);
+      throw err;
+    }
     await this._invalidatePageClaims(kbId);
     await this.auditKb(auth, r, "source.create", "data_source", source.id, {
       kbId,
@@ -3101,68 +3356,113 @@ export class KbService {
   async syncSource(auth: AuthActor, kbId: string, sourceId: string) {
     const r = await this.requireKbPermission(auth, kbId, "source:write");
     const { kb } = r;
-    const existing = await this.db.getDataSource(kbId, sourceId);
-    if (!existing) throw notFound(`Data source "${sourceId}" not found.`);
-    const connectionId = existing.config.externalConnectionId;
-    if (typeof connectionId === "string" && connectionId)
-      throw badRequest(
-        `This source is managed by a sync connection. Use okfkb sync run ${connectionId} --kb ${kbId}.`,
-      );
-    const now = new Date().toISOString();
-    let updated: S.DataSource;
-    if (existing.type !== "upload") {
-      try {
-        const fetched = await fetchSourceContent({
-          type: existing.type,
-          name: existing.name,
-          uri: existing.uri,
-          config: existing.config,
-          ...this.fetchBase(kbId, sourceId, auth),
-        });
-        const chunkCount = await this.persistSourceChunks(
-          kbId,
-          sourceId,
-          existing.name,
-          fetched,
-        );
-        updated = {
-          ...existing,
-          ...(fetched.uri ? { uri: fetched.uri } : {}),
-          status: "ready",
-          contentHash: fetched.contentHash,
-          metadata: {
-            ...existing.metadata,
-            ...fetched.metadata,
-            mimeType: fetched.mimeType,
-            chunkCount,
-          },
-          lastSyncedAt: now,
-          error: undefined,
-          updatedAt: now,
-        };
-        await this.db.upsertDataSource(updated);
-      } catch (err) {
-        if (
-          err instanceof AppError &&
-          err.status === 409 &&
-          typeof err.details === "object" &&
-          err.details !== null &&
-          (err.details as { reason?: unknown }).reason === "source_sync_busy"
-        ) {
-          throw err;
+    const locked = await this.db.tryWithAdvisoryLock(
+      `source:sync:${kbId}:${sourceId}`,
+      async () => {
+        const existing = await this.db.getDataSource(kbId, sourceId);
+        if (!existing) throw notFound(`Data source "${sourceId}" not found.`);
+        const connectionId = existing.config.externalConnectionId;
+        if (typeof connectionId === "string" && connectionId)
+          throw badRequest(
+            `This source is managed by a sync connection. Use okfkb sync run ${connectionId} --kb ${kbId}.`,
+          );
+        const now = new Date().toISOString();
+        let updated: S.DataSource;
+        if (existing.type !== "upload") {
+          const prevDocKey =
+            sourceDocKeyFromMetadata(existing.metadata) ??
+            this.storageManager.sourceObjectKey(kbId, sourceId);
+          let newDocKey: string | undefined;
+          let sourceMissing = false;
+          try {
+            const fetched = await fetchSourceContent({
+              type: existing.type,
+              name: existing.name,
+              uri: existing.uri,
+              config: existing.config,
+              ...this.fetchBase(kbId, sourceId, auth),
+            });
+            const versionKey = makeVersionKey(fetched.contentHash);
+            const prepared = await this.prepareSourceDocumentChunks(
+              kbId,
+              sourceId,
+              existing.name,
+              fetched,
+              versionKey,
+            );
+            newDocKey = prepared.sourceDocObjectKey;
+            updated = {
+              ...existing,
+              ...(fetched.uri ? { uri: fetched.uri } : {}),
+              status: "ready",
+              contentHash: fetched.contentHash,
+              metadata: {
+                ...existing.metadata,
+                ...fetched.metadata,
+                mimeType: fetched.mimeType,
+                chunkCount: prepared.chunkCount,
+                sourceDocObjectKey: newDocKey,
+              },
+              lastSyncedAt: now,
+              error: undefined,
+              updatedAt: now,
+            };
+            if (!(await this.db.getDataSource(kbId, sourceId))) {
+              sourceMissing = true;
+              throw notFound(`Data source "${sourceId}" not found.`);
+            }
+            await this.db.persistSyncedDataSourceAtomic(
+              kbId,
+              updated,
+              prepared.records,
+            );
+          } catch (err) {
+            if (newDocKey) {
+              await this.storageManager.deleteObjectKey(newDocKey);
+            }
+            if (
+              sourceMissing ||
+              (err instanceof AppError &&
+                err.status === 409 &&
+                typeof err.details === "object" &&
+                err.details !== null &&
+                (err.details as { reason?: unknown }).reason ===
+                  "source_sync_busy")
+            ) {
+              throw err;
+            }
+            const current = await this.db.getDataSource(kbId, sourceId);
+            if (
+              current &&
+              current.contentHash === existing.contentHash &&
+              sourceDocKeyFromMetadata(current.metadata) ===
+                sourceDocKeyFromMetadata(existing.metadata)
+            ) {
+              await this.db.upsertDataSource({
+                ...current,
+                status: "error",
+                error: errorMessage(err),
+                updatedAt: now,
+              });
+            }
+            throw err;
+          }
+          if (newDocKey && prevDocKey !== newDocKey) {
+            await this.storageManager.deleteObjectKey(prevDocKey);
+          }
+        } else {
+          updated = { ...existing, lastSyncedAt: now, updatedAt: now };
+          await this.db.upsertDataSource(updated);
         }
-        await this.db.upsertDataSource({
-          ...existing,
-          status: "error",
-          error: errorMessage(err),
-          updatedAt: now,
-        });
-        throw err;
-      }
-    } else {
-      updated = { ...existing, lastSyncedAt: now, updatedAt: now };
-      await this.db.upsertDataSource(updated);
+        return { existing, updated, now };
+      },
+    );
+    if (!locked.acquired) {
+      throw conflict("Data source sync is already in progress.", {
+        reason: "source_sync_busy",
+      });
     }
+    const { existing, updated, now } = locked.value;
     const { issues } = await this.claimsService.inspectKbClaims(kbId);
     await this._invalidatePageClaims(kbId);
     const summary = `Synced source \`${existing.name}\` (\`${sourceId}\`, drift issues: ${issues.length})`;
@@ -3182,9 +3482,28 @@ export class KbService {
 
   async deleteSource(auth: AuthActor, kbId: string, sourceId: string) {
     const r = await this.requireKbPermission(auth, kbId, "source:write");
-    if (!(await this.db.deleteDataSource(kbId, sourceId)))
-      throw notFound(`Data source "${sourceId}" not found.`);
-    await this.storageManager.deleteSourceDocument(kbId, sourceId);
+    const locked = await this.db.tryWithAdvisoryLock(
+      `source:sync:${kbId}:${sourceId}`,
+      async () => {
+        const existing = await this.db.getDataSource(kbId, sourceId);
+        if (!existing || !(await this.db.deleteDataSource(kbId, sourceId)))
+          throw notFound(`Data source "${sourceId}" not found.`);
+        await this.storageManager.deleteSourceDocument(
+          kbId,
+          sourceId,
+          sourceDocKeyFromMetadata(existing.metadata),
+          typeof existing.metadata.rawObjectKey === "string"
+            ? existing.metadata.rawObjectKey
+            : undefined,
+        );
+      },
+    );
+    if (!locked.acquired) {
+      throw conflict(
+        "Data source sync is in progress; retry deletion after sync completes.",
+        { reason: "source_sync_busy" },
+      );
+    }
     await this._invalidatePageClaims(kbId);
     await this.auditKb(auth, r, "source.delete", "data_source", sourceId, {
       kbId,
@@ -3215,18 +3534,26 @@ export class KbService {
   async triggerCompile(
     auth: AuthActor,
     kbId: string,
-    params: TriggerCompileParams = {},
+    params: TriggerCompileParams & {
+      provisioningLink?: { opId: string; now: string; detail?: string };
+      clearNeedsCompileConnectionId?: string;
+    } = {},
   ): Promise<S.CompileJob> {
     const r = await this.requireKbPermission(auth, kbId, "compile:run");
     const { kb } = r;
     await this.assertWorkspaceTokenQuota(kb.workspaceId);
-    if (params.resumeJobId) {
-      const prior = await this.db.getCompileJob(params.resumeJobId);
+    const {
+      provisioningLink,
+      clearNeedsCompileConnectionId,
+      ...compileParams
+    } = params;
+    if (compileParams.resumeJobId) {
+      const prior = await this.db.getCompileJob(compileParams.resumeJobId);
       if (!prior)
-        throw notFound(`Compile job "${params.resumeJobId}" not found.`);
+        throw notFound(`Compile job "${compileParams.resumeJobId}" not found.`);
       if (prior.kbId !== kb.id)
         throw badRequest(
-          `Compile job "${params.resumeJobId}" does not belong to knowledge base "${kb.id}".`,
+          `Compile job "${compileParams.resumeJobId}" does not belong to knowledge base "${kb.id}".`,
         );
     }
     const now = new Date().toISOString();
@@ -3234,7 +3561,7 @@ export class KbService {
       id: u.makeId("job"),
       kbId: kb.id,
       workspaceId: kb.workspaceId,
-      type: params.type ?? "compile",
+      type: compileParams.type ?? "compile",
       status: "pending",
       progress: 0,
       currentStep: "queued",
@@ -3242,12 +3569,21 @@ export class KbService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.db.upsertCompileJob(job);
-    await this.db.saveCompileJobOptions(job.id, { ...params });
+    const link =
+      provisioningLink ??
+      (compileParams.provisioningOperationId
+        ? { opId: compileParams.provisioningOperationId, now }
+        : undefined);
+    await this.db.createCompileJobWithOptions(
+      job,
+      { ...compileParams },
+      link,
+      clearNeedsCompileConnectionId,
+    );
     this.metrics?.recordJobQueued();
     await this.auditKb(auth, r, "compile.trigger", "compile_job", job.id, {
       kbId: kb.id,
-      mode: params.mode ?? "full",
+      mode: compileParams.mode ?? "full",
     });
     await this.jobQueue.publishEvent({
       jobId: job.id,
@@ -3261,7 +3597,7 @@ export class KbService {
       if (this.onLocalJobQueued) this.onLocalJobQueued();
       else
         this.jobQueue.enqueue(kb.id, job.id, () =>
-          this.executeCompileJob(job, kb, params),
+          this.executeCompileJob(job, kb, compileParams),
         );
     }
     return job;

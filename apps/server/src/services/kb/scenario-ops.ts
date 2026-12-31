@@ -17,10 +17,12 @@ import {
   forbidden,
 } from "../errors.js";
 import type { KbService } from "../kb-service.js";
+import { readSourceDocumentWithRetry } from "../storage-manager.js";
 import type { AuthActor } from "./types.js";
 import * as u from "./text-utils.js";
 
 const EXT_GIT_URI_RE = /^([a-z][a-z0-9+.-]*:\/\/[^@]+)@([^/]+)\/(.+)$/iu;
+const EXT_GIT_SPLIT_RE = /^([a-z][a-z0-9+.-]*:\/\/[^@]+)@(.+)$/iu;
 const CONFIG_EXT_RE = /\.(?:json|ya?ml|toml|env|ini|conf|cfg)$/iu;
 const ENV_NAME_RE = /(?:^|\/)\.env(?:\.[A-Za-z0-9_-]+)?$/iu;
 const CONFIG_NAME_RE =
@@ -89,6 +91,121 @@ async function readNonBinaryText(absPath: string) {
   return file.text().catch(() => null);
 }
 
+type ExternalRepoCandidate = {
+  meta: LoadedRepoMeta;
+  hasExplicitSha: boolean;
+  syncedAt: string;
+  updatedAt: string;
+  createdAt: string;
+};
+
+const compareIsoTimestamp = (a?: string, b?: string) => {
+  const pa = a ? Date.parse(a) : Number.NaN;
+  const pb = b ? Date.parse(b) : Number.NaN;
+  if (!Number.isNaN(pa) && !Number.isNaN(pb)) return pa - pb;
+  if (!Number.isNaN(pa)) return 1;
+  if (!Number.isNaN(pb)) return -1;
+  return (a ?? "").localeCompare(b ?? "");
+};
+
+const isFresherExternalRepo = (
+  candidate: ExternalRepoCandidate,
+  current: ExternalRepoCandidate,
+) => {
+  if (candidate.hasExplicitSha !== current.hasExplicitSha)
+    return candidate.hasExplicitSha;
+  const candHasSha = Boolean(candidate.meta.commitSha);
+  const curHasSha = Boolean(current.meta.commitSha);
+  if (candHasSha !== curHasSha) return candHasSha;
+  const syncedCmp = compareIsoTimestamp(candidate.syncedAt, current.syncedAt);
+  if (syncedCmp !== 0) return syncedCmp > 0;
+  const updatedCmp = compareIsoTimestamp(
+    candidate.updatedAt,
+    current.updatedAt,
+  );
+  if (updatedCmp !== 0) return updatedCmp > 0;
+  return compareIsoTimestamp(candidate.createdAt, current.createdAt) > 0;
+};
+
+function parseExternalGitSource(src: S.DataSource, extUri: string) {
+  const trimmed = extUri.trim();
+  const split = EXT_GIT_SPLIT_RE.exec(trimmed);
+  const repoPart = split?.[1]?.trim();
+  const afterAt = split?.[2];
+  const metaBranch =
+    (typeof src.metadata.branch === "string" && src.metadata.branch.trim()) ||
+    (typeof src.config.branch === "string" && src.config.branch.trim()) ||
+    undefined;
+  const metaPath =
+    (typeof src.metadata.path === "string" &&
+      src.metadata.path.trim().replace(/^\/+/u, "")) ||
+    undefined;
+  const fallback = EXT_GIT_URI_RE.exec(trimmed);
+  const repository = (repoPart ?? fallback?.[1] ?? src.uri ?? src.name)
+    .trim()
+    .replace(/\/+$/u, "");
+
+  if (metaBranch) {
+    const relFromUri =
+      afterAt && afterAt.startsWith(`${metaBranch}/`)
+        ? afterAt.slice(metaBranch.length + 1).replace(/^\/+/u, "") || undefined
+        : undefined;
+    return {
+      repository,
+      branch: metaBranch,
+      rel: metaPath || relFromUri || src.name,
+    };
+  }
+
+  if (metaPath && afterAt && afterAt.endsWith(`/${metaPath}`)) {
+    const branch =
+      afterAt.slice(0, afterAt.length - metaPath.length - 1).trim() ||
+      undefined;
+    return {
+      repository,
+      branch,
+      rel: metaPath,
+    };
+  }
+
+  return {
+    repository,
+    branch: fallback?.[2]?.trim() || undefined,
+    rel: fallback?.[3] || metaPath || src.name,
+  };
+}
+
+function findRepoForBaseline(
+  repos: readonly LoadedRepoMeta[],
+  base: Pick<S.ScenarioRepoBaseline, "sourceId" | "repository" | "branch">,
+) {
+  const baseBranch = base.branch?.trim();
+  const branchCompatible = (r: LoadedRepoMeta) =>
+    !baseBranch || !r.branch?.trim() || r.branch.trim() === baseBranch;
+  if (base.sourceId) {
+    const exact = repos.find(
+      (r) => r.sourceId === base.sourceId && branchCompatible(r),
+    );
+    if (exact) return exact;
+  }
+  const baseRepo = base.repository.trim().replace(/\/+$/u, "");
+  const sameRepo = (r: LoadedRepoMeta) => {
+    const repo = r.repository.trim().replace(/\/+$/u, "");
+    return Boolean(
+      baseRepo &&
+      repo &&
+      (baseRepo === repo || okf.matchesRepository(repo, baseRepo)),
+    );
+  };
+  if (baseBranch) {
+    const exactBranch = repos.find(
+      (r) => r.branch?.trim() === baseBranch && sameRepo(r),
+    );
+    if (exactBranch) return exactBranch;
+  }
+  return repos.find((r) => branchCompatible(r) && sameRepo(r));
+}
+
 export async function loadKbRepoFiles(
   s: KbService,
   kbId: string,
@@ -97,15 +214,23 @@ export async function loadKbRepoFiles(
 ): Promise<{ repoFiles: LoadedRepoFile[]; repos: LoadedRepoMeta[] }> {
   const repoFiles: LoadedRepoFile[] = [];
   const repos: LoadedRepoMeta[] = [];
+  const externalRepos = new Map<string, ExternalRepoCandidate>();
   const maxFiles = s.config.maxGitFiles;
 
   for (const src of sources) {
     if (src.status !== "ready") continue;
     if (src.type === "git") {
-      const storedDoc = await s.storageManager.readSourceDocument(kbId, src.id);
+      const resolved = await readSourceDocumentWithRetry(
+        s.db,
+        s.storageManager,
+        kbId,
+        src,
+      );
+      const effective = resolved?.source ?? src;
+      const storedDoc = resolved?.document ?? null;
       const rawRoot =
-        typeof src.metadata.repoRoot === "string"
-          ? src.metadata.repoRoot
+        typeof effective.metadata.repoRoot === "string"
+          ? effective.metadata.repoRoot
           : storedDoc?.repoRoot;
       const root = rawRoot ? await realpath(rawRoot).catch(() => null) : null;
       if (root) {
@@ -114,43 +239,44 @@ export async function loadKbRepoFiles(
           gitQuery(root, ["rev-parse", "--abbrev-ref", "HEAD"]),
         ]);
         const metaSha =
-          typeof src.metadata.commitSha === "string"
-            ? src.metadata.commitSha
-            : typeof src.metadata.sourceVersion === "string"
-              ? src.metadata.sourceVersion
+          typeof effective.metadata.commitSha === "string"
+            ? effective.metadata.commitSha
+            : typeof effective.metadata.sourceVersion === "string"
+              ? effective.metadata.sourceVersion
               : undefined;
-        const commitSha = liveSha || metaSha || src.contentHash || undefined;
+        const commitSha =
+          liveSha || metaSha || effective.contentHash || undefined;
         const metaBranch =
-          typeof src.metadata.branch === "string"
-            ? src.metadata.branch
-            : typeof src.config.branch === "string"
-              ? src.config.branch
+          typeof effective.metadata.branch === "string"
+            ? effective.metadata.branch
+            : typeof effective.config.branch === "string"
+              ? effective.config.branch
               : undefined;
         const branch =
           liveBranch && liveBranch !== "HEAD" ? liveBranch : metaBranch;
         const rawRepo =
-          src.uri ??
-          (typeof src.config.repoUrl === "string"
-            ? src.config.repoUrl
-            : typeof src.config.repoPath === "string"
-              ? src.config.repoPath
-              : src.name);
+          effective.uri ??
+          (typeof effective.config.repoUrl === "string"
+            ? effective.config.repoUrl
+            : typeof effective.config.repoPath === "string"
+              ? effective.config.repoPath
+              : effective.name);
         const repository = rawRepo.trim().replace(/\/+$/u, "");
         repos.push(
           u.clean({
-            sourceId: src.id,
+            sourceId: effective.id,
             repository,
             repoRoot: root,
             commitSha,
             branch,
-            contentHash: src.contentHash,
+            contentHash: effective.contentHash,
           }),
         );
         const walked = await u.walkRepoFilesSafe(root, maxFiles);
         const relPaths = walked.length
           ? walked.map((e) => e.path)
-          : Array.isArray(src.metadata.files)
-            ? src.metadata.files.flatMap((f) => {
+          : Array.isArray(effective.metadata.files)
+            ? effective.metadata.files.flatMap((f) => {
                 const cleanPath =
                   typeof f === "string" ? u.sanitizeRepoRelativePath(f) : null;
                 return cleanPath ? [cleanPath] : [];
@@ -167,7 +293,7 @@ export async function loadKbRepoFiles(
           const text = await readNonBinaryText(real);
           if (text === null) continue;
           const base = u.clean({
-            sourceId: src.id,
+            sourceId: effective.id,
             repository,
             path: rel,
             text,
@@ -187,42 +313,48 @@ export async function loadKbRepoFiles(
       }
 
       const extUri =
-        typeof src.metadata.externalUri === "string"
-          ? src.metadata.externalUri
-          : (src.uri ?? "");
-      const parsed = EXT_GIT_URI_RE.exec(extUri);
-      const repository = (parsed?.[1] ?? src.uri ?? src.name)
-        .trim()
-        .replace(/\/+$/u, "");
-      const branch =
-        parsed?.[2] ??
-        (typeof src.metadata.branch === "string"
-          ? src.metadata.branch
+        typeof effective.metadata.externalUri === "string"
+          ? effective.metadata.externalUri
+          : (effective.uri ?? "");
+      const { repository, branch, rel } = parseExternalGitSource(
+        effective,
+        extUri,
+      );
+      const explicitCommitSha =
+        (typeof effective.metadata.sourceVersion === "string" &&
+        effective.metadata.sourceVersion.trim()
+          ? effective.metadata.sourceVersion.trim()
+          : undefined) ??
+        (typeof effective.metadata.commitSha === "string" &&
+        effective.metadata.commitSha.trim()
+          ? effective.metadata.commitSha.trim()
           : undefined);
-      const rel = parsed?.[3] ?? src.name;
-      const commitSha =
-        (typeof src.metadata.sourceVersion === "string"
-          ? src.metadata.sourceVersion
-          : typeof src.metadata.commitSha === "string"
-            ? src.metadata.commitSha
-            : undefined) ?? src.contentHash;
-      if (
-        !repos.some((r) => r.repository === repository && r.branch === branch)
-      ) {
-        repos.push(
-          u.clean({
-            sourceId: src.id,
-            repository,
-            commitSha,
-            branch,
-            contentHash: src.contentHash,
-          }),
-        );
+      const commitSha = explicitCommitSha ?? effective.contentHash;
+      const repoKey = `${repository}|${branch ?? ""}`;
+      const candidate: ExternalRepoCandidate = {
+        meta: u.clean({
+          sourceId: effective.id,
+          repository,
+          commitSha,
+          branch,
+          contentHash: effective.contentHash,
+        }),
+        hasExplicitSha: Boolean(explicitCommitSha),
+        syncedAt:
+          effective.lastSyncedAt?.trim() ||
+          effective.updatedAt ||
+          effective.createdAt,
+        updatedAt: effective.updatedAt,
+        createdAt: effective.createdAt,
+      };
+      const existing = externalRepos.get(repoKey);
+      if (!existing || isFresherExternalRepo(candidate, existing)) {
+        externalRepos.set(repoKey, candidate);
       }
       const text = storedDoc?.markdown ?? "";
       if (text) {
         const base = u.clean({
-          sourceId: src.id,
+          sourceId: effective.id,
           repository,
           path: rel,
           text,
@@ -231,12 +363,15 @@ export async function loadKbRepoFiles(
         });
         repoFiles.push({
           ...base,
-          resourceUri: extUri ? okf.sourceKey(extUri) : `doc://${src.id}`,
-          contentHash: src.contentHash ?? u.sha256Hex(text),
+          resourceUri: extUri ? okf.sourceKey(extUri) : `doc://${effective.id}`,
+          contentHash:
+            effective.contentHash ||
+            storedDoc?.contentHash?.trim() ||
+            u.sha256Hex(text),
           isConfig: isConfigPath(
             rel,
-            typeof src.metadata.mimeType === "string"
-              ? src.metadata.mimeType
+            typeof effective.metadata.mimeType === "string"
+              ? effective.metadata.mimeType
               : undefined,
           ),
         });
@@ -245,16 +380,24 @@ export async function loadKbRepoFiles(
     }
 
     if (!opts.includeConfigSources) continue;
+    const resolved = await readSourceDocumentWithRetry(
+      s.db,
+      s.storageManager,
+      kbId,
+      src,
+    );
+    if (!resolved) continue;
+    const { source: effective, document: storedDoc } = resolved;
     const filename =
-      (typeof src.config.filename === "string" && src.config.filename) ||
-      (typeof src.metadata.filename === "string" && src.metadata.filename) ||
-      src.name;
+      (typeof effective.config.filename === "string" &&
+        effective.config.filename) ||
+      (typeof effective.metadata.filename === "string" &&
+        effective.metadata.filename) ||
+      effective.name;
     const mimeType =
-      typeof src.metadata.mimeType === "string"
-        ? src.metadata.mimeType
+      typeof effective.metadata.mimeType === "string"
+        ? effective.metadata.mimeType
         : undefined;
-    const storedDoc = await s.storageManager.readSourceDocument(kbId, src.id);
-    if (!storedDoc) continue;
     const rawText = storedDoc.rawObjectKey
       ? await s.storageManager.objectStore
           .getText(storedDoc.rawObjectKey)
@@ -264,23 +407,36 @@ export async function loadKbRepoFiles(
     if (!text) continue;
     const configFlag =
       isConfigPath(filename, mimeType) ||
-      isConfigPath(src.name, mimeType) ||
+      isConfigPath(effective.name, mimeType) ||
       text.trimStart().startsWith("{");
     if (!configFlag) continue;
     const canonical =
-      typeof src.metadata.externalUri === "string"
-        ? okf.sourceKey(src.metadata.externalUri)
-        : `doc://${src.id}`;
+      typeof effective.metadata.externalUri === "string"
+        ? okf.sourceKey(effective.metadata.externalUri)
+        : `doc://${effective.id}`;
     repoFiles.push({
-      sourceId: src.id,
+      sourceId: effective.id,
       repository: "",
       path: filename,
       text,
-      commitSha: src.contentHash,
+      commitSha: effective.contentHash,
       resourceUri: canonical,
-      contentHash: src.contentHash ?? u.sha256Hex(text),
+      contentHash:
+        effective.contentHash ||
+        storedDoc.contentHash?.trim() ||
+        u.sha256Hex(text),
       isConfig: true,
     });
+  }
+
+  for (const { meta } of externalRepos.values()) {
+    if (
+      !repos.some(
+        (r) => r.repository === meta.repository && r.branch === meta.branch,
+      )
+    ) {
+      repos.push(meta);
+    }
   }
 
   return { repoFiles, repos };
@@ -541,6 +697,7 @@ async function researchInputs(
     s.sourceSnapshots(kb),
     s.db.listDataSources(kb.id),
   ]);
+  const sourceById = new Map(sources.map((src) => [src.id, src]));
   const byPath = new Map(pages.map((p) => [p.path, p]));
   const materials = new Map<
     string,
@@ -563,10 +720,24 @@ async function researchInputs(
       let text = raw.get(key) ?? "";
       if (id && snapshot?.version) {
         if (!read.has(id)) {
-          const doc = await s.storageManager.readSourceDocument(kb.id, id);
-          if (doc && doc.contentHash !== snapshot.version)
+          const initial =
+            sourceById.get(id) ?? (await s.db.getDataSource(kb.id, id));
+          const resolved = initial
+            ? await readSourceDocumentWithRetry(
+                s.db,
+                s.storageManager,
+                kb.id,
+                initial,
+              )
+            : null;
+          if (
+            resolved &&
+            (resolved.source.contentHash !== snapshot.version ||
+              resolved.document.contentHash !== snapshot.version)
+          )
             throw conflict("来源正在更新，请稍后重新编纂");
-          read.set(id, doc?.markdown ?? "");
+          if (resolved) sourceById.set(id, resolved.source);
+          read.set(id, resolved?.document.markdown ?? "");
         }
         text = read.get(id)!;
         if (key.startsWith("repo://")) {
@@ -582,14 +753,15 @@ async function researchInputs(
         });
     }
   }
-  const { repoFiles, repos } = await loadKbRepoFiles(s, kb.id, sources, {
+  const currentSources = [...sourceById.values()];
+  const { repoFiles, repos } = await loadKbRepoFiles(s, kb.id, currentSources, {
     includeConfigSources: true,
   });
   return {
     byPath,
     graph,
     snapshots,
-    sources,
+    sources: currentSources,
     materials,
     pages,
     repoFiles,
@@ -605,25 +777,37 @@ function buildInvestigatorPorts(
   kbsById: ReadonlyMap<string, S.KnowledgeBase>,
   pagesByKb: ReadonlyMap<string, ReadonlyMap<string, S.OkfPageSummary>>,
 ): ScenarioInvestigatorPorts {
-  const readySources = sources.filter((src) => src.status === "ready");
+  const sourceById = new Map(sources.map((src) => [src.id, src]));
   return {
     listSources: async (): Promise<SourceDescriptor[]> =>
-      readySources.map((src) =>
-        u.clean({
-          id: src.id,
-          title: src.name,
-          kind: src.type,
-          uri: src.uri,
-          mimeType:
-            typeof src.metadata.mimeType === "string"
-              ? src.metadata.mimeType
-              : undefined,
-        }),
-      ),
+      [...sourceById.values()]
+        .filter((src) => src.status === "ready")
+        .map((src) =>
+          u.clean({
+            id: src.id,
+            title: src.name,
+            kind: src.type,
+            uri: src.uri,
+            mimeType:
+              typeof src.metadata.mimeType === "string"
+                ? src.metadata.mimeType
+                : undefined,
+          }),
+        ),
     readSource: async (sourceId, range) => {
-      const doc = await s.storageManager.readSourceDocument(kb.id, sourceId);
-      if (!doc) throw new Error(`Source not found: ${sourceId}`);
-      return u.sliceSourceText(doc.markdown, range);
+      const initial =
+        sourceById.get(sourceId) ?? (await s.db.getDataSource(kb.id, sourceId));
+      const resolved = initial
+        ? await readSourceDocumentWithRetry(
+            s.db,
+            s.storageManager,
+            kb.id,
+            initial,
+          )
+        : null;
+      if (!resolved) throw new Error(`Source not found: ${sourceId}`);
+      sourceById.set(sourceId, resolved.source);
+      return u.sliceSourceText(resolved.document.markdown, range);
     },
     listRepoFiles: async (input = {}) => {
       const dir = input.dir?.trim()
@@ -710,7 +894,7 @@ function dedupRepoBaselines(baselines: readonly S.ScenarioRepoBaseline[]) {
   const seen = new Set<string>();
   const out: S.ScenarioRepoBaseline[] = [];
   for (const b of baselines) {
-    const k = `${b.repository}|${b.branch ?? ""}|${b.commitSha}|${b.configUnit ?? ""}`;
+    const k = `${b.repository.trim().replace(/\/+$/u, "")}|${b.branch?.trim() ?? ""}|${b.configUnit?.trim() ?? ""}`;
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(b);
@@ -852,24 +1036,23 @@ export async function compileScenario(
       }),
     );
 
+  const normalizeRepoBaseline = (base: S.ScenarioRepoBaseline) => {
+    const live = findRepoForBaseline(repos, base);
+    return live?.commitSha
+      ? u.clean({
+          ...base,
+          sourceId: live.sourceId || base.sourceId,
+          commitSha: live.commitSha,
+          branch: live.branch ?? base.branch,
+        })
+      : base;
+  };
+
   const mergedRepoBaselines = dedupRepoBaselines([
     ...(input.repoBaselines ?? []),
-    ...result.repoBaselines,
+    ...result.repoBaselines.map(normalizeRepoBaseline),
     ...(result.repoBaselines.length ? [] : fallbackRepoBaselines),
-    ...(old?.repoBaselines ?? []).map((prev) => {
-      const live = repos.find(
-        (r) =>
-          (prev.sourceId && r.sourceId === prev.sourceId) ||
-          r.repository === prev.repository,
-      );
-      return live?.commitSha
-        ? {
-            ...prev,
-            commitSha: live.commitSha,
-            branch: live.branch ?? prev.branch,
-          }
-        : prev;
-    }),
+    ...(old?.repoBaselines ?? []).map(normalizeRepoBaseline),
   ]).slice(0, 16);
 
   const domain = byPath.get(input.domain ?? old?.domain ?? "");
@@ -966,7 +1149,7 @@ export async function compileScenario(
 
   const repoBaselines = dedupRepoBaselines([
     ...mergedRepoBaselines,
-    ...synth.repoBaselines,
+    ...synth.repoBaselines.map(normalizeRepoBaseline),
   ]).slice(0, 16);
 
   const plan: S.ScenarioCompilation = {
@@ -1227,11 +1410,7 @@ export async function reviewMonitored(
     }
 
     const hasRepoBaselineDelta = (r.repoBaselines ?? []).some((base) => {
-      const live = inputs.repos.find(
-        (repo) =>
-          (base.sourceId && repo.sourceId === base.sourceId) ||
-          repo.repository === base.repository,
-      );
+      const live = findRepoForBaseline(inputs.repos, base);
       return Boolean(live?.commitSha && live.commitSha !== base.commitSha);
     });
     const hasSharedDelta =
@@ -1248,17 +1427,14 @@ export async function reviewMonitored(
 
     const aggregatedBaselines = dedupRepoBaselines([
       ...(r.repoBaselines ?? []).map((base) => {
-        const live = inputs.repos.find(
-          (repo) =>
-            (base.sourceId && repo.sourceId === base.sourceId) ||
-            repo.repository === base.repository,
-        );
+        const live = findRepoForBaseline(inputs.repos, base);
         return live?.commitSha
-          ? {
+          ? u.clean({
               ...base,
+              sourceId: live.sourceId || base.sourceId,
               commitSha: live.commitSha,
               branch: live.branch ?? base.branch,
-            }
+            })
           : base;
       }),
       ...(draft.repoBaselines ?? []),

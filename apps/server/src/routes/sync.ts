@@ -50,10 +50,34 @@ export function createSyncRoutes(s: SyncService) {
     "items",
   );
   oj("/:connId/run", S.TriggerSyncRunInputSchema, (a, id, x, cid) =>
-    s.runSync(a, id, cid, x),
+    s.runSync(a, id, cid, { syncMode: x.syncMode, trigger: "manual" }),
   );
   g("/:connId/logs", (a, id, cid, c) =>
     s.listRunLogsPaginated(a, id, cid, pq(c, { sortBy: "startedAt" })),
+  );
+  const ws = bind(r, "/workspaces/:wsId/sync");
+  ws.pj(
+    "/provision",
+    S.ProvisionExternalKbInputSchema,
+    async (a, wsId, inp, _, c) => {
+      const res = await s.provisionFromExternal(a, wsId, inp);
+      return c.json(res, res.deduplicated ? 200 : 202);
+    },
+  );
+  ws.g("/operations", (a, wsId, _, c) => {
+    const kbId = c.req.query("kbId")?.trim() || undefined;
+    const connectionId = c.req.query("connectionId")?.trim() || undefined;
+    const q = pq(c, { sortBy: "createdAt", sortOrder: "desc" });
+    return s.listProvisioningOperations(a, wsId, {
+      ...q,
+      ...(kbId ? { kbId } : {}),
+      ...(connectionId ? { connectionId } : {}),
+    });
+  });
+  ws.g(
+    "/operations/:opId",
+    (a, wsId, opId) => s.getProvisioningOperation(a, wsId, opId),
+    "operation",
   );
   return r;
 }

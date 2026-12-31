@@ -62,7 +62,7 @@ Commands:
   context    [query] [--scenarios | --scenario <path>] [--local <dir>] [--kb <kbId>] [--trust all|current|reviewed] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]
   ask        [<question>] [--stdin] [--kb <kbId>] [--max-turns <n>] [--no-stream]
   pull       <outDir> [--kb <kbId>] [--format okf]
-  sync       plugins | list | add <type> | update <connId> | pause | resume | browse | test | run | logs | delete
+  sync       plugins | provision <type> | operations | list | add <type> | update <connId> | pause | resume | browse | test | run | logs | delete
   mcp        install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--workspace <wsId>] [--profile <agent|read|full>] [--dry-run] [--project <path>] | serve
   init       [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--profile <agent|read|full>] [--ci <github|gitlab>] [--hook <pre-push>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
 

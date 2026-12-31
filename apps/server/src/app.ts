@@ -205,6 +205,7 @@ export async function createServerRuntime(
         "X-API-Key",
         "X-Metrics-Token",
         "X-OKF-KB-Id",
+        "X-OKF-Workspace-Id",
         "X-OKF-MCP-Profile",
         "X-Request-Id",
         "traceparent",
@@ -425,7 +426,7 @@ export async function createServerRuntime(
 
   app.route("/api/v1", apiV1);
 
-  const mcpHandler = createMcpRequestHandler(kbService);
+  const mcpHandler = createMcpRequestHandler(kbService, syncService);
   app.all(
     "/mcp",
     bodySizeMiddleware,

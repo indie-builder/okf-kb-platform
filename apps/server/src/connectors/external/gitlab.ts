@@ -1,6 +1,8 @@
 import { type GitLabSyncConfig, GitLabSyncConfigSchema } from "@okf-kb/shared";
 import * as P from "./plugin.js";
 
+export { normalizeGitLabApiBaseUrl } from "./plugin.js";
+
 const DEFAULT_URL = "https://gitlab.com";
 const enc = encodeURIComponent;
 const encProj = (id: string | number) => {
@@ -41,7 +43,7 @@ export function parseGitLabRepoUrl(rawUrl: string): ParsedGitLabRepoUrl | null {
   if (!u) return null;
   const dec = u.pathname
     .split("/")
-    .map(decodeURIComponent)
+    .map(P.safeDecodeUri)
     .join("/")
     .replace(/^\/+|\/+$/gu, "");
   if (!dec) return null;
@@ -57,7 +59,11 @@ export function parseGitLabRepoUrl(rawUrl: string): ParsedGitLabRepoUrl | null {
           .split("/")
           .filter(Boolean)
       : [];
-  return { baseUrl: u.origin, projectId, ...P.parseTreePath(rest) };
+  return {
+    baseUrl: u.origin.toLowerCase(),
+    projectId,
+    ...P.parseTreePath(rest),
+  };
 }
 
 async function listTree(
@@ -121,8 +127,10 @@ pathPrefixes|Path Prefixes|string-list|advanced|docs, architecture|||
 includeExtensions|File Extensions|string-list|advanced|.md, .mdx, .go, .ts|||
 webhookSecret|Webhook Secret Token|secret|advanced|glwh_...|Secret token verified against X-Gitlab-Token on push webhooks.||`,
   url(out, u) {
-    const p = parseGitLabRepoUrl(u);
-    if (!p) throw new Error(`Invalid GitLab repository URL: "${u}".`);
+    const cleanUrl = P.assertHttpBaseUrl(u, "");
+    out.repoUrl = cleanUrl;
+    const p = parseGitLabRepoUrl(cleanUrl);
+    if (!p) throw new Error(`Invalid GitLab repository URL: "${cleanUrl}".`);
     if (!out.baseUrl) out.baseUrl = p.baseUrl;
     if (out.projectId === undefined) out.projectId = p.projectId;
     return p;
@@ -139,6 +147,33 @@ webhookSecret|Webhook Secret Token|secret|advanced|glwh_...|Secret token verifie
     };
   },
   mask: (c) => ({ projectId: String(c.projectId) }),
+  canonicalIdentity(c) {
+    const baseUrl = P.normalizeGitLabApiBaseUrl(c.baseUrl);
+    const rawProject = String(c.projectId).trim();
+    const decoded = rawProject.includes("%")
+      ? P.safeDecodeUri(rawProject)
+      : rawProject;
+    const projectId = decoded
+      .trim()
+      .replace(/^\/+|\/+$/gu, "")
+      .toLowerCase();
+    const branch = c.branch?.trim() ? c.branch.trim() : null;
+    const prefixList = [
+      ...new Set(P.normalizePathPrefixes(c.pathPrefixes)),
+    ].sort();
+    const extensions = [...P.normalizeExtensions(c.includeExtensions)].sort();
+    return {
+      key: P.buildCanonicalIdentityKey("gitlab", projectId, [
+        baseUrl,
+        projectId,
+        branch,
+        prefixList,
+        extensions,
+      ]),
+      defaultName: rawProject,
+      defaultDescription: `Auto-synced from GitLab ${rawProject}`,
+    };
+  },
   hdrs: glHdrs,
   repo: (c, api) => `${api}/projects/${encProj(c.projectId)}`,
   test(c, d) {
@@ -173,14 +208,39 @@ webhookSecret|Webhook Secret Token|secret|advanced|glwh_...|Secret token verifie
     });
   },
   async sync(c, base, br, get, headers) {
-    const host = new URL(P.normalizeBaseUrl(c.baseUrl, DEFAULT_URL)).host;
+    const apiBase = P.normalizeGitLabApiBaseUrl(c.baseUrl);
+    const instUrl = new URL(apiBase.replace(/\/api\/v4$/iu, ""));
+    const host = instUrl.host;
+    const prefixPath = instUrl.pathname.replace(/\/+$/u, "");
+    const hostAndPrefix = `${host}${prefixPath}`;
     const headSha =
       (await get<{ commit?: P.Dict }>(`${base}/repository/branches/${enc(br)}`))
         .data.commit?.id ?? br;
-    const pid = String(c.projectId).trim();
+    const rawProject = String(c.projectId).trim();
+    const projectCanon = P.safeDecodeUri(rawProject)
+      .trim()
+      .replace(/^\/+|\/+$/gu, "")
+      .toLowerCase();
+    const uriBase = prefixPath
+      ? `gitlab://${host}${prefixPath}/-/${projectCanon}`
+      : `gitlab://${host}/${projectCanon}`;
+    const encodedProject = encProj(projectCanon);
+    const legacyUriBases = [
+      ...new Set(
+        [
+          `gitlab://${hostAndPrefix}/${projectCanon}`,
+          `gitlab://${hostAndPrefix}/${rawProject}`,
+          `gitlab://${hostAndPrefix}/${encodedProject}`,
+          `gitlab://${host}/${rawProject}`,
+          `gitlab://${host}/${projectCanon}`,
+          `gitlab://${host}/${encodedProject}`,
+        ].filter((b) => b !== uriBase),
+      ),
+    ];
     return {
       headSha,
-      uriBase: `gitlab://${host}/${pid}`,
+      uriBase,
+      ...(legacyUriBases.length ? { legacyUriBases } : {}),
       metaBase: { host, projectId: String(c.projectId) },
       compare: async (prev) => {
         const u = `${base}/repository/compare?${P.qs({ from: prev, to: headSha, straight: "true" })}`;

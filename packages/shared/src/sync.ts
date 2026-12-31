@@ -1,6 +1,7 @@
 import {
   E,
   arr as a,
+  ew,
   lo,
   o,
   obj,
@@ -14,6 +15,8 @@ import {
 } from "./_z.js";
 import type { I } from "./_z.js";
 import { PaginationMetaSchema } from "./common.js";
+import { CompileJobSchema } from "./okf.js";
+import { KnowledgeBaseSchema } from "./tenant.js";
 
 export const [BUILTIN_CONNECTOR_TYPES, BuiltinConnectorTypeSchema] = E(
   "github gitlab feishu lark",
@@ -90,7 +93,7 @@ export type FeishuSyncConfig = I<typeof FeishuSyncConfigSchema>;
 export const ExternalSyncConfigInputSchema = rec;
 export type ExternalSyncConfigInput = I<typeof ExternalSyncConfigInputSchema>;
 const crSync = o(
-  "name:t160 config:rec syncSchedule:t120~? autoCompile:b? syncDeletions:b?",
+  "name:t160 config:rec syncSchedule:t120~? autoCompile:b? autoGenerateScenarios:b? syncDeletions:b?",
   { type: ExternalConnectorTypeSchema, syncMode: SyncModeSchema.optional() },
 );
 export const CreateSyncConnectionInputSchema = crSync;
@@ -98,14 +101,14 @@ export type CreateSyncConnectionInput = I<typeof crSync>;
 const upSync = crSync
   .omit({ type: true })
   .partial()
-  .extend({ status: SyncConnectionStatusSchema.optional() });
+  .extend({ status: ew("active paused").optional() });
 export const UpdateSyncConnectionInputSchema = upSync;
 export type UpdateSyncConnectionInput = I<typeof upSync>;
 const cfgSum = lo("hasToken:b hasAppSecret:b hasWebhookSecret:b?");
 export const SyncConnectionConfigSummarySchema = cfgSum;
 export type SyncConnectionConfigSummary = I<typeof cfgSum>;
 export const ExternalSyncConnectionSchema = o(
-  "id:s1 workspaceId:s1 kbId:s1 name:s1 syncSchedule:s~ autoCompile:b syncDeletions:b lastSyncAt:s~ lastSyncCursor:rec~ lastSyncSummary:rec~ errorMessage:s~ createdAt:s1 updatedAt:s1",
+  "id:s1 workspaceId:s1 kbId:s1 name:s1 sourceIdentityKey:s~? syncSchedule:s~ autoCompile:b autoGenerateScenarios:b? syncDeletions:b lastSyncAt:s~ lastSyncCursor:rec~ lastSyncSummary:rec~ errorMessage:s~ createdAt:s1 updatedAt:s1",
   {
     type: ExternalConnectorTypeSchema,
     status: SyncConnectionStatusSchema,
@@ -162,3 +165,65 @@ export const SyncRunLogListResponseSchema = obj({
   pagination: PaginationMetaSchema.optional(),
 });
 export type SyncRunLogListResponse = I<typeof SyncRunLogListResponseSchema>;
+export const [PROVISION_RUN_STATUSES, ProvisionRunStatusSchema] = E(
+  "queued syncing compiling generating_scenarios completed partial failed",
+);
+export type ProvisionRunStatus = I<typeof ProvisionRunStatusSchema>;
+export const [PROVISION_STAGE_STATUSES, ProvisionStageStatusSchema] = E(
+  "pending running completed skipped failed",
+);
+export type ProvisionStageStatus = I<typeof ProvisionStageStatusSchema>;
+export const [PROVISION_COMPILE_MODES, ProvisionCompileModeSchema] = E(
+  "init update full incremental",
+);
+export type ProvisionCompileMode = I<typeof ProvisionCompileModeSchema>;
+const provStage = o("startedAt:s~ finishedAt:s~ detail:s~ error:s~", {
+  status: ProvisionStageStatusSchema,
+});
+export const ProvisionStageSchema = provStage;
+export type ProvisionStage = I<typeof provStage>;
+const provStages = obj({
+  sync: provStage,
+  compile: provStage,
+  scenarios: provStage,
+});
+export const ProvisionStagesSchema = provStages;
+export type ProvisionStages = I<typeof provStages>;
+const provOp = o(
+  "id:s1 workspaceId:s1 kbId:s1 connectionId:s1 sourceIdentityKey:s1 reusedKb:b reusedConnection:b syncRunId:s1~ compileJobId:s1~ evaluatedRevisionSha:s1~ generatedDomainCount:nni generatedScenarioCount:nni proposalCount:nni errorMessage:s~ traceId:s1~ createdAt:s1 updatedAt:s1 finishedAt:s~",
+  {
+    connectorType: ExternalConnectorTypeSchema,
+    status: ProvisionRunStatusSchema,
+    stages: provStages,
+  },
+);
+export const ProvisioningOperationSchema = provOp;
+export type ProvisioningOperation = I<typeof provOp>;
+const provKbIn = o(
+  "config:rec name:t160? description:d500? language:t32? kbId:s1? syncSchedule:t120~? autoCompile:b? autoGenerateScenarios:b? syncDeletions:b?",
+  {
+    type: ExternalConnectorTypeSchema,
+    syncMode: SyncModeSchema.optional(),
+    compileMode: ProvisionCompileModeSchema.optional(),
+  },
+);
+export const ProvisionExternalKbInputSchema = provKbIn;
+export type ProvisionExternalKbInput = I<typeof provKbIn>;
+const provKbRes = o("deduplicated:b", {
+  operation: provOp,
+  kb: KnowledgeBaseSchema,
+  connection: ExternalSyncConnectionSchema,
+  syncRun: SyncRunLogSchema.nullable(),
+  compileJob: CompileJobSchema.nullable(),
+});
+export const ProvisionExternalKbResponseSchema = provKbRes;
+export type ProvisionExternalKbResponse = I<typeof provKbRes>;
+const provOpList = obj({
+  operations: a(provOp),
+  pagination: PaginationMetaSchema.optional(),
+});
+export const ProvisioningOperationListResponseSchema = provOpList;
+export type ProvisioningOperationListResponse = I<typeof provOpList>;
+const provOpRes = obj({ operation: provOp });
+export const ProvisioningOperationResponseSchema = provOpRes;
+export type ProvisioningOperationResponse = I<typeof provOpRes>;

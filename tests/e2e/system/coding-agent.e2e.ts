@@ -21,7 +21,7 @@ const PROD_SECRET = "e2e-coding-agent-strong-secret-0123456789abcdef";
 const WS = "/api/v1/workspaces/ws-default";
 const kb = (id: string, sub = "") => `/api/v1/kbs/${id}${sub}`;
 const ALL_TOOLS =
-  "kb_ask kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_compile_status kb_context kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_verify_page".split(
+  "kb_ask kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_compile_status kb_context kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_sync_provision kb_sync_provision_status kb_verify_page".split(
     " ",
   );
 const ALL_TPLS =
@@ -693,11 +693,11 @@ describe(
 
     test("MCP toolset profiles (?profile=agent, ?profile=read, ?profile=full, and X-OKF-MCP-Profile header)", async () => {
       const agentTools =
-        "kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_context kb_impact_analysis kb_ledger_get kb_ledger_open kb_ledger_record kb_list_requests kb_list_scenarios kb_propose_page kb_read_batch kb_read_evidence kb_request_knowledge kb_scenario_audit kb_search".split(
+        "kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_context kb_impact_analysis kb_ledger_get kb_ledger_open kb_ledger_record kb_list_requests kb_list_scenarios kb_propose_page kb_read_batch kb_read_evidence kb_request_knowledge kb_scenario_audit kb_search kb_sync_provision_status".split(
           " ",
         );
       const readTools =
-        "kb_benchmark_runs kb_business_graph kb_context kb_impact_analysis kb_ledger_get kb_list_scenarios kb_read kb_read_batch kb_read_evidence kb_search".split(
+        "kb_benchmark_runs kb_business_graph kb_context kb_impact_analysis kb_ledger_get kb_list_scenarios kb_read kb_read_batch kb_read_evidence kb_search kb_sync_provision_status".split(
           " ",
         );
       for (const [qs, tools] of [
@@ -1602,6 +1602,8 @@ describe(
 
     test("Wave G: stale running compile job recovery transitions abandoned job to failed", async () => {
       const staleId = "job_stale_recovery_e2e",
+        staleConnId = "sync_stale_recovery_e2e",
+        staleOpId = "prov_stale_recovery_e2e",
         ts = new Date(Date.now() - 3_600_000).toISOString();
       const reason =
         "Recovered stale running compile job after worker interruption";
@@ -1618,6 +1620,77 @@ describe(
         createdAt: ts,
         updatedAt: ts,
       });
+      await runtime.db.upsertExternalSyncConnection({
+        id: staleConnId,
+        workspaceId: "ws-default",
+        kbId: kbAId,
+        name: "Stale Recovery Connection",
+        type: "github",
+        sourceIdentityKey: "github:stale-recovery:e2e",
+        status: "active",
+        syncMode: "incremental",
+        syncSchedule: null,
+        autoCompile: true,
+        autoGenerateScenarios: true,
+        syncDeletions: false,
+        pendingResync: false,
+        encryptedConfig: "{}",
+        lastSyncAt: null,
+        lastSyncStatus: null,
+        lastSyncCursor: null,
+        lastSyncSummary: null,
+        errorMessage: null,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      await runtime.db.createProvisioningOperation({
+        id: staleOpId,
+        workspaceId: "ws-default",
+        kbId: kbAId,
+        connectionId: staleConnId,
+        sourceIdentityKey: "github:stale-recovery:e2e",
+        connectorType: "github",
+        status: "compiling",
+        reusedKb: false,
+        reusedConnection: false,
+        syncRunId: null,
+        compileJobId: staleId,
+        evaluatedRevisionSha: null,
+        generatedDomainCount: 0,
+        generatedScenarioCount: 0,
+        proposalCount: 0,
+        stages: {
+          sync: {
+            status: "completed",
+            startedAt: ts,
+            finishedAt: ts,
+            detail: null,
+            error: null,
+          },
+          compile: {
+            status: "running",
+            startedAt: ts,
+            finishedAt: null,
+            detail: null,
+            error: null,
+          },
+          scenarios: {
+            status: "pending",
+            startedAt: null,
+            finishedAt: null,
+            detail: null,
+            error: null,
+          },
+        },
+        errorMessage: null,
+        traceId: null,
+        createdAt: ts,
+        updatedAt: ts,
+        finishedAt: null,
+      });
+      expect(
+        (await runtime.db.findActiveProvisioningOperation(staleConnId))?.id,
+      ).toBe(staleOpId);
       expect(
         await runtime.db.recoverStaleRunningJobs(
           new Date(Date.now() - 60_000).toISOString(),
@@ -1628,6 +1701,20 @@ describe(
       expect(job?.status).toBe("failed");
       expect(job?.error).toBe(reason);
       expect(typeof job?.finishedAt).toBe("string");
+      const recoveredOp = await runtime.db.getProvisioningOperation(
+        "ws-default",
+        staleOpId,
+      );
+      expect(recoveredOp?.status).toBe("failed");
+      expect(recoveredOp?.errorMessage).toBe(reason);
+      expect(typeof recoveredOp?.finishedAt).toBe("string");
+      expect(recoveredOp?.stages.compile.status).toBe("failed");
+      expect(recoveredOp?.stages.compile.error).toBe(reason);
+      expect(recoveredOp?.stages.scenarios.status).toBe("skipped");
+      expect(
+        await runtime.db.findActiveProvisioningOperation(staleConnId),
+      ).toBeNull();
+      await runtime.db.deleteExternalSyncConnection(kbAId, staleConnId);
     });
 
     test("Wave G: usage metering, workspace monthly token quota (429), and KB max pages limit (422)", async () => {

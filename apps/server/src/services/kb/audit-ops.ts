@@ -119,15 +119,48 @@ function extractLiveConfigControlValue(
   return undefined;
 }
 
-function matchesBaselineRepo(
-  base: S.ScenarioRepoBaseline,
-  repo: { sourceId?: string; repository: string },
+function sameBaselineRepoUrl(
+  base: Pick<S.ScenarioRepoBaseline, "repository">,
+  repo: { repository: string },
 ) {
-  if (base.sourceId && repo.sourceId && base.sourceId === repo.sourceId)
-    return true;
   const a = base.repository.trim().replace(/\/+$/u, "");
   const b = repo.repository.trim().replace(/\/+$/u, "");
   return Boolean(a && b && (a === b || okf.matchesRepository(b, a)));
+}
+
+function matchesBaselineRepo(
+  base: S.ScenarioRepoBaseline,
+  repo: { sourceId?: string; repository: string; branch?: string },
+) {
+  const baseBranch = base.branch?.trim();
+  const repoBranch = repo.branch?.trim();
+  if (baseBranch && repoBranch && baseBranch !== repoBranch) return false;
+  if (base.sourceId && repo.sourceId && base.sourceId === repo.sourceId)
+    return true;
+  return sameBaselineRepoUrl(base, repo);
+}
+
+function findLiveRepoForBaseline(
+  repos: readonly LoadedRepoMeta[],
+  base: S.ScenarioRepoBaseline,
+) {
+  const baseBranch = base.branch?.trim();
+  if (base.sourceId) {
+    const exact = repos.find(
+      (r) =>
+        Boolean(r.sourceId) &&
+        r.sourceId === base.sourceId &&
+        (!baseBranch || !r.branch?.trim() || r.branch.trim() === baseBranch),
+    );
+    if (exact) return exact;
+  }
+  if (baseBranch) {
+    const exactBranch = repos.find(
+      (r) => r.branch?.trim() === baseBranch && sameBaselineRepoUrl(base, r),
+    );
+    if (exactBranch) return exactBranch;
+  }
+  return repos.find((r) => matchesBaselineRepo(base, r));
 }
 
 async function detectControlFileChange(
@@ -146,6 +179,7 @@ async function detectControlFileChange(
       matchesBaselineRepo(b, {
         sourceId: file.sourceId,
         repository: file.repository,
+        branch: file.branch,
       }),
     );
     const baselineSha = matchedBaseline?.commitSha;
@@ -296,9 +330,14 @@ async function proposeAuditUpdate(
     report.repoBaselines ??
     []
   ).map((b) => {
-    const live = repos.find((r) => matchesBaselineRepo(b, r));
+    const live = findLiveRepoForBaseline(repos, b);
     return live?.commitSha
-      ? { ...b, commitSha: live.commitSha, branch: live.branch ?? b.branch }
+      ? u.clean({
+          ...b,
+          sourceId: live.sourceId || b.sourceId,
+          commitSha: live.commitSha,
+          branch: live.branch ?? b.branch,
+        })
       : b;
   });
 
@@ -473,6 +512,7 @@ export async function runScenarioSelfAuditImpl(
                   matchesBaselineRepo(b, {
                     sourceId: f.sourceId,
                     repository: f.repository,
+                    branch: f.branch,
                   }) && Boolean(f.commitSha && f.commitSha !== b.commitSha),
               ),
             )
@@ -751,7 +791,7 @@ export async function runScenarioSelfAuditImpl(
     }
 
     for (const base of report.repoBaselines ?? []) {
-      const live = repos.find((r) => matchesBaselineRepo(base, r));
+      const live = findLiveRepoForBaseline(repos, base);
       if (!live?.commitSha || live.commitSha === base.commitSha) continue;
       addFinding(
         `repo_baseline_behind:${report.path}:${base.repository}:${live.commitSha}`,

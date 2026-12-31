@@ -1,13 +1,20 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type * as S from "@okf-kb/shared";
-import type {
-  ConnectorPlugin,
-  ConnectorPluginRegistry,
-  ExternalSyncItem,
-  SyncBatchWriter,
+import {
+  type ConnectorPlugin,
+  type ConnectorPluginRegistry,
+  type ExternalSyncItem,
+  redactUrlSecrets,
+  resolveConnectorSourceIdentity,
+  resolveConnectorSourceIdentityFromRaw,
+  type SyncBatchWriter,
 } from "../connectors/external/index.js";
 import type { ServerConfig } from "../config.js";
-import type { DatabaseStore, StoredSyncConnection } from "../db/types.js";
+import type {
+  DatabaseStore,
+  ExternalSyncConnectionPatch,
+  StoredSyncConnection,
+} from "../db/types.js";
 import type { JobQueue } from "../jobs/queue.js";
 import { getRequestContext } from "../lib/context.js";
 import { decryptJsonPayload, encryptJsonPayload } from "../lib/crypto.js";
@@ -24,14 +31,40 @@ import {
   type ResolvedWorkspacePermissions,
 } from "./auth.js";
 import type { ClaimsService } from "./claims-service.js";
-import { badRequest, errorMessage, notFound, unauthorized } from "./errors.js";
+import {
+  badRequest,
+  conflict,
+  errorMessage,
+  forbidden,
+  notFound,
+  unauthorized,
+} from "./errors.js";
 import type { AuthActor, KbService } from "./kb-service.js";
 import { runScenarioSelfAuditImpl } from "./kb/audit-ops.js";
-import type { StorageManager } from "./storage-manager.js";
+import {
+  autoGenerateScenariosForKb,
+  resolveAutoScenarioOutcome,
+} from "./kb/auto-scenario-ops.js";
+import {
+  sourceDocKeyFromMetadata,
+  type StorageManager,
+} from "./storage-manager.js";
 
 const INTERVAL_RE = /^every:(\d+)(m|h|d)$/iu;
+const NEEDS_COMPILE_RETRY_COOLDOWN_MS = 5 * 60_000;
 const uid = (p: string) =>
   `${p}_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+const makeVersionKey = (hash: string) =>
+  `${hash.slice(0, 16)}_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
+const normalizeGitPrefixUri = (raw: string): string | null => {
+  const u = raw.trim();
+  const lower = u.toLowerCase();
+  if (!lower.startsWith("github://") && !lower.startsWith("gitlab://"))
+    return null;
+  const atIdx = u.indexOf("@");
+  if (atIdx < 0) return null;
+  return `${u.slice(0, atIdx).toLowerCase()}${u.slice(atIdx)}`;
+};
 const nowIso = () => new Date().toISOString();
 const noConn = (id: string) => notFound(`Sync connection "${id}" not found.`);
 const toP = (a: AuthActor): AuthPrincipal =>
@@ -54,6 +87,40 @@ const toSrcType = (t: string): S.DataSourceType =>
       : t === "notion"
         ? "notion"
         : "url";
+const pendingStage = (): S.ProvisionStage => ({
+  status: "pending",
+  startedAt: null,
+  finishedAt: null,
+  detail: null,
+  error: null,
+});
+const runningStage = (startedAt: string): S.ProvisionStage => ({
+  status: "running",
+  startedAt,
+  finishedAt: null,
+  detail: null,
+  error: null,
+});
+const skippedStage = (
+  finishedAt: string,
+  detail: string,
+): S.ProvisionStage => ({
+  status: "skipped",
+  startedAt: null,
+  finishedAt,
+  detail,
+  error: null,
+});
+const isTerminalProvisionStatus = (st: S.ProvisionRunStatus) =>
+  st === "completed" || st === "partial" || st === "failed";
+const nonEmptyStr = (v: unknown): v is string =>
+  typeof v === "string" && v.trim().length > 0;
+const isUniqueViolation = (e: unknown): boolean => {
+  if (typeof e !== "object" || e === null) return false;
+  const { code, errno, cause } = e as Record<string, unknown>;
+  if (errno === "23505" || code === "23505") return true;
+  return cause !== undefined && isUniqueViolation(cause);
+};
 
 function matchCronField(expr: string, val: number, min: number, max: number) {
   return expr.split(",").some((raw) => {
@@ -139,14 +206,114 @@ type SyncCounts = {
 
 export class SyncService {
   private readonly activeConnections = new Set<string>();
-  constructor(private readonly d: SyncDeps) {}
+  constructor(private readonly d: SyncDeps) {
+    this.d.kbService.setOnProvisioningOpFinished((kbId, connId) => {
+      void this.drainPendingResync(kbId, connId);
+    });
+  }
   listPlugins = () => this.d.registry.listManifests();
-  private perm = (a: AuthActor, kbId: string, p: "sync:read" | "sync:manage") =>
-    this.d.kbService.requireKbPermission(a, kbId, p);
+  private perm = (
+    a: AuthActor,
+    kbId: string,
+    p: "sync:read" | "sync:manage" | "compile:run" | "page:write",
+  ) => this.d.kbService.requireKbPermission(a, kbId, p);
+  private staleBeforeIso = () =>
+    new Date(
+      Date.now() - (this.d.config.compileJobStaleSec || 900) * 1000,
+    ).toISOString();
   private enc = (cfg: Record<string, unknown>) =>
     encryptJsonPayload(cfg, this.d.config.credentialEncryptionKey);
   private dec = (ct: string) =>
     decryptJsonPayload(ct, this.d.config.credentialEncryptionKey);
+  private mergePreservedConfig(
+    plugin: ConnectorPlugin,
+    incoming: Record<string, unknown>,
+    previous: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const merged: Record<string, unknown> = { ...incoming };
+    if (plugin.manifest.id === "feishu" || plugin.manifest.id === "lark") {
+      const hasNewAccessToken = nonEmptyStr(incoming.accessToken);
+      const hasNewAppPair =
+        nonEmptyStr(incoming.appId) && nonEmptyStr(incoming.appSecret);
+      if (!hasNewAccessToken && !hasNewAppPair) {
+        if (!nonEmptyStr(merged.appSecret) && nonEmptyStr(previous.appSecret)) {
+          merged.appSecret = previous.appSecret;
+        }
+        if (
+          !nonEmptyStr(merged.appId) &&
+          nonEmptyStr(merged.appSecret) &&
+          nonEmptyStr(previous.appId)
+        ) {
+          merged.appId = previous.appId;
+        }
+        if (
+          !nonEmptyStr(merged.accessToken) &&
+          !nonEmptyStr(merged.appSecret) &&
+          nonEmptyStr(previous.accessToken)
+        ) {
+          merged.accessToken = previous.accessToken;
+        }
+      }
+      return merged;
+    }
+    for (const f of plugin.manifest.configFields) {
+      if (f.type !== "secret") continue;
+      const incVal = merged[f.key];
+      const prevVal = previous[f.key];
+      if (
+        (incVal === undefined ||
+          (typeof incVal === "string" && incVal.trim() === "")) &&
+        typeof prevVal === "string" &&
+        prevVal.length > 0
+      ) {
+        merged[f.key] = prevVal;
+      }
+    }
+    return merged;
+  }
+  private async tryRunWithConnLock<T>(
+    connId: string,
+    fn: () => Promise<T>,
+  ): Promise<{ acquired: true; value: T } | { acquired: false }> {
+    if (this.activeConnections.has(connId)) return { acquired: false };
+    this.activeConnections.add(connId);
+    let releaseRedis: (() => Promise<void>) | null = null;
+    try {
+      releaseRedis = await this.d.jobQueue
+        .acquireNamedLock(`okf:lock:sync:${connId}`, 300_000)
+        .catch(() => null);
+      if (!releaseRedis) return { acquired: false };
+      return await this.d.db.tryWithAdvisoryLock(`sync:conn:${connId}`, fn);
+    } finally {
+      this.activeConnections.delete(connId);
+      if (releaseRedis) await releaseRedis().catch(() => undefined);
+    }
+  }
+  private async drainPendingResync(kbId: string, connId: string) {
+    const rec = await this.d.db.getExternalSyncConnection(kbId, connId);
+    if (!rec || rec.status === "paused" || !rec.pendingResync) return;
+    await this.d.db.reconcileAbandonedProvisioningOperations(
+      rec.id,
+      this.staleBeforeIso(),
+    );
+    if (await this.d.db.findActiveProvisioningOperation(rec.id)) return;
+    const sp = workspaceSystemPrincipal(
+      rec.workspaceId,
+      "okf-kb/sync-followup",
+    );
+    try {
+      await this.runSync(sp, rec.kbId, rec.id, {
+        syncMode: rec.syncMode,
+        trigger: rec.syncSchedule ? "schedule" : "webhook",
+      });
+    } catch (err) {
+      this.d.logger.error("pending_resync_drain_failed", {
+        connectionId: rec.id,
+        kbId: rec.kbId,
+        error: redactUrlSecrets(errorMessage(err)),
+      });
+    }
+  }
   private reqPlugin(type: string): ConnectorPlugin {
     const p = this.d.registry.get(type);
     if (!p) {
@@ -180,7 +347,14 @@ export class SyncService {
   }
   private toPublic(rec: StoredSyncConnection): S.ExternalSyncConnection {
     const plugin = this.d.registry.get(rec.type);
-    const { encryptedConfig, ...rest } = rec;
+    const {
+      encryptedConfig,
+      pendingResync: _pr,
+      pendingResyncSeq: _prs,
+      needsCompile: _nc,
+      needsReconcile: _nr,
+      ...rest
+    } = rec;
     try {
       const dec = this.dec(encryptedConfig);
       const hasSecret =
@@ -249,6 +423,10 @@ export class SyncService {
     inp: S.CreateSyncConnectionInput,
   ) {
     const res = await this.perm(a, kbId, "sync:manage");
+    const autoCompile = inp.autoCompile ?? true;
+    const autoGenerateScenarios = Boolean(inp.autoGenerateScenarios);
+    if (autoCompile) await this.perm(a, kbId, "compile:run");
+    if (autoGenerateScenarios) await this.perm(a, kbId, "page:write");
     const plugin = this.reqPlugin(inp.type);
     validateSyncSchedule(inp.syncSchedule);
     const now = nowIso();
@@ -258,10 +436,12 @@ export class SyncService {
       kbId: res.kb.id,
       name: inp.name,
       type: plugin.manifest.id,
+      sourceIdentityKey: null,
       status: "active",
       syncMode: inp.syncMode ?? "incremental",
       syncSchedule: inp.syncSchedule ?? null,
-      autoCompile: inp.autoCompile ?? true,
+      autoCompile,
+      autoGenerateScenarios,
       syncDeletions: inp.syncDeletions ?? false,
       encryptedConfig: this.enc(this.valCfg(plugin, inp.config)),
       lastSyncAt: null,
@@ -291,41 +471,70 @@ export class SyncService {
     inp: S.UpdateSyncConnectionInput,
   ) {
     const res = await this.perm(a, kbId, "sync:manage");
-    const ex = await this.reqConn(kbId, connId);
-    const plugin = this.reqPlugin(ex.type);
     if (inp.syncSchedule !== undefined) validateSyncSchedule(inp.syncSchedule);
-    let encryptedConfig = ex.encryptedConfig;
-    let lastSyncCursor = ex.lastSyncCursor;
-    if (inp.config !== undefined) {
-      const previous = this.dec(ex.encryptedConfig);
-      const merged = { ...previous };
-      const sec = new Set(
-        plugin.manifest.configFields
-          .filter((f) => f.type === "secret")
-          .map((f) => f.key),
-      );
-      for (const [k, v] of Object.entries(inp.config)) {
-        if (sec.has(k) && (v === undefined || v === "")) continue;
-        if (v === undefined) delete merged[k];
-        else merged[k] = v;
-      }
-      const next = this.valCfg(plugin, merged);
-      if (
-        JSON.stringify(plugin.maskConfig(previous)) !==
-        JSON.stringify(plugin.maskConfig(next))
-      )
-        lastSyncCursor = null;
-      encryptedConfig = this.enc(next);
-    }
-    const { config: _c, ...fields } = inp;
-    const updated: StoredSyncConnection = {
-      ...ex,
-      ...pickDef(fields),
-      encryptedConfig,
-      lastSyncCursor,
-      updatedAt: nowIso(),
-    };
-    await this.d.db.upsertExternalSyncConnection(updated);
+    const isBehaviorChange = Object.keys(pickDef(inp)).some(
+      (k) => k !== "name" && !(k === "status" && inp.status === "paused"),
+    );
+    const updated = await this.d.db.updateExternalSyncConnectionAtomic(
+      kbId,
+      connId,
+      (ex) => {
+        const effectiveAutoCompile = inp.autoCompile ?? ex.autoCompile;
+        const effectiveAutoGenerateScenarios =
+          inp.autoGenerateScenarios ?? Boolean(ex.autoGenerateScenarios);
+        if (isBehaviorChange) {
+          if (effectiveAutoCompile && !res.permissions.has("compile:run")) {
+            throw forbidden('Action requires permission "compile:run".');
+          }
+          if (
+            effectiveAutoGenerateScenarios &&
+            !res.permissions.has("page:write")
+          ) {
+            throw forbidden('Action requires permission "page:write".');
+          }
+        }
+        const plugin = this.reqPlugin(ex.type);
+        const { config, ...fields } = inp;
+        const patch: ExternalSyncConnectionPatch = {
+          ...pickDef(fields),
+          updatedAt: nowIso(),
+        };
+        if (config !== undefined) {
+          const previous = this.dec(ex.encryptedConfig);
+          const merged = { ...previous };
+          const sec = new Set(
+            plugin.manifest.configFields
+              .filter((f) => f.type === "secret")
+              .map((f) => f.key),
+          );
+          for (const [k, v] of Object.entries(config)) {
+            if (sec.has(k) && (v === undefined || v === "")) continue;
+            if (v === undefined) delete merged[k];
+            else merged[k] = v;
+          }
+          const next = this.valCfg(plugin, merged);
+          const nextScopeKey = resolveConnectorSourceIdentity(plugin, next).key;
+          if (ex.sourceIdentityKey && nextScopeKey !== ex.sourceIdentityKey) {
+            throw conflict(
+              "Cannot change the canonical external source scope of a provisioned connection; provision a new connection instead.",
+            );
+          }
+          const prevScopeKey = resolveConnectorSourceIdentity(
+            plugin,
+            previous,
+          ).key;
+          if (prevScopeKey !== nextScopeKey) {
+            patch.lastSyncCursor = null;
+          }
+          patch.encryptedConfig = this.enc(next);
+        }
+        return {
+          patch,
+          ...(inp.autoCompile === false ? { clearNeedsCompile: true } : {}),
+        };
+      },
+    );
+    if (!updated) throw noConn(connId);
     const meta = { kbId: res.kb.id, fields: Object.keys(inp) };
     await this.audit(
       a,
@@ -357,7 +566,7 @@ export class SyncService {
     try {
       return await p.testConnection(getCfg());
     } catch (e) {
-      return { ok: false, message: errorMessage(e) };
+      return { ok: false, message: redactUrlSecrets(errorMessage(e)) };
     }
   }
   async testConnectionAdHoc(
@@ -421,6 +630,588 @@ export class SyncService {
       pagination: buildPaginationMeta(total, q.offset, q.pageSize),
     };
   }
+  async provisionFromExternal(
+    actor: AuthActor,
+    workspaceId: string,
+    input: S.ProvisionExternalKbInput,
+    opts: { denyNewKb?: boolean } = {},
+  ): Promise<S.ProvisionExternalKbResponse> {
+    const wsId = workspaceId.trim();
+    if (!wsId) throw badRequest("workspaceId is required.");
+    const plugin = this.reqPlugin(input.type);
+    validateSyncSchedule(input.syncSchedule);
+    const autoCompile = input.autoCompile ?? true;
+    const autoGenerateScenarios = input.autoGenerateScenarios ?? true;
+    const wsRes = await this.d.kbService.requireWorkspacePermission(
+      actor,
+      wsId,
+      "sync:manage",
+    );
+    if (autoCompile)
+      await this.d.kbService.requireWorkspacePermission(
+        actor,
+        wsId,
+        "compile:run",
+      );
+    if (autoGenerateScenarios)
+      await this.d.kbService.requireWorkspacePermission(
+        actor,
+        wsId,
+        "page:write",
+      );
+    const rawIdentity = resolveConnectorSourceIdentityFromRaw(
+      plugin,
+      input.config,
+    );
+    let prevalidatedCfg: Record<string, unknown> | null = null;
+    let identity = rawIdentity;
+    if (!identity) {
+      prevalidatedCfg = this.valCfg(plugin, input.config);
+      identity = resolveConnectorSourceIdentity(plugin, prevalidatedCfg);
+    }
+    const principal = toP(actor);
+    const traceId = principal.traceId ?? getRequestContext()?.traceId ?? null;
+    const checkKbPerms = async (targetKbId: string) => {
+      const r = await this.d.kbService.requireKbPermission(
+        actor,
+        targetKbId,
+        "sync:manage",
+      );
+      if (autoCompile)
+        await this.d.kbService.requireKbPermission(
+          actor,
+          targetKbId,
+          "compile:run",
+        );
+      if (autoGenerateScenarios)
+        await this.d.kbService.requireKbPermission(
+          actor,
+          targetKbId,
+          "page:write",
+        );
+      return r;
+    };
+    const preExisting =
+      await this.d.db.findExternalSyncConnectionBySourceIdentity(
+        wsId,
+        identity.key,
+      );
+    if (preExisting) {
+      await this.d.db.reconcileAbandonedProvisioningOperations(
+        preExisting.id,
+        this.staleBeforeIso(),
+      );
+    }
+    let prep:
+      | {
+          deduplicated: true;
+          operation: S.ProvisioningOperation;
+          kb: S.KnowledgeBase;
+          connection: S.ExternalSyncConnection;
+        }
+      | {
+          deduplicated: false;
+          operation: S.ProvisioningOperation;
+          kb: S.KnowledgeBase;
+          connection: StoredSyncConnection;
+        };
+    for (let attempt = 0; ; attempt += 1) {
+      prep = await this.d.db.withAdvisoryLock(
+        `provision:${wsId}:${identity.key}`,
+        async () => {
+          const existingConn =
+            await this.d.db.findExternalSyncConnectionBySourceIdentity(
+              wsId,
+              identity.key,
+            );
+          let kb: S.KnowledgeBase;
+          let conn: StoredSyncConnection;
+          let reusedKb: boolean;
+          let reusedConnection: boolean;
+          if (existingConn) {
+            if (input.kbId && input.kbId !== existingConn.kbId) {
+              throw conflict(
+                "External source is already bound to another knowledge base in this workspace.",
+              );
+            }
+            const kbPerm = await checkKbPerms(existingConn.kbId);
+            const activeOp = await this.d.db.findActiveProvisioningOperation(
+              existingConn.id,
+            );
+            if (activeOp) {
+              return {
+                deduplicated: true as const,
+                operation: activeOp,
+                kb: kbPerm.kb,
+                connection: this.toPublic(existingConn),
+              };
+            }
+            const updatedConn =
+              await this.d.db.updateExternalSyncConnectionAtomic(
+                existingConn.kbId,
+                existingConn.id,
+                (latest) => {
+                  const previous = this.dec(latest.encryptedConfig);
+                  const mergedCfg = this.mergePreservedConfig(
+                    plugin,
+                    prevalidatedCfg ?? input.config,
+                    previous,
+                  );
+                  const nextCfg = this.valCfg(plugin, mergedCfg);
+                  const finalIdentity = resolveConnectorSourceIdentity(
+                    plugin,
+                    nextCfg,
+                  );
+                  if (finalIdentity.key !== identity.key) {
+                    throw conflict(
+                      "Canonical external source identity changed during provisioning validation.",
+                    );
+                  }
+                  const prevScopeKey = resolveConnectorSourceIdentity(
+                    plugin,
+                    previous,
+                  ).key;
+                  const trimmedName = input.name?.trim();
+                  const patch: ExternalSyncConnectionPatch = {
+                    ...(trimmedName ? { name: trimmedName.slice(0, 160) } : {}),
+                    ...(latest.status === "error"
+                      ? { status: "active" as const }
+                      : {}),
+                    ...(input.syncMode !== undefined
+                      ? { syncMode: input.syncMode }
+                      : {}),
+                    ...(input.syncSchedule !== undefined
+                      ? { syncSchedule: input.syncSchedule }
+                      : {}),
+                    autoCompile,
+                    autoGenerateScenarios,
+                    ...(input.syncDeletions !== undefined
+                      ? { syncDeletions: input.syncDeletions }
+                      : {}),
+                    encryptedConfig: this.enc(nextCfg),
+                    ...(prevScopeKey !== finalIdentity.key
+                      ? { lastSyncCursor: null }
+                      : {}),
+                    errorMessage: null,
+                    updatedAt: nowIso(),
+                  };
+                  return {
+                    patch,
+                    ...(!autoCompile ? { clearNeedsCompile: true } : {}),
+                  };
+                },
+              );
+            if (!updatedConn) throw noConn(existingConn.id);
+            conn = updatedConn;
+            kb = kbPerm.kb;
+            reusedKb = true;
+            reusedConnection = true;
+          } else {
+            const validatedCfg =
+              prevalidatedCfg ?? this.valCfg(plugin, input.config);
+            const finalIdentity = resolveConnectorSourceIdentity(
+              plugin,
+              validatedCfg,
+            );
+            if (finalIdentity.key !== identity.key) {
+              throw conflict(
+                "Canonical external source identity changed during provisioning validation.",
+              );
+            }
+            const now = nowIso();
+            const makeConn = (kbId: string): StoredSyncConnection => ({
+              id: uid("sync"),
+              workspaceId: wsId,
+              kbId,
+              name: (input.name?.trim() || finalIdentity.defaultName).slice(
+                0,
+                160,
+              ),
+              type: plugin.manifest.id,
+              sourceIdentityKey: identity.key,
+              status: "active",
+              syncMode: input.syncMode ?? "incremental",
+              syncSchedule: input.syncSchedule ?? null,
+              autoCompile,
+              autoGenerateScenarios,
+              syncDeletions: input.syncDeletions ?? false,
+              pendingResync: false,
+              encryptedConfig: this.enc(validatedCfg),
+              lastSyncAt: null,
+              lastSyncStatus: null,
+              lastSyncCursor: null,
+              lastSyncSummary: null,
+              errorMessage: null,
+              createdAt: now,
+              updatedAt: now,
+            });
+            if (input.kbId) {
+              const kbPerm = await checkKbPerms(input.kbId);
+              if (kbPerm.kb.workspaceId !== wsId) {
+                throw badRequest(
+                  `Knowledge base "${input.kbId}" does not belong to workspace "${wsId}".`,
+                );
+              }
+              kb = kbPerm.kb;
+              conn = makeConn(kb.id);
+              await this.d.db.upsertExternalSyncConnection(conn);
+              reusedKb = true;
+            } else {
+              const prepared =
+                await this.d.kbService.prepareKnowledgeBaseRecord(actor, wsId, {
+                  name: (input.name?.trim() || finalIdentity.defaultName).slice(
+                    0,
+                    120,
+                  ),
+                  description:
+                    input.description ?? finalIdentity.defaultDescription,
+                  mode: "hybrid",
+                  language: input.language?.trim() || "zh-CN",
+                });
+              if (principal.allowedKbIds != null || opts.denyNewKb) {
+                throw forbidden(
+                  "KB-scoped credentials cannot auto-provision a new knowledge base.",
+                );
+              }
+              kb = prepared.kb;
+              conn = makeConn(kb.id);
+              try {
+                await this.d.db.createKbAndSyncConnectionAtomic(kb, conn);
+              } catch (err) {
+                if (!isUniqueViolation(err)) throw err;
+                kb = { ...kb, slug: `${kb.slug}-${kb.id.slice(-4)}` };
+                await this.d.db.createKbAndSyncConnectionAtomic(kb, conn);
+              }
+              await this.d.storageManager.initializeKbStorage(kb.id);
+              await this.d.kbService._invalidateKbMeta(kb.id, wsId);
+              await this.d.kbService._audit(
+                actor,
+                wsId,
+                "kb.create",
+                "knowledge_base",
+                kb.id,
+                { slug: kb.slug, name: kb.name, mode: kb.mode },
+                prepared.resolved,
+              );
+              reusedKb = false;
+            }
+            reusedConnection = false;
+          }
+          const opNow = nowIso();
+          const op: S.ProvisioningOperation = {
+            id: uid("prov"),
+            workspaceId: wsId,
+            kbId: kb.id,
+            connectionId: conn.id,
+            sourceIdentityKey: identity.key,
+            connectorType: plugin.manifest.id,
+            status: "syncing",
+            reusedKb,
+            reusedConnection,
+            syncRunId: null,
+            compileJobId: null,
+            evaluatedRevisionSha: null,
+            generatedDomainCount: 0,
+            generatedScenarioCount: 0,
+            proposalCount: 0,
+            stages: {
+              sync: runningStage(opNow),
+              compile: pendingStage(),
+              scenarios: pendingStage(),
+            },
+            errorMessage: null,
+            traceId,
+            createdAt: opNow,
+            updatedAt: opNow,
+            finishedAt: null,
+          };
+          try {
+            await this.d.db.createProvisioningOperation(op);
+          } catch (err) {
+            if (isUniqueViolation(err)) {
+              const activeOp = await this.d.db.findActiveProvisioningOperation(
+                conn.id,
+              );
+              if (activeOp) {
+                return {
+                  deduplicated: true as const,
+                  operation: activeOp,
+                  kb,
+                  connection: this.toPublic(conn),
+                };
+              }
+            }
+            throw err;
+          }
+          await this.audit(
+            actor,
+            wsId,
+            "sync_connection.provision",
+            conn.id,
+            {
+              kbId: kb.id,
+              operationId: op.id,
+              connectorType: plugin.manifest.id,
+              sourceIdentityKey: identity.key,
+              reusedKb,
+              reusedConnection,
+            },
+            wsRes.resolved,
+          );
+          return {
+            deduplicated: false as const,
+            operation: op,
+            kb,
+            connection: conn,
+          };
+        },
+      );
+      if (!prep.deduplicated || attempt > 0) break;
+      const reconciled =
+        await this.d.db.reconcileAbandonedProvisioningOperations(
+          prep.connection.id,
+          this.staleBeforeIso(),
+        );
+      if (reconciled === 0) break;
+    }
+    if (prep.deduplicated) {
+      return {
+        deduplicated: true,
+        operation: prep.operation,
+        kb: prep.kb,
+        connection: prep.connection,
+        syncRun: null,
+        compileJob: null,
+      };
+    }
+    try {
+      const { syncRun, compileJob } = await this.runSync(
+        actor,
+        prep.kb.id,
+        prep.connection.id,
+        {
+          syncMode: input.syncMode ?? prep.connection.syncMode,
+          trigger: "manual",
+          provisioningOperationId: prep.operation.id,
+          compileMode: input.compileMode,
+        },
+      );
+      const [latestOp, latestConn, latestKb] = await Promise.all([
+        this.d.db.getProvisioningOperation(wsId, prep.operation.id),
+        this.d.db.getExternalSyncConnection(prep.kb.id, prep.connection.id),
+        this.d.db.getKnowledgeBase(prep.kb.id),
+      ]);
+      return {
+        deduplicated: false,
+        operation: latestOp ?? prep.operation,
+        kb: latestKb ?? prep.kb,
+        connection: this.toPublic(latestConn ?? prep.connection),
+        syncRun,
+        compileJob,
+      };
+    } catch (err) {
+      const msg = redactUrlSecrets(errorMessage(err));
+      await this.d.db
+        .updateProvisioningOperationAtomic(
+          wsId,
+          prep.operation.id,
+          (current) => {
+            if (
+              isTerminalProvisionStatus(current.status) ||
+              current.compileJobId
+            )
+              return null;
+            const failAt = nowIso();
+            const syncDone = current.stages.sync.status === "completed";
+            return {
+              ...current,
+              status: "failed",
+              stages: {
+                sync: syncDone
+                  ? current.stages.sync
+                  : {
+                      ...current.stages.sync,
+                      status: "failed",
+                      finishedAt: failAt,
+                      error: msg,
+                    },
+                compile:
+                  syncDone && current.stages.compile.status === "running"
+                    ? {
+                        ...current.stages.compile,
+                        status: "failed",
+                        finishedAt: failAt,
+                        error: msg,
+                      }
+                    : current.stages.compile.status === "pending"
+                      ? skippedStage(failAt, "Skipped due to failure")
+                      : current.stages.compile,
+                scenarios:
+                  current.stages.scenarios.status === "running"
+                    ? {
+                        ...current.stages.scenarios,
+                        status: "failed",
+                        finishedAt: failAt,
+                        error: msg,
+                      }
+                    : current.stages.scenarios.status === "pending"
+                      ? skippedStage(failAt, "Skipped due to failure")
+                      : current.stages.scenarios,
+              },
+              errorMessage: msg,
+              updatedAt: failAt,
+              finishedAt: failAt,
+            };
+          },
+        )
+        .catch(() => undefined);
+      throw err;
+    }
+  }
+  async listProvisioningOperations(
+    actor: AuthActor,
+    workspaceId: string,
+    query: ParsedPaginationQuery & { kbId?: string; connectionId?: string },
+  ): Promise<S.ProvisioningOperationListResponse> {
+    const wsId = workspaceId.trim();
+    if (!wsId) throw badRequest("workspaceId is required.");
+    await this.d.kbService.requireWorkspacePermission(actor, wsId, "sync:read");
+    const principal = toP(actor);
+    const filters = {
+      ...(query.kbId ? { kbId: query.kbId } : {}),
+      ...(query.connectionId ? { connectionId: query.connectionId } : {}),
+    };
+    if (principal.allowedKbIds == null) {
+      const [total, operations] = await Promise.all([
+        this.d.db.countProvisioningOperations(wsId, filters),
+        this.d.db.listProvisioningOperations(
+          wsId,
+          filters,
+          query.pageSize,
+          query.offset,
+          query.sortOrder,
+        ),
+      ]);
+      return {
+        operations,
+        pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+      };
+    }
+    const allowSet = new Set(principal.allowedKbIds);
+    if (filters.kbId) {
+      if (!allowSet.has(filters.kbId)) {
+        throw forbidden(
+          `API key is not authorized for knowledge base "${filters.kbId}".`,
+        );
+      }
+      const [total, operations] = await Promise.all([
+        this.d.db.countProvisioningOperations(wsId, filters),
+        this.d.db.listProvisioningOperations(
+          wsId,
+          filters,
+          query.pageSize,
+          query.offset,
+          query.sortOrder,
+        ),
+      ]);
+      return {
+        operations,
+        pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+      };
+    }
+    if (filters.connectionId) {
+      const conn = await this.d.db.getExternalSyncConnectionById(
+        filters.connectionId,
+      );
+      if (conn && conn.workspaceId === wsId && !allowSet.has(conn.kbId)) {
+        throw forbidden(
+          `API key is not authorized for knowledge base "${conn.kbId}".`,
+        );
+      }
+    }
+    const allowedKbs = [...allowSet];
+    if (!allowedKbs.length) {
+      return {
+        operations: [],
+        pagination: buildPaginationMeta(0, query.offset, query.pageSize),
+      };
+    }
+    if (allowedKbs.length === 1) {
+      const scoped = { ...filters, kbId: allowedKbs[0]! };
+      const [total, operations] = await Promise.all([
+        this.d.db.countProvisioningOperations(wsId, scoped),
+        this.d.db.listProvisioningOperations(
+          wsId,
+          scoped,
+          query.pageSize,
+          query.offset,
+          query.sortOrder,
+        ),
+      ]);
+      return {
+        operations,
+        pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+      };
+    }
+    const need = query.offset + query.pageSize;
+    const fetchForKb = async (kbId: string) => {
+      const rows: S.ProvisioningOperation[] = [];
+      for (let off = 0; off < need; off += 200) {
+        const batch = await this.d.db.listProvisioningOperations(
+          wsId,
+          { ...filters, kbId },
+          Math.min(200, need - off),
+          off,
+          query.sortOrder,
+        );
+        rows.push(...batch);
+        if (batch.length < 200) break;
+      }
+      return rows;
+    };
+    const [counts, lists] = await Promise.all([
+      Promise.all(
+        allowedKbs.map((kbId) =>
+          this.d.db.countProvisioningOperations(wsId, { ...filters, kbId }),
+        ),
+      ),
+      Promise.all(allowedKbs.map(fetchForKb)),
+    ]);
+    const total = counts.reduce((sum, n) => sum + n, 0);
+    const dir = query.sortOrder === "asc" ? 1 : -1;
+    const merged = lists
+      .flat()
+      .sort(
+        (a, b) =>
+          (a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)) *
+          dir,
+      );
+    return {
+      operations: merged.slice(query.offset, query.offset + query.pageSize),
+      pagination: buildPaginationMeta(total, query.offset, query.pageSize),
+    };
+  }
+  async getProvisioningOperation(
+    actor: AuthActor,
+    workspaceId: string,
+    opId: string,
+  ): Promise<S.ProvisioningOperation> {
+    const wsId = workspaceId.trim();
+    if (!wsId) throw badRequest("workspaceId is required.");
+    await this.d.kbService.requireWorkspacePermission(actor, wsId, "sync:read");
+    const op = await this.d.db.getProvisioningOperation(wsId, opId);
+    if (!op) throw notFound(`Provisioning operation "${opId}" not found.`);
+    const principal = toP(actor);
+    if (
+      principal.allowedKbIds != null &&
+      !principal.allowedKbIds.includes(op.kbId)
+    ) {
+      throw forbidden(
+        `API key is not authorized for knowledge base "${op.kbId}".`,
+      );
+    }
+    return op;
+  }
   private async upsertItem(
     kbId: string,
     rec: StoredSyncConnection,
@@ -437,67 +1228,172 @@ export class SyncService {
       externalUri: uri,
       sourceVersion,
     } = item;
-    const ex = await db.findDataSourceByExternalUri(kbId, uri);
+    const ex = await db.findDataSourceByExternalUris(
+      kbId,
+      [uri, ...(item.legacyExternalUris ?? [])],
+      rec.id,
+    );
+    const priorLegacy = Array.isArray(ex?.metadata.legacyExternalUris)
+      ? ex.metadata.legacyExternalUris.filter(
+          (v): v is string => typeof v === "string" && v.trim().length > 0,
+        )
+      : [];
+    const legacyExternalUris = [
+      ...new Set(
+        [
+          ...priorLegacy,
+          ...(ex?.uri && ex.uri !== uri ? [ex.uri] : []),
+          ...(typeof ex?.metadata.externalUri === "string" &&
+          ex.metadata.externalUri.trim().length > 0 &&
+          ex.metadata.externalUri !== uri
+            ? [ex.metadata.externalUri]
+            : []),
+        ].filter((u) => u !== uri),
+      ),
+    ];
     if (ex?.contentHash && ex.contentHash === contentHash) {
+      if (ex.uri !== uri || ex.metadata.externalUri !== uri) {
+        const now = nowIso();
+        const conn = { connectorType: rec.type, externalConnectionId: rec.id };
+        const prevDocKey = sourceDocKeyFromMetadata(ex.metadata);
+        const stored = await sm.readSourceDocument(kbId, ex.id, prevDocKey);
+        let newDocKey: string | undefined;
+        if (stored && stored.uri !== uri) {
+          const upgradeVersionKey = makeVersionKey(contentHash);
+          newDocKey = await sm.saveSourceDocument(
+            kbId,
+            { ...stored, uri },
+            upgradeVersionKey,
+          );
+        }
+        const { legacyExternalUris: _prevLegacy, ...prevMeta } = ex.metadata;
+        try {
+          await db.upsertDataSource({
+            ...ex,
+            uri,
+            config: { ...ex.config, ...conn, filename },
+            metadata: {
+              ...prevMeta,
+              ...item.metadata,
+              ...conn,
+              externalUri: uri,
+              ...(legacyExternalUris.length ? { legacyExternalUris } : {}),
+              ...(newDocKey
+                ? { sourceDocObjectKey: newDocKey }
+                : prevDocKey
+                  ? { sourceDocObjectKey: prevDocKey }
+                  : {}),
+              ...(sourceVersion ? { sourceVersion } : {}),
+            },
+            lastSyncedAt: now,
+            updatedAt: now,
+          });
+        } catch (err) {
+          if (newDocKey) await sm.deleteObjectKey(newDocKey);
+          throw err;
+        }
+        if (newDocKey) {
+          const oldDocKey = prevDocKey ?? sm.sourceObjectKey(kbId, ex.id);
+          if (oldDocKey !== newDocKey) await sm.deleteObjectKey(oldDocKey);
+        }
+      }
       cnt.itemsSkipped += 1;
       return;
     }
     const now = nowIso();
     const sourceId = ex?.id ?? uid("src");
     const mimeType = item.mimeType ?? "text/markdown";
+    const versionKey = makeVersionKey(contentHash);
+    const prevDocKey = ex
+      ? (sourceDocKeyFromMetadata(ex.metadata) ??
+        sm.sourceObjectKey(kbId, ex.id))
+      : undefined;
+    const prevRawKey =
+      typeof ex?.metadata.rawObjectKey === "string" &&
+      ex.metadata.rawObjectKey.trim()
+        ? ex.metadata.rawObjectKey.trim()
+        : undefined;
     const rawObjectKey = await sm.saveRawSourceArtifact(
       kbId,
       sourceId,
       filename,
       content,
       mimeType,
+      versionKey,
     );
-    const chunks = await splitSourceText(content, {
-      sourceId,
-      name: title,
-      mimeType,
-    });
-    const pages = [{ page_number: 1, text: content }];
-    await sm.saveSourceDocument(kbId, {
-      sourceId,
-      markdown: content,
-      pages,
-      contentHash,
-      uri,
-      rawObjectKey,
-    });
-    const conn = { connectorType: rec.type, externalConnectionId: rec.id };
-    await db.upsertDataSource({
-      id: sourceId,
-      kbId,
-      type: toSrcType(rec.type),
-      name: title,
-      uri,
-      status: "ready",
-      config: { ...conn, filename },
-      contentHash,
-      metadata: {
-        ...item.metadata,
-        ...conn,
-        externalUri: uri,
+    let sourceDocObjectKey: string | undefined;
+    try {
+      const chunks = await splitSourceText(content, {
+        sourceId,
+        name: title,
         mimeType,
-        chunkCount: chunks.length,
-        rawObjectKey,
-        ...(sourceVersion ? { sourceVersion } : {}),
-      },
-      lastSyncedAt: now,
-      createdAt: ex?.createdAt ?? now,
-      updatedAt: now,
-    });
-    const rows = chunks.map(({ chunkIndex, content: text, metadata }) => ({
-      id: `${sourceId}_chunk_${chunkIndex}`,
-      sourceId,
-      kbId,
-      chunkIndex,
-      content: text,
-      metadata,
-    }));
-    await db.replaceSourceChunks(kbId, sourceId, rows);
+      });
+      const pages = [{ page_number: 1, text: content }];
+      sourceDocObjectKey = await sm.saveSourceDocument(
+        kbId,
+        {
+          sourceId,
+          markdown: content,
+          pages,
+          contentHash,
+          uri,
+          rawObjectKey,
+        },
+        versionKey,
+      );
+      const conn = { connectorType: rec.type, externalConnectionId: rec.id };
+      const sourceRow: S.DataSource = {
+        id: sourceId,
+        kbId,
+        type: toSrcType(rec.type),
+        name: title,
+        uri,
+        status: "ready",
+        config: { ...conn, filename },
+        contentHash,
+        metadata: {
+          ...item.metadata,
+          ...conn,
+          externalUri: uri,
+          ...(legacyExternalUris.length ? { legacyExternalUris } : {}),
+          mimeType,
+          chunkCount: chunks.length,
+          rawObjectKey,
+          sourceDocObjectKey,
+          ...(sourceVersion ? { sourceVersion } : {}),
+        },
+        lastSyncedAt: now,
+        createdAt: ex?.createdAt ?? now,
+        updatedAt: now,
+      };
+      const rows = chunks.map(({ chunkIndex, content: text, metadata }) => ({
+        id: `${sourceId}_chunk_${chunkIndex}`,
+        sourceId,
+        kbId,
+        chunkIndex,
+        content: text,
+        metadata,
+      }));
+      await db.persistSyncedDataSourceAtomic(kbId, sourceRow, rows, {
+        connectionId: rec.id,
+        markNeedsCompile: rec.autoCompile,
+      });
+    } catch (err) {
+      await Promise.all([
+        sourceDocObjectKey
+          ? sm.deleteObjectKey(sourceDocObjectKey)
+          : Promise.resolve(),
+        sm.deleteObjectKey(rawObjectKey),
+      ]);
+      throw err;
+    }
+    const staleKeys: string[] = [];
+    if (prevDocKey && prevDocKey !== sourceDocObjectKey)
+      staleKeys.push(prevDocKey);
+    if (prevRawKey && prevRawKey !== rawObjectKey) staleKeys.push(prevRawKey);
+    if (staleKeys.length) {
+      await Promise.all(staleKeys.map((k) => sm.deleteObjectKey(k)));
+    }
     if (ex || hint === "updated") cnt.itemsUpdated += 1;
     else cnt.itemsAdded += 1;
   }
@@ -519,7 +1415,7 @@ export class SyncService {
     }).catch((err: unknown) => {
       logger.warn("sync_scenario_audit_failed", {
         kbId: kb.id,
-        error: errorMessage(err),
+        error: redactUrlSecrets(errorMessage(err)),
       });
     });
   }
@@ -531,18 +1427,147 @@ export class SyncService {
       syncMode?: S.SyncMode;
       trigger?: S.SyncTrigger;
       deferPostSyncReview?: boolean;
+      lockHeld?: boolean;
+      provisioningOperationId?: string;
+      compileMode?: S.ProvisionCompileMode;
     } = {},
-  ): Promise<{ syncRun: S.SyncRunLog; compileJob: S.CompileJob | null }> {
-    const { db, storageManager: sm, claimsService, kbService, logger } = this.d;
+  ): Promise<{
+    syncRun: S.SyncRunLog | null;
+    compileJob: S.CompileJob | null;
+    queuedFollowUp?: boolean;
+    skippedPaused?: boolean;
+    operationId?: string;
+  }> {
     const res = await this.perm(a, kbId, "sync:manage");
+    const initialRec = await this.reqConn(kbId, connId);
+    const trigger: S.SyncTrigger = opts.trigger ?? "manual";
+    const isAutoTrigger = trigger === "webhook" || trigger === "schedule";
+    if (isAutoTrigger && initialRec.status === "paused") {
+      if (trigger === "webhook") throw noConn(connId);
+      return { syncRun: null, compileJob: null, skippedPaused: true };
+    }
+    if (trigger === "manual" || toP(a).kind !== "system") {
+      if (initialRec.autoCompile) await this.perm(a, kbId, "compile:run");
+      if (initialRec.autoGenerateScenarios)
+        await this.perm(a, kbId, "page:write");
+    }
+    this.reqPlugin(initialRec.type);
+    const handleActiveConflict = async (operationId?: string) => {
+      if (isAutoTrigger) {
+        const current = await this.d.db.getExternalSyncConnection(
+          initialRec.kbId,
+          initialRec.id,
+        );
+        if (!current || current.status === "paused") {
+          if (trigger === "webhook") throw noConn(connId);
+          return {
+            syncRun: null,
+            compileJob: null,
+            skippedPaused: true as const,
+          };
+        }
+        await this.d.db.setExternalSyncConnectionPendingResync(
+          initialRec.kbId,
+          initialRec.id,
+          true,
+        );
+        return {
+          syncRun: null,
+          compileJob: null,
+          queuedFollowUp: true as const,
+          ...(operationId ? { operationId } : {}),
+        };
+      }
+      throw conflict(
+        "A sync or compile operation is already active for this connection.",
+        {
+          code: "sync_in_progress",
+          connectionId: initialRec.id,
+          ...(operationId ? { operationId } : {}),
+        },
+      );
+    };
+    const execute = () => this.runSyncLocked(a, res, kbId, connId, opts);
+    if (opts.lockHeld) return execute();
+    await this.d.db.reconcileAbandonedProvisioningOperations(
+      initialRec.id,
+      this.staleBeforeIso(),
+    );
+    const preActive = await this.d.db.findActiveProvisioningOperation(
+      initialRec.id,
+    );
+    if (preActive && preActive.id !== opts.provisioningOperationId) {
+      return handleActiveConflict(preActive.id);
+    }
+    const locked = await this.tryRunWithConnLock(initialRec.id, execute);
+    if (!locked.acquired) {
+      const activeOp = await this.d.db.findActiveProvisioningOperation(
+        initialRec.id,
+      );
+      return handleActiveConflict(activeOp?.id);
+    }
+    if (
+      !locked.value.queuedFollowUp &&
+      locked.value.syncRun?.status === "success"
+    ) {
+      void this.drainPendingResync(kbId, initialRec.id);
+    }
+    return locked.value;
+  }
+  private async runSyncLocked(
+    a: AuthActor,
+    res: Awaited<ReturnType<SyncService["perm"]>>,
+    kbId: string,
+    connId: string,
+    opts: {
+      syncMode?: S.SyncMode;
+      trigger?: S.SyncTrigger;
+      deferPostSyncReview?: boolean;
+      lockHeld?: boolean;
+      provisioningOperationId?: string;
+      compileMode?: S.ProvisionCompileMode;
+    },
+  ): Promise<{
+    syncRun: S.SyncRunLog | null;
+    compileJob: S.CompileJob | null;
+    queuedFollowUp?: boolean;
+    skippedPaused?: boolean;
+    operationId?: string;
+  }> {
+    const { db, storageManager: sm, claimsService, kbService, logger } = this.d;
     const { kb } = res;
     const p = toP(a);
     const rec = await this.reqConn(kbId, connId);
-    const plugin = this.reqPlugin(rec.type);
-    const reconcile = rec.lastSyncSummary?.truncated === true;
-    const syncMode = reconcile ? "full" : (opts.syncMode ?? rec.syncMode);
     const trigger: S.SyncTrigger = opts.trigger ?? "manual";
+    if (
+      (trigger === "schedule" || trigger === "webhook") &&
+      rec.status === "paused"
+    ) {
+      if (trigger === "webhook") throw noConn(connId);
+      return { syncRun: null, compileJob: null, skippedPaused: true };
+    }
+    if (trigger === "manual" || p.kind !== "system") {
+      if (rec.autoCompile) await this.perm(a, kbId, "compile:run");
+      if (rec.autoGenerateScenarios) await this.perm(a, kbId, "page:write");
+    }
+    const expectedEncryptedConfig = rec.encryptedConfig;
+    const claimedPendingSeq = rec.pendingResync
+      ? (rec.pendingResyncSeq ?? 0)
+      : undefined;
+    const plugin = this.reqPlugin(rec.type);
+    const wasTruncated = rec.lastSyncSummary?.truncated === true;
+    const reconcile =
+      wasTruncated ||
+      Boolean(rec.needsReconcile) ||
+      rec.lastSyncSummary?.needsReconcile === true ||
+      Boolean(rec.needsCompile);
+    const syncMode = reconcile ? "full" : (opts.syncMode ?? rec.syncMode);
     const traceId = p.traceId ?? getRequestContext()?.traceId ?? null;
+    const extra = {
+      ...(p.requestId ? { requestId: p.requestId } : {}),
+      ...(traceId ? { traceId } : {}),
+    };
+    const sp = workspaceSystemPrincipal(kb.workspaceId, p.actorName, extra);
     const span = {
       kbId: kb.id,
       connectionId: rec.id,
@@ -557,8 +1582,105 @@ export class SyncService {
         itemsDeleted: 0,
         itemsSkipped: 0,
       };
+      const runLogId = uid("srun");
+      const decCfg = this.dec(rec.encryptedConfig);
+      const isAutoTrigger = trigger === "webhook" || trigger === "schedule";
+      let provOpId = opts.provisioningOperationId ?? null;
+      let existingActive = await db.findActiveProvisioningOperation(rec.id);
+      if (existingActive && existingActive.id !== provOpId) {
+        if (
+          (await db.reconcileAbandonedProvisioningOperations(
+            rec.id,
+            this.staleBeforeIso(),
+          )) > 0
+        ) {
+          existingActive = await db.findActiveProvisioningOperation(rec.id);
+        }
+      }
+      if (existingActive && existingActive.id !== provOpId) {
+        if (isAutoTrigger) {
+          await db.setExternalSyncConnectionPendingResync(kb.id, rec.id, true);
+          return {
+            syncRun: null,
+            compileJob: null,
+            queuedFollowUp: true,
+            operationId: existingActive.id,
+          };
+        }
+        throw conflict(
+          "A sync or compile operation is already active for this connection.",
+          {
+            code: "sync_in_progress",
+            connectionId: rec.id,
+            operationId: existingActive.id,
+          },
+        );
+      }
+      if (!provOpId && (rec.autoCompile || rec.autoGenerateScenarios)) {
+        const opNow = nowIso();
+        const sourceIdentityKey =
+          rec.sourceIdentityKey ??
+          resolveConnectorSourceIdentity(plugin, decCfg).key;
+        const tracked: S.ProvisioningOperation = {
+          id: uid("prov"),
+          workspaceId: kb.workspaceId,
+          kbId: kb.id,
+          connectionId: rec.id,
+          sourceIdentityKey,
+          connectorType: rec.type,
+          status: "syncing",
+          reusedKb: true,
+          reusedConnection: true,
+          syncRunId: runLogId,
+          compileJobId: null,
+          evaluatedRevisionSha: null,
+          generatedDomainCount: 0,
+          generatedScenarioCount: 0,
+          proposalCount: 0,
+          stages: {
+            sync: runningStage(opNow),
+            compile: pendingStage(),
+            scenarios: pendingStage(),
+          },
+          errorMessage: null,
+          traceId,
+          createdAt: opNow,
+          updatedAt: opNow,
+          finishedAt: null,
+        };
+        try {
+          await db.createProvisioningOperation(tracked);
+        } catch (err) {
+          if (isUniqueViolation(err)) {
+            const activeOp = await db.findActiveProvisioningOperation(rec.id);
+            if (isAutoTrigger) {
+              await db.setExternalSyncConnectionPendingResync(
+                kb.id,
+                rec.id,
+                true,
+              );
+              return {
+                syncRun: null,
+                compileJob: null,
+                queuedFollowUp: true,
+                ...(activeOp ? { operationId: activeOp.id } : {}),
+              };
+            }
+            throw conflict(
+              "A sync or compile operation is already active for this connection.",
+              {
+                code: "sync_in_progress",
+                connectionId: rec.id,
+                ...(activeOp ? { operationId: activeOp.id } : {}),
+              },
+            );
+          }
+          throw err;
+        }
+        provOpId = tracked.id;
+      }
       let runLog: S.SyncRunLog = {
-        id: uid("srun"),
+        id: runLogId,
         connectionId: rec.id,
         kbId: kb.id,
         workspaceId: kb.workspaceId,
@@ -573,20 +1695,43 @@ export class SyncService {
         startedAt: nowIso(),
         finishedAt: null,
       };
-      await db.createSyncRunLog(runLog);
+      await db.createSyncRunLogAndAttachAtomic(
+        runLog,
+        kb.workspaceId,
+        provOpId ?? undefined,
+      );
+      const updateProvOp = async (
+        mutate: (op: S.ProvisioningOperation) => S.ProvisioningOperation | null,
+      ) => {
+        if (!provOpId) return null;
+        return db.updateProvisioningOperationAtomic(
+          kb.workspaceId,
+          provOpId,
+          mutate,
+        );
+      };
       const finish = async (
         lp: Partial<S.SyncRunLog>,
-        cp: Partial<StoredSyncConnection>,
+        outcome: {
+          lastSyncStatus: S.SyncRunStatus;
+          lastSyncCursor?: Record<string, unknown> | null;
+          updateCursor: boolean;
+          clearNeedsReconcile?: boolean;
+          lastSyncSummary: Record<string, unknown>;
+          errorMessage: string | null;
+          markError: boolean;
+          clearError: boolean;
+          clearPendingResyncSeq?: number;
+        },
         am: Record<string, unknown>,
       ) => {
         const finishedAt = nowIso();
         runLog = { ...runLog, ...lp, finishedAt };
         await db.updateSyncRunLog(runLog);
-        await db.upsertExternalSyncConnection({
-          ...rec,
-          ...cp,
+        await db.updateExternalSyncConnectionOutcome(kb.id, rec.id, {
+          expectedEncryptedConfig,
           lastSyncAt: finishedAt,
-          updatedAt: finishedAt,
+          ...outcome,
         });
         await this.audit(
           a,
@@ -598,6 +1743,11 @@ export class SyncService {
         );
       };
       let compileJob: S.CompileJob | null = null;
+      let syncCompleted = false;
+      let markedNeedsCompile = Boolean(rec.needsCompile);
+      let fetchedTruncated: boolean;
+      let hasReadySources: boolean;
+      let syncDetail: string;
       try {
         const write: SyncBatchWriter = async ({ added, updated }) => {
           for (const item of added)
@@ -606,7 +1756,7 @@ export class SyncService {
             await this.upsertItem(kb.id, rec, item, "updated", cnt);
         };
         const fetched = await plugin.fetchChanges(
-          this.dec(rec.encryptedConfig),
+          decCfg,
           rec.lastSyncCursor,
           syncMode,
           write,
@@ -614,41 +1764,180 @@ export class SyncService {
         cnt.itemsSkipped += fetched.skipped;
         await write(fetched);
         if (rec.syncDeletions && !fetched.truncated) {
+          const deletedIds = new Set<string>();
+          const deleteOwnedSource = async (src: S.DataSource) => {
+            if (deletedIds.has(src.id)) return;
+            const deleted = await db.deleteSyncedDataSourceAtomic(
+              kb.id,
+              src.id,
+              {
+                connectionId: rec.id,
+                markNeedsCompile: rec.autoCompile,
+              },
+            );
+            if (deleted) {
+              deletedIds.add(src.id);
+              await sm.deleteSourceDocument(
+                kb.id,
+                src.id,
+                sourceDocKeyFromMetadata(src.metadata),
+                typeof src.metadata.rawObjectKey === "string"
+                  ? src.metadata.rawObjectKey
+                  : undefined,
+              );
+              cnt.itemsDeleted += 1;
+            }
+          };
           for (const uri of fetched.deleted) {
-            const ex = await db.findDataSourceByExternalUri(kb.id, uri);
-            if (ex?.config.externalConnectionId !== rec.id) continue;
-            await db.deleteDataSource(kb.id, ex.id);
-            await sm.deleteSourceDocument(kb.id, ex.id);
-            cnt.itemsDeleted += 1;
+            const legacy = fetched.deletedLegacyUris?.[uri] ?? [];
+            const ex = await db.findDataSourceByExternalUris(
+              kb.id,
+              [uri, ...legacy],
+              rec.id,
+            );
+            if (!ex || ex.config.externalConnectionId !== rec.id) continue;
+            await deleteOwnedSource(ex);
           }
+          if (fetched.presentExternalUris !== undefined) {
+            const presentExact = new Set(
+              fetched.presentExternalUris.map((u) => u.trim()).filter(Boolean),
+            );
+            const presentGitNorm = new Set(
+              [...presentExact]
+                .map(normalizeGitPrefixUri)
+                .filter((u): u is string => u !== null),
+            );
+            const matchesPresent = (candidate: string) => {
+              if (presentExact.has(candidate)) return true;
+              const norm = normalizeGitPrefixUri(candidate);
+              return norm !== null && presentGitNorm.has(norm);
+            };
+            const ownedSources = (await db.listDataSources(kb.id)).filter(
+              (s) => s.config.externalConnectionId === rec.id,
+            );
+            for (const src of ownedSources) {
+              if (deletedIds.has(src.id)) continue;
+              const candidates = [
+                ...(typeof src.uri === "string" && src.uri.trim()
+                  ? [src.uri.trim()]
+                  : []),
+                ...(typeof src.metadata.externalUri === "string" &&
+                src.metadata.externalUri.trim()
+                  ? [src.metadata.externalUri.trim()]
+                  : []),
+                ...(Array.isArray(src.metadata.legacyExternalUris)
+                  ? src.metadata.legacyExternalUris
+                      .filter((u): u is string => typeof u === "string")
+                      .map((u) => u.trim())
+                      .filter(Boolean)
+                  : []),
+              ];
+              if (!candidates.some(matchesPresent)) {
+                await deleteOwnedSource(src);
+              }
+            }
+          }
+        }
+        const changed = cnt.itemsAdded + cnt.itemsUpdated + cnt.itemsDeleted;
+        fetchedTruncated = Boolean(fetched.truncated);
+        syncDetail = `+${cnt.itemsAdded}/~${cnt.itemsUpdated}/-${cnt.itemsDeleted}/=${cnt.itemsSkipped}`;
+        hasReadySources =
+          cnt.itemsAdded + cnt.itemsUpdated > 0 ||
+          (await db.listDataSources(kb.id)).some((s) => s.status === "ready");
+        if (rec.autoCompile && changed > 0) {
+          markedNeedsCompile = true;
+        }
+        if (
+          (!rec.autoCompile || (!fetchedTruncated && !hasReadySources)) &&
+          markedNeedsCompile
+        ) {
+          await db.setExternalSyncConnectionNeedsCompile(kb.id, rec.id, false);
+          markedNeedsCompile = false;
         }
         const driftIssueCount = (await claimsService.inspectKbClaims(kb.id))
           .issues.length;
-        const changed = cnt.itemsAdded + cnt.itemsUpdated + cnt.itemsDeleted;
-        if (
+        const [existingPages, compileJobs] =
+          rec.autoCompile && !fetched.truncated && hasReadySources
+            ? await Promise.all([
+                kbService.listPages(sp, kb.id),
+                kbService.listCompileJobs(sp, kb.id),
+              ])
+            : [[], []];
+        const latestJob = compileJobs[0];
+        const shouldCompile =
           rec.autoCompile &&
           !fetched.truncated &&
-          (changed > 0 || driftIssueCount > 0 || reconcile) &&
-          (cnt.itemsAdded + cnt.itemsUpdated > 0 ||
-            (await db.listDataSources(kb.id)).some((s) => s.status === "ready"))
-        ) {
-          const extra = {
-            ...(p.requestId ? { requestId: p.requestId } : {}),
-            ...(traceId ? { traceId } : {}),
-          };
-          const sp = workspaceSystemPrincipal(
-            kb.workspaceId,
-            p.actorName,
-            extra,
-          );
+          hasReadySources &&
+          (changed > 0 ||
+            markedNeedsCompile ||
+            driftIssueCount > 0 ||
+            wasTruncated ||
+            opts.compileMode === "full" ||
+            opts.compileMode === "init" ||
+            existingPages.length === 0 ||
+            latestJob?.status === "failed");
+        if (fetched.truncated) {
+          syncCompleted = true;
+          const truncAt = nowIso();
+          await updateProvOp((op) => ({
+            ...op,
+            syncRunId: runLog.id,
+            status: "partial",
+            stages: {
+              sync: {
+                status: "completed",
+                startedAt: op.stages.sync.startedAt ?? runLog.startedAt,
+                finishedAt: truncAt,
+                detail: syncDetail,
+                error: null,
+              },
+              compile: skippedStage(truncAt, "Skipped due to truncated sync"),
+              scenarios: skippedStage(truncAt, "Skipped due to truncated sync"),
+            },
+            errorMessage: null,
+            updatedAt: truncAt,
+            finishedAt: truncAt,
+          }));
+        } else if (shouldCompile) {
           const mode =
-            (await kbService.listPages(sp, kb.id)).length === 0
-              ? "full"
-              : "incremental";
+            opts.compileMode ??
+            (existingPages.length === 0 ? "full" : "incremental");
+          syncCompleted = true;
+          const syncDoneAt = nowIso();
+          await updateProvOp((op) => ({
+            ...op,
+            syncRunId: runLog.id,
+            stages: {
+              ...op.stages,
+              sync: {
+                status: "completed",
+                startedAt: op.stages.sync.startedAt ?? runLog.startedAt,
+                finishedAt: syncDoneAt,
+                detail: syncDetail,
+                error: null,
+              },
+            },
+            updatedAt: syncDoneAt,
+          }));
           compileJob = await kbService.triggerCompile(sp, kb.id, {
             mode,
             type: "compile",
+            clearNeedsCompileConnectionId: rec.id,
+            ...(rec.autoGenerateScenarios
+              ? { autoGenerateScenarios: true }
+              : {}),
+            ...(provOpId
+              ? {
+                  provisioningOperationId: provOpId,
+                  provisioningLink: {
+                    opId: provOpId,
+                    now: syncDoneAt,
+                    detail: `Compile queued (${mode})`,
+                  },
+                }
+              : {}),
           });
+          markedNeedsCompile = false;
         }
         if (changed && !fetched.truncated && !opts.deferPostSyncReview)
           await this.postSyncScenarioCheck(
@@ -661,37 +1950,218 @@ export class SyncService {
           driftIssueCount,
           compileJobId: compileJob?.id ?? null,
         };
+        const status = fetched.truncated ? "partial" : "success";
         const lastSyncSummary = {
           ...sum,
           ...pickDef({
             truncated: fetched.truncated,
             totalDiscovered: fetched.totalDiscovered,
           }),
+          ...(status === "partial" && markedNeedsCompile
+            ? {
+                failedPendingResyncSeq:
+                  claimedPendingSeq ?? rec.pendingResyncSeq ?? 0,
+              }
+            : {}),
         };
-        const status = fetched.truncated ? "partial" : "success";
         await finish(
           { status, ...sum, errorMessage: null },
           {
-            status: rec.status === "error" ? "active" : rec.status,
             lastSyncStatus: status,
-            lastSyncCursor: fetched.truncated
-              ? rec.lastSyncCursor
-              : fetched.nextCursor,
+            lastSyncCursor: fetched.truncated ? undefined : fetched.nextCursor,
+            updateCursor: !fetched.truncated,
+            clearNeedsReconcile: !fetched.truncated && status === "success",
             lastSyncSummary,
             errorMessage: null,
+            markError: false,
+            clearError: true,
+            ...(status === "success" && claimedPendingSeq !== undefined
+              ? { clearPendingResyncSeq: claimedPendingSeq }
+              : {}),
           },
           { trigger, syncMode, status, ...lastSyncSummary },
         );
-        return { syncRun: runLog, compileJob };
       } catch (error) {
-        const msg = errorMessage(error);
+        const mutatedBeforeError =
+          cnt.itemsAdded + cnt.itemsUpdated + cnt.itemsDeleted > 0;
+        const persistNeedsReconcile =
+          mutatedBeforeError ||
+          wasTruncated ||
+          Boolean(rec.needsReconcile) ||
+          rec.lastSyncSummary?.needsReconcile === true;
+        if (
+          rec.autoCompile &&
+          !compileJob &&
+          !markedNeedsCompile &&
+          mutatedBeforeError
+        ) {
+          await db
+            .setExternalSyncConnectionNeedsCompile(kb.id, rec.id, true)
+            .catch(() => undefined);
+        }
+        const msg = redactUrlSecrets(errorMessage(error));
+        const baseSummary = rec.lastSyncSummary ?? {
+          ...cnt,
+          driftIssueCount: 0,
+          compileJobId: compileJob?.id ?? null,
+        };
         await finish(
           { ...cnt, status: "failed", errorMessage: msg },
-          { status: "error", lastSyncStatus: "failed", errorMessage: msg },
+          {
+            lastSyncStatus: "failed",
+            updateCursor: false,
+            lastSyncSummary: {
+              ...baseSummary,
+              ...(persistNeedsReconcile ? { needsReconcile: true } : {}),
+              failedPendingResyncSeq:
+                claimedPendingSeq ?? rec.pendingResyncSeq ?? 0,
+            },
+            errorMessage: msg,
+            markError: true,
+            clearError: false,
+          },
           { status: "failed", error: msg },
         );
+        const failAt = nowIso();
+        await updateProvOp((op) => {
+          if (isTerminalProvisionStatus(op.status) || compileJob) return null;
+          return {
+            ...op,
+            syncRunId: op.syncRunId ?? runLog.id,
+            status: "failed",
+            stages: {
+              sync: syncCompleted
+                ? op.stages.sync
+                : {
+                    status: "failed",
+                    startedAt: op.stages.sync.startedAt ?? runLog.startedAt,
+                    finishedAt: failAt,
+                    detail: null,
+                    error: msg,
+                  },
+              compile: syncCompleted
+                ? {
+                    status: "failed",
+                    startedAt: op.stages.compile.startedAt ?? failAt,
+                    finishedAt: failAt,
+                    detail: null,
+                    error: msg,
+                  }
+                : skippedStage(failAt, "Skipped due to sync failure"),
+              scenarios: skippedStage(failAt, "Skipped due to failure"),
+            },
+            errorMessage: msg,
+            updatedAt: failAt,
+            finishedAt: failAt,
+          };
+        }).catch(() => undefined);
         throw error;
       }
+      if (provOpId && !fetchedTruncated && !compileJob) {
+        const syncDoneAt = nowIso();
+        const skipReason = !rec.autoCompile
+          ? "autoCompile disabled"
+          : !hasReadySources
+            ? "No ready sources to compile"
+            : "No source changes detected";
+        if (rec.autoGenerateScenarios) {
+          await updateProvOp((op) => ({
+            ...op,
+            syncRunId: runLog.id,
+            status: "generating_scenarios",
+            stages: {
+              sync: {
+                status: "completed",
+                startedAt: op.stages.sync.startedAt ?? runLog.startedAt,
+                finishedAt: syncDoneAt,
+                detail: syncDetail,
+                error: null,
+              },
+              compile: skippedStage(syncDoneAt, skipReason),
+              scenarios: runningStage(syncDoneAt),
+            },
+            updatedAt: syncDoneAt,
+          }));
+          try {
+            const rawSha = await sm.getCachedHeadSha(kb.id);
+            const headSha = rawSha && rawSha !== "empty" ? rawSha : "HEAD";
+            const scenRes = await autoGenerateScenariosForKb(
+              kbService,
+              sp,
+              kb,
+              headSha,
+            );
+            const scenDoneAt = nowIso();
+            await updateProvOp((op) => {
+              const outcome = resolveAutoScenarioOutcome(
+                scenRes,
+                op.stages.scenarios.startedAt ?? syncDoneAt,
+                scenDoneAt,
+              );
+              return {
+                ...op,
+                status: outcome.status,
+                evaluatedRevisionSha: scenRes.revisionSha || headSha,
+                generatedDomainCount: scenRes.generatedDomainCount,
+                generatedScenarioCount: scenRes.generatedScenarioCount,
+                proposalCount: scenRes.proposalCount,
+                stages: {
+                  ...op.stages,
+                  scenarios: outcome.stage,
+                },
+                errorMessage: outcome.errorMessage,
+                updatedAt: scenDoneAt,
+                finishedAt: scenDoneAt,
+              };
+            });
+          } catch (scenErr) {
+            const scenFailAt = nowIso();
+            const scenMsg = redactUrlSecrets(errorMessage(scenErr));
+            await updateProvOp((op) => ({
+              ...op,
+              status: "failed",
+              stages: {
+                ...op.stages,
+                scenarios: {
+                  status: "failed",
+                  startedAt: op.stages.scenarios.startedAt ?? syncDoneAt,
+                  finishedAt: scenFailAt,
+                  detail: null,
+                  error: scenMsg,
+                },
+              },
+              errorMessage: scenMsg,
+              updatedAt: scenFailAt,
+              finishedAt: scenFailAt,
+            })).catch(() => undefined);
+            throw scenErr;
+          }
+        } else {
+          await updateProvOp((op) => ({
+            ...op,
+            syncRunId: runLog.id,
+            status: "completed",
+            stages: {
+              sync: {
+                status: "completed",
+                startedAt: op.stages.sync.startedAt ?? runLog.startedAt,
+                finishedAt: syncDoneAt,
+                detail: syncDetail,
+                error: null,
+              },
+              compile: skippedStage(syncDoneAt, skipReason),
+              scenarios: skippedStage(
+                syncDoneAt,
+                "autoGenerateScenarios disabled",
+              ),
+            },
+            errorMessage: null,
+            updatedAt: syncDoneAt,
+            finishedAt: syncDoneAt,
+          }));
+        }
+      }
+      return { syncRun: runLog, compileJob };
     });
   }
   async handleWebhook(
@@ -703,7 +2173,9 @@ export class SyncService {
         status: 202;
         body: {
           accepted: true;
-          syncRun: S.SyncRunLog;
+          queuedFollowUp?: true;
+          operationId?: string;
+          syncRun: S.SyncRunLog | null;
           compileJob: S.CompileJob | null;
         };
       }
@@ -743,79 +2215,154 @@ export class SyncService {
       rec.workspaceId,
       `okf-kb/webhook/${rec.type}`,
     );
-    const { syncRun, compileJob } = await this.runSync(sp, rec.kbId, rec.id, {
+    const result = await this.runSync(sp, rec.kbId, rec.id, {
       syncMode: "incremental",
       trigger: "webhook",
     });
-    return { status: 202, body: { accepted: true, syncRun, compileJob } };
+    if (result.queuedFollowUp) {
+      return {
+        status: 202,
+        body: {
+          accepted: true,
+          queuedFollowUp: true,
+          ...(result.operationId ? { operationId: result.operationId } : {}),
+          syncRun: null,
+          compileJob: null,
+        },
+      };
+    }
+    return {
+      status: 202,
+      body: {
+        accepted: true,
+        syncRun: result.syncRun,
+        compileJob: result.compileJob,
+      },
+    };
   }
   async tickScheduledSyncs(now = new Date()): Promise<number> {
     let triggered = 0;
     const dueByKb = new Map<string, StoredSyncConnection[]>();
     for (const c of await this.d.db.listScheduledSyncConnections()) {
-      const due =
-        c.syncSchedule &&
-        !this.activeConnections.has(c.id) &&
-        isScheduleDue(c.syncSchedule, c.lastSyncAt, now);
-      if (!due) continue;
+      if (c.status === "paused" || this.activeConnections.has(c.id)) continue;
+      const lastSyncMs = c.lastSyncAt ? Date.parse(c.lastSyncAt) : Number.NaN;
+      const failedSeq =
+        typeof c.lastSyncSummary?.failedPendingResyncSeq === "number"
+          ? c.lastSyncSummary.failedPendingResyncSeq
+          : undefined;
+      const hasNewerPendingEvent =
+        c.pendingResync === true &&
+        (failedSeq === undefined || (c.pendingResyncSeq ?? 0) > failedSeq);
+      const inFailedCompileCooldown =
+        Boolean(c.needsCompile && c.autoCompile) &&
+        (c.status === "error" ||
+          c.lastSyncStatus === "failed" ||
+          c.lastSyncStatus === "partial") &&
+        !Number.isNaN(lastSyncMs) &&
+        now.getTime() - lastSyncMs < NEEDS_COMPILE_RETRY_COOLDOWN_MS;
+      if (inFailedCompileCooldown && !hasNewerPendingEvent) continue;
+      const dueBySchedule =
+        c.status === "active" &&
+        Boolean(c.syncSchedule) &&
+        isScheduleDue(c.syncSchedule!, c.lastSyncAt, now);
+      const dueByPending = Boolean(c.pendingResync);
+      const retryCooldownElapsed =
+        Number.isNaN(lastSyncMs) ||
+        now.getTime() - lastSyncMs >= NEEDS_COMPILE_RETRY_COOLDOWN_MS;
+      const dueByNeedsCompile =
+        Boolean(c.needsCompile) &&
+        c.autoCompile &&
+        ((c.status !== "error" &&
+          c.lastSyncStatus !== "failed" &&
+          c.lastSyncStatus !== "partial") ||
+          retryCooldownElapsed);
+      if (!dueBySchedule && !dueByPending && !dueByNeedsCompile) continue;
+      await this.d.db.reconcileAbandonedProvisioningOperations(
+        c.id,
+        this.staleBeforeIso(),
+      );
+      const activeOp = await this.d.db.findActiveProvisioningOperation(c.id);
+      if (activeOp) {
+        if (dueBySchedule && !c.pendingResync) {
+          await this.d.db.setExternalSyncConnectionPendingResync(
+            c.kbId,
+            c.id,
+            true,
+          );
+        }
+        continue;
+      }
       const list = dueByKb.get(c.kbId) ?? dueByKb.set(c.kbId, []).get(c.kbId)!;
       list.push(c);
     }
     for (const [kbId, conns] of dueByKb) {
-      const claimed: Array<{
-        conn: StoredSyncConnection;
-        release: () => Promise<void>;
-      }> = [];
+      const multiRepo = conns.length > 1;
+      let anyChanged = false;
+      let anyCompileJob = false;
+      const tasks: Array<Promise<void>> = [];
       for (const c of conns) {
-        const rel = await this.d.jobQueue.acquireNamedLock(
-          `okf:lock:sync:${c.id}`,
-          300_000,
-        );
-        if (!rel) continue;
-        this.activeConnections.add(c.id);
-        triggered += 1;
-        claimed.push({ conn: c, release: rel });
+        let resolveAcquired!: (ok: boolean) => void;
+        const acquiredPromise = new Promise<boolean>((r) => {
+          resolveAcquired = r;
+        });
+        const task = this.tryRunWithConnLock(c.id, async () => {
+          const latest = await this.d.db.getExternalSyncConnection(
+            c.kbId,
+            c.id,
+          );
+          if (!latest || latest.status === "paused") {
+            resolveAcquired(false);
+            return {
+              syncRun: null,
+              compileJob: null,
+              skippedPaused: true as const,
+            };
+          }
+          resolveAcquired(true);
+          const sp = workspaceSystemPrincipal(
+            latest.workspaceId,
+            "okf-kb/scheduler",
+          );
+          return this.runSync(sp, latest.kbId, latest.id, {
+            syncMode: latest.syncMode,
+            trigger: latest.syncSchedule ? "schedule" : "webhook",
+            deferPostSyncReview: multiRepo,
+            lockHeld: true,
+          });
+        })
+          .then((r) => {
+            if (!r.acquired) {
+              resolveAcquired(false);
+              return;
+            }
+            const { syncRun, compileJob, queuedFollowUp } = r.value;
+            if (queuedFollowUp || !syncRun) return;
+            if (
+              syncRun.status === "success" &&
+              syncRun.itemsAdded + syncRun.itemsUpdated + syncRun.itemsDeleted >
+                0
+            )
+              anyChanged = true;
+            if (compileJob) anyCompileJob = true;
+            if (syncRun.status === "success") {
+              void this.drainPendingResync(c.kbId, c.id);
+            }
+          })
+          .catch((e) => {
+            resolveAcquired(false);
+            this.d.logger.error("scheduled_sync_failed", {
+              connectionId: c.id,
+              kbId: c.kbId,
+              error: redactUrlSecrets(errorMessage(e)),
+            });
+          });
+        if (await acquiredPromise) {
+          triggered += 1;
+          tasks.push(task);
+        }
       }
-      if (!claimed.length) continue;
-      const multiRepo = claimed.length > 1;
-      void (async () => {
-        let anyChanged = false;
-        let anyCompileJob = false;
-        await Promise.all(
-          claimed.map(({ conn: c, release }) => {
-            const sp = workspaceSystemPrincipal(
-              c.workspaceId,
-              "okf-kb/scheduler",
-            );
-            return this.runSync(sp, c.kbId, c.id, {
-              syncMode: c.syncMode,
-              trigger: "schedule",
-              deferPostSyncReview: multiRepo,
-            })
-              .then(({ syncRun, compileJob }) => {
-                if (
-                  syncRun.status === "success" &&
-                  syncRun.itemsAdded +
-                    syncRun.itemsUpdated +
-                    syncRun.itemsDeleted >
-                    0
-                )
-                  anyChanged = true;
-                if (compileJob) anyCompileJob = true;
-              })
-              .catch((e) => {
-                this.d.logger.error("scheduled_sync_failed", {
-                  connectionId: c.id,
-                  kbId: c.kbId,
-                  error: errorMessage(e),
-                });
-              })
-              .finally(async () => {
-                this.activeConnections.delete(c.id);
-                await release();
-              });
-          }),
-        );
+      if (!tasks.length) continue;
+      void Promise.all(tasks).then(async () => {
         if (multiRepo && anyChanged) {
           const kb = await this.d.db.getKnowledgeBase(kbId);
           if (kb) {
@@ -826,12 +2373,12 @@ export class SyncService {
             ).catch((e) => {
               this.d.logger.warn("scheduled_post_sync_review_failed", {
                 kbId,
-                error: errorMessage(e),
+                error: redactUrlSecrets(errorMessage(e)),
               });
             });
           }
         }
-      })();
+      });
     }
     return triggered;
   }

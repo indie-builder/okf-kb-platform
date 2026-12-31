@@ -17,6 +17,7 @@ export type JsonGet = <T>(
 
 export interface ExternalSyncItem {
   externalUri: string;
+  legacyExternalUris?: string[];
   filename: string;
   title: string;
   content: string;
@@ -29,6 +30,8 @@ export interface ExternalFetchResult {
   added: ExternalSyncItem[];
   updated: ExternalSyncItem[];
   deleted: string[];
+  deletedLegacyUris?: Record<string, string[]>;
+  presentExternalUris?: string[];
   skipped: number;
   nextCursor: Obj | null;
   truncated?: boolean;
@@ -37,11 +40,18 @@ export interface ExternalFetchResult {
 export type SyncBatchWriter = (
   items: Pick<ExternalFetchResult, "added" | "updated">,
 ) => Promise<void>;
+export interface ConnectorSourceIdentity {
+  key: string;
+  defaultName: string;
+  defaultDescription?: string;
+}
 export interface ConnectorPlugin<TConfig extends Obj = Obj> {
   readonly manifest: S.ConnectorPluginManifest;
   validateConfig(raw: Obj): TConfig;
   validateDiscoveryConfig?(raw: Obj): TConfig;
   maskConfig(config: TConfig): S.SyncConnectionConfigSummary;
+  canonicalIdentity?(config: TConfig): ConnectorSourceIdentity;
+  canonicalIdentityFromRaw?(raw: Obj): ConnectorSourceIdentity | null;
   testConnection(config: TConfig): Promise<S.TestSyncConnectionResponse>;
   listResources(c: TConfig, parentId?: string): Promise<ResList>;
   fetchChanges(
@@ -106,8 +116,14 @@ export const parseFields = (t: string): S.ConnectorConfigField[] =>
     });
 export const safeDecodeUri = (s: string) =>
   tryOr(() => decodeURIComponent(s), s);
-export const tryParseHttpUrl = (s: string) =>
-  tryOr(() => new URL(s.includes("://") ? s : `https://${s}`), null);
+export const tryParseHttpUrl = (s: string) => {
+  const t = s.trim();
+  if (!/^https?:\/\/[^/\s]/iu.test(t)) return null;
+  const u = tryOr(() => new URL(t), null);
+  return u && (u.protocol === "http:" || u.protocol === "https:") && u.hostname
+    ? u
+    : null;
+};
 export function parseTreePath(segs: readonly string[]) {
   if (segs[0] !== "tree" || !segs[1]) return {};
   const sub = segs
@@ -129,10 +145,147 @@ export const normalizeExtensions = (e?: readonly string[]) =>
       .filter(Boolean)
       .map((x) => (x[0] === "." ? x : `.${x}`)),
   );
-export const normalizeBaseUrl = (raw: string | undefined, fb: string) => {
-  const v = (raw ?? "").trim() || fb;
-  return (v.includes("://") ? v : `https://${v}`).replace(/\/+$/u, "");
+const HTTP_URL_IN_TEXT_RE = /https?:\/\/[^\s<>"`]+/giu;
+const TRAILING_PUNCT_RE = /[.,;:!?]$/u;
+const CLOSE_TO_OPEN: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
 };
+const countChar = (s: string, ch: string) => {
+  let n = 0;
+  for (let i = 0; i < s.length; i += 1) if (s[i] === ch) n += 1;
+  return n;
+};
+export function redactUrlSecrets(raw: string): string {
+  return raw.replace(
+    HTTP_URL_IN_TEXT_RE,
+    (match, offset: number, source: string) => {
+      let end = match.length;
+      while (end > 0) {
+        const ch = match[end - 1]!;
+        if (TRAILING_PUNCT_RE.test(ch)) {
+          end -= 1;
+          continue;
+        }
+        const open = CLOSE_TO_OPEN[ch];
+        if (open) {
+          const slice = match.slice(0, end);
+          if (countChar(slice, ch) > countChar(slice, open)) {
+            end -= 1;
+            continue;
+          }
+        }
+        break;
+      }
+      if (offset > 0 && source[offset - 1] === "'") {
+        if (end > 0 && match[end - 1] === "'") {
+          end -= 1;
+        } else {
+          end = match.length;
+        }
+      }
+      const candidate = match.slice(0, end);
+      const rawTrailing = match.slice(end);
+      const trailing = /https?:\/\//iu.test(rawTrailing)
+        ? redactUrlSecrets(rawTrailing)
+        : rawTrailing;
+      const u = tryOr(() => new URL(candidate), null);
+      if (
+        u &&
+        (u.protocol === "http:" || u.protocol === "https:") &&
+        u.hostname
+      )
+        return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/u, "")}${trailing}`;
+      return `${candidate
+        .replace(/[?#].*$/u, "")
+        .replace(/^(https?:\/\/)[^/]*@/iu, "$1")}${trailing}`;
+    },
+  );
+}
+const GITLAB_DEFAULT_URL = "https://gitlab.com";
+export function normalizeGitLabApiBaseUrl(rawUrl?: string): string {
+  const base = assertHttpBaseUrl(rawUrl, GITLAB_DEFAULT_URL);
+  return `${base.replace(/\/api\/v4$/iu, "")}/api/v4`;
+}
+export function assertHttpBaseUrl(
+  rawUrl: string | undefined,
+  defaultUrl: string,
+): string {
+  const v = (rawUrl ?? "").trim() || defaultUrl.trim();
+  const parsed = tryOr(() => new URL(v), null);
+  const safe = redactUrlSecrets(v.replace(/[?#].*$/u, ""));
+  if (!parsed) deny(`Invalid URL "${safe}": must be a valid http(s) URL.`);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    deny(
+      `Invalid URL protocol "${parsed.protocol}": only http: and https: are allowed.`,
+    );
+  if (!/^https?:\/\/[^/\s]/iu.test(v) || !parsed.hostname)
+    deny(`Invalid URL "${safe}": must be a valid http(s) URL.`);
+  return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/u, "")}`;
+}
+export const normalizeCanonicalBaseUrl = assertHttpBaseUrl;
+export const normalizeBaseUrl = assertHttpBaseUrl;
+export function buildCanonicalIdentityKey(
+  connectorId: string,
+  label: string,
+  canonicalTuple: readonly unknown[],
+): string {
+  const safeLabel =
+    redactUrlSecrets(label)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._/@-]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, 64) || "source";
+  const hash16 = hashContent(JSON.stringify(canonicalTuple)).slice(0, 16);
+  return `${connectorId}:${safeLabel}#${hash16}`;
+}
+const SECRET_KEY_RE =
+  /^(?:has(?:token|appsecret|webhooksecret|secret|password|apikey|credential)|token|(?:access|refresh|auth|bearer|api|bot|private|session|id|csrf|webhook)[_-]?token|user[_-]?password|passwd|pwd)$|(?:secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential)/iu;
+const canonicalizeIdentityValue = (v: unknown): unknown => {
+  if (typeof v === "string") {
+    const s = redactUrlSecrets(v.trim());
+    if (!/^[a-z][a-z0-9+.-]*:\/\//iu.test(s)) return s;
+    const u = tryParseHttpUrl(s);
+    if (!u)
+      return s
+        .replace(/[?#].*$/u, "")
+        .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/iu, "$1")
+        .replace(/\/+$/u, "");
+    return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/u, "")}`;
+  }
+  if (Array.isArray(v)) return v.map(canonicalizeIdentityValue);
+  if (!isRecord(v)) return v;
+  return Object.fromEntries(
+    Object.keys(v)
+      .filter((k) => v[k] !== undefined && !SECRET_KEY_RE.test(k))
+      .sort()
+      .map((k) => [k, canonicalizeIdentityValue(v[k])]),
+  );
+};
+export function resolveConnectorSourceIdentity<TConfig extends Obj>(
+  plugin: ConnectorPlugin<TConfig>,
+  config: TConfig,
+): ConnectorSourceIdentity {
+  if (plugin.canonicalIdentity) return plugin.canonicalIdentity(config);
+  const masked = plugin.maskConfig(config);
+  const digest = hashContent(JSON.stringify(canonicalizeIdentityValue(masked)));
+  return {
+    key: `${plugin.manifest.id}:${digest}`,
+    defaultName: `${plugin.manifest.name} (${digest.slice(0, 8)})`,
+    defaultDescription: `Auto-synced from ${plugin.manifest.name}`,
+  };
+}
+export function resolveConnectorSourceIdentityFromRaw<TConfig extends Obj>(
+  plugin: ConnectorPlugin<TConfig>,
+  raw: Obj,
+): ConnectorSourceIdentity | null {
+  if (plugin.canonicalIdentityFromRaw)
+    return plugin.canonicalIdentityFromRaw(raw);
+  const validated = tryOr(() => plugin.validateConfig(raw), null);
+  return validated ? resolveConnectorSourceIdentity(plugin, validated) : null;
+}
 export function shouldIncludeFilePath(
   fp: string,
   pfxs: readonly string[],
@@ -188,7 +341,7 @@ const isBlockedIp = (ip: string) => {
 
 export async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
   const parsed = tryOr(() => new URL(rawUrl), null);
-  if (!parsed) deny(`Invalid outbound URL: ${rawUrl}`);
+  if (!parsed) deny(`Invalid outbound URL: ${redactUrlSecrets(rawUrl)}`);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
     deny(`Unsupported protocol "${parsed.protocol}" for outbound request.`);
   const env = (k: string) => process.env[k]?.trim().toLowerCase() ?? "";
@@ -200,7 +353,8 @@ export async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
     return parsed;
   const blk = (w: string) => deny(`Blocked outbound request to ${w}.`);
   const host = parsed.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
-  if (!host) deny(`Outbound URL is missing a hostname: ${rawUrl}`);
+  if (!host)
+    deny(`Outbound URL is missing a hostname: ${redactUrlSecrets(rawUrl)}`);
   if (/^(?:localhost|.*\.localhost|.*\.local)$/u.test(host))
     blk(`private/local hostname "${host}"`);
   if (isIP(host) !== 0) {
@@ -234,7 +388,7 @@ export async function safeFetch(
     const res = await fetch(cur.toString(), req);
     const loc = REDIRECTS.has(res.status) ? res.headers.get("location") : null;
     if (!loc) return res;
-    if (i === 5) deny(`Too many redirects fetching ${url}`);
+    if (i === 5) deny(`Too many redirects fetching ${redactUrlSecrets(url)}`);
     const next = await assertSafeOutboundUrl(new URL(loc, cur).toString());
     if (next.origin !== cur.origin) {
       headers = new Headers(headers);
@@ -268,7 +422,9 @@ async function fetchOk(u: string, i: RequestInit = {}, ms = 20_000) {
   const r = await safeFetch(u, i, ms);
   if (r.ok) return r;
   const d = (await r.text().catch(() => "")).slice(0, 240);
-  deny(`HTTP ${r.status} from ${u}${d ? `: ${d}` : ""}`);
+  deny(
+    `HTTP ${r.status} from ${redactUrlSecrets(u)}${d ? `: ${redactUrlSecrets(d)}` : ""}`,
+  );
 }
 export const fetchJson = async <T>(u: string, i?: RequestInit, ms?: number) => {
   const r = await fetchOk(u, i, ms);
@@ -323,6 +479,7 @@ export async function diffSync<C extends Keyed, P>(
     cur: (m: Record<string, P>) => Obj;
     del?: (k: string) => string;
     trunc?: boolean;
+    present?: boolean;
     write?: SyncBatchWriter;
   },
 ): Promise<ExternalFetchResult> {
@@ -337,14 +494,20 @@ export async function diffSync<C extends Keyed, P>(
     } else batch.push(c);
   }
   const res = await loadBatch(batch, prev, next, load, o.write);
+  const toUri = o.del ?? ((k: string) => k);
   const deleted = o.trunc
     ? []
     : Object.keys(prev)
         .filter((k) => !(k in next))
-        .map(o.del ?? ((k) => k));
+        .map(toUri);
+  const presentExternalUris =
+    o.present && !o.trunc
+      ? [...new Set(cands.map((c) => toUri(c[0])))]
+      : undefined;
   return {
     ...res,
     deleted,
+    ...(presentExternalUris !== undefined ? { presentExternalUris } : {}),
     skipped: pre + res.skipped,
     nextCursor: o.cur(next),
     truncated: Boolean(o.trunc),
@@ -362,6 +525,7 @@ type TreeRes = { items: Dict[]; truncated?: boolean; shaKey: "sha" | "id" };
 type SyncCtx = {
   headSha: string;
   uriBase: string;
+  legacyUriBases?: string[];
   metaBase: Obj;
   compare: (p: string) => Promise<Diff[] | null>;
   tree: () => Promise<TreeRes>;
@@ -377,6 +541,7 @@ type GitSpec<T extends GitBase> = {
   has: (r: Obj) => boolean;
   parse: (r: Obj) => T;
   mask: (c: T) => Obj;
+  canonicalIdentity?: (c: T) => ConnectorSourceIdentity;
   hdrs: (t?: string) => Hdrs;
   repo: (c: T, api: string) => string;
   test: (c: T, d: Obj) => [string, Obj];
@@ -401,8 +566,8 @@ export function createGitPlugin<T extends GitBase>(
   keys.push(...(gh ? ["owner", "repo"] : ["projectId"]));
   const ok = (m: string, d: Obj) => ({ ok: true, message: m, details: d });
   const conn = (c: T) => {
-    const n = normalizeBaseUrl(c.baseUrl, def);
-    const api = !gh && !n.endsWith("/api/v4") ? `${n}/api/v4` : n;
+    const n = assertHttpBaseUrl(c.baseUrl, def);
+    const api = gh ? n : normalizeGitLabApiBaseUrl(c.baseUrl);
     const h = s.hdrs(c.token);
     const get: JsonGet = <R>(u: string) => fetchJson<R>(u, { headers: h });
     return { api, n, h, get, base: s.has(c) ? s.repo(c, api) : "" };
@@ -417,6 +582,8 @@ export function createGitPlugin<T extends GitBase>(
         if (t) out[k] = t;
         else delete out[k];
       }
+    if (out.repoUrl !== undefined && typeof out.repoUrl !== "string")
+      deny("Invalid repoUrl: expected a URL string.");
     if (typeof out.repoUrl === "string") {
       const p = s.url(out, out.repoUrl);
       if (!out.branch && p.branch) out.branch = p.branch;
@@ -432,7 +599,7 @@ export function createGitPlugin<T extends GitBase>(
     const p = s.parse(raw);
     return {
       ...p,
-      baseUrl: normalizeBaseUrl(p.baseUrl, def),
+      baseUrl: assertHttpBaseUrl(p.baseUrl, def),
       ...(p.branch?.trim() ? { branch: p.branch.trim() } : {}),
     };
   };
@@ -455,22 +622,49 @@ export function createGitPlugin<T extends GitBase>(
     validateDiscoveryConfig(raw) {
       const n = norm(raw);
       if (s.has(n)) return parse(n);
+      if (n.baseUrl !== undefined && typeof n.baseUrl !== "string")
+        deny("Invalid baseUrl: expected a URL string.");
+      const baseUrl = assertHttpBaseUrl(
+        typeof n.baseUrl === "string" ? n.baseUrl : undefined,
+        def,
+      );
       const token = str(n.token).trim() || deny(s.authErr);
-      const baseUrl = normalizeBaseUrl(str(n.baseUrl), def);
       const empty = gh ? { owner: "", repo: "" } : { projectId: "" };
       return { ...n, ...empty, baseUrl, token } as unknown as T;
     },
-    maskConfig: (c) =>
-      omitEmpty({
-        baseUrl: normalizeBaseUrl(c.baseUrl, def),
-        ...s.mask(c),
+    maskConfig: (c) => {
+      const extra = s.mask(c);
+      const extraRepoUrl =
+        typeof extra.repoUrl === "string"
+          ? redactUrlSecrets(extra.repoUrl)
+          : undefined;
+      return omitEmpty({
+        baseUrl: tryOr(
+          () => assertHttpBaseUrl(c.baseUrl, def),
+          redactUrlSecrets(str(c.baseUrl).trim() || def),
+        ),
+        ...extra,
+        ...(extraRepoUrl !== undefined ? { repoUrl: extraRepoUrl } : {}),
         branch: c.branch,
         pathPrefixes: c.pathPrefixes,
         includeExtensions: c.includeExtensions,
         hasToken: !!c.token?.trim(),
         hasAppSecret: false,
         hasWebhookSecret: !!c.webhookSecret?.trim(),
-      }) as S.SyncConnectionConfigSummary,
+      }) as S.SyncConnectionConfigSummary;
+    },
+    ...(s.canonicalIdentity
+      ? {
+          canonicalIdentity: s.canonicalIdentity,
+          canonicalIdentityFromRaw(raw: Obj) {
+            const cleaned: Obj = { ...raw };
+            delete cleaned.token;
+            delete cleaned.webhookSecret;
+            const cfg = tryOr(() => parse(norm(cleaned)), null);
+            return cfg ? s.canonicalIdentity!(cfg) : null;
+          },
+        }
+      : {}),
     async testConnection(c) {
       const { api, n: baseUrl, get, base } = conn(c);
       if (base) {
@@ -526,6 +720,13 @@ export function createGitPlugin<T extends GitBase>(
           if (typeof v === "string") prev[k] = v;
       const inc = mode === "incremental";
       const uri = (f: string) => `${p.uriBase}@${br}/${strip(f)}`;
+      const legacyBases = [
+        ...new Set(
+          (p.legacyUriBases ?? []).filter((b) => b && b !== p.uriBase),
+        ),
+      ];
+      const legacyUris = (f: string) =>
+        legacyBases.map((b) => `${b}@${br}/${strip(f)}`);
       const mkCur = (files: Hdrs) => ({ commitSha: sha, branch: br, files });
       const prevKeys = Object.keys(prev);
       if (inc && prevSha === sha && prevBr === br)
@@ -539,8 +740,10 @@ export function createGitPlugin<T extends GitBase>(
       const load = async ([key, fSha]: readonly [string, string]) => {
         const content = await p.read(key);
         const contentHash = hashContent(content);
+        const legacy = legacyUris(key);
         const item: ExternalSyncItem = {
           externalUri: uri(key),
+          ...(legacy.length ? { legacyExternalUris: legacy } : {}),
           filename: path.posix.basename(key),
           title: key,
           content,
@@ -565,11 +768,15 @@ export function createGitPlugin<T extends GitBase>(
         const next = { ...prev };
         const seen = new Set<string>();
         const deleted: string[] = [];
+        const deletedLegacyUris: Record<string, string[]> = {};
         const batch: Array<[string, string]> = [];
         const drop = (k: string) => {
           if (k in next) {
             delete next[k];
-            deleted.push(uri(k));
+            const primary = uri(k);
+            deleted.push(primary);
+            const legacy = legacyUris(k);
+            if (legacy.length) deletedLegacyUris[primary] = legacy;
           }
           seen.add(k);
         };
@@ -590,6 +797,9 @@ export function createGitPlugin<T extends GitBase>(
         return {
           ...res,
           deleted,
+          ...(Object.keys(deletedLegacyUris).length
+            ? { deletedLegacyUris }
+            : {}),
           skipped,
           nextCursor: mkCur(next),
           truncated: false,
@@ -604,12 +814,28 @@ export function createGitPlugin<T extends GitBase>(
       const cands: Array<[string, string]> = tr.items
         .filter(okF)
         .map((e) => [strip(e.path!), e[tr.shaKey] ?? ""]);
-      return diffSync(cands, prev, ([, a], b) => inc && !!a && b === a, load, {
-        cur: mkCur,
-        del: uri,
-        trunc: tr.truncated,
-        write,
-      });
+      const out = await diffSync(
+        cands,
+        prev,
+        ([, a], b) => inc && !!a && b === a,
+        load,
+        {
+          cur: mkCur,
+          del: uri,
+          trunc: tr.truncated,
+          present: !tr.truncated && (!inc || !prevKeys.length),
+          write,
+        },
+      );
+      if (legacyBases.length && out.deleted.length) {
+        const deletedLegacyUris: Record<string, string[]> = {};
+        for (const delUri of out.deleted) {
+          const suffix = delUri.slice(p.uriBase.length);
+          deletedLegacyUris[delUri] = legacyBases.map((b) => `${b}${suffix}`);
+        }
+        return { ...out, deletedLegacyUris };
+      }
+      return out;
     },
   };
 }

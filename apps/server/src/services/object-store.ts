@@ -39,13 +39,56 @@ const normKey = (k: string) => {
     throw new Error(`Invalid object store key: ${k}`);
   return c;
 };
+const MISSING_OBJECT_CODES = new Set([
+  "ENOENT",
+  "NoSuchKey",
+  "NotFound",
+  "404",
+]);
+
+export function isMissingObjectError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const rec = err as Record<string, unknown>;
+  if (typeof rec.code === "string" && MISSING_OBJECT_CODES.has(rec.code))
+    return true;
+  if (typeof rec.name === "string" && MISSING_OBJECT_CODES.has(rec.name))
+    return true;
+  if (rec.statusCode === 404 || rec.status === 404) return true;
+  const meta = rec.$metadata;
+  if (
+    typeof meta === "object" &&
+    meta !== null &&
+    (meta as Record<string, unknown>).httpStatusCode === 404
+  )
+    return true;
+  return (
+    rec.cause !== undefined &&
+    rec.cause !== err &&
+    isMissingObjectError(rec.cause)
+  );
+}
+
 type RFile = {
   exists(): Promise<boolean>;
   text(): Promise<string>;
   bytes(): Promise<Uint8Array>;
 };
-const rText = async (f: RFile) => ((await f.exists()) ? f.text() : null);
-const rBytes = async (f: RFile) => ((await f.exists()) ? f.bytes() : null);
+const rText = async (f: RFile): Promise<string | null> => {
+  try {
+    return (await f.exists()) ? await f.text() : null;
+  } catch (err) {
+    if (isMissingObjectError(err)) return null;
+    throw err;
+  }
+};
+const rBytes = async (f: RFile): Promise<Uint8Array | null> => {
+  try {
+    return (await f.exists()) ? await f.bytes() : null;
+  } catch (err) {
+    if (isMissingObjectError(err)) return null;
+    throw err;
+  }
+};
 const opt = <T extends object>(o: T) =>
   Object.fromEntries(
     Object.entries(o).filter(([, v]) => Boolean(v)),

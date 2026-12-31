@@ -1,6 +1,6 @@
 import type * as S from "@okf-kb/shared";
 import { FeishuSyncConfigSchema } from "@okf-kb/shared";
-import { badGateway } from "../../services/errors.js";
+import { badGateway, badRequest } from "../../services/errors.js";
 import * as P from "./plugin.js";
 
 type Style = Partial<
@@ -60,6 +60,11 @@ const SIMPLE: Record<number, [BodyKey, string]> = {
 };
 const isDoc = (t?: string) =>
   ["docx", "doc"].includes((t ?? "docx").toLowerCase());
+const normalizeTokenList = (list?: readonly string[]) => {
+  if (!list) return undefined;
+  const out = [...new Set(list.map((x) => x.trim()).filter(Boolean))];
+  return out.length ? out : undefined;
+};
 const wikiUrl = (sid: string, q: string) =>
   `/open-apis/wiki/v2/spaces/${enc(sid)}/nodes?${q}`;
 const driveUrl = (q: string) => `/open-apis/drive/v1/files?${q}`;
@@ -257,14 +262,21 @@ async function runFeishuSync(
   mode: S.SyncMode,
   write?: P.SyncBatchWriter,
 ): Promise<P.ExternalFetchResult> {
+  const spaceId = c.spaceId?.trim() || undefined;
+  const folderToken = c.folderToken?.trim() || undefined;
+  const ids = normalizeTokenList(c.documentIds) ?? [];
+  if (!spaceId && !folderToken && !ids.length)
+    throw badRequest(
+      "Feishu/Lark sync requires at least one scope: spaceId, folderToken, or documentIds.",
+    );
   const get = await createFeishuClient(
-    P.normalizeBaseUrl(c.baseUrl, defBase),
+    P.assertHttpBaseUrl(c.baseUrl, defBase),
     c,
   );
   type Cand = [string, string, string, string, P.Obj];
   const cands: Cand[] = [];
   const seen = new Set<string>();
-  const selected = new Set(c.wikiNodeTokens);
+  const selected = new Set(normalizeTokenList(c.wikiNodeTokens));
   const walkWiki = async (
     sid: string,
     parent?: string,
@@ -344,9 +356,8 @@ async function runFeishuSync(
     ).trim();
     return raw ? `${raw}\n` : `# ${fb}\n`;
   };
-  if (c.spaceId) await walkWiki(c.spaceId);
-  if (c.folderToken) await walkDrive(c.folderToken, c.folderToken);
-  const ids = (c.documentIds ?? []).map((id) => id.trim()).filter(Boolean);
+  if (spaceId) await walkWiki(spaceId);
+  if (folderToken) await walkDrive(folderToken, folderToken);
   const loadId = async (docId: string): Promise<Cand> => {
     const res = await get<{ document?: P.Obj }>(docxUrl(docId)).catch(
       () => null,
@@ -391,6 +402,7 @@ async function runFeishuSync(
   const skip = (cnd: Cand, p: Prev) => inc && !!cnd[3] && p.editTime === cnd[3];
   return P.diffSync(cands, prevMap, skip, load, {
     cur: (items) => ({ items }),
+    present: true,
     write,
   });
 }
@@ -406,8 +418,61 @@ function createFeishuPlugin(
   const def = lark ? "https://open.larksuite.com" : "https://open.feishu.cn";
   const name = lark ? "Lark" : "Feishu (飞书)";
   const client = (c: S.FeishuSyncConfig) =>
-    createFeishuClient(P.normalizeBaseUrl(c.baseUrl, def), c);
+    createFeishuClient(P.assertHttpBaseUrl(c.baseUrl, def), c);
   const ok = (m: string, d: P.Obj) => ({ ok: true, message: m, details: d });
+  const parseScope = (raw: P.Obj): S.FeishuSyncConfig => {
+    const cleaned: P.Obj = { ...raw };
+    for (const k of ["baseUrl", "spaceId", "folderToken"])
+      if (typeof cleaned[k] === "string") {
+        const t = cleaned[k].trim();
+        if (t) cleaned[k] = t;
+        else delete cleaned[k];
+      }
+    for (const k of ["wikiNodeTokens", "documentIds"])
+      if (
+        Array.isArray(cleaned[k]) &&
+        cleaned[k].every((x): x is string => typeof x === "string")
+      ) {
+        const norm = normalizeTokenList(cleaned[k]);
+        if (norm) cleaned[k] = norm;
+        else delete cleaned[k];
+      }
+    const p = FeishuSyncConfigSchema.parse(cleaned);
+    if (p.wikiNodeTokens?.length && !p.spaceId)
+      fail("Wiki node selection requires a space ID.");
+    return { ...p, baseUrl: P.assertHttpBaseUrl(p.baseUrl, def) };
+  };
+  const validate = (raw: P.Obj): S.FeishuSyncConfig => {
+    const p = parseScope(raw);
+    if (!p.accessToken?.trim() && !(p.appId?.trim() && p.appSecret?.trim()))
+      fail(`${name} requires either accessToken or both appId and appSecret.`);
+    return p;
+  };
+  const toIdentity = (c: S.FeishuSyncConfig): P.ConnectorSourceIdentity => {
+    const baseUrl = P.normalizeCanonicalBaseUrl(c.baseUrl, def);
+    const label = lark ? "Lark" : "Feishu";
+    const spaceId = c.spaceId?.trim() || null;
+    const wikiNodeTokens = [
+      ...(normalizeTokenList(c.wikiNodeTokens) ?? []),
+    ].sort();
+    const folderToken = c.folderToken?.trim() || null;
+    const documentIds = [...(normalizeTokenList(c.documentIds) ?? [])].sort();
+    const target = spaceId || folderToken || documentIds[0] || "";
+    return {
+      key: P.buildCanonicalIdentityKey(v, target || "all", [
+        v,
+        baseUrl,
+        spaceId,
+        wikiNodeTokens,
+        folderToken,
+        documentIds,
+      ]),
+      defaultName: target ? `${label} ${target}` : label,
+      defaultDescription: target
+        ? `Auto-synced from ${label} ${target}`
+        : `Auto-synced from ${label}`,
+    };
+  };
   return {
     manifest: {
       id: v,
@@ -431,19 +496,21 @@ folderToken|Drive Folder Token|text|scope|fldcn...|||
 documentIds|Specific Document IDs|string-list|scope|doxcn1..., doxcn2...|||
 baseUrl|Open API Base URL|url|advanced|${def}||${def}|`),
     },
-    validateConfig(raw) {
-      const p = FeishuSyncConfigSchema.parse(raw);
-      if (p.wikiNodeTokens?.length && !p.spaceId)
-        throw new Error("Wiki node selection requires a space ID.");
-      if (!p.accessToken?.trim() && !(p.appId?.trim() && p.appSecret?.trim()))
+    validateConfig: (raw) => {
+      const p = validate(raw);
+      if (!p.spaceId && !p.folderToken && !p.documentIds?.length)
         fail(
-          `${name} requires either accessToken or both appId and appSecret.`,
+          `${name} requires at least one sync scope: spaceId, folderToken, or documentIds.`,
         );
-      return { ...p, baseUrl: P.normalizeBaseUrl(p.baseUrl, def) };
+      return p;
     },
+    validateDiscoveryConfig: validate,
     maskConfig: (c) => {
       const { appId, spaceId, wikiNodeTokens, folderToken, documentIds } = c;
-      const baseUrl = P.normalizeBaseUrl(c.baseUrl, def);
+      const baseUrl = P.tryOr(
+        () => P.assertHttpBaseUrl(c.baseUrl, def),
+        P.redactUrlSecrets(P.str(c.baseUrl).trim() || def),
+      );
       return {
         ...P.omitEmpty({
           baseUrl,
@@ -456,6 +523,15 @@ baseUrl|Open API Base URL|url|advanced|${def}||${def}|`),
         hasToken: !!c.accessToken?.trim(),
         hasAppSecret: !!c.appSecret?.trim(),
       };
+    },
+    canonicalIdentity: toIdentity,
+    canonicalIdentityFromRaw(raw) {
+      const cleaned: P.Obj = { ...raw };
+      delete cleaned.appId;
+      delete cleaned.appSecret;
+      delete cleaned.accessToken;
+      const scope = P.tryOr(() => parseScope(cleaned), null);
+      return scope ? toIdentity(scope) : null;
     },
     async testConnection(c) {
       const get = await client(c);

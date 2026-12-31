@@ -120,6 +120,7 @@ const NO_SUB = [
   "/ledgers",
   "/scenarios/audits",
   "/benchmarks",
+  "/sync/operations",
 ];
 const cacheable = (p: S) =>
   !NO_PRE.some((x) => p.startsWith(x)) && !NO_SUB.some((x) => p.includes(x));
@@ -981,6 +982,20 @@ export const listSyncLogs = (c: C, k: S, id: S, o: Pg = {}) =>
     c,
     kbP(k, `/sync-connections/${e(id)}/logs${qs(o)}`),
     "logs",
+  );
+export const listProvisioningOperations = (
+  c: C,
+  wsId: S,
+  opts: Pg & { kbId?: S; connectionId?: S } = {},
+) =>
+  get<T.ProvisioningOperationListResponse>(
+    c,
+    wsP(wsId, `/sync/operations${qs(opts)}`),
+  );
+export const getProvisioningOperation = (c: C, wsId: S, opId: S) =>
+  get<T.ProvisioningOperationResponse>(
+    c,
+    wsP(wsId, `/sync/operations/${e(opId)}`),
   );
 
 export async function listKbFaqs(

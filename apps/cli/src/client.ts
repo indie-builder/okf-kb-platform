@@ -145,9 +145,22 @@ export class OkfKbClient {
     ...(this.tok ? { Authorization: `Bearer ${this.tok}` } : {}),
     ...extra,
   });
-  private async fetchRaw(ep: string, init: RequestInit = {}, connOnly = false) {
+  private async fetchRaw(
+    ep: string,
+    init: RequestInit = {},
+    connOnly = false,
+    timeoutMs?: number,
+  ) {
     const u = `${this.url}${ep}`;
-    const ms = this.ms ?? getTimeout();
+    const baseMs = this.ms ?? getTimeout();
+    const ms =
+      timeoutMs !== undefined && baseMs !== undefined
+        ? Math.min(timeoutMs, baseMs)
+        : (timeoutMs ?? baseMs);
+    if (ms !== undefined && ms <= 0)
+      throw new CliError(`Request to ${u} timed out after ${ms}ms`, 1, {
+        code: "TIMEOUT",
+      });
     let tmr: ReturnType<typeof setTimeout> | undefined;
     let tSig: AbortSignal | undefined;
     if (ms !== undefined) {
@@ -181,12 +194,19 @@ export class OkfKbClient {
         e instanceof Error &&
         (e.name === "TimeoutError" || e.name === "AbortError")
       )
-        throw new CliError(`Request to ${u} timed out after ${ms}ms`);
+        throw new CliError(`Request to ${u} timed out after ${ms}ms`, 1, {
+          code: "TIMEOUT",
+        });
       throw new CliError(`Failed to connect to ${u}: ${errMsg(e)}`);
     }
   }
-  private async okRaw(ep: string, init: RequestInit = {}, connOnly = false) {
-    const res = await this.fetchRaw(ep, init, connOnly);
+  private async okRaw(
+    ep: string,
+    init: RequestInit = {},
+    connOnly = false,
+    timeoutMs?: number,
+  ) {
+    const res = await this.fetchRaw(ep, init, connOnly, timeoutMs);
     if (!res.ok) {
       const info = parseErr(
         await res.text(),
@@ -201,23 +221,33 @@ export class OkfKbClient {
   async req<T>(
     method: string,
     ep: string,
-    opts: { schema?: z.ZodType<T>; body?: unknown; query?: object } = {},
+    opts: {
+      schema?: z.ZodType<T>;
+      body?: unknown;
+      query?: object;
+      timeoutMs?: number;
+    } = {},
   ): Promise<T> {
     const path = `${ep}${qs(opts.query)}`;
     const body = opts.body;
     const isF = body instanceof FormData;
-    const res = await this.okRaw(path, {
-      method,
-      headers: this.hdrs({
-        Accept: "application/json",
-        ...(!isF && body !== undefined
-          ? { "Content-Type": "application/json" }
+    const res = await this.okRaw(
+      path,
+      {
+        method,
+        headers: this.hdrs({
+          Accept: "application/json",
+          ...(!isF && body !== undefined
+            ? { "Content-Type": "application/json" }
+            : {}),
+        }),
+        ...(body !== undefined
+          ? { body: isF ? body : JSON.stringify(body) }
           : {}),
-      }),
-      ...(body !== undefined
-        ? { body: isF ? body : JSON.stringify(body) }
-        : {}),
-    });
+      },
+      false,
+      opts.timeoutMs,
+    );
     const raw: unknown = await res.json();
     if (!opts.schema) return raw as T;
     const r = opts.schema.safeParse(raw);
@@ -227,12 +257,20 @@ export class OkfKbClient {
       );
     return r.data;
   }
-  g = <T>(ep: string, schema?: z.ZodType<T>, query?: object) =>
-    this.req<T>("GET", ep, { schema, query });
-  p = <T>(ep: string, schema?: z.ZodType<T>, body?: unknown) =>
-    this.req<T>("POST", ep, { schema, body });
-  d = (ep: string, query?: object) =>
-    this.req<{ deleted: boolean }>("DELETE", ep, { query });
+  g = <T>(
+    ep: string,
+    schema?: z.ZodType<T>,
+    query?: object,
+    opts?: { timeoutMs?: number },
+  ) => this.req<T>("GET", ep, { schema, query, ...opts });
+  p = <T>(
+    ep: string,
+    schema?: z.ZodType<T>,
+    body?: unknown,
+    opts?: { timeoutMs?: number },
+  ) => this.req<T>("POST", ep, { schema, body, ...opts });
+  d = (ep: string, query?: object, opts?: { timeoutMs?: number }) =>
+    this.req<{ deleted: boolean }>("DELETE", ep, { query, ...opts });
   u = async <K extends string, T>(
     m: string,
     ep: string,
@@ -240,12 +278,15 @@ export class OkfKbClient {
     sc: z.ZodType<T>,
     body?: unknown,
     query?: object,
+    opts?: { timeoutMs?: number },
   ) =>
     (
-      (await this.req(m, ep, { schema: wrap(k, sc), body, query })) as Record<
-        K,
-        T
-      >
+      (await this.req(m, ep, {
+        schema: wrap(k, sc),
+        body,
+        query,
+        ...opts,
+      })) as Record<K, T>
     )[k];
   async all<K extends string, T>(
     ep: string,

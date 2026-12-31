@@ -18,6 +18,7 @@ import { buildPaginationMeta } from "../../lib/pagination.js";
 import { runGit, SubprocessError } from "../../lib/subprocess.js";
 import { notFound } from "../errors.js";
 import type { KbService } from "../kb-service.js";
+import { readSourceDocumentWithRetry } from "../storage-manager.js";
 import * as u from "./text-utils.js";
 import type { AuthActor } from "./types.js";
 
@@ -224,16 +225,21 @@ async function buildRepoReader(
   const repos: ResolvedGitRepo[] = [];
   for (const src of sources) {
     if (src.status !== "ready" || src.type !== "git") continue;
-    const rawRoot =
+    const resolved =
       typeof src.metadata.repoRoot === "string"
-        ? src.metadata.repoRoot
-        : (await s.storageManager.readSourceDocument(kb.id, src.id))?.repoRoot;
+        ? null
+        : await readSourceDocumentWithRetry(s.db, s.storageManager, kb.id, src);
+    const effective = resolved?.source ?? src;
+    const rawRoot =
+      typeof effective.metadata.repoRoot === "string"
+        ? effective.metadata.repoRoot
+        : resolved?.document.repoRoot;
     const root = rawRoot ? await realpath(rawRoot).catch(() => null) : null;
     if (!root) continue;
     repos.push({
-      sourceId: src.id,
+      sourceId: effective.id,
       root,
-      hints: buildRepoHints(src, root),
+      hints: buildRepoHints(effective, root),
     });
   }
 

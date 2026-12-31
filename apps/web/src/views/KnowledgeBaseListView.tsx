@@ -51,7 +51,85 @@ type ModeFilter = "all" | T.KnowledgeBaseMode;
 type ViewMode = "list" | "grid";
 
 const VIEW_KEY = "okf_kb_list_view_mode_v1";
+const PROVISION_CLI_CMD =
+  "okfkb sync provision github --repo-url <repo> --wait";
 const ACTIVE = new Set("pending planning generating finalizing".split(" "));
+const ACTIVE_PROVISION = new Set<T.ProvisionRunStatus>([
+  "queued",
+  "syncing",
+  "compiling",
+  "generating_scenarios",
+]);
+const ACTIVE_POLL_MS = 5000;
+const IDLE_POLL_MS = 15000;
+const FOCUS_REFRESH_THROTTLE_MS = 2000;
+const CONNECTOR_LABELS: Record<string, string> = {
+  github: "GitHub",
+  gitlab: "GitLab",
+  feishu: "飞书",
+  lark: "Lark",
+};
+const PROVISION_STATUS_META: Record<
+  T.ProvisionRunStatus,
+  { label: string; className: string; active?: boolean }
+> = {
+  queued: {
+    label: "排队中",
+    className: "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]",
+    active: true,
+  },
+  syncing: {
+    label: "同步中",
+    className: "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]",
+    active: true,
+  },
+  compiling: {
+    label: "编译中",
+    className: "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]",
+    active: true,
+  },
+  generating_scenarios: {
+    label: "生成场景中",
+    className: "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]",
+    active: true,
+  },
+  completed: {
+    label: "已完成",
+    className: "border-[#A7F3C4] bg-[#ECFDF3] text-[#007A33]",
+  },
+  partial: {
+    label: "部分完成",
+    className: "border-[#FCD99B] bg-[#FFF7E6] text-[#9A4A00]",
+  },
+  failed: {
+    label: "失败",
+    className: "border-[#FECDCA] bg-[#FEF2F2] text-[#B42318]",
+  },
+};
+const STAGE_LABELS = [
+  ["sync", "同步"],
+  ["compile", "编译"],
+  ["scenarios", "场景"],
+] as const;
+const STAGE_STATUS_META: Record<
+  T.ProvisionStageStatus,
+  { label: string; textClass: string; Icon: L.LucideIcon; spin?: boolean }
+> = {
+  pending: { label: "待执行", textClass: "text-[#5C626E]", Icon: L.Clock },
+  running: {
+    label: "进行中",
+    textClass: "font-medium text-[#1D63DF]",
+    Icon: L.Loader2,
+    spin: true,
+  },
+  completed: { label: "已完成", textClass: "text-[#007A33]", Icon: L.Check },
+  skipped: { label: "已跳过", textClass: "text-[#5C626E]", Icon: L.Minus },
+  failed: {
+    label: "失败",
+    textClass: "font-medium text-[#B42318]",
+    Icon: L.CircleAlert,
+  },
+};
 const MODES: Record<T.KnowledgeBaseMode, string> = {
   hybrid: "混合库",
   docs: "文档库",
@@ -82,6 +160,7 @@ const loadView = (): ViewMode => {
 export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const { config, workspace, refreshTick, onEnterKb, onKbsChanged, onNotify } =
     p;
+  const wsId = workspace?.id;
   const { user, principal } = useAuth();
   const { hasPermission } = usePermissions(workspace?.id);
   const pinKey = `okf-kb.pins.${user?.id ?? principal?.apiKeyId ?? "local"}.${workspace?.id}`;
@@ -104,6 +183,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     }
   };
   const canCreate = hasPermission("kb:create");
+  const canSyncRead = hasPermission("sync:read");
   const canSources =
     hasPermission("source:write") || hasPermission("sync:manage");
   const canCompile = hasPermission("compile:run");
@@ -111,10 +191,18 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const canDelete = hasPermission("kb:delete");
 
   const [overview, setOverview] = useState<T.WorkspaceOverview | null>(null);
+  const [operations, setOperations] = useState<T.ProvisioningOperation[]>([]);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
   const query = p.queue ? "" : p.query.trim();
   const firstFaq = useRef<HTMLElement>(null);
+  const overviewReq = useRef(0);
+  const opReq = useRef(0);
+  const copyTimer = useRef<number | null>(null);
+  const hadActiveProvision = useRef(false);
+  const prevKbKey = useRef<string | null>(null);
+  const lastBgRefreshAt = useRef(0);
   const { search, retry } = useWorkspaceSearch(
     config,
     workspace?.id,
@@ -146,27 +234,80 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     [onNotify],
   );
 
-  const loadOverview = useCallback(async () => {
-    if (!workspace) {
-      setOverview(null);
-      return;
-    }
-    setLoading(true);
-    try {
-      setOverview(await api.getWorkspaceOverview(config, workspace.id));
-      setUnavailable(false);
-    } catch {
-      setUnavailable(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [config, workspace]);
+  const loadOverview = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const reqId = ++overviewReq.current;
+      if (!wsId) {
+        setOverview(null);
+        setLoading(false);
+        return;
+      }
+      if (!opts?.silent) setLoading(true);
+      try {
+        const data = await api.getWorkspaceOverview(config, wsId);
+        if (overviewReq.current === reqId) {
+          setOverview(data);
+          setUnavailable(false);
+        }
+      } catch {
+        if (overviewReq.current === reqId && !opts?.silent)
+          setUnavailable(true);
+      } finally {
+        if (overviewReq.current === reqId) setLoading(false);
+      }
+    },
+    [config, wsId],
+  );
 
   useEffect(() => {
+    lastBgRefreshAt.current = Date.now();
     void loadOverview();
   }, [loadOverview, refreshTick]);
 
+  useEffect(() => {
+    setOperations([]);
+    hadActiveProvision.current = false;
+    prevKbKey.current = null;
+  }, [wsId]);
+
+  const loadOperations = useCallback(async () => {
+    const reqId = ++opReq.current;
+    if (!wsId || p.queue || !canSyncRead) {
+      setOperations([]);
+      return;
+    }
+    try {
+      const res = await api.listProvisioningOperations(config, wsId, {
+        pageSize: 5,
+      });
+      if (opReq.current === reqId) setOperations(res.operations);
+    } catch (e) {
+      if (
+        opReq.current === reqId &&
+        e instanceof api.ApiClientError &&
+        e.status === 403
+      )
+        setOperations([]);
+    }
+  }, [config, wsId, p.queue, canSyncRead]);
+
+  useEffect(() => {
+    lastBgRefreshAt.current = Date.now();
+    void loadOperations();
+  }, [loadOperations, refreshTick]);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
   const kbs = overview?.kbs ?? [];
+  const kbById = useMemo(
+    () => new Map((overview?.kbs ?? []).map((kb) => [kb.id, kb])),
+    [overview],
+  );
   const recent = p.lastRead;
   const resume =
     recent && kbs.find((k) => k.id === recent.kbId && k.stats.pageCount > 0);
@@ -280,11 +421,82 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   }
   tasks.sort((a, b) => Number(!!b.failed) - Number(!!a.failed));
   const hasJobs = kbs.some((kb) => ACTIVE.has(kb.stats.lastJobStatus ?? ""));
+  const hasActiveProvision = operations.some((op) =>
+    ACTIVE_PROVISION.has(op.status),
+  );
+  const kbKey =
+    wsId && overview?.workspace.id === wsId
+      ? overview.kbs
+          .map((kb) => kb.id)
+          .sort()
+          .join(",")
+      : null;
+
   useEffect(() => {
-    if (!hasJobs || loading) return;
-    const timer = window.setTimeout(() => void loadOverview(), 5000);
-    return () => window.clearTimeout(timer);
-  }, [hasJobs, loading, loadOverview]);
+    const provisionFinished = hadActiveProvision.current && !hasActiveProvision;
+    hadActiveProvision.current = hasActiveProvision;
+    const kbSetChanged =
+      kbKey !== null &&
+      prevKbKey.current !== null &&
+      prevKbKey.current !== kbKey;
+    if (kbKey !== null) prevKbKey.current = kbKey;
+    if (provisionFinished || kbSetChanged) void onKbsChanged();
+  }, [hasActiveProvision, kbKey, onKbsChanged]);
+
+  useEffect(() => {
+    if (!wsId) return;
+    const active = hasJobs || hasActiveProvision;
+    const idleDiscovery = !active && !p.queue && canSyncRead;
+    if (!active && !idleDiscovery) return;
+    const runRefresh = () => {
+      lastBgRefreshAt.current = Date.now();
+      void loadOverview({ silent: true });
+      if (!p.queue && canSyncRead) void loadOperations();
+    };
+    const timer = window.setInterval(
+      () => {
+        if (!active && document.hidden) return;
+        runRefresh();
+      },
+      active ? ACTIVE_POLL_MS : IDLE_POLL_MS,
+    );
+    const onWake = () => {
+      if (document.hidden) return;
+      if (Date.now() - lastBgRefreshAt.current < FOCUS_REFRESH_THROTTLE_MS)
+        return;
+      runRefresh();
+    };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
+    };
+  }, [
+    wsId,
+    hasJobs,
+    hasActiveProvision,
+    p.queue,
+    canSyncRead,
+    loadOverview,
+    loadOperations,
+  ]);
+
+  const onCopyProvisionCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(PROVISION_CLI_CMD);
+      setCopiedCmd(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => {
+        setCopiedCmd(false);
+        copyTimer.current = null;
+      }, 1800);
+      onNotify("已复制 CLI 命令", "success");
+    } catch {
+      onNotify("复制失败，请手动选中命令复制", "error");
+    }
+  };
 
   const onCompile = async (kb: T.KbWithStats) => {
     setCompilingId(kb.id);
@@ -967,6 +1179,260 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   <L.X size={14} aria-hidden />
                 </InputClear>
               </InputGroup>
+            )}
+            {!query && (
+              <section
+                aria-labelledby="auto-provision-heading"
+                className="overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white"
+              >
+                <div className="px-4 py-3.5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <h2
+                        id="auto-provision-heading"
+                        className="flex items-center gap-2 text-[14px] leading-5 font-semibold tracking-[-0.015em] text-[#0F0F10]"
+                      >
+                        <L.Workflow
+                          size={15}
+                          className="shrink-0 text-[#5C626E]"
+                          aria-hidden
+                        />
+                        外围自动同步接入
+                      </h2>
+                      <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#474B54]">
+                        支持 GitHub、GitLab、飞书通过 CLI 或 MCP（
+                        <code className="rounded-[4px] border border-[#E4E6EB] bg-[#F7F8FA] px-1 py-0.5 font-mono text-[12px] text-[#0F0F10]">
+                          kb_sync_provision
+                        </code>
+                        ）自动创建知识库、编译 Wiki 并生成业务场景草稿。
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="h-8 gap-1.5 px-2.5 text-[12.5px]"
+                      onClick={p.onOpenAccess}
+                    >
+                      <L.PlugZap
+                        size={13}
+                        className="text-[#5C626E]"
+                        aria-hidden
+                      />
+                      MCP 与 CLI
+                      <L.ArrowUpRight
+                        size={13}
+                        className="text-[#5C626E]"
+                        aria-hidden
+                      />
+                    </Button>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#F7F8FA] px-3 py-2">
+                    <L.Terminal
+                      size={14}
+                      className="shrink-0 text-[#5C626E]"
+                      aria-hidden
+                    />
+                    <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12.5px] leading-5 text-[#0F0F10] select-all">
+                      {PROVISION_CLI_CMD}
+                    </code>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]"
+                      onClick={() => void onCopyProvisionCmd()}
+                    >
+                      {copiedCmd ? (
+                        <L.Check
+                          size={13}
+                          className="text-[#007A33]"
+                          aria-hidden
+                        />
+                      ) : (
+                        <L.Copy
+                          size={13}
+                          className="text-[#5C626E]"
+                          aria-hidden
+                        />
+                      )}
+                      {copiedCmd ? "已复制" : "复制命令"}
+                    </Button>
+                  </div>
+                </div>
+                {operations.length > 0 && (
+                  <div className="border-t border-[#ECEEF2]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F7F8FA] px-4 py-2 text-[12px] text-[#5C626E]">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[#474B54]">
+                        最近接入运行
+                        <span className="rounded-[5px] border border-[#E4E6EB] bg-white px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-[#5C626E]">
+                          {operations.length}
+                        </span>
+                      </span>
+                      {hasActiveProvision && (
+                        <span className="inline-flex items-center gap-1.5 text-[12px] text-[#1D63DF]">
+                          <L.Loader2
+                            size={12}
+                            className="animate-spin"
+                            aria-hidden
+                          />
+                          执行中 · 自动刷新
+                        </span>
+                      )}
+                    </div>
+                    <div className="divide-y divide-[#ECEEF2] border-t border-[#ECEEF2]">
+                      {operations.map((op) => {
+                        const kb = kbById.get(op.kbId);
+                        const statusMeta = PROVISION_STATUS_META[op.status];
+                        const connectorLabel =
+                          CONNECTOR_LABELS[op.connectorType] ??
+                          op.connectorType;
+                        const targetName = kb?.name ?? op.sourceIdentityKey;
+                        const canOpen =
+                          Boolean(op.kbId) &&
+                          (op.status === "completed" ||
+                            op.status === "partial");
+                        const updatedAt =
+                          op.finishedAt ?? op.updatedAt ?? op.createdAt;
+                        const rowInner = (
+                          <div className="flex w-full min-w-0 flex-col gap-1.5">
+                            <div className="flex min-w-0 flex-col gap-1.5 @min-[860px]:flex-row @min-[860px]:items-center @min-[860px]:justify-between @min-[860px]:gap-4">
+                              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                                <span className="inline-flex shrink-0 items-center rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 text-[11.5px] font-medium text-[#474B54]">
+                                  {connectorLabel}
+                                </span>
+                                <span
+                                  className={cn(
+                                    "min-w-0 truncate text-[13px] font-medium text-[#0F0F10]",
+                                    canOpen && "group-hover:text-[#1D63DF]",
+                                  )}
+                                  title={
+                                    kb
+                                      ? `${kb.name} (${op.sourceIdentityKey})`
+                                      : op.sourceIdentityKey
+                                  }
+                                >
+                                  {targetName}
+                                </span>
+                                <span
+                                  className={cn(
+                                    "inline-flex shrink-0 items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[11.5px] font-medium",
+                                    statusMeta.className,
+                                  )}
+                                >
+                                  {statusMeta.active && (
+                                    <L.Loader2
+                                      size={11}
+                                      className="animate-spin"
+                                      aria-hidden
+                                    />
+                                  )}
+                                  {statusMeta.label}
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] tabular-nums">
+                                <span className="inline-flex items-center gap-1.5">
+                                  {STAGE_LABELS.map(([key, label], index) => {
+                                    const stage = op.stages[key];
+                                    const meta =
+                                      STAGE_STATUS_META[stage.status];
+                                    const StageIcon = meta.Icon;
+                                    const stageTip = [
+                                      `${label}：${meta.label}`,
+                                      stage.detail,
+                                      stage.error,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ");
+                                    return (
+                                      <span
+                                        key={key}
+                                        className="inline-flex items-center gap-1"
+                                      >
+                                        {index > 0 && (
+                                          <span
+                                            className="mr-0.5 text-[#C8CDD8]"
+                                            aria-hidden
+                                          >
+                                            ·
+                                          </span>
+                                        )}
+                                        <span
+                                          title={stageTip}
+                                          className={cn(
+                                            "inline-flex items-center gap-1",
+                                            meta.textClass,
+                                          )}
+                                        >
+                                          <StageIcon
+                                            size={12}
+                                            className={
+                                              meta.spin
+                                                ? "animate-spin"
+                                                : undefined
+                                            }
+                                            aria-hidden
+                                          />
+                                          {label}
+                                        </span>
+                                      </span>
+                                    );
+                                  })}
+                                </span>
+                                <span className="text-[#474B54]">
+                                  {op.generatedDomainCount} 域 ·{" "}
+                                  {op.generatedScenarioCount} 场景 ·{" "}
+                                  {op.proposalCount} 提案
+                                </span>
+                                <time
+                                  className="text-[#5C626E]"
+                                  dateTime={updatedAt}
+                                  title={new Date(updatedAt).toLocaleString()}
+                                >
+                                  {formatRelativeTime(updatedAt)}
+                                </time>
+                                {canOpen && (
+                                  <L.ArrowUpRight
+                                    size={13}
+                                    className="text-[#5C626E] group-hover:text-[#1D63DF]"
+                                    aria-hidden
+                                  />
+                                )}
+                              </div>
+                            </div>
+                            {op.errorMessage && (
+                              <p
+                                className="m-0 truncate text-[12px] text-[#B42318]"
+                                title={op.errorMessage}
+                              >
+                                {op.errorMessage}
+                              </p>
+                            )}
+                          </div>
+                        );
+                        return canOpen ? (
+                          <button
+                            key={op.id}
+                            type="button"
+                            className="group flex w-full cursor-pointer px-4 py-2.5 text-left transition-colors hover:bg-[#FAFBFD] focus-visible:bg-[#FAFBFD] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                            onClick={() => {
+                              if (kb) onEnterKb(op.kbId, "wiki");
+                              else
+                                void onKbsChanged().finally(() =>
+                                  onEnterKb(op.kbId, "wiki"),
+                                );
+                            }}
+                          >
+                            {rowInner}
+                          </button>
+                        ) : (
+                          <div key={op.id} className="flex w-full px-4 py-2.5">
+                            {rowInner}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
             )}
             <div className="flex min-w-0 flex-col gap-5 @min-[980px]:flex-row @min-[980px]:items-start @min-[980px]:gap-8">
               {tasks.length > 0 && !query && (

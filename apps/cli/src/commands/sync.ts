@@ -1,12 +1,21 @@
-import { isRecord } from "@okf-kb/okf-core";
+import { errMsg, isRecord } from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import * as A from "../args.js";
-import { C, createClient, createKbClient } from "../client.js";
+import {
+  C,
+  createClient,
+  createKbClient,
+  enc,
+  W,
+  type OkfKbClient,
+} from "../client.js";
 import { waitForCompileJob } from "./compile.js";
 const USAGE = `Usage: okfkb sync <subcommand> [options]
 Subcommands:
   plugins [--json]  |  list [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]
-  add <type> --name <name> [--space-id <id> [--wiki-node <nodeToken>]...] [options]  |  update <connId> [options]  |  pause|resume|delete <connId> [--kb <kbId>] [--json]
+  provision <type> [--workspace <wsId>] [--kb <kbId>] [--name <name>] [--description <text>] [--language <lang>] [--mode incremental|full] [--schedule <expr>] [--no-auto-compile] [--no-auto-scenarios] [--sync-deletions] [--compile-mode init|update|full|incremental] [--wait] [--interval <ms>] [--max-wait <ms>] [--json] [connector opts]
+  operations [--workspace <wsId>] [--kb <kbId>] [--connection <connId>] [--op <opId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]
+  add <type> --name <name> [--auto-scenarios|--no-auto-scenarios] [--space-id <id> [--wiki-node <nodeToken>]...] [options]  |  update <connId> [--auto-scenarios|--no-auto-scenarios] [options]  |  pause|resume|delete <connId> [--kb <kbId>] [--json]
   browse|test [<connId> | --type <type> ...] [--parent <id>] [--kb <kbId>] [--json]
   run <connId> [--kb <kbId>] [--mode incremental|full] [--wait] [--interval <ms>] [--max-wait <ms>] [--json]
   logs <connId> [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]`;
@@ -22,6 +31,142 @@ const MMAP = [
   ["document-id", "documentIds"],
   ["wiki-node", "wikiNodeTokens"],
 ] as const;
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const remainingMs = (deadline: number | undefined) =>
+  deadline !== undefined ? deadline - Date.now() : undefined;
+const provisionTimeoutErr = (maxWaitMs: number | undefined, opId?: string) =>
+  new A.CliError(
+    `Timed out waiting for provisioning operation${opId ? ` ${opId}` : ""}${maxWaitMs !== undefined ? ` after ${maxWaitMs}ms` : ""}.`,
+  );
+const isTimeoutErr = (e: unknown) =>
+  (e instanceof A.CliError && e.status === undefined && e.code === "TIMEOUT") ||
+  (e instanceof Error &&
+    (e.name === "TimeoutError" || e.name === "AbortError"));
+const isDeadlineTimeout = (e: unknown, boundMs: number | undefined) =>
+  boundMs !== undefined &&
+  ((e instanceof A.CliError &&
+    e.status === undefined &&
+    e.code === "TIMEOUT" &&
+    e.message.endsWith(`after ${boundMs}ms`)) ||
+    (e instanceof Error &&
+      (e.name === "TimeoutError" || e.name === "AbortError")));
+const isTransient = (e: unknown) =>
+  !(e instanceof A.CliError) ||
+  e.status === undefined ||
+  e.status === 408 ||
+  e.status === 429 ||
+  e.status >= 500;
+const isTerminalOp = (status: S.ProvisionRunStatus) =>
+  status === "completed" || status === "partial" || status === "failed";
+const fmtStage = (st: S.ProvisionStage) =>
+  st.error
+    ? `${st.status} (${st.error})`
+    : st.detail
+      ? `${st.status} (${st.detail})`
+      : st.status;
+const fmtOpProgress = (op: S.ProvisioningOperation) =>
+  `[${op.status}] sync=${fmtStage(op.stages.sync)} | compile=${fmtStage(op.stages.compile)} | scenarios=${fmtStage(op.stages.scenarios)}`;
+const printOpDetails = (
+  op: S.ProvisioningOperation,
+  extra?: { kbName?: string; deduplicated?: boolean },
+) =>
+  A.outLines(
+    `Provisioning operation ${op.id} [${op.status}] (${op.connectorType})`,
+    `  Workspace:    ${op.workspaceId}`,
+    `  KB:           ${extra?.kbName ? `${extra.kbName} (${op.kbId})` : op.kbId}${op.reusedKb ? " [reused]" : ""}`,
+    `  Connection:   ${op.connectionId}${op.reusedConnection ? " [reused]" : ""}`,
+    extra?.deduplicated !== undefined &&
+      `  Deduplicated: ${extra.deduplicated ? "yes" : "no"}`,
+    `  Stages:       sync=${fmtStage(op.stages.sync)}, compile=${fmtStage(op.stages.compile)}, scenarios=${fmtStage(op.stages.scenarios)}`,
+    `  Generated:    ${op.generatedDomainCount} domain(s), ${op.generatedScenarioCount} scenario(s), ${op.proposalCount} proposal(s)`,
+    op.syncRunId && `  Sync run:     ${op.syncRunId}`,
+    op.compileJobId && `  Compile job:  ${op.compileJobId}`,
+    op.traceId && `  Trace ID:     ${op.traceId}`,
+    op.errorMessage && `  Error:        ${op.errorMessage}`,
+    `  Created:      ${op.createdAt}`,
+    op.finishedAt && `  Finished:     ${op.finishedAt}`,
+  );
+const chkExclusive = (a: unknown, z: unknown, f1: string, f2: string) => {
+  if (a && z) throw new A.CliError(`Cannot specify both ${f1} and ${f2}.`);
+};
+async function resolveWorkspaceClient(explicit?: string) {
+  const { config, client } = await createClient();
+  const wsId = explicit?.trim() || config.workspaceId?.trim();
+  if (!wsId)
+    throw new A.CliError(
+      "No workspace specified. Pass --workspace <wsId> or run `okfkb workspace use <wsId>`.",
+    );
+  return { client, wsId };
+}
+async function waitForProvisionOp(
+  client: OkfKbClient,
+  wsId: string,
+  initial: S.ProvisioningOperation,
+  opts: {
+    intervalMs: number;
+    deadline?: number;
+    maxWaitMs?: number;
+    quiet: boolean;
+  },
+): Promise<S.ProvisioningOperation> {
+  let op = initial;
+  let last = fmtOpProgress(op);
+  let errs = 0;
+  let nextDelayMs = opts.intervalMs;
+  if (!opts.quiet) A.out(last);
+  while (!isTerminalOp(op.status)) {
+    const beforeSleep = remainingMs(opts.deadline);
+    if (beforeSleep !== undefined && beforeSleep <= 0)
+      throw provisionTimeoutErr(opts.maxWaitMs, op.id);
+    await sleep(
+      beforeSleep !== undefined
+        ? Math.min(nextDelayMs, beforeSleep)
+        : nextDelayMs,
+    );
+    const remaining = remainingMs(opts.deadline);
+    if (remaining !== undefined && remaining <= 0)
+      throw provisionTimeoutErr(opts.maxWaitMs, op.id);
+    const next = await client
+      .g(
+        W(wsId, `/sync/operations/${enc(op.id)}`),
+        S.ProvisioningOperationResponseSchema,
+        undefined,
+        remaining !== undefined ? { timeoutMs: remaining } : undefined,
+      )
+      .then(
+        (r) => ({ ok: true as const, op: r.operation }),
+        (e: unknown) => ({ ok: false as const, error: e }),
+      );
+    if (!next.ok) {
+      if (!isTransient(next.error)) throw next.error;
+      const remAfterErr = remainingMs(opts.deadline);
+      if (
+        opts.deadline !== undefined &&
+        ((remAfterErr !== undefined && remAfterErr <= 0) ||
+          isDeadlineTimeout(next.error, remaining))
+      )
+        throw provisionTimeoutErr(opts.maxWaitMs, op.id);
+      if (errs >= 5) throw next.error;
+      const backoff = Math.min(opts.intervalMs * 2 ** errs++, 10000);
+      nextDelayMs =
+        remAfterErr !== undefined ? Math.min(backoff, remAfterErr) : backoff;
+      if (!opts.quiet)
+        A.err(
+          `[poll retry ${errs}/5] ${errMsg(next.error)} — retrying in ${nextDelayMs}ms`,
+        );
+      continue;
+    }
+    errs = 0;
+    nextDelayMs = opts.intervalMs;
+    op = next.op;
+    const line = fmtOpProgress(op);
+    if (!opts.quiet && line !== last) {
+      A.out(line);
+      last = line;
+    }
+  }
+  return op;
+}
 function buildCfg(s: Record<string, string>, ms: Record<string, string[]>) {
   const cfg: Record<string, unknown> = {};
   if (s["config-json"]) {
@@ -68,9 +213,11 @@ const parseMode = (raw?: string) =>
 export async function syncCommand(argv: readonly string[]): Promise<void> {
   const m = A.matchSub(argv, USAGE, "sync", {
     plugins: "json:b help:b:h",
+    provision: `${CONN} workspace:s kb:s name:s:n description:s:d language:s:l mode:s:m schedule:s auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b sync-deletions:b compile-mode:s wait:b:w interval:s max-wait:s json:b help:b:h`,
+    operations: `workspace:s:w kb:s connection:s op:s ${A.PAGE_OPT_SPEC}`,
     list: A.KB_PAGE_OPT_SPEC,
-    add: `${CONN} name:s:n kb:s mode:s:m schedule:s no-auto-compile:b sync-deletions:b json:b help:b:h`,
-    update: `${CONN} name:s:n kb:s mode:s:m status:s schedule:s clear-schedule:b auto-compile:b no-auto-compile:b sync-deletions:b no-sync-deletions:b json:b help:b:h`,
+    add: `${CONN} name:s:n kb:s mode:s:m schedule:s auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b sync-deletions:b json:b help:b:h`,
+    update: `${CONN} name:s:n kb:s mode:s:m status:s schedule:s clear-schedule:b auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b sync-deletions:b no-sync-deletions:b json:b help:b:h`,
     pause: A.KB_OPT_SPEC,
     resume: A.KB_OPT_SPEC,
     browse: `${CONN} kb:s type:s:t parent:s json:b help:b:h`,
@@ -111,6 +258,134 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
       "No connector plugins registered.",
     );
   }
+  if (sub === "provision") {
+    const type = parseType(pos[0]);
+    chkExclusive(
+      b["auto-compile"],
+      b["no-auto-compile"],
+      "--auto-compile",
+      "--no-auto-compile",
+    );
+    chkExclusive(
+      b["auto-scenarios"],
+      b["no-auto-scenarios"],
+      "--auto-scenarios",
+      "--no-auto-scenarios",
+    );
+    const syncMode = parseMode(s.mode);
+    const compileMode = A.parseOptEnum(
+      s["compile-mode"],
+      S.PROVISION_COMPILE_MODES,
+      "--compile-mode",
+    );
+    const intervalMs = A.parseOptInt(s.interval, "interval") ?? 1000;
+    const maxWaitMs = A.parseOptInt(s["max-wait"], "max-wait");
+    const { client, wsId } = await resolveWorkspaceClient(s.workspace);
+    const body: S.ProvisionExternalKbInput = {
+      type,
+      config: buildCfg(s, ms),
+      name: s.name?.trim() || undefined,
+      description: s.description?.trim() || undefined,
+      language: s.language?.trim() || undefined,
+      kbId: s.kb?.trim() || undefined,
+      syncMode,
+      syncSchedule: s.schedule?.trim() || undefined,
+      autoCompile: b["no-auto-compile"]
+        ? false
+        : b["auto-compile"]
+          ? true
+          : undefined,
+      autoGenerateScenarios: b["no-auto-scenarios"]
+        ? false
+        : b["auto-scenarios"]
+          ? true
+          : undefined,
+      syncDeletions: b["sync-deletions"] || undefined,
+      compileMode,
+    };
+    const deadline =
+      maxWaitMs !== undefined ? Date.now() + maxWaitMs : undefined;
+    const postRem = remainingMs(deadline);
+    if (postRem !== undefined && postRem <= 0)
+      throw provisionTimeoutErr(maxWaitMs);
+    const res = await client
+      .p(
+        W(wsId, "/sync/provision"),
+        S.ProvisionExternalKbResponseSchema,
+        body,
+        postRem !== undefined ? { timeoutMs: postRem } : undefined,
+      )
+      .catch((e: unknown) => {
+        if (
+          deadline !== undefined &&
+          isTimeoutErr(e) &&
+          ((remainingMs(deadline) ?? 1) <= 0 || isDeadlineTimeout(e, postRem))
+        )
+          throw provisionTimeoutErr(maxWaitMs);
+        throw e;
+      });
+    let finalOp = res.operation;
+    if (b.wait && !isTerminalOp(finalOp.status)) {
+      if (!b.json)
+        A.out(
+          `Waiting for provisioning operation ${finalOp.id} (KB ${res.kb.name} / ${res.kb.id})...`,
+        );
+      finalOp = await waitForProvisionOp(client, wsId, finalOp, {
+        intervalMs,
+        deadline,
+        maxWaitMs,
+        quiet: Boolean(b.json),
+      });
+    }
+    if (b.json) A.printJson({ ...res, operation: finalOp });
+    else
+      printOpDetails(finalOp, {
+        kbName: res.kb.name,
+        deduplicated: res.deduplicated,
+      });
+    if (finalOp.status === "failed" || finalOp.status === "partial")
+      process.exitCode = 1;
+    return;
+  }
+  if (sub === "operations") {
+    const { client, wsId } = await resolveWorkspaceClient(s.workspace);
+    const opId = s.op?.trim() || pos[0]?.trim();
+    if (opId) {
+      const { operation } = await client.g(
+        W(wsId, `/sync/operations/${enc(opId)}`),
+        S.ProvisioningOperationResponseSchema,
+      );
+      if (b.json) return A.printJson({ operation });
+      return printOpDetails(operation);
+    }
+    const { operations, pagination } = await client.g(
+      W(wsId, "/sync/operations"),
+      S.ProvisioningOperationListResponseSchema,
+      {
+        ...A.parsePagination(s),
+        kbId: s.kb?.trim() || undefined,
+        connectionId: s.connection?.trim() || undefined,
+      },
+    );
+    if (b.json)
+      return A.printJson({ workspaceId: wsId, operations, pagination });
+    return A.printTable(
+      "OP ID|KB|TYPE|STATUS|SYNC|COMPILE|SCENARIOS|DOMAINS/SCENARIOS/PROPOSALS|STARTED",
+      operations.map((op) => [
+        op.id,
+        op.kbId,
+        op.connectorType,
+        op.status,
+        op.stages.sync.status,
+        op.stages.compile.status,
+        op.stages.scenarios.status,
+        `${op.generatedDomainCount}/${op.generatedScenarioCount}/${op.proposalCount}`,
+        op.createdAt,
+      ]),
+      `No provisioning operations found for workspace ${wsId}.`,
+      pagination,
+    );
+  }
   const { client, kbId } = await createKbClient(s.kb);
   if (sub === "list") {
     const { connections, pagination } = await client.g(
@@ -142,6 +417,18 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
     const name = s.name?.trim();
     if (!name)
       throw new A.CliError(`Missing required option --name.\n\n${USAGE}`);
+    chkExclusive(
+      b["auto-compile"],
+      b["no-auto-compile"],
+      "--auto-compile",
+      "--no-auto-compile",
+    );
+    chkExclusive(
+      b["auto-scenarios"],
+      b["no-auto-scenarios"],
+      "--auto-scenarios",
+      "--no-auto-scenarios",
+    );
     const c = await client.u(
       "POST",
       C(kbId),
@@ -154,37 +441,50 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         syncMode: parseMode(s.mode),
         syncSchedule: s.schedule?.trim() || undefined,
         autoCompile: !b["no-auto-compile"],
+        autoGenerateScenarios: b["auto-scenarios"]
+          ? true
+          : b["no-auto-scenarios"]
+            ? false
+            : undefined,
         syncDeletions: b["sync-deletions"] || undefined,
       },
     );
     return done(
       { connection: c },
-      `Created sync connection ${c.name} (${c.id})\n  KB:           ${c.kbId}\n  Type:         ${c.type}\n  Mode:         ${c.syncMode}\n  Schedule:     ${c.syncSchedule ?? "(manual)"}\n  Auto-compile: ${c.autoCompile ? "enabled" : "disabled"}\n  Credentials:  token=${c.configSummary.hasToken ? "set" : "unset"}, appSecret=${c.configSummary.hasAppSecret ? "set" : "unset"}`,
+      `Created sync connection ${c.name} (${c.id})\n  KB:             ${c.kbId}\n  Type:           ${c.type}\n  Mode:           ${c.syncMode}\n  Schedule:       ${c.syncSchedule ?? "(manual)"}\n  Auto-compile:   ${c.autoCompile ? "enabled" : "disabled"}\n  Auto-scenarios: ${c.autoGenerateScenarios ? "enabled" : "disabled"}\n  Credentials:    token=${c.configSummary.hasToken ? "set" : "unset"}, appSecret=${c.configSummary.hasAppSecret ? "set" : "unset"}`,
     );
   }
   if (sub === "update") {
     const connId = reqId();
     const status = A.parseOptEnum(
       s.status,
-      ["active", "paused", "error"] as const,
+      ["active", "paused"] as const,
       "--status",
     );
-    const chk = (a: unknown, z: unknown, f1: string, f2: string) => {
-      if (a && z) throw new A.CliError(`Cannot specify both ${f1} and ${f2}.`);
-    };
-    chk(
+    chkExclusive(
       b["auto-compile"],
       b["no-auto-compile"],
       "--auto-compile",
       "--no-auto-compile",
     );
-    chk(
+    chkExclusive(
+      b["auto-scenarios"],
+      b["no-auto-scenarios"],
+      "--auto-scenarios",
+      "--no-auto-scenarios",
+    );
+    chkExclusive(
       b["sync-deletions"],
       b["no-sync-deletions"],
       "--sync-deletions",
       "--no-sync-deletions",
     );
-    chk(s.schedule, b["clear-schedule"], "--schedule", "--clear-schedule");
+    chkExclusive(
+      s.schedule,
+      b["clear-schedule"],
+      "--schedule",
+      "--clear-schedule",
+    );
     const cfg = buildCfg(s, ms);
     const patch: S.UpdateSyncConnectionInput = {
       ...(s.name?.trim() ? { name: s.name.trim() } : {}),
@@ -200,6 +500,11 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         ? { autoCompile: true }
         : b["no-auto-compile"]
           ? { autoCompile: false }
+          : {}),
+      ...(b["auto-scenarios"]
+        ? { autoGenerateScenarios: true }
+        : b["no-auto-scenarios"]
+          ? { autoGenerateScenarios: false }
           : {}),
       ...(b["sync-deletions"]
         ? { syncDeletions: true }

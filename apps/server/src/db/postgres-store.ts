@@ -1,3 +1,4 @@
+import type * as S from "@okf-kb/shared";
 import { SQL, type TransactionSQL } from "bun";
 import { BaseDatabaseStore } from "./base-store.js";
 import * as M from "./mappers.js";
@@ -108,6 +109,7 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
   private readonly advisorySql: SQL;
   private readonly ownsAdvisorySql: boolean;
   private readonly advisoryQueues = new Map<string, Promise<unknown>>();
+  private readonly tryAdvisoryKeys = new Set<string>();
   private hasPgSearch = false;
 
   constructor(
@@ -215,8 +217,87 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
     });
   }
 
+  async tryWithAdvisoryLock<R>(
+    key: string,
+    fn: () => Promise<R>,
+  ): Promise<{ acquired: true; value: R } | { acquired: false }> {
+    if (this.advisoryQueues.has(key) || this.tryAdvisoryKeys.has(key)) {
+      return { acquired: false };
+    }
+    this.tryAdvisoryKeys.add(key);
+    let client: Awaited<ReturnType<SQL["reserve"]>> | null = null;
+    let locked = false;
+    let canRelease = false;
+    try {
+      client = await this.advisorySql.reserve();
+      const rows = await client.unsafe<Array<{ acquired: boolean }>>(
+        "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired",
+        [key],
+      );
+      if (!rows[0]?.acquired) {
+        canRelease = true;
+        return { acquired: false };
+      }
+      locked = true;
+      const value = await fn();
+      return { acquired: true, value };
+    } finally {
+      try {
+        if (client) {
+          if (locked) {
+            canRelease = await client
+              .unsafe<Array<{ unlocked: boolean }>>(
+                "SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked",
+                [key],
+              )
+              .then(
+                (rows) => Boolean(rows[0]?.unlocked),
+                () => false,
+              );
+          }
+          if (canRelease) {
+            await client.release().catch(() => undefined);
+          } else {
+            await client.close({ timeout: 0 }).catch(() => undefined);
+          }
+        }
+      } finally {
+        this.tryAdvisoryKeys.delete(key);
+      }
+    }
+  }
+
   protected async pingQuery() {
     await this.sqlClient.unsafe("SELECT 1");
+  }
+
+  private async replaceSourceChunksInTx(
+    tx: SqlExec,
+    kbId: string,
+    sourceId: string,
+    chunks: readonly T.SourceChunkRecord[],
+  ) {
+    await tx.run(
+      "DELETE FROM source_chunks WHERE kb_id = ? AND source_id = ?",
+      [kbId, sourceId],
+    );
+    for (let i = 0; i < chunks.length; i += 200) {
+      const batch = chunks.slice(i, i + 200);
+      const tuples = batch
+        .map(() => "(?, ?, ?, ?, ?, ?::text::jsonb)")
+        .join(", ");
+      await tx.run(
+        `INSERT INTO source_chunks (id, source_id, kb_id, chunk_index, content, metadata_json) VALUES ${tuples}`,
+        batch.flatMap((c) => [
+          c.id,
+          c.sourceId,
+          c.kbId,
+          c.chunkIndex,
+          c.content,
+          JSON.stringify(c.metadata),
+        ]),
+      );
+    }
   }
 
   replaceSourceChunks(
@@ -224,26 +305,26 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
     sourceId: string,
     chunks: readonly T.SourceChunkRecord[],
   ) {
+    return this.inTx((tx) =>
+      this.replaceSourceChunksInTx(tx, kbId, sourceId, chunks),
+    );
+  }
+
+  persistSyncedDataSourceAtomic(
+    kbId: string,
+    source: S.DataSource,
+    chunks: readonly T.SourceChunkRecord[],
+    syncState?: { connectionId: string; markNeedsCompile?: boolean },
+  ) {
     return this.inTx(async (tx) => {
-      await tx.run(
-        "DELETE FROM source_chunks WHERE kb_id = ? AND source_id = ?",
-        [kbId, sourceId],
-      );
-      for (let i = 0; i < chunks.length; i += 200) {
-        const batch = chunks.slice(i, i + 200);
-        const tuples = batch
-          .map(() => "(?, ?, ?, ?, ?, ?::text::jsonb)")
-          .join(", ");
+      await this.upsertDataSourceWith({ ...source, kbId }, tx);
+      await this.replaceSourceChunksInTx(tx, kbId, source.id, chunks);
+      if (syncState?.connectionId) {
         await tx.run(
-          `INSERT INTO source_chunks (id, source_id, kb_id, chunk_index, content, metadata_json) VALUES ${tuples}`,
-          batch.flatMap((c) => [
-            c.id,
-            c.sourceId,
-            c.kbId,
-            c.chunkIndex,
-            c.content,
-            JSON.stringify(c.metadata),
-          ]),
+          syncState.markNeedsCompile
+            ? "UPDATE external_sync_connections SET needs_compile = TRUE, needs_reconcile = TRUE, updated_at = ? WHERE kb_id = ? AND id = ?"
+            : "UPDATE external_sync_connections SET needs_reconcile = TRUE, updated_at = ? WHERE kb_id = ? AND id = ?",
+          [new Date().toISOString(), kbId, syncState.connectionId],
         );
       }
     });

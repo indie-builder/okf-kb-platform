@@ -49,6 +49,8 @@ export interface TriggerCompileParams {
   maxPages?: number;
   sourceIds?: string[];
   resumeJobId?: string;
+  autoGenerateScenarios?: boolean;
+  provisioningOperationId?: string;
 }
 
 export class PageVersionConflictError extends Error {

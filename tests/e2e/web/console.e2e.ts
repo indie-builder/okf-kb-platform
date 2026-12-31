@@ -13,6 +13,18 @@ describe("web console", { platforms: ["web"] }, () => {
     await expect(
       screen.getByRole("button", { name: "新建知识库" }),
     ).toBeVisible();
+    const provisionCallout = screen.getByRole("region", {
+      name: "外围自动同步接入",
+    });
+    await expect(provisionCallout).toBeVisible();
+    await expect(
+      provisionCallout.getByRole("heading", { name: "外围自动同步接入" }),
+    ).toBeVisible();
+    await expect(
+      provisionCallout.getByText(
+        "okfkb sync provision github --repo-url <repo> --wait",
+      ),
+    ).toBeVisible();
     await expect(screen.getByText("无法连接认证服务")).toBeHidden();
     await expect(screen.getByText("知识库列表加载失败")).toBeHidden();
   });

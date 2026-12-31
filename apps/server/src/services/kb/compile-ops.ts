@@ -8,8 +8,15 @@ import {
 } from "@okf-kb/agent-runtime";
 import * as okf from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
+import { redactUrlSecrets } from "../../connectors/external/index.js";
+import { workspaceSystemPrincipal } from "../auth.js";
 import { badRequest, errorMessage } from "../errors.js";
 import type { KbService } from "../kb-service.js";
+import { readSourceDocumentWithRetry } from "../storage-manager.js";
+import {
+  autoGenerateScenariosForKb,
+  resolveAutoScenarioOutcome,
+} from "./auto-scenario-ops.js";
 import * as u from "./text-utils.js";
 import type { TriggerCompileParams } from "./types.js";
 
@@ -150,16 +157,21 @@ async function buildRepoExplorer(
   }> = [];
   for (const src of sources) {
     if (src.status !== "ready" || src.type !== "git") continue;
-    const rawRoot =
+    const resolved =
       typeof src.metadata.repoRoot === "string"
-        ? src.metadata.repoRoot
-        : (await s.storageManager.readSourceDocument(kbId, src.id))?.repoRoot;
+        ? null
+        : await readSourceDocumentWithRetry(s.db, s.storageManager, kbId, src);
+    const effective = resolved?.source ?? src;
+    const rawRoot =
+      typeof effective.metadata.repoRoot === "string"
+        ? effective.metadata.repoRoot
+        : resolved?.document.repoRoot;
     const root = rawRoot ? await realpath(rawRoot).catch(() => null) : null;
     if (!root) continue;
     const files: Array<{ path: string; bytes?: number }> = Array.isArray(
-      src.metadata.fileManifest,
+      effective.metadata.fileManifest,
     )
-      ? src.metadata.fileManifest.flatMap((i) => {
+      ? effective.metadata.fileManifest.flatMap((i) => {
           const r =
             typeof i === "object" && i ? (i as Record<string, unknown>) : null;
           const p =
@@ -175,14 +187,14 @@ async function buildRepoExplorer(
               ]
             : [];
         })
-      : Array.isArray(src.metadata.files)
-        ? src.metadata.files.flatMap((i) => {
+      : Array.isArray(effective.metadata.files)
+        ? effective.metadata.files.flatMap((i) => {
             const p =
               typeof i === "string" ? u.sanitizeRepoRelativePath(i) : null;
             return p ? [{ path: p }] : [];
           })
         : await u.walkRepoFilesSafe(root, s.config.maxGitFiles);
-    repos.push({ sourceId: src.id, root, files });
+    repos.push({ sourceId: effective.id, root, files });
   }
   const pick = (id?: string) => {
     if (!id) return repos;
@@ -297,7 +309,7 @@ async function buildRepoExplorer(
   };
 }
 
-async function buildSourceCatalog(
+export async function buildSourceCatalog(
   s: KbService,
   kbId: string,
   sources: readonly S.DataSource[],
@@ -306,19 +318,25 @@ async function buildSourceCatalog(
   const readers = new Map<string, () => Promise<string>>();
   for (const src of sources) {
     if (src.status !== "ready") continue;
-    const stored = await s.storageManager.readSourceDocument(kbId, src.id);
-    if (!stored) continue;
+    const resolved = await readSourceDocumentWithRetry(
+      s.db,
+      s.storageManager,
+      kbId,
+      src,
+    );
+    if (!resolved) continue;
+    const { source: effective, document: stored } = resolved;
     if (
-      src.type === "git" &&
+      effective.type === "git" &&
       stored.repoRoot &&
-      Array.isArray(src.metadata.files) &&
-      src.metadata.files.length
+      Array.isArray(effective.metadata.files) &&
+      effective.metadata.files.length
     ) {
       const root = stored.repoRoot;
-      for (const rel of src.metadata.files
+      for (const rel of effective.metadata.files
         .filter((x): x is string => typeof x === "string")
         .slice(0, 20)) {
-        const id = `${src.id}::${rel}`;
+        const id = `${effective.id}::${rel}`;
         descriptors.push({
           id,
           title: rel,
@@ -332,19 +350,19 @@ async function buildSourceCatalog(
       continue;
     }
     const mimeType =
-      typeof src.metadata.mimeType === "string"
-        ? src.metadata.mimeType
+      typeof effective.metadata.mimeType === "string"
+        ? effective.metadata.mimeType
         : "text/markdown";
     descriptors.push({
-      id: src.id,
-      title: src.name,
-      kind: src.type,
-      uri: src.uri,
+      id: effective.id,
+      title: effective.name,
+      kind: effective.type,
+      uri: effective.uri,
       mimeType,
       charCount: stored.markdown.length,
       pageCount: stored.pages.length,
     });
-    readers.set(src.id, async () => stored.markdown);
+    readers.set(effective.id, async () => stored.markdown);
   }
   return { descriptors, readers };
 }
@@ -378,6 +396,25 @@ export async function executeCompileJobInner(
     });
   };
   await saveJob({});
+  const storedOpts = await db.getCompileJobOptions(job.id);
+  const autoGenerateScenarios = Boolean(
+    params.autoGenerateScenarios ?? storedOpts.autoGenerateScenarios,
+  );
+  let resolvedOpId =
+    params.provisioningOperationId ??
+    (typeof storedOpts.provisioningOperationId === "string"
+      ? storedOpts.provisioningOperationId
+      : undefined);
+  const resolveOpId = async () => {
+    if (resolvedOpId) return resolvedOpId;
+    const found = await db.findProvisioningOperationByCompileJob(job.id);
+    resolvedOpId = found?.id;
+    return resolvedOpId;
+  };
+  let finishedOpConnectionId: string | null = null;
+  let scenarioStageStarted = false;
+  let scenarioStartAt: string | null = null;
+  let scenarioCompileDetail: string | null = null;
   try {
     const st = await s.storageManager.initializeKbStorage(kb.id);
     const fs = new okf.FsOkfStorage(st.rootDir);
@@ -481,7 +518,7 @@ export async function executeCompileJobInner(
       buildRepoExplorer(s, kb.id, sources),
     ]);
     const persistedOpts: Record<string, unknown> = {
-      ...(await db.getCompileJobOptions(job.id)),
+      ...storedOpts,
       ...params,
     };
     let resumed: u.CompileCheckpoint | null = null;
@@ -729,18 +766,165 @@ export async function executeCompileJobInner(
     const review = managedPages.size
       ? await s.reviewMonitoredScenarios(kb)
       : "";
+    const opId = await resolveOpId();
+    const compileDoneAt = new Date().toISOString();
+    const compileDetail = `${res.completedCount} page(s), ${fin.sectionCount} section(s)`;
+    let terminalOpMutator:
+      | ((op: S.ProvisioningOperation) => S.ProvisioningOperation | null)
+      | undefined;
+    if (autoGenerateScenarios) {
+      scenarioStartAt = compileDoneAt;
+      scenarioCompileDetail = compileDetail;
+      await saveJob({
+        progress: 95,
+        currentStep: "generating_scenarios",
+        message: "Generating grounded business domain and scenario drafts",
+      });
+      if (opId) {
+        await db.updateProvisioningOperationAtomic(
+          kb.workspaceId,
+          opId,
+          (op) => ({
+            ...op,
+            compileJobId: op.compileJobId ?? job.id,
+            status: "generating_scenarios",
+            evaluatedRevisionSha: fin.revisionSha ?? null,
+            stages: {
+              ...op.stages,
+              compile: {
+                status: "completed",
+                startedAt:
+                  op.stages.compile.startedAt ?? job.startedAt ?? compileDoneAt,
+                finishedAt: compileDoneAt,
+                detail: compileDetail,
+                error: null,
+              },
+              scenarios: {
+                status: "running",
+                startedAt: compileDoneAt,
+                finishedAt: null,
+                detail: null,
+                error: null,
+              },
+            },
+            updatedAt: compileDoneAt,
+          }),
+        );
+      }
+      scenarioStageStarted = true;
+      const scenarioRes = await autoGenerateScenariosForKb(
+        s,
+        workspaceSystemPrincipal(kb.workspaceId, "okf-kb/auto-provision"),
+        kb,
+        fin.revisionSha ?? "HEAD",
+      );
+      const scenDoneAt = new Date().toISOString();
+      if (opId) {
+        terminalOpMutator = (op) => {
+          const outcome = resolveAutoScenarioOutcome(
+            scenarioRes,
+            op.stages.scenarios.startedAt ?? compileDoneAt,
+            scenDoneAt,
+          );
+          return {
+            ...op,
+            compileJobId: op.compileJobId ?? job.id,
+            status: outcome.status,
+            evaluatedRevisionSha:
+              scenarioRes.revisionSha || fin.revisionSha || null,
+            generatedDomainCount: scenarioRes.generatedDomainCount,
+            generatedScenarioCount: scenarioRes.generatedScenarioCount,
+            proposalCount: scenarioRes.proposalCount,
+            stages: {
+              ...op.stages,
+              compile:
+                op.stages.compile.status === "completed"
+                  ? op.stages.compile
+                  : {
+                      status: "completed",
+                      startedAt:
+                        op.stages.compile.startedAt ??
+                        job.startedAt ??
+                        compileDoneAt,
+                      finishedAt: compileDoneAt,
+                      detail: compileDetail,
+                      error: null,
+                    },
+              scenarios: outcome.stage,
+            },
+            errorMessage: outcome.errorMessage,
+            updatedAt: scenDoneAt,
+            finishedAt: scenDoneAt,
+          };
+        };
+      }
+    } else if (opId) {
+      terminalOpMutator = (op) => ({
+        ...op,
+        compileJobId: op.compileJobId ?? job.id,
+        status: "completed",
+        evaluatedRevisionSha: fin.revisionSha ?? null,
+        stages: {
+          ...op.stages,
+          compile: {
+            status: "completed",
+            startedAt:
+              op.stages.compile.startedAt ?? job.startedAt ?? compileDoneAt,
+            finishedAt: compileDoneAt,
+            detail: compileDetail,
+            error: null,
+          },
+          scenarios: {
+            status: "skipped",
+            startedAt: null,
+            finishedAt: compileDoneAt,
+            detail: "autoGenerateScenarios disabled",
+            error: null,
+          },
+        },
+        errorMessage: null,
+        updatedAt: compileDoneAt,
+        finishedAt: compileDoneAt,
+      });
+    }
     const warn = fin.lintWarnings.length
       ? ` (${fin.lintWarnings.length} lint warning(s))`
       : "";
-    await saveJob({
+    const finishedAt = new Date().toISOString();
+    job = {
+      ...job,
       status: "complete",
       progress: 100,
       totalPages: res.plan.pages.length,
       completedPages: res.completedCount,
       currentStep: "complete",
-      finishedAt: new Date().toISOString(),
+      finishedAt,
+      updatedAt: finishedAt,
       message: `Compiled ${res.completedCount} page(s) and indexed ${fin.sectionCount} H2 section(s)${warn}${review}`,
-    });
+    };
+    const finalizedOp = await db.completeCompileJobAndProvisioningOp(
+      job,
+      kb.workspaceId,
+      opId,
+      terminalOpMutator,
+    );
+    if (
+      finalizedOp &&
+      (finalizedOp.status === "completed" ||
+        finalizedOp.status === "partial" ||
+        finalizedOp.status === "failed")
+    ) {
+      finishedOpConnectionId = finalizedOp.connectionId;
+    }
+    await jq
+      .publishEvent({
+        jobId: job.id,
+        kbId: kb.id,
+        status: job.status,
+        progress: job.progress,
+        message: job.message,
+      })
+      .catch(() => undefined);
     s.metrics?.recordJobOutcome(
       "complete",
       Math.round((performance.now() - jobStart) * 100) / 100,
@@ -763,16 +947,104 @@ export async function executeCompileJobInner(
       { jobId: job.id, compileMode, completedPages: res.completedCount },
     );
   } catch (err) {
-    await saveJob({
+    const failMsg = redactUrlSecrets(errorMessage(err));
+    const failAt = new Date().toISOString();
+    const opId = await resolveOpId().catch(() => undefined);
+    job = {
+      ...job,
       status: "failed",
       currentStep: "failed",
-      error: errorMessage(err),
-      message: `Compile failed: ${errorMessage(err)}`,
-      finishedAt: new Date().toISOString(),
-    });
+      error: failMsg,
+      message: `Compile failed: ${failMsg}`,
+      finishedAt: failAt,
+      updatedAt: failAt,
+    };
+    const failedOpMutator = (op: S.ProvisioningOperation) =>
+      scenarioStageStarted
+        ? {
+            ...op,
+            compileJobId: op.compileJobId ?? job.id,
+            status: "failed" as const,
+            stages: {
+              ...op.stages,
+              compile:
+                op.stages.compile.status === "completed"
+                  ? op.stages.compile
+                  : {
+                      status: "completed" as const,
+                      startedAt:
+                        op.stages.compile.startedAt ??
+                        job.startedAt ??
+                        scenarioStartAt ??
+                        failAt,
+                      finishedAt: scenarioStartAt ?? failAt,
+                      detail: scenarioCompileDetail,
+                      error: null,
+                    },
+              scenarios: {
+                status: "failed" as const,
+                startedAt:
+                  op.stages.scenarios.startedAt ?? scenarioStartAt ?? failAt,
+                finishedAt: failAt,
+                detail: null,
+                error: failMsg,
+              },
+            },
+            errorMessage: failMsg,
+            updatedAt: failAt,
+            finishedAt: failAt,
+          }
+        : {
+            ...op,
+            compileJobId: op.compileJobId ?? job.id,
+            status: "failed" as const,
+            stages: {
+              ...op.stages,
+              compile: {
+                status: "failed" as const,
+                startedAt:
+                  op.stages.compile.startedAt ?? job.startedAt ?? failAt,
+                finishedAt: failAt,
+                detail: null,
+                error: failMsg,
+              },
+              scenarios: {
+                status: "skipped" as const,
+                startedAt: null,
+                finishedAt: failAt,
+                detail: "Skipped due to compile failure",
+                error: null,
+              },
+            },
+            errorMessage: failMsg,
+            updatedAt: failAt,
+            finishedAt: failAt,
+          };
+    const failedOp = await db.completeCompileJobAndProvisioningOp(
+      job,
+      kb.workspaceId,
+      opId,
+      opId ? failedOpMutator : undefined,
+    );
+    if (failedOp) {
+      finishedOpConnectionId = failedOp.connectionId;
+    }
+    await jq
+      .publishEvent({
+        jobId: job.id,
+        kbId: kb.id,
+        status: job.status,
+        progress: job.progress,
+        message: job.message,
+      })
+      .catch(() => undefined);
     s.metrics?.recordJobOutcome(
       "failed",
       Math.round((performance.now() - jobStart) * 100) / 100,
     );
+  } finally {
+    if (finishedOpConnectionId) {
+      s._notifyProvisioningOpFinished(kb.id, finishedOpConnectionId);
+    }
   }
 }
