@@ -249,7 +249,10 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
         .filter(Boolean)
         .join("，");
     return (
-      <div key={conn.id} className="@container px-5 py-5 max-[640px]:px-4">
+      <div
+        key={conn.id}
+        className="@container px-5 py-4 transition-colors duration-150 hover:bg-[#FAFBFD] max-[640px]:px-4"
+      >
         <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
           <H.PlatformBrandEmblem
             pluginId={conn.type}
@@ -258,7 +261,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span
-                className="truncate text-[15px] font-semibold text-gray-950"
+                className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[#0F0F10]"
                 title={conn.name}
               >
                 {conn.name}
@@ -273,21 +276,27 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
                 {st.label}
               </span>
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 text-[#5E6B7B]">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 text-[#5C626E]">
               <span>
                 {plugin ? H.getLocalizedPluginMeta(plugin).title : conn.type}
               </span>
-              <span>·</span>
+              <span className="text-[#C8CDD8]" aria-hidden="true">
+                ·
+              </span>
               <span title={conn.syncSchedule ?? undefined}>
                 {H.formatScheduleLabel(conn.syncSchedule)}
               </span>
-              <span>·</span>
+              <span className="text-[#C8CDD8]" aria-hidden="true">
+                ·
+              </span>
               <span>
                 {conn.syncMode === "incremental" ? "增量同步" : "全量同步"}
                 {conn.autoCompile ? "并自动编译" : ""}
               </span>
               {conn.syncDeletions && (
-                <span className="text-[#97500A]">同步删除已开启</span>
+                <span className="font-medium text-[#9A4A00]">
+                  同步删除已开启
+                </span>
               )}
             </div>
           </div>
@@ -314,7 +323,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
             <DM.DropdownMenu>
               <DM.DropdownMenuTrigger
                 aria-label={`更多操作 ${conn.name}`}
-                className="size-8 text-[#667085] hover:text-gray-950"
+                className="size-8 text-[#5C626E] hover:text-[#0F0F10]"
                 disabled={!!kind}
               >
                 {H.ic(L.MoreHorizontal, 15)}
@@ -355,19 +364,19 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
               </DM.DropdownMenuContent>
             </DM.DropdownMenu>
           </div>
-          <div className="flex w-full flex-col gap-2 text-[13px] @min-[631px]:pl-12">
+          <div className="flex w-full flex-col gap-1.5 text-[13px] @min-[631px]:pl-12">
             {scope && (
               <div className="flex min-w-0 items-baseline gap-3">
-                <span className="shrink-0 text-[#657185]">同步范围</span>
-                <span className="min-w-0 break-words text-[#354255] [overflow-wrap:anywhere]">
+                <span className="shrink-0 text-[#5C626E]">同步范围</span>
+                <span className="min-w-0 break-words text-[#474B54] [overflow-wrap:anywhere]">
                   {scope}
                 </span>
               </div>
             )}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="text-[#657185]">上次同步</span>
+              <span className="text-[#5C626E]">上次同步</span>
               <span
-                className="tabular-nums text-[#354255]"
+                className="tabular-nums text-[#474B54]"
                 title={
                   conn.lastSyncAt
                     ? new Date(conn.lastSyncAt).toLocaleString()
@@ -379,7 +388,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
               {syncTime &&
                 (conn.lastSyncStatus === "partial" ||
                   conn.lastSyncStatus === "success") && (
-                  <span className="tabular-nums text-[#354255]">
+                  <span className="tabular-nums text-[#474B54]">
                     {changes || "内容无变化"}
                   </span>
                 )}
@@ -395,17 +404,14 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
               )}
             </div>
             {conn.lastSyncSummary?.truncated === true && (
-              <p className="m-0 text-xs text-[#8B4908]">
+              <p className="m-0 text-xs font-medium text-[#9A4A00]">
                 远端清单不完整，已暂停同步删除和自动编译。下次同步会重新核对全部资料。
               </p>
             )}
           </div>
         </div>
         {conn.errorMessage &&
-          H.errBox(
-            conn.errorMessage,
-            "mt-3 rounded-lg py-2 text-xs @min-[631px]:ml-12",
-          )}
+          H.errBox(conn.errorMessage, "mt-3 py-2 text-xs @min-[631px]:ml-12")}
       </div>
     );
   };
@@ -499,25 +505,25 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
       retry={() => void loadData(page)}
     />
   ) : data.loading && !data.conns.length && !data.plugins.length ? (
-    <Skeleton className="h-36 w-full rounded-xl" />
+    <Skeleton className="h-36 w-full rounded-[10px]" />
   ) : !data.conns.length && p.connectionId ? (
-    <p className="text-sm text-gray-600">
+    <p className="text-sm text-[#474B54]">
       原同步连接已移除，已同步的资料仍可查阅。
     </p>
   ) : !data.conns.length ? (
     <section className="space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="m-0 text-sm font-semibold text-gray-950">
+        <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-[#0F0F10]">
           选择来源平台
         </h2>
-        <span className="text-xs tabular-nums text-gray-500">
+        <span className="text-xs tabular-nums text-[#5C626E]">
           共 {data.plugins.length} 个连接器
         </span>
       </div>
       {data.plugins.length ? (
         H.pluginList(data.plugins, "配置连接", openWiz, undefined, manage)
       ) : (
-        <div className="rounded-xl border border-gray-200 bg-gray-50 py-10 text-center text-sm text-gray-500">
+        <div className="rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] py-10 text-center text-sm text-[#5C626E]">
           暂无可用外部平台连接器。
         </div>
       )}
@@ -525,7 +531,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
   ) : (
     <section className="space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-sm font-semibold tabular-nums text-gray-950">
+        <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] tabular-nums text-[#0F0F10]">
           已配置连接 ({data.pg?.total ?? data.conns.length})
         </h2>
       </div>
@@ -563,7 +569,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
       <ScrollArea className="min-h-0 flex-1 bg-white">
         <div className="mx-auto w-full max-w-[1120px] space-y-5 px-8 py-7 max-[860px]:px-4 max-[860px]:py-5">
           {p.connectionId && (
-            <div className="flex items-center justify-between border-b border-gray-200 pb-3 text-sm text-gray-600">
+            <div className="flex items-center justify-between border-b border-[#E4E6EB] pb-3 text-sm text-[#474B54]">
               原始资料所属连接
               <Button variant="outline" size="xs" onClick={p.onShowAll}>
                 查看全部连接
@@ -575,7 +581,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
             !data.loading &&
             !data.conns.length &&
             !p.connectionId && (
-              <p className="m-0 text-[13px] leading-relaxed text-[#586273]">
+              <p className="m-0 text-[13px] leading-relaxed text-[#5C626E]">
                 同步后可核对原始资料，或选择自动编译成 OKF 文档。
                 <Button
                   size="xs"

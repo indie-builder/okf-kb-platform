@@ -52,7 +52,7 @@ const FS_AUTH = [
 ] as const;
 const G2 = "grid grid-cols-2 gap-3 max-[640px]:grid-cols-1";
 const MINI =
-  "cursor-pointer rounded border border-gray-200 bg-white px-2 py-0.5 text-xs hover:bg-gray-100 data-[on]:border-blue-200 data-[on]:bg-blue-50 data-[on]:text-blue-600";
+  "cursor-pointer rounded-[6px] border border-[#D3D7DF] bg-white px-2 py-0.5 text-xs text-[#474B54] transition-colors duration-150 hover:bg-[#F7F8FA] hover:text-[#0F0F10] data-[on]:border-[#C9DDFE] data-[on]:bg-[#EEF4FF] data-[on]:font-medium data-[on]:text-[#1D63DF]";
 const fbtn = (
   c: ReactNode,
   fn?: () => void,
@@ -468,7 +468,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
         </div>
         {isFeishu && (
           <details className="text-xs">
-            <summary className="cursor-pointer font-medium text-gray-600">
+            <summary className="cursor-pointer font-medium text-[#474B54] hover:text-[#0F0F10]">
               自定义服务地址
             </summary>
             <div className="mt-3">{pick(["baseUrl"]).map((f) => rf(f))}</div>
@@ -545,20 +545,20 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
         }}
       >
         {s.summary && (
-          <div className="flex items-center justify-between gap-2 border-b border-gray-200 pb-3 text-xs">
+          <div className="flex items-center justify-between gap-2 border-b border-[#ECEEF2] pb-3 text-xs">
             <div className="flex min-w-0 items-center gap-2">
-              {H.ic(L.CheckCircle2, 15, "shrink-0 text-emerald-500")}
-              <span className="truncate font-semibold text-gray-950">
+              {H.ic(L.CheckCircle2, 15, "shrink-0 text-[#00C352]")}
+              <span className="truncate font-semibold text-[#0F0F10]">
                 {s.summary[0]}
               </span>
               {s.summary[1] && (
-                <span className="truncate text-gray-500">{s.summary[1]}</span>
+                <span className="truncate text-[#5C626E]">{s.summary[1]}</span>
               )}
             </div>
             {!p.editingConn && (
               <button
                 type="button"
-                className="shrink-0 cursor-pointer text-blue-600 hover:underline"
+                className="shrink-0 cursor-pointer font-medium text-[#1D63DF] hover:underline"
                 onClick={() => patch({ step: 1, err: null })}
               >
                 重新识别
@@ -596,12 +596,12 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
             )}
         </div>
         {(plugin.capabilities.browse || s.items.length > 0) && (
-          <div className="space-y-2 border-t border-gray-200/80 pt-3.5 text-xs">
+          <div className="space-y-2 border-t border-[#ECEEF2] pt-3.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="font-medium text-gray-950">同步范围</span>
+                <span className="font-medium text-[#0F0F10]">同步范围</span>
                 {isFeishu && v("spaceId") && (
-                  <span className="text-gray-700">
+                  <span className="text-[#474B54]">
                     {v("spaceId")} ·{" "}
                     {wikiNodes.length ? "选中节点及子页面" : "整个知识空间"}
                   </span>
@@ -610,7 +610,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                   selList.map((x) => (
                     <span
                       key={x}
-                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-xs text-blue-600"
+                      className="inline-flex items-center gap-1 rounded-[5px] border border-[#C9DDFE] bg-[#EEF4FF] px-2 py-0.5 font-mono text-xs text-[#1D63DF]"
                     >
                       {s.items.find((item) => item.id === x)?.name ?? x}
                       <button
@@ -624,7 +624,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                     </span>
                   ))
                 ) : (
-                  <span className="text-gray-500">
+                  <span className="text-[#5C626E]">
                     {isFeishu
                       ? !v("spaceId") && "请选择知识空间或指定文档"
                       : "整个仓库"}
@@ -646,22 +646,22 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                 )}
             </div>
             {s.bOpen && !s.items.length && s.busy !== "dir" && (
-              <p className="text-gray-600">
+              <p className="text-[#5C626E]">
                 没有可浏览的内容，请核对连接权限和同步范围。
               </p>
             )}
             {s.bOpen && s.items.length > 0 && (
-              <div className="space-y-2 rounded-xl border border-gray-200 bg-white p-3">
+              <div className="space-y-2 rounded-[8px] border border-[#E4E6EB] bg-white p-3">
                 {s.trail.length > 0 && (
-                  <div className="flex flex-wrap gap-1 text-gray-500">
+                  <div className="flex flex-wrap gap-1 text-[#5C626E]">
                     {s.trail.map((c, i) => (
                       <button
                         key={`${c.id ?? "r"}-${i}`}
                         type="button"
                         className={
                           i === s.trail.length - 1
-                            ? "font-medium text-gray-950"
-                            : "cursor-pointer text-blue-600 hover:underline"
+                            ? "font-medium text-[#0F0F10]"
+                            : "cursor-pointer text-[#1D63DF] hover:underline"
                         }
                         disabled={s.busy === "dir" || i === s.trail.length - 1}
                         onClick={() => browseDirs(c.id, undefined, i)}
@@ -679,7 +679,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                     placeholder="按名称筛选..."
                   />
                 )}
-                <div className="divide-y divide-gray-200/80 border-t border-gray-200">
+                <div className="divide-y divide-[#ECEEF2] border-t border-[#ECEEF2]">
                   {visible.map((item) => {
                     const [on, canOpen] = [
                       picked(item),
@@ -691,13 +691,13 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                         className="flex items-center justify-between gap-2 py-2"
                       >
                         <span className="flex min-w-0 items-center gap-2">
-                          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600">
+                          <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 text-xs text-[#5C626E]">
                             {H.RESOURCE_KIND_LABELS[item.kind] ?? item.kind}
                           </span>
                           <span
                             className={cn(
                               "truncate font-medium",
-                              on ? "text-blue-600" : "text-gray-950",
+                              on ? "text-[#1D63DF]" : "text-[#0F0F10]",
                             )}
                           >
                             {item.name}
@@ -707,7 +707,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                           {canOpen && (
                             <button
                               type="button"
-                              className="cursor-pointer rounded px-2 py-0.5 text-gray-600 hover:bg-gray-100"
+                              className="cursor-pointer rounded-[6px] px-2 py-0.5 text-[#474B54] transition-colors duration-150 hover:bg-[#F2F4F7] hover:text-[#0F0F10]"
                               disabled={s.busy === "dir"}
                               onClick={() => browseDirs(item.id, item.name)}
                             >
@@ -733,20 +733,20 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
         )}
         <details
           open={s.adv || undefined}
-          className="overflow-hidden rounded-xl border border-gray-200 bg-white text-xs"
+          className="overflow-hidden rounded-[8px] border border-[#E4E6EB] bg-white text-xs"
         >
-          <summary className="cursor-pointer bg-gray-50 px-3.5 py-2.5 font-medium text-gray-950 hover:bg-gray-100">
+          <summary className="cursor-pointer bg-[#FAFBFD] px-3.5 py-2.5 font-medium text-[#0F0F10] transition-colors duration-150 hover:bg-[#F7F8FA]">
             高级选项{" "}
-            <span className="ml-1 font-normal text-gray-500">
+            <span className="ml-1 font-normal text-[#5C626E]">
               {s.mode === "incremental" ? "增量" : "全量"} ·{" "}
               {H.formatScheduleLabel(effSched)}
               {s.auto ? " · 自动编译" : ""}
             </span>
           </summary>
-          <div className="space-y-3.5 border-t border-gray-200 p-3.5">
+          <div className="space-y-3.5 border-t border-[#ECEEF2] p-3.5">
             <div className={G2}>
               <div className="space-y-1.5">
-                <span className="font-medium text-gray-950">同步模式</span>
+                <span className="font-medium text-[#0F0F10]">同步模式</span>
                 {H.seg("同步模式", s.mode, MODE_OPTS, (mode) =>
                   patch({ mode }),
                 )}
@@ -765,7 +765,9 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                   onValueChange={(c) => patch({ cron: c })}
                   placeholder="5 位 Cron，如 0 */2 * * *"
                 />
-                <div className={cron.valid ? "text-gray-600" : "text-red-700"}>
+                <div
+                  className={cron.valid ? "text-[#5C626E]" : "text-[#B42318]"}
+                >
                   {cron.hint}
                 </div>
               </div>
@@ -778,7 +780,7 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
                 {H.sw("同步删除远端已移除的资料", s.del, (del) =>
                   patch({ del }),
                 )}
-                <p className="text-xs leading-relaxed text-[#607087]">
+                <p className="text-xs leading-relaxed text-[#5C626E]">
                   {s.del
                     ? "远端确认删除后，会移除本连接的对应原文。清单不完整时保留原文，已编译文档需复核。"
                     : "远端删除资料后，平台保留已同步的原文。"}
@@ -832,13 +834,13 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
     >
       <Sh.SheetContent
         side="right"
-        className="w-[min(640px,100vw)] gap-0 border-l border-gray-200 bg-white p-0 sm:max-w-[640px]"
+        className="w-[min(640px,100vw)] gap-0 border-l border-[#E4E6EB] bg-white p-0 sm:max-w-[640px]"
       >
-        <div className="min-h-[52px] shrink-0 border-b border-gray-200 px-6 py-3 pr-12">
-          <Sh.SheetTitle className="truncate text-[15px] font-semibold text-gray-950">
+        <div className="min-h-[52px] shrink-0 border-b border-[#E4E6EB] bg-[#FAFBFD] px-6 py-3 pr-12">
+          <Sh.SheetTitle className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[#0F0F10]">
             {title}
           </Sh.SheetTitle>
-          <Sh.SheetDescription className="mt-0.5 truncate text-xs text-gray-500">
+          <Sh.SheetDescription className="mt-0.5 truncate text-xs text-[#5C626E]">
             {desc}
           </Sh.SheetDescription>
         </div>
@@ -847,21 +849,21 @@ export function SyncWizardSheet(p: SyncWizardSheetProps) {
         </ScrollArea>
         {s.err && (
           <div
-            className="max-h-[25dvh] overflow-auto border-t border-red-200 bg-red-50 px-4 py-3 text-[13px] leading-relaxed text-[#B42318] [overflow-wrap:anywhere]"
+            className="max-h-[25dvh] overflow-auto border-t border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] leading-relaxed text-[#B42318] [overflow-wrap:anywhere]"
             role="alert"
           >
             {s.err}
           </div>
         )}
         {plugin && (s.step > 0 || p.editingConn !== null) && (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-gray-50 px-6 py-3 max-[520px]:px-4">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#E4E6EB] bg-[#FAFBFD] px-6 py-3 max-[520px]:px-4">
             {isStep1 ? (
               <div className="flex items-center gap-2">
                 {!p.initialPlugin &&
                   fbtn("换平台", () => setS(makeState(null)), "ghost")}
                 <button
                   type="button"
-                  className="cursor-pointer text-xs text-gray-500 hover:text-gray-950"
+                  className="cursor-pointer text-xs text-[#5C626E] transition-colors duration-150 hover:text-[#0F0F10]"
                   disabled={!!s.busy}
                   onClick={() => patch({ err: null, skip: true, step: 2 })}
                 >

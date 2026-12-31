@@ -160,32 +160,32 @@ const EDIT_MODES: [EditLayout, string, IconComp][] = [
 ];
 
 const C = {
-  blueG: "h-6 gap-1 px-2 text-xs text-[#1B5FD6] hover:bg-[#E6F0FF]",
-  blueSm: "h-6 px-1.5 text-xs text-[#1B5FD6] hover:bg-[#E6F0FF]",
-  toc: "h-auto w-full justify-start rounded-lg px-2 py-1.5 text-left text-[12px] leading-snug font-normal whitespace-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#0F0F10]",
+  blueG: "h-6 gap-1 px-2 text-xs text-[#1D63DF] hover:bg-[#EEF4FF]",
+  blueSm: "h-6 px-1.5 text-xs text-[#1D63DF] hover:bg-[#EEF4FF]",
+  toc: "h-auto w-full justify-start rounded-[6px] border border-transparent px-2 py-1.5 text-left text-[12px] leading-snug font-normal whitespace-normal text-[#474B54] hover:bg-[#ECEEF2]/70 hover:text-[#0F0F10]",
   tocOn:
-    "bg-[#E6F0FF] font-semibold text-[#1B5FD6] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]",
-  rel: "h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-[12px] font-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#1B5FD6]",
-  ver: "h-6 px-1.5 text-xs font-medium text-[#4B5563] hover:bg-[#ECEFF4] hover:text-[#0F0F10]",
+    "border-[#C9DDFE] bg-[#EEF4FF] font-medium text-[#1D63DF] hover:bg-[#EEF4FF] hover:text-[#1D63DF]",
+  rel: "h-auto w-full justify-start rounded-[6px] px-2 py-1 text-left text-[12px] font-normal text-[#474B54] hover:bg-[#ECEEF2]/70 hover:text-[#1D63DF]",
+  ver: "h-6 px-1.5 text-xs font-medium text-[#474B54] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
   cAct: "okf-hover-reveal flex shrink-0 items-center gap-0.5 [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto",
-  nav: "h-auto flex-col gap-1 rounded-xl border-[#EAECEF] bg-white px-4 py-3 hover:border-[#3782FF]/50 hover:bg-[#FAFAFB]",
+  nav: "h-auto flex-col gap-1 rounded-[10px] border-[#E4E6EB] bg-white px-4 py-3 hover:border-[#C9DDFE] hover:bg-[#FAFBFD]",
   ta: "min-h-0 flex-1 resize-none rounded-none border-0 font-mono text-[13px] leading-relaxed shadow-none focus:border-0 focus:shadow-none",
-  xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+  xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-[6px] text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
   paneH:
-    "border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2 text-xs font-medium text-[#6B7280]",
+    "border-b border-[#E4E6EB] bg-[#FAFBFD] px-4 py-2 text-xs font-medium text-[#5C626E]",
   row: "flex items-center gap-2 py-2 text-[12px]",
-  rowC: "w-full cursor-pointer text-left text-[#1B5FD6] transition-colors hover:text-[#256FE8]",
-  chip: "inline-flex max-w-full items-center gap-1 rounded-md border border-[#EAECEF] bg-white px-1.5 py-0.5 text-xs",
+  rowC: "w-full cursor-pointer text-left text-[#1D63DF] transition-colors hover:text-[#256FE8]",
+  chip: "inline-flex max-w-full items-center gap-1 rounded-[6px] border border-[#E4E6EB] bg-white px-1.5 py-0.5 text-xs",
   chipC:
-    "cursor-pointer text-[#1B5FD6] transition-colors hover:border-[#b8d4ff] hover:bg-[#E6F0FF]/50",
+    "cursor-pointer text-[#1D63DF] transition-colors hover:border-[#C9DDFE] hover:bg-[#EEF4FF]",
   fullS:
-    "h-auto w-full justify-between gap-1.5 rounded-lg px-2.5 py-2 text-left text-[12px] font-medium text-[#1B5FD6] hover:bg-[#E6F0FF]",
+    "h-auto w-full justify-between gap-1.5 rounded-[6px] px-2.5 py-2 text-left text-[12px] font-medium text-[#1D63DF] hover:bg-[#EEF4FF]",
   lintT:
-    "justify-between px-4 py-1.5 text-[12px] font-normal text-[#9A4A00] hover:bg-[#FEF3C7]/40",
+    "justify-between px-4 py-1.5 text-[12px] font-normal text-[#9A4A00] hover:bg-[#FFF7E6]",
   cBar: "flex flex-wrap items-center justify-between gap-3 border-b border-[#FECDCA] bg-[#FEF3F2] px-4 py-2.5 text-[12.5px] text-[#B42318]",
-  mLnk: "cursor-pointer bg-transparent p-0 text-[12px] text-[#6B7280] transition-colors hover:text-[#1B5FD6]",
+  mLnk: "cursor-pointer bg-transparent p-0 text-[12px] text-[#5C626E] transition-colors hover:text-[#1D63DF]",
   dLnk: "inline-flex cursor-pointer items-center gap-1 bg-transparent p-0 text-[12px] font-medium text-[#9A4A00] hover:underline",
-  okBtn: "h-5 px-1.5 text-xs text-[#007A33] hover:bg-[#E6F9EE]",
+  okBtn: "h-5 px-1.5 text-xs text-[#007A33] hover:bg-[#ECFDF3]",
   rmBtn: "h-5 px-1.5 text-xs text-[#B42318] hover:bg-[#FEF3F2]",
 };
 
@@ -419,7 +419,7 @@ function SourceRef(p: {
     <>
       <I.FileText
         size={p.row ? 12 : 10.5}
-        className={cn("shrink-0", click ? "text-[#3782FF]" : "text-[#6B7280]")}
+        className={cn("shrink-0", click ? "text-[#1D63DF]" : "text-[#5C626E]")}
         aria-hidden
       />
       <span
@@ -433,15 +433,15 @@ function SourceRef(p: {
         {r.name}
       </span>
       {r.detail && (
-        <span className="shrink-0 text-xs text-[#6B7280]">
+        <span className="shrink-0 text-xs text-[#5C626E]">
           {p.row ? r.detail : `· ${r.detail}`}
         </span>
       )}
     </>
   );
   const cls = p.row
-    ? cn(C.row, click ? C.rowC : "text-[#4B5563]")
-    : cn(C.chip, click ? C.chipC : "text-[#4B5563]");
+    ? cn(C.row, click ? C.rowC : "text-[#474B54]")
+    : cn(C.chip, click ? C.chipC : "text-[#474B54]");
   return click ? (
     <button
       type="button"
@@ -931,7 +931,7 @@ export function WikiView({
           <I.ArrowUpRight
             key="l"
             size={12}
-            className="text-[#3782FF]"
+            className="text-[#1D63DF]"
             aria-hidden
           />,
         ] as const,
@@ -942,7 +942,7 @@ export function WikiView({
           <I.ArrowDownLeft
             key="b"
             size={12}
-            className="text-[#00C352]"
+            className="text-[#007A33]"
             aria-hidden
           />,
         ] as const,
@@ -1373,7 +1373,7 @@ export function WikiView({
                 size={14}
                 className={cn(
                   "shrink-0",
-                  p.path === s.path ? "text-[#3782FF]" : "text-[#6B7280]",
+                  p.path === s.path ? "text-[#1D63DF]" : "text-[#5C626E]",
                 )}
                 aria-hidden
               />
@@ -1381,7 +1381,7 @@ export function WikiView({
                 {p.title}
               </span>
               {p.status === "deprecated" ? (
-                <span className="shrink-0 rounded bg-[#FEF3F2] px-1.5 py-0.5 text-xs font-medium text-[#B42318]">
+                <span className="shrink-0 rounded-[5px] border border-[#FECDCA] bg-[#FEF3F2] px-1.5 py-0.5 text-xs font-medium text-[#B42318]">
                   已废弃
                 </span>
               ) : drift || p.status === "draft" ? (
@@ -1397,13 +1397,13 @@ export function WikiView({
       })}
       {folder.folders.map((sub) => (
         <Tr.TreeItem key={`dir:${sub.fullPath}`} value={`dir:${sub.fullPath}`}>
-          <Tr.TreeItemLabel className="font-semibold text-[#4B5563]">
+          <Tr.TreeItemLabel className="font-semibold text-[#474B54]">
             <Tr.TreeItemIndicator>
               <I.ChevronRight size={13} aria-hidden />
             </Tr.TreeItemIndicator>
             <I.Folder
               size={14}
-              className="shrink-0 text-[#6B7280]"
+              className="shrink-0 text-[#5C626E]"
               aria-hidden
             />
             <span className="truncate" title={sub.fullPath || sub.name}>
@@ -1417,10 +1417,10 @@ export function WikiView({
   );
 
   const treePanel = (
-    <div className="flex h-full min-h-0 flex-col bg-[#FAFAFB]">
-      <div className="flex flex-col gap-2 border-b border-[#EAECEF] px-3 pt-3 pb-2.5">
+    <div className="flex h-full min-h-0 flex-col bg-[#F7F8FA]">
+      <div className="flex flex-col gap-2 border-b border-[#E4E6EB] px-3 pt-3 pb-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[12px] font-semibold tabular-nums text-[#4B5563]">
+          <span className="text-[12px] font-semibold tabular-nums text-[#474B54]">
             全部文档 ({s.pages.length})
           </span>
           {canWrite && (
@@ -1440,7 +1440,7 @@ export function WikiView({
           )}
         </div>
         <Inp.InputGroup className="h-8 bg-white">
-          <I.Search size={13} className="shrink-0 text-[#6B7280]" aria-hidden />
+          <I.Search size={13} className="shrink-0 text-[#5C626E]" aria-hidden />
           <Inp.Input
             aria-label="筛选知识文档"
             value={s.filter}
@@ -1474,7 +1474,7 @@ export function WikiView({
               retry={() => void loadPagesList()}
             />
           ) : !filteredPages.length ? (
-            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-[#6B7280]">
+            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-[#5C626E]">
               <I.FileText size={20} aria-hidden />
               <p className="m-0 text-[13px]">
                 {qFilter ? "未匹配到相关文档" : "当前知识库尚无文档"}
@@ -1508,7 +1508,7 @@ export function WikiView({
         </div>
       </ScrollArea>
       {qFilter && onSearchFullText && (
-        <div className="shrink-0 border-t border-[#EAECEF] bg-white p-2">
+        <div className="shrink-0 border-t border-[#E4E6EB] bg-[#FAFBFD] p-2">
           <Button
             variant="ghost"
             size="xs"
@@ -1542,8 +1542,8 @@ export function WikiView({
           pg?.scenario ? "场景待复核" : "到期待复核",
         ]
       : pg?.trustTier === "human-reviewed"
-        ? ["bg-[#00C352]", "text-[#4B5563]", "已核验"]
-        : ["bg-[#D1D5DB]", "text-[#6B7280]", "待核验"];
+        ? ["bg-[#00C352]", "font-medium text-[#007A33]", "已核验"]
+        : ["bg-[#8C93A1]", "text-[#5C626E]", "待核验"];
 
   const inspectorPanel = pg ? (
     <Tab.Tabs
@@ -1551,9 +1551,9 @@ export function WikiView({
       onValueChange={(v) =>
         (v === "outline" || v === "provenance") && set({ tab: v })
       }
-      className="flex h-full min-h-0 flex-col bg-[#FAFAFB]"
+      className="flex h-full min-h-0 flex-col border-l border-[#E4E6EB] bg-[#FAFBFD]"
     >
-      <div className="flex h-12 shrink-0 items-center border-b border-[#EAECEF] px-3">
+      <div className="flex h-12 shrink-0 items-center border-b border-[#E4E6EB] px-3">
         <Tab.TabsList variant="underline" className="gap-1">
           <Tab.TabsTab
             variant="underline"
@@ -1571,7 +1571,7 @@ export function WikiView({
             <I.ShieldCheck size={12} aria-hidden />
             <span>依据</span>
             {(displayClaims.length > 0 || pg.sources.length > 0) && (
-              <span className="font-mono text-xs tabular-nums text-[#6B7280]">
+              <span className="font-mono text-xs tabular-nums text-[#5C626E]">
                 {displayClaims.length || pg.sources.length}
               </span>
             )}
@@ -1590,9 +1590,9 @@ export function WikiView({
           className="flex flex-col gap-5 px-4 py-4"
         >
           <div className="flex flex-col gap-1.5">
-            <div className="text-xs font-semibold text-[#4B5563]">本页目录</div>
+            <div className="text-xs font-semibold text-[#474B54]">本页目录</div>
             {!tocItems.length ? (
-              <p className="m-0 text-xs text-[#6B7280]">暂无章节标题</p>
+              <p className="m-0 text-xs text-[#5C626E]">暂无章节标题</p>
             ) : (
               <nav aria-label="文档章节大纲" className="flex flex-col gap-0.5">
                 {tocItems.map((item) => (
@@ -1618,7 +1618,7 @@ export function WikiView({
               <div className="flex flex-col gap-3">
                 {relatedGroups.map(([key, label, items, icon]) => (
                   <div key={key} className="flex flex-col gap-1">
-                    <div className="flex items-center gap-1 text-xs font-semibold text-[#4B5563]">
+                    <div className="flex items-center gap-1 text-xs font-semibold text-[#474B54]">
                       {icon}
                       <span>
                         {label} ({items.length})
@@ -1654,7 +1654,7 @@ export function WikiView({
             ].map(([k, v]) => (
               <div
                 key={k}
-                className="flex items-center justify-between text-[#6B7280]"
+                className="flex items-center justify-between text-[#5C626E]"
               >
                 <span>{k}</span>
                 <span className="font-medium text-[#0F0F10]">{v}</span>
@@ -1665,7 +1665,7 @@ export function WikiView({
                 {pg.tags.map((tag) => (
                   <span
                     key={tag}
-                    className="rounded-md bg-[#F3F4F6] px-1.5 py-0.5 text-xs text-[#6B7280]"
+                    className="rounded-[5px] border border-[#E4E6EB] bg-white px-1.5 py-0.5 text-xs text-[#474B54]"
                   >
                     #{tag}
                   </span>
@@ -1679,7 +1679,7 @@ export function WikiView({
           value="provenance"
           className="flex flex-col gap-4 px-4 py-4"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-[#EAECEF] pb-3">
+          <div className="flex items-center justify-between gap-2 border-b border-[#ECEEF2] pb-3">
             <div className="flex items-center gap-1.5 text-[12px]">
               <span
                 className={cn("size-1.5 shrink-0 rounded-full", provDot)}
@@ -1698,9 +1698,9 @@ export function WikiView({
             )}
           </div>
           {pg.sources.length > 0 && (
-            <div className="flex flex-col gap-2 border-b border-[#EAECEF] pb-3.5">
+            <div className="flex flex-col gap-2 border-b border-[#ECEEF2] pb-3.5">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-[#0F0F10]">
-                <I.Link2 size={12} className="text-[#3782FF]" aria-hidden />
+                <I.Link2 size={12} className="text-[#1D63DF]" aria-hidden />
                 <span>引用原始资料 ({pg.sources.length})</span>
               </div>
               <div className="flex flex-col divide-y divide-[#ECEEF2]">
@@ -1735,7 +1735,7 @@ export function WikiView({
             </div>
             {canWrite && s.claimOpen && (
               <form
-                className="flex flex-col gap-2 rounded-lg border border-[#EAECEF] bg-white p-2.5"
+                className="flex flex-col gap-2 rounded-[8px] border border-[#E4E6EB] bg-white p-2.5"
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!s.claimStmt.trim() || !s.claimRes.trim()) return;
@@ -1788,11 +1788,11 @@ export function WikiView({
               </form>
             )}
             {!displayClaims.length ? (
-              <p className="m-0 text-[12px] leading-relaxed text-[#6B7280]">
+              <p className="m-0 text-[12px] leading-relaxed text-[#5C626E]">
                 当前文档尚无引用依据，可点击右上角新增或通过更新文档自动生成。
               </p>
             ) : (
-              <div className="flex flex-col divide-y divide-[#EAECEF]">
+              <div className="flex flex-col divide-y divide-[#ECEEF2]">
                 {displayClaims.map((c) => (
                   <div
                     key={c.id}
@@ -1894,31 +1894,31 @@ export function WikiView({
     >
       {pg && auxiliary ? (
         <article className="mx-auto max-w-[74ch]">
-          <div className="mb-5 flex flex-wrap items-center gap-2 border-b border-gray-200 pb-4">
+          <div className="mb-5 flex flex-wrap items-center gap-2 border-b border-[#ECEEF2] pb-4">
             <Badge variant="secondary">
               {md.isRawPath(pg.path) ? "知识包原文" : "知识包文件"} · 只读
             </Badge>
-            <span className="break-all font-mono text-xs text-gray-600">
+            <span className="break-all font-mono text-xs text-[#5C626E]">
               {pg.path}
             </span>
           </div>
-          <pre className="whitespace-pre-wrap font-mono text-[13px] leading-6 [overflow-wrap:anywhere]">
+          <pre className="whitespace-pre-wrap font-mono text-[13px] leading-6 text-[#0F0F10] [overflow-wrap:anywhere]">
             {pg.markdown}
           </pre>
         </article>
       ) : (
         pg && (
           <article className="mx-auto max-w-[74ch]">
-            <header className="mb-7 border-b border-[#EAECEF] pb-5">
-              <h1 className="m-0 text-[28px] font-bold leading-[1.3] wrap-anywhere @max-[400px]:text-2xl tracking-[-0.025em] text-[#152035]">
+            <header className="mb-7 border-b border-[#ECEEF2] pb-5">
+              <h1 className="m-0 text-[28px] font-bold leading-[1.3] wrap-anywhere @max-[400px]:text-2xl tracking-[-0.025em] text-[#0F0F10]">
                 {pg.title}
               </h1>
               {pg.description && !hideDupDesc && (
-                <p className="m-0 mt-2.5 text-[15px] leading-relaxed text-[#4B5563]">
+                <p className="m-0 mt-2.5 text-[15px] leading-relaxed text-[#474B54]">
                   {pg.description}
                 </p>
               )}
-              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px] text-[#5D6A7C]">
+              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px] text-[#5C626E]">
                 {(() => {
                   const tier: T.OkfTrustTier = pg.trustTier ?? "unverified";
                   const [lbl, variant] = TRUST_META[tier];
@@ -1955,7 +1955,7 @@ export function WikiView({
                 )}
                 {pg.status && pg.status !== "stable" && (
                   <>
-                    <span className="text-[#D1D5DB]">·</span>
+                    <span className="text-[#C8CDD8]">·</span>
                     <span
                       className={
                         pg.status === "deprecated"
@@ -1969,7 +1969,7 @@ export function WikiView({
                 )}
                 {(pg.generated?.at || pg.verified[0]?.at) && (
                   <>
-                    <span className="text-[#D1D5DB]">·</span>
+                    <span className="text-[#C8CDD8]">·</span>
                     <span>
                       更新于{" "}
                       {md.formatRelativeTime(
@@ -1980,7 +1980,7 @@ export function WikiView({
                 )}
                 {(displayClaims.length > 0 || pg.sources.length > 0) && (
                   <>
-                    <span className="text-[#D1D5DB]">·</span>
+                    <span className="text-[#C8CDD8]">·</span>
                     <button type="button" onClick={openProv} className={C.mLnk}>
                       {displayClaims.length
                         ? `${displayClaims.length} 条依据`
@@ -1990,7 +1990,7 @@ export function WikiView({
                 )}
                 {pageDriftCount > 0 && (
                   <>
-                    <span className="text-[#D1D5DB]">·</span>
+                    <span className="text-[#C8CDD8]">·</span>
                     <button type="button" onClick={openProv} className={C.dLnk}>
                       <span
                         className="size-1.5 rounded-full bg-[#F59E0B]"
@@ -2019,13 +2019,13 @@ export function WikiView({
                 )}
               </div>
               {pg.supersededBy && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2 text-[12px] text-[#9A4A00]">
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2 text-[12px] text-[#9A4A00]">
                   <I.AlertTriangle size={12} className="shrink-0" aria-hidden />
                   <span>该文档已被替代，推荐查看最新权威页：</span>
                   <button
                     type="button"
                     onClick={() => nav(pg.supersededBy ?? "")}
-                    className="cursor-pointer font-mono font-medium text-[#1B5FD6] hover:underline"
+                    className="cursor-pointer font-mono font-medium text-[#1D63DF] hover:underline"
                   >
                     {pg.supersededBy}
                   </button>
@@ -2033,11 +2033,11 @@ export function WikiView({
               )}
               {aliases.length > 0 && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-[#6B7280]">别名</span>
+                  <span className="text-xs text-[#5C626E]">别名</span>
                   {aliases.map((al) => (
                     <span
                       key={al}
-                      className="rounded-md border border-[#EAECEF] bg-[#FAFAFB] px-2 py-0.5 text-xs text-[#4B5563]"
+                      className="rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 text-xs text-[#474B54]"
                     >
                       {al}
                     </span>
@@ -2046,7 +2046,7 @@ export function WikiView({
               )}
             </header>
             {valMsgs.length > 0 && (
-              <div className="mb-5 rounded-xl border border-[#fcd99b] bg-[#FFF7E6] px-4 py-2.5 text-[13px] text-[#9A4A00]">
+              <div className="mb-5 rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] px-4 py-2.5 text-[13px] text-[#9A4A00]">
                 <strong>格式校验提示：</strong> {valMsgs.join(" | ")}
               </div>
             )}
@@ -2065,7 +2065,7 @@ export function WikiView({
             {(prevPage || nextPage) && (
               <nav
                 aria-label="上下篇文档导航"
-                className="mt-12 grid grid-cols-2 gap-3 border-t border-[#EAECEF] pt-6 max-[640px]:grid-cols-1"
+                className="mt-12 grid grid-cols-2 gap-3 border-t border-[#ECEEF2] pt-6 max-[640px]:grid-cols-1"
               >
                 {[prevPage, nextPage].map((page, i) =>
                   page ? (
@@ -2080,7 +2080,7 @@ export function WikiView({
                       )}
                       onClick={() => nav(page.path)}
                     >
-                      <span className="inline-flex items-center gap-1 text-xs font-normal text-[#6B7280]">
+                      <span className="inline-flex items-center gap-1 text-xs font-normal text-[#5C626E]">
                         {i === 0 && <I.ArrowLeft size={12} aria-hidden />}
                         {i === 0 ? "上一篇" : "下一篇"}
                         {i === 1 && <I.ArrowRight size={12} aria-hidden />}
@@ -2159,7 +2159,7 @@ export function WikiView({
           </div>
         </div>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] bg-[#FAFBFD] px-4 py-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5">
             {COMMIT_PRESETS.map((p) => (
@@ -2200,13 +2200,13 @@ export function WikiView({
         <Col.Collapsible
           open={s.lintOpen}
           onOpenChange={(lintOpen) => set({ lintOpen })}
-          className="shrink-0 rounded-none border-x-0 border-t-0 border-b border-[#EAECEF] bg-[#FFFBEB]/60"
+          className="shrink-0 rounded-none border-x-0 border-t-0 border-b border-[#E4E6EB] bg-[#FFF7E6]/75"
         >
           <Col.CollapsibleTrigger className={C.lintT}>
             <span className="flex min-w-0 items-center gap-1.5">
               <I.AlertTriangle
                 size={12}
-                className="shrink-0 text-[#D97706]"
+                className="shrink-0 text-[#9A4A00]"
                 aria-hidden
               />
               <span className="truncate">
@@ -2217,20 +2217,20 @@ export function WikiView({
             <I.ChevronRight
               size={13}
               className={cn(
-                "shrink-0 text-[#B45309] transition-transform duration-150",
+                "shrink-0 text-[#9A4A00] transition-transform duration-150",
                 s.lintOpen && "rotate-90",
               )}
               aria-hidden
             />
           </Col.CollapsibleTrigger>
-          <Col.CollapsiblePanel className="max-h-[160px] overflow-y-auto border-t border-[#F3E8D2] bg-white px-4 py-2">
+          <Col.CollapsiblePanel className="max-h-[160px] overflow-y-auto border-t border-[#FCD99B]/60 bg-white px-4 py-2">
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
               {draftWarnings.map((w, i) => (
                 <li
                   key={`${w.code}-${i}`}
-                  className="flex items-start gap-2 text-[12px] leading-snug text-[#4B5563]"
+                  className="flex items-start gap-2 text-[12px] leading-snug text-[#474B54]"
                 >
-                  <span className="mt-0.5 shrink-0 rounded bg-[#FEF3C7] px-1.5 py-0.5 font-mono text-xs text-[#9A4A00]">
+                  <span className="mt-0.5 shrink-0 rounded-[5px] border border-[#FCD99B] bg-[#FFF7E6] px-1.5 py-0.5 font-mono text-xs text-[#9A4A00]">
                     {w.code}
                   </span>
                   <span>{w.message}</span>
@@ -2370,9 +2370,9 @@ export function WikiView({
           <>
             {pg && (!treeVis || immersive) ? (
               <>
-                <span className="text-[#D1D5DB]">/</span>
+                <span className="text-[#C8CDD8]">/</span>
                 <span
-                  className="max-w-[260px] truncate text-[12.5px] text-[#6B7280]"
+                  className="max-w-[260px] truncate text-[12.5px] text-[#5C626E]"
                   title={pg.path}
                 >
                   {pg.path}
@@ -2380,7 +2380,7 @@ export function WikiView({
               </>
             ) : !pg ? (
               <span
-                className="truncate text-[12px] text-[#6B7280]"
+                className="truncate text-[12px] text-[#5C626E]"
                 title={kb.name}
               >
                 {kb.name}
@@ -2434,7 +2434,7 @@ export function WikiView({
               {pg && (
                 <IconBtn
                   v="ghost"
-                  cls="text-[#4B5563]"
+                  cls="text-[#474B54]"
                   icon={I.History}
                   sz={13}
                   aria="查看历史版本"
@@ -2553,7 +2553,7 @@ export function WikiView({
         ) : (
           <>
             {isDesktop && s.tree && (
-              <aside className="flex w-[256px] shrink-0 flex-col border-r border-[#EAECEF]">
+              <aside className="flex w-[256px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#F7F8FA]">
                 {treePanel}
               </aside>
             )}
@@ -2622,7 +2622,7 @@ export function WikiView({
                   retry={() => void loadPagesList()}
                 />
               ) : !pg ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-[#6B7280]">
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-[#5C626E]">
                   <I.FileText size={28} aria-hidden />
                   <h3 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
                     {s.loadingPages
@@ -2684,7 +2684,10 @@ export function WikiView({
                   </Resiz.ResizablePanel>
                   {inlineInspector && s.inspector && (
                     <>
-                      <Resiz.ResizableHandle aria-label="调整正文与侧边检查器宽度" />
+                      <Resiz.ResizableHandle
+                        aria-label="调整正文与侧边检查器宽度"
+                        className="-mr-px bg-transparent"
+                      />
                       <Resiz.ResizablePanel
                         id="wiki-inspector"
                         defaultSize="284px"
@@ -2774,7 +2777,7 @@ export function WikiView({
                 <IconBtn
                   type="button"
                   v="ghost"
-                  cls="h-5 px-1.5 text-xs text-[#6B7280]"
+                  cls="h-5 px-1.5 text-xs text-[#5C626E]"
                   label="恢复自动生成"
                   onClick={() => setD({ cUseCustom: false, cCustomPath: "" })}
                 />
@@ -2787,7 +2790,7 @@ export function WikiView({
               />
             </Field>
           ) : (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#6B7280]">
+            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3 py-2 text-[12px] text-[#5C626E]">
               <span
                 className="truncate font-mono"
                 title={computedPath || undefined}
@@ -2799,7 +2802,7 @@ export function WikiView({
               <IconBtn
                 type="button"
                 v="ghost"
-                cls="h-6 shrink-0 px-2 text-xs text-[#256FE8]"
+                cls="h-6 shrink-0 px-2 text-xs text-[#1D63DF]"
                 label="自定义路径"
                 onClick={() =>
                   setD({ cCustomPath: computedPath, cUseCustom: true })
@@ -2808,11 +2811,11 @@ export function WikiView({
             </div>
           )}
           {reservedPath ? (
-            <p role="alert" className="text-[13px] text-[#884709]">
+            <p role="alert" className="text-[13px] text-[#9A4A00]">
               {reservedPathMessage}
             </p>
           ) : existingPage ? (
-            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#884709]">
+            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#9A4A00]">
               此路径已有文档。可修改路径，或
               <Button
                 type="button"
@@ -2829,7 +2832,7 @@ export function WikiView({
             </div>
           ) : (
             (d.dups.length > 0 || d.dupSafety) && (
-              <div className="flex flex-col gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#4B5563]">
+              <div className="flex flex-col gap-1.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3 py-2 text-[12px] text-[#474B54]">
                 {d.dupSafety && (
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
@@ -2838,7 +2841,7 @@ export function WikiView({
                     >
                       {SAFETY_META[d.dupSafety][0]}
                     </Badge>
-                    <span className="text-xs text-[#6B7280]">
+                    <span className="text-xs text-[#5C626E]">
                       {SAFETY_META[d.dupSafety][2]}
                     </span>
                   </div>
@@ -2851,7 +2854,7 @@ export function WikiView({
                         key={cand.path}
                         className="inline-flex items-center gap-1"
                       >
-                        {idx > 0 && <span className="text-[#D1D5DB]">·</span>}
+                        {idx > 0 && <span className="text-[#C8CDD8]">·</span>}
                         <button
                           type="button"
                           onClick={() => {
@@ -2862,7 +2865,7 @@ export function WikiView({
                             });
                             nav(cand.path);
                           }}
-                          className="cursor-pointer font-mono text-xs text-[#1B5FD6] hover:underline"
+                          className="cursor-pointer font-mono text-xs text-[#1D63DF] hover:underline"
                         >
                           {cand.path}
                         </button>
@@ -2919,7 +2922,7 @@ export function WikiView({
               onValueChange={(vAfter) => setD({ vAfter })}
               disabled={s.verifying}
             />
-            <p className="text-xs leading-relaxed text-[#617086]">
+            <p className="text-xs leading-relaxed text-[#5C626E]">
               {stage === "expired"
                 ? "原复核日期已过，请设置新的日期。"
                 : pg?.staleAfterMs !== undefined
@@ -2929,7 +2932,7 @@ export function WikiView({
             </p>
           </Field>
           {stage === "draft" && (
-            <label className="flex cursor-pointer items-start gap-2 text-[13px] text-[#243650]">
+            <label className="flex cursor-pointer items-start gap-2 text-[13px] text-[#0F0F10]">
               <Checkbox
                 checked={d.vPublish}
                 disabled={s.verifying}
@@ -2937,7 +2940,7 @@ export function WikiView({
               />
               <span>
                 核验后发布为正式文档
-                <span className="mt-1 block text-xs leading-relaxed text-[#617086]">
+                <span className="mt-1 block text-xs leading-relaxed text-[#5C626E]">
                   不勾选时仍保留草稿状态。
                 </span>
               </span>
@@ -3006,12 +3009,12 @@ export function WikiView({
               required
             />
             {reservedMove && (
-              <p role="alert" className="text-[13px] text-[#884709]">
+              <p role="alert" className="text-[13px] text-[#9A4A00]">
                 {reservedPathMessage}
               </p>
             )}
           </Field>
-          <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#4B5563]">
+          <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#474B54]">
             <Checkbox
               checked={d.mRewrite}
               disabled={d.mBusy}
@@ -3019,7 +3022,7 @@ export function WikiView({
             />
             <span>自动更新其他文档的引用链接</span>
           </label>
-          <p className="text-xs leading-5 text-[#586579]">
+          <p className="text-xs leading-5 text-[#5C626E]">
             知识需求、标准问答和反馈中的关联文档会随路径一起更新。
           </p>
         </ModalForm>

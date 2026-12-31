@@ -43,7 +43,7 @@ export function SearchTrustPicker({
 export function SearchTrustHint({ value }: { value: KbSearchTrust }) {
   if (value === "all") return null;
   return (
-    <p className="mt-2 text-[13px] leading-relaxed text-[#526782]">
+    <p className="mt-2 text-[13px] leading-relaxed text-[#5C626E]">
       {value === "reviewed"
         ? "仅匹配带有效人工核验记录的现行 OKF 文档。"
         : "仅匹配正式且未过期、未被替代的 OKF 文档。"}

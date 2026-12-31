@@ -32,11 +32,11 @@ interface TokenizedCode {
 const CodeBlockContext = createContext({ code: "" });
 
 const LINE_NUM_CLS =
-  "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-8 before:mr-4 before:text-right before:text-muted-foreground/50 before:font-mono before:select-none";
+  "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-8 before:mr-4 before:text-right before:text-[#666B76] before:font-mono before:select-none";
 
 const rawTokens = (code: string): TokenizedCode => ({
   bg: "transparent",
-  fg: "inherit",
+  fg: "#0F0F10",
   tokens: code
     .split("\n")
     .map((line) =>
@@ -52,10 +52,7 @@ const CodeBlockBody = memo(
     tokenized: TokenizedCode;
     showLineNumbers: boolean;
   }) => (
-    <pre
-      className="dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)] m-0 p-4 text-sm"
-      style={{ backgroundColor: t.bg, color: t.fg }}
-    >
+    <pre className="m-0 bg-transparent p-4 text-sm" style={{ color: t.fg }}>
       <code
         className={cn(
           "font-mono text-sm",
@@ -69,22 +66,23 @@ const CodeBlockBody = memo(
               : line.map((tk, ti) => (
                   <span
                     key={`t-${li}-${ti}`}
-                    className="dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)]"
                     style={
                       {
-                        backgroundColor: tk.bgColor,
-                        color: tk.color,
+                        backgroundColor:
+                          tk.bgColor ?? tk.htmlStyle?.["background-color"],
+                        color: tk.color ?? tk.htmlStyle?.color,
                         fontStyle:
                           tk.fontStyle && tk.fontStyle & 1
                             ? "italic"
-                            : undefined,
+                            : tk.htmlStyle?.["font-style"],
                         fontWeight:
-                          tk.fontStyle && tk.fontStyle & 2 ? "bold" : undefined,
+                          tk.fontStyle && tk.fontStyle & 2
+                            ? "bold"
+                            : tk.htmlStyle?.["font-weight"],
                         textDecoration:
                           tk.fontStyle && tk.fontStyle & 4
                             ? "underline"
-                            : undefined,
-                        ...tk.htmlStyle,
+                            : tk.htmlStyle?.["text-decoration"],
                       } as CSSProperties
                     }
                   >
@@ -105,7 +103,7 @@ export const CodeBlockHeader = ({
 }: HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex items-center justify-between border-b bg-muted/80 px-3 py-2 text-muted-foreground text-xs",
+      "flex items-center justify-between border-b border-[#E4E6EB] bg-[#F7F8FA] px-3 py-2 text-xs text-[#5C626E]",
       className,
     )}
     {...p}
@@ -121,7 +119,7 @@ export const CodeBlockFilename = ({
   className,
   ...p
 }: HTMLAttributes<HTMLSpanElement>) => (
-  <span className={cn("font-mono", className)} {...p} />
+  <span className={cn("font-mono text-[#474B54]", className)} {...p} />
 );
 export const CodeBlockActions = ({
   className,
@@ -168,8 +166,8 @@ export const CodeBlock = ({
               code,
               language,
               tokenized: {
-                bg: result.bg ?? "transparent",
-                fg: result.fg ?? "inherit",
+                bg: "transparent",
+                fg: result.fg?.split(";")[0]?.trim() || "#0F0F10",
                 tokens: result.tokens,
               },
             },
@@ -194,7 +192,7 @@ export const CodeBlock = ({
     <CodeBlockContext.Provider value={useMemo(() => ({ code }), [code])}>
       <div
         className={cn(
-          "group relative w-full overflow-hidden rounded-md border bg-background text-foreground",
+          "group relative w-full overflow-hidden rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] text-[#0F0F10]",
           className,
         )}
         data-language={language}
@@ -252,13 +250,18 @@ export const CodeBlockCopyButton = ({
   const Icon = copied ? CheckIcon : CopyIcon;
   return (
     <Button
-      className={cn("shrink-0", className)}
+      className={cn(
+        "shrink-0 text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
+        className,
+      )}
       onClick={copy}
       size="icon"
       variant="ghost"
       {...p}
     >
-      {children ?? <Icon size={14} />}
+      {children ?? (
+        <Icon size={14} className={copied ? "text-[#007A33]" : undefined} />
+      )}
     </Button>
   );
 };

@@ -30,7 +30,7 @@ export const Command = ({
   <UiCommand
     loop={loop}
     className={cn(
-      "flex h-full w-full flex-col overflow-hidden rounded-md bg-popover text-popover-foreground",
+      "flex h-full w-full flex-col overflow-hidden rounded-[10px] bg-white text-[#0F0F10]",
       className,
     )}
     {...props}
@@ -43,12 +43,12 @@ export const CommandInput = ({
 }: P<typeof UiCommandInput>) => (
   <div
     data-slot="command-input-wrapper"
-    className="flex h-9 items-center gap-2 border-b px-3"
+    className="flex h-9 items-center gap-2 border-b border-[#ECEEF2] px-3"
   >
-    <SearchIcon className="size-4 shrink-0 opacity-50" aria-hidden="true" />
+    <SearchIcon className="size-4 shrink-0 text-[#5C626E]" aria-hidden="true" />
     <UiCommandInput
       className={cn(
-        "flex h-10 w-full rounded-md bg-transparent py-3 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
+        "flex h-10 w-full rounded-[6px] bg-transparent py-3 text-sm text-[#0F0F10] outline-hidden placeholder:text-[#666B76] disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
       {...props}
@@ -74,7 +74,7 @@ export const CommandEmpty = ({
   ...props
 }: P<typeof UiCommandEmpty>) => (
   <UiCommandEmpty
-    className={cn("py-6 text-center text-sm", className)}
+    className={cn("py-6 text-center text-sm text-[#5C626E]", className)}
     {...props}
   />
 );
@@ -84,7 +84,7 @@ export const CommandStatus = ({
   ...props
 }: P<typeof UiCommandStatus>) => (
   <UiCommandStatus
-    className={cn("px-4 py-4 text-[13px] text-muted-foreground", className)}
+    className={cn("px-4 py-4 text-[13px] text-[#5C626E]", className)}
     {...props}
   />
 );
@@ -94,10 +94,7 @@ export const CommandGroupLabel = ({
   ...props
 }: P<typeof UiCommandGroupLabel>) => (
   <UiCommandGroupLabel
-    className={cn(
-      "px-2 py-1.5 text-xs font-medium text-muted-foreground",
-      className,
-    )}
+    className={cn("px-2 py-1.5 text-xs font-medium text-[#5C626E]", className)}
     {...props}
   />
 );
@@ -112,7 +109,7 @@ export const CommandGroup = ({
   children?: React.ReactNode;
 }) => (
   <UiCommandGroup
-    className={cn("overflow-hidden p-1 text-foreground", className)}
+    className={cn("overflow-hidden p-1 text-[#0F0F10]", className)}
     {...props}
   >
     {heading && <CommandGroupLabel>{heading}</CommandGroupLabel>}
@@ -126,7 +123,7 @@ export const CommandItem = ({
 }: P<typeof UiCommandItem>) => (
   <UiCommandItem
     className={cn(
-      "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+      "relative flex cursor-default items-center gap-2 rounded-[6px] px-2 py-1.5 text-sm text-[#0F0F10] outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-[#F2F4F7] data-highlighted:text-[#0F0F10] [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-[#5C626E]",
       className,
     )}
     {...props}

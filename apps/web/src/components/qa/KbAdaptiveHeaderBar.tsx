@@ -13,7 +13,7 @@ import {
 import { copyText, type NotifyFn } from "./qa-helpers";
 
 const CROSS =
-  "h-7 gap-1 rounded-[8px] px-2 text-xs font-medium text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]";
+  "h-7 gap-1 rounded-[7px] px-2 text-xs font-medium text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
 
 export function KbAdaptiveHeaderBar(p: {
   workspaceId: string;
@@ -81,7 +81,7 @@ export function KbAdaptiveHeaderBar(p: {
 
   return (
     <>
-      <header className="flex min-h-[56px] shrink-0 items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-4">
+      <header className="flex min-h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[#E4E6EB] bg-white px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {iconBtn(
             I.PanelLeft,
@@ -131,7 +131,7 @@ export function KbAdaptiveHeaderBar(p: {
               "end",
               <DropdownMenuTrigger
                 aria-label="更多会话操作"
-                className="size-7 rounded-[7px] text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]"
+                className="size-7 rounded-[7px] text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]"
               >
                 <I.MoreHorizontal size={15} aria-hidden />
               </DropdownMenuTrigger>,
@@ -142,7 +142,7 @@ export function KbAdaptiveHeaderBar(p: {
               p.citationCount,
               p.onToggleInspector,
               "切换右侧证据与溯源面板",
-              "h-7 rounded-[8px] px-2.5 text-xs font-medium",
+              "h-7 rounded-[7px] px-2.5 text-xs font-medium",
             )}
         </div>
       </header>
@@ -155,10 +155,10 @@ export function KbAdaptiveHeaderBar(p: {
         "关闭分享弹窗",
         shareUrl ? (
           <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1.5">
+            <div className="flex items-center gap-1.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-2.5 py-1.5">
               <code
                 title={shareUrl}
-                className="min-w-0 flex-1 truncate font-mono text-xs text-[#374151]"
+                className="min-w-0 flex-1 truncate font-mono text-xs text-[#474B54]"
               >
                 {shareUrl}
               </code>
@@ -169,7 +169,7 @@ export function KbAdaptiveHeaderBar(p: {
                 onClick={() => void copyShare()}
               >
                 {copied ? (
-                  <I.Check size={12} className="text-[#00C352]" aria-hidden />
+                  <I.Check size={12} className="text-[#007A33]" aria-hidden />
                 ) : (
                   <I.Copy size={12} aria-hidden />
                 )}

@@ -558,7 +558,7 @@ export function AuditsView({
         title="自查与漂移"
         count={headerCount}
         meta={
-          <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
+          <span className="truncate text-[12px] text-[#5C626E]">{kb.name}</span>
         }
       />
 
@@ -569,7 +569,7 @@ export function AuditsView({
         }}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-7 max-[860px]:px-4">
+        <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#E4E6EB] bg-white px-6 max-[860px]:px-4">
           <TabsList
             variant="underline"
             aria-label="自查与漂移工作台视图"
@@ -590,13 +590,13 @@ export function AuditsView({
           value="audit"
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <div className="shrink-0 border-b border-[#EAECEF] bg-[#F8FAFC] px-7 py-3 max-[860px]:px-4">
+          <div className="shrink-0 border-b border-[#ECEEF2] bg-[#FAFBFD] px-6 py-3 max-[860px]:px-4">
             {canWrite ? (
               <div className="flex flex-col gap-2">
-                <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 text-[13px] text-[#334155]">
+                <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 text-[13px] text-[#474B54]">
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
                     <div className="flex items-center gap-2">
-                      <span className="shrink-0 text-xs font-medium text-[#59667A]">
+                      <span className="shrink-0 text-xs font-medium text-[#5C626E]">
                         扫描模式
                       </span>
                       <Select<ScenarioAuditMode>
@@ -671,10 +671,10 @@ export function AuditsView({
                   </Button>
                 </div>
 
-                <div className="flex items-start gap-1.5 text-xs leading-5 text-[#59667A]">
+                <div className="flex items-start gap-1.5 text-xs leading-5 text-[#5C626E]">
                   <I.Info
                     size={13}
-                    className="mt-1 shrink-0 text-[#1B5FD6]"
+                    className="mt-1 shrink-0 text-[#1D63DF]"
                     aria-hidden
                   />
                   <span>
@@ -689,14 +689,14 @@ export function AuditsView({
                 {auditError && (
                   <p
                     role="alert"
-                    className="m-0 rounded-lg border border-[#fecdca] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
+                    className="m-0 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
                   >
                     {auditError}
                   </p>
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-1.5 text-xs text-[#59667A]">
+              <div className="flex items-center gap-1.5 text-xs text-[#5C626E]">
                 <I.Lock size={13} className="shrink-0" aria-hidden />
                 <span>
                   当前账号为只读权限，可查看历次自查与漂移详情；如需执行扫描请联系知识库维护者。
@@ -718,18 +718,18 @@ export function AuditsView({
               <aside
                 aria-label="自查历史记录"
                 className={cn(
-                  "flex min-h-0 w-[300px] shrink-0 flex-col border-r border-[#EAECEF] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 lg:w-[320px]",
+                  "flex min-h-0 w-[300px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 lg:w-[316px]",
                   mobilePane === "detail" &&
                     (activeRun || detailError || detailLoading) &&
                     "max-md:hidden",
                 )}
               >
-                <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#EAECEF] px-4">
+                <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#ECEEF2] px-4">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-[#344156]">
+                    <span className="text-xs font-semibold text-[#0F0F10]">
                       自查历史
                     </span>
-                    <span className="rounded-md bg-[#EEF2F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#59667A]">
+                    <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5C626E]">
                       {Math.max(visibleHistory.length, historyTotal)}
                     </span>
                   </div>
@@ -751,23 +751,23 @@ export function AuditsView({
                   </Button>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5">
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
                   {!visibleHistory.length ? (
                     <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-                      <div className="flex size-10 items-center justify-center rounded-xl bg-[#EEF2F7] text-[#59667A]">
+                      <div className="flex size-10 items-center justify-center rounded-[10px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]">
                         <I.ShieldAlert size={18} aria-hidden />
                       </div>
-                      <p className="m-0 text-[13px] font-medium text-[#17212F]">
+                      <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
                         暂无自查记录
                       </p>
-                      <p className="m-0 text-xs leading-5 text-[#637083]">
+                      <p className="m-0 text-xs leading-5 text-[#5C626E]">
                         {canWrite
                           ? "确认上方扫描选项后，点击「执行全量自查」扫描未登记消费方、配置开关漂移与仓库基线落后。"
                           : "当前知识库尚无自查记录。"}
                       </p>
                     </div>
                   ) : (
-                    <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-col gap-1">
                       {visibleHistory.map((run) => {
                         const statusMeta = AUDIT_STATUS_META[run.status];
                         const isSelected = effectiveAuditId === run.id;
@@ -783,22 +783,22 @@ export function AuditsView({
                             aria-current={isSelected ? "true" : undefined}
                             onClick={() => selectRun(run.id)}
                             className={cn(
-                              "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-[10px] border px-3 py-2.5 text-left font-normal active:scale-100 motion-reduce:transition-none",
+                              "flex h-auto w-full flex-col items-stretch justify-start gap-1 whitespace-normal rounded-[8px] border px-3 py-2 text-left font-normal active:scale-100 motion-reduce:transition-none",
                               isSelected
-                                ? "border-[#93C5FD] bg-[#E6F0FF]/85 text-foreground hover:bg-[#E6F0FF]"
-                                : "border-transparent bg-white text-foreground hover:border-[#DCE3EE] hover:bg-[#F3F6FA]",
+                                ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]"
+                                : "border-transparent bg-transparent text-[#0F0F10] hover:border-[#E4E6EB] hover:bg-white",
                             )}
                           >
                             <div className="flex w-full items-center justify-between gap-2">
                               <Badge variant={statusMeta.variant}>
                                 {statusMeta.label}
                               </Badge>
-                              <span className="font-mono text-xs font-medium tabular-nums text-[#334155]">
+                              <span className="font-mono text-xs font-medium tabular-nums text-[#0F0F10]">
                                 {run.summary.totalFindings} 项风险
                               </span>
                             </div>
 
-                            <div className="flex w-full items-center justify-between gap-2 text-xs text-[#475569]">
+                            <div className="flex w-full items-center justify-between gap-2 text-xs text-[#474B54]">
                               <span className="truncate font-medium">
                                 {AUDIT_MODE_LABELS[run.mode]} ·{" "}
                                 {AUDIT_TRIGGER_LABELS[run.trigger]}
@@ -806,16 +806,16 @@ export function AuditsView({
                               <time
                                 dateTime={run.createdAt}
                                 title={new Date(run.createdAt).toLocaleString()}
-                                className="shrink-0 text-[11px] tabular-nums text-[#64748B]"
+                                className="shrink-0 text-[11px] tabular-nums text-[#5C626E]"
                               >
                                 {formatRelativeTime(run.createdAt)}
                               </time>
                             </div>
 
-                            <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums text-[#64748B]">
+                            <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums text-[#5C626E]">
                               <span>提案 {proposalCount}</span>
                               {requestCount > 0 && (
-                                <span className="text-[#9A4A00]">
+                                <span className="font-medium text-[#9A4A00]">
                                   工单 {requestCount}
                                 </span>
                               )}
@@ -840,7 +840,7 @@ export function AuditsView({
               >
                 {detailError ? (
                   <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="flex items-center border-b border-[#EAECEF] px-4 py-2.5 md:hidden">
+                    <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
                       <Button
                         type="button"
                         variant="ghost"
@@ -885,7 +885,7 @@ export function AuditsView({
                   />
                 ) : (
                   <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5 px-6 py-5 max-[860px]:px-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EAECEF] pb-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#ECEEF2] pb-4">
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <div className="flex items-center gap-2 md:hidden">
                           <Button
@@ -908,20 +908,20 @@ export function AuditsView({
                           >
                             {AUDIT_STATUS_META[activeRun.status].label}
                           </Badge>
-                          <h2 className="m-0 text-[15px] font-semibold text-[#17212F]">
+                          <h2 className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-[#0F0F10]">
                             {AUDIT_MODE_LABELS[activeRun.mode]} ·{" "}
                             {AUDIT_TRIGGER_LABELS[activeRun.trigger]}
                           </h2>
                           {detailLoading && detailRun?.id !== activeRun.id && (
                             <I.Loader2
                               size={13}
-                              className="animate-spin text-[#64748B]"
+                              className="animate-spin text-[#5C626E]"
                               aria-label="正在同步详情"
                             />
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5C626E]">
                           <time
                             dateTime={activeRun.createdAt}
                             className="font-mono tabular-nums"
@@ -931,7 +931,7 @@ export function AuditsView({
                           <span>{formatRelativeTime(activeRun.createdAt)}</span>
                           <span
                             title={activeRun.id}
-                            className="font-mono text-[11px] text-[#94A3B8]"
+                            className="font-mono text-[11px] tabular-nums text-[#666B76]"
                           >
                             #{middleTruncate(activeRun.id, 24)}
                           </span>
@@ -990,41 +990,45 @@ export function AuditsView({
 
                     <section
                       aria-label="本次自查摘要"
-                      className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+                      className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-[#ECEEF2] lg:grid-cols-4"
                     >
-                      <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-3">
-                        <div className="text-xs text-[#64748B]">发现漂移项</div>
-                        <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#17212F]">
+                      <div className="bg-[#FAFBFD] px-4 py-3">
+                        <div className="text-[11.5px] font-medium text-[#5C626E]">
+                          发现漂移项
+                        </div>
+                        <div className="mt-1 font-mono text-[20px] font-semibold tracking-[-0.02em] tabular-nums text-[#0F0F10]">
                           {activeRun.summary.totalFindings}
                         </div>
                       </div>
 
-                      <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-3">
-                        <div className="text-xs text-[#64748B]">
+                      <div className="bg-[#FAFBFD] px-4 py-3">
+                        <div className="text-[11.5px] font-medium text-[#5C626E]">
                           生成候选提案
                         </div>
-                        <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#1B5FD6]">
+                        <div className="mt-1 font-mono text-[20px] font-semibold tracking-[-0.02em] tabular-nums text-[#1D63DF]">
                           {activeRun.summary.createdProposalIds.length}
                         </div>
                       </div>
 
-                      <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-3">
-                        <div className="text-xs text-[#64748B]">
+                      <div className="bg-[#FAFBFD] px-4 py-3">
+                        <div className="text-[11.5px] font-medium text-[#5C626E]">
                           上报缺口工单
                         </div>
-                        <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#9A4A00]">
+                        <div className="mt-1 font-mono text-[20px] font-semibold tracking-[-0.02em] tabular-nums text-[#9A4A00]">
                           {activeRun.summary.createdRequestIds.length}
                         </div>
                       </div>
 
-                      <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-3">
-                        <div className="text-xs text-[#64748B]">扫描范围</div>
-                        <div className="mt-1 text-sm font-semibold tabular-nums text-[#17212F]">
+                      <div className="bg-[#FAFBFD] px-4 py-3">
+                        <div className="text-[11.5px] font-medium text-[#5C626E]">
+                          扫描范围
+                        </div>
+                        <div className="mt-1 text-sm font-semibold tabular-nums text-[#0F0F10]">
                           {activeRun.summary.scannedScenarios} 场景 ·{" "}
                           {activeRun.summary.scannedFiles} 文件
                         </div>
                         {activeRepoCount > 0 && (
-                          <div className="mt-0.5 text-[11px] tabular-nums text-[#64748B]">
+                          <div className="mt-0.5 text-[11px] tabular-nums text-[#5C626E]">
                             涉及 {activeRepoCount} 个仓库
                           </div>
                         )}
@@ -1064,7 +1068,7 @@ export function AuditsView({
                     )}
 
                     {!activeRun.findings.length ? (
-                      <div className="flex items-start gap-3 rounded-xl border border-[#9be8ba] bg-[#E6F9EE]/70 p-4">
+                      <div className="flex items-start gap-3 rounded-[10px] border border-[#A7F3C4] bg-[#ECFDF3] p-4">
                         <I.CheckCircle2
                           size={18}
                           className="mt-0.5 shrink-0 text-[#007A33]"
@@ -1077,13 +1081,13 @@ export function AuditsView({
                               场景与代码基线一致
                             </span>
                           </div>
-                          <p className="m-0 text-[13px] leading-5 text-[#065F46]">
+                          <p className="m-0 text-[13px] leading-5 text-[#007A33]">
                             本次扫描未发现未登记消费方、配置开关漂移或仓库基线落后问题。
                           </p>
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-col gap-3">
+                      <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white">
                         {filteredFindings.map((finding) => {
                           const sev = SEVERITY_META[finding.severity];
                           const proposalId = finding.proposalId;
@@ -1106,7 +1110,7 @@ export function AuditsView({
                           return (
                             <article
                               key={finding.id}
-                              className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-[#E5EAF0] bg-white p-4"
+                              className="flex min-w-0 flex-col gap-2 px-4 py-3.5 transition-colors duration-150 hover:bg-[#FAFBFD]/70"
                             >
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1122,7 +1126,7 @@ export function AuditsView({
                                     onClick={() =>
                                       onOpenScenarioPage(finding.scenarioPath)
                                     }
-                                    className="min-w-0 cursor-pointer truncate text-left text-[13px] font-semibold text-[#1B5FD6] hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF]"
+                                    className="min-w-0 cursor-pointer truncate text-left text-[13px] font-semibold text-[#1D63DF] hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF]"
                                   >
                                     {finding.scenarioTitle ??
                                       middleTruncate(finding.scenarioPath, 44)}
@@ -1281,7 +1285,7 @@ export function AuditsView({
                                 </div>
                               </div>
 
-                              <p className="m-0 text-[13px] leading-5 text-[#1E293B] wrap-anywhere">
+                              <p className="m-0 text-[13px] leading-5 text-[#0F0F10] wrap-anywhere">
                                 {finding.message}
                               </p>
 
@@ -1294,7 +1298,7 @@ export function AuditsView({
                                   {finding.symbol && (
                                     <span
                                       title={finding.symbol}
-                                      className="inline-flex min-w-0 max-w-full items-center rounded-md border border-[#DCE3EE] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11px] text-[#334155]"
+                                      className="inline-flex min-w-0 max-w-full items-center rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11px] text-[#474B54]"
                                     >
                                       <span className="truncate">
                                         标识: {finding.symbol}
@@ -1304,7 +1308,7 @@ export function AuditsView({
                                   {finding.controlKey && (
                                     <span
                                       title={finding.controlKey}
-                                      className="inline-flex min-w-0 max-w-full items-center rounded-md border border-[#fcd99b] bg-[#FFF7E6] px-2 py-0.5 font-mono text-[11px] text-[#9A4A00]"
+                                      className="inline-flex min-w-0 max-w-full items-center rounded-[5px] border border-[#FCD99B] bg-[#FFF7E6] px-2 py-0.5 font-mono text-[11px] text-[#9A4A00]"
                                     >
                                       <span className="truncate">
                                         开关: {finding.controlKey}
@@ -1314,7 +1318,7 @@ export function AuditsView({
                                   {finding.chainId && (
                                     <span
                                       title={finding.chainId}
-                                      className="inline-flex min-w-0 max-w-full items-center rounded-md border border-[#DCE3EE] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11px] text-[#475569]"
+                                      className="inline-flex min-w-0 max-w-full items-center rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11px] text-[#474B54]"
                                     >
                                       <span className="truncate">
                                         链路: {finding.chainId}
@@ -1324,11 +1328,11 @@ export function AuditsView({
                                   {finding.repository && (
                                     <span
                                       title={finding.repository}
-                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[#EAECEF] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11px] text-[#475569]"
+                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11px] text-[#474B54]"
                                     >
                                       <I.GitBranch
                                         size={11}
-                                        className="shrink-0"
+                                        className="shrink-0 text-[#5C626E]"
                                         aria-hidden
                                       />
                                       <span className="min-w-0 truncate">
@@ -1339,11 +1343,11 @@ export function AuditsView({
                                   {finding.resource && (
                                     <span
                                       title={finding.resource}
-                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[#EAECEF] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11px] text-[#475569]"
+                                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11px] text-[#474B54]"
                                     >
                                       <I.FileCode2
                                         size={11}
-                                        className="shrink-0"
+                                        className="shrink-0 text-[#5C626E]"
                                         aria-hidden
                                       />
                                       <span className="min-w-0 truncate">
@@ -1355,7 +1359,7 @@ export function AuditsView({
                               )}
 
                               {finding.recommendedAction && (
-                                <p className="m-0 rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs leading-5 text-[#475569]">
+                                <p className="m-0 rounded-[6px] border border-[#ECEEF2] bg-[#FAFBFD] px-3 py-2 text-xs leading-5 text-[#474B54]">
                                   建议：{finding.recommendedAction}
                                 </p>
                               )}
@@ -1375,19 +1379,19 @@ export function AuditsView({
           value="diff"
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
         >
-          <div className="mx-auto flex w-full max-w-[960px] flex-col gap-6 px-7 py-6 max-[860px]:px-4">
+          <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-6 py-5 max-[860px]:px-4">
             <form
-              className="flex min-w-0 flex-col gap-4 rounded-xl border border-[#EAECEF] bg-[#FAFBFD] p-5"
+              className="flex min-w-0 flex-col gap-4 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-5"
               onSubmit={(event) => {
                 event.preventDefault();
                 handleCheckDiff();
               }}
             >
               <div className="flex flex-col gap-1">
-                <h2 className="m-0 text-[15px] font-semibold text-[#17212F]">
+                <h2 className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-[#0F0F10]">
                   检测代码变更对知识库断言与业务场景的影响
                 </h2>
-                <p className="m-0 text-xs leading-5 text-[#59667A]">
+                <p className="m-0 text-xs leading-5 text-[#5C626E]">
                   粘贴 Unified Git
                   Diff（可精确计算代码行号重叠），或按行输入相对文件路径；命中漂移后将自动列出受影响文档、断言行范围、场景责任人与修复提示词。
                 </p>
@@ -1433,14 +1437,14 @@ export function AuditsView({
               {diffError && (
                 <p
                   role="alert"
-                  className="m-0 rounded-lg border border-[#fecdca] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
+                  className="m-0 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
                 >
                   {diffError}
                 </p>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[#59667A]">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#5C626E]">
                   {diffText.trim() ? (
                     isUnifiedDiff ? (
                       <Badge variant="accent">已识别 Unified Git Diff</Badge>
@@ -1498,14 +1502,14 @@ export function AuditsView({
                 aria-live="polite"
                 className="flex min-w-0 flex-col gap-5"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EAECEF] bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#E4E6EB] bg-white px-4 py-3.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
                       variant={diffResult.hasDrift ? "warning" : "success"}
                     >
                       {diffResult.hasDrift ? "发现知识漂移" : "未发现漂移"}
                     </Badge>
-                    <span className="text-sm font-semibold tabular-nums text-[#17212F]">
+                    <span className="text-sm font-semibold tabular-nums text-[#0F0F10]">
                       检查 {diffResult.checkedFiles.length} 个文件 · 影响{" "}
                       {diffResult.totalAffectedPages} 篇文档 ·{" "}
                       {diffResult.totalAffectedClaims} 条断言 ·{" "}
@@ -1516,14 +1520,14 @@ export function AuditsView({
 
                 {diffResult.checkedFiles.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-medium text-[#64748B]">
+                    <span className="text-xs font-medium text-[#5C626E]">
                       已检查文件：
                     </span>
                     {diffResult.checkedFiles.map((filePath) => (
                       <span
                         key={filePath}
                         title={filePath}
-                        className="inline-flex min-w-0 max-w-full items-center rounded-md border border-[#EAECEF] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11px] text-[#334155]"
+                        className="inline-flex min-w-0 max-w-full items-center rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11px] text-[#474B54]"
                       >
                         <span className="truncate">
                           {middleTruncate(filePath, 48)}
@@ -1534,28 +1538,28 @@ export function AuditsView({
                 )}
 
                 {!diffResult.hasDrift && (
-                  <div className="flex items-start gap-3 rounded-xl border border-[#9be8ba] bg-[#E6F9EE]/70 p-4">
+                  <div className="flex items-start gap-3 rounded-[10px] border border-[#A7F3C4] bg-[#ECFDF3] p-4">
                     <I.CheckCircle2
                       size={18}
                       className="mt-0.5 shrink-0 text-[#007A33]"
                       aria-hidden
                     />
-                    <p className="m-0 text-[13px] leading-5 text-[#065F46]">
+                    <p className="m-0 text-[13px] leading-5 text-[#007A33]">
                       当前登记的文档来源、断言与业务场景未受本次变更影响。如引入了全新入口或未登记消费方，建议执行全量自查。
                     </p>
                   </div>
                 )}
 
                 {!!diffResult.affectedScenarios?.length && (
-                  <div className="flex flex-col gap-3">
-                    <h3 className="m-0 text-sm font-semibold tabular-nums text-[#17212F]">
+                  <div className="flex flex-col gap-2.5">
+                    <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] tabular-nums text-[#0F0F10]">
                       受影响业务场景（{diffResult.affectedScenarios.length}）
                     </h3>
-                    <div className="flex flex-col gap-2.5">
+                    <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white">
                       {diffResult.affectedScenarios.map((scenario) => (
                         <article
                           key={scenario.path}
-                          className="flex min-w-0 flex-col gap-2 rounded-xl border border-[#E5EAF0] bg-white p-4"
+                          className="flex min-w-0 flex-col gap-2 px-4 py-3.5 transition-colors duration-150 hover:bg-[#FAFBFD]/70"
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="flex min-w-0 flex-col gap-1">
@@ -1565,16 +1569,16 @@ export function AuditsView({
                                 onClick={() =>
                                   onOpenScenarioPage(scenario.path)
                                 }
-                                className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold text-[#1B5FD6] hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF]"
+                                className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold text-[#1D63DF] hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF]"
                               >
                                 {scenario.title}
                               </button>
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5C626E]">
                                 <span>业务域：{scenario.domain}</span>
                                 <span>责任人：{scenario.owner}</span>
                                 <span
                                   title={scenario.path}
-                                  className="font-mono text-[11px]"
+                                  className="font-mono text-[11px] text-[#666B76]"
                                 >
                                   {middleTruncate(scenario.path, 44)}
                                 </span>
@@ -1593,7 +1597,7 @@ export function AuditsView({
 
                           {scenario.affectedPages.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs text-[#64748B]">
+                              <span className="text-xs text-[#5C626E]">
                                 关联受影响文档：
                               </span>
                               {scenario.affectedPages.map((pagePath) => {
@@ -1627,16 +1631,16 @@ export function AuditsView({
                 )}
 
                 {diffResult.affectedPages.length > 0 && (
-                  <div className="flex flex-col gap-3">
-                    <h3 className="m-0 text-sm font-semibold tabular-nums text-[#17212F]">
+                  <div className="flex flex-col gap-2.5">
+                    <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] tabular-nums text-[#0F0F10]">
                       受影响文档与断言（{diffResult.affectedPages.length} 篇文档
                       · {diffResult.totalAffectedClaims} 条断言）
                     </h3>
-                    <div className="flex flex-col gap-3">
+                    <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white">
                       {diffResult.affectedPages.map((page) => (
                         <article
                           key={page.path}
-                          className="flex min-w-0 flex-col gap-3 rounded-xl border border-[#E5EAF0] bg-white p-4"
+                          className="flex min-w-0 flex-col gap-3 px-4 py-3.5"
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="flex min-w-0 flex-col gap-1">
@@ -1645,7 +1649,7 @@ export function AuditsView({
                                   type="button"
                                   title={page.path}
                                   onClick={() => onOpenWikiPage(page.path)}
-                                  className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold text-[#1B5FD6] hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF]"
+                                  className="min-w-0 cursor-pointer truncate text-left text-sm font-semibold text-[#1D63DF] hover:underline focus-visible:rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF]"
                                 >
                                   {page.title}
                                 </button>
@@ -1670,7 +1674,7 @@ export function AuditsView({
                               </div>
                               <span
                                 title={page.path}
-                                className="font-mono text-xs text-[#64748B]"
+                                className="font-mono text-xs text-[#5C626E]"
                               >
                                 {middleTruncate(page.path, 56)}
                               </span>
@@ -1687,7 +1691,7 @@ export function AuditsView({
                             </Button>
                           </div>
 
-                          <p className="m-0 rounded-lg bg-[#F8FAFC] px-3 py-2 text-xs leading-5 text-[#475569]">
+                          <p className="m-0 rounded-[6px] border border-[#ECEEF2] bg-[#FAFBFD] px-3 py-2 text-xs leading-5 text-[#474B54]">
                             建议动作：{page.suggestedAction}
                           </p>
 
@@ -1702,7 +1706,7 @@ export function AuditsView({
                                 return (
                                   <div
                                     key={`${claim.claimId}:${claim.evidenceUri}:${idx}`}
-                                    className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFBFD] p-3"
+                                    className="flex min-w-0 flex-col gap-1.5 rounded-[8px] border border-[#ECEEF2] bg-[#FAFBFD] p-3"
                                   >
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <Badge variant={reasonMeta.variant}>
@@ -1718,12 +1722,12 @@ export function AuditsView({
                                       )}
                                       <span
                                         title={claim.evidenceUri}
-                                        className="min-w-0 truncate font-mono text-[11px] text-[#64748B]"
+                                        className="min-w-0 truncate font-mono text-[11px] text-[#5C626E]"
                                       >
                                         {middleTruncate(claim.evidenceUri, 60)}
                                       </span>
                                     </div>
-                                    <p className="m-0 text-[13px] leading-5 text-[#1E293B] wrap-anywhere">
+                                    <p className="m-0 text-[13px] leading-5 text-[#0F0F10] wrap-anywhere">
                                       {claim.statement}
                                     </p>
                                   </div>
@@ -1733,13 +1737,13 @@ export function AuditsView({
                           )}
 
                           {page.matchedSources.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#64748B]">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#5C626E]">
                               <span>命中来源：</span>
                               {page.matchedSources.map((src) => (
                                 <span
                                   key={src}
                                   title={src}
-                                  className="inline-flex min-w-0 max-w-full rounded border border-[#EAECEF] bg-[#F8FAFC] px-1.5 py-0.5 font-mono"
+                                  className="inline-flex min-w-0 max-w-full rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-1.5 py-0.5 font-mono text-[#474B54]"
                                 >
                                   <span className="truncate">
                                     {middleTruncate(src, 52)}
@@ -1755,15 +1759,15 @@ export function AuditsView({
                 )}
 
                 {diffResult.repairPrompt && (
-                  <div className="flex flex-col gap-2.5 rounded-xl border border-[#E5EAF0] bg-[#FAFBFD] p-4">
+                  <div className="flex flex-col gap-2.5 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <I.Sparkles
                           size={14}
-                          className="text-[#1B5FD6]"
+                          className="text-[#1D63DF]"
                           aria-hidden
                         />
-                        <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+                        <h3 className="m-0 text-sm font-semibold text-[#0F0F10]">
                           AI 修复提示词
                         </h3>
                       </div>
@@ -1786,7 +1790,7 @@ export function AuditsView({
                         <span>{copiedPrompt ? "已复制" : "复制提示词"}</span>
                       </Button>
                     </div>
-                    <pre className="m-0 max-h-[320px] overflow-auto overscroll-contain rounded-lg border border-[#EAECEF] bg-white p-3.5 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere text-[#1E293B]">
+                    <pre className="m-0 max-h-[320px] overflow-auto overscroll-contain rounded-[8px] border border-[#E4E6EB] bg-white p-3.5 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere text-[#0F0F10]">
                       {diffResult.repairPrompt}
                     </pre>
                   </div>

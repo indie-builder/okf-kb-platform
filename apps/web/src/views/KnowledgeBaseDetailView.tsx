@@ -129,15 +129,15 @@ function toQaConfig(d: KbDraft): T.KbQaConfig {
 
 const SubViewFallback = () => (
   <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
-    <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#EAECEF] px-6">
+    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#E4E6EB] px-6">
       <div className="flex items-center gap-2.5">
-        <Skeleton className="size-4 rounded" />
+        <Skeleton className="size-4 rounded-[5px]" />
         <Skeleton className="h-4 w-28" />
-        <Skeleton className="h-4 w-16 rounded-full" />
+        <Skeleton className="h-4 w-16 rounded-[5px]" />
       </div>
       <div className="flex items-center gap-2">
-        <Skeleton className="h-7 w-20 rounded-md" />
-        <Skeleton className="h-7 w-7 rounded-md" />
+        <Skeleton className="h-7 w-20 rounded-[6px]" />
+        <Skeleton className="h-7 w-7 rounded-[6px]" />
       </div>
     </div>
     <div className="flex min-h-0 flex-1 gap-6 p-6">
@@ -154,7 +154,7 @@ const SubViewFallback = () => (
           "h-4 w-3/4",
           "h-4 w-full",
           "h-4 w-5/6",
-          "mt-2 h-32 w-full rounded-xl",
+          "mt-2 h-32 w-full rounded-[10px]",
         ].map((c) => (
           <Skeleton key={c} className={c} />
         ))}
@@ -794,7 +794,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         onOpenProposalCountChange={props.onOpenProposalCountChange}
       >
         {activeView === "exchange" && (
-          <div className="border-b border-[#EAECEF] px-6 max-[860px]:px-4">
+          <div className="border-b border-[#E4E6EB] px-6 max-[860px]:px-4">
             <Row
               label="导入与导出"
               description="导入 Knowledge Compiler 目录中的 Markdown 文件，或用 JSON 备份和恢复文档。不含附件与同步配置。"
@@ -849,14 +849,18 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
             {ui.importResult && (
               <div
                 role="status"
-                className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-[#ECF7F3] px-3 py-2.5 text-[13px] text-[#17664A]"
+                className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[8px] border border-[#A7F3C4] bg-[#ECFDF3] px-3.5 py-2.5 text-[13px] text-[#007A33]"
               >
-                <L.CircleCheck size={16} aria-hidden />
-                <div className="min-w-0 flex-1 basis-44">
+                <L.CircleCheck
+                  size={16}
+                  className="shrink-0 text-[#00C352]"
+                  aria-hidden
+                />
+                <div className="min-w-0 flex-1 basis-44 tabular-nums">
                   已导入 {ui.importResult.importedFiles} 个文件
                   {ui.importResult.removedFiles > 0 &&
                     `，移除 ${ui.importResult.removedFiles} 个旧文件`}
-                  <div className="mt-0.5 text-xs">
+                  <div className="mt-0.5 text-xs text-[#007A33]">
                     导入后共 {ui.importResult.pageCount} 篇文档，
                     {ui.importResult.sectionCount} 个章节
                   </div>
@@ -865,6 +869,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                   <Button
                     size="sm"
                     variant="outline"
+                    className="border-[#A7F3C4] bg-white text-[#007A33] hover:bg-[#ECFDF3]"
                     onClick={() => onNavigateView("wiki")}
                   >
                     阅读文档
@@ -886,7 +891,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 flex-col gap-1 break-all">
                     <Dlg.DialogTitle>导入知识包</Dlg.DialogTitle>
-                    <Dlg.DialogDescription>
+                    <Dlg.DialogDescription className="tabular-nums">
                       {ui.importDraft?.filename ?? ""} · 共{" "}
                       {ui.importDraft?.files.length ?? 0} 个文件
                     </Dlg.DialogDescription>
@@ -897,7 +902,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                         variant="ghost"
                         size="icon-sm"
                         aria-label="关闭导入备份弹窗"
-                        className="text-[#6B7280] hover:text-[#0F0F10]"
+                        className="text-[#5C626E] hover:text-[#0F0F10]"
                       />
                     }
                   >
@@ -926,7 +931,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                       </SC.SegmentedControlItem>
                     </SC.SegmentedControl>
                   </Field>
-                  <p className="m-0 text-[12px] leading-relaxed text-[#6B7280]">
+                  <p className="m-0 text-[12px] leading-relaxed text-[#5C626E]">
                     {ui.importMode === "merge"
                       ? "同路径文件将被更新，包括目录和日志。保留其他文件。"
                       : "更新同路径文件并删除包中未包含的旧文档。未包含的原始资料和目录会保留。"}
@@ -1069,7 +1074,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         icon={<L.Settings size={16} />}
         title="知识库设置"
         meta={
-          <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
+          <span className="truncate text-[12.5px] text-[#5C626E]">
+            {kb.name}
+          </span>
         }
         actions={
           canUpdate ? (
@@ -1143,7 +1150,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     {ui.reindexing ? "重建中…" : "重建 OKF 索引"}
                   </Button>
                   {ui.reindexMsg && (
-                    <span className="text-[12px] text-[#6B7280]">
+                    <span className="text-[12px] tabular-nums text-[#5C626E]">
                       {ui.reindexMsg}
                     </span>
                   )}
@@ -1180,7 +1187,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     <L.ChevronDown
                       size={14}
                       className={cn(
-                        "shrink-0 text-[#6B7280] transition-transform duration-150",
+                        "shrink-0 text-[#5C626E] transition-transform duration-150",
                         !ui.advOpen && "-rotate-90",
                       )}
                       aria-hidden
@@ -1188,7 +1195,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                     <span>自定义提示与固定提问</span>
                   </span>
                   {advCount > 0 && (
-                    <span className="font-mono text-[12px] font-normal tabular-nums text-[#6B7280]">
+                    <span className="font-mono text-[12px] font-normal tabular-nums text-[#5C626E]">
                       已配置 {advCount} 项
                     </span>
                   )}
@@ -1221,7 +1228,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                             "font-mono tabular-nums",
                             pinnedCount > MAX_PINNED
                               ? "font-semibold text-[#B42318]"
-                              : "text-[#6B7280]",
+                              : "text-[#5C626E]",
                           )}
                         >
                           {pinnedCount}/{MAX_PINNED}
@@ -1247,7 +1254,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
 
         <Section title="知识库标识">
           <Row label="知识库 ID">
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3 py-1.5">
               <code className="truncate font-mono text-[12.5px] text-[#0F0F10]">
                 {kb.id}
               </code>

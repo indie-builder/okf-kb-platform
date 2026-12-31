@@ -73,18 +73,18 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
       toggle={[
         expanded,
         () => setExpanded((v) => !v),
-        result?.warnings.length ? "bg-amber-500" : "bg-blue-500",
+        result?.warnings.length ? "bg-[#F59E0B]" : "bg-[#3782FF]",
         <ChevronRight
           size={14}
-          className={`shrink-0 text-slate-500 transition-transform ${expanded ? "rotate-90" : ""}`}
+          className={`shrink-0 text-[#5C626E] transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
         />,
       ]}
     >
       {expanded && (
-        <div className="flex flex-col gap-4 border-t border-slate-200 bg-white px-4 py-4 md:px-6">
+        <div className="flex flex-col gap-4 border-t border-[#E4E6EB] bg-white px-4 py-4 md:px-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="flex min-w-[240px] flex-1 flex-col gap-3">
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[#474B54]">
                 <Checkbox
                   checked={portableLinks}
                   disabled={busy}
@@ -151,16 +151,16 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                     <CheckCircle2 size={11} aria-hidden />
                     {result.dryRun ? "预览变更结果" : "迁移已提交"}
                   </Badge>
-                  <span className="font-mono tabular-nums text-slate-700">
+                  <span className="font-mono tabular-nums text-[#474B54]">
                     迁移文档 {result.migratedPages.length} 篇
                   </span>
-                  <span className="text-slate-300">·</span>
-                  <span className="font-mono tabular-nums text-slate-700">
+                  <span className="text-[#C8CDD8]">·</span>
+                  <span className="font-mono tabular-nums text-[#474B54]">
                     转换便携链接 {result.portableLinksConverted} 处
                   </span>
                 </div>
                 {result.commitSha && (
-                  <code className="font-mono text-xs text-slate-500">
+                  <code className="font-mono text-xs tabular-nums text-[#5C626E]">
                     commit {result.commitSha.slice(0, 8)}
                   </code>
                 )}
@@ -173,22 +173,26 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                       key={pg}
                       type="button"
                       onClick={() => p.onNavigateWiki(pg)}
-                      className="cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-xs text-blue-700 hover:border-blue-300 hover:bg-blue-50"
+                      className="cursor-pointer rounded-[5px] border border-[#E4E6EB] bg-white px-2 py-0.5 font-mono text-xs text-[#1D63DF] transition-colors duration-150 hover:border-[#C9DDFE] hover:bg-[#EEF4FF]"
                     >
                       {pg}
                     </button>
                   ))}
                 </div>
               ) : (
-                <div className="text-slate-500">
+                <div className="text-[#5C626E]">
                   当前知识库文档均已符合 OKF v0.3 规范，无需迁移。
                 </div>
               )}
 
               {result.warnings.length > 0 && (
-                <div className="flex flex-col gap-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
-                  <div className="flex items-center gap-1.5 font-medium">
-                    <AlertTriangle size={12} aria-hidden />
+                <div className="flex flex-col gap-1 rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2 text-[#9A4A00]">
+                  <div className="flex items-center gap-1.5 font-medium tabular-nums">
+                    <AlertTriangle
+                      size={12}
+                      className="shrink-0 text-[#F59E0B]"
+                      aria-hidden
+                    />
                     <span>迁移提醒 ({result.warnings.length})</span>
                   </div>
                   {result.warnings.map((w, i) => (

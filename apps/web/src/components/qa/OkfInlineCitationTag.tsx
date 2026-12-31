@@ -27,16 +27,17 @@ type MenuSpec =
   | undefined;
 const S = {
   close:
-    "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground",
-  tag: "relative -top-[0.12em] mx-[2px] inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-full border-0 px-1 font-mono text-xs font-semibold tabular-nums leading-none transition-[background-color,color]",
-  card: "w-[312px] rounded-xl border-[#E5E7EB] bg-white p-3.5 shadow-[0_14px_36px_-6px_rgba(15,15,16,0.18)]",
-  link: "flex w-full cursor-pointer items-center justify-between border-t border-[#F1F2F4] pt-2 text-left text-xs font-medium text-[#1B5FD6] transition-colors hover:text-[#256FE8]",
-  md: "text-[15px] leading-[1.75] text-[#1A1B1E] [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h3]:font-semibold [&_h3]:tracking-[-0.015em]",
-  pill: "inline-flex items-center gap-1.5 rounded-lg bg-[#F5F7FA] px-2.5 py-1 text-xs text-[#1F2937] transition-colors hover:bg-[#EBF2FF] hover:text-[#1B5FD6]",
-  trig: "group/src inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1 text-[12px] font-medium text-[#4B5563] outline-none transition-[background-color,border-color,color] hover:border-[#D8DCE3] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
-  inspOn: "border-[#B8D4FF] bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#D6E7FF]",
+    "inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] border border-[#E4E6EB] bg-white text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
+  tag: "relative -top-[0.12em] mx-[2px] inline-flex h-[18px] min-w-[18px] cursor-pointer items-center justify-center rounded-full border-0 px-1 font-mono text-xs font-semibold tabular-nums leading-none transition-[background-color,color,box-shadow]",
+  card: "w-[312px] rounded-[10px] border border-[#E4E6EB] bg-white p-3.5 shadow-[0_0_0_1px_rgba(15,15,16,0.05),0_14px_32px_-8px_rgba(15,15,16,0.16)]",
+  link: "flex w-full cursor-pointer items-center justify-between border-t border-[#ECEEF2] pt-2 text-left text-xs font-medium text-[#1D63DF] transition-colors hover:text-[#174EB5]",
+  md: "text-[15px] leading-[1.75] text-[#0F0F10] [&_h2]:font-semibold [&_h2]:tracking-[-0.015em] [&_h3]:font-semibold [&_h3]:tracking-[-0.015em]",
+  pill: "inline-flex items-center gap-1.5 rounded-[7px] border border-[#E4E6EB] bg-[#FAFBFD] px-2.5 py-1 text-xs text-[#0F0F10] transition-colors hover:border-[#C9DDFE] hover:bg-[#EEF4FF] hover:text-[#1D63DF]",
+  trig: "group/src inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[#E4E6EB] bg-[#FAFBFD] px-2.5 py-1 text-[12px] font-medium text-[#474B54] outline-none transition-[background-color,border-color,color] hover:border-[#C8CDD8] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
+  inspOn:
+    "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF] hover:bg-[#E0ECFF] hover:text-[#174EB5]",
   inspOff:
-    "border-[#EAECEF] bg-white text-[#374151] hover:border-[#D8DCE3] hover:bg-[#F5F7FA] hover:text-[#0F0F10]",
+    "border-[#E4E6EB] bg-white text-[#474B54] hover:border-[#C8CDD8] hover:bg-[#FAFBFD] hover:text-[#0F0F10]",
 };
 
 export const QaCitationInspectorContext = createContext<{
@@ -90,7 +91,11 @@ export const dotSep = (
   <div className={cls}>
     {items.filter(Boolean).map((it, i) => (
       <Fragment key={i}>
-        {i > 0 && <span className="text-[#D1D5DB]">·</span>}
+        {i > 0 && (
+          <span className="text-[#C8CDD8]" aria-hidden>
+            ·
+          </span>
+        )}
         {it}
       </Fragment>
     ))}
@@ -110,7 +115,10 @@ export const iconBtn = (
     size="icon-sm"
     disabled={disabled}
     aria-label={label}
-    className={cn(cls, "text-[#6B7280] hover:text-[#0F0F10]")}
+    className={cn(
+      cls,
+      "text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
+    )}
     onClick={onClick}
   >
     <Ic size={size} aria-hidden />
@@ -177,7 +185,12 @@ export const inspToggle = (
     来源
     {count > 0 && (
       <>
-        <span className={open ? "text-[#7AAEFF]" : "text-[#D1D5DB]"}>·</span>
+        <span
+          className={open ? "text-[#92BAFF]" : "text-[#C8CDD8]"}
+          aria-hidden
+        >
+          ·
+        </span>
         <span className="font-mono text-xs tabular-nums">{count}</span>
       </>
     )}
@@ -241,7 +254,7 @@ export const confirmDlg = (
 
 export const UserMsg = (p: { text: string; body?: N; children?: N }) => (
   <M.Message from="user" className="max-w-[76%]">
-    <M.MessageContent className="rounded-[18px] bg-[#F4F5F7] px-4 py-2.5 text-[#0F0F10]">
+    <M.MessageContent className="rounded-[14px] border border-[#ECEEF2] bg-[#F7F8FA] px-4 py-2.5 text-[#0F0F10]">
       {p.body ?? (
         <p className="m-0 whitespace-pre-wrap text-[14.5px] leading-[1.6]">
           {p.text}
@@ -274,7 +287,7 @@ export function OkfInlineCitationTag(p: {
     S.tag,
     on
       ? "bg-[#256FE8] text-white"
-      : "bg-[#EBF2FF] text-[#1B5FD6] hover:bg-[#256FE8] hover:text-white",
+      : "bg-[#EEF4FF] text-[#1D63DF] shadow-[inset_0_0_0_1px_#C9DDFE] hover:bg-[#256FE8] hover:text-white hover:shadow-none",
   );
   const click = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -296,16 +309,16 @@ export function OkfInlineCitationTag(p: {
         </HoverCardTrigger>
         <IC.InlineCitationCardBody className={S.card}>
           <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2 text-xs text-[#6B7280]">
+            <div className="flex items-center justify-between gap-2 text-xs text-[#5C626E]">
               {dotSep(
                 [
                   <span key="k" className="flex min-w-0 items-center gap-1.5">
                     <KbModeIcon
                       mode={c.kbMode}
                       size={11}
-                      className="shrink-0 text-[#6B7280]"
+                      className="shrink-0 text-[#5C626E]"
                     />
-                    <span className="truncate font-medium text-[#374151]">
+                    <span className="truncate font-medium text-[#474B54]">
                       {c.kbName ?? c.kbId ?? "知识库"}
                     </span>
                   </span>,
@@ -313,7 +326,7 @@ export function OkfInlineCitationTag(p: {
                 ],
                 "flex min-w-0 items-center gap-1.5",
               )}
-              <span className="shrink-0 font-mono text-xs tabular-nums text-[#9CA3AF]">
+              <span className="shrink-0 font-mono text-xs tabular-nums text-[#5C626E]">
                 [{p.index}]
               </span>
             </div>
@@ -328,18 +341,18 @@ export function OkfInlineCitationTag(p: {
               }
             >
               {!isFaq && c.heading && (
-                <div className="text-xs font-medium text-[#374151]">
+                <div className="text-xs font-medium text-[#474B54]">
                   § {c.heading}
                 </div>
               )}
             </IC.InlineCitationSource>
             {src && (p.profile === "code" || Boolean(repo)) && (
-              <div className="truncate rounded-md bg-[#F5F7FA] px-2 py-1 font-mono text-xs text-[#374151]">
+              <div className="truncate rounded-[6px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-1 font-mono text-xs text-[#474B54]">
                 {src}
               </div>
             )}
             {c.excerpt && (
-              <IC.InlineCitationQuote className="line-clamp-2 border-[#3782FF]/45 text-xs not-italic text-[#4B5563]">
+              <IC.InlineCitationQuote className="line-clamp-2 border-[#C9DDFE] text-xs not-italic text-[#474B54]">
                 {c.excerpt}
               </IC.InlineCitationQuote>
             )}
@@ -398,7 +411,7 @@ export function CitationMarkdown(p: {
               href={href}
               target="_blank"
               rel="noreferrer"
-              className="text-[#1B5FD6] hover:underline"
+              className="text-[#1D63DF] hover:text-[#174EB5] hover:underline"
               {...rest}
             >
               {children}
@@ -453,7 +466,7 @@ export function CitationPills(p: {
             p.onSelect(c);
           }}
         >
-          <span className="font-mono text-xs font-semibold tabular-nums text-[#1B5FD6]">
+          <span className="font-mono text-xs font-semibold tabular-nums text-[#1D63DF]">
             [{c.index ?? i + 1}]
           </span>
           <span className={`truncate ${maxW}`}>
@@ -477,12 +490,12 @@ export function CitationPills(p: {
     >
       <SR.SourcesTrigger count={p.citations.length} className={S.trig}>
         引用来源
-        <span className="font-mono text-xs tabular-nums text-[#6B7280]">
+        <span className="font-mono text-xs tabular-nums text-[#5C626E]">
           ({p.citations.length})
         </span>
         <I.ChevronDown
           size={12}
-          className="text-[#9CA3AF] transition-transform group-data-[open]/src:rotate-180"
+          className="text-[#5C626E] transition-transform group-data-[open]/src:rotate-180"
           aria-hidden
         />
       </SR.SourcesTrigger>
@@ -496,10 +509,10 @@ export function CitationPills(p: {
         {groups
           ? groups.map((g) => (
               <div key={g.kbName} className="flex flex-col gap-1.5">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-[#6B7280]">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[#5C626E]">
                   <KbModeIcon mode={g.kbMode} size={11.5} />
                   {g.kbName}
-                  <span className="font-mono tabular-nums text-[#9CA3AF]">
+                  <span className="font-mono tabular-nums text-[#666B76]">
                     ({g.items.length})
                   </span>
                 </div>

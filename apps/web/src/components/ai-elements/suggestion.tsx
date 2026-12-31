@@ -17,7 +17,10 @@ export const Suggestion = ({
   onClick?: (suggestion: string) => void;
 }) => (
   <Button
-    className={cn("cursor-pointer rounded-full px-4", className)}
+    className={cn(
+      "cursor-pointer rounded-full border-[#E4E6EB] bg-white px-4 text-[#474B54] hover:border-[#C9DDFE] hover:bg-[#EEF4FF] hover:text-[#1D63DF]",
+      className,
+    )}
     onClick={() => onClick?.(suggestion)}
     size={size}
     type="button"

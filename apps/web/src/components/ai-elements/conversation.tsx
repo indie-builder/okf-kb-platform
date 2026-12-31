@@ -52,11 +52,11 @@ export const ConversationEmptyState = ({
   >
     {children ?? (
       <>
-        {icon && <div className="text-muted-foreground">{icon}</div>}
+        {icon && <div className="text-[#5C626E]">{icon}</div>}
         <div className="space-y-1">
-          <h3 className="font-medium text-sm">{title}</h3>
+          <h3 className="text-sm font-medium text-[#0F0F10]">{title}</h3>
           {description && (
-            <p className="text-muted-foreground text-sm">{description}</p>
+            <p className="text-sm text-[#5C626E]">{description}</p>
           )}
         </div>
       </>
@@ -73,7 +73,7 @@ export const ConversationScrollButton = ({
   return (
     <Button
       className={cn(
-        "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full dark:bg-background dark:hover:bg-muted",
+        "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full border-[#E4E6EB] bg-white text-[#474B54] shadow-[0_2px_8px_-2px_rgba(15,15,16,0.08)] hover:border-[#C8CDD8] hover:bg-[#FAFBFD] hover:text-[#0F0F10]",
         className,
       )}
       onClick={() => scrollToBottom()}

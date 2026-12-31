@@ -96,7 +96,7 @@ function PasswordInput({
         type="button"
         variant="ghost"
         size="icon-sm"
-        className="-mr-1 size-6 text-[#6B7280] hover:text-[#0F0F10]"
+        className="-mr-1 size-6 text-[#5C626E] hover:text-[#0F0F10]"
         aria-label={visible ? "隐藏密码" : "显示密码"}
         onClick={() => setVisible((prev) => !prev)}
       >
@@ -126,20 +126,20 @@ function AuthCardShell({
   children,
 }: AuthCardShellProps) {
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center-safe overflow-y-auto bg-[#F4F7FB] px-4 py-8 max-[520px]:bg-white max-[520px]:px-5">
-      <div className="w-full max-w-[438px] shrink-0 rounded-[14px] border border-[#DDE5EF] bg-white p-9 shadow-[0_6px_24px_rgb(34_62_94/0.05)] max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:p-0 max-[520px]:shadow-none">
+    <div className="flex h-full w-full flex-col items-center justify-center-safe overflow-y-auto bg-[#F7F8FA] bg-[radial-gradient(60%_40%_at_50%_0%,rgba(55,130,255,0.08),transparent_70%)] px-4 py-8 max-[520px]:bg-white max-[520px]:bg-none max-[520px]:px-5">
+      <div className="w-full max-w-[432px] shrink-0 rounded-[12px] border border-[#E4E6EB] bg-white p-9 shadow-[0_8px_28px_-10px_rgba(15,15,16,0.08)] max-[520px]:rounded-none max-[520px]:border-0 max-[520px]:p-0 max-[520px]:shadow-none">
         <div className="mb-7 flex flex-col items-start gap-7">
           <div className="flex items-center gap-2.5">
             <BrandEmblem size={32} />
-            <span className="text-[18px] font-semibold tracking-tight text-[#18253A]">
+            <span className="text-[17px] font-semibold tracking-[-0.02em] text-[#0F0F10]">
               OKF-KB
             </span>
           </div>
           <div>
-            <h1 className="m-0 text-[20px] font-bold tracking-[-0.02em] text-[#14243A]">
+            <h1 className="m-0 text-[20px] font-semibold tracking-[-0.025em] text-[#0F0F10]">
               {title}
             </h1>
-            <p className="m-0 mt-1.5 text-sm leading-relaxed text-[#566781]">
+            <p className="m-0 mt-1.5 text-[13.5px] leading-relaxed text-[#5C626E]">
               {description}
             </p>
           </div>
@@ -148,7 +148,7 @@ function AuthCardShell({
         {error && (
           <div
             role="alert"
-            className="mb-4 flex items-start gap-2 rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
+            className="mb-4 flex items-start gap-2 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
           >
             <AlertCircle
               size={15}
@@ -162,7 +162,7 @@ function AuthCardShell({
         {children}
 
         {footer && (
-          <div className="mt-6 border-t border-[#F1F2F4] pt-4 text-center text-[13px] text-[#6B7280]">
+          <div className="mt-6 border-t border-[#ECEEF2] pt-4 text-center text-[13px] text-[#5C626E]">
             {footer}
           </div>
         )}
@@ -487,7 +487,7 @@ export function RegisterView({
       >
         <Button
           variant="outline"
-          className="h-9 w-full rounded-[10px]"
+          className="h-9 w-full rounded-[8px]"
           onClick={onNavigateLogin}
         >
           返回登录页
@@ -716,7 +716,7 @@ export function InviteAcceptView({
         description="请稍候，正在核验您的工作区邀请信息..."
       >
         <div className="flex flex-col gap-4">
-          <div className="divide-y divide-[#F1F2F4] border-y border-[#F1F2F4]">
+          <div className="divide-y divide-[#ECEEF2] border-y border-[#ECEEF2]">
             <div className="flex items-center justify-between py-2.5">
               <Skeleton className="h-3.5 w-16" />
               <Skeleton className="h-3.5 w-36" />
@@ -730,7 +730,7 @@ export function InviteAcceptView({
               <Skeleton className="h-3.5 w-24" />
             </div>
           </div>
-          <Skeleton className="h-9 w-full rounded-[10px]" />
+          <Skeleton className="h-9 w-full rounded-[8px]" />
         </div>
       </AuthCardShell>
     );
@@ -745,7 +745,7 @@ export function InviteAcceptView({
       >
         <Button
           variant="outline"
-          className="h-9 w-full rounded-[10px]"
+          className="h-9 w-full rounded-[8px]"
           onClick={onNavigateLogin}
         >
           返回登录页
@@ -772,13 +772,13 @@ export function InviteAcceptView({
         </Button>
       }
     >
-      <div className="mb-5 divide-y divide-[#F1F2F4] border-y border-[#F1F2F4] text-[12.5px]">
+      <div className="mb-5 divide-y divide-[#ECEEF2] border-y border-[#ECEEF2] text-[12.5px]">
         <div className="flex items-center justify-between gap-2 py-2.5">
-          <span className="shrink-0 text-[#6B7280]">受邀邮箱</span>
+          <span className="shrink-0 text-[#5C626E]">受邀邮箱</span>
           <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-medium text-[#0F0F10]">
             <Mail
               size={12}
-              className="shrink-0 text-[#6B7280]"
+              className="shrink-0 text-[#5C626E]"
               aria-hidden="true"
             />
             <span className="truncate" title={preview.emailMasked}>
@@ -787,17 +787,17 @@ export function InviteAcceptView({
           </span>
         </div>
         <div className="flex items-center justify-between gap-2 py-2.5">
-          <span className="text-[#6B7280]">授予角色</span>
+          <span className="text-[#5C626E]">授予角色</span>
           <Badge variant="secondary">
             {INVITATION_ROLE_LABELS[preview.role] ?? preview.role}
           </Badge>
         </div>
         <div className="flex items-center justify-between gap-2 py-2.5">
-          <span className="text-[#6B7280]">有效期</span>
+          <span className="text-[#5C626E]">有效期</span>
           <span
             className={cn(
               "font-mono text-[12px] tabular-nums",
-              expiry.expired ? "font-medium text-[#B42318]" : "text-[#4B5563]",
+              expiry.expired ? "font-medium text-[#B42318]" : "text-[#474B54]",
             )}
             title={new Date(preview.expiresAt).toLocaleString("zh-CN")}
           >
@@ -815,7 +815,7 @@ export function InviteAcceptView({
                 />
                 <span className="truncate">当前已登录：{user.name}</span>
               </div>
-              <div className="truncate font-mono text-xs text-[#6B7280]">
+              <div className="truncate font-mono text-xs text-[#5C626E]">
                 {user.email}
               </div>
             </div>
@@ -823,7 +823,7 @@ export function InviteAcceptView({
               type="button"
               variant="ghost"
               size="xs"
-              className="shrink-0 text-[#6B7280] hover:text-[#0F0F10]"
+              className="shrink-0 text-[#5C626E] hover:text-[#0F0F10]"
               disabled={switchingAccount}
               onClick={() => void handleSwitchAccount()}
             >
@@ -845,7 +845,7 @@ export function InviteAcceptView({
       <form className="flex flex-col gap-3.5" onSubmit={handleSubmit}>
         {preview.userExists ? (
           authenticated && user ? (
-            <p className="m-0 text-[12.5px] leading-relaxed text-[#6B7280]">
+            <p className="m-0 text-[12.5px] leading-relaxed text-[#5C626E]">
               请确认受邀邮箱与当前登录账号一致；若为不同账号，请先点击上方「退出并切换账号」。
             </p>
           ) : (

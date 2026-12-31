@@ -38,22 +38,22 @@ interface WikiHistoryDrawerProps {
 type DiffKind = "meta" | "hunk" | "add" | "del" | "context";
 
 const DIFF_CLS: Record<DiffKind, string> = {
-  meta: "bg-[#FAFAFB] font-semibold text-[#6B7280]",
-  hunk: "bg-[#E6F0FF]/70 font-semibold text-[#1B5FD6]",
-  add: "bg-[#E6F9EE] text-[#007A33]",
+  meta: "bg-[#FAFBFD] font-semibold text-[#5C626E]",
+  hunk: "bg-[#EEF4FF] font-semibold text-[#1D63DF]",
+  add: "bg-[#ECFDF3] text-[#007A33]",
   del: "bg-[#FEF3F2] text-[#B42318]",
   context: "text-[#0F0F10]",
 };
 
 const CLS = {
   closeBtn:
-    "inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-[#EAECEF] bg-white text-[#6B7280] transition-colors hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
+    "inline-flex size-8 cursor-pointer items-center justify-center rounded-[6px] border border-[#E4E6EB] bg-white text-[#5C626E] transition-colors hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
   revBtn:
     "h-auto min-w-0 flex-1 flex-col items-stretch gap-1 p-0 text-left whitespace-normal hover:bg-transparent",
   menuWrap: "okf-hover-reveal shrink-0 has-[[data-open]]:opacity-100!",
   gutter:
-    "w-10 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-[#9CA3AF]",
-  empty: "py-8 text-center text-[13px] text-[#6B7280]",
+    "w-10 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-[#5C626E]",
+  empty: "py-8 text-center text-[13px] text-[#5C626E]",
 };
 
 function parseDiff(unified: string) {
@@ -106,7 +106,7 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
     </div>
   ) : p.diffError ? (
     <div className="p-5">
-      <div className="flex items-start gap-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+      <div className="flex items-start gap-2 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
         <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden />
         <span>加载版本差异失败：{p.diffError}</span>
       </div>
@@ -127,13 +127,13 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
         >
           <span
             aria-hidden
-            className={`${CLS.gutter} border-r border-[#F1F2F4]`}
+            className={`${CLS.gutter} border-r border-[#ECEEF2]`}
           >
             {l.oldLine ?? ""}
           </span>
           <span
             aria-hidden
-            className={`${CLS.gutter} border-r border-[#EAECEF]`}
+            className={`${CLS.gutter} border-r border-[#E4E6EB]`}
           >
             {l.newLine ?? ""}
           </span>
@@ -147,7 +147,7 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
     <Drw.Drawer side="right" open={p.open} onOpenChange={p.onOpenChange}>
       <Drw.DrawerBackdrop />
       <Drw.DrawerContent initialFocus="content">
-        <div className="flex items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-[#E4E6EB] bg-white px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <Drw.DrawerTitle>Git 版本历史与 Diff</Drw.DrawerTitle>
             <Drw.DrawerDescription
@@ -166,8 +166,8 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
         </div>
 
         <div className="grid min-h-0 flex-1 grid-cols-[272px_1fr] bg-white max-[860px]:grid-cols-1">
-          <div className="flex min-h-0 flex-col border-r border-[#EAECEF] bg-[#FAFAFB] max-[860px]:max-h-[220px] max-[860px]:border-r-0 max-[860px]:border-b">
-            <div className="border-b border-[#EAECEF] px-3.5 py-2.5 text-[12px] font-semibold tabular-nums text-[#4B5563]">
+          <div className="flex min-h-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-[860px]:max-h-[220px] max-[860px]:border-r-0 max-[860px]:border-b">
+            <div className="border-b border-[#E4E6EB] px-3.5 py-2.5 text-[12px] font-semibold tabular-nums text-[#474B54]">
               提交记录 ({p.revisions.length})
             </div>
             {p.loadingHistory ? (
@@ -188,8 +188,9 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                       <li
                         key={rev.sha}
                         className={cn(
-                          "group relative flex items-start gap-1 px-3 py-2.5 transition-colors hover:bg-[#F1F2F4]/80",
-                          rev.sha === p.toSha && "bg-[#ECEFF4]/90",
+                          "group relative flex items-start gap-1 px-3 py-2.5 transition-colors hover:bg-[#ECEEF2]/70",
+                          rev.sha === p.toSha &&
+                            "bg-[#EEF4FF] hover:bg-[#EEF4FF]",
                         )}
                       >
                         <Button
@@ -201,11 +202,11 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                           }}
                         >
                           <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#1B5FD6]">
+                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#1D63DF]">
                               <GitCommitHorizontal size={12} aria-hidden />
                               {rev.sha.slice(0, 8)}
                             </span>
-                            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-[#6B7280]">
+                            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-[#5C626E]">
                               <Clock size={10.5} aria-hidden />
                               {formatRelativeTime(rev.committedAt)}
                             </span>
@@ -217,7 +218,7 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                             {rev.message}
                           </div>
                           <div
-                            className="truncate text-[11.5px] font-normal text-[#6B7280]"
+                            className="truncate text-[11.5px] font-normal text-[#5C626E]"
                             title={rev.authorName}
                           >
                             {rev.authorName}
@@ -254,7 +255,7 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
           </div>
 
           <div className="flex min-h-0 flex-col bg-white">
-            <div className="flex flex-wrap items-center gap-2.5 border-b border-[#EAECEF] bg-[#FAFAFB] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2.5 border-b border-[#E4E6EB] bg-[#FAFBFD] px-4 py-2.5">
               {pickers.map(([label, val, onSel]) => (
                 <div key={label} className="flex min-w-0 items-center gap-1.5">
                   <Sel.Select

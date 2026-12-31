@@ -76,23 +76,23 @@ type ViewportMode = "desktop" | "tablet" | "mobile";
 
 const S = {
   input:
-    "[&_[data-slot=input-group]]:rounded-[12px] [&_[data-slot=input-group]]:border-[#D1D5DB] [&_[data-slot=input-group]]:bg-white [&_[data-slot=input-group]]:shadow-sm [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-150 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[inset_0_0_0_1px_#3782FF]",
+    "[&_[data-slot=input-group]]:rounded-[10px] [&_[data-slot=input-group]]:border-[#CFD4DE] [&_[data-slot=input-group]]:bg-white [&_[data-slot=input-group]]:shadow-[0_2px_8px_-2px_rgba(15,15,16,0.06)] [&_[data-slot=input-group]]:transition-[border-color,box-shadow] [&_[data-slot=input-group]]:duration-150 [&_[data-slot=input-group]:hover]:border-[#B6BDCB] [&_[data-slot=input-group]:focus-within]:border-[#3782FF] [&_[data-slot=input-group]:focus-within]:ring-0 [&_[data-slot=input-group]:focus-within]:shadow-[0_0_0_1px_#3782FF] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:border-[#3782FF] [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:ring-0 [&_[data-slot=input-group]:has([data-input-group-control]:focus)]:shadow-[0_0_0_1px_#3782FF]",
   kbRow:
-    "flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-[#374151] hover:bg-[#F5F7FA]",
-  tBtn: "size-7 rounded-full text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10]",
+    "flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[13px] text-[#474B54] hover:bg-[#F7F8FA] hover:text-[#0F0F10]",
+  tBtn: "size-7 rounded-[7px] text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
   chipB:
-    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium bg-[#EBF2FF] text-[#1B5FD6]",
+    "inline-flex h-6 items-center gap-1 rounded-full border border-[#C9DDFE] bg-[#EEF4FF] px-2 text-xs font-medium text-[#1D63DF]",
   chipM:
-    "inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-xs font-medium bg-[#EBF2FF] text-[#1B5FD6]",
+    "inline-flex h-6 items-center gap-1 rounded-full border border-[#C9DDFE] bg-[#EEF4FF] px-2 font-mono text-xs font-medium text-[#1D63DF]",
   chipG:
-    "inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium bg-[#E6F9EE] text-[#007A33]",
-  xB: "cursor-pointer text-[#1B5FD6]/70 hover:text-[#1B5FD6]",
-  xG: "cursor-pointer text-[#007A33]/70 hover:text-[#007A33]",
+    "inline-flex h-6 items-center gap-1 rounded-full border border-[#A7F3C4] bg-[#ECFDF3] px-2 text-xs font-medium text-[#007A33]",
+  xB: "cursor-pointer text-[#1D63DF] hover:text-[#174EB5]",
+  xG: "cursor-pointer text-[#007A33] hover:text-[#005E27]",
 };
 const PROFILE_META = {
-  code: { Icon: Code2, tone: "text-[#256FE8]", title: "代码库问答策略" },
-  docs: { Icon: FileText, tone: "text-[#1F2937]", title: "业务文档问答策略" },
-  "cross-kb": { Icon: Layers, tone: "text-[#6B7280]", title: "跨库协同策略" },
+  code: { Icon: Code2, tone: "text-[#1D63DF]", title: "代码库问答策略" },
+  docs: { Icon: FileText, tone: "text-[#474B54]", title: "业务文档问答策略" },
+  "cross-kb": { Icon: Layers, tone: "text-[#5C626E]", title: "跨库协同策略" },
 } as const;
 const STRAT_DEFS = [
   [
@@ -920,7 +920,7 @@ function QaWorkbenchInner(p: InnerProps) {
   ];
 
   const scopePop = lockedKbId ? (
-    <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937]">
+    <span className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-[#E4E6EB] bg-[#F7F8FA] px-2.5 text-[12px] font-medium text-[#0F0F10]">
       <ScopeIcon size={12} className={scopeTone} aria-hidden />
       <span className="max-w-[160px] truncate">{scopeLabel}</span>
     </span>
@@ -930,11 +930,11 @@ function QaWorkbenchInner(p: InnerProps) {
         render={
           <PI.PromptInputButton
             aria-label="选择检索知识库范围"
-            className="h-7 gap-1.5 rounded-full bg-[#F3F4F6] px-2.5 text-[12px] font-medium text-[#1F2937] hover:bg-[#E9ECEF] hover:text-[#0F0F10]"
+            className="h-7 gap-1.5 rounded-[7px] border border-[#E4E6EB] bg-[#F7F8FA] px-2.5 text-[12px] font-medium text-[#0F0F10] hover:border-[#C8CDD8] hover:bg-[#ECEEF2] hover:text-[#0F0F10]"
           >
             <ScopeIcon size={12} className={scopeTone} aria-hidden />
             <span className="max-w-[150px] truncate">{scopeLabel}</span>
-            <ChevronDown size={11} className="text-[#6B7280]" aria-hidden />
+            <ChevronDown size={11} className="text-[#5C626E]" aria-hidden />
           </PI.PromptInputButton>
         }
       />
@@ -942,7 +942,7 @@ function QaWorkbenchInner(p: InnerProps) {
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <Pop.PopoverTitle>检索知识库范围</Pop.PopoverTitle>
-            <span className="font-mono text-xs tabular-nums text-[#6B7280]">
+            <span className="font-mono text-xs tabular-nums text-[#5C626E]">
               {selectedKbs.length}/{kbs.length}
             </span>
           </div>
@@ -950,7 +950,7 @@ function QaWorkbenchInner(p: InnerProps) {
             选择回答时可以引用的知识库。
           </Pop.PopoverDescription>
           {!kbs.length ? (
-            <p className="m-0 py-2 text-xs text-[#6B7280]">
+            <p className="m-0 py-2 text-xs text-[#5C626E]">
               当前工作区暂无知识库。
             </p>
           ) : (
@@ -974,7 +974,7 @@ function QaWorkbenchInner(p: InnerProps) {
                     onCheckedChange={(n) => toggleKb(kb.id, Boolean(n))}
                   />
                   <span className="min-w-0 flex-1 truncate">{kb.name}</span>
-                  <span className="shrink-0 font-mono text-xs text-[#657287]">
+                  <span className="shrink-0 font-mono text-xs tabular-nums text-[#5C626E]">
                     {kb.pageCount ?? 0} 篇
                   </span>
                 </label>
@@ -995,7 +995,8 @@ function QaWorkbenchInner(p: InnerProps) {
             aria-label="问答策略与检索选项"
             className={cn(
               S.tBtn,
-              chips.length > 0 && "bg-[#EBF2FF] text-[#1B5FD6]",
+              chips.length > 0 &&
+                "bg-[#EEF4FF] text-[#1D63DF] shadow-[inset_0_0_0_1px_#C9DDFE] hover:bg-[#E0ECFF] hover:text-[#174EB5]",
             )}
           >
             <SlidersHorizontal size={13.5} aria-hidden />
@@ -1014,14 +1015,14 @@ function QaWorkbenchInner(p: InnerProps) {
             {stratDefs.map(([, k, label, aria, , , Icon, green]) => (
               <label
                 key={k}
-                className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-1 py-1 text-[13px] text-[#1F2937]"
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-[6px] px-1.5 py-1 text-[13px] text-[#0F0F10] hover:bg-[#F7F8FA]"
               >
                 {Icon ? (
                   <span className="inline-flex items-center gap-2">
                     <Icon
                       size={13.5}
                       className={
-                        green && strat[k] ? "text-[#00C352]" : "text-[#6B7280]"
+                        green && strat[k] ? "text-[#007A33]" : "text-[#5C626E]"
                       }
                       aria-hidden
                     />
@@ -1040,11 +1041,11 @@ function QaWorkbenchInner(p: InnerProps) {
             ))}
           </div>
           {activeProfile === "code" && (
-            <div className="flex flex-col gap-2 border-t border-[#F1F2F4] pt-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[#374151]">
+            <div className="flex flex-col gap-2 border-t border-[#ECEEF2] pt-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#474B54]">
                 <FolderCode
                   size={12.5}
-                  className="text-[#6B7280]"
+                  className="text-[#5C626E]"
                   aria-hidden
                 />
                 <span>源码路径提权 (1.45x)</span>
@@ -1110,7 +1111,7 @@ function QaWorkbenchInner(p: InnerProps) {
               ref={textareaRef}
               value={ui.input}
               disabled={isBusy}
-              className="min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed placeholder:text-[#657287]"
+              className="min-h-[48px] max-h-[180px] px-4 pt-3.5 pb-2 text-[14.5px] leading-relaxed text-[#0F0F10] placeholder:text-[#666B76]"
               aria-label="输入问题"
               onChange={(e) => {
                 const v = e.target.value;
@@ -1134,7 +1135,8 @@ function QaWorkbenchInner(p: InnerProps) {
                   onClick={() => patchUi({ mention: !ui.mention })}
                   className={cn(
                     S.tBtn,
-                    ui.mention && "bg-[#EBF2FF] text-[#1B5FD6]",
+                    ui.mention &&
+                      "bg-[#EEF4FF] text-[#1D63DF] shadow-[inset_0_0_0_1px_#C9DDFE] hover:bg-[#E0ECFF] hover:text-[#174EB5]",
                   )}
                 >
                   <AtSign size={14} aria-hidden />
@@ -1170,7 +1172,7 @@ function QaWorkbenchInner(p: InnerProps) {
                     ? "bg-[#0F0F10] text-white hover:bg-[#27272A]"
                     : ui.input.trim()
                       ? "bg-[#256FE8] text-white hover:bg-[#1B5FD6]"
-                      : "bg-[#E5E7EB] text-[#657287] disabled:opacity-100",
+                      : "bg-[#ECEEF2] text-[#5C626E] disabled:opacity-100",
                 )}
               >
                 {isBusy ? (
@@ -1353,7 +1355,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 );
               })}
               {error && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
                   <span className="min-w-0 flex-1">
                     {error.message || "对话请求失败，请检查服务连接或重试。"}
                   </span>
@@ -1371,7 +1373,7 @@ function QaWorkbenchInner(p: InnerProps) {
                 </div>
               )}
             </Conv.ConversationContent>
-            <Conv.ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
+            <Conv.ConversationScrollButton className="bottom-3 size-8 border-[#E4E6EB] bg-white/95 text-[#474B54] shadow-[0_2px_8px_-2px_rgba(15,15,16,0.08)] backdrop-blur-xs hover:border-[#C8CDD8] hover:bg-[#FAFBFD] hover:text-[#0F0F10]" />
           </Conv.Conversation>
           {composerNode}
         </>
@@ -1440,14 +1442,17 @@ function QaWorkbenchInner(p: InnerProps) {
                 </R.ResizablePanel>
                 <R.ResizableHandle
                   aria-label="调整会话列表宽度"
-                  className={cn(ui.collapsed && "w-0 bg-transparent")}
+                  className={cn(
+                    "-ml-px",
+                    ui.collapsed && "ml-0 w-0 bg-transparent",
+                  )}
                 />
                 <R.ResizablePanel id="qa-main" minSize="400px">
                   {centerNode}
                 </R.ResizablePanel>
               </R.ResizablePanelGroup>
               {viewport === "desktop" && ui.inspector && (
-                <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#EAECEF] bg-white">
+                <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#E4E6EB] bg-[#FAFBFD]">
                   {inspectorNode}
                 </aside>
               )}

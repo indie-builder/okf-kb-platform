@@ -86,18 +86,18 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
 
   const renderPreview = (pv: FactSweepResponse) => {
     const stats = [
-      ["权威页", pv.authoritative ? 1 : 0, "text-slate-900"],
-      ["关联重构", pv.restatements.length, "text-blue-600"],
-      ["历史保留（不改动）", pv.historicalPreserved.length, "text-slate-600"],
+      ["权威页", pv.authoritative ? 1 : 0, "text-[#0F0F10]"],
+      ["关联重构", pv.restatements.length, "text-[#1D63DF]"],
+      ["历史保留（不改动）", pv.historicalPreserved.length, "text-[#474B54]"],
     ] as const;
     return (
-      <div className="flex flex-col gap-3 border-t border-slate-200 pt-3.5">
+      <div className="flex flex-col gap-3 border-t border-[#E4E6EB] pt-3.5">
         <div
-          className={`grid divide-y divide-slate-200 text-center text-xs sm:grid-cols-3 sm:divide-x sm:divide-y-0 ${Q.CLS.box}`}
+          className={`grid divide-y divide-[#ECEEF2] text-center text-xs sm:grid-cols-3 sm:divide-x sm:divide-y-0 ${Q.CLS.box}`}
         >
           {stats.map(([l, c, cls]) => (
             <div key={l} className="px-3 py-2">
-              <div className="text-slate-500">{l}</div>
+              <div className="text-[#5C626E]">{l}</div>
               <div
                 className={`mt-0.5 font-mono text-[13px] font-semibold tabular-nums ${cls}`}
               >
@@ -107,8 +107,10 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
           ))}
         </div>
         {pv.plannedEdits.length === 0 ? (
-          <div className={`px-3.5 py-3 text-xs text-slate-500 ${Q.CLS.box}`}>
-            扫描 {pv.totalScanned} 篇文档后，未发现包含该旧表述的待变更内容。
+          <div className={`px-3.5 py-3 text-xs text-[#5C626E] ${Q.CLS.box}`}>
+            扫描{" "}
+            <span className="font-mono tabular-nums">{pv.totalScanned}</span>{" "}
+            篇文档后，未发现包含该旧表述的待变更内容。
           </div>
         ) : (
           <div className="flex max-h-[260px] flex-col gap-2.5 overflow-y-auto">
@@ -117,20 +119,20 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
               return (
                 <div
                   key={ed.path}
-                  className="overflow-hidden rounded-lg border border-slate-200 bg-white"
+                  className="overflow-hidden rounded-[8px] border border-[#E4E6EB] bg-white"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEEF2] bg-[#FAFBFD] px-3 py-1.5 text-xs">
                     <div className="flex min-w-0 items-center gap-2">
                       <span
-                        className={`shrink-0 font-medium ${auth ? "text-slate-900" : "text-blue-600"}`}
+                        className={`shrink-0 font-medium ${auth ? "text-[#0F0F10]" : "text-[#1D63DF]"}`}
                       >
                         {auth ? "权威页" : "关联重构"}
                       </span>
-                      <code className="truncate font-mono text-slate-600">
+                      <code className="truncate font-mono text-[#474B54]">
                         {ed.path}
                       </code>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#5C626E]">
                       命中 {ed.matchCount} 处
                     </span>
                   </div>
@@ -146,19 +148,19 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
         )}
         {pv.historicalPreserved.length > 0 && (
           <div className={`px-3 py-2 text-xs ${Q.CLS.box}`}>
-            <div className="font-medium text-slate-600">
+            <div className="font-medium text-[#474B54]">
               历史保留文档（不改动）
             </div>
             <div className="mt-1 flex flex-col gap-1">
               {pv.historicalPreserved.map((it) => (
                 <div
                   key={it.path}
-                  className="flex items-center justify-between gap-2 text-slate-500"
+                  className="flex items-center justify-between gap-2 text-[#5C626E]"
                 >
-                  <code className="truncate font-mono text-slate-900">
+                  <code className="truncate font-mono text-[#0F0F10]">
                     {it.path}
                   </code>
-                  <span className="shrink-0">
+                  <span className="shrink-0 tabular-nums">
                     {it.reason}（{it.matchCount} 处）
                   </span>
                 </div>
@@ -207,7 +209,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
           {Q.fields(CLAIMS, form, setField, busy)}
         </div>
         {Q.fields(SUMMARY, form, setField, busy)}
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-[#474B54]">
           <Checkbox
             checked={replaceWithLink}
             disabled={busy}
@@ -219,7 +221,7 @@ export function KbFactSweepDialog(p: KbFactSweepDialogProps) {
           <span>将冗余复述自动替换为权威页相对链接</span>
         </label>
         {preview && renderPreview(preview)}
-        <div className="mt-1 flex items-center justify-between gap-2 border-t border-slate-200 pt-3">
+        <div className="mt-1 flex items-center justify-between gap-2 border-t border-[#ECEEF2] pt-3">
           <Button
             type="submit"
             variant="outline"

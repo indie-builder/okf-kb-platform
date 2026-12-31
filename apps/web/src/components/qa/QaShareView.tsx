@@ -166,17 +166,17 @@ export function QaShareView(p: {
         <div className="flex min-h-0 flex-1 overflow-hidden bg-white">
           <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-white">
             {st.loading ? (
-              <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[#6B7280]">
+              <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[#5C626E]">
                 <I.Loader2
                   size={15}
-                  className="animate-spin text-[#3782FF]"
+                  className="animate-spin text-[#256FE8]"
                   aria-hidden
                 />
                 正在加载只读分享会话...
               </div>
             ) : st.error ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-                <div className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
+                <div className="rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]">
                   {st.error}
                 </div>
                 <Button variant="outline" size="sm" onClick={p.onBackToChat}>
@@ -220,12 +220,12 @@ export function QaShareView(p: {
                     );
                   })}
                 </C.ConversationContent>
-                <C.ConversationScrollButton className="bottom-3 size-8 border-[#EAECEF] bg-white/95 text-[#374151] shadow-sm backdrop-blur-xs hover:bg-white hover:text-[#0F0F10]" />
+                <C.ConversationScrollButton className="bottom-3 size-8 border-[#E4E6EB] bg-white/95 text-[#474B54] shadow-[0_2px_8px_-2px_rgba(15,15,16,0.08)] backdrop-blur-xs hover:border-[#C8CDD8] hover:bg-[#FAFBFD] hover:text-[#0F0F10]" />
               </C.Conversation>
             )}
           </div>
           {desktop && inspOpen && (
-            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#EAECEF] bg-white">
+            <aside className="flex h-full w-[400px] shrink-0 flex-col border-l border-[#E4E6EB] bg-[#FAFBFD]">
               {inspector}
             </aside>
           )}

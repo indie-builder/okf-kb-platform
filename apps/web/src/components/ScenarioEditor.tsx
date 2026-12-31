@@ -171,7 +171,7 @@ let draftKeySeq = 0;
 const nextDraftKey = (prefix: string) => `${prefix}-${++draftKeySeq}`;
 
 const label =
-  "flex min-w-0 flex-col gap-1.5 text-[13px] font-medium text-[#394B60]";
+  "flex min-w-0 flex-col gap-1.5 text-[13px] font-medium text-[#474B54]";
 const names = (v: string) => [
   ...new Set(
     v
@@ -791,20 +791,20 @@ function CollapsibleSection(p: {
   children: React.ReactNode;
 }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-[#FAFBFD]">
+    <div className="overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD]">
       <Button
         type="button"
         variant="ghost"
         aria-expanded={p.open}
         onClick={p.onToggle}
-        className="h-auto w-full justify-start gap-2 rounded-none px-3.5 py-2.5 text-left text-[13px] font-medium text-[#21334B] hover:bg-[#F2F6FC] active:scale-100"
+        className="h-auto w-full justify-start gap-2 rounded-none px-3.5 py-2.5 text-left text-[13px] font-medium text-[#0F0F10] hover:bg-[#ECEEF2]/65 active:scale-100"
       >
         {p.open ? (
           <ChevronDown size={14} aria-hidden />
         ) : (
           <ChevronRight size={14} aria-hidden />
         )}
-        <span className="text-[#4A6282]" aria-hidden>
+        <span className="text-[#5C626E]" aria-hidden>
           {p.icon}
         </span>
         <span>{p.title}</span>
@@ -816,12 +816,12 @@ function CollapsibleSection(p: {
             {p.count}
           </Badge>
         )}
-        <span className="ml-auto truncate text-xs font-normal text-muted-foreground max-[560px]:hidden">
+        <span className="ml-auto truncate text-xs font-normal text-[#5C626E] max-[560px]:hidden">
           {p.subtitle}
         </span>
       </Button>
       {p.open && (
-        <div className="space-y-3 border-t border-border bg-white p-3.5">
+        <div className="space-y-3 border-t border-[#E4E6EB] bg-white p-3.5">
           {p.children}
         </div>
       )}
@@ -852,7 +852,7 @@ function StepListEditor(p: {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {!p.steps.length && p.emptyHint && (
-        <p className="rounded-lg border border-dashed border-border bg-[#FAFBFD] px-3 py-2 text-xs text-muted-foreground">
+        <p className="rounded-[8px] border border-dashed border-[#E4E6EB] bg-[#FAFBFD] px-3 py-2 text-xs text-[#5C626E]">
           {p.emptyHint}
         </p>
       )}
@@ -867,9 +867,9 @@ function StepListEditor(p: {
         return (
           <div
             key={s._key}
-            className="grid min-w-0 grid-cols-[20px_minmax(0,1fr)_minmax(0,1.15fr)_auto] items-center gap-2 rounded-lg border border-transparent py-0.5 max-[620px]:grid-cols-[20px_minmax(0,1fr)_auto] max-[620px]:rounded-none max-[620px]:border-b max-[620px]:border-border max-[620px]:pb-2"
+            className="grid min-w-0 grid-cols-[24px_minmax(0,1fr)_minmax(0,1.15fr)_auto] items-center gap-2 rounded-[8px] border border-transparent py-0.5 max-[620px]:grid-cols-[24px_minmax(0,1fr)_auto] max-[620px]:rounded-none max-[620px]:border-b max-[620px]:border-[#ECEEF2] max-[620px]:pb-2"
           >
-            <span className="text-center text-[13px] tabular-nums text-muted-foreground">
+            <span className="grid size-5 shrink-0 place-items-center rounded-full border border-[#C9DDFE] bg-[#EEF4FF] text-[11px] font-semibold tabular-nums text-[#1D63DF]">
               {i + 1}
             </span>
             <Input
@@ -1202,12 +1202,12 @@ function LiveEvidenceInspector(p: {
   return (
     <aside
       aria-label="证据预览"
-      className="flex h-full min-h-0 w-[390px] shrink-0 flex-col border-l border-[#E5EAF0] bg-[#FAFBFD] xl:w-[430px] max-[1023px]:fixed max-[1023px]:inset-y-0 max-[1023px]:right-0 max-[1023px]:z-40 max-[1023px]:w-full max-[1023px]:max-w-[420px] max-[1023px]:shadow-2xl"
+      className="flex h-full min-h-0 w-[390px] shrink-0 flex-col border-l border-[#E4E6EB] bg-[#FAFBFD] xl:w-[430px] max-[1023px]:fixed max-[1023px]:inset-y-0 max-[1023px]:right-0 max-[1023px]:z-40 max-[1023px]:w-full max-[1023px]:max-w-[420px] max-[1023px]:shadow-[0_8px_24px_rgba(15,15,16,0.12)]"
     >
-      <div className="flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b border-[#E5EAF0] bg-white px-4 py-2">
+      <div className="flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b border-[#E4E6EB] bg-white px-4 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <FileText size={14} className="shrink-0 text-[#4A6282]" aria-hidden />
-          <h2 className="m-0 truncate text-[13.5px] font-semibold text-[#17212F]">
+          <FileText size={14} className="shrink-0 text-[#5C626E]" aria-hidden />
+          <h2 className="m-0 truncate text-[13.5px] font-semibold text-[#0F0F10]">
             证据预览
           </h2>
           <Badge
@@ -1228,9 +1228,9 @@ function LiveEvidenceInspector(p: {
         </Button>
       </div>
 
-      <div className="max-h-44 shrink-0 overflow-y-auto overscroll-contain border-b border-[#E5EAF0] bg-white p-2.5">
+      <div className="max-h-44 shrink-0 overflow-y-auto overscroll-contain border-b border-[#E4E6EB] bg-[#FAFBFD] p-2.5">
         {!p.items.length ? (
-          <p className="px-1 py-2 text-xs text-muted-foreground">
+          <p className="px-1 py-2 text-xs text-[#5C626E]">
             在左侧选择步骤文档、填写断言依据或保存场景后，可在此实时对照原文行号。
           </p>
         ) : (
@@ -1246,14 +1246,14 @@ function LiveEvidenceInspector(p: {
                   variant="ghost"
                   onClick={() => p.onSelect(item)}
                   className={cn(
-                    "h-auto w-full flex-col items-start gap-0.5 rounded-lg px-2.5 py-1.5 text-left active:scale-100",
+                    "h-auto w-full flex-col items-start gap-0.5 rounded-[7px] border border-transparent px-2.5 py-1.5 text-left active:scale-100",
                     active
-                      ? "bg-[#E6F0FF] text-[#1B5FD6] hover:bg-[#DCEAFF]"
-                      : "text-[#21334B] hover:bg-[#F3F5F8]",
+                      ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]"
+                      : "text-[#474B54] hover:bg-[#ECEEF2]/70 hover:text-[#0F0F10]",
                   )}
                 >
                   <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                    <span className="truncate text-xs font-medium">
+                    <span className="truncate text-xs font-medium text-[#0F0F10]">
                       {item.title}
                     </span>
                     <Badge
@@ -1264,7 +1264,7 @@ function LiveEvidenceInspector(p: {
                     </Badge>
                   </div>
                   <span
-                    className="w-full truncate font-mono text-[11px] font-normal text-[#5A6A80]"
+                    className="w-full truncate font-mono text-[11px] font-normal text-[#5C626E]"
                     title={rawRef}
                   >
                     {middleTruncate(rawRef, 42)}
@@ -1279,9 +1279,9 @@ function LiveEvidenceInspector(p: {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {!selected ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center text-xs text-muted-foreground">
-            <Eye size={18} className="text-[#7C8BA1]" aria-hidden />
-            <p className="m-0 font-medium text-[#394B60]">
+          <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center text-xs text-[#5C626E]">
+            <Eye size={18} className="text-[#5C626E]" aria-hidden />
+            <p className="m-0 font-medium text-[#0F0F10]">
               点击上方依据或左侧行内预览按钮
             </p>
             <p className="m-0">
@@ -1290,9 +1290,9 @@ function LiveEvidenceInspector(p: {
           </div>
         ) : (
           <>
-            <div className="flex shrink-0 flex-col gap-1 border-b border-[#EAECEF] bg-[#F8FAFC] px-4 py-2.5">
+            <div className="flex shrink-0 flex-col gap-1 border-b border-[#ECEEF2] bg-[#FAFBFD] px-4 py-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="min-w-0 truncate text-xs font-semibold text-[#17212F]">
+                <span className="min-w-0 truncate text-xs font-semibold text-[#0F0F10]">
                   {selected.title}
                 </span>
                 <Button
@@ -1311,7 +1311,7 @@ function LiveEvidenceInspector(p: {
                 </Button>
               </div>
               <div
-                className="truncate font-mono text-[11px] text-[#59667A]"
+                className="truncate font-mono text-[11px] text-[#5C626E]"
                 title={
                   selected.kind === "evidence"
                     ? selected.resource
@@ -1326,7 +1326,7 @@ function LiveEvidenceInspector(p: {
                 )}
               </div>
               {evidenceData && (
-                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#59667A]">
+                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#5C626E]">
                   <span>
                     {evidenceOrigin(
                       selected.kind === "evidence"
@@ -1342,7 +1342,7 @@ function LiveEvidenceInspector(p: {
                 </div>
               )}
               {pageData && pageLines && (
-                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#59667A]">
+                <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#5C626E]">
                   <span>版本 {pageData.page.versionHash.slice(0, 8)}</span>
                   <span>
                     第 {pageLines.startLine}–{pageLines.endLine} 行 · 共{" "}
@@ -1356,7 +1356,7 @@ function LiveEvidenceInspector(p: {
               {loading ? (
                 <PageLoading label="正在读取依据原文" />
               ) : error ? (
-                <div className="space-y-2.5 rounded-lg border border-[#FECDCA] bg-[#FEF3F2] p-3 text-xs text-[#B42318]">
+                <div className="space-y-2.5 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] p-3 text-xs text-[#B42318]">
                   <p role="alert" className="m-0 leading-relaxed">
                     {error}
                   </p>
@@ -1372,7 +1372,7 @@ function LiveEvidenceInspector(p: {
                   </Button>
                 </div>
               ) : evidenceData ? (
-                <pre className="m-0 font-mono text-[12px] leading-6 whitespace-pre-wrap wrap-anywhere text-[#1E293B]">
+                <pre className="m-0 font-mono text-[12px] leading-6 whitespace-pre-wrap wrap-anywhere text-[#0F0F10]">
                   {displayExcerpt(evidenceData.text)
                     .split("\n")
                     .map((line, index) => (
@@ -1382,7 +1382,7 @@ function LiveEvidenceInspector(p: {
                       >
                         <span
                           aria-hidden="true"
-                          className="mr-3 w-9 shrink-0 border-r border-slate-200 pr-2 text-right text-slate-400 tabular-nums select-none"
+                          className="mr-3 w-9 shrink-0 border-r border-[#ECEEF2] pr-2 text-right text-[#5C626E] tabular-nums select-none"
                         >
                           {evidenceData.startLine + index}
                         </span>
@@ -1391,12 +1391,12 @@ function LiveEvidenceInspector(p: {
                     ))}
                 </pre>
               ) : pageLines ? (
-                <pre className="m-0 font-mono text-[12px] leading-6 whitespace-pre-wrap wrap-anywhere text-[#1E293B]">
+                <pre className="m-0 font-mono text-[12px] leading-6 whitespace-pre-wrap wrap-anywhere text-[#0F0F10]">
                   {pageLines.lines.map((line, index) => (
                     <span className="flex" key={pageLines.startLine + index}>
                       <span
                         aria-hidden="true"
-                        className="mr-3 w-9 shrink-0 border-r border-slate-200 pr-2 text-right text-slate-400 tabular-nums select-none"
+                        className="mr-3 w-9 shrink-0 border-r border-[#ECEEF2] pr-2 text-right text-[#5C626E] tabular-nums select-none"
                       >
                         {pageLines.startLine + index}
                       </span>
@@ -1413,7 +1413,7 @@ function LiveEvidenceInspector(p: {
               (pageLines &&
                 (pageLines.startLine > 1 ||
                   pageLines.endLine < pageLines.totalLines))) && (
-              <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#EAECEF] bg-[#FAFBFD] px-4 py-2">
+              <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[#E4E6EB] bg-[#FAFBFD] px-4 py-2">
                 <Button
                   type="button"
                   size="xs"
@@ -2471,7 +2471,7 @@ export function ScenarioEditor(
   const conflictBanner = conflict && (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#FCD99B] bg-[#FFF7E6] px-3.5 py-2.5 text-xs text-[#8A4600]"
+      className="flex flex-wrap items-center justify-between gap-2.5 rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] px-3.5 py-2.5 text-xs text-[#9A4A00]"
     >
       <div className="flex min-w-0 flex-1 items-start gap-2">
         <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden />
@@ -2566,7 +2566,7 @@ export function ScenarioEditor(
       {reloadNotice && (
         <div
           role="status"
-          className="flex items-center justify-between gap-2 rounded-xl border border-[#9BE8BA] bg-[#E6F9EE] px-3.5 py-2 text-xs text-[#007A33]"
+          className="flex items-center justify-between gap-2 rounded-[8px] border border-[#A7F3C4] bg-[#ECFDF3] px-3.5 py-2 text-xs text-[#007A33]"
         >
           <span>{reloadNotice}</span>
           <Button
@@ -2625,11 +2625,11 @@ export function ScenarioEditor(
           ))}
         </div>
 
-        <div className="rounded-xl border border-border bg-[#FAFBFD] px-3.5 py-2.5">
+        <div className="rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] px-3.5 py-2.5">
           <Button
             type="button"
             variant="ghost"
-            className="h-auto w-full justify-start gap-1.5 rounded-md px-0 py-0.5 text-left text-[13px] font-medium text-primary hover:bg-transparent hover:text-[#184FAF] active:scale-100"
+            className="h-auto w-full justify-start gap-1.5 rounded-[6px] px-0 py-0.5 text-left text-[13px] font-medium text-[#1D63DF] hover:bg-transparent hover:text-[#174EB5] active:scale-100"
             aria-expanded={research}
             onClick={() => showResearch(!research)}
           >
@@ -2639,14 +2639,14 @@ export function ScenarioEditor(
               <Plus size={14} aria-hidden />
             )}
             <span>从资料编纂</span>
-            <span className="ml-1 truncate text-xs font-normal text-muted-foreground max-[560px]:hidden">
+            <span className="ml-1 truncate text-xs font-normal text-[#5C626E] max-[560px]:hidden">
               {research
                 ? "收起检索条件"
                 : "按业务词、代码标识与多仓源码自动发现链路与依赖"}
             </span>
           </Button>
           {research && (
-            <div className="mt-3 flex min-w-0 flex-col gap-3 border-t border-border pt-3">
+            <div className="mt-3 flex min-w-0 flex-col gap-3 border-t border-[#ECEEF2] pt-3">
               <label className={label}>
                 业务任务
                 <Input
@@ -2697,7 +2697,7 @@ export function ScenarioEditor(
                   )}
                 </div>
               </div>
-              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#394B60]">
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#474B54]">
                 <Checkbox
                   aria-label="自动提交阻塞性缺口为知识需求"
                   checked={escalateGaps}
@@ -2707,7 +2707,7 @@ export function ScenarioEditor(
               </label>
               {otherKbs.length > 0 && (
                 <details>
-                  <summary className="cursor-pointer text-[13px] font-medium text-[#394B60]">
+                  <summary className="cursor-pointer text-[13px] font-medium text-[#474B54]">
                     跨知识库联查范围
                     {includeCrossKbIds.length
                       ? ` · 已选 ${includeCrossKbIds.length} 个库`
@@ -2717,7 +2717,7 @@ export function ScenarioEditor(
                     {otherKbs.map((item) => (
                       <label
                         key={item.id}
-                        className="flex cursor-pointer items-center gap-1.5 text-xs text-[#394B60]"
+                        className="flex cursor-pointer items-center gap-1.5 text-xs text-[#474B54]"
                       >
                         <Checkbox
                           aria-label={`包含知识库 ${item.name}`}
@@ -2741,7 +2741,7 @@ export function ScenarioEditor(
               {sourceError ||
                 (!!sources.length && (
                   <details>
-                    <summary className="cursor-pointer text-[13px] font-medium text-[#394B60]">
+                    <summary className="cursor-pointer text-[13px] font-medium text-[#474B54]">
                       指定入口资料
                       {sourceIds.length
                         ? ` · 已选 ${sourceIds.length} 份`
@@ -2800,13 +2800,13 @@ export function ScenarioEditor(
                 </span>
               </div>
               {plan && (
-                <div className="space-y-3 rounded-lg border border-[#D6E1F2] bg-[#F6F9FE] p-3 text-[13px]">
+                <div className="space-y-3 rounded-[8px] border border-[#C9DDFE] bg-[#EEF4FF]/55 p-3 text-[13px]">
                   <div
                     className="flex flex-wrap items-center justify-between gap-2"
                     aria-live="polite"
                   >
                     <div className="flex flex-wrap items-center gap-2">
-                      <strong className="font-medium tabular-nums">
+                      <strong className="font-medium tabular-nums text-[#0F0F10]">
                         匹配到 {plan.candidates.length} 篇文档
                         {plan.relations.length > 0
                           ? ` · ${plan.relations.length} 条关联`
@@ -2832,7 +2832,7 @@ export function ScenarioEditor(
                       )}
                     </div>
                     {plan.draft && (
-                      <span className="text-xs tabular-nums text-[#52667D]">
+                      <span className="text-xs tabular-nums text-[#5C626E]">
                         已选 {selectedPages.length} 篇
                       </span>
                     )}
@@ -2843,7 +2843,7 @@ export function ScenarioEditor(
                     (plan.registrations?.length ?? 0) > 0 ||
                     (plan.compensations?.length ?? 0) > 0 ||
                     (plan.detectedControls?.length ?? 0) > 0) && (
-                    <div className="space-y-2 rounded-md border border-[#DCE6F5] bg-white p-2.5 text-xs">
+                    <div className="space-y-2 rounded-[6px] border border-[#E4E6EB] bg-white p-2.5 text-xs">
                       <div className="flex flex-wrap gap-1.5 tabular-nums">
                         {!!plan.callChains?.length && (
                           <Badge variant="outline">
@@ -2878,10 +2878,10 @@ export function ScenarioEditor(
                       </div>
                       {!!plan.callChains?.length && (
                         <details>
-                          <summary className="cursor-pointer font-medium text-[#1C3453] tabular-nums">
+                          <summary className="cursor-pointer font-medium text-[#0F0F10] tabular-nums">
                             正向调用链（{plan.callChains.length}）
                           </summary>
-                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#394B60]">
+                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#474B54]">
                             {plan.callChains.map((item, idx) => (
                               <li
                                 key={`${item.from}-${item.to}-${item.symbol}-${idx}`}
@@ -2899,10 +2899,10 @@ export function ScenarioEditor(
                       )}
                       {!!plan.reverseCallers?.length && (
                         <details>
-                          <summary className="cursor-pointer font-medium text-[#1C3453] tabular-nums">
+                          <summary className="cursor-pointer font-medium text-[#0F0F10] tabular-nums">
                             反向调用方（{plan.reverseCallers.length}）
                           </summary>
-                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#394B60]">
+                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#474B54]">
                             {plan.reverseCallers.map((item, idx) => (
                               <li
                                 key={`${item.caller}-${item.target}-${idx}`}
@@ -2919,10 +2919,10 @@ export function ScenarioEditor(
                       )}
                       {!!plan.mqConsumers?.length && (
                         <details>
-                          <summary className="cursor-pointer font-medium text-[#1C3453] tabular-nums">
+                          <summary className="cursor-pointer font-medium text-[#0F0F10] tabular-nums">
                             MQ 生产与消费（{plan.mqConsumers.length}）
                           </summary>
-                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#394B60]">
+                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#474B54]">
                             {plan.mqConsumers.map((item, idx) => (
                               <li
                                 key={`${item.topic}-${item.handler}-${idx}`}
@@ -2940,10 +2940,10 @@ export function ScenarioEditor(
                       )}
                       {!!plan.registrations?.length && (
                         <details>
-                          <summary className="cursor-pointer font-medium text-[#1C3453] tabular-nums">
+                          <summary className="cursor-pointer font-medium text-[#0F0F10] tabular-nums">
                             入口注册（{plan.registrations.length}）
                           </summary>
-                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#394B60]">
+                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#474B54]">
                             {plan.registrations.map((item, idx) => (
                               <li
                                 key={`${item.kind}-${item.target}-${idx}`}
@@ -2961,10 +2961,10 @@ export function ScenarioEditor(
                       )}
                       {!!plan.compensations?.length && (
                         <details>
-                          <summary className="cursor-pointer font-medium text-[#1C3453] tabular-nums">
+                          <summary className="cursor-pointer font-medium text-[#0F0F10] tabular-nums">
                             补偿与重试（{plan.compensations.length}）
                           </summary>
-                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#394B60]">
+                          <ul className="mt-1 space-y-1 pl-3 font-mono text-[11px] text-[#474B54]">
                             {plan.compensations.map((item, idx) => (
                               <li
                                 key={`${item.kind}-${item.symbol}-${idx}`}
@@ -2982,10 +2982,10 @@ export function ScenarioEditor(
                       )}
                       {!!plan.detectedControls?.length && (
                         <details>
-                          <summary className="cursor-pointer font-medium text-[#1C3453] tabular-nums">
+                          <summary className="cursor-pointer font-medium text-[#0F0F10] tabular-nums">
                             识别到的运行时开关（{plan.detectedControls.length}）
                           </summary>
-                          <ul className="mt-1 space-y-1 pl-3 text-[11px] text-[#394B60]">
+                          <ul className="mt-1 space-y-1 pl-3 text-[11px] text-[#474B54]">
                             {plan.detectedControls.map((ctrl) => (
                               <li key={ctrl.id} className="wrap-anywhere">
                                 <span className="font-medium">
@@ -3004,11 +3004,11 @@ export function ScenarioEditor(
                     </div>
                   )}
                   {!!plan.repoBaselines?.length && (
-                    <div className="rounded-md border border-[#DCE6F5] bg-white p-2.5 text-xs">
-                      <div className="mb-1 font-medium text-[#1C3453] tabular-nums">
+                    <div className="rounded-[6px] border border-[#E4E6EB] bg-white p-2.5 text-xs">
+                      <div className="mb-1 font-medium text-[#0F0F10] tabular-nums">
                         锁定代码仓库基线（{plan.repoBaselines.length}）
                       </div>
-                      <div className="space-y-1 font-mono text-[11px] text-[#455A74]">
+                      <div className="space-y-1 font-mono text-[11px] text-[#474B54]">
                         {plan.repoBaselines.map((b, idx) => (
                           <div
                             key={`${b.repository}-${b.commitSha}-${idx}`}
@@ -3026,7 +3026,7 @@ export function ScenarioEditor(
                     </div>
                   )}
                   {!!plan.escalationCandidates?.length && (
-                    <div className="rounded-md border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-950">
+                    <div className="rounded-[6px] border border-[#FCD99B] bg-[#FFF7E6] p-2.5 text-xs text-[#9A4A00]">
                       <div className="mb-1 font-medium tabular-nums">
                         待澄清缺口（{plan.escalationCandidates.length}）
                       </div>
@@ -3047,14 +3047,14 @@ export function ScenarioEditor(
                             <Badge
                               variant="outline"
                               title={cand.kind}
-                              className="mr-1.5 bg-white px-1.5 py-0 text-[10px] text-[#394B60]"
+                              className="mr-1.5 bg-white px-1.5 py-0 text-[10px] text-[#474B54]"
                             >
                               {localizeEscalationKind(cand.kind)}
                             </Badge>
                             <span>{cand.question}</span>
                             {cand.evidenceRef && (
                               <span
-                                className="ml-1 font-mono text-[11px] text-amber-900/80"
+                                className="ml-1 font-mono text-[11px] text-[#9A4A00]"
                                 title={cand.evidenceRef}
                               >
                                 ({middleTruncate(cand.evidenceRef, 40)})
@@ -3068,7 +3068,7 @@ export function ScenarioEditor(
                   {plan.candidates.map((c) => (
                     <div
                       key={c.page}
-                      className="flex gap-2 border-t border-[#E0E7F0] pt-2"
+                      className="flex gap-2 border-t border-[#C9DDFE]/80 pt-2"
                     >
                       {plan.draft && (
                         <Checkbox
@@ -3088,15 +3088,15 @@ export function ScenarioEditor(
                       )}
                       <details className="min-w-0 flex-1">
                         <summary className="cursor-pointer wrap-anywhere">
-                          <span className="font-medium text-[#1C3453]">
+                          <span className="font-medium text-[#0F0F10]">
                             {c.title}
                           </span>
-                          <span className="mt-1 block pl-3 text-xs text-[#52667D]">
+                          <span className="mt-1 block pl-3 text-xs text-[#5C626E]">
                             {evidenceOrigin(c.resource)} · {matchLabel[c.match]}{" "}
                             · {kindLabel[c.kind]}
                           </span>
                         </summary>
-                        <div className="mt-1 pl-3 text-xs leading-6 wrap-anywhere text-[#52667D]">
+                        <div className="mt-1 pl-3 text-xs leading-6 wrap-anywhere text-[#5C626E]">
                           <p title={c.resource ?? c.page}>
                             {middleTruncate(c.resource ?? c.page, 48)} · 第{" "}
                             <span className="tabular-nums">{c.line}</span> 行 ·
@@ -3114,7 +3114,7 @@ export function ScenarioEditor(
                                 · {r.via === "markdown" ? "文档链接" : r.via}
                               </div>
                             ))}
-                          <p className="text-[#263B54]">
+                          <p className="text-[#474B54]">
                             {displayExcerpt(c.excerpt)}
                           </p>
                         </div>
@@ -3140,7 +3140,7 @@ export function ScenarioEditor(
                     </div>
                   ))}
                   {[...plan.warnings, ...plan.unresolved].map((text) => (
-                    <p key={text} className="text-xs text-[#615135]">
+                    <p key={text} className="text-xs text-[#9A4A00]">
                       {text}
                     </p>
                   ))}
@@ -3174,15 +3174,15 @@ export function ScenarioEditor(
       </section>
 
       {stepMode === "chain-derived" ? (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#D6E1F2] bg-[#F6F9FE] px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[#C9DDFE] bg-[#EEF4FF]/60 px-3.5 py-3">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <span className="text-[13px] font-semibold text-[#1E324B]">
+            <span className="text-[13px] font-semibold text-[#0F0F10]">
               场景概览步骤
             </span>
             <Badge variant="accent" className="text-[11px]">
               由默认链路派生概览步骤
             </Badge>
-            <span className="text-xs text-[#52667D] tabular-nums">
+            <span className="text-xs text-[#474B54] tabular-nums">
               {defaultChainId ? `默认链路 ${defaultChainId}` : "默认链路"} ·{" "}
               {effectiveDefaultChain?.steps.length ?? 0} 步
             </span>
@@ -3198,10 +3198,10 @@ export function ScenarioEditor(
           </Button>
         </div>
       ) : (
-        <fieldset className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-border bg-[#FAFBFD] p-3.5">
+        <fieldset className="flex min-w-0 flex-col gap-2.5 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <legend className="text-[13px] font-semibold text-[#1E324B]">
+              <legend className="text-[13px] font-semibold text-[#0F0F10]">
                 {stepMode === "dual-layer" ? "概览与回退步骤" : "场景概览步骤"}
               </legend>
               <Badge
@@ -3228,7 +3228,7 @@ export function ScenarioEditor(
               </Button>
             )}
           </div>
-          <div className="rounded-lg border border-border bg-white p-3">
+          <div className="rounded-[8px] border border-[#E4E6EB] bg-white p-3">
             <StepListEditor
               steps={steps}
               prefix="步骤"
@@ -3274,13 +3274,15 @@ export function ScenarioEditor(
           icon={<GitBranch size={14} />}
         >
           {stepMode === "chain-derived" && defaultChainId && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#D6E1F2] bg-[#F6F9FE] px-3 py-2 text-xs text-[#2B4363]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#C9DDFE] bg-[#EEF4FF]/60 px-3 py-2 text-xs text-[#0F0F10]">
               <span>
                 当前由默认链路{" "}
-                <code className="font-mono font-medium">{defaultChainId}</code>{" "}
+                <code className="font-mono font-medium text-[#1D63DF]">
+                  {defaultChainId}
+                </code>{" "}
                 派生场景顶层步骤，无需重复维护两份步骤列表。
               </span>
-              <span className="tabular-nums text-[#52667D]">
+              <span className="tabular-nums text-[#5C626E]">
                 默认链路步骤 {effectiveDefaultChain?.steps.length ?? 0}
               </span>
             </div>
@@ -3337,15 +3339,15 @@ export function ScenarioEditor(
               <div
                 key={chain._key}
                 className={cn(
-                  "space-y-3 rounded-lg border p-3",
+                  "space-y-3 rounded-[8px] border p-3",
                   isDefaultChain
-                    ? "border-[#B8D4FF] bg-[#F8FBFF]"
-                    : "border-border bg-[#FAFBFC]",
+                    ? "border-[#C9DDFE] bg-[#EEF4FF]/40"
+                    : "border-[#E4E6EB] bg-[#FAFBFD]",
                 )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold tabular-nums text-[#1E324B]">
+                    <span className="text-xs font-semibold tabular-nums text-[#0F0F10]">
                       链路 #{ci + 1}
                       {chain.name ? ` · ${chain.name}` : ""}
                     </span>
@@ -3448,7 +3450,7 @@ export function ScenarioEditor(
                 </label>
                 {controls.length > 0 && (
                   <div className="space-y-1">
-                    <span className="text-xs font-medium text-[#394B60]">
+                    <span className="text-xs font-medium text-[#474B54]">
                       关联运行时开关
                     </span>
                     <div className="flex flex-wrap gap-3">
@@ -3457,7 +3459,7 @@ export function ScenarioEditor(
                         .map((ctrl) => (
                           <label
                             key={ctrl._key}
-                            className="flex cursor-pointer items-center gap-1.5 text-xs text-[#394B60]"
+                            className="flex cursor-pointer items-center gap-1.5 text-xs text-[#474B54]"
                           >
                             <Checkbox
                               checked={chain.controlIds.includes(ctrl.id)}
@@ -3473,7 +3475,7 @@ export function ScenarioEditor(
                             />
                             <span className="font-mono">{ctrl.id}</span>
                             {ctrl.key && (
-                              <span className="text-muted-foreground">
+                              <span className="text-[#5C626E]">
                                 ({ctrl.key})
                               </span>
                             )}
@@ -3482,9 +3484,9 @@ export function ScenarioEditor(
                     </div>
                   </div>
                 )}
-                <div className="space-y-2 border-t border-border pt-2.5">
+                <div className="space-y-2 border-t border-[#ECEEF2] pt-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium tabular-nums text-[#394B60]">
+                    <span className="text-xs font-medium tabular-nums text-[#474B54]">
                       链路步骤（{chain.steps.length}）
                     </span>
                   </div>
@@ -3523,9 +3525,9 @@ export function ScenarioEditor(
                     }
                   />
                 </div>
-                <div className="space-y-2 border-t border-border pt-2.5">
+                <div className="space-y-2 border-t border-[#ECEEF2] pt-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium tabular-nums text-[#394B60]">
+                    <span className="text-xs font-medium tabular-nums text-[#474B54]">
                       分支跳转（{chain.branches.length}）
                     </span>
                     <Button
@@ -3563,7 +3565,7 @@ export function ScenarioEditor(
                     return (
                       <div
                         key={br._key}
-                        className="grid gap-2 rounded border border-border bg-white p-2 sm:grid-cols-[1fr_150px_1fr_auto]"
+                        className="grid gap-2 rounded-[6px] border border-[#E4E6EB] bg-white p-2 sm:grid-cols-[1fr_150px_1fr_auto]"
                       >
                         <Input
                           aria-label={`链路 ${ci + 1} 分支 ${bi + 1} 条件`}
@@ -3689,10 +3691,10 @@ export function ScenarioEditor(
             return (
               <div
                 key={ctrl._key}
-                className="space-y-2.5 rounded-lg border border-border bg-[#FAFBFC] p-3"
+                className="space-y-2.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold tabular-nums text-[#1E324B]">
+                  <span className="text-xs font-semibold tabular-nums text-[#0F0F10]">
                     控制项 #{idx + 1}
                   </span>
                   <div className="flex items-center gap-1">
@@ -3851,10 +3853,10 @@ export function ScenarioEditor(
             return (
               <div
                 key={binding._key}
-                className="space-y-2.5 rounded-lg border border-border bg-[#FAFBFC] p-3"
+                className="space-y-2.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold tabular-nums text-[#1E324B]">
+                  <span className="text-xs font-semibold tabular-nums text-[#0F0F10]">
                     断言 #{idx + 1}
                   </span>
                   <div className="flex items-center gap-1">
@@ -3973,15 +3975,13 @@ export function ScenarioEditor(
                 </div>
                 {controls.length > 0 && (
                   <div className="flex flex-wrap items-center gap-3">
-                    <span className="text-xs text-muted-foreground">
-                      受控开关：
-                    </span>
+                    <span className="text-xs text-[#5C626E]">受控开关：</span>
                     {controls
                       .filter((ctrl) => ctrl.id.trim())
                       .map((ctrl) => (
                         <label
                           key={ctrl._key}
-                          className="flex cursor-pointer items-center gap-1.5 text-xs text-[#394B60]"
+                          className="flex cursor-pointer items-center gap-1.5 text-xs text-[#474B54]"
                         >
                           <Checkbox
                             checked={binding.controlIds.includes(ctrl.id)}
@@ -4063,10 +4063,10 @@ export function ScenarioEditor(
             return (
               <div
                 key={dep._key}
-                className="space-y-2.5 rounded-lg border border-border bg-[#FAFBFC] p-3"
+                className="space-y-2.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold tabular-nums text-[#1E324B]">
+                  <span className="text-xs font-semibold tabular-nums text-[#0F0F10]">
                     共享依赖 #{idx + 1}
                   </span>
                   <div className="flex items-center gap-1">
@@ -4250,9 +4250,9 @@ export function ScenarioEditor(
       </div>
 
       {repoBaselines.length > 0 && (
-        <div className="rounded-xl border border-border bg-[#FAFBFD] p-3.5 text-xs">
+        <div className="rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-3.5 text-xs">
           <div className="mb-2 flex items-center justify-between">
-            <span className="font-medium tabular-nums text-[#21334B]">
+            <span className="font-medium tabular-nums text-[#0F0F10]">
               已锁定代码仓库基线（{repoBaselines.length}）
             </span>
           </div>
@@ -4260,7 +4260,7 @@ export function ScenarioEditor(
             {repoBaselines.map((b, idx) => (
               <div
                 key={`${b.repository}-${b.commitSha}-${idx}`}
-                className="flex items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#394B60]"
+                className="flex items-center justify-between gap-2 rounded-[6px] border border-[#ECEEF2] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#474B54]"
               >
                 <span className="min-w-0 truncate" title={b.repository}>
                   {middleTruncate(b.repository, 44)}
@@ -4314,14 +4314,14 @@ export function ScenarioEditor(
       </label>
 
       {layout === "dialog" && (
-        <div className="sticky -bottom-6 flex flex-col gap-2 border-t border-border bg-white pt-2.5 pb-1 max-[520px]:-bottom-4">
+        <div className="sticky -bottom-6 flex flex-col gap-2 border-t border-[#E4E6EB] bg-white pt-2.5 pb-1 max-[520px]:-bottom-4">
           <div className="min-h-5 text-xs leading-5" aria-live="polite">
             {error ? (
               <span role="alert" className="text-destructive">
                 {error}
               </span>
             ) : validationHint ? (
-              <span className="text-amber-800">{validationHint}</span>
+              <span className="text-[#9A4A00]">{validationHint}</span>
             ) : null}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -4403,7 +4403,7 @@ export function ScenarioEditor(
           meta={
             activeInitial ? (
               <span
-                className="truncate font-mono text-xs text-[#657285]"
+                className="truncate font-mono text-xs text-[#5C626E]"
                 title={activeInitial.path}
               >
                 {middleTruncate(activeInitial.path, 42)}
@@ -4432,7 +4432,7 @@ export function ScenarioEditor(
                 <PanelRight size={14} aria-hidden />
                 证据预览
                 {evidenceItems.length > 0 && (
-                  <span className="rounded bg-[#EEF2F7] px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-[#475569]">
+                  <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-[#474B54]">
                     {evidenceItems.length}
                   </span>
                 )}
@@ -4454,7 +4454,7 @@ export function ScenarioEditor(
         {discard && (
           <div
             role="alert"
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#FCD99B] bg-[#FFF7E6] px-7 py-2 text-[13px] text-[#8A4600] max-[860px]:px-4"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#FCD99B] bg-[#FFF7E6] px-7 py-2 text-[13px] text-[#9A4A00] max-[860px]:px-4"
           >
             <span className="font-medium">
               当前场景有尚未保存的修改，确认离开吗？
@@ -4493,7 +4493,7 @@ export function ScenarioEditor(
             {!loading &&
               !failure &&
               (pages.length > 0 || otherKbs.length > 0) && (
-                <div className="shrink-0 border-t border-[#E5EAF0] bg-white px-7 py-2.5 max-[860px]:px-4">
+                <div className="shrink-0 border-t border-[#E4E6EB] bg-[#FAFBFD] px-7 py-2.5 max-[860px]:px-4">
                   <div className="mx-auto flex w-full max-w-[920px] flex-col gap-2">
                     <div
                       className="min-h-5 text-xs leading-5"
@@ -4504,9 +4504,9 @@ export function ScenarioEditor(
                           {error}
                         </span>
                       ) : validationHint ? (
-                        <span className="text-amber-800">{validationHint}</span>
+                        <span className="text-[#9A4A00]">{validationHint}</span>
                       ) : (
-                        <span className="hidden text-[#637083] tabular-nums min-[1024px]:inline">
+                        <span className="hidden text-[#5C626E] tabular-nums min-[1024px]:inline">
                           步骤 {totalStepCount} · 链路 {chains.length} · 开关{" "}
                           {controls.length} · 断言 {claimBindings.length} ·
                           共享依赖 {sharedDependencies.length}

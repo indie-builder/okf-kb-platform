@@ -18,7 +18,7 @@ const TAGS: ReadonlyArray<[T.ChatFeedbackTag, string]> = [
   ["other", "其他问题"],
 ];
 const TAG_BASE =
-  "inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors";
+  "inline-flex cursor-pointer items-center gap-1 rounded-[7px] border px-2.5 py-1 text-xs font-medium transition-colors";
 
 export function QaFeedbackPopover(p: {
   config: T.ApiConfig;
@@ -120,12 +120,12 @@ export function QaFeedbackPopover(p: {
 
   const upCls =
     fb?.rating === "up"
-      ? "bg-[#E6F9EE] text-[#007A33] hover:bg-[#D5F4E2]"
-      : "text-[#9CA3AF] hover:text-[#0F0F10]";
+      ? "bg-[#ECFDF3] text-[#007A33] hover:bg-[#DCFCE7]"
+      : "text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
   const dnCls =
     fb?.rating === "down"
       ? "bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]"
-      : "text-[#9CA3AF] hover:text-[#0F0F10]";
+      : "text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
   const govActs = [
     p.onOpenKbJobs &&
       kbId && [
@@ -184,7 +184,7 @@ export function QaFeedbackPopover(p: {
                   <button
                     key={v}
                     type="button"
-                    className={`${TAG_BASE} ${on ? "border-[#B8D4FF] bg-[#E6F0FF] text-[#1B5FD6]" : "border-[#E5E7EB] bg-white text-[#4B5563] hover:bg-[#F5F7FA]"}`}
+                    className={`${TAG_BASE} ${on ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]" : "border-[#E4E6EB] bg-white text-[#474B54] hover:bg-[#FAFBFD] hover:text-[#0F0F10]"}`}
                     onClick={() =>
                       setTags((c) =>
                         c.includes(v) ? c.filter((x) => x !== v) : [...c, v],
@@ -199,7 +199,7 @@ export function QaFeedbackPopover(p: {
             </div>
             {opts.length > 0 && (
               <div className="flex flex-col gap-1">
-                <span className="text-xs font-medium text-[#374151]">
+                <span className="text-xs font-medium text-[#474B54]">
                   关联引用
                 </span>
                 <S.Select

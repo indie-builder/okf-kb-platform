@@ -5,7 +5,7 @@ import type * as T from "@/types";
 import { KbModeIcon } from "./OkfInlineCitationTag";
 
 const WRAP =
-  "absolute right-0 bottom-full left-0 z-30 mb-2 overflow-hidden rounded-xl border border-[#E5E7EB] bg-white shadow-[0_14px_36px_-6px_rgba(15,15,16,0.20)]";
+  "absolute right-0 bottom-full left-0 z-30 mb-2 overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white shadow-[0_0_0_1px_rgba(15,15,16,0.04),0_12px_32px_-8px_rgba(15,15,16,0.14)]";
 const KB_HEADING = "知识库（选择后定向范围并插入提及）";
 const PAGE_HEADING = "当前知识库页面（插入路径线索）";
 
@@ -121,12 +121,12 @@ export function KbMentionCommand(p: {
                           <KbModeIcon
                             mode={kb.mode}
                             size={14}
-                            className="shrink-0 text-[#256FE8]"
+                            className="shrink-0 text-[#1D63DF]"
                           />
                           <span className="min-w-0 flex-1 truncate font-medium text-[#0F0F10]">
                             {kb.name}
                           </span>
-                          <span className="font-mono text-[11px] text-[#6B7280]">
+                          <span className="font-mono text-[11px] text-[#5C626E]">
                             {kb.mode}
                           </span>
                         </C.CommandItem>
@@ -143,13 +143,13 @@ export function KbMentionCommand(p: {
                       >
                         <FileText
                           size={13}
-                          className="shrink-0 text-[#6B7280]"
+                          className="shrink-0 text-[#5C626E]"
                           aria-hidden
                         />
                         <span className="min-w-0 flex-1 truncate text-[#0F0F10]">
                           {pg.title}
                         </span>
-                        <span className="max-w-[160px] truncate font-mono text-[11px] text-[#9CA3AF]">
+                        <span className="max-w-[160px] truncate font-mono text-[11px] text-[#666B76]">
                           {pg.path}
                         </span>
                       </C.CommandItem>

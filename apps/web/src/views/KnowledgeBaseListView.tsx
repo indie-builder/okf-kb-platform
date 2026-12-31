@@ -337,7 +337,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     <DM.DropdownMenu>
       <DM.DropdownMenuTrigger
         aria-label={`更多操作 ${kb.name}`}
-        className="size-8 rounded-lg text-[#6B7280] hover:bg-[#F1F2F4] hover:text-[#0F0F10] data-open:text-[#0F0F10]"
+        className="size-7 rounded-[6px] text-[#5C626E] hover:bg-[#EFEFF3] hover:text-[#0F0F10] data-open:bg-[#EFEFF3] data-open:text-[#0F0F10]"
       >
         <L.MoreHorizontal size={15} aria-hidden />
       </DM.DropdownMenuTrigger>
@@ -430,7 +430,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     );
   else if (!filtered.length)
     body = !query && (
-      <div className="flex flex-col items-center gap-3 border-t border-[#EAECEF] py-12 text-sm text-[#4B5563]">
+      <div className="flex flex-col items-center gap-3 border-t border-[#ECEEF2] py-12 text-sm text-[#474B54]">
         当前类型下没有知识库
         <Button
           variant="outline"
@@ -447,8 +447,8 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         className={cn(
           "@container",
           list
-            ? "divide-y divide-[#EAECEF] border-y border-[#EAECEF]"
-            : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,292px),1fr))] gap-4",
+            ? "divide-y divide-[#ECEEF2] border-y border-[#ECEEF2]"
+            : "grid grid-cols-[repeat(auto-fill,minmax(min(100%,292px),1fr))] gap-3.5",
         )}
       >
         {filtered.map((kb) => {
@@ -484,10 +484,10 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             <article
               key={kb.id}
               className={cn(
-                "group relative flex min-w-0 flex-col gap-3 transition-[border-color,box-shadow,background-color] duration-150 focus-within:bg-[#FAFCFF]",
+                "group relative flex min-w-0 flex-col gap-3 transition-[border-color,background-color] duration-150 focus-within:bg-[#FAFBFD]",
                 list
-                  ? "py-4 hover:bg-[#FAFBFD] @min-[580px]:flex-row @min-[580px]:items-center"
-                  : "rounded-[12px] border border-[#DFE5ED] bg-white p-4 shadow-[0_2px_3px_rgb(24_45_76/0.025)] hover:border-[#AEC4E3] hover:shadow-[0_3px_10px_rgb(24_45_76/0.065)] @min-[720px]:px-5 @min-[720px]:pt-5",
+                  ? "px-2 py-3.5 hover:bg-[#FAFBFD] @min-[580px]:flex-row @min-[580px]:items-center"
+                  : "rounded-[10px] border border-[#E4E6EB] bg-white p-4 hover:border-[#C2C9D6] hover:bg-[#FAFBFD] @min-[720px]:px-5 @min-[720px]:pt-4.5",
               )}
             >
               <div
@@ -496,13 +496,13 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   list && "flex-1",
                 )}
               >
-                <LibraryMark mode={kb.mode} size={list ? 36 : 44} />
+                <LibraryMark mode={kb.mode} size={list ? 36 : 42} />
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <button
                       type="button"
                       title={kb.name}
-                      className="min-w-0 cursor-pointer truncate text-left text-base leading-6 font-semibold text-[#182438] after:absolute after:inset-0 after:rounded-[12px] group-hover:text-[#1B5FD6] focus-visible:after:outline-2 focus-visible:after:outline-ring"
+                      className="min-w-0 cursor-pointer truncate text-left text-[15px] leading-6 font-semibold tracking-[-0.015em] text-[#0F0F10] after:absolute after:inset-0 after:rounded-[10px] group-hover:text-[#1D63DF] focus-visible:after:outline-2 focus-visible:after:outline-ring"
                       onClick={() =>
                         onEnterKb(kb.id, pageCount ? "wiki" : target)
                       }
@@ -510,18 +510,18 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                       {kb.name}
                     </button>
                     {isPinned && (
-                      <span className="shrink-0 text-[#48628B]" title="已置顶">
+                      <span className="shrink-0 text-[#1D63DF]" title="已置顶">
                         <L.Pin size={13} aria-label="已置顶" />
                       </span>
                     )}
                     {list && (
-                      <span className="shrink-0 text-xs text-[#657185]">
+                      <span className="shrink-0 text-xs text-[#5C626E]">
                         {MODES[kb.mode]}
                       </span>
                     )}
                   </div>
                   {!list && (
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#637183]">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#5C626E]">
                       <span>{MODES[kb.mode]}</span>
                       <span className="max-[360px]:hidden" aria-hidden>
                         ·
@@ -537,14 +537,14 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   )}
                   {list && kb.description && (
                     <p
-                      className="m-0 mt-0.5 min-w-0 line-clamp-2 wrap-anywhere text-[13px] text-[#4B5563]"
+                      className="m-0 mt-0.5 min-w-0 line-clamp-2 wrap-anywhere text-[13px] text-[#474B54]"
                       title={kb.description}
                     >
                       {kb.description}
                     </p>
                   )}
                   {list && (
-                    <div className="mt-1.5 flex flex-wrap gap-x-2 text-xs tabular-nums text-[#667085]">
+                    <div className="mt-1.5 flex flex-wrap gap-x-2 text-xs tabular-nums text-[#5C626E]">
                       <span>
                         {pageCount ? pageCount + " 篇文档" : "暂无文档"}
                       </span>
@@ -562,7 +562,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                       size="icon"
                       title="接入智能体"
                       aria-label={`接入智能体 ${kb.name}`}
-                      className="text-[#5B687C]"
+                      className="text-[#5C626E] hover:text-[#0F0F10]"
                       onClick={() => onEnterKb(kb.id, "integrations")}
                     >
                       <L.PlugZap size={16} aria-hidden />
@@ -573,7 +573,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
               </div>
               {!list && kb.description && (
                 <p
-                  className="m-0 mb-1 min-w-0 line-clamp-2 wrap-anywhere text-sm leading-relaxed text-[#46576F]"
+                  className="m-0 mb-0.5 min-w-0 line-clamp-2 wrap-anywhere text-[13.5px] leading-relaxed text-[#474B54]"
                   title={kb.description}
                 >
                   {kb.description}
@@ -584,7 +584,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   "relative flex flex-wrap items-center gap-2",
                   list
                     ? "justify-end @max-[579px]:ml-[52px]"
-                    : "mt-auto justify-between border-t border-[#EBEEF2] pt-2.5",
+                    : "mt-auto justify-between border-t border-[#ECEEF2] pt-2.5",
                 )}
               >
                 <div
@@ -595,7 +595,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   }
                 >
                   {!list && (
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[#5F6B7B]">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[#5C626E]">
                       <span className="inline-flex items-center gap-1">
                         <L.BookOpen size={14} aria-hidden />
                         {pageCount ? pageCount + " 篇文档" : "暂无文档"}
@@ -603,7 +603,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                       {!!sourceCount && (
                         <button
                           type="button"
-                          className="inline-flex min-h-7 cursor-pointer items-center gap-1 hover:text-[#1B5FD6] hover:underline"
+                          className="inline-flex min-h-7 cursor-pointer items-center gap-1 hover:text-[#1D63DF] hover:underline"
                           onClick={() => onEnterKb(kb.id, "sources")}
                         >
                           <L.Database size={13} aria-hidden />
@@ -617,7 +617,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                       size="xs"
                       variant="link"
                       aria-label={`${kb.name}，我的需求，${kb.stats.myAnsweredCount} / ${kb.stats.myRequestCount} 已回复`}
-                      className="h-7 gap-1 px-0 tabular-nums text-[#245AB2]"
+                      className="h-7 gap-1 px-0 tabular-nums text-[#1D63DF]"
                       onClick={() => p.onOpenMyRequests(kb.id)}
                     >
                       <L.MessageCircleQuestion size={13} aria-hidden />
@@ -630,10 +630,10 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   size="xs"
                   variant={list ? "outline" : "ghost"}
                   className={cn(
-                    "h-8 text-[13px]",
+                    "h-7.5 text-[13px]",
                     list
-                      ? "px-3"
-                      : "gap-1 px-1 text-[#1B5FD6] hover:bg-[#EDF4FF] hover:text-[#134DB1]",
+                      ? "border-[#E4E6EB] px-3 text-[#0F0F10] group-hover:border-[#C9DDFE] group-hover:bg-[#EEF4FF] group-hover:text-[#1D63DF] hover:border-[#C9DDFE] hover:bg-[#EEF4FF] hover:text-[#1D63DF]"
+                      : "gap-1 px-2 text-[#1D63DF] group-hover:bg-[#EEF4FF] hover:bg-[#EEF4FF] hover:text-[#174EB5]",
                   )}
                   onClick={() => onEnterKb(kb.id, target)}
                 >
@@ -698,19 +698,19 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                 {(!!tasks.length || needle) && (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div
-                      className="text-sm tabular-nums text-[#526179]"
+                      className="text-sm tabular-nums text-[#5C626E]"
                       aria-live="polite"
                     >
-                      <strong className="text-[#162539]">
+                      <strong className="font-semibold text-[#0F0F10]">
                         {new Set(visible.map((t) => t.kb.id)).size} 个知识库
                       </strong>{" "}
                       · {visible.length} 组待办
                     </div>
-                    <InputGroup className="h-9 w-[300px] max-[620px]:w-full">
+                    <InputGroup className="h-9 w-[300px] bg-white max-[620px]:w-full">
                       <L.Search
                         aria-hidden
                         size={15}
-                        className="text-[#607087]"
+                        className="text-[#5C626E]"
                       />
                       <Input
                         value={p.query}
@@ -756,43 +756,43 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   .filter((s) => s.items.length)
                   .map((s) => (
                     <section key={s.title}>
-                      <h2 className="mb-3 flex items-center gap-2 text-base font-semibold text-[#172539]">
+                      <h2 className="mb-2.5 flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
                         {s.title}
-                        <span className="text-[13px] font-normal tabular-nums text-[#66758B]">
+                        <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 text-[11.5px] font-medium tabular-nums text-[#5C626E]">
                           {s.items.length}
                         </span>
                       </h2>
-                      <div className="divide-y divide-[#E8EDF3] border-y border-[#E1E7EF]">
+                      <div className="divide-y divide-[#ECEEF2] border-y border-[#ECEEF2]">
                         {s.items.map(
                           ({ kb, view, icon: Icon, label, failed }) => (
                             <Button
                               key={kb.id + view}
                               variant="ghost"
-                              className="group grid h-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_auto] items-center gap-x-5 gap-y-2 rounded-none px-2 py-4 text-left text-sm hover:bg-[#F7FAFF] max-[620px]:grid-cols-[minmax(0,1fr)_auto] max-[620px]:gap-x-2"
+                              className="group grid h-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_auto] items-center gap-x-5 gap-y-1.5 rounded-none px-2.5 py-3 text-left text-[13.5px] hover:bg-[#FAFBFD] max-[620px]:grid-cols-[minmax(0,1fr)_auto] max-[620px]:gap-x-2"
                               onClick={() => onEnterKb(kb.id, view)}
                             >
                               <span
                                 className={cn(
-                                  "flex min-w-0 items-center gap-3 whitespace-normal font-medium tabular-nums",
-                                  failed ? "text-[#B42318]" : "text-[#18263C]",
+                                  "flex min-w-0 items-center gap-2.5 whitespace-normal font-medium tabular-nums",
+                                  failed ? "text-[#B42318]" : "text-[#0F0F10]",
                                 )}
                               >
                                 <Icon
                                   aria-hidden
-                                  size={17}
-                                  className={cn(!failed && "text-[#50688A]")}
+                                  size={15}
+                                  className={cn(!failed && "text-[#5C626E]")}
                                 />
                                 {label}
                               </span>
-                              <span className="flex min-w-0 items-center gap-2 text-[13px] font-normal text-[#53647D] max-[620px]:col-start-1 max-[620px]:row-start-2 max-[620px]:pl-7">
-                                <LibraryMark mode={kb.mode} size={19} />
+                              <span className="flex min-w-0 items-center gap-2 text-[13px] font-normal text-[#474B54] max-[620px]:col-start-1 max-[620px]:row-start-2 max-[620px]:pl-6">
+                                <LibraryMark mode={kb.mode} size={18} />
                                 <span className="truncate" title={kb.name}>
                                   {kb.name}
                                 </span>
                               </span>
-                              <span className="flex items-center gap-1 text-[13px] text-[#1B5FD6] max-[620px]:col-start-2 max-[620px]:row-span-2 max-[620px]:row-start-1">
+                              <span className="flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[12.5px] font-medium text-[#1D63DF] transition-colors group-hover:bg-[#EEF4FF] max-[620px]:col-start-2 max-[620px]:row-span-2 max-[620px]:row-start-1">
                                 {KB_VIEW_LABELS[view]}
-                                <L.ArrowUpRight size={14} aria-hidden />
+                                <L.ArrowUpRight size={13} aria-hidden />
                               </span>
                             </Button>
                           ),
@@ -805,7 +805,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             {unavailable && (
               <div
                 role="alert"
-                className="flex shrink-0 items-center justify-between gap-3 border-t border-[#FCD99B] bg-[#FFF7E6] px-6 py-2 text-[13px] text-[#884709] max-[720px]:px-4"
+                className="flex shrink-0 items-center justify-between gap-3 border-t border-[#FCD99B] bg-[#FFF7E6] px-6 py-2 text-[13px] text-[#9A4A00] max-[720px]:px-4"
               >
                 <span className="min-w-0">
                   待办刷新失败，上方保留上次的结果。
@@ -827,45 +827,49 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   }
 
   const taskList = (
-    <div className="divide-y divide-[#E9EDF4] border-t border-[#E5EAF0]">
+    <div className="divide-y divide-[#ECEEF2] border-y border-[#ECEEF2]">
       {tasks.map(({ kb, label, view, icon: Icon, failed }) => (
         <Button
           key={kb.id + view}
           variant="ghost"
-          className="h-auto w-full justify-start gap-3 rounded-none px-1 py-4 text-left whitespace-normal hover:bg-[#F7F9FC]"
+          className="group h-auto w-full justify-start gap-2.5 rounded-none px-2 py-2.5 text-left whitespace-normal hover:bg-[#FAFBFD]"
           onClick={() => onEnterKb(kb.id, view)}
         >
           <span
             className={cn(
-              "flex size-8 shrink-0 items-center justify-center rounded-full",
+              "flex size-7 shrink-0 items-center justify-center rounded-[7px] border",
               failed
-                ? "bg-[#FEF3F2] text-[#B42318]"
+                ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
                 : view === "jobs"
-                  ? "bg-[#E4F4F1] text-[#166C62]"
+                  ? "border-[#A7F3C4] bg-[#ECFDF3] text-[#007A33]"
                   : view === "review"
-                    ? "bg-[#F0EDFC] text-[#6653A8]"
-                    : "bg-[#EDF3FE] text-[#285DAC]",
+                    ? "border-[#FCD99B] bg-[#FFF7E6] text-[#9A4A00]"
+                    : "border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]",
             )}
           >
-            <Icon size={16} aria-hidden />
+            <Icon size={14} aria-hidden />
           </span>
-          <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span
               className={cn(
-                "text-sm font-medium tabular-nums text-[#263549]",
+                "text-[13px] leading-snug font-medium tabular-nums text-[#0F0F10]",
                 failed && "text-[#B42318]",
               )}
             >
               {label}
             </span>
             <span
-              className="truncate text-xs font-normal text-[#6B7280]"
+              className="truncate text-[12px] font-normal text-[#5C626E]"
               title={kb.name}
             >
               {kb.name}
             </span>
           </span>
-          <L.ChevronRight className="text-[#8893A4]" size={15} aria-hidden />
+          <L.ChevronRight
+            className="text-[#666B76] group-hover:text-[#0F0F10] motion-safe:transition-[transform,translate] motion-safe:duration-150 motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none"
+            size={14}
+            aria-hidden
+          />
         </Button>
       ))}
     </div>
@@ -880,7 +884,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             <Button
               variant="ghost"
               size="xs"
-              className="tabular-nums text-[#4B5563]"
+              className="shrink-0 whitespace-nowrap tabular-nums text-[#474B54] hover:text-[#0F0F10]"
               onClick={p.onOpenMembers}
             >
               <L.Users size={14} aria-hidden />
@@ -920,12 +924,12 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         body
       ) : (
         <ScrollArea className="@container min-h-0 flex-1 bg-white">
-          <div className="mx-auto flex w-full max-w-[1392px] flex-col gap-6 px-4 py-5 @min-[720px]:gap-8 @min-[720px]:px-8 @min-[720px]:py-8">
+          <div className="mx-auto flex w-full max-w-[1392px] flex-col gap-6 px-4 py-5 @min-[720px]:gap-7 @min-[720px]:px-8 @min-[720px]:py-7">
             {kbs.length > 0 && (
-              <InputGroup className="h-12 w-full min-w-0 gap-2.5 rounded-[10px] border-[#D8E0EB] bg-[#F6F8FB] px-3.5 focus-within:bg-white">
+              <InputGroup className="h-11 w-full min-w-0 gap-2.5 rounded-[10px] border-[var(--border-control)] bg-white px-3.5 shadow-[0_1px_2px_rgba(15,15,16,0.03)] hover:border-[var(--border-hover)] focus-within:border-[#3782FF] focus-within:shadow-[0_0_0_1px_#3782FF]">
                 <L.Search
-                  size={17}
-                  className="shrink-0 text-[#667085]"
+                  size={16}
+                  className="shrink-0 text-[#5C626E]"
                   aria-hidden
                 />
                 <Input
@@ -933,7 +937,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   onValueChange={(q) => p.onQueryChange(q)}
                   id="workspace-search"
                   aria-label="搜索工作区内的知识库和文档"
-                  className="text-[14px] placeholder:text-[#6B7280]"
+                  className="text-[14px] text-[#0F0F10] placeholder:text-[#666B76]"
                   placeholder="搜索知识库、文档和章节"
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;
@@ -952,7 +956,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                 {!query && (
                   <kbd
                     aria-hidden
-                    className="hidden shrink-0 rounded border border-[#D8DFE8] bg-white px-1.5 py-0.5 text-xs text-[#5F6B7B] md:inline"
+                    className="hidden shrink-0 items-center rounded-[5px] border border-[#E2E5EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#5C626E] shadow-[0_1px_0_#E2E5EB] md:inline-flex"
                   >
                     {/Mac|iPhone|iPad/.test(navigator.platform)
                       ? "⌘ K"
@@ -964,18 +968,18 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                 </InputClear>
               </InputGroup>
             )}
-            <div className="flex min-w-0 flex-col gap-5 @min-[980px]:flex-row @min-[980px]:items-start @min-[980px]:gap-9">
+            <div className="flex min-w-0 flex-col gap-5 @min-[980px]:flex-row @min-[980px]:items-start @min-[980px]:gap-8">
               {tasks.length > 0 && !query && (
-                <aside className="order-first min-w-0 @min-[980px]:order-last @min-[980px]:w-[274px] @min-[1150px]:w-[306px]">
-                  <h2 className="mb-4 hidden h-8 items-center gap-2 text-[18px] font-semibold @min-[980px]:flex">
+                <aside className="order-first min-w-0 @min-[980px]:order-last @min-[980px]:w-[276px] @min-[1150px]:w-[308px]">
+                  <h2 className="mb-3 hidden h-8 items-center gap-2 text-[15px] font-semibold tracking-[-0.015em] text-[#0F0F10] @min-[980px]:flex">
                     工作区待办{" "}
-                    <span className="rounded-md bg-[#EEF3FB] px-1.5 py-0.5 text-xs font-medium tabular-nums text-[#436395]">
+                    <span className="rounded-[5px] border border-[#C9DDFE] bg-[#EEF4FF] px-1.5 py-0.5 text-[11.5px] font-medium tabular-nums text-[#1D63DF]">
                       {tasks.length}
                     </span>
                     <Button
                       variant="link"
                       size="xs"
-                      className="ml-auto pr-0 text-[13px]"
+                      className="ml-auto pr-0 text-[12.5px]"
                       onClick={p.onOpenTasks}
                     >
                       查看全部
@@ -984,15 +988,18 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                   </h2>
                   <Button
                     variant="ghost"
-                    className="w-full justify-start gap-2 bg-[#F5F7FA] px-3 tabular-nums @min-[980px]:hidden"
+                    className="w-full justify-start gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3 text-[#0F0F10] tabular-nums hover:bg-[#F2F4F7] @min-[980px]:hidden"
                     aria-expanded={showTasks}
                     onClick={() => setShowTasks(!showTasks)}
                   >
-                    <L.Inbox size={16} aria-hidden />
+                    <L.Inbox size={15} className="text-[#5C626E]" aria-hidden />
                     工作区待办 {tasks.length}
                     <L.ChevronDown
                       size={14}
-                      className={cn("ml-auto", showTasks && "rotate-180")}
+                      className={cn(
+                        "ml-auto text-[#5C626E]",
+                        showTasks && "rotate-180",
+                      )}
                       aria-hidden
                     />
                   </Button>
@@ -1016,12 +1023,12 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
               {(!query || filtered.length > 0) && (
                 <section className="min-w-0 flex-1">
                   {kbs.length > 0 && (
-                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                    <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-baseline gap-2.5">
-                        <h2 className="text-[18px] font-semibold tracking-tight">
+                        <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[#0F0F10]">
                           {query ? "匹配的知识库" : "知识库"}
                         </h2>
-                        <span className="text-[13px] tabular-nums text-[#6B7280]">
+                        <span className="text-[13px] tabular-nums text-[#5C626E]">
                           {filtered.length} 个
                           {!query && overview && (
                             <span className="max-[520px]:hidden">
@@ -1096,11 +1103,16 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
               )}
             </div>
             {query && (
-              <section aria-live="polite" className="min-w-0">
+              <section
+                aria-live="polite"
+                className="min-w-0 [&_mark]:rounded-[4px] [&_mark]:bg-[#EEF4FF] [&_mark]:px-0.5 [&_mark]:font-medium [&_mark]:text-[#1D63DF]"
+              >
                 <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <h2 className="text-base font-semibold">文档结果</h2>
+                  <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-[#0F0F10]">
+                    文档结果
+                  </h2>
                   {!!search?.hits.length && (
-                    <span className="text-[13px] tabular-nums text-[#5F6B7B]">
+                    <span className="text-[13px] tabular-nums text-[#5C626E]">
                       按相关度显示 {search.hits.length} 条
                     </span>
                   )}
@@ -1121,7 +1133,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                     retry={retry}
                   />
                 ) : !search.hits.length ? (
-                  <div className="flex flex-wrap items-center gap-3 py-4 text-sm text-[#6B7280]">
+                  <div className="flex flex-wrap items-center gap-3 py-4 text-sm text-[#5C626E]">
                     <span>未找到相关文档，可缩短关键词或换用同义词。</span>
                     {!!kbs.length && (
                       <KnowledgeRequestButton
@@ -1141,20 +1153,20 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                     </Button>
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#EAECEF] border-y border-[#EAECEF]">
+                  <div className="divide-y divide-[#ECEEF2] border-y border-[#ECEEF2]">
                     {search.hits.map((hit, i) =>
                       hit.page.startsWith("faq/") ? (
                         <details
-                          className="py-4 text-sm"
+                          className="py-3.5 text-sm"
                           key={hit.kbId + hit.page}
                         >
                           <summary
                             ref={i === 0 ? firstFaq : undefined}
-                            className="cursor-pointer font-medium text-[#1B5FD6]"
+                            className="cursor-pointer font-medium text-[#1D63DF]"
                           >
                             {hit.kbName} · 常见问题 · {hit.title}
                           </summary>
-                          <p className="mt-2 whitespace-pre-wrap leading-relaxed">
+                          <p className="mt-2 whitespace-pre-wrap leading-relaxed text-[#474B54]">
                             {hit.content}
                           </p>
                           {hit.sources?.[0] && (
@@ -1177,23 +1189,23 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                           onClick={() =>
                             p.onOpenPage(hit.kbId, hit.page, hit.section)
                           }
-                          className="h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-1 py-4 text-left whitespace-normal hover:bg-[#FAFBFD]"
+                          className="h-auto w-full flex-col items-stretch gap-1.5 rounded-none px-2 py-3.5 text-left whitespace-normal hover:bg-[#FAFBFD]"
                         >
                           <span
-                            className="truncate text-xs font-normal text-[#6B7280]"
+                            className="truncate text-xs font-normal text-[#5C626E]"
                             title={`${hit.kbName ?? kbs.find((kb) => kb.id === hit.kbId)?.name ?? ""} / ${hit.page}`}
                           >
                             {hit.kbName ??
                               kbs.find((kb) => kb.id === hit.kbId)?.name}{" "}
                             / {hit.page}
                           </span>
-                          <span className="line-clamp-2 wrap-anywhere text-[15px] font-semibold text-[#1B5FD6]">
+                          <span className="line-clamp-2 wrap-anywhere text-[14.5px] font-semibold text-[#1D63DF]">
                             {hit.title}
                             {hit.heading &&
                               hit.heading !== hit.title &&
                               " · " + hit.heading}
                           </span>
-                          <span className="line-clamp-2 text-[13px] leading-relaxed font-normal text-[#4B5563]">
+                          <span className="line-clamp-2 text-[13px] leading-relaxed font-normal text-[#474B54]">
                             {hit.isStale && (
                               <span className="mr-2 font-medium text-[#9A4A00]">
                                 需要重新核验
@@ -1217,14 +1229,14 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         </ScrollArea>
       )}
       {!query && resume && recent && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#EAECEF] bg-[#FAFBFD] px-6 py-2 text-[13px] max-[720px]:px-4">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#ECEEF2] bg-[#FAFBFD] px-6 py-2 text-[13px] max-[720px]:px-4">
           <div className="flex min-w-0 items-center gap-2">
             <L.History
               size={15}
-              className="shrink-0 text-[#62718A]"
+              className="shrink-0 text-[#5C626E]"
               aria-hidden
             />
-            <span className="shrink-0 text-[#57687E]">继续阅读</span>
+            <span className="shrink-0 text-[#5C626E]">继续阅读</span>
             <Button
               variant="link"
               size="sm"
@@ -1232,7 +1244,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
               className="min-w-0 justify-start gap-2 px-0"
               onClick={() => p.onOpenPage(recent.kbId, recent.page)}
             >
-              <span className="truncate text-[#4D617B] max-[540px]:hidden">
+              <span className="truncate text-[#474B54] max-[540px]:hidden">
                 {resume.name} /
               </span>
               <span className="truncate">{recent.title}</span>
@@ -1252,7 +1264,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
       {unavailable && overview && (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-3 border-t border-[#FCD99B] bg-[#FFF7E6] px-6 py-2 text-[13px] text-[#884709] max-[720px]:px-4"
+          className="flex shrink-0 items-center justify-between gap-3 border-t border-[#FCD99B] bg-[#FFF7E6] px-6 py-2 text-[13px] text-[#9A4A00] max-[720px]:px-4"
         >
           <span className="min-w-0">刷新失败，当前显示上次加载的数据。</span>
           <Button

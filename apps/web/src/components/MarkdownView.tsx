@@ -195,7 +195,7 @@ const decodeHash = (raw: string) => {
 };
 
 const DOC_CLS =
-  "inline-flex items-center rounded bg-[#F3F4F6] px-1.5 py-0.5 align-baseline text-[12px] font-medium";
+  "inline-flex items-center rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 align-baseline text-[12px] font-medium";
 
 export function MarkdownView({
   markdown,
@@ -327,7 +327,7 @@ export function MarkdownView({
             ? `${info.name} · ${info.detail}`
             : info.name;
           const style =
-            "mx-0.5 align-super text-xs font-semibold text-[#1B5FD6] hover:underline";
+            "mx-0.5 align-super text-xs font-semibold text-[#1D63DF] hover:underline";
           if (info.sourceId && onOpenSource)
             return (
               <button
@@ -360,12 +360,12 @@ export function MarkdownView({
             <button
               type="button"
               onClick={() => onOpenSource(safe)}
-              className={`${DOC_CLS} cursor-pointer text-[#1B5FD6] transition-colors hover:bg-[#E6F0FF]`}
+              className={`${DOC_CLS} cursor-pointer border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF] transition-colors hover:bg-[#E2ECFF]`}
             >
               {label}
             </button>
           ) : (
-            <span className={`${DOC_CLS} text-[#4B5563]`}>{label}</span>
+            <span className={`${DOC_CLS} text-[#474B54]`}>{label}</span>
           );
         }
         if (/^https?:\/\//i.test(safe)) {

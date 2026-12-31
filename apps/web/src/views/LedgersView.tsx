@@ -593,11 +593,11 @@ export function LedgersView({
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span
           title={resource}
-          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[#E5EAF0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11.5px] text-[#334155]"
+          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-[5px] border border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 font-mono text-[11.5px] text-[#474B54]"
         >
           <I.FileCode2
             size={11}
-            className="shrink-0 text-[#64748B]"
+            className="shrink-0 text-[#5C626E]"
             aria-hidden
           />
           <span className="truncate">{middleTruncate(resource, maxLen)}</span>
@@ -638,10 +638,10 @@ export function LedgersView({
       <article
         key={fact.id}
         className={cn(
-          "flex min-w-0 flex-col gap-2 rounded-xl border bg-white p-3.5",
+          "flex min-w-0 flex-col gap-2 px-4 py-3 transition-colors duration-150",
           fact.status === "contradicted"
-            ? "border-[#fecdca] bg-[#FEF3F2]/35"
-            : "border-[#E5EAF0]",
+            ? "bg-[#FEF3F2]/55"
+            : "hover:bg-[#FAFBFD]/70",
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -660,13 +660,13 @@ export function LedgersView({
             {fact.revision && (
               <span
                 title={fact.revision}
-                className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#475569]"
+                className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#474B54]"
               >
                 @{middleTruncate(fact.revision, 14)}
               </span>
             )}
             {lineLabel && (
-              <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#475569]">
+              <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#474B54]">
                 {lineLabel}
               </span>
             )}
@@ -674,12 +674,12 @@ export function LedgersView({
           <time
             dateTime={fact.verifiedAt}
             title={formatDateTime(fact.verifiedAt)}
-            className="shrink-0 text-[11px] tabular-nums text-[#64748B]"
+            className="shrink-0 text-[11px] tabular-nums text-[#5C626E]"
           >
             {formatRelativeTime(fact.verifiedAt)}
           </time>
         </div>
-        <p className="m-0 break-words text-[13.5px] leading-relaxed text-[#17212F]">
+        <p className="m-0 break-words text-[13.5px] leading-relaxed text-[#0F0F10]">
           {fact.statement}
         </p>
         {fact.resource && renderResourceLink(fact.resource)}
@@ -692,7 +692,7 @@ export function LedgersView({
     return (
       <article
         key={item.id}
-        className="flex min-w-0 flex-col gap-3 rounded-xl border border-[#fecdca] bg-[#FEF3F2]/55 p-4"
+        className="flex min-w-0 flex-col gap-3 rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2]/60 p-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -705,27 +705,27 @@ export function LedgersView({
           </div>
           <span
             title={item.id}
-            className="font-mono text-[11px] tabular-nums text-[#7A271A]"
+            className="font-mono text-[11px] tabular-nums text-[#B42318]"
           >
             #{middleTruncate(item.id, 22)}
           </span>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-[#fecdca] bg-white p-3">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#912018]">
+          <div className="flex min-w-0 flex-col gap-2 rounded-[8px] border border-[#FECDCA] bg-white p-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#B42318]">
               冲突主张 A
             </span>
-            <p className="m-0 break-words text-[13px] leading-relaxed text-[#17212F]">
+            <p className="m-0 break-words text-[13px] leading-relaxed text-[#0F0F10]">
               {item.claimA}
             </p>
             {item.resourceA && renderResourceLink(item.resourceA, 42)}
           </div>
-          <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-[#fecdca] bg-white p-3">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#912018]">
+          <div className="flex min-w-0 flex-col gap-2 rounded-[8px] border border-[#FECDCA] bg-white p-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#B42318]">
               冲突主张 B
             </span>
-            <p className="m-0 break-words text-[13px] leading-relaxed text-[#17212F]">
+            <p className="m-0 break-words text-[13px] leading-relaxed text-[#0F0F10]">
               {item.claimB}
             </p>
             {item.resourceB && renderResourceLink(item.resourceB, 42)}
@@ -743,10 +743,7 @@ export function LedgersView({
       pathTarget?.kbId && pathTarget.kbId !== kb.id,
     );
     return (
-      <article
-        key={key}
-        className="flex min-w-0 flex-col gap-2 rounded-xl border border-[#E5EAF0] bg-[#FAFBFD] p-3.5"
-      >
+      <article key={key} className="flex min-w-0 flex-col gap-2 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <Badge variant="secondary">已排除</Badge>
@@ -758,7 +755,7 @@ export function LedgersView({
             {item.path && (
               <span
                 title={item.path}
-                className="min-w-0 truncate font-mono text-xs font-medium text-[#334155]"
+                className="min-w-0 truncate font-mono text-xs font-medium text-[#0F0F10]"
               >
                 {middleTruncate(item.path, 52)}
               </span>
@@ -780,12 +777,12 @@ export function LedgersView({
             </Button>
           )}
         </div>
-        <p className="m-0 break-words text-[13px] leading-relaxed text-[#334155]">
+        <p className="m-0 break-words text-[13px] leading-relaxed text-[#474B54]">
           {item.reason}
         </p>
         {item.evidenceRef && (
           <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-[#64748B]">
+            <span className="text-[11px] font-medium text-[#5C626E]">
               排除依据
             </span>
             {renderResourceLink(item.evidenceRef)}
@@ -804,19 +801,19 @@ export function LedgersView({
             className={
               ledger.contradictions.length > 0
                 ? "text-[#B42318]"
-                : "text-[#59667A]"
+                : "text-[#5C626E]"
             }
             aria-hidden
           />
-          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+          <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] text-[#0F0F10]">
             冲突与矛盾记录
           </h3>
           <span
             className={cn(
-              "rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums",
+              "rounded-[5px] border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums",
               ledger.contradictions.length > 0
-                ? "bg-[#FEF3F2] text-[#B42318]"
-                : "bg-[#F0F3F7] text-[#59667A]",
+                ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
+                : "border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]",
             )}
           >
             {ledger.contradictions.length}
@@ -828,7 +825,7 @@ export function LedgersView({
           {ledger.contradictions.map(renderContradictionCard)}
         </div>
       ) : (
-        <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+        <p className="m-0 rounded-[8px] border border-dashed border-[#E4E6EB] bg-[#FAFBFD]/50 px-4 py-3 text-xs text-[#5C626E]">
           当前未记录事实冲突或证据矛盾。
         </p>
       )}
@@ -840,19 +837,19 @@ export function LedgersView({
       <section aria-label="已确认事实" className="flex flex-col gap-2.5">
         <div className="flex items-center gap-2">
           <I.CheckCircle2 size={15} className="text-[#007A33]" aria-hidden />
-          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+          <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] text-[#0F0F10]">
             已确认事实
           </h3>
-          <span className="rounded-md bg-[#E6F9EE] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#007A33]">
+          <span className="rounded-[5px] border border-[#A7F3C4] bg-[#ECFDF3] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#007A33]">
             {ledger.confirmedFacts.length}
           </span>
         </div>
         {ledger.confirmedFacts.length > 0 ? (
-          <div className="flex flex-col gap-2.5">
+          <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white">
             {ledger.confirmedFacts.map(renderFactCard)}
           </div>
         ) : (
-          <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+          <p className="m-0 rounded-[8px] border border-dashed border-[#E4E6EB] bg-[#FAFBFD]/50 px-4 py-3 text-xs text-[#5C626E]">
             暂无已确认事实记录。
           </p>
         )}
@@ -861,19 +858,19 @@ export function LedgersView({
       <section aria-label="未核实线索" className="flex flex-col gap-2.5">
         <div className="flex items-center gap-2">
           <I.HelpCircle size={15} className="text-[#9A4A00]" aria-hidden />
-          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+          <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] text-[#0F0F10]">
             未核实线索
           </h3>
-          <span className="rounded-md bg-[#FFF7E6] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#9A4A00]">
+          <span className="rounded-[5px] border border-[#FCD99B] bg-[#FFF7E6] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#9A4A00]">
             {ledger.unconfirmedLeads.length}
           </span>
         </div>
         {ledger.unconfirmedLeads.length > 0 ? (
-          <div className="flex flex-col gap-2.5">
+          <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white">
             {ledger.unconfirmedLeads.map(renderFactCard)}
           </div>
         ) : (
-          <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+          <p className="m-0 rounded-[8px] border border-dashed border-[#E4E6EB] bg-[#FAFBFD]/50 px-4 py-3 text-xs text-[#5C626E]">
             暂无待进一步核实的线索。
           </p>
         )}
@@ -881,20 +878,20 @@ export function LedgersView({
 
       <section aria-label="已排除路径" className="flex flex-col gap-2.5">
         <div className="flex items-center gap-2">
-          <I.Ban size={15} className="text-[#59667A]" aria-hidden />
-          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+          <I.Ban size={15} className="text-[#5C626E]" aria-hidden />
+          <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] text-[#0F0F10]">
             已排除路径
           </h3>
-          <span className="rounded-md bg-[#F0F3F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#59667A]">
+          <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5C626E]">
             {ledger.excludedPaths.length}
           </span>
         </div>
         {ledger.excludedPaths.length > 0 ? (
-          <div className="flex flex-col gap-2.5">
+          <div className="divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD]">
             {ledger.excludedPaths.map(renderExcludedPathCard)}
           </div>
         ) : (
-          <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+          <p className="m-0 rounded-[8px] border border-dashed border-[#E4E6EB] bg-[#FAFBFD]/50 px-4 py-3 text-xs text-[#5C626E]">
             暂无已排除的调用链路或分支路径。
           </p>
         )}
@@ -906,11 +903,11 @@ export function LedgersView({
     <section aria-label="已访问证据资源" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <I.FolderSearch size={15} className="text-[#1B5FD6]" aria-hidden />
-          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+          <I.FolderSearch size={15} className="text-[#1D63DF]" aria-hidden />
+          <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] text-[#0F0F10]">
             已访问证据资源
           </h3>
-          <span className="rounded-md bg-[#E6F0FF] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#1B5FD6]">
+          <span className="rounded-[5px] border border-[#C9DDFE] bg-[#EEF4FF] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#1D63DF]">
             {visitedResources.length} / {MAX_EVIDENCE_VISITS}
           </span>
         </div>
@@ -920,7 +917,7 @@ export function LedgersView({
       </div>
 
       {visitedResources.length > 0 ? (
-        <div className="overflow-hidden rounded-xl border border-[#E5EAF0] bg-white">
+        <div className="overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white">
           {visitedResources.map((resource, idx) => {
             const wikiTarget = parseKbPageTarget(resource);
             const openable = canOpenTarget(wikiTarget);
@@ -931,10 +928,10 @@ export function LedgersView({
             return (
               <div
                 key={resource}
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] px-3.5 py-2.5 last:border-b-0"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEEF2] px-3.5 py-2 transition-colors duration-150 hover:bg-[#FAFBFD] last:border-b-0"
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                  <span className="w-6 shrink-0 font-mono text-[11px] tabular-nums text-[#64748B]">
+                  <span className="w-6 shrink-0 font-mono text-[11px] tabular-nums text-[#5C626E]">
                     {String(idx + 1).padStart(2, "0")}
                   </span>
                   <Badge variant="outline" className="shrink-0 text-[11px]">
@@ -942,12 +939,12 @@ export function LedgersView({
                   </Badge>
                   <span
                     title={resource}
-                    className="min-w-0 truncate font-mono text-xs text-[#17212F]"
+                    className="min-w-0 truncate font-mono text-xs text-[#0F0F10]"
                   >
                     {middleTruncate(resource, 60)}
                   </span>
                   {anchorLabel && (
-                    <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#475569]">
+                    <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#474B54]">
                       {anchorLabel}
                     </span>
                   )}
@@ -972,14 +969,14 @@ export function LedgersView({
           })}
         </div>
       ) : (
-        <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+        <p className="m-0 rounded-[8px] border border-dashed border-[#E4E6EB] bg-[#FAFBFD]/50 px-4 py-3 text-xs text-[#5C626E]">
           尚未记录已访问的证据资源。
         </p>
       )}
 
       {visitedScenarios.length > 0 && (
         <div className="flex flex-col gap-2 pt-1">
-          <div className="flex items-center gap-2 text-xs font-medium text-[#59667A]">
+          <div className="flex items-center gap-2 text-xs font-medium text-[#5C626E]">
             <I.Route size={13} aria-hidden />
             <span>已访问业务场景</span>
             <span className="font-mono tabular-nums">
@@ -1017,10 +1014,10 @@ export function LedgersView({
             className="text-[#9A4A00]"
             aria-hidden
           />
-          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+          <h3 className="m-0 text-sm font-semibold tracking-[-0.01em] text-[#0F0F10]">
             未覆盖与已上报缺口
           </h3>
-          <span className="rounded-md bg-[#FFF7E6] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#9A4A00]">
+          <span className="rounded-[5px] border border-[#FCD99B] bg-[#FFF7E6] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#9A4A00]">
             {uncoveredScope.length + gapRequestIds.length}
           </span>
         </div>
@@ -1036,17 +1033,17 @@ export function LedgersView({
       </div>
 
       {uncoveredScope.length === 0 && gapRequestIds.length === 0 ? (
-        <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+        <p className="m-0 rounded-[8px] border border-dashed border-[#E4E6EB] bg-[#FAFBFD]/50 px-4 py-3 text-xs text-[#5C626E]">
           暂无未覆盖范围或已上报的知识缺口工单。
         </p>
       ) : (
         <div className="flex flex-col gap-3">
           {uncoveredScope.length > 0 && (
-            <div className="flex flex-col gap-1.5 rounded-xl border border-[#fcd99b] bg-[#FFF7E6]/55 p-3.5">
+            <div className="flex flex-col gap-1.5 rounded-[10px] border border-[#FCD99B] bg-[#FFF7E6]/70 p-3.5">
               <div className="text-xs font-semibold text-[#9A4A00]">
                 未覆盖范围（{uncoveredScope.length}）
               </div>
-              <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[13px] leading-relaxed text-[#17212F]">
+              <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[13px] leading-relaxed text-[#0F0F10]">
                 {uncoveredScope.map((scope) => (
                   <li key={scope} className="break-words">
                     {scope}
@@ -1057,9 +1054,9 @@ export function LedgersView({
           )}
 
           {gapRequestIds.length > 0 && (
-            <div className="flex flex-col gap-2 rounded-xl border border-[#E5EAF0] bg-white p-3.5">
+            <div className="flex flex-col gap-2 rounded-[10px] border border-[#E4E6EB] bg-white p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#334155]">
+                <span className="text-xs font-semibold text-[#0F0F10]">
                   已创建知识需求工单（{gapRequestIds.length}）
                 </span>
                 <Button
@@ -1103,7 +1100,7 @@ export function LedgersView({
         title="核验台账"
         count={headerCount}
         meta={
-          <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
+          <span className="truncate text-[12px] text-[#5C626E]">{kb.name}</span>
         }
         actions={
           <Button
@@ -1124,7 +1121,7 @@ export function LedgersView({
         }
       />
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#EAECEF] bg-[#F8FAFC] px-7 py-2.5 max-[860px]:px-4">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#ECEEF2] bg-[#FAFBFD] px-6 py-2.5 max-[860px]:px-4">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <Select<LedgerStatusFilter>
             items={STATUS_FILTER_OPTIONS}
@@ -1157,7 +1154,7 @@ export function LedgersView({
           <InputGroup className="h-8 w-[260px] bg-white max-[640px]:w-full">
             <I.Search
               size={13}
-              className="shrink-0 text-[#6B7280]"
+              className="shrink-0 text-[#5C626E]"
               aria-hidden
             />
             <Input
@@ -1192,7 +1189,7 @@ export function LedgersView({
           </InputGroup>
 
           {scenarioFilter && (
-            <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[#b8d4ff] bg-[#E6F0FF] py-0.5 pl-2.5 pr-1 text-xs text-[#1B5FD6]">
+            <div className="inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-[#C9DDFE] bg-[#EEF4FF] py-0.5 pl-2.5 pr-1 text-xs text-[#1D63DF]">
               <I.Route size={12} className="shrink-0" aria-hidden />
               <span className="shrink-0 font-medium">场景</span>
               <span
@@ -1205,7 +1202,7 @@ export function LedgersView({
                 type="button"
                 variant="ghost"
                 size="xs"
-                className="h-6 rounded-md px-1.5 text-[11.5px] text-[#1B5FD6] hover:bg-[#D5E6FF] hover:text-[#1747A2]"
+                className="h-6 rounded-[5px] px-1.5 text-[11.5px] text-[#1D63DF] hover:bg-[#DCEAFE] hover:text-[#174EB5]"
                 onClick={handleClearScenarioFilter}
               >
                 <I.X size={12} aria-hidden />
@@ -1227,7 +1224,7 @@ export function LedgersView({
               <span>重置筛选</span>
             </Button>
           )}
-          <span className="hidden items-center gap-1 text-[11.5px] tabular-nums text-[#64748B] sm:inline-flex">
+          <span className="hidden items-center gap-1 text-[11.5px] tabular-nums text-[#5C626E] sm:inline-flex">
             <I.Lock size={12} aria-hidden />
             <span>只读核验 · 预算上限 {MAX_EVIDENCE_VISITS}</span>
           </span>
@@ -1275,7 +1272,7 @@ export function LedgersView({
           <aside
             aria-label="核验台账列表"
             className={cn(
-              "flex min-h-0 w-[320px] shrink-0 flex-col border-r border-[#EAECEF] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 lg:w-[348px]",
+              "flex min-h-0 w-[320px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 lg:w-[344px]",
               mobilePane === "detail" &&
                 (activeDetail ||
                   detailError ||
@@ -1284,19 +1281,19 @@ export function LedgersView({
                 "max-md:hidden",
             )}
           >
-            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EAECEF] px-4">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#ECEEF2] px-4">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-[#344156]">
+                <span className="text-xs font-semibold text-[#0F0F10]">
                   台账记录
                 </span>
-                <span className="rounded-md bg-[#EEF2F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#59667A]">
+                <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5C626E]">
                   {headerCount ?? visibleLedgers.length}
                 </span>
               </div>
               {listRefreshing && (
                 <I.Loader2
                   size={12}
-                  className="animate-spin text-[#64748B]"
+                  className="animate-spin text-[#5C626E]"
                   aria-label="正在刷新列表"
                 />
               )}
@@ -1304,17 +1301,17 @@ export function LedgersView({
 
             <div
               ref={listScrollRef}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5"
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
             >
               {!visibleLedgers.length ? (
                 <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-                  <div className="flex size-10 items-center justify-center rounded-xl bg-[#EEF2F7] text-[#59667A]">
+                  <div className="flex size-10 items-center justify-center rounded-[10px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]">
                     <I.ClipboardCheck size={18} aria-hidden />
                   </div>
-                  <p className="m-0 text-[13px] font-medium text-[#17212F]">
+                  <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
                     {hasActiveFilters ? "未找到匹配的核验台账" : "暂无核验台账"}
                   </p>
-                  <p className="m-0 text-xs leading-5 text-[#637083]">
+                  <p className="m-0 text-xs leading-5 text-[#5C626E]">
                     {hasActiveFilters
                       ? "请调整状态、场景路径或关键词筛选条件。"
                       : "使用 okfkb scenario ledger open 或 kb_ledger_open 创建核验台账。"}
@@ -1342,7 +1339,7 @@ export function LedgersView({
                   )}
                 </div>
               ) : (
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1">
                   {visibleLedgers.map((item) => {
                     const statusMeta = LEDGER_STATUS_META[item.status];
                     const stopReasonMeta = getLedgerStopReasonMeta(item);
@@ -1358,16 +1355,16 @@ export function LedgersView({
                         aria-current={isSelected ? "true" : undefined}
                         onClick={() => selectLedger(item.id)}
                         className={cn(
-                          "flex h-auto w-full flex-col items-stretch justify-start gap-2 whitespace-normal rounded-[10px] border px-3 py-2.5 text-left font-normal active:scale-100 motion-reduce:transition-none",
+                          "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-[8px] border px-3 py-2 text-left font-normal active:scale-100 motion-reduce:transition-none",
                           isSelected
-                            ? "border-[#93C5FD] bg-[#E6F0FF]/85 text-foreground hover:bg-[#E6F0FF]"
-                            : "border-transparent bg-white text-foreground hover:border-[#DCE3EE] hover:bg-[#F3F6FA]",
+                            ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]"
+                            : "border-transparent bg-transparent text-[#0F0F10] hover:border-[#E4E6EB] hover:bg-white",
                         )}
                       >
                         <div className="flex w-full items-start justify-between gap-2">
                           <span
                             title={item.taskKey}
-                            className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-snug text-[#17212F]"
+                            className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-snug text-[#0F0F10]"
                           >
                             {item.taskKey}
                           </span>
@@ -1419,13 +1416,13 @@ export function LedgersView({
                           item.stopReason?.trim() && (
                             <span
                               title={item.stopReason}
-                              className="line-clamp-1 w-full text-[11px] leading-4 text-[#7A271A]"
+                              className="line-clamp-1 w-full text-[11px] leading-4 text-[#B42318]"
                             >
                               {item.stopReason.trim()}
                             </span>
                           )}
 
-                        <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] tabular-nums text-[#475569]">
+                        <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] tabular-nums text-[#474B54]">
                           <span
                             className={cn(
                               "font-mono",
@@ -1444,13 +1441,13 @@ export function LedgersView({
                             冲突 {item.contradictions.length}
                           </span>
                           {item.gapRequestIds.length > 0 && (
-                            <span className="text-[#9A4A00]">
+                            <span className="font-medium text-[#9A4A00]">
                               工单 {item.gapRequestIds.length}
                             </span>
                           )}
                         </div>
 
-                        <div className="flex w-full items-center justify-between gap-2 text-[11px] text-[#64748B]">
+                        <div className="flex w-full items-center justify-between gap-2 text-[11px] text-[#5C626E]">
                           <span
                             title={item.scenarioPath ?? item.actor}
                             className="inline-flex min-w-0 items-center gap-1 truncate font-mono"
@@ -1489,7 +1486,7 @@ export function LedgersView({
               <div
                 role="navigation"
                 aria-label="核验台账分页"
-                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#EAECEF] bg-white px-3 py-2 text-xs tabular-nums text-[#59667A]"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#ECEEF2] bg-white px-3 py-2 text-xs tabular-nums text-[#5C626E]"
               >
                 <span className="whitespace-nowrap text-[11.5px]">
                   第 {currentPage} / {totalPages} 页 · 共 {listTotal} 条
@@ -1537,7 +1534,7 @@ export function LedgersView({
           >
             {detailError ? (
               <div className="flex min-h-0 flex-1 flex-col">
-                <div className="flex items-center border-b border-[#EAECEF] px-4 py-2.5 md:hidden">
+                <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
                   <Button
                     type="button"
                     variant="ghost"
@@ -1637,7 +1634,7 @@ export function LedgersView({
 
                 return (
                   <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5 px-6 py-5 max-[860px]:px-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EAECEF] pb-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#ECEEF2] pb-4">
                       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                         <div className="flex items-center gap-2 md:hidden">
                           <Button
@@ -1677,20 +1674,20 @@ export function LedgersView({
                           {detailLoading && (
                             <I.Loader2
                               size={13}
-                              className="animate-spin text-[#64748B]"
+                              className="animate-spin text-[#5C626E]"
                               aria-label="正在刷新台账详情"
                             />
                           )}
                         </div>
 
-                        <h2 className="m-0 break-words text-[16px] font-semibold leading-snug text-[#17212F]">
+                        <h2 className="m-0 break-words text-[16px] font-semibold leading-snug tracking-[-0.015em] text-[#0F0F10]">
                           {activeDetail.taskKey}
                         </h2>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5C626E]">
                           <span
                             title={activeDetail.id}
-                            className="font-mono text-[11.5px] tabular-nums text-[#475569]"
+                            className="font-mono text-[11.5px] tabular-nums text-[#474B54]"
                           >
                             #{middleTruncate(activeDetail.id, 26)}
                           </span>
@@ -1705,7 +1702,7 @@ export function LedgersView({
                           <time
                             dateTime={activeDetail.createdAt}
                             title={`创建于 ${formatDateTime(activeDetail.createdAt)}`}
-                            className="font-mono text-[11px] tabular-nums text-[#94A3B8]"
+                            className="font-mono text-[11px] tabular-nums text-[#666B76]"
                           >
                             {formatDateTime(activeDetail.createdAt)}
                           </time>
@@ -1746,10 +1743,10 @@ export function LedgersView({
                       <div
                         role="alert"
                         className={cn(
-                          "flex flex-wrap items-start justify-between gap-3 rounded-xl border p-4",
+                          "flex flex-wrap items-start justify-between gap-3 rounded-[10px] border p-4",
                           isDangerBanner
-                            ? "border-[#fecdca] bg-[#FEF3F2] text-[#B42318]"
-                            : "border-[#fcd99b] bg-[#FFF7E6] text-[#9A4A00]",
+                            ? "border-[#FECDCA] bg-[#FEF3F2] text-[#B42318]"
+                            : "border-[#FCD99B] bg-[#FFF7E6] text-[#9A4A00]",
                         )}
                       >
                         <div className="flex min-w-0 flex-1 items-start gap-2.5">
@@ -1779,7 +1776,7 @@ export function LedgersView({
                                 </Badge>
                               )}
                             </div>
-                            <p className="m-0 break-words text-xs leading-5 opacity-95">
+                            <p className="m-0 break-words text-xs leading-5">
                               {alertDescription}
                             </p>
                           </div>
@@ -1790,7 +1787,7 @@ export function LedgersView({
                               type="button"
                               size="xs"
                               variant="outline"
-                              className="border-[#fecdca] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
+                              className="border-[#FECDCA] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
                               onClick={() => setDetailTab("contradictions")}
                             >
                               <span>
@@ -1817,10 +1814,10 @@ export function LedgersView({
                       <section
                         aria-label="证据资源访问预算"
                         className={cn(
-                          "flex flex-col justify-between gap-3 rounded-xl border p-4",
+                          "flex flex-col justify-between gap-3 rounded-[10px] border p-4",
                           budgetExhausted
-                            ? "border-[#fecdca] bg-[#FEF3F2]/45"
-                            : "border-[#EAECEF] bg-[#FAFBFD]",
+                            ? "border-[#FECDCA] bg-[#FEF3F2]/55"
+                            : "border-[#E4E6EB] bg-[#FAFBFD]",
                         )}
                       >
                         <Progress
@@ -1829,13 +1826,13 @@ export function LedgersView({
                           className="gap-2.5"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <ProgressLabel className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#334155]">
+                            <ProgressLabel className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F0F10]">
                               <I.Gauge
                                 size={14}
                                 className={
                                   budgetExhausted
                                     ? "text-[#B42318]"
-                                    : "text-[#1B5FD6]"
+                                    : "text-[#1D63DF]"
                                 }
                                 aria-hidden
                               />
@@ -1847,31 +1844,31 @@ export function LedgersView({
                                   "font-mono text-base font-semibold tabular-nums",
                                   budgetExhausted
                                     ? "text-[#B42318]"
-                                    : "text-[#17212F]",
+                                    : "text-[#0F0F10]",
                                 )}
                               >
                                 {visitedCount} / {MAX_EVIDENCE_VISITS}
                               </span>
-                              <span className="font-mono text-xs tabular-nums text-[#64748B]">
+                              <span className="font-mono text-xs tabular-nums text-[#5C626E]">
                                 {budgetPercent}%
                               </span>
                             </div>
                           </div>
-                          <ProgressTrack className="h-2 bg-[#E5EAF0]">
+                          <ProgressTrack className="h-2 bg-[#E4E6EB]">
                             <ProgressIndicator
                               className={
                                 budgetExhausted
                                   ? "bg-[#D92D20]"
                                   : visitedCount >= 9
                                     ? "bg-[#F59E0B]"
-                                    : "bg-[#1B5FD6]"
+                                    : "bg-[#256FE8]"
                               }
                             />
                           </ProgressTrack>
                         </Progress>
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs tabular-nums text-[#59667A]">
+                          <span className="text-xs tabular-nums text-[#5C626E]">
                             已去重访问 {visitedCount} 项证据资源 ·{" "}
                             {visitedScenarios.length} 个关联场景
                           </span>
@@ -1886,44 +1883,44 @@ export function LedgersView({
 
                       <section
                         aria-label="核验统计摘要"
-                        className="grid grid-cols-2 gap-2.5"
+                        className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-[#ECEEF2]"
                       >
-                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
-                          <div className="text-[11.5px] text-[#64748B]">
+                        <div className="bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] font-medium text-[#5C626E]">
                             已确认事实
                           </div>
-                          <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#007A33]">
+                          <div className="mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums text-[#007A33]">
                             {activeDetail.confirmedFacts.length}
                           </div>
                         </div>
-                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
-                          <div className="text-[11.5px] text-[#64748B]">
+                        <div className="bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] font-medium text-[#5C626E]">
                             未核实线索
                           </div>
-                          <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#9A4A00]">
+                          <div className="mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums text-[#9A4A00]">
                             {activeDetail.unconfirmedLeads.length}
                           </div>
                         </div>
-                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
-                          <div className="text-[11.5px] text-[#64748B]">
+                        <div className="bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] font-medium text-[#5C626E]">
                             冲突记录
                           </div>
                           <div
                             className={cn(
-                              "mt-1 font-mono text-lg font-semibold tabular-nums",
+                              "mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums",
                               activeDetail.contradictions.length > 0
                                 ? "text-[#B42318]"
-                                : "text-[#17212F]",
+                                : "text-[#0F0F10]",
                             )}
                           >
                             {activeDetail.contradictions.length}
                           </div>
                         </div>
-                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
-                          <div className="text-[11.5px] text-[#64748B]">
+                        <div className="bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] font-medium text-[#5C626E]">
                             未覆盖 / 工单
                           </div>
-                          <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#17212F]">
+                          <div className="mt-1 font-mono text-lg font-semibold tracking-[-0.02em] tabular-nums text-[#0F0F10]">
                             {uncoveredScope.length} / {gapRequestIds.length}
                           </div>
                         </div>
@@ -1935,19 +1932,19 @@ export function LedgersView({
                         const normalizedDetailScenario =
                           normalizeScenarioFilter(activeDetail.scenarioPath);
                         return (
-                          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#E5EAF0] bg-[#FAFBFD] px-4 py-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] px-4 py-2.5">
                             <div className="flex min-w-0 flex-1 items-center gap-2">
                               <I.Route
                                 size={15}
-                                className="shrink-0 text-[#1B5FD6]"
+                                className="shrink-0 text-[#1D63DF]"
                                 aria-hidden
                               />
-                              <span className="shrink-0 text-xs font-medium text-[#59667A]">
+                              <span className="shrink-0 text-xs font-medium text-[#5C626E]">
                                 所属业务场景
                               </span>
                               <span
                                 title={activeDetail.scenarioPath}
-                                className="min-w-0 truncate font-mono text-xs font-medium text-[#17212F]"
+                                className="min-w-0 truncate font-mono text-xs font-medium text-[#0F0F10]"
                               >
                                 {middleTruncate(activeDetail.scenarioPath, 60)}
                               </span>

@@ -65,7 +65,7 @@ export const PaginationLink = ({
   <UiPaginationLink
     className={cn(
       buttonVariants({ variant: "ghost", size: "xs" }),
-      "min-w-7 font-mono tabular-nums data-current:border data-current:border-primary/30 data-current:bg-accent data-current:font-semibold data-current:text-accent-foreground",
+      "min-w-7 font-mono tabular-nums data-current:border data-current:border-[#C9DDFE] data-current:bg-[#EEF4FF] data-current:font-semibold data-current:text-[#1D63DF]",
       className,
     )}
     {...props}
@@ -78,7 +78,7 @@ export const PaginationEllipsis = ({
 }: P<typeof UiPaginationEllipsis>) => (
   <UiPaginationEllipsis
     className={cn(
-      "inline-flex h-7 w-7 items-center justify-center text-xs text-muted-foreground",
+      "inline-flex h-7 w-7 items-center justify-center text-xs text-[#5C626E]",
       className,
     )}
     {...props}

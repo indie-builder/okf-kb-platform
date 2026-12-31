@@ -254,20 +254,20 @@ export function KnowledgeRequestsView(p: {
             <Badge variant="accent">已定位工单</Badge>
           )}
           {r.answer ? (
-            <span className="inline-flex items-center gap-1 text-[#067461]">
-              <CheckCircle2 size={13} aria-hidden />
+            <span className="inline-flex items-center gap-1 rounded-[5px] border border-[#A7F3C4] bg-[#ECFDF3] px-1.5 py-0.5 text-[11.5px] font-medium text-[#007A33]">
+              <CheckCircle2 size={12} aria-hidden />
               已回复
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 text-[#945304]">
-              <Clock3 size={13} aria-hidden />
+            <span className="inline-flex items-center gap-1 rounded-[5px] border border-[#FCD99B] bg-[#FFF7E6] px-1.5 py-0.5 text-[11.5px] font-medium text-[#9A4A00]">
+              <Clock3 size={12} aria-hidden />
               待回复
             </span>
           )}
           <time
             dateTime={r.createdAt}
             title={new Date(r.createdAt).toLocaleString()}
-            className="tabular-nums text-[#63718A]"
+            className="tabular-nums text-[#5C626E]"
           >
             {formatRelativeTime(r.createdAt)} 提交
           </time>
@@ -276,7 +276,7 @@ export function KnowledgeRequestsView(p: {
               type="button"
               size="xs"
               variant="ghost"
-              className="h-6 px-1.5 text-[11.5px] text-[#53647B]"
+              className="h-6 px-1.5 text-[11.5px] text-[#5C626E] hover:text-[#0F0F10]"
               onClick={handleClearSelection}
             >
               <X size={12} aria-hidden />
@@ -284,15 +284,15 @@ export function KnowledgeRequestsView(p: {
             </Button>
           )}
         </div>
-        <h2 className="text-[15px] font-semibold whitespace-pre-wrap wrap-anywhere text-[#18283E]">
+        <h2 className="text-[14.5px] font-semibold leading-snug tracking-[-0.01em] whitespace-pre-wrap wrap-anywhere text-[#0F0F10]">
           {r.question}
         </h2>
         {r.answer && (
-          <div className="mt-3 border-l-2 border-[#CCDBF2] pl-3.5">
-            <p className="mb-1 text-xs text-[#63718A]">
+          <div className="mt-2.5 rounded-[8px] border border-[#ECEEF2] bg-[#FAFBFD] px-3.5 py-2.5">
+            <p className="mb-1 text-xs tabular-nums text-[#5C626E]">
               维护者回复 · {formatRelativeTime(r.updatedAt)}
             </p>
-            <p className="text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-[#273954]">
+            <p className="text-[13.5px] leading-6 whitespace-pre-wrap wrap-anywhere text-[#474B54]">
               {r.answer}
             </p>
             {r.sourcePage && (
@@ -360,16 +360,16 @@ export function KnowledgeRequestsView(p: {
   );
 
   const pinnedSection = hasPinnedSection ? (
-    <div className="mx-auto max-w-[1120px] px-7 pt-4 max-[860px]:px-4">
+    <div className="mx-auto max-w-[1120px] px-6 pt-4 max-[860px]:px-4">
       {showPinnedLoading && (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCEAFE] bg-[#F5F9FF] px-4 py-3 text-xs text-[#1E3A5F]"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#C9DDFE] bg-[#EEF4FF] px-4 py-3 text-xs text-[#1D63DF]"
         >
           <div className="flex items-center gap-2">
             <Loader2
               size={14}
-              className="animate-spin text-[#1B5FD6]"
+              className="animate-spin text-[#1D63DF]"
               aria-hidden
             />
             <span>正在定位知识工单…</span>
@@ -389,24 +389,24 @@ export function KnowledgeRequestsView(p: {
       {pinnedRequest && (
         <section
           aria-label="已定位知识工单"
-          className="rounded-xl border border-[#93C5FD] bg-[#F5F9FF]/85 p-4 ring-2 ring-[#256FE8]/20"
+          className="rounded-[10px] border border-[#C9DDFE] bg-[#EEF4FF]/70 p-4"
         >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#DCEAFE] pb-2.5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#C9DDFE] pb-2.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Badge variant="accent">已定位知识工单</Badge>
               <span
                 title={pinnedRequest.id}
-                className="font-mono text-[11.5px] tabular-nums text-[#475569]"
+                className="font-mono text-[11.5px] tabular-nums text-[#5C626E]"
               >
                 #{middleTruncate(pinnedRequest.id, 28)}
               </span>
               {pinnedRequest.answer && status === "open" && (
-                <span className="text-xs text-[#53647B]">
+                <span className="text-xs text-[#474B54]">
                   该工单已回复，不在当前「待回复」筛选中
                 </span>
               )}
               {!pinnedRequest.answer && status === "answered" && (
-                <span className="text-xs text-[#53647B]">
+                <span className="text-xs text-[#474B54]">
                   该工单尚未回复，不在当前「已回复」筛选中
                 </span>
               )}
@@ -431,19 +431,19 @@ export function KnowledgeRequestsView(p: {
       {(showPinnedNotFound || showPinnedError) && activeRequestId && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3 text-xs text-amber-950"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#FCD99B] bg-[#FFF7E6] px-4 py-3 text-xs text-[#9A4A00]"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
               size={16}
-              className="mt-0.5 shrink-0 text-amber-600"
+              className="mt-0.5 shrink-0 text-[#9A4A00]"
               aria-hidden
             />
             <div className="min-w-0 space-y-0.5">
-              <div className="text-[13px] font-semibold text-amber-950">
+              <div className="text-[13px] font-semibold text-[#9A4A00]">
                 未找到指定工单或当前范围不可见
               </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-amber-900">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#9A4A00]">
                 <span
                   title={activeRequestId}
                   className="font-mono text-[11px] tabular-nums"
@@ -581,7 +581,7 @@ export function KnowledgeRequestsView(p: {
           {queue.loading ? (
             <PageLoading label="正在加载知识需求" />
           ) : data && data.items.length > 0 ? (
-            <div className="mx-auto max-w-[1120px] px-7 max-[860px]:px-4">
+            <div className="mx-auto max-w-[1120px] px-6 max-[860px]:px-4">
               {data.items.map((r, idx) => {
                 const isSelected = activeRequestId === r.id;
                 const nextIsSelected =
@@ -591,11 +591,11 @@ export function KnowledgeRequestsView(p: {
                     key={r.id}
                     ref={isSelected ? selectedArticleRef : undefined}
                     className={cn(
-                      "flex items-start gap-4 py-5",
+                      "flex items-start gap-4 py-4 transition-colors duration-150",
                       isSelected
-                        ? "-mx-3 my-2 rounded-xl border border-[#93C5FD] bg-[#F5F9FF]/90 px-4 py-4 ring-2 ring-[#256FE8]/25"
+                        ? "-mx-3 my-1.5 rounded-[8px] border border-[#C9DDFE] bg-[#EEF4FF]/75 px-3.5 py-3.5"
                         : !nextIsSelected &&
-                            "border-b border-[#E4EAF1] last:border-b-0",
+                            "border-b border-[#ECEEF2] last:border-b-0",
                     )}
                   >
                     {renderRequestBody(r, { inlineSelected: isSelected })}
@@ -668,10 +668,10 @@ export function KnowledgeRequestsView(p: {
             )
           }
         >
-          <p className="max-h-32 overflow-auto rounded-md bg-[#F4F7FB] px-3 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+          <p className="max-h-32 overflow-auto rounded-[8px] border border-[#ECEEF2] bg-[#FAFBFD] px-3 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-[#0F0F10]">
             {item.question}
           </p>
-          <div className="flex flex-col gap-1.5 text-[13px] font-medium">
+          <div className="flex flex-col gap-1.5 text-[13px] font-medium text-[#0F0F10]">
             关联现行文档（可选）
             {filterSelect(
               sourcePage,
@@ -692,7 +692,7 @@ export function KnowledgeRequestsView(p: {
               !!busy || !pages?.length,
             )}
             {sourcePage && (
-              <span className="text-xs wrap-anywhere text-[#63718A]">
+              <span className="text-xs wrap-anywhere text-[#5C626E]">
                 {sourcePage}
               </span>
             )}

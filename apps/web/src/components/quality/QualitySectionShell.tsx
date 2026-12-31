@@ -46,9 +46,9 @@ type Ctx = {
 export type FieldSpec = readonly [string, string, string, string?];
 
 export const CLS = {
-  bar: "flex min-h-[46px] flex-wrap items-center justify-between gap-2 py-2 border-b border-slate-200 bg-white px-4 md:px-6",
-  row: "flex flex-wrap items-start justify-between gap-3 max-[760px]:flex-col max-[760px]:items-stretch max-[760px]:[&>*]:max-w-full px-4 py-3.5 hover:bg-slate-50 md:px-6",
-  box: "rounded-lg border border-slate-200 bg-slate-50",
+  bar: "flex min-h-[44px] flex-wrap items-center justify-between gap-2 border-b border-[#ECEEF2] bg-white px-4 py-2 md:px-6",
+  row: "flex flex-wrap items-start justify-between gap-3 max-[760px]:flex-col max-[760px]:items-stretch max-[760px]:[&>*]:max-w-full px-4 py-3 transition-colors duration-150 hover:bg-[#FAFBFD] md:px-6",
+  box: "rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD]",
   mono: "font-mono text-xs tabular-nums",
 };
 
@@ -105,7 +105,7 @@ export function useLoad<T>(
   }, [ctx.config, ctx.kbId, ctx.refreshSignal, loadKey, delay, attempt]);
   const failure = failed && (
     <PageState
-      className="border-b border-border py-6"
+      className="border-b border-[#E4E6EB] py-6"
       title={fb}
       retry={() => retry((n) => n + 1)}
     />
@@ -149,8 +149,8 @@ export function useQueue<T extends { pagination?: PaginationMeta }>(
     goto(1);
   };
   const search = (
-    <InputGroup className="h-9 w-60 min-w-0 bg-white max-[640px]:w-auto max-[640px]:flex-[1_0_145px]">
-      <Search size={14} className="text-[#62718A]" aria-hidden />
+    <InputGroup className="h-8 w-60 min-w-0 bg-white max-[640px]:w-auto max-[640px]:flex-[1_0_145px]">
+      <Search size={14} className="text-[#5C626E]" aria-hidden />
       <Input
         aria-label={`筛选${name}`}
         placeholder={`搜索${name}`}
@@ -163,12 +163,12 @@ export function useQueue<T extends { pagination?: PaginationMeta }>(
     </InputGroup>
   );
   const count = pager && (
-    <span className="text-xs whitespace-nowrap text-[#58677E] tabular-nums">
+    <span className="text-xs whitespace-nowrap text-[#5C626E] tabular-nums">
       共 {pager.total} 条
     </span>
   );
   const controls = pager && pager.totalPages > 1 && (
-    <div className="flex items-center gap-2 text-xs text-[#53647B] tabular-nums">
+    <div className="flex items-center gap-2 text-xs text-[#474B54] tabular-nums">
       <Button
         size="icon-sm"
         variant="outline"
@@ -210,7 +210,7 @@ export function useQueue<T extends { pagination?: PaginationMeta }>(
     ));
   const toolbar = (filter?: N, action?: N, onRefresh?: () => void) => (
     <PageToolbar
-      className="sticky top-0 z-[1] bg-white"
+      className="sticky top-0 z-[1]"
       left={
         <>
           {filter}
@@ -268,11 +268,11 @@ export const pageLink = (t: string, onClick: () => void, cls = "") => (
   <button
     type="button"
     onClick={onClick}
-    className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 font-medium text-slate-900 hover:text-blue-600 ${cls}`}
+    className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 font-medium text-[#0F0F10] transition-colors duration-150 hover:text-[#1D63DF] ${cls}`}
   >
     <FileText
       size={13}
-      className="shrink-0 text-slate-400"
+      className="shrink-0 text-[#5C626E]"
       aria-hidden="true"
     />
     <span className="truncate">{t}</span>
@@ -280,11 +280,11 @@ export const pageLink = (t: string, onClick: () => void, cls = "") => (
 );
 
 export const meta = (items: Array<N | false | null>) => (
-  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5C626E]">
     {items.filter(Boolean).map((it, i) => (
       <Fragment key={i}>
         {i > 0 && (
-          <span className="text-slate-300" aria-hidden="true">
+          <span className="text-[#C8CDD8]" aria-hidden="true">
             ·
           </span>
         )}
@@ -297,13 +297,13 @@ export const meta = (items: Array<N | false | null>) => (
 type Tone = "out" | "muted" | "danger" | "ghost" | "gDanger" | "primary";
 const TONE: Record<Tone, ["outline" | "ghost" | "default", string]> = {
   out: ["outline", "bg-white"],
-  muted: ["outline", "bg-white text-slate-600 hover:text-slate-900"],
+  muted: ["outline", "bg-white text-[#474B54] hover:text-[#0F0F10]"],
   danger: [
     "outline",
-    "bg-white text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700",
+    "bg-white text-[#474B54] hover:border-[#FECDCA] hover:bg-[#FEF3F2] hover:text-[#B42318]",
   ],
   ghost: ["ghost", ""],
-  gDanger: ["ghost", "text-slate-500 hover:bg-red-50 hover:text-red-700"],
+  gDanger: ["ghost", "text-[#5C626E] hover:bg-[#FEF3F2] hover:text-[#B42318]"],
   primary: ["default", ""],
 };
 
@@ -343,7 +343,7 @@ export function filterSelect<T extends string>(
   onCh: (v: T) => void,
   items: Array<readonly [T, string]>,
   aria: string,
-  cls = "h-7 w-[124px] bg-white text-xs",
+  cls = "h-8 w-[124px] bg-white text-xs",
   dis?: boolean,
 ) {
   const opts = items.map(([value, label]) => ({ value, label }));
@@ -397,13 +397,13 @@ export function QualitySectionShell(p: {
                   aria-hidden="true"
                 />
               )}
-              <span className="shrink-0 font-medium text-slate-900">
+              <span className="shrink-0 font-medium text-[#0F0F10]">
                 {p.title}
               </span>
-              <span className="text-slate-300" aria-hidden="true">
+              <span className="text-[#C8CDD8]" aria-hidden="true">
                 ·
               </span>
-              <span className="truncate text-slate-500">{p.empty}</span>
+              <span className="truncate text-[#5C626E]">{p.empty}</span>
             </div>
           </>
         )}
@@ -411,22 +411,24 @@ export function QualitySectionShell(p: {
     );
   const hdr = (
     <>
-      <h2 className="text-[13.5px] font-semibold text-slate-900">{p.title}</h2>
+      <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+        {p.title}
+      </h2>
       {p.summary && (
-        <span className={`${CLS.mono} text-slate-500`}>{p.summary}</span>
+        <span className={`${CLS.mono} text-[#5C626E]`}>{p.summary}</span>
       )}
     </>
   );
   const t = p.toggle;
   const bar =
-    "flex min-h-[44px] w-full items-center justify-between gap-3 bg-slate-50 px-4 py-2.5 md:px-6";
+    "flex min-h-[42px] w-full items-center justify-between gap-3 bg-[#FAFBFD] px-4 py-2 transition-colors duration-150 md:px-6";
   return (
-    <section className="flex flex-col border-b border-slate-200 bg-white">
+    <section className="flex flex-col border-b border-[#E4E6EB] bg-white">
       <button
         type="button"
         aria-expanded={t[0]}
         onClick={t[1]}
-        className={`${bar} cursor-pointer text-left hover:bg-slate-100/70`}
+        className={`${bar} cursor-pointer text-left hover:bg-[#F7F8FA]`}
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {t[3]}
@@ -436,7 +438,7 @@ export function QualitySectionShell(p: {
           />
           {hdr}
         </div>
-        <span className="shrink-0 text-xs text-slate-500">
+        <span className="shrink-0 text-xs text-[#5C626E]">
           {t[0] ? "收起" : "展开详情"}
         </span>
       </button>
@@ -584,11 +586,11 @@ export const Confirm = (p: {
 );
 
 const DCLS = {
-  m: "bg-slate-50 font-semibold text-slate-500",
-  h: "bg-blue-50 font-semibold text-blue-700",
-  a: "bg-emerald-50 text-emerald-700",
-  d: "bg-red-50 text-red-700",
-  c: "text-slate-900",
+  m: "bg-[#FAFBFD] font-semibold text-[#5C626E]",
+  h: "bg-[#EEF4FF] font-semibold text-[#1D63DF]",
+  a: "bg-[#ECFDF3] text-[#007A33]",
+  d: "bg-[#FEF3F2] text-[#B42318]",
+  c: "text-[#0F0F10]",
 } as const;
 export type DiffLine = readonly [keyof typeof DCLS, string, string, string];
 
@@ -627,7 +629,7 @@ export const DiffView = (p: {
 }) =>
   !p.lines.length ? (
     p.empty ? (
-      <div className="px-4 py-4 text-xs text-slate-500 md:px-6">{p.empty}</div>
+      <div className="px-4 py-4 text-xs text-[#5C626E] md:px-6">{p.empty}</div>
     ) : null
   ) : (
     <div className={`overflow-auto font-mono ${p.cls ?? ""}`}>
@@ -640,7 +642,7 @@ export const DiffView = (p: {
             <>
               <span
                 aria-hidden="true"
-                className="w-20 shrink-0 select-none border-r border-slate-200 px-2 text-right text-xs text-slate-400"
+                className="w-20 shrink-0 select-none border-r border-[#ECEEF2] px-2 text-right text-xs tabular-nums text-[#5C626E]"
               >{`${o.padStart(3)} ${n.padStart(3)}`}</span>
               <span className="flex-1 whitespace-pre px-3">{text || " "}</span>
             </>

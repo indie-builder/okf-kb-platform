@@ -134,7 +134,7 @@ export default function PlatformUsersView({
       <PageToolbar
         left={
           <InputGroup className="h-9 w-[292px] bg-white max-[640px]:w-full">
-            <Search size={14} className="text-[#62718A]" aria-hidden />
+            <Search size={14} className="text-[#5C626E]" aria-hidden />
             <Input
               aria-label="搜索平台账号"
               placeholder="搜索姓名或邮箱"
@@ -150,8 +150,12 @@ export default function PlatformUsersView({
           </InputGroup>
         }
       />
-      <div className="flex shrink-0 items-start gap-2 border-b border-[#E7EDF4] px-7 py-3 text-[13px] leading-relaxed text-[#53647B] max-[860px]:px-4">
-        <Shield size={15} className="mt-0.5 shrink-0" aria-hidden />
+      <div className="flex shrink-0 items-start gap-2 border-b border-[#ECEEF2] bg-[#FAFBFD] px-7 py-2.5 text-[13px] leading-relaxed text-[#474B54] max-[860px]:px-4">
+        <Shield
+          size={15}
+          className="mt-0.5 shrink-0 text-[#5C626E]"
+          aria-hidden
+        />
         这里的变更影响整个平台。要调整一个团队的权限，请前往该工作区的成员与权限。
       </div>
       {failure ? (
@@ -179,14 +183,14 @@ export default function PlatformUsersView({
         </PageState>
       ) : (
         <ScrollArea className="@container min-h-0 flex-1">
-          <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] gap-5 border-b border-[#E6EAF0] px-7 py-3 text-xs font-medium text-[#5C6B7F] @max-[790px]:hidden">
+          <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] gap-5 border-b border-[#E4E6EB] bg-[#FAFBFD] px-7 py-2.5 text-xs font-medium text-[#5C626E] @max-[790px]:hidden">
             <span>账号</span>
             <span>平台角色</span>
             <span>状态</span>
             <span>最近登录</span>
             <span className="text-right">操作</span>
           </div>
-          <ul className="divide-y divide-[#E9EDF3]">
+          <ul className="divide-y divide-[#ECEEF2]">
             {data.users.map((account) => {
               const admin = account.systemRole === "platform_admin";
               const disabled = account.status === "disabled";
@@ -194,18 +198,18 @@ export default function PlatformUsersView({
               return (
                 <li
                   key={account.id}
-                  className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] items-center gap-5 px-7 py-4 text-[13px] text-[#45566C] @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2 @max-[790px]:px-4"
+                  className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] items-center gap-5 px-7 py-3.5 text-[13px] text-[#474B54] transition-colors hover:bg-[#FAFBFD] @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2 @max-[790px]:px-4"
                 >
                   <div className="min-w-0 @max-[790px]:col-span-2">
                     <p
-                      className="truncate text-sm font-semibold text-[#192A41]"
+                      className="truncate text-sm font-semibold text-[#0F0F10]"
                       title={account.name}
                     >
                       {account.name}
                       {me && "（本人）"}
                     </p>
                     <p
-                      className="mt-0.5 truncate text-[13px] text-[#627187]"
+                      className="mt-0.5 truncate text-[12.5px] text-[#5C626E]"
                       title={account.email}
                     >
                       {account.email}
@@ -214,8 +218,8 @@ export default function PlatformUsersView({
                   <span
                     className={
                       admin
-                        ? "whitespace-nowrap font-medium text-[#1B5FD6]"
-                        : "whitespace-nowrap"
+                        ? "whitespace-nowrap font-medium text-[#1D63DF]"
+                        : "whitespace-nowrap text-[#474B54]"
                     }
                   >
                     {admin ? "平台管理员" : "普通账号"}
@@ -223,15 +227,23 @@ export default function PlatformUsersView({
                   <span
                     className={
                       disabled
-                        ? "whitespace-nowrap text-[#B42318]"
-                        : "whitespace-nowrap text-[#007A33]"
+                        ? "inline-flex items-center gap-1.5 whitespace-nowrap text-[#B42318]"
+                        : "inline-flex items-center gap-1.5 whitespace-nowrap text-[#007A33]"
                     }
                   >
+                    <span
+                      className={
+                        disabled
+                          ? "size-1.5 shrink-0 rounded-full bg-[#D92D20]"
+                          : "size-1.5 shrink-0 rounded-full bg-[#00C352]"
+                      }
+                      aria-hidden
+                    />
                     {disabled ? "已停用" : "正常"}
                   </span>
                   <span
                     title={account.lastLoginAt ?? undefined}
-                    className="text-xs tabular-nums text-[#617084] @max-[790px]:col-start-1 @max-[790px]:row-start-3"
+                    className="text-xs tabular-nums text-[#5C626E] @max-[790px]:col-start-1 @max-[790px]:row-start-3"
                   >
                     <span className="hidden @max-[790px]:inline">
                       最近登录{" "}
@@ -245,7 +257,7 @@ export default function PlatformUsersView({
                       <Menu.DropdownMenu>
                         <Menu.DropdownMenuTrigger
                           aria-label={`管理账号 ${account.email}`}
-                          className="size-8 rounded-lg hover:bg-[#F3F6FA]"
+                          className="size-7 rounded-[6px] text-[#5C626E] hover:bg-[#EFEFF3] hover:text-[#0F0F10]"
                         >
                           <Ellipsis size={16} />
                         </Menu.DropdownMenuTrigger>
@@ -302,7 +314,7 @@ export default function PlatformUsersView({
         </ScrollArea>
       )}
       {pager && pager.totalPages > 1 && (
-        <div className="flex items-center justify-end gap-3 border-t border-[#E4E9F0] px-6 py-2 text-[13px]">
+        <div className="flex items-center justify-end gap-3 border-t border-[#E4E6EB] bg-[#FAFBFD] px-6 py-2 text-[13px] text-[#474B54]">
           <Button
             variant="outline"
             size="icon"

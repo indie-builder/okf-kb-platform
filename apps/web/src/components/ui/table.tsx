@@ -20,7 +20,7 @@ export const TableHeader = ({
 }: React.ComponentProps<"thead">) => (
   <thead
     data-slot="table-header"
-    className={cn("bg-background", className)}
+    className={cn("bg-[#FAFBFD]", className)}
     {...props}
   />
 );
@@ -43,7 +43,7 @@ export const TableRow = ({
   <tr
     data-slot="table-row"
     className={cn(
-      "border-b border-border transition-colors duration-150 hover:bg-background/70",
+      "border-b border-[#ECEEF2] transition-colors duration-150 hover:bg-[#FAFBFD]",
       className,
     )}
     {...props}
@@ -57,7 +57,7 @@ export const TableHead = ({
   <th
     data-slot="table-head"
     className={cn(
-      "px-2.5 py-2 text-left text-xs font-semibold text-muted-foreground",
+      "px-2.5 py-2 text-left text-[12px] font-medium text-[#5C626E]",
       className,
     )}
     {...props}
@@ -70,7 +70,7 @@ export const TableCell = ({
 }: React.ComponentProps<"td">) => (
   <td
     data-slot="table-cell"
-    className={cn("px-2.5 py-2.5 align-middle", className)}
+    className={cn("px-2.5 py-2.5 align-middle text-[#0F0F10]", className)}
     {...props}
   />
 );

@@ -39,11 +39,39 @@ import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 
+const pill = (dot: string, text: string, cls: string) => (
+  <span
+    className={cn(
+      "inline-flex items-center gap-1.5 rounded-[5px] border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+      cls,
+    )}
+  >
+    <span className={cn("size-1.5 shrink-0 rounded-full", dot)} aria-hidden />
+    {text}
+  </span>
+);
+
 const state = {
-  ready: Q.dot("bg-emerald-600", "已核验", "text-emerald-700"),
-  review: Q.dot("bg-amber-600", "需复核", "text-amber-800"),
-  draft: Q.dot("bg-slate-400", "草稿", "text-slate-600"),
-  historical: Q.dot("bg-slate-400", "已归档", "text-slate-600"),
+  ready: pill(
+    "bg-[#00C352]",
+    "已核验",
+    "border-[#A7F3C4] bg-[#ECFDF3] text-[#007A33]",
+  ),
+  review: pill(
+    "bg-[#F59E0B]",
+    "需复核",
+    "border-[#FCD99B] bg-[#FFF7E6] text-[#9A4A00]",
+  ),
+  draft: pill(
+    "bg-[#8C93A1]",
+    "草稿",
+    "border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]",
+  ),
+  historical: pill(
+    "bg-[#8C93A1]",
+    "已归档",
+    "border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]",
+  ),
 };
 
 const status: Record<T.DependencyState, string> = {
@@ -117,12 +145,12 @@ function VersionDialog(p: {
         error ||
         (diff && (
           <>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[#5C626E]">
               <span>
                 上次核验 <code>{p.from.slice(0, 8)}</code> 至当前版本
               </span>
-              <span className="text-emerald-700">新增 {diff.additions} 行</span>
-              <span className="text-red-700">删除 {diff.deletions} 行</span>
+              <span className="text-[#007A33]">新增 {diff.additions} 行</span>
+              <span className="text-[#B42318]">删除 {diff.deletions} 行</span>
             </div>
             <Q.DiffView
               lines={
@@ -132,7 +160,7 @@ function VersionDialog(p: {
               }
               keyPrefix={p.page}
               lineNums
-              cls="max-h-[56vh] border border-border rounded-lg"
+              cls="max-h-[56vh] border border-[#E4E6EB] rounded-[8px]"
               empty="这两个版本没有文本差异。"
             />
           </>
@@ -177,21 +205,21 @@ function EvidenceDialog(p: {
         error ||
         (entry && (
           <>
-            <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px] text-muted-foreground">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 text-[13px] text-[#5C626E]">
               <span>原始资料 · 未经核验</span>
               <span>
                 第 {entry.startLine}–{entry.endLine} 行，共 {entry.totalLines}{" "}
                 行
               </span>
             </div>
-            <pre className="max-h-[50vh] overflow-auto rounded-lg bg-slate-50 p-4 font-mono text-[13px] leading-6 whitespace-pre-wrap wrap-anywhere">
+            <pre className="max-h-[50vh] overflow-auto rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-4 font-mono text-[13px] leading-6 text-[#0F0F10] whitespace-pre-wrap wrap-anywhere">
               {displayExcerpt(entry.text)
                 .split("\n")
                 .map((line, index) => (
                   <span className="flex" key={entry.startLine + index}>
                     <span
                       aria-hidden="true"
-                      className="mr-3 w-9 shrink-0 border-r border-slate-200 pr-2 text-right text-slate-500 tabular-nums select-none"
+                      className="mr-3 w-9 shrink-0 border-r border-[#E4E6EB] pr-2 text-right text-[#5C626E] tabular-nums select-none"
                     >
                       {entry.startLine + index}
                     </span>
@@ -496,13 +524,13 @@ export function ScenariosView(p: {
     <aside
       aria-label="按业务域浏览"
       className={cn(
-        "flex min-h-0 min-w-0 flex-col border-r border-[#E5EAF0] bg-[#F8FAFC] @max-[780px]/scenes:border-r-0",
+        "flex min-h-0 min-w-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] @max-[780px]/scenes:border-r-0",
         showList && "@max-[780px]/scenes:hidden",
       )}
     >
-      <div className="space-y-3 px-4 pt-5 pb-2">
+      <div className="space-y-3 border-b border-[#ECEEF2] px-3.5 pt-4 pb-3">
         <InputGroup className="h-9 w-full bg-white">
-          <I.Search aria-hidden size={15} className="text-muted-foreground" />
+          <I.Search aria-hidden size={15} className="text-[#5C626E]" />
           <Input
             aria-label="筛选业务场景"
             placeholder="场景、业务域或负责人"
@@ -513,7 +541,7 @@ export function ScenariosView(p: {
             <I.X size={14} />
           </InputClear>
         </InputGroup>
-        <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+        <div className="flex items-center justify-between gap-3 text-xs text-[#5C626E]">
           <span className="tabular-nums">
             {groups.size} 个业务域 · {filtered.length} 个场景
           </span>
@@ -537,7 +565,7 @@ export function ScenariosView(p: {
             const domainTitle = domainMap.get(domain)?.title ?? "业务域未关联";
             return (
               <section key={domain}>
-                <h2 className="mb-0.5">
+                <h2 className="mb-1">
                   <button
                     type="button"
                     disabled={!domainMap.has(domain)}
@@ -546,16 +574,24 @@ export function ScenariosView(p: {
                     }
                     onClick={() => go(domain)}
                     className={cn(
-                      "flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] font-medium text-[#4A5F7B] hover:bg-[#EDF1F6]",
+                      "flex w-full cursor-pointer items-center gap-2 rounded-[6px] border border-transparent px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[#474B54] transition-colors hover:bg-[#ECEEF2]/70 hover:text-[#0F0F10]",
                       selectedDomain?.path === domain &&
-                        "bg-[#E7F0FF] text-[#164CA5]",
+                        "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]",
                     )}
                   >
-                    <I.Folder size={15} className="shrink-0" />
+                    <I.Folder
+                      size={14}
+                      className={cn(
+                        "shrink-0",
+                        selectedDomain?.path === domain
+                          ? "text-[#1D63DF]"
+                          : "text-[#5C626E]",
+                      )}
+                    />
                     <span className="truncate" title={domainTitle}>
                       {domainTitle}
                     </span>
-                    <span className="ml-auto shrink-0 text-xs tabular-nums">
+                    <span className="ml-auto shrink-0 text-xs tabular-nums text-[#5C626E]">
                       {domainMap.get(domain)?.state === "draft"
                         ? "草稿"
                         : items.length}
@@ -569,23 +605,20 @@ export function ScenariosView(p: {
                     onClick={() => go(item.path)}
                     aria-current={item === active ? "page" : undefined}
                     className={cn(
-                      "group my-0.5 block w-full min-w-0 cursor-pointer rounded-lg px-2.5 py-3 text-left transition-colors hover:bg-[#EDF1F6] focus-visible:outline-2 focus-visible:outline-primary",
+                      "group my-0.5 block w-full min-w-0 cursor-pointer rounded-[8px] border border-transparent px-2.5 py-2.5 text-left transition-colors hover:bg-[#ECEEF2]/70 focus-visible:outline-2 focus-visible:outline-[#3782FF]",
                       item === active &&
-                        "bg-[#E7F0FF] hover:bg-[#E7F0FF] @max-[780px]/scenes:bg-transparent",
+                        "border-[#C9DDFE] bg-[#EEF4FF] hover:bg-[#EEF4FF] @max-[780px]/scenes:border-transparent @max-[780px]/scenes:bg-transparent",
                     )}
                   >
                     <div
                       title={item.title}
-                      className={cn(
-                        "truncate text-sm font-semibold text-[#213148]",
-                        item === active && "text-[#164CA5]",
-                      )}
+                      className="truncate text-[13.5px] font-medium text-[#0F0F10]"
                     >
                       {item.title}
                     </div>
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
                       <span
-                        className="truncate text-[#53647A]"
+                        className="truncate text-[#5C626E]"
                         title={item.owner || undefined}
                       >
                         {item.owner}
@@ -598,7 +631,7 @@ export function ScenariosView(p: {
             );
           })}
           {!groups.size && (
-            <div className="flex flex-col items-center gap-3 px-2 py-7 text-center text-[13px] text-muted-foreground">
+            <div className="flex flex-col items-center gap-3 px-2 py-7 text-center text-[13px] text-[#5C626E]">
               {p.review && !term ? "没有待复核的场景" : "没有匹配的场景"}
               <Button
                 size="sm"
@@ -615,7 +648,7 @@ export function ScenariosView(p: {
               key={path}
               type="button"
               onClick={() => p.onOpenPage(path)}
-              className="cursor-pointer rounded-lg bg-amber-50 p-3 text-left text-xs break-all text-amber-800"
+              className="cursor-pointer rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] p-3 text-left text-xs break-all text-[#9A4A00]"
             >
               场景格式有误，打开文档检查
               <br />
@@ -625,7 +658,7 @@ export function ScenariosView(p: {
         </div>
       </ScrollArea>
       {canWrite && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E1E6EE] px-3 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E6EB] bg-[#FAFBFD] px-3 py-2.5">
           {newDomain}
           <Button
             variant="ghost"
@@ -657,7 +690,7 @@ export function ScenariosView(p: {
     <div
       key={selectedDomain.path}
       className={cn(
-        "min-w-0 flex-1 overflow-y-auto",
+        "min-w-0 flex-1 overflow-y-auto bg-white",
         !p.page && "@max-[780px]/scenes:hidden",
       )}
     >
@@ -665,10 +698,10 @@ export function ScenariosView(p: {
         {back}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-2xl font-semibold wrap-anywhere text-[#142337]">
+            <h2 className="text-2xl font-semibold tracking-[-0.02em] wrap-anywhere text-[#0F0F10]">
               {selectedDomain.title}
             </h2>
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-[13px] text-[#53647A]">
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-[13px] text-[#5C626E]">
               业务域 ·{" "}
               {
                 {
@@ -681,7 +714,7 @@ export function ScenariosView(p: {
               {selectedDomain.owner && <span>{selectedDomain.owner}</span>}
               <button
                 type="button"
-                className="cursor-pointer text-primary hover:underline"
+                className="cursor-pointer text-[#1D63DF] hover:underline"
                 onClick={() => p.onOpenPage(selectedDomain.path)}
               >
                 查看 OKF 文档
@@ -731,12 +764,12 @@ export function ScenariosView(p: {
           ))
         )}
         {selectedDomain.aliases.length > 0 && (
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-[13px] text-[#5C626E]">
             常用叫法　{selectedDomain.aliases.join("、")}
           </p>
         )}
         <section>
-          <h3 className="border-b border-[#DFE5ED] pb-3 text-base font-semibold text-[#192A40]">
+          <h3 className="border-b border-[#ECEEF2] pb-3 text-[15px] font-semibold text-[#0F0F10]">
             所属场景
           </h3>
           {all
@@ -746,21 +779,21 @@ export function ScenariosView(p: {
                 key={item.path}
                 type="button"
                 onClick={() => p.onChange(item.path, "", false)}
-                className="flex w-full cursor-pointer flex-wrap items-center gap-3 border-b border-[#E9EDF3] py-4 text-left text-sm font-medium hover:text-primary"
+                className="flex w-full cursor-pointer flex-wrap items-center gap-3 border-b border-[#ECEEF2] py-3.5 text-left text-sm font-medium text-[#0F0F10] transition-colors hover:bg-[#FAFBFD] hover:text-[#1D63DF]"
               >
-                <I.Route size={16} />
+                <I.Route size={15} className="shrink-0 text-[#1D63DF]" />
                 <span className="min-w-0 flex-1 wrap-anywhere">
                   {item.title}
                 </span>
-                <span className="text-xs font-normal text-[#53647A]">
+                <span className="text-xs font-normal text-[#5C626E]">
                   {item.owner}
                 </span>
                 {state[item.state]}
-                <I.ChevronRight size={14} />
+                <I.ChevronRight size={14} className="text-[#5C626E]" />
               </button>
             ))}
           {!all.some((item) => item.domainPath === selectedDomain.path) && (
-            <div className="py-6 text-sm leading-6 text-[#53647A]">
+            <div className="py-6 text-sm leading-6 text-[#5C626E]">
               该业务域还没有场景。
               {canWrite
                 ? selectedDomain.state === "draft"
@@ -778,7 +811,7 @@ export function ScenariosView(p: {
     <div
       key={active.path}
       className={cn(
-        "min-w-0 flex-1 overflow-y-auto",
+        "min-w-0 flex-1 overflow-y-auto bg-white",
         !p.page && "@max-[780px]/scenes:hidden",
       )}
     >
@@ -786,7 +819,7 @@ export function ScenariosView(p: {
         {back}
         <div>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-2xl font-semibold tracking-[-0.02em] wrap-anywhere text-[#142337] @max-[780px]/scenes:text-xl">
+            <h2 className="text-2xl font-semibold tracking-[-0.02em] wrap-anywhere text-[#0F0F10] @max-[780px]/scenes:text-xl">
               {active.title}
             </h2>
             <div className="flex flex-wrap gap-1.5">
@@ -844,11 +877,11 @@ export function ScenariosView(p: {
               )}
             </div>
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-[#576880]">
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-[#5C626E]">
             {state[active.state]}
             <button
               type="button"
-              className="cursor-pointer wrap-anywhere hover:text-primary hover:underline"
+              className="cursor-pointer wrap-anywhere hover:text-[#1D63DF] hover:underline"
               disabled={!domainMap.has(active.domainPath)}
               onClick={() => p.onChange(active.domainPath, "", false)}
             >
@@ -869,7 +902,7 @@ export function ScenariosView(p: {
             </span>
             <button
               type="button"
-              className="inline-flex cursor-pointer items-center gap-1 text-[#1B5FD6] hover:underline"
+              className="inline-flex cursor-pointer items-center gap-1 text-[#1D63DF] hover:underline"
               onClick={() => p.onOpenPage(active.path)}
             >
               查看 OKF 文档
@@ -879,24 +912,24 @@ export function ScenariosView(p: {
         </div>
 
         {activeProposal?.candidateBranch && (
-          <div className="space-y-2 rounded-lg border border-[#C7DCFF] bg-[#F3F7FF] px-4 py-3 text-xs text-[#1E3A5F]">
+          <div className="space-y-2 rounded-[8px] border border-[#C9DDFE] bg-[#EEF4FF]/65 px-4 py-3 text-xs text-[#0F0F10]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <I.GitBranch size={14} className="shrink-0 text-[#1B5FD6]" />
+                <I.GitBranch size={14} className="shrink-0 text-[#1D63DF]" />
                 <span className="font-semibold">候选分支隔离提案</span>
                 <code
                   title={activeProposal.candidateBranch}
-                  className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]"
+                  className="rounded-[5px] border border-[#C9DDFE] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F0F10]"
                 >
                   {middleTruncate(activeProposal.candidateBranch, 44)}
                 </code>
                 {activeProposal.candidateCommitSha && (
-                  <span className="font-mono tabular-nums text-[#475569]">
+                  <span className="font-mono tabular-nums text-[#474B54]">
                     提交 {activeProposal.candidateCommitSha.slice(0, 8)}
                   </span>
                 )}
                 {activeProposal.candidateBaseSha && (
-                  <span className="font-mono tabular-nums text-[#475569]">
+                  <span className="font-mono tabular-nums text-[#474B54]">
                     基线 {activeProposal.candidateBaseSha.slice(0, 8)}
                   </span>
                 )}
@@ -928,7 +961,7 @@ export function ScenariosView(p: {
               </div>
             </div>
             {activeProposal.rebasedFromSha && (
-              <div className="font-mono text-[11px] tabular-nums text-[#475569]">
+              <div className="font-mono text-[11px] tabular-nums text-[#474B54]">
                 已从基线 {activeProposal.rebasedFromSha.slice(0, 8)}{" "}
                 变基到最新主干
               </div>
@@ -939,7 +972,7 @@ export function ScenariosView(p: {
         {active.state === "review" && (
           <div
             role="status"
-            className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] leading-relaxed text-amber-900"
+            className="flex items-start gap-2 rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] px-4 py-3 text-[13px] leading-relaxed text-[#9A4A00]"
           >
             <I.AlertCircle size={16} className="mt-0.5 shrink-0" />
             <div>
@@ -957,7 +990,7 @@ export function ScenariosView(p: {
           (!loaded ? (
             <PageState title="文档版本已变化" retry={refresh} />
           ) : (
-            <div className="min-w-0 text-sm leading-7 text-[#394C62]">
+            <div className="min-w-0 text-sm leading-7 text-[#0F0F10]">
               <MarkdownView
                 markdown={scenarioBody(stripFrontmatter(current.markdown))}
                 currentPath={active.path}
@@ -966,7 +999,7 @@ export function ScenariosView(p: {
                 onNavigateWiki={p.onOpenPage}
               />
               {!!active.aliases.length && (
-                <p className="mt-2 text-[13px] wrap-anywhere text-[#5A6B82]">
+                <p className="mt-2 text-[13px] wrap-anywhere text-[#5C626E]">
                   常用叫法　{active.aliases.join("、")}
                 </p>
               )}
@@ -975,7 +1008,7 @@ export function ScenariosView(p: {
         )}
         {active.domainState !== "current" &&
           active.domainState !== "pending" && (
-            <div className="flex flex-wrap items-center gap-2 text-[13px] text-amber-800">
+            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#9A4A00]">
               业务域 · {status[active.domainState]}
               {domainMap.has(active.domainPath) && (
                 <Button
@@ -1000,7 +1033,7 @@ export function ScenariosView(p: {
             </div>
           )}
         {!!active.questions.length && (
-          <div className="rounded-lg bg-amber-50 px-4 py-3 text-[13px] leading-relaxed text-amber-950">
+          <div className="rounded-[8px] border border-[#FCD99B] bg-[#FFF7E6] px-4 py-3 text-[13px] leading-relaxed text-[#9A4A00]">
             <h3 className="mb-1 font-medium">待确认问题 · 暂不能发布</h3>
             {active.questions.map((q, i) => (
               <p key={i} className="wrap-anywhere">
@@ -1012,29 +1045,29 @@ export function ScenariosView(p: {
 
         {!!active.controls?.length && (
           <section className="space-y-2.5">
-            <h3 className="text-base font-semibold text-[#192A40]">
+            <h3 className="text-[15px] font-semibold text-[#0F0F10]">
               运行时开关与环境控制
             </h3>
             <div className="grid gap-2.5 sm:grid-cols-2">
               {active.controls.map((ctrl) => (
                 <div
                   key={ctrl.id}
-                  className="space-y-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs"
+                  className="space-y-1.5 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] p-3 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant="accent">
                       {controlKindLabel[ctrl.kind]}
                     </Badge>
-                    <code className="font-mono font-semibold text-[#1E293B]">
+                    <code className="font-mono font-semibold text-[#0F0F10]">
                       {ctrl.key}
                     </code>
                     {ctrl.defaultValue !== undefined && (
-                      <span className="ml-auto font-mono text-muted-foreground">
+                      <span className="ml-auto font-mono text-[#5C626E]">
                         默认: {ctrl.defaultValue}
                       </span>
                     )}
                   </div>
-                  <p className="text-[13px] text-[#334155] wrap-anywhere">
+                  <p className="text-[13px] text-[#474B54] wrap-anywhere">
                     {ctrl.condition}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1044,7 +1077,7 @@ export function ScenariosView(p: {
                       </Badge>
                     ))}
                     {ctrl.resource && (
-                      <span className="font-mono text-[11px] text-muted-foreground wrap-anywhere">
+                      <span className="font-mono text-[11px] text-[#5C626E] wrap-anywhere">
                         {ctrl.resource}
                       </span>
                     )}
@@ -1058,26 +1091,26 @@ export function ScenariosView(p: {
         <section>
           {(() => {
             const selectedChainCard = selectedChain && (
-              <div className="mb-3 space-y-2 rounded-lg border border-[#D8E5F8] bg-[#F6F9FE] p-3 text-xs">
+              <div className="mb-3 space-y-2 rounded-[8px] border border-[#C9DDFE] bg-[#EEF4FF]/55 p-3.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="accent">
                     {chainKindLabel[selectedChain.kind]}
                   </Badge>
-                  <span className="font-semibold text-[#162942]">
+                  <span className="font-semibold text-[#0F0F10]">
                     {selectedChain.name}
                   </span>
-                  <code className="rounded bg-white px-1.5 py-0.5 text-[11px] text-[#334155]">
+                  <code className="rounded-[5px] border border-[#E4E6EB] bg-white px-1.5 py-0.5 text-[11px] text-[#474B54]">
                     入口: {selectedChain.entry}
                   </code>
                 </div>
                 {selectedChain.condition && (
-                  <p className="text-[13px] text-[#334155]">
+                  <p className="text-[13px] text-[#474B54]">
                     触发条件：{selectedChain.condition}
                   </p>
                 )}
                 {!!selectedChain.controlIds?.length && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-muted-foreground">受控开关：</span>
+                    <span className="text-[#5C626E]">受控开关：</span>
                     {selectedChain.controlIds.map((cid) => {
                       const ctrl = controlsById.get(cid);
                       return (
@@ -1089,8 +1122,8 @@ export function ScenariosView(p: {
                   </div>
                 )}
                 {!!selectedChain.branches?.length && (
-                  <div className="space-y-1 border-t border-[#DCE6F5] pt-2">
-                    <span className="font-medium text-[#334155]">
+                  <div className="space-y-1 border-t border-[#C9DDFE] pt-2">
+                    <span className="font-medium text-[#0F0F10]">
                       分支跳转：
                     </span>
                     {selectedChain.branches.map((br, bi) => {
@@ -1100,13 +1133,13 @@ export function ScenariosView(p: {
                       return (
                         <div
                           key={bi}
-                          className="flex flex-wrap items-center gap-1.5 text-[#394B60]"
+                          className="flex flex-wrap items-center gap-1.5 text-[#474B54]"
                         >
                           <span>当「{br.condition}」→</span>
                           {targetExists ? (
                             <button
                               type="button"
-                              className="cursor-pointer font-medium text-primary hover:underline"
+                              className="cursor-pointer font-medium text-[#1D63DF] hover:underline"
                               onClick={() =>
                                 setChainFilter({
                                   scenario: active.path,
@@ -1122,7 +1155,7 @@ export function ScenariosView(p: {
                             <code>{br.targetChainId}</code>
                           )}
                           {br.rationale && (
-                            <span className="text-muted-foreground">
+                            <span className="text-[#5C626E]">
                               （{br.rationale}）
                             </span>
                           )}
@@ -1135,7 +1168,7 @@ export function ScenariosView(p: {
             );
 
             const stepsList = (
-              <ol className="border-t border-[#DFE5ED]">
+              <ol className="border-t border-[#ECEEF2]">
                 {displayedSteps.map((s, i) => {
                   const warning =
                     s.state !== "current" && s.state !== "pending";
@@ -1144,26 +1177,28 @@ export function ScenariosView(p: {
                   return (
                     <li
                       key={i}
-                      className="flex items-start gap-3 border-b border-[#E9EDF3] py-4"
+                      className="flex items-start gap-3 border-b border-[#ECEEF2] py-4"
                     >
-                      <span className="grid size-6 shrink-0 place-items-center rounded-full bg-[#EFF3F8] text-xs font-semibold tabular-nums text-[#415675]">
+                      <span className="grid size-6 shrink-0 place-items-center rounded-full border border-[#C9DDFE] bg-[#EEF4FF] text-xs font-semibold tabular-nums text-[#1D63DF]">
                         {i + 1}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                          <h4 className="text-[15px] leading-6 font-medium wrap-anywhere text-[#22344A]">
+                          <h4 className="text-[14.5px] leading-6 font-medium wrap-anywhere text-[#0F0F10]">
                             {s.action}
                           </h4>
                           <span
                             className={cn(
                               "inline-flex items-center gap-1 text-xs",
                               warning
-                                ? "font-medium text-amber-800"
-                                : "text-[#617187]",
+                                ? "font-medium text-[#9A4A00]"
+                                : s.state === "current"
+                                  ? "font-medium text-[#007A33]"
+                                  : "text-[#5C626E]",
                             )}
                           >
                             {s.state === "current" ? (
-                              <I.Check size={13} className="text-emerald-700" />
+                              <I.Check size={13} className="text-[#007A33]" />
                             ) : warning ? (
                               <I.AlertCircle size={13} />
                             ) : null}
@@ -1174,7 +1209,7 @@ export function ScenariosView(p: {
                           {!isCrossKb && s.title ? (
                             <button
                               type="button"
-                              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-[#1B5FD6] hover:underline"
+                              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-[#1D63DF] hover:underline"
                               onClick={() =>
                                 s.refKind === "scenario"
                                   ? p.onChange(s.page, "", false)
@@ -1197,7 +1232,7 @@ export function ScenariosView(p: {
                             <button
                               type="button"
                               title={`${stepKbId}/${s.page}`}
-                              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-[#1B5FD6] hover:underline"
+                              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[13px] break-all text-[#1D63DF] hover:underline"
                               onClick={() =>
                                 s.refKind === "scenario"
                                   ? openExternalScenario(stepKbId, s.page)
@@ -1225,7 +1260,7 @@ export function ScenariosView(p: {
                               />
                             </button>
                           ) : (
-                            <span className="text-xs break-all text-muted-foreground">
+                            <span className="text-xs break-all text-[#5C626E]">
                               {s.title ? `${s.title} (${s.page})` : s.page}
                             </span>
                           )}
@@ -1254,7 +1289,7 @@ export function ScenariosView(p: {
                           s.direction ||
                           isCrossKb ||
                           (!selectedChain && s.chainId)) && (
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs leading-5 wrap-anywhere text-[#53647A]">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs leading-5 wrap-anywhere text-[#5C626E]">
                             {s.refKind && s.refKind !== "page" && (
                               <Badge variant="accent">
                                 {stepRefKindLabel[s.refKind]}
@@ -1289,7 +1324,7 @@ export function ScenariosView(p: {
               return (
                 <>
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-base font-semibold text-[#192A40]">
+                    <h3 className="text-[15px] font-semibold text-[#0F0F10]">
                       核验步骤
                     </h3>
                   </div>
@@ -1307,12 +1342,12 @@ export function ScenariosView(p: {
                 }}
               >
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-base font-semibold text-[#192A40]">
+                  <h3 className="text-[15px] font-semibold text-[#0F0F10]">
                     链路与核验步骤
                   </h3>
                   <TabsList
                     aria-label="选择业务链路"
-                    className="flex-wrap border-[#E2E8F0] bg-[#F8FAFC]"
+                    className="flex-wrap border-[#E4E6EB] bg-[#F7F8FA]"
                   >
                     <TabsTab value="__all__" className="tabular-nums">
                       全部步骤 ({active.steps.length})
@@ -1321,10 +1356,10 @@ export function ScenariosView(p: {
                       <TabsTab
                         key={ch.id}
                         value={ch.id}
-                        className="gap-1 data-selected:text-[#1B5FD6]"
+                        className="gap-1 data-selected:text-[#1D63DF]"
                       >
                         {ch.name}
-                        <span className="text-[11px] tabular-nums opacity-75">
+                        <span className="text-[11px] tabular-nums opacity-80">
                           ({ch.steps.length})
                         </span>
                       </TabsTab>
@@ -1351,10 +1386,10 @@ export function ScenariosView(p: {
 
         {!!active.sharedDependencies?.length && (
           <section className="space-y-2">
-            <h3 className="border-b border-[#DFE5ED] pb-2.5 text-base font-semibold text-[#192A40]">
+            <h3 className="border-b border-[#ECEEF2] pb-2.5 text-[15px] font-semibold text-[#0F0F10]">
               跨场景与共享能力依赖
             </h3>
-            <div className="divide-y divide-[#E9EDF3]">
+            <div className="divide-y divide-[#ECEEF2]">
               {active.sharedDependencies.map((dep) => {
                 const depKbId = dep.kbId;
                 const isCrossKb = !!depKbId && depKbId !== kb.id;
@@ -1371,7 +1406,7 @@ export function ScenariosView(p: {
                         {!isCrossKb ? (
                           <button
                             type="button"
-                            className="cursor-pointer font-medium text-[#1B5FD6] hover:underline"
+                            className="cursor-pointer font-medium text-[#1D63DF] hover:underline"
                             onClick={() =>
                               dep.kind === "scenario"
                                 ? p.onChange(dep.page, "", false)
@@ -1384,7 +1419,7 @@ export function ScenariosView(p: {
                           <button
                             type="button"
                             title={`${depKbId}/${dep.page}`}
-                            className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#1B5FD6] hover:underline"
+                            className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#1D63DF] hover:underline"
                             onClick={() =>
                               dep.kind === "scenario"
                                 ? openExternalScenario(depKbId, dep.page)
@@ -1399,7 +1434,7 @@ export function ScenariosView(p: {
                             />
                           </button>
                         ) : (
-                          <span className="font-medium text-[#22344A]">
+                          <span className="font-medium text-[#0F0F10]">
                             {dep.title ?? dep.page}
                           </span>
                         )}
@@ -1412,7 +1447,7 @@ export function ScenariosView(p: {
                           <Badge variant="outline">链路: {dep.chainId}</Badge>
                         )}
                       </div>
-                      <p className="text-xs text-[#53647A] wrap-anywhere">
+                      <p className="text-xs text-[#5C626E] wrap-anywhere">
                         {dep.role} ·{" "}
                         <span className="font-mono">{dep.page}</span>
                       </p>
@@ -1429,10 +1464,10 @@ export function ScenariosView(p: {
 
         {!!active.claimBindings?.length && (
           <section className="space-y-2">
-            <h3 className="border-b border-[#DFE5ED] pb-2.5 text-base font-semibold text-[#192A40]">
+            <h3 className="border-b border-[#ECEEF2] pb-2.5 text-[15px] font-semibold text-[#0F0F10]">
               逐断言依据绑定
             </h3>
-            <div className="divide-y divide-[#E9EDF3]">
+            <div className="divide-y divide-[#ECEEF2]">
               {active.claimBindings.map((binding) => {
                 const readable = active.evidence.some(
                   (ev) =>
@@ -1445,14 +1480,14 @@ export function ScenariosView(p: {
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs text-muted-foreground">
+                        <span className="font-mono text-xs text-[#5C626E]">
                           {binding.id}
                         </span>
-                        <span className="font-medium text-[#22344A] wrap-anywhere">
+                        <span className="font-medium text-[#0F0F10] wrap-anywhere">
                           {binding.statement}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground wrap-anywhere">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#5C626E] wrap-anywhere">
                         <code className="font-mono">{binding.resource}</code>
                         {binding.chainId && (
                           <Badge variant="outline">
@@ -1469,7 +1504,7 @@ export function ScenariosView(p: {
                         )}
                         {binding.currentRevision &&
                           binding.currentRevision !== binding.revision && (
-                            <span className="font-mono text-amber-800">
+                            <span className="font-mono text-[#9A4A00]">
                               → 当前 {binding.currentRevision.slice(0, 10)}
                             </span>
                           )}
@@ -1503,19 +1538,19 @@ export function ScenariosView(p: {
 
         {!!active.repoBaselines?.length && (
           <section className="space-y-2">
-            <h3 className="border-b border-[#DFE5ED] pb-2.5 text-base font-semibold text-[#192A40]">
+            <h3 className="border-b border-[#ECEEF2] pb-2.5 text-[15px] font-semibold text-[#0F0F10]">
               多仓库基线快照
             </h3>
             <div className="grid gap-2 sm:grid-cols-2">
               {active.repoBaselines.map((baseline, idx) => (
                 <div
                   key={idx}
-                  className="space-y-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 text-xs"
+                  className="space-y-1 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3 py-2.5 text-xs"
                 >
-                  <div className="font-mono font-semibold text-[#1E293B] wrap-anywhere">
+                  <div className="font-mono font-semibold text-[#0F0F10] wrap-anywhere">
                     {baseline.repository}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#53647A]">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#5C626E]">
                     {baseline.branch && <span>分支: {baseline.branch}</span>}
                     <span>Commit: {baseline.commitSha.slice(0, 12)}</span>
                     {baseline.environment && (
@@ -1533,19 +1568,19 @@ export function ScenariosView(p: {
 
         {!!active.evidence.length && (
           <section>
-            <h3 className="border-b border-[#DFE5ED] pb-3 text-base font-semibold text-[#192A40]">
+            <h3 className="border-b border-[#ECEEF2] pb-3 text-[15px] font-semibold text-[#0F0F10]">
               原始依据
             </h3>
             {active.evidence.map((entry, i) => (
               <div
                 key={i}
-                className="flex flex-wrap items-center gap-2 border-b border-[#E9EDF3] py-3 text-[13px]"
+                className="flex flex-wrap items-center gap-2 border-b border-[#ECEEF2] py-3 text-[13px]"
               >
                 <div className="min-w-0 flex-1 basis-48">
-                  <div className="font-medium wrap-anywhere text-[#22344A]">
+                  <div className="font-medium wrap-anywhere text-[#0F0F10]">
                     {entry.title ?? entry.resource}
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs wrap-anywhere text-muted-foreground">
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs wrap-anywhere text-[#5C626E]">
                     <span>{evidenceOrigin(entry.resource)}</span>
                     {entry.title && <span>{entry.resource}</span>}
                     {entry.state === "changed" && (
@@ -1570,8 +1605,8 @@ export function ScenariosView(p: {
                   className={cn(
                     "text-xs",
                     ["changed", "missing", "unlinked"].includes(entry.state)
-                      ? "text-amber-800"
-                      : "text-[#53647A]",
+                      ? "font-medium text-[#9A4A00]"
+                      : "text-[#5C626E]",
                   )}
                 >
                   {sourceLabels[entry.state]}
@@ -1592,7 +1627,7 @@ export function ScenariosView(p: {
           </section>
         )}
         {active.evidence.some((entry) => entry.state === "unlinked") && (
-          <p className="text-[13px] leading-6 text-amber-800">
+          <p className="text-[13px] leading-6 text-[#9A4A00]">
             有来源尚未接入，当前只能核对文档版本。严格核验检索会排除这些场景。
             {canWrite && (
               <Button size="xs" variant="link" onClick={() => p.onView("sync")}>

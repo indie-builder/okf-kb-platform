@@ -30,7 +30,7 @@ export const ScrollBar = ({
     )}
     {...props}
   >
-    <UiScrollAreaThumb className="relative rounded-full bg-border data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full data-dragging:bg-muted-foreground/60" />
+    <UiScrollAreaThumb className="relative rounded-full bg-[#D0D4DC] data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full data-dragging:bg-[#8C93A1]" />
   </UiScrollAreaScrollbar>
 );
 

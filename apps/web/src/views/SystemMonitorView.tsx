@@ -118,7 +118,7 @@ function ProbeResultCell({
         {loading ? (
           <Skeleton className="h-4 w-14" />
         ) : (
-          <span className="font-mono text-[12px] tabular-nums text-[#6B7280]">
+          <span className="font-mono text-[12px] tabular-nums text-[#5C626E]">
             {probe?.latencyMs !== undefined
               ? `${Math.round(probe.latencyMs)} ms`
               : fallbackText}
@@ -285,7 +285,7 @@ export function SystemMonitorView({
         {healthError && (
           <div
             role="alert"
-            className="rounded-xl border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]"
+            className="rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-4 py-3 text-[13px] text-[#B42318]"
           >
             服务端探针异常：{healthError}
           </div>
@@ -296,7 +296,7 @@ export function SystemMonitorView({
           description="检测服务、数据库和文档处理依赖的可用性。"
           actions={
             lastCheckedAt ? (
-              <span className="font-mono text-xs tabular-nums text-[#657286]">
+              <span className="font-mono text-xs tabular-nums text-[#5C626E]">
                 上次检测：{formatRelativeTime(lastCheckedAt)}
               </span>
             ) : undefined
@@ -314,7 +314,7 @@ export function SystemMonitorView({
                 </>
               ) : (
                 <>
-                  <code className="font-mono text-[12px] text-[#6B7280]">
+                  <code className="font-mono text-[12px] text-[#5C626E]">
                     v{health?.version ?? "0.1.0"}
                   </code>
                   <Badge
@@ -432,7 +432,7 @@ export function SystemMonitorView({
             >
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {status && (
-                  <span className="text-[12px] text-[#6B7280]">
+                  <span className="text-[12px] text-[#5C626E]">
                     {status.authRequired ? "强制鉴权已开启" : "免登模式"}
                   </span>
                 )}
@@ -500,7 +500,7 @@ export function SystemMonitorView({
                 onOpenChange={setAdvancedAuthOpen}
                 className="border-0 bg-transparent"
               >
-                <CollapsibleTrigger className="justify-between rounded-[8px] px-0 py-1.5 text-[12.5px] font-medium text-[#0F0F10] hover:bg-transparent hover:text-[#1B5FD6]">
+                <CollapsibleTrigger className="justify-between rounded-[6px] px-0 py-1.5 text-[12.5px] font-medium text-[#0F0F10] hover:bg-transparent hover:text-[#1D63DF]">
                   <span>
                     手动 API 密钥覆盖
                     {hasApiKeyOverride ? "（已启用）" : "（未启用）"}
@@ -529,7 +529,7 @@ export function SystemMonitorView({
                       type="button"
                       variant="ghost"
                       size="icon-sm"
-                      className="-mr-1 size-6 text-[#6B7280] hover:text-[#0F0F10]"
+                      className="-mr-1 size-6 text-[#5C626E] hover:text-[#0F0F10]"
                       aria-label={apiKeyVisible ? "隐藏密钥" : "显示密钥"}
                       onClick={() => setApiKeyVisible((prev) => !prev)}
                     >
@@ -540,7 +540,7 @@ export function SystemMonitorView({
                       )}
                     </Button>
                   </InputGroup>
-                  <div className="flex items-center justify-between gap-2 text-xs text-[#6B7280]">
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#5C626E]">
                     <span>
                       填入后会附加 Authorization Bearer
                       请求头并覆盖当前会话，点击上方「保存连接配置」生效。
@@ -550,7 +550,7 @@ export function SystemMonitorView({
                         type="button"
                         variant="ghost"
                         size="xs"
-                        className="h-6 shrink-0 px-2 text-[#1B5FD6]"
+                        className="h-6 shrink-0 px-2 text-[#1D63DF]"
                         onClick={() => setApiKey("")}
                       >
                         清除输入

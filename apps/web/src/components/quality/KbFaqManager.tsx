@@ -112,31 +112,34 @@ export function KbFaqManager(p: KbFaqManagerProps) {
         Q.pageLink(
           src.split("/").at(-1)?.replace(/\.md$/iu, "") || src,
           () => p.onNavigateWiki?.(src),
-          "font-mono text-xs font-normal text-blue-600 hover:underline",
+          "font-mono text-xs font-normal text-[#1D63DF] hover:underline",
         )
       ) : (
-        <span className="truncate font-mono text-xs text-slate-500">{src}</span>
+        <span className="truncate font-mono text-xs text-[#5C626E]">{src}</span>
       ));
     return (
       <div key={faq.id} className={Q.CLS.row}>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`text-sm font-semibold wrap-anywhere ${faq.enabled ? "text-slate-900" : "text-slate-500"}`}
+              className={`text-sm font-semibold wrap-anywhere ${faq.enabled ? "text-[#0F0F10]" : "text-[#5C626E]"}`}
             >
               {faq.question}
             </span>
-            {!faq.enabled && Q.dot("bg-slate-300", "已停用", "text-slate-400")}
+            {!faq.enabled && Q.dot("bg-[#8C93A1]", "已停用", "text-[#5C626E]")}
           </div>
-          <p className="line-clamp-2 text-[13px] leading-5 wrap-anywhere text-slate-600">
+          <p className="line-clamp-2 text-[13px] leading-5 wrap-anywhere text-[#474B54]">
             {faq.answer}
           </p>
           {Q.meta([
-            faq.similarQuestions.length > 0 &&
-              `${faq.similarQuestions.length} 条相似问`,
+            faq.similarQuestions.length > 0 && (
+              <span className="tabular-nums">
+                {faq.similarQuestions.length} 条相似问
+              </span>
+            ),
             <span className={Q.CLS.mono}>命中 {faq.hitCount} 次</span>,
             srcEl,
-            <span className={`${Q.CLS.mono} text-slate-400`}>
+            <span className={`${Q.CLS.mono} text-[#666B76]`}>
               {formatRelativeTime(faq.updatedAt)}
             </span>,
           ])}
@@ -169,7 +172,7 @@ export function KbFaqManager(p: KbFaqManagerProps) {
     <Button
       variant="outline"
       size="sm"
-      className="h-7 bg-white text-xs"
+      className="h-8 bg-white text-xs"
       onClick={() => setEditor("new")}
     >
       <Plus size={13} />
@@ -188,7 +191,7 @@ export function KbFaqManager(p: KbFaqManagerProps) {
     <>
       {queue.toolbar(null, createBtn, queue.refresh)}
       {queue.state || (
-        <div className="divide-y divide-slate-200">
+        <div className="divide-y divide-[#ECEEF2]">
           {queue.data?.items.map(renderItem)}
         </div>
       )}

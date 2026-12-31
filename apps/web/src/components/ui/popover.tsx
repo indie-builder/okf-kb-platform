@@ -26,7 +26,7 @@ export const PopoverContent = ({
   <UiPopoverContent
     sideOffset={sideOffset}
     className={cn(
-      "z-50 flex w-[364px] flex-col gap-3 rounded-[12px] border border-[#E5E7EB] bg-white p-4 text-[#0F0F10] shadow-[0_12px_32px_-6px_rgba(15,15,16,0.16)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
+      "z-50 flex w-[364px] flex-col gap-3 rounded-[10px] bg-white p-4 text-[#0F0F10] shadow-[0_0_0_1px_rgba(15,15,16,0.07),0_16px_36px_-8px_rgba(15,15,16,0.16)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
       className,
     )}
     {...props}
@@ -39,7 +39,7 @@ export const PopoverTitle = ({
 }: P<typeof UiPopoverTitle>) => (
   <UiPopoverTitle
     className={cn(
-      "m-0 inline-flex items-center gap-1.5 text-[13px] font-semibold text-foreground",
+      "m-0 inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#0F0F10]",
       className,
     )}
     {...props}
@@ -51,7 +51,7 @@ export const PopoverDescription = ({
   ...props
 }: P<typeof UiPopoverDescription>) => (
   <UiPopoverDescription
-    className={cn("m-0 text-xs text-muted-foreground", className)}
+    className={cn("m-0 text-xs text-[#5C626E]", className)}
     {...props}
   />
 );

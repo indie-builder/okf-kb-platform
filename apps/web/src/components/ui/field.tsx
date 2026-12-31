@@ -19,7 +19,7 @@ export const Field = ({ className, ...props }: P<typeof UiField>) => (
 export const FieldLabel = ({ className, ...props }: P<typeof UiFieldLabel>) => (
   <UiFieldLabel
     className={cn(
-      "text-[13px] font-medium text-[#344156] leading-snug",
+      "text-[13px] font-medium text-[#0F0F10] leading-snug",
       className,
     )}
     {...props}
@@ -31,14 +31,14 @@ export const FieldDescription = ({
   ...props
 }: P<typeof UiFieldDescription>) => (
   <UiFieldDescription
-    className={cn("m-0 text-xs text-muted-foreground", className)}
+    className={cn("m-0 text-xs text-[#5C626E]", className)}
     {...props}
   />
 );
 
 export const FieldError = ({ className, ...props }: P<typeof UiFieldError>) => (
   <UiFieldError
-    className={cn("m-0 text-xs font-medium text-destructive", className)}
+    className={cn("m-0 text-xs font-medium text-[#B42318]", className)}
     {...props}
   />
 );

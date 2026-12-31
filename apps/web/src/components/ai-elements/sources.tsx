@@ -16,7 +16,7 @@ export const Sources = ({
   className?: string;
 }) => (
   <Collapsible
-    className={cn("not-prose mb-4 text-primary text-xs", className)}
+    className={cn("not-prose mb-4 text-xs text-[#1D63DF]", className)}
     {...props}
   />
 );
@@ -31,7 +31,10 @@ export const SourcesTrigger = ({
   count: number;
 }) => (
   <CollapsibleTrigger
-    className={cn("flex items-center gap-2", className)}
+    className={cn(
+      "flex items-center gap-2 text-[#474B54] transition-colors hover:text-[#0F0F10]",
+      className,
+    )}
     {...props}
   >
     {children ?? (
@@ -51,7 +54,7 @@ export const SourcesContent = ({
 }) => (
   <CollapsibleContent
     className={cn(
-      "mt-3 flex w-fit flex-col gap-2 data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 outline-none data-[closed]:animate-out data-[open]:animate-in",
+      "mt-3 flex w-fit flex-col gap-2 outline-none transition-[opacity,transform,translate] duration-[160ms] ease-[var(--ease-out)] data-starting-style:-translate-y-1 data-starting-style:opacity-0 data-ending-style:-translate-y-1 data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
       className,
     )}
     {...props}
@@ -62,10 +65,14 @@ export const Source = ({
   href,
   title,
   children,
+  className,
   ...props
 }: ComponentProps<"a">) => (
   <a
-    className="flex items-center gap-2"
+    className={cn(
+      "flex items-center gap-2 text-[#1D63DF] hover:text-[#174EB5]",
+      className,
+    )}
     href={href}
     rel="noreferrer"
     target="_blank"

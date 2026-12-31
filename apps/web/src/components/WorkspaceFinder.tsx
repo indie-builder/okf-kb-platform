@@ -11,7 +11,6 @@ import { useState } from "react";
 import * as C from "@/components/ui/command";
 import * as D from "@/components/ui/dialog";
 import type { AppRoute } from "@/lib/router";
-import { cn } from "@/lib/utils";
 import { matchesKb, useWorkspaceSearch } from "@/lib/workspace-search";
 import type { ApiConfig, KnowledgeBase, Workspace } from "@/types";
 import { highlight } from "@/utils/search-text";
@@ -56,7 +55,7 @@ export function WorkspaceFinder({
             onClose();
           }
         }}
-        className="top-[min(14dvh,132px)] max-h-[78dvh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-xl p-0 max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0"
+        className="top-[min(14dvh,132px)] max-h-[78dvh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-[12px] border border-[#E4E6EB] bg-white p-0 shadow-[0_16px_40px_-12px_rgba(15,15,16,0.14)] max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0"
       >
         <D.DialogTitle className="sr-only">快速查找</D.DialogTitle>
         <D.DialogDescription className="sr-only">
@@ -70,7 +69,7 @@ export function WorkspaceFinder({
           }}
           filter={false}
           status={status}
-          className="h-auto min-h-0 [&_[data-slot=command-input-wrapper]]:h-14 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]]:gap-3 [&_[data-slot=command-input-wrapper]]:px-4 [&_[data-slot=command-input-wrapper]]:pr-14"
+          className="h-auto min-h-0 rounded-none bg-white [&_[data-slot=command-input-wrapper]]:h-13 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]]:gap-3 [&_[data-slot=command-input-wrapper]]:border-[#ECEEF2] [&_[data-slot=command-input-wrapper]]:px-4 [&_[data-slot=command-input-wrapper]]:pr-14"
         >
           <C.CommandInput
             autoFocus
@@ -79,12 +78,12 @@ export function WorkspaceFinder({
             className="min-w-0 text-[15px]"
           />
           <D.DialogClose
-            className="absolute top-3 right-3 flex size-8 items-center justify-center rounded-lg text-[#59667A] hover:bg-muted"
+            className="absolute top-2.5 right-3 flex size-8 cursor-pointer items-center justify-center rounded-[6px] text-[#5C626E] transition-colors hover:bg-[#EFEFF3] hover:text-[#0F0F10]"
             aria-label="关闭快速查找"
           >
-            <X size={17} aria-hidden />
+            <X size={16} aria-hidden />
           </D.DialogClose>
-          <C.CommandList className="min-h-0 max-h-[min(58dvh,480px)] px-1.5 py-1 empty:p-0">
+          <C.CommandList className="min-h-0 max-h-[min(58dvh,480px)] px-1.5 py-1.5 empty:p-0 [&_mark]:rounded-[4px] [&_mark]:bg-[#EEF4FF] [&_mark]:px-0.5 [&_mark]:font-medium [&_mark]:text-[#1D63DF]">
             {matches.length > 0 && (
               <C.CommandGroup heading="知识库">
                 {matches.map((kb) => (
@@ -92,16 +91,16 @@ export function WorkspaceFinder({
                     key={kb.id}
                     value={`kb:${kb.id}`}
                     label={kb.name}
-                    className="cursor-pointer gap-3 rounded-lg px-3 py-2.5"
+                    className="cursor-pointer gap-3 rounded-[7px] px-3 py-2"
                     onSelect={() =>
                       open({ section: "kb", wsId, kbId: kb.id, kbView: "wiki" })
                     }
                   >
                     <BookOpen aria-hidden />
-                    <span className="min-w-0 flex-1 truncate font-medium">
+                    <span className="min-w-0 flex-1 truncate font-medium text-[#0F0F10]">
                       {highlight(kb.name, query)}
                     </span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-xs tabular-nums text-[#5C626E]">
                       {kb.pageCount ? `${kb.pageCount} 篇文档` : "暂无文档"}
                     </span>
                   </C.CommandItem>
@@ -112,7 +111,7 @@ export function WorkspaceFinder({
               <C.CommandItem
                 value="retry"
                 label="文档检索失败，点击重试"
-                className="cursor-pointer p-3 text-[13px]"
+                className="cursor-pointer rounded-[7px] p-3 text-[13px] text-[#B42318]"
                 onSelect={() => retry()}
               >
                 <RefreshCw aria-hidden />
@@ -130,7 +129,7 @@ export function WorkspaceFinder({
                       key={key}
                       value={`hit:${key}`}
                       label={hit.title}
-                      className="cursor-pointer gap-3 rounded-lg px-3 py-2.5"
+                      className="cursor-pointer gap-3 rounded-[7px] px-3 py-2"
                       onSelect={() =>
                         open(
                           faq
@@ -154,10 +153,10 @@ export function WorkspaceFinder({
                     >
                       <Icon aria-hidden />
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate font-medium">
+                        <span className="truncate font-medium text-[#0F0F10]">
                           {highlight(hit.title, query)}
                         </span>
-                        <span className="truncate text-xs text-[#5F6B7B]">
+                        <span className="truncate text-xs text-[#5C626E]">
                           {hit.kbName}{" "}
                           {faq
                             ? " · 常见问题"
@@ -167,7 +166,9 @@ export function WorkspaceFinder({
                         </span>
                       </span>
                       {hit.status === "deprecated" && (
-                        <span className="text-xs text-[#924D0A]">已弃用</span>
+                        <span className="rounded-[4px] border border-[#FCD99B] bg-[#FFF7E6] px-1.5 py-0.5 text-[11px] font-medium text-[#9A4A00]">
+                          已弃用
+                        </span>
                       )}
                     </C.CommandItem>
                   );
@@ -176,7 +177,7 @@ export function WorkspaceFinder({
             )}
             {query && hasResults && (
               <C.CommandItem
-                className="cursor-pointer p-3 text-[13px] text-[#1B5FD6]"
+                className="mt-0.5 cursor-pointer rounded-[7px] bg-[#EEF4FF]/65 px-3 py-2.5 text-[13px] font-medium text-[#1D63DF] data-highlighted:bg-[#EEF4FF] data-highlighted:text-[#1D63DF] [&_svg]:text-[#1D63DF]"
                 value="all"
                 label="在工作区查看全部结果"
                 onSelect={() =>
@@ -191,12 +192,7 @@ export function WorkspaceFinder({
           <C.CommandStatus className="hidden data-loading:block">
             {(state) => (state.loading ? "正在检索文档…" : null)}
           </C.CommandStatus>
-          <C.CommandEmpty
-            className={cn(
-              "px-4 py-8 text-center text-sm data-loading:hidden",
-              query ? "text-[#5F6B7B]" : "text-muted-foreground",
-            )}
-          >
+          <C.CommandEmpty className="px-4 py-8 text-center text-sm text-[#5C626E] data-loading:hidden">
             {(state) =>
               state.loading
                 ? null
@@ -206,10 +202,21 @@ export function WorkspaceFinder({
             }
           </C.CommandEmpty>
         </C.Command>
-        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border bg-[#FAFBFC] px-4 py-2.5 text-xs text-[#59667A]">
+        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-[#ECEEF2] bg-[#FAFBFD] px-4 py-2 text-xs text-[#5C626E]">
           <span className="truncate">范围 · {workspace.name}</span>
-          <span className="flex shrink-0 items-center gap-1 max-[520px]:hidden">
-            <CornerDownLeft size={13} aria-hidden /> 回车打开
+          <span className="flex shrink-0 items-center gap-3 max-[520px]:hidden">
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-[4px] border border-[#E2E5EB] bg-white px-1 font-mono text-[11px] text-[#474B54] shadow-[0_1px_0_#E2E5EB]">
+                <CornerDownLeft size={11} aria-hidden />
+              </kbd>
+              回车打开
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <kbd className="inline-flex h-5 items-center justify-center rounded-[4px] border border-[#E2E5EB] bg-white px-1.5 font-mono text-[10.5px] text-[#474B54] shadow-[0_1px_0_#E2E5EB]">
+                Esc
+              </kbd>
+              关闭
+            </span>
           </span>
         </div>
       </D.DialogContent>

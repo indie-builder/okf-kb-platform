@@ -279,7 +279,7 @@ const TRUST: Partial<Record<T.CitationTrustStatus, TrustT>> = {
 };
 export const trustStatusMeta = (s?: T.CitationTrustStatus) => {
   const [label, variant, dotClass] =
-    (s && TRUST[s]) || (["未核验", "secondary", "bg-[#9CA3AF]"] as TrustT);
+    (s && TRUST[s]) || (["未核验", "secondary", "bg-[#8C93A1]"] as TrustT);
   return { label, variant, dotClass };
 };
 

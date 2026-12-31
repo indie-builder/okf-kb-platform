@@ -2,10 +2,12 @@ import * as L from "lucide-react";
 import {
   type ComponentType,
   lazy,
+  type MouseEvent,
   type ReactNode,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -119,17 +121,19 @@ const ACTIVE_JOBS = new Set<T.CompileJobStatus>([
 ]);
 
 const TRIG =
-  "group cursor-pointer outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-sidebar-hover hover:text-white focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-sidebar-hover data-open:text-white";
+  "group cursor-pointer outline-none transition-[background-color,color,box-shadow] duration-150 hover:bg-sidebar-hover hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-sidebar-hover data-open:text-[#0F0F10]";
 const SUB =
-  "text-[#A8B8CD] transition-colors group-hover:text-white/80 group-data-[open]:text-white/80";
+  "text-[#5C626E] transition-colors group-hover:text-[#0F0F10] group-data-[open]:text-[#0F0F10]";
 const RAIL =
-  "relative size-9 rounded-[10px] text-sidebar-muted hover:bg-sidebar-hover hover:text-white";
+  "relative size-8 rounded-[7px] text-[#5C626E] hover:bg-sidebar-hover hover:text-[#0F0F10]";
 
 type Icon = ComponentType<{
   size?: number;
   className?: string;
   "aria-hidden"?: boolean | "true";
 }>;
+type SidebarPanel =
+  "workspace" | "workspace-admin" | "kb-root" | "kb-ingest" | "kb-governance";
 type NavItem = {
   key: string;
   label: string;
@@ -140,6 +144,7 @@ type NavItem = {
   badge?: ReactNode;
   pending?: number;
   dot?: "blue" | "amber";
+  drillIn?: SidebarPanel;
   compact?: boolean;
   onClick: () => void;
 };
@@ -174,6 +179,12 @@ const INIT_MODAL: Modal = {
 const ico = (I: Icon, size = 14, className?: string) => (
   <I size={size} className={className} aria-hidden="true" />
 );
+const isPlainLeftClick = (event: MouseEvent<HTMLElement>) =>
+  event.button === 0 &&
+  !event.metaKey &&
+  !event.ctrlKey &&
+  !event.shiftKey &&
+  !event.altKey;
 function ScopePicker(p: {
   trigger: ReactNode;
   compact: boolean;
@@ -276,8 +287,8 @@ function ScopePicker(p: {
                           label={cmd.label}
                           keywords={cmd.keywords}
                           className={cn(
-                            "cursor-pointer gap-2 rounded-md px-2.5 py-2 text-[13px] data-highlighted:bg-gray-100 data-highlighted:text-gray-950",
-                            it.active && "font-medium text-blue-700",
+                            "cursor-pointer gap-2 rounded-[6px] px-2.5 py-2 text-[13px] text-[#0F0F10] data-highlighted:bg-[#F2F4F7] data-highlighted:text-[#0F0F10]",
+                            it.active && "font-medium text-[#1D63DF]",
                           )}
                         >
                           {it.lead}
@@ -288,11 +299,11 @@ function ScopePicker(p: {
                             {it.label}
                           </span>
                           {detail && (
-                            <span className="shrink-0 text-xs text-gray-500">
+                            <span className="shrink-0 text-xs text-[#5C626E]">
                               {detail}
                             </span>
                           )}
-                          {it.active && ico(L.Check, 14, "text-blue-600")}
+                          {it.active && ico(L.Check, 14, "text-[#1D63DF]")}
                         </C.CommandItem>
                       );
                     })}
@@ -303,7 +314,7 @@ function ScopePicker(p: {
           </C.CommandList>
         </C.Command>
         {p.onCreate && (
-          <div className="border-t border-gray-200 p-1">
+          <div className="border-t border-[#E4E6EB] p-1">
             <Button
               variant="ghost"
               size="sm"
@@ -356,7 +367,7 @@ const tipBtn = (
   side: "right" | "bottom" = "right",
   key?: string,
   ariaLabel?: string,
-  active?: boolean,
+  navBack?: boolean,
 ) => (
   <Tip.Tooltip key={key}>
     <Tip.TooltipTrigger
@@ -365,7 +376,7 @@ const tipBtn = (
           variant="ghost"
           size="icon"
           aria-label={ariaLabel ?? tip}
-          aria-current={active ? "page" : undefined}
+          data-nav-back={navBack ? "" : undefined}
           className={cls}
           onClick={onClick}
         >
@@ -386,7 +397,7 @@ const fallbackPage = (
   <PageShell>
     <PageHeader icon={icon} title={title} />
     <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-white p-8 text-center">
-      <p className="m-0 text-sm text-[#6B7280]">{msg}</p>
+      <p className="m-0 text-sm text-[#5C626E]">{msg}</p>
       <Button variant="outline" size="sm" onClick={onBack}>
         返回知识库列表
       </Button>
@@ -397,7 +408,11 @@ const fallbackPage = (
 function AppContent(p: {
   config: T.ApiConfig;
   route: R.AppRoute;
-  navigate: (next: R.AppRoute, replace?: boolean) => void;
+  navigate: (
+    next: R.AppRoute,
+    replace?: boolean,
+    onProceed?: () => void,
+  ) => void;
   onSaveConfig: (next: T.ApiConfig) => void;
 }) {
   const { config, route, navigate, onSaveConfig } = p;
@@ -466,6 +481,17 @@ function AppContent(p: {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => lsGet(SB_KEY) === "1");
   const [immersive, setImmersive] = useState(false);
+  const [navBrowseLevel, setNavBrowseLevel] = useState<SidebarPanel | null>(
+    null,
+  );
+  const openMobile = useCallback(() => setSheetOpen(true), []);
+  const closeSheet = useCallback(() => {
+    setSheetOpen(false);
+    setNavBrowseLevel(null);
+  }, []);
+  const desktopPanelRef = useRef<HTMLDivElement | null>(null);
+  const sheetPanelRef = useRef<HTMLDivElement | null>(null);
+  const pendingPanelFocusRef = useRef<"desktop" | "sheet" | null>(null);
   const [modal, setModal] = useState<Modal>(INIT_MODAL);
 
   const authFailed = Boolean(
@@ -482,6 +508,57 @@ function AppContent(p: {
       ? (kbs.find((k) => k.id === route.kbId) ?? null)
       : null;
   const activeKbId = activeKb?.id;
+  const adminActive =
+    route.section === "governance" &&
+    ((route.govView === "members" && hasP("member:manage")) ||
+      (route.govView === "api-keys" && hasP("apikey:manage")) ||
+      (route.govView === "audit" && hasP("audit:read")) ||
+      (route.govView === "settings" &&
+        (hasP("workspace:update") || hasP("workspace:delete"))));
+  const intakeActive =
+    route.section === "kb" &&
+    activeKb !== null &&
+    ((route.kbView === "sync" && canSyncManage) ||
+      route.kbView === "sources" ||
+      (route.kbView === "jobs" && canCompile) ||
+      (route.kbView === "exchange" && (canFb || hasP("kb:update"))));
+  const kbGovActive =
+    route.section === "kb" &&
+    activeKb !== null &&
+    ((route.kbView === "review" && canFb) ||
+      ((route.kbView === "audits" || route.kbView === "evals") &&
+        (canFb || canQual)) ||
+      route.kbView === "ledgers" ||
+      route.kbView === "requests" ||
+      (route.kbView === "feedback" && canFb) ||
+      route.kbView === "faq" ||
+      (route.kbView === "quality" && canQual));
+  const activeSidebarPanel: SidebarPanel =
+    route.section === "kb"
+      ? navBrowseLevel === "kb-root"
+        ? "kb-root"
+        : navBrowseLevel === "kb-ingest"
+          ? "kb-ingest"
+          : navBrowseLevel === "kb-governance"
+            ? "kb-governance"
+            : intakeActive
+              ? "kb-ingest"
+              : kbGovActive
+                ? "kb-governance"
+                : "kb-root"
+      : route.section === "governance" && adminActive
+        ? navBrowseLevel === "workspace"
+          ? "workspace"
+          : "workspace-admin"
+        : navBrowseLevel === "workspace-admin" && canGov
+          ? "workspace-admin"
+          : "workspace";
+  const routeNavKey =
+    route.section === "kb"
+      ? `kb:${route.wsId}:${route.kbId}:${route.kbView}`
+      : route.section === "governance"
+        ? `governance:${route.wsId}:${route.govView}`
+        : `${route.section}:${"wsId" in route ? route.wsId : ""}`;
   useEffect(() => {
     if (!ready || !activeWs) return;
     const onKey = (event: KeyboardEvent) => {
@@ -508,8 +585,21 @@ function AppContent(p: {
   }, [ready, activeWs]);
   useEffect(() => {
     setFinding(false);
-    setSheetOpen(false);
-  }, [route]);
+    closeSheet();
+  }, [routeNavKey, closeSheet]);
+  useLayoutEffect(() => {
+    const target = pendingPanelFocusRef.current;
+    if (!target) return;
+    pendingPanelFocusRef.current = null;
+    const panel =
+      target === "sheet" ? sheetPanelRef.current : desktopPanelRef.current;
+    if (!panel) return;
+    const focusTarget =
+      panel.querySelector<HTMLElement>("[data-nav-back]") ??
+      panel.querySelector<HTMLElement>("a[href], button:not(:disabled)") ??
+      panel;
+    focusTarget.focus();
+  }, [activeSidebarPanel, collapsed]);
   useEffect(() => {
     const title =
       route.section === "kb"
@@ -796,37 +886,42 @@ function AppContent(p: {
   }, [workspaces, wsId, auth.workspaces]);
 
   const refreshBadges = useCallback(() => setBadgeTick((n) => n + 1), []);
-  const openMobile = useCallback(() => setSheetOpen(true), []);
-  const goKbs = (id = wsId, rep = false) => {
-    navigate({ section: "kbs", wsId: id }, rep);
-    setSheetOpen(false);
+  const goKbs = (id = wsId, rep = false, onProceed?: () => void) => {
+    navigate({ section: "kbs", wsId: id }, rep, onProceed);
+    closeSheet();
   };
   const goKb = (
     kbId: string,
     kbView: R.KbSubView,
     extra?: Partial<Extract<R.AppRoute, { section: "kb" }>>,
     rep = false,
+    onProceed?: () => void,
   ) => {
-    navigate({ section: "kb", wsId, kbId, kbView, ...extra }, rep);
-    setSheetOpen(false);
+    const sameKbView =
+      route.section === "kb" &&
+      route.wsId === wsId &&
+      route.kbId === kbId &&
+      route.kbView === kbView;
+    navigate({ section: "kb", wsId, kbId, kbView, ...extra }, rep, onProceed);
+    if (!sameKbView) closeSheet();
   };
   const goJobs = (kbId: string, feedbackId?: string) =>
     goKb(kbId, feedbackId ? "feedback" : "jobs", { feedbackId });
   const goAccess = (id?: string) => {
     if (id) return goKb(id, "integrations");
     navigate({ section: "integrations", wsId });
-    setSheetOpen(false);
+    closeSheet();
   };
-  const goGov = (govView: R.GovernanceSubView) => {
-    navigate({ section: "governance", wsId, govView });
-    setSheetOpen(false);
+  const goGov = (govView: R.GovernanceSubView, onProceed?: () => void) => {
+    navigate({ section: "governance", wsId, govView }, false, onProceed);
+    closeSheet();
   };
   const goSys = () => {
     navigate({ section: "system", wsId });
-    setSheetOpen(false);
+    closeSheet();
   };
   const openModal = (kind: "project" | "kb") => {
-    setSheetOpen(false);
+    closeSheet();
     setModal({ ...INIT_MODAL, kind });
   };
   const openKbModal = () =>
@@ -856,7 +951,7 @@ function AppContent(p: {
 
   const onLogout = async () => {
     await auth.logout();
-    setSheetOpen(false);
+    closeSheet();
     notify("已退出当前账号", "info");
     if (auth.status?.authRequired) navigate({ section: "login" }, true);
   };
@@ -906,7 +1001,7 @@ function AppContent(p: {
 
   if (auth.loading) {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#F5F7FA] text-[13px] text-[#6B7280]">
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[#F7F8FA] text-[13px] text-[#5C626E]">
         {ico(L.Loader2, 20, "animate-spin text-[#3782FF]")}
         <span>正在初始化控制台会话...</span>
         <Toaster />
@@ -916,8 +1011,8 @@ function AppContent(p: {
 
   if (authFailed) {
     return (
-      <div className="flex min-h-full w-full flex-col items-center justify-center bg-[#F5F7FA] px-4 py-10">
-        <div className="w-full max-w-[420px] rounded-[16px] border border-[#E5E7EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
+      <div className="flex min-h-full w-full flex-col items-center justify-center bg-[#F7F8FA] px-4 py-10">
+        <div className="w-full max-w-[420px] rounded-[12px] border border-[#E4E6EB] bg-white p-8 shadow-[0_1px_3px_rgba(15,15,16,0.04)]">
           <div className="mb-5 flex items-center gap-2.5">
             <BrandEmblem size={30} />
             <span className="text-base font-bold tracking-tight text-[#0F0F10]">
@@ -927,19 +1022,19 @@ function AppContent(p: {
           <h1 className="m-0 text-lg font-bold tracking-[-0.02em] text-[#0F0F10]">
             无法连接认证服务
           </h1>
-          <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#6B7280]">
+          <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#5C626E]">
             控制台未能获取服务端认证状态，请确认后端服务已启动并检查网络连接。
           </p>
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2 rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
+            className="mt-4 flex items-start gap-2 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
           >
             {ico(L.AlertCircle, 15, "mt-0.5 shrink-0")}
             <span className="min-w-0 break-words">{auth.error}</span>
           </div>
           <div className="mt-5 flex flex-col gap-2">
             <Button
-              className="h-9 w-full rounded-[10px]"
+              className="h-9 w-full rounded-[7px]"
               disabled={retrying}
               onClick={() => {
                 setRetrying(true);
@@ -952,7 +1047,7 @@ function AppContent(p: {
             {(config.serverUrl.trim() || config.apiKey.trim()) && (
               <Button
                 variant="outline"
-                className="h-9 w-full rounded-[10px]"
+                className="h-9 w-full rounded-[7px]"
                 onClick={() => onSaveConfig({ apiKey: "", serverUrl: "" })}
               >
                 恢复默认同源连接配置
@@ -1012,8 +1107,7 @@ function AppContent(p: {
       : "local@dev");
   const uInit = formatInitials(auth.user?.name, auth.user?.email);
 
-  const mode = route.section === "kb" ? "kb" : "primary";
-  const navKb = (v: R.KbSubView, targetId?: string) => {
+  const navKb = (v: R.KbSubView, targetId?: string, onProceed?: () => void) => {
     if (route.section === "kb")
       goKb(
         route.kbId,
@@ -1073,6 +1167,8 @@ function AppContent(p: {
                                 }
                               : undefined
                             : undefined,
+        false,
+        onProceed,
       );
   };
 
@@ -1081,13 +1177,21 @@ function AppContent(p: {
   const kbI = (
     key: R.KbSubView,
     Icon: Icon,
-    opts?: { label?: string; pending?: number; compact?: boolean },
+    opts?: {
+      label?: string;
+      pending?: number;
+      compact?: boolean;
+      badge?: ReactNode;
+      dot?: "blue" | "amber";
+    },
   ): NavItem => ({
     key,
     label: opts?.label ?? R.KB_VIEW_LABELS[key],
     Icon,
     pending: opts?.pending,
     compact: opts?.compact,
+    badge: opts?.badge,
+    dot: opts?.dot,
     href:
       route.section === "kb"
         ? R.buildAppUrl({ section: "kb", wsId, kbId: route.kbId, kbView: key })
@@ -1107,10 +1211,30 @@ function AppContent(p: {
     active: route.section === "governance" && route.govView === key,
     onClick: () => goGov(key),
   });
+  const intakeBusy = Boolean(kbMeta.activeJobId);
+  const compileBadge = intakeBusy ? (
+    <span className="inline-flex shrink-0 items-center" aria-hidden="true">
+      {ico(L.Loader2, 13, "animate-spin text-[#1D63DF] motion-reduce:hidden")}
+      <span
+        title="编译任务运行中"
+        className="hidden items-center gap-1 rounded-[5px] border border-[#C9DDFE] bg-[#EEF4FF] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[#1D63DF] motion-reduce:inline-flex"
+      >
+        <span
+          className="size-1.5 rounded-full bg-[#256FE8]"
+          aria-hidden="true"
+        />
+        运行中
+      </span>
+    </span>
+  ) : undefined;
   const intakeItems = allowed(
     canSyncManage && kbI("sync", L.Cable),
     kbI("sources", L.Database),
-    canCompile && kbI("jobs", L.Hammer),
+    canCompile &&
+      kbI("jobs", L.Hammer, {
+        badge: compileBadge,
+        dot: intakeBusy ? "blue" : undefined,
+      }),
     (canFb || hasP("kb:update")) && kbI("exchange", L.PackageOpen),
   );
   const kbGovItems = allowed(
@@ -1134,10 +1258,71 @@ function AppContent(p: {
     (hasP("workspace:update") || hasP("workspace:delete")) &&
       govI("settings", "工作区设置", L.Settings),
   );
-  const platform = allowed(
+  const kbGovPending = kbGovItems.reduce(
+    (sum, item) => sum + (item.pending ?? 0),
+    0,
+  );
+  const focusDesktopPanel = () => {
+    pendingPanelFocusRef.current = "desktop";
+    setNavBrowseLevel(null);
+  };
+  const adminLanding: R.GovernanceSubView | undefined = hasP("member:manage")
+    ? "members"
+    : hasP("apikey:manage")
+      ? "api-keys"
+      : hasP("audit:read")
+        ? "audit"
+        : hasP("workspace:update") || hasP("workspace:delete")
+          ? "settings"
+          : undefined;
+  const intakeLanding: R.KbSubView = canSyncManage ? "sync" : "sources";
+  const kbGovLanding: R.KbSubView = canFb ? "review" : "requests";
+  const workspacePrimaryItems = allowed(
+    {
+      key: "kbs",
+      label: "工作台",
+      Icon: L.Library,
+      href: R.buildAppUrl({ section: "kbs", wsId }),
+      active: route.section === "kbs" || route.section === "tasks",
+      pending: wsPendingCount > 0 ? wsPendingCount : undefined,
+      dot: wsPendingCount > 0 ? "amber" : undefined,
+      onClick: () => goKbs(),
+    },
+    {
+      key: "chat",
+      label: "跨库问答",
+      Icon: L.MessageSquareText,
+      href: R.buildAppUrl({ section: "chat", wsId }),
+      active: route.section === "chat",
+      onClick: () => {
+        navigate({ section: "chat", wsId });
+        closeSheet();
+      },
+    },
+  );
+  const workspaceManageItems = allowed(
+    {
+      key: "integrations",
+      label: "MCP 与 CLI",
+      Icon: L.PlugZap,
+      href: R.buildAppUrl({ section: "integrations", wsId }),
+      active: route.section === "integrations",
+      onClick: () => goAccess(),
+    },
+    adminLanding !== undefined && {
+      key: "governance",
+      label: "工作区管理",
+      Icon: L.Users,
+      active: adminActive,
+      drillIn: "workspace-admin",
+      onClick: () => {
+        if (adminActive) focusDesktopPanel();
+        else goGov(adminLanding, focusDesktopPanel);
+      },
+    },
     canSys && {
       key: "system",
-      label: "系统与监控",
+      label: "系统监控",
       Icon: L.Activity,
       href: R.buildAppUrl({ section: "system", wsId }),
       active: route.section === "system",
@@ -1145,44 +1330,18 @@ function AppContent(p: {
     },
     canUsers && {
       key: "users",
-      label: "平台账号",
-      Icon: L.Users,
+      label: "平台用户",
+      Icon: L.UserCog,
       href: R.buildAppUrl({ section: "users", wsId }),
       active: route.section === "users",
-      onClick: () => navigate({ section: "users", wsId }),
+      onClick: () => {
+        navigate({ section: "users", wsId });
+        closeSheet();
+      },
     },
   );
-  const intakeActive =
-    route.section === "kb" &&
-    activeKb !== null &&
-    intakeItems.some((item) => item.active);
-  const kbGovActive =
-    route.section === "kb" &&
-    activeKb !== null &&
-    kbGovItems.some((item) => item.active);
-  const adminActive =
-    route.section === "governance" &&
-    administration.some((item) => item.active);
-  const intakeBusy = Boolean(kbMeta.activeJobId);
-  const kbGovPending = kbGovItems.reduce(
-    (sum, item) => sum + (item.pending ?? 0),
-    0,
-  );
-  const intakeLanding: R.KbSubView = canSyncManage ? "sync" : "sources";
-  const kbGovLanding: R.KbSubView = canFb ? "review" : "requests";
-  const subNavGroup =
-    intakeActive && intakeItems.length > 1
-      ? { label: "接入与编译", items: intakeItems }
-      : kbGovActive && kbGovItems.length > 1
-        ? { label: "治理", items: kbGovItems }
-        : adminActive && administration.length > 1
-          ? { label: "工作区管理", items: administration }
-          : (route.section === "system" || route.section === "users") &&
-              platform.length > 1
-            ? { label: "平台管理", items: platform }
-            : undefined;
   const kbPrimaryItems: NavItem[] =
-    mode === "kb"
+    route.section === "kb"
       ? [
           kbI("scenarios", L.Route, { label: "业务场景" }),
           kbI("wiki", L.BookOpen, { label: "Wiki" }),
@@ -1192,46 +1351,31 @@ function AppContent(p: {
             label: "接入与编译",
             Icon: L.Database,
             active: intakeActive,
-            onClick: () => navKb(intakeLanding),
+            drillIn: "kb-ingest",
             dot: intakeBusy ? "blue" : undefined,
-            badge: intakeBusy ? (
-              <span className="ml-auto inline-flex items-center">
-                {ico(
-                  L.Loader2,
-                  14,
-                  "animate-spin text-[#A4CEFF] motion-reduce:hidden",
-                )}
-                <span
-                  title="编译任务运行中"
-                  className="hidden items-center gap-1 rounded-md bg-[#3782FF]/20 px-1.5 py-0.5 text-[11px] font-medium text-[#A4CEFF] motion-reduce:inline-flex"
-                >
-                  <span
-                    className="size-1.5 rounded-full bg-[#5EA0FF]"
-                    aria-hidden="true"
-                  />
-                  运行中
-                </span>
-              </span>
-            ) : undefined,
+            badge: compileBadge,
+            onClick: () => {
+              if (intakeActive) focusDesktopPanel();
+              else navKb(intakeLanding, undefined, focusDesktopPanel);
+            },
           },
           {
             key: "kbGovernance",
             label: "治理",
             Icon: L.ListChecks,
             active: kbGovActive,
-            onClick: () => navKb(kbGovLanding),
+            drillIn: "kb-governance",
+            pending: kbGovPending > 0 ? kbGovPending : undefined,
             dot: kbGovPending > 0 ? "amber" : undefined,
-            badge:
-              kbGovPending > 0 ? (
-                <span className="ml-auto rounded-md bg-[#F59E0B]/15 px-1.5 py-0.5 text-xs font-medium tabular-nums text-[#FFD17F]">
-                  {kbGovPending}
-                </span>
-              ) : undefined,
+            onClick: () => {
+              if (kbGovActive) focusDesktopPanel();
+              else navKb(kbGovLanding, undefined, focusDesktopPanel);
+            },
           },
         ]
       : [];
   const kbUtilityItems: NavItem[] =
-    mode === "kb"
+    route.section === "kb"
       ? allowed(
           kbI("ask", L.MessageSquareText, { compact: true }),
           kbI("search", L.Search, { compact: true }),
@@ -1239,84 +1383,30 @@ function AppContent(p: {
           hasP("kb:update") && kbI("settings", L.Settings, { compact: true }),
         )
       : [];
+  const panelNavAria = {
+    workspace: "工作区主导航",
+    "workspace-admin": "工作区管理",
+    "kb-root": "知识库导航",
+    "kb-ingest": "接入与编译",
+    "kb-governance": "治理",
+  }[activeSidebarPanel];
+  const panelPrimaryItems =
+    activeSidebarPanel === "workspace"
+      ? workspacePrimaryItems
+      : activeSidebarPanel === "workspace-admin"
+        ? administration
+        : activeSidebarPanel === "kb-root"
+          ? kbPrimaryItems
+          : activeSidebarPanel === "kb-ingest"
+            ? intakeItems
+            : kbGovItems;
+  const panelSecondaryItems =
+    activeSidebarPanel === "workspace"
+      ? workspaceManageItems
+      : activeSidebarPanel === "kb-root"
+        ? kbUtilityItems
+        : [];
   const goTasks = () => navigate({ section: "tasks", wsId });
-  const navGroups: Array<{
-    key: string;
-    label: string;
-    scope?: boolean;
-    items: NavItem[];
-    secondaryItems?: NavItem[];
-  }> = [
-    {
-      key: "workspace",
-      label: "工作区",
-      items: allowed(
-        {
-          key: "kbs",
-          label: "工作台",
-          ariaLabel: mode === "kb" ? "返回工作区知识库列表" : "工作台",
-          Icon: L.Library,
-          active: route.section === "kbs" || route.section === "tasks",
-          dot: wsPendingCount > 0 ? "amber" : undefined,
-          badge:
-            wsPendingCount > 0 ? (
-              <span className="ml-auto rounded-md bg-[#F59E0B]/15 px-1.5 py-0.5 text-xs font-medium tabular-nums text-[#FFD17F]">
-                {wsPendingCount}
-              </span>
-            ) : undefined,
-          onClick: () => goKbs(),
-        },
-        {
-          key: "chat",
-          label: "跨库问答",
-          Icon: L.MessageSquareText,
-          active: route.section === "chat",
-          onClick: () => navigate({ section: "chat", wsId }),
-        },
-      ),
-    },
-    {
-      key: "kb",
-      label: "当前知识库",
-      scope: true,
-      items: kbPrimaryItems,
-      secondaryItems: kbUtilityItems,
-    },
-    {
-      key: "admin",
-      label: "管理",
-      items: allowed(
-        mode === "primary" && {
-          key: "integrations",
-          label: "MCP 与 CLI",
-          Icon: L.PlugZap,
-          active: route.section === "integrations",
-          onClick: () => goAccess(),
-        },
-        administration.length > 0 && {
-          key: "governance",
-          label: "工作区管理",
-          Icon: L.Users,
-          active: adminActive,
-          onClick: administration[0]!.onClick,
-        },
-        canSys && {
-          key: "system",
-          label: "系统监控",
-          Icon: L.Activity,
-          active: route.section === "system",
-          onClick: goSys,
-        },
-        canUsers && {
-          key: "users",
-          label: "平台用户",
-          Icon: L.UserCog,
-          active: route.section === "users",
-          onClick: () => navigate({ section: "users", wsId }),
-        },
-      ),
-    },
-  ].filter((g) => g.items.length || g.secondaryItems?.length);
   const canAccessKbView =
     route.section === "kb" &&
     (kbPrimaryItems.some((item) => item.active) ||
@@ -1339,7 +1429,6 @@ function AppContent(p: {
         : route.section === "users" || route.section === "governance"
           ? "table"
           : "list";
-  const navAria = mode === "primary" ? "工作区主导航" : "知识库导航";
   const isImmersive =
     immersive &&
     route.section === "kb" &&
@@ -1360,11 +1449,17 @@ function AppContent(p: {
             <P.PopoverTrigger
               aria-label={`切换${isKb ? "知识库" : "工作区"} · ${name}`}
               className={cn(
-                "inline-flex size-9 items-center justify-center rounded-[10px] text-white/85",
+                "inline-flex size-8 items-center justify-center rounded-[7px] text-[#0F0F10]",
                 TRIG,
               )}
             >
-              {isKb ? <LibraryMark mode={m} /> : ico(L.Building2, 17)}
+              {isKb ? (
+                <LibraryMark mode={m} size={24} />
+              ) : (
+                <span className="flex size-7 items-center justify-center rounded-[6px] border border-[#D4E3FF] bg-[#EEF4FF] text-[#1D63DF]">
+                  {ico(L.Building2, 15)}
+                </span>
+              )}
             </P.PopoverTrigger>
           }
         />
@@ -1376,7 +1471,7 @@ function AppContent(p: {
       <P.PopoverTrigger
         aria-label={isKb ? "切换当前知识库" : "切换当前工作区"}
         className={cn(
-          "flex w-full items-center rounded-[8px] text-white",
+          "flex w-full items-center rounded-[7px] text-[#0F0F10]",
           isKb
             ? "h-auto justify-start gap-2.5 px-2 py-1.5 text-left"
             : "h-auto justify-between gap-2.5 px-2 py-1.5 text-left",
@@ -1385,32 +1480,32 @@ function AppContent(p: {
       >
         {isKb ? (
           <>
-            <LibraryMark mode={m} />
+            <LibraryMark mode={m} size={28} />
             <span className="min-w-0 flex-1">
               <span
-                className="block truncate text-sm font-semibold leading-snug text-white"
+                className="block truncate text-[13.5px] font-semibold leading-snug text-[#0F0F10]"
                 title={name}
               >
                 {name}
               </span>
-              <span className="mt-0.5 block truncate text-xs leading-tight text-[#9CACC2] transition-colors group-hover:text-white/75 group-data-[open]:text-white/75">
+              <span className="mt-0.5 block truncate text-xs leading-tight text-[#5C626E] transition-colors group-hover:text-[#0F0F10] group-data-[open]:text-[#0F0F10]">
                 {MODES.find((i) => i.value === m)?.label ?? "混合库"}
               </span>
             </span>
           </>
         ) : (
           <>
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#324966] text-[#C5DCF9]">
-              {ico(L.Building2, 17)}
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-[#D4E3FF] bg-[#EEF4FF] text-[#1D63DF]">
+              {ico(L.Building2, 15)}
             </span>
             <span className="min-w-0 flex-1">
               <span
-                className="block truncate text-sm font-semibold"
+                className="block truncate text-[13.5px] font-semibold leading-snug text-[#0F0F10]"
                 title={name}
               >
                 {name}
               </span>
-              <span className="mt-0.5 block truncate text-xs text-[#A8B8CD]">
+              <span className="mt-0.5 block truncate text-xs leading-tight text-[#5C626E]">
                 工作区{currentRole && " · " + ROLES[currentRole]}
               </span>
             </span>
@@ -1427,7 +1522,7 @@ function AppContent(p: {
           lead: <LibraryMark mode={kb.mode} size={24} />,
           category: MODES.find((m) => m.value === kb.mode)?.label,
           onSelect: () => {
-            setSheetOpen(false);
+            closeSheet();
             if (route.section === "kb" && route.kbId !== kb.id)
               goKb(kb.id, route.kbView);
           },
@@ -1459,32 +1554,34 @@ function AppContent(p: {
       className={
         compact
           ? "flex flex-col items-center gap-1.5 border-t border-sidebar-border pt-2.5"
-          : "flex flex-col gap-1.5 border-t border-sidebar-border px-3 py-3"
+          : "flex flex-col gap-1 border-t border-sidebar-border px-2.5 py-2.5"
       }
     >
       <DM.DropdownMenu>
         <DM.DropdownMenuTrigger
           aria-label="账号与会话菜单"
           className={cn(
-            "inline-flex items-center text-white/85",
+            "inline-flex items-center text-[#0F0F10]",
             TRIG,
             compact
-              ? "size-9 justify-center rounded-[10px]"
-              : "h-9 w-full justify-between gap-2 rounded-[8px] px-2",
+              ? "size-8 justify-center rounded-[7px]"
+              : "h-9 w-full justify-between gap-2 rounded-[7px] px-2",
           )}
         >
           <span className="flex min-w-0 items-center gap-2">
             <Avatar size={compact ? "sm" : "default"}>
-              <AvatarFallback className="bg-[#D7E7FC] text-xs font-semibold text-[#254B7B]">
+              <AvatarFallback className="border border-[#D4E3FF] bg-[#EEF4FF] text-xs font-semibold text-[#1D63DF]">
                 {uInit}
               </AvatarFallback>
             </Avatar>
             {!compact && (
               <span className="flex min-w-0 flex-col text-left leading-tight">
-                <span className="truncate text-[12.5px] font-medium text-white">
+                <span className="truncate text-[12.5px] font-medium text-[#0F0F10]">
                   {uName}
                 </span>
-                <span className={cn("truncate text-xs", SUB)}>{uEmail}</span>
+                <span className="truncate text-xs text-[#5C626E]">
+                  {uEmail}
+                </span>
               </span>
             )}
           </span>
@@ -1499,7 +1596,7 @@ function AppContent(p: {
             <div className="truncate text-[12.5px] font-semibold text-[#0F0F10]">
               {uName}
             </div>
-            <div className="truncate font-mono text-xs text-[#6B7280]">
+            <div className="truncate font-mono text-xs text-[#5C626E]">
               {uEmail}
             </div>
           </div>
@@ -1507,7 +1604,7 @@ function AppContent(p: {
           <DM.DropdownMenuItem
             onSelect={() => {
               navigate({ section: "account", wsId });
-              setSheetOpen(false);
+              closeSheet();
             }}
           >
             {ico(L.User, 13)}账号与会话
@@ -1536,32 +1633,155 @@ function AppContent(p: {
     </div>
   );
 
-  const renderNavBtn = (it: NavItem) => (
+  const renderNavBtn = (it: NavItem, inSheet: boolean) => (
     <Button
       key={it.key}
-      aria-label={it.ariaLabel ?? it.label}
-      aria-current={it.active ? "page" : undefined}
+      render={it.href ? <a href={it.href} /> : undefined}
+      aria-label={it.ariaLabel}
+      aria-current={it.active && !it.drillIn ? "page" : undefined}
       variant="ghost"
       className={cn(
-        "w-full justify-start gap-3 rounded-[8px] px-2.5 font-medium text-sidebar-muted hover:bg-sidebar-hover hover:text-white",
-        it.compact ? "h-8 text-[13px]" : "h-9 text-sm",
+        "group/nav w-full justify-start gap-2 rounded-[6px] px-2.5 text-[13px] font-medium text-[#474B54] no-underline hover:bg-sidebar-hover hover:text-[#0F0F10]",
+        it.compact ? "h-[31px]" : "h-[32px]",
         it.active &&
-          "bg-sidebar-active text-white hover:bg-sidebar-active [&>svg:first-child]:text-[#A4CEFF]",
+          "bg-[#EEF4FF] text-[#0F0F10] shadow-[inset_0_0_0_1px_#C9DDFE] hover:bg-[#E4EEFF] [&>svg:first-child]:text-[#1D63DF]",
       )}
-      onClick={it.onClick}
+      onClick={(event) => {
+        if (it.href) {
+          if (!isPlainLeftClick(event)) return;
+          event.preventDefault();
+        }
+        if (it.drillIn && inSheet) {
+          pendingPanelFocusRef.current = "sheet";
+          setNavBrowseLevel(it.drillIn);
+          return;
+        }
+        it.onClick();
+        if (inSheet) closeSheet();
+      }}
     >
-      {ico(it.Icon, it.compact ? 15 : 17)}
-      <span className="truncate">{it.label}</span>
+      {ico(it.Icon, it.compact ? 14 : 15)}
+      <span className="min-w-0 flex-1 truncate text-left">{it.label}</span>
       {it.badge}
+      {!it.badge && !!it.pending && (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "shrink-0 rounded-[5px] border px-1.5 py-0.5 text-[11px] leading-none font-medium tabular-nums",
+            it.active
+              ? "border-[#C9DDFE] bg-white text-[#1D63DF]"
+              : "border-[#FCD99B] bg-[#FFF7E6] text-[#9A4A00]",
+          )}
+        >
+          {it.pending}
+        </span>
+      )}
+      {it.drillIn &&
+        ico(
+          L.ChevronRight,
+          14,
+          "shrink-0 text-[#666B76] group-hover/nav:text-[#0F0F10] motion-safe:transition-[transform,translate] motion-safe:duration-150 motion-safe:group-hover/nav:translate-x-0.5 motion-reduce:transition-none",
+        )}
+    </Button>
+  );
+
+  const renderRailItem = (it: NavItem) => (
+    <Tip.Tooltip key={it.key}>
+      <Tip.TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            render={it.href ? <a href={it.href} /> : undefined}
+            aria-label={it.ariaLabel ?? it.label}
+            aria-current={it.active && !it.drillIn ? "page" : undefined}
+            className={cn(
+              RAIL,
+              "no-underline",
+              it.active &&
+                "bg-[#EEF4FF] text-[#0F0F10] shadow-[inset_0_0_0_1px_#C9DDFE] hover:bg-[#E4EEFF] [&>svg:first-child]:text-[#1D63DF]",
+            )}
+            onClick={(event) => {
+              if (it.href) {
+                if (!isPlainLeftClick(event)) return;
+                event.preventDefault();
+              }
+              it.onClick();
+            }}
+          >
+            {ico(it.Icon, it.compact ? 15 : 16)}
+            {(it.dot || !!it.pending) && (
+              <span
+                className={cn(
+                  "absolute top-1 right-1 size-1.5 rounded-full ring-1 ring-sidebar",
+                  it.dot === "blue" ? "bg-[#256FE8]" : "bg-[#D97706]",
+                )}
+                aria-hidden="true"
+              />
+            )}
+          </Button>
+        }
+      />
+      <Tip.TooltipContent side="right">
+        {it.pending ? `${it.label} (${it.pending})` : it.label}
+      </Tip.TooltipContent>
+    </Tip.Tooltip>
+  );
+
+  const renderQuickFind = (inSheet: boolean) =>
+    activeWs && (
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          if (inSheet) closeSheet();
+          setFinding(true);
+        }}
+        aria-keyshortcuts="Meta+k Control+k"
+        className="mt-2 h-8 w-full justify-start gap-2 rounded-[7px] border border-[var(--border-control)] bg-white px-2.5 text-[13px] font-normal text-[#5C626E] shadow-[0_1px_1px_rgba(15,15,16,0.03)] hover:border-[var(--border-hover)] hover:bg-white hover:text-[#0F0F10]"
+      >
+        {ico(L.Search, 14, "text-[#5C626E]")}
+        <span className="min-w-0 flex-1 truncate text-left">快速查找</span>
+        <kbd
+          className="shrink-0 rounded-[4px] border border-[#E2E5EB] bg-[#F7F8FA] px-1.5 py-0.5 font-sans text-[11px] leading-none font-medium text-[#5C626E] shadow-[0_1px_0_#E2E5EB]"
+          aria-hidden="true"
+        >
+          {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
+        </kbd>
+      </Button>
+    );
+
+  const renderBackBtn = (
+    label: string,
+    onClick: () => void,
+    className?: string,
+  ) => (
+    <Button
+      variant="ghost"
+      data-nav-back=""
+      onClick={onClick}
+      className={cn(
+        "group/back h-7 w-full justify-start gap-1.5 rounded-[6px] px-2 text-[12.5px] font-medium text-[#5C626E] hover:bg-sidebar-hover hover:text-[#0F0F10]",
+        className,
+      )}
+    >
+      {ico(
+        L.ArrowLeft,
+        14,
+        "shrink-0 motion-safe:transition-[transform,translate] motion-safe:duration-150 motion-safe:group-hover/back:-translate-x-0.5 motion-reduce:transition-none",
+      )}
+      <span className="truncate" title={label}>
+        {label}
+      </span>
     </Button>
   );
 
   const renderExpanded = (inSheet: boolean) => (
-    <div className="flex h-full flex-col">
-      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
-        <div className="flex items-center gap-2.5">
-          <BrandEmblem />
-          <span className="text-[18px] font-semibold tracking-[-0.02em] text-white">
+    <div className="flex h-full flex-col overflow-x-hidden">
+      <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-sidebar-border px-3.5">
+        <div className="flex items-center gap-2">
+          <BrandEmblem size={22} />
+          <span className="text-[14.5px] font-semibold tracking-[-0.02em] text-[#0F0F10]">
             OKF-KB
           </span>
         </div>
@@ -1569,8 +1789,8 @@ function AppContent(p: {
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-sidebar-muted hover:bg-sidebar-hover hover:text-white"
-            onClick={() => setSheetOpen(false)}
+            className="text-[#5C626E] hover:bg-sidebar-hover hover:text-[#0F0F10]"
+            onClick={closeSheet}
             aria-label="关闭侧边导航栏"
           >
             {ico(L.X, 16)}
@@ -1578,59 +1798,128 @@ function AppContent(p: {
         ) : (
           tipBtn(
             "收起菜单栏",
-            "size-7 text-sidebar-muted hover:bg-sidebar-hover hover:text-white",
+            "size-7 rounded-[6px] text-[#5C626E] hover:bg-sidebar-hover hover:text-[#0F0F10]",
             () => setCollapsed(true),
             ico(L.PanelLeftClose, 15),
             "bottom",
           )
         )}
       </div>
-      <div className="border-b border-sidebar-border px-3 py-2.5">
-        {renderSwitcher("ws")}
-        {activeWs && (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setSheetOpen(false);
-              setFinding(true);
-            }}
-            aria-keyshortcuts="Meta+k Control+k"
-            className="mt-1.5 w-full justify-start gap-2.5 rounded-lg border border-white/10 bg-sidebar-elevated px-2.5 text-[13px] text-white/80 hover:bg-white/10 hover:text-white"
-          >
-            {ico(L.Search, 15)}
-            快速查找
-            <kbd
-              className="ml-auto text-xs font-normal text-white/60"
-              aria-hidden
-            >
-              {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
-            </kbd>
-          </Button>
+      <div
+        key={activeSidebarPanel}
+        ref={inSheet ? sheetPanelRef : desktopPanelRef}
+        tabIndex={-1}
+        className="okf-nav-panel flex min-h-0 flex-1 flex-col outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#3782FF]"
+      >
+        {activeSidebarPanel === "workspace" && (
+          <div className="shrink-0 border-b border-sidebar-border px-2.5 py-2.5">
+            {renderSwitcher("ws")}
+            {renderQuickFind(inSheet)}
+          </div>
         )}
-      </div>
-      <ScrollArea className="min-h-0 flex-1">
-        <nav aria-label={navAria} className="flex flex-col gap-3.5 px-3 py-3.5">
-          {navGroups.map((g) => (
-            <div key={g.key} className="flex flex-col gap-0.5">
-              {g.scope ? (
-                <div className="mb-1.5 border-t border-sidebar-border pt-3">
-                  {renderSwitcher("kb")}
-                </div>
-              ) : g.key === "admin" ? (
-                <div className="mx-2 mb-2 border-t border-sidebar-border" />
-              ) : null}
-              {g.items.map(renderNavBtn)}
-              {g.secondaryItems && g.secondaryItems.length > 0 && (
-                <>
-                  <div className="mx-2 my-1.5 border-t border-sidebar-border/70" />
-                  {g.secondaryItems.map(renderNavBtn)}
-                </>
+        {activeSidebarPanel === "workspace-admin" && (
+          <div className="shrink-0 border-b border-sidebar-border px-2.5 py-2">
+            {renderBackBtn("返回工作区", () => {
+              if (inSheet) {
+                pendingPanelFocusRef.current = "sheet";
+                setNavBrowseLevel(
+                  route.section === "governance" ? "workspace" : null,
+                );
+                return;
+              }
+              if (route.section === "governance")
+                goKbs(wsId, false, focusDesktopPanel);
+              else focusDesktopPanel();
+            })}
+            <div className="mt-1.5 px-2 pb-0.5">
+              <div className="text-[13px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                工作区管理
+              </div>
+              <div
+                className="mt-0.5 truncate text-[11.5px] text-[#5C626E]"
+                title={activeWs?.name ?? "默认工作区"}
+              >
+                {activeWs?.name ?? "默认工作区"}
+              </div>
+            </div>
+          </div>
+        )}
+        {activeSidebarPanel === "kb-root" && (
+          <div className="shrink-0 border-b border-sidebar-border px-2.5 py-2">
+            {renderBackBtn(
+              "返回工作区知识库列表",
+              () => {
+                if (inSheet) goKbs();
+                else goKbs(wsId, false, focusDesktopPanel);
+              },
+              "mb-1.5",
+            )}
+            {renderSwitcher("kb")}
+            {renderQuickFind(inSheet)}
+          </div>
+        )}
+        {activeSidebarPanel === "kb-ingest" && (
+          <div className="shrink-0 border-b border-sidebar-border px-2.5 py-2">
+            {renderBackBtn(`返回 ${activeKb?.name ?? "知识库"}`, () => {
+              pendingPanelFocusRef.current = inSheet ? "sheet" : "desktop";
+              setNavBrowseLevel("kb-root");
+            })}
+            <div className="mt-1.5 flex items-center justify-between gap-2 px-2 pb-0.5">
+              <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                接入与编译
+              </span>
+              {intakeBusy && (
+                <span
+                  title="编译任务运行中"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-[#C9DDFE] bg-[#EEF4FF] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[#1D63DF]"
+                >
+                  {ico(L.Loader2, 11, "animate-spin motion-reduce:hidden")}
+                  <span
+                    className="hidden size-1.5 rounded-full bg-[#256FE8] motion-reduce:inline-block"
+                    aria-hidden="true"
+                  />
+                  编译中
+                </span>
               )}
             </div>
-          ))}
-        </nav>
-      </ScrollArea>
+          </div>
+        )}
+        {activeSidebarPanel === "kb-governance" && (
+          <div className="shrink-0 border-b border-sidebar-border px-2.5 py-2">
+            {renderBackBtn(`返回 ${activeKb?.name ?? "知识库"}`, () => {
+              pendingPanelFocusRef.current = inSheet ? "sheet" : "desktop";
+              setNavBrowseLevel("kb-root");
+            })}
+            <div className="mt-1.5 flex items-center justify-between gap-2 px-2 pb-0.5">
+              <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+                治理
+              </span>
+              {kbGovPending > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="shrink-0 rounded-[5px] border border-[#FCD99B] bg-[#FFF7E6] px-1.5 py-0.5 text-[11px] leading-none font-medium tabular-nums text-[#9A4A00]"
+                >
+                  {kbGovPending}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+        <ScrollArea className="min-h-0 flex-1">
+          <nav
+            aria-label={panelNavAria}
+            className="flex flex-col gap-0.5 px-2.5 py-3"
+          >
+            {panelPrimaryItems.map((it) => renderNavBtn(it, inSheet))}
+            {panelSecondaryItems.length > 0 && (
+              <>
+                <div className="mx-1.5 my-2 border-t border-sidebar-border" />
+                {panelSecondaryItems.map((it) => renderNavBtn(it, inSheet))}
+              </>
+            )}
+          </nav>
+        </ScrollArea>
+      </div>
       {renderFooter(false)}
     </div>
   );
@@ -2073,111 +2362,136 @@ function AppContent(p: {
           event.preventDefault();
           document.getElementById("workspace-content")?.focus();
         }}
-        className="fixed top-2 left-3 z-50 -translate-y-[150%] rounded-md bg-white px-3 py-2 font-medium text-[#1B5FD6] focus:translate-y-0"
+        className="fixed top-2 left-3 z-50 -translate-y-[150%] rounded-[6px] bg-white px-3 py-2 font-medium text-[#1D63DF] shadow-[0_0_0_1px_rgba(15,15,16,0.08),0_8px_20px_-4px_rgba(15,15,16,0.12)] focus:translate-y-0"
       >
         前往主要内容
       </a>
       {!isImmersive && (
         <>
           <aside
-            data-chrome="dark"
             className={cn(
-              "hidden h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar pl-[env(safe-area-inset-left,0px)] text-sidebar-foreground min-[861px]:flex",
+              "hidden h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar pl-[env(safe-area-inset-left,0px)] text-sidebar-foreground min-[860px]:flex",
               collapsed
                 ? "w-[calc(64px+env(safe-area-inset-left,0px))]"
                 : "w-[calc(224px+env(safe-area-inset-left,0px))]",
             )}
           >
             {collapsed ? (
-              <div className="flex h-full flex-col items-center py-3">
+              <div className="flex h-full flex-col items-center overflow-x-hidden py-2.5">
                 <div className="flex h-9 w-full items-center justify-center">
-                  <BrandEmblem />
+                  <BrandEmblem size={22} />
                 </div>
-                <div className="mt-1.5 flex flex-col items-center">
+                <div className="mt-1 flex flex-col items-center">
                   {tipBtn(
                     "展开菜单栏",
                     RAIL,
                     () => setCollapsed(false),
-                    ico(L.PanelLeftOpen, 17),
+                    ico(L.PanelLeftOpen, 16),
                   )}
                 </div>
                 <div className="my-2 h-px w-8 bg-sidebar-border" />
-                {renderSwitcher("ws", true)}
-                {mode === "kb" && renderSwitcher("kb", true)}
-                {activeWs &&
-                  tipBtn(
-                    "快速查找",
-                    RAIL,
-                    () => setFinding(true),
-                    ico(L.Search, 16),
-                  )}
-                <div className="my-2 h-px w-8 bg-sidebar-border" />
-                <nav
-                  aria-label={navAria}
-                  className="flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto"
+                <div
+                  key={activeSidebarPanel}
+                  ref={desktopPanelRef}
+                  tabIndex={-1}
+                  className="okf-nav-panel flex min-h-0 w-full flex-1 flex-col items-center outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#3782FF]"
                 >
-                  {navGroups.flatMap((g, groupIndex) => {
-                    const renderRailItem = (it: NavItem) =>
-                      tipBtn(
-                        it.label,
-                        cn(
-                          RAIL,
-                          it.active &&
-                            "bg-sidebar-active text-white [&>svg]:text-[#A4CEFF]",
-                        ),
-                        it.onClick,
-                        <>
-                          {ico(it.Icon, it.compact ? 15 : 17)}
-                          {it.dot && (
-                            <span
-                              className={cn(
-                                "absolute top-1.5 right-1.5 size-1.5 rounded-full",
-                                it.dot === "blue"
-                                  ? "bg-[#3782FF]"
-                                  : "bg-[#F59E0B]",
-                              )}
-                              aria-hidden="true"
-                            />
+                  <div className="flex shrink-0 flex-col items-center gap-1">
+                    {activeSidebarPanel === "workspace" && (
+                      <>
+                        {renderSwitcher("ws", true)}
+                        {activeWs &&
+                          tipBtn(
+                            "快速查找",
+                            RAIL,
+                            () => setFinding(true),
+                            ico(L.Search, 15),
                           )}
-                        </>,
+                      </>
+                    )}
+                    {activeSidebarPanel === "workspace-admin" &&
+                      tipBtn(
+                        "返回工作区",
+                        RAIL,
+                        () => {
+                          if (route.section === "governance")
+                            goKbs(wsId, false, focusDesktopPanel);
+                          else focusDesktopPanel();
+                        },
+                        ico(L.ArrowLeft, 15),
                         "right",
-                        it.key,
-                        it.ariaLabel,
-                        it.active,
-                      );
-                    return [
-                      ...(groupIndex > 0
-                        ? [
-                            <div
-                              key={`${g.key}-sep`}
-                              className="my-1 h-px w-6 shrink-0 bg-sidebar-border"
-                            />,
-                          ]
-                        : []),
-                      ...g.items.map(renderRailItem),
-                      ...(g.secondaryItems && g.secondaryItems.length > 0
-                        ? [
-                            <div
-                              key={`${g.key}-sub-sep`}
-                              className="my-0.5 h-px w-5 shrink-0 bg-sidebar-border/70"
-                            />,
-                            ...g.secondaryItems.map(renderRailItem),
-                          ]
-                        : []),
-                    ];
-                  })}
-                </nav>
+                        "back-ws",
+                        "返回工作区知识库列表",
+                        true,
+                      )}
+                    {activeSidebarPanel === "kb-root" && (
+                      <>
+                        {tipBtn(
+                          `返回工作区 · ${activeWs?.name ?? "工作区"}`,
+                          RAIL,
+                          () => goKbs(wsId, false, focusDesktopPanel),
+                          ico(L.ArrowLeft, 15),
+                          "right",
+                          "back-ws",
+                          "返回工作区知识库列表",
+                          true,
+                        )}
+                        {renderSwitcher("kb", true)}
+                        {activeWs &&
+                          tipBtn(
+                            "快速查找",
+                            RAIL,
+                            () => setFinding(true),
+                            ico(L.Search, 15),
+                          )}
+                      </>
+                    )}
+                    {(activeSidebarPanel === "kb-ingest" ||
+                      activeSidebarPanel === "kb-governance") &&
+                      tipBtn(
+                        `返回 ${activeKb?.name ?? "知识库"}`,
+                        RAIL,
+                        () => {
+                          pendingPanelFocusRef.current = "desktop";
+                          setNavBrowseLevel("kb-root");
+                        },
+                        ico(L.ArrowLeft, 15),
+                        "right",
+                        "back-kb",
+                        "返回知识库菜单",
+                        true,
+                      )}
+                  </div>
+                  <div className="my-2 h-px w-8 shrink-0 bg-sidebar-border" />
+                  <nav
+                    aria-label={panelNavAria}
+                    className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto"
+                  >
+                    {panelPrimaryItems.map(renderRailItem)}
+                    {panelSecondaryItems.length > 0 && (
+                      <>
+                        <div className="my-1 h-px w-6 shrink-0 bg-sidebar-border" />
+                        {panelSecondaryItems.map(renderRailItem)}
+                      </>
+                    )}
+                  </nav>
+                </div>
                 {renderFooter(true)}
               </div>
             ) : (
               renderExpanded(false)
             )}
           </aside>
-          <Sh.Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+          <Sh.Sheet
+            open={sheetOpen}
+            onOpenChange={(open) => {
+              if (open) setSheetOpen(true);
+              else closeSheet();
+            }}
+          >
             <Sh.SheetContent
               side="left"
               showCloseButton={false}
-              data-chrome="dark"
               className="w-[min(86vw,288px)] gap-0 border-r border-sidebar-border bg-sidebar p-0 text-sidebar-foreground sm:max-w-[288px]"
             >
               <Sh.SheetTitle className="sr-only">工作区导航栏</Sh.SheetTitle>
@@ -2197,7 +2511,7 @@ function AppContent(p: {
         )}
       >
         {showScope && (
-          <div className="hidden min-h-[calc(2.75rem+env(safe-area-inset-top,0px))] shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white pt-[env(safe-area-inset-top)] pr-3.5 pl-[max(0.875rem,env(safe-area-inset-left))] max-[860px]:flex">
+          <div className="flex min-h-[calc(2.75rem+env(safe-area-inset-top,0px))] shrink-0 items-center justify-between border-b border-[#E4E6EB] bg-white pt-[env(safe-area-inset-top)] pr-3.5 pl-[max(0.875rem,env(safe-area-inset-left))] min-[860px]:hidden">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -2209,7 +2523,7 @@ function AppContent(p: {
             <div className="flex min-w-0 items-center justify-center gap-1.5 text-[13px]">
               <button
                 type="button"
-                className="min-w-0 cursor-pointer truncate font-medium text-gray-600"
+                className="min-w-0 cursor-pointer truncate font-medium text-[#5C626E] hover:text-[#0F0F10]"
                 title={activeWs?.name ?? "工作区"}
                 onClick={() => goKbs()}
               >
@@ -2217,9 +2531,9 @@ function AppContent(p: {
               </button>
               {activeKb && (
                 <>
-                  {ico(L.ChevronRight, 12, "shrink-0 text-gray-400")}
+                  {ico(L.ChevronRight, 12, "shrink-0 text-[#8C93A1]")}
                   <span
-                    className="min-w-0 truncate font-semibold text-gray-950"
+                    className="min-w-0 truncate font-semibold text-[#0F0F10]"
                     title={activeKb.name}
                   >
                     {activeKb.name}
@@ -2246,7 +2560,6 @@ function AppContent(p: {
           <PageNavProvider
             value={{
               onOpen: isImmersive || showScope ? null : openMobile,
-              group: !isImmersive ? subNavGroup : undefined,
             }}
           >
             <ErrorBoundary
@@ -2385,20 +2698,20 @@ function AppContent(p: {
                   <label
                     key={value}
                     className={cn(
-                      "flex cursor-pointer items-center gap-3 rounded-lg border border-[#E5E7EB] px-3 py-2.5 hover:bg-[#FAFAFB]",
-                      modal.start === value && "border-[#88B4F9] bg-[#F3F8FF]",
+                      "flex cursor-pointer items-center gap-3 rounded-[8px] border border-[#E4E6EB] px-3 py-2.5 hover:bg-[#FAFBFD]",
+                      modal.start === value && "border-[#3782FF] bg-[#EEF4FF]",
                     )}
                   >
                     <Icon
                       size={17}
-                      className="shrink-0 text-[#4B5563]"
+                      className="shrink-0 text-[#474B54]"
                       aria-hidden
                     />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="text-[13px] font-medium text-[#0F0F10]">
                         {label}
                       </span>
-                      <span className="text-xs leading-relaxed text-[#6B7280]">
+                      <span className="text-xs leading-relaxed text-[#5C626E]">
                         {hint}
                       </span>
                     </span>
@@ -2407,7 +2720,7 @@ function AppContent(p: {
                       name="start"
                       value={value}
                       checked={modal.start === value}
-                      className="size-4 shrink-0 accent-[#1B5FD6]"
+                      className="size-4 shrink-0 accent-[#256FE8]"
                       onChange={() => setModal((s) => ({ ...s, start: value }))}
                     />
                   </label>
@@ -2464,19 +2777,23 @@ export function App() {
     proceed: () => void;
   } | null>(null);
 
-  const navigate = useCallback((next: R.AppRoute, replace = false) => {
-    const url = R.buildAppUrl(next);
-    if (url === window.location.pathname + window.location.search) return;
-    const proceed = () => {
-      if (replace)
-        window.history.replaceState({ okfStep: step.current }, "", url);
-      else window.history.pushState({ okfStep: ++step.current }, "", url);
-      setRoute(next);
-    };
-    if (unsaved.current && !R.isStandaloneAuthRoute(next))
-      setLeave({ label: unsaved.current, proceed });
-    else proceed();
-  }, []);
+  const navigate = useCallback(
+    (next: R.AppRoute, replace = false, onProceed?: () => void) => {
+      const url = R.buildAppUrl(next);
+      if (url === window.location.pathname + window.location.search) return;
+      const proceed = () => {
+        onProceed?.();
+        if (replace)
+          window.history.replaceState({ okfStep: step.current }, "", url);
+        else window.history.pushState({ okfStep: ++step.current }, "", url);
+        setRoute(next);
+      };
+      if (unsaved.current && !R.isStandaloneAuthRoute(next))
+        setLeave({ label: unsaved.current, proceed });
+      else proceed();
+    },
+    [],
+  );
 
   useEffect(() => {
     const url = R.buildAppUrl(route);

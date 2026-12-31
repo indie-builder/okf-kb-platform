@@ -32,12 +32,12 @@ interface ConnectionPopoverProps {
 function renderProbeValue(probe?: HealthCheckStatus) {
   if (!probe) {
     return (
-      <span className="font-mono text-xs font-medium text-[#6B7280]">未知</span>
+      <span className="font-mono text-xs font-medium text-[#5C626E]">未知</span>
     );
   }
   if (probe.configured === false) {
     return (
-      <span className="font-mono text-xs font-medium text-[#6B7280]">
+      <span className="font-mono text-xs font-medium text-[#5C626E]">
         未配置
       </span>
     );
@@ -91,28 +91,59 @@ export function ConnectionPopover({
       className={cn(
         "inline-flex cursor-pointer items-center text-[12.5px] font-medium outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
         compact
-          ? "size-9 justify-center rounded-[10px] text-white/75 hover:bg-sidebar-hover hover:text-white data-open:bg-sidebar-hover data-open:text-white"
+          ? "relative size-8 justify-center rounded-[7px] hover:bg-sidebar-hover data-open:bg-sidebar-hover"
           : tone === "sidebar"
-            ? "h-8 w-full justify-start gap-2 rounded-[8px] px-2.5 text-sidebar-muted hover:bg-sidebar-hover hover:text-white data-open:bg-sidebar-hover data-open:text-white"
-            : "h-8 justify-between gap-2 rounded-[8px] border border-[#D8DCE3] bg-white px-2.5 text-[#0F0F10] hover:border-[#B8C0CC]",
+            ? "h-8 w-full justify-start gap-2 rounded-[7px] px-2 text-[#474B54] hover:bg-sidebar-hover hover:text-[#0F0F10] data-open:bg-sidebar-hover data-open:text-[#0F0F10]"
+            : "h-8 justify-between gap-2 rounded-[7px] border border-[#D3D7DF] bg-white px-2.5 text-[#0F0F10] hover:border-[#B2B9C6]",
       )}
     >
-      <span className="inline-flex min-w-0 items-center gap-2">
-        <span
-          className={cn(
-            "size-2 shrink-0 rounded-full",
-            isHealthy
-              ? "bg-[#00C352]"
-              : isDegraded
-                ? "bg-[#F59E0B]"
-                : healthError
-                  ? "bg-[#D92D20]"
-                  : "bg-[#9CA3AF]",
-          )}
-          aria-hidden="true"
-        />
-        {!compact && <span className="truncate">{statusLabel}</span>}
-      </span>
+      {compact ? (
+        <>
+          <Server
+            size={15}
+            className={cn(
+              isHealthy
+                ? "text-[#007A33]"
+                : isDegraded
+                  ? "text-[#9A4A00]"
+                  : healthError
+                    ? "text-[#B42318]"
+                    : "text-[#5C626E]",
+            )}
+            aria-hidden="true"
+          />
+          <span
+            className={cn(
+              "absolute top-1.5 right-1.5 size-1.5 rounded-full ring-1 ring-sidebar",
+              isHealthy
+                ? "bg-[#008A3B]"
+                : isDegraded
+                  ? "bg-[#B45309]"
+                  : healthError
+                    ? "bg-[#D92D20]"
+                    : "bg-[#5C626E]",
+            )}
+            aria-hidden="true"
+          />
+        </>
+      ) : (
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <span
+            className={cn(
+              "size-2 shrink-0 rounded-full",
+              isHealthy
+                ? "bg-[#008A3B]"
+                : isDegraded
+                  ? "bg-[#B45309]"
+                  : healthError
+                    ? "bg-[#D92D20]"
+                    : "bg-[#5C626E]",
+            )}
+            aria-hidden="true"
+          />
+          <span className="truncate">{statusLabel}</span>
+        </span>
+      )}
     </PopoverTrigger>
   );
 
@@ -146,14 +177,14 @@ export function ConnectionPopover({
       >
         <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
           <PopoverTitle>
-            <Server size={13} className="text-[#6B7280]" aria-hidden="true" />
+            <Server size={13} className="text-[#5C626E]" aria-hidden="true" />
             <span>服务健康探针</span>
           </PopoverTitle>
           <div className="flex items-center gap-1">
             <Button
               variant="ghost"
               size="icon-sm"
-              className="size-6 text-[#6B7280]"
+              className="size-6 text-[#5C626E]"
               onClick={onRecheck}
               disabled={checkingHealth}
               aria-label="重新检测服务探针"
@@ -166,16 +197,16 @@ export function ConnectionPopover({
             </Button>
             <PopoverClose
               aria-label="关闭服务健康面板"
-              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[7px] text-[#6B7280] outline-none transition-colors duration-100 hover:bg-[#F3F4F6] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] text-[#5C626E] outline-none transition-colors duration-100 hover:bg-[#ECEEF2] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
             >
               <X size={13} aria-hidden="true" />
             </PopoverClose>
           </div>
         </div>
 
-        <div className="border-t border-[#F1F2F4] px-3.5 py-2.5 text-xs">
+        <div className="border-t border-[#ECEEF2] px-3.5 py-2.5 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-mono text-xs text-[#6B7280]">
+            <span className="truncate font-mono text-xs text-[#5C626E]">
               {health?.runtime ?? "bun"} · {health?.storageMode ?? "postgres"} ·
               v{health?.version ?? "0.1.0"}
             </span>
@@ -198,18 +229,18 @@ export function ConnectionPopover({
             </p>
           )}
           {lastCheckedAt && (
-            <div className="mt-1 font-mono text-xs tabular-nums text-[#9CA3AF]">
+            <div className="mt-1 font-mono text-xs tabular-nums text-[#5C626E]">
               上次检测：{formatRelativeTime(lastCheckedAt)}
             </div>
           )}
         </div>
 
         {probeRows.length > 0 && (
-          <div className="divide-y divide-[#F1F2F4] border-t border-[#F1F2F4] px-3.5 text-xs">
+          <div className="divide-y divide-[#ECEEF2] border-t border-[#ECEEF2] px-3.5 text-xs">
             {probeRows.map(({ label, probe }) => (
               <div key={label} className="flex flex-col gap-0.5 py-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[#4B5563]">{label}</span>
+                  <span className="text-[12px] text-[#474B54]">{label}</span>
                   {renderProbeValue(probe)}
                 </div>
                 {probe &&
@@ -226,7 +257,7 @@ export function ConnectionPopover({
         )}
 
         {onOpenSystemMonitor && (
-          <div className="border-t border-[#F1F2F4] p-1.5">
+          <div className="border-t border-[#ECEEF2] p-1.5">
             <Button
               variant="ghost"
               size="sm"
@@ -239,7 +270,7 @@ export function ConnectionPopover({
               <span>前往系统与监控配置</span>
               <ArrowRight
                 size={13}
-                className="text-[#6B7280]"
+                className="text-[#5C626E]"
                 aria-hidden="true"
               />
             </Button>

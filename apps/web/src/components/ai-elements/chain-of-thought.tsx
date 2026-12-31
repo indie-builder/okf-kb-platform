@@ -84,7 +84,7 @@ export const ChainOfThoughtHeader = memo(
       <Collapsible onOpenChange={setIsOpen} open={isOpen}>
         <CollapsibleTrigger
           className={cn(
-            "flex w-full items-center gap-2 text-muted-foreground text-sm transition-colors hover:text-foreground",
+            "flex w-full items-center gap-2 text-sm text-[#5C626E] transition-colors hover:text-[#0F0F10]",
             className,
           )}
           {...props}
@@ -106,9 +106,9 @@ export const ChainOfThoughtHeader = memo(
 );
 
 const STEP_STYLES = {
-  active: "text-foreground",
-  complete: "text-muted-foreground",
-  pending: "text-muted-foreground/50",
+  active: "text-[#0F0F10]",
+  complete: "text-[#5C626E]",
+  pending: "text-[#666B76]",
 };
 
 export const ChainOfThoughtStep = memo(
@@ -136,12 +136,12 @@ export const ChainOfThoughtStep = memo(
     >
       <div className="relative mt-0.5">
         <Icon className="size-4" />
-        <div className="absolute top-7 bottom-0 left-1/2 -mx-px w-px bg-border" />
+        <div className="absolute top-7 bottom-0 left-1/2 -mx-px w-px bg-[#E4E6EB]" />
       </div>
       <div className="flex-1 space-y-2 overflow-hidden">
         <div>{label}</div>
         {description && (
-          <div className="text-muted-foreground text-xs">{description}</div>
+          <div className="text-xs text-[#5C626E]">{description}</div>
         )}
         {children}
       </div>
@@ -161,7 +161,10 @@ export const ChainOfThoughtSearchResults = memo(
 export const ChainOfThoughtSearchResult = memo(
   ({ className, ...props }: ComponentProps<typeof Badge>) => (
     <Badge
-      className={cn("gap-1 px-2 py-0.5 font-normal text-xs", className)}
+      className={cn(
+        "gap-1 border-[#E4E6EB] bg-[#FAFBFD] px-2 py-0.5 text-xs font-normal text-[#474B54]",
+        className,
+      )}
       variant="secondary"
       {...props}
     />
@@ -181,7 +184,7 @@ export const ChainOfThoughtContent = memo(
       <Collapsible open={isOpen}>
         <CollapsibleContent
           className={cn(
-            "mt-2 space-y-3 text-popover-foreground outline-none transition-[opacity,transform,translate] duration-[160ms] ease-[var(--ease-out)] data-starting-style:-translate-y-1 data-starting-style:opacity-0 data-ending-style:-translate-y-1 data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
+            "mt-2 space-y-3 text-[#0F0F10] outline-none transition-[opacity,transform,translate] duration-[160ms] ease-[var(--ease-out)] data-starting-style:-translate-y-1 data-starting-style:opacity-0 data-ending-style:-translate-y-1 data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
             className,
           )}
           {...props}

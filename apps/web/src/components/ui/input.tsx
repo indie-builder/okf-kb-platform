@@ -18,8 +18,8 @@ export function Input({ className, ...props }: P<typeof UiInput>) {
     <UiInput
       className={cn(
         inGroup
-          ? "h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-[13px] text-[#0F0F10] shadow-none outline-none ring-0 placeholder:text-[#68758A] disabled:cursor-not-allowed disabled:opacity-50"
-          : "flex h-8 w-full rounded-[8px] border border-[#D8DCE3] bg-white px-3 py-1.5 text-[13px] text-[#0F0F10] outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-[#68758A] hover:border-[#B8C0CC] focus:border-[#3782FF] focus:shadow-[inset_0_0_0_1px_#3782FF] aria-invalid:border-[#D92D20] aria-invalid:focus:border-[#D92D20] aria-invalid:focus:shadow-[inset_0_0_0_1px_#D92D20] disabled:cursor-not-allowed disabled:opacity-50",
+          ? "h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-[13px] text-[#0F0F10] shadow-none outline-none ring-0 placeholder:text-[#666B76] disabled:cursor-not-allowed disabled:opacity-50"
+          : "flex h-8 w-full rounded-[6px] border border-[var(--border-control)] bg-white px-3 py-1.5 text-[13px] text-[#0F0F10] outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-[#666B76] hover:border-[#5C626E] focus:border-[#3782FF] focus:shadow-[inset_0_0_0_1px_#3782FF] aria-invalid:border-[#D92D20] aria-invalid:focus:border-[#D92D20] aria-invalid:focus:shadow-[inset_0_0_0_1px_#D92D20] disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
       {...props}
@@ -35,7 +35,7 @@ export const InputGroup = ({
   <InputGroupContext.Provider value={true}>
     <UiInputGroup
       className={cn(
-        "relative flex h-8 w-full items-center gap-1.5 rounded-[8px] border border-[#D8DCE3] bg-white px-2.5 text-[13px] text-[#0F0F10] transition-[border-color,box-shadow] duration-150 hover:border-[#B8C0CC] focus-within:border-[#3782FF] focus-within:shadow-[inset_0_0_0_1px_#3782FF]",
+        "relative flex h-8 w-full items-center gap-1.5 rounded-[6px] border border-[var(--border-control)] bg-white px-2.5 text-[13px] text-[#0F0F10] transition-[border-color,box-shadow] duration-150 hover:border-[#5C626E] focus-within:border-[#3782FF] focus-within:shadow-[inset_0_0_0_1px_#3782FF] has-[[aria-invalid=true]]:border-[#D92D20] has-[[aria-invalid=true]]:focus-within:border-[#D92D20] has-[[aria-invalid=true]]:focus-within:shadow-[inset_0_0_0_1px_#D92D20]",
         className,
       )}
       {...props}
@@ -48,7 +48,7 @@ export const InputGroup = ({
 export const InputClear = ({ className, ...props }: P<typeof UiInputClear>) => (
   <UiInputClear
     className={cn(
-      "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#6B7280] outline-none transition-colors duration-100 hover:bg-[#F3F4F6] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
+      "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[#5C626E] outline-none transition-colors duration-100 hover:bg-[#EFEFF3] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]",
       className,
     )}
     {...props}

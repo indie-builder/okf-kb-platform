@@ -62,7 +62,7 @@ export const RESOURCE_KIND_LABELS = toMap<string>(
   "repo|仓库,project|项目,space|知识空间,folder|目录,file|文件,doc|文档,branch|分支",
 );
 export const LIST_BOX =
-  "divide-y divide-gray-200/80 overflow-hidden rounded-xl border border-gray-200 bg-white";
+  "divide-y divide-[#ECEEF2] overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white";
 
 const BUILTIN: Record<string, string> = {
   github:
@@ -74,10 +74,16 @@ const BUILTIN: Record<string, string> = {
   lark: "Lark 知识库|接入国际版 Lark 知识空间与团队文档。|协同文档 · 空间浏览 · 定时同步",
 };
 const BRAND: Record<string, [string, string?]> = {
-  github: ["bg-gray-950 font-mono text-xs font-bold text-white", "GH"],
-  gitlab: ["bg-orange-50 font-mono text-xs font-bold text-orange-700", "GL"],
-  feishu: ["bg-blue-50 text-[13px] font-bold text-blue-600", "飞"],
-  lark: ["bg-blue-50 text-blue-600"],
+  github: ["bg-[#0F0F10] font-mono text-xs font-bold text-white", "GH"],
+  gitlab: [
+    "border border-[#FCD99B] bg-[#FFF7E6] font-mono text-xs font-bold text-[#9A4A00]",
+    "GL",
+  ],
+  feishu: [
+    "border border-[#C9DDFE] bg-[#EEF4FF] text-[13px] font-bold text-[#1D63DF]",
+    "飞",
+  ],
+  lark: ["border border-[#C9DDFE] bg-[#EEF4FF] text-[#1D63DF]"],
 };
 const RUN_ST = toMap<string>(
   "success|成功,partial|部分同步,failed|失败,running|执行中,canceled|已取消",
@@ -93,11 +99,11 @@ const ICONS = {
 } as const;
 const CRON_RE = /^(\*|\d+(-\d+)?(,\d+(-\d+)?)*)(\/\d+)?$/;
 const STATUS = ps(
-  "bg-blue-500|text-blue-600|同步中,bg-red-600|text-red-700|同步异常,bg-gray-400|text-[#4B5563]|已暂停,bg-emerald-500|text-emerald-700|已启用,bg-amber-500|text-amber-800|部分同步",
+  "bg-[#3782FF]|text-[#1D63DF]|同步中,bg-[#D92D20]|text-[#B42318]|同步异常,bg-[#8C93A1]|text-[#5C626E]|已暂停,bg-[#00C352]|text-[#007A33]|已启用,bg-[#F59E0B]|text-[#9A4A00]|部分同步",
 ).map(([dot, text, label]) => ({ dot, text, label }));
-const EMB = "flex size-9 shrink-0 items-center justify-center rounded-xl";
+const EMB = "flex size-9 shrink-0 items-center justify-center rounded-[8px]";
 const ERR =
-  "flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700";
+  "flex items-start gap-2 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]";
 
 export const ic = (C: L.LucideIcon, sz = 12, cls?: string) => (
   <C size={sz} className={cls} aria-hidden="true" />
@@ -159,10 +165,10 @@ export function PlatformBrandEmblem(p: {
 }) {
   const b = BRAND[p.pluginId];
   return (
-    <span className={cn(EMB, b?.[0] ?? "border border-gray-200 bg-gray-50")}>
+    <span className={cn(EMB, b?.[0] ?? "border border-[#E4E6EB] bg-[#F7F8FA]")}>
       {b
         ? (b[1] ?? ic(L.BookOpen, 16))
-        : ic(ICONS[p.category], 16, "text-blue-600")}
+        : ic(ICONS[p.category], 16, "text-[#1D63DF]")}
     </span>
   );
 }
@@ -336,18 +342,18 @@ export const pluginList = (
       return (
         <div
           key={pl.id}
-          className="flex items-center gap-3 px-5 py-4 hover:bg-slate-50 max-[520px]:gap-2 max-[520px]:px-3"
+          className="flex items-center gap-3 px-4 py-3.5 transition-colors duration-150 hover:bg-[#FAFBFD] max-[520px]:gap-2 max-[520px]:px-3"
         >
           <PlatformBrandEmblem pluginId={pl.id} category={pl.category} />
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-gray-950">
+            <div className="text-sm font-semibold text-[#0F0F10]">
               {m.title}{" "}
-              <span className="text-xs font-normal text-gray-500">
+              <span className="text-xs font-normal tabular-nums text-[#5C626E]">
                 {CATEGORY_LABELS[pl.category]}
                 {cnt ? ` · 已接入 ${cnt}` : ""}
               </span>
             </div>
-            <div className="mt-0.5 line-clamp-2 text-xs leading-5 text-[#607085]">
+            <div className="mt-0.5 line-clamp-2 text-xs leading-5 text-[#474B54]">
               {m.description}
             </div>
           </div>
@@ -368,7 +374,7 @@ export const pagBar = (
     <nav
       aria-label={aria}
       className={cn(
-        "flex items-center justify-between gap-2 text-xs text-gray-500",
+        "flex items-center justify-between gap-2 text-xs text-[#5C626E]",
         cls,
       )}
     >
@@ -431,11 +437,11 @@ export const sw = (
   help?: string,
 ) => (
   <div className="space-y-1 text-xs">
-    <div className="flex items-center justify-between gap-3 font-medium text-gray-950">
+    <div className="flex items-center justify-between gap-3 font-medium text-[#0F0F10]">
       <span>{label}</span>
       <Switch size="sm" aria-label={label} checked={on} onCheckedChange={set} />
     </div>
-    {help && <div className="text-gray-500">{help}</div>}
+    {help && <div className="text-[#5C626E]">{help}</div>}
   </div>
 );
 

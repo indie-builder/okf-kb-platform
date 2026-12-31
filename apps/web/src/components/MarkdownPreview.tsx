@@ -7,7 +7,7 @@ const Preview = lazy(() =>
 
 export function MarkdownPreview(props: ComponentProps<typeof Preview>) {
   return (
-    <Suspense fallback={<Skeleton className="h-16 w-full" />}>
+    <Suspense fallback={<Skeleton className="h-16 w-full rounded-[8px]" />}>
       <Preview {...props} />
     </Suspense>
   );

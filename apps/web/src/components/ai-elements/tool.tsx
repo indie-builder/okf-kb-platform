@@ -21,7 +21,7 @@ export const Tool = ({
 }) => (
   <Collapsible
     className={cn(
-      "group not-prose mb-4 w-full rounded-xl border border-[#EAECEF] bg-white",
+      "group not-prose mb-4 w-full rounded-[8px] border border-[#E4E6EB] bg-white",
       className,
     )}
     {...props}
@@ -36,7 +36,7 @@ export const ToolContent = ({
 }) => (
   <CollapsibleContent
     className={cn(
-      "space-y-3 p-3 text-popover-foreground outline-none transition-[opacity,transform,translate] duration-[160ms] ease-[var(--ease-out)] data-starting-style:-translate-y-1 data-starting-style:opacity-0 data-ending-style:-translate-y-1 data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
+      "space-y-3 p-3 text-[#0F0F10] outline-none transition-[opacity,transform,translate] duration-[160ms] ease-[var(--ease-out)] data-starting-style:-translate-y-1 data-starting-style:opacity-0 data-ending-style:-translate-y-1 data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
       className,
     )}
     {...props}
@@ -44,7 +44,7 @@ export const ToolContent = ({
 );
 
 const TOOL_CODE_CLS =
-  "rounded-lg border-[#EAECEF] bg-white [&_pre]:!bg-transparent [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed";
+  "rounded-[8px] border-[#E4E6EB] bg-[#FAFBFD] [&_pre]:p-2.5 [&_code]:text-[11.5px] [&_code]:leading-relaxed";
 
 export const ToolInput = ({
   className,
@@ -52,7 +52,7 @@ export const ToolInput = ({
   ...props
 }: ComponentProps<"div"> & { input: ToolPart["input"] }) => (
   <div className={cn("space-y-1.5 overflow-hidden", className)} {...props}>
-    <h4 className="m-0 text-[11px] font-medium text-[#6B7280]">参数</h4>
+    <h4 className="m-0 text-[11px] font-medium text-[#5C626E]">参数</h4>
     <CodeBlock
       className={cn(TOOL_CODE_CLS, "[&_pre]:max-h-[200px]")}
       code={JSON.stringify(input, null, 2)}
@@ -87,11 +87,11 @@ export const ToolOutput = ({
 
   return (
     <div className={cn("space-y-1.5 overflow-hidden", className)} {...props}>
-      <h4 className="m-0 text-[11px] font-medium text-[#6B7280]">
+      <h4 className="m-0 text-[11px] font-medium text-[#5C626E]">
         {errorText ? "错误" : "返回结果"}
       </h4>
       {errorText ? (
-        <div className="overflow-x-auto rounded-lg border border-[#FECDCA] bg-[#FEF3F2] px-2.5 py-2 text-xs text-[#B42318]">
+        <div className="overflow-x-auto rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-2.5 py-2 text-xs text-[#B42318]">
           {errorText}
         </div>
       ) : (

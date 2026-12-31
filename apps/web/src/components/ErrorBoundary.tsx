@@ -20,14 +20,14 @@ export class ErrorBoundary extends Component<
     const { label } = this.props;
     return (
       <div className="flex h-full min-h-[240px] w-full flex-col items-center justify-center gap-4 bg-white p-8 text-center">
-        <div className="flex size-11 items-center justify-center rounded-xl border border-[#FECDCA] bg-[#FEF3F2] text-[#D92D20]">
+        <div className="flex size-11 items-center justify-center rounded-[10px] border border-[#FECDCA] bg-[#FEF3F2] text-[#D92D20]">
           <AlertTriangle size={20} aria-hidden />
         </div>
         <div className="flex max-w-md flex-col gap-1.5">
-          <h2 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
+          <h2 className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-[#0F0F10]">
             {label ? `${label}渲染异常` : "页面渲染异常"}
           </h2>
-          <p className="m-0 break-words font-mono text-[12px] text-[#6B7280]">
+          <p className="m-0 break-words font-mono text-[12px] text-[#5C626E]">
             {this.state.error.message || "发生未知渲染错误"}
           </p>
         </div>

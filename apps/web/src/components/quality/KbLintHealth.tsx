@@ -10,30 +10,30 @@ import { normalizeWikiPath } from "@/utils/markdown";
 import * as Q from "./QualitySectionShell";
 
 const WARNING_META: Record<OkfLintWarningCode, [string, string, string]> = {
-  dlp_leak: ["敏感信息风险", "bg-red-600", "text-red-700"],
-  invalid_mermaid: ["Mermaid 语法错误", "bg-red-600", "text-red-700"],
+  dlp_leak: ["敏感信息风险", "bg-[#D92D20]", "text-[#B42318]"],
+  invalid_mermaid: ["Mermaid 语法错误", "bg-[#D92D20]", "text-[#B42318]"],
   invalid_attested_computation: [
     "可验证计算格式错误",
-    "bg-red-600",
-    "text-red-700",
+    "bg-[#D92D20]",
+    "text-[#B42318]",
   ],
-  broken_link: ["失效内部链接", "bg-amber-500", "text-amber-800"],
-  dangling_footnote: ["悬空脚注引用", "bg-amber-500", "text-amber-800"],
+  broken_link: ["失效内部链接", "bg-[#F59E0B]", "text-[#9A4A00]"],
+  dangling_footnote: ["悬空脚注引用", "bg-[#F59E0B]", "text-[#9A4A00]"],
   reserved_file_frontmatter: [
     "保留文件含 Frontmatter",
-    "bg-amber-500",
-    "text-amber-800",
+    "bg-[#F59E0B]",
+    "text-[#9A4A00]",
   ],
-  expired_stale_after: ["内容已过有效期", "bg-amber-500", "text-amber-800"],
-  stale_verification: ["验证记录过期", "bg-amber-500", "text-amber-800"],
-  orphan_page: ["孤立文档", "bg-slate-400", "text-slate-600"],
-  table_escaped_pipe: ["表格转义提醒", "bg-slate-400", "text-slate-600"],
+  expired_stale_after: ["内容已过有效期", "bg-[#F59E0B]", "text-[#9A4A00]"],
+  stale_verification: ["验证记录过期", "bg-[#F59E0B]", "text-[#9A4A00]"],
+  orphan_page: ["孤立文档", "bg-[#8C93A1]", "text-[#474B54]"],
+  table_escaped_pipe: ["表格转义提醒", "bg-[#8C93A1]", "text-[#474B54]"],
 };
 const WARNING_ORDER = Object.keys(WARNING_META) as OkfLintWarningCode[];
 const SUB_HDR =
-  "flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2 text-xs md:px-6";
+  "flex items-center justify-between gap-2 border-b border-[#ECEEF2] bg-[#FAFBFD] px-4 py-2 text-xs md:px-6";
 const SUB_ROW =
-  "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-slate-50 md:px-6";
+  "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs transition-colors duration-150 hover:bg-[#FAFBFD] md:px-6";
 
 interface KbLintHealthProps {
   config: ApiConfig;
@@ -93,11 +93,11 @@ export function KbLintHealth(p: KbLintHealthProps) {
               `${w.code}-${w.page}-${w.target ?? i}`,
               <>
                 {Q.pageLink(titleOf(w.page), () => p.onNavigateWiki(w.page))}
-                <span className="truncate font-mono text-xs text-slate-400">
+                <span className="truncate font-mono text-xs text-[#666B76]">
                   {w.page}
                 </span>
               </>,
-              <p className="text-slate-600">{w.message}</p>,
+              <p className="text-[#474B54]">{w.message}</p>,
               Q.btn(
                 "查看文档",
                 () => p.onNavigateWiki(w.page),
@@ -114,7 +114,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
   if (wanted.length > 0) {
     groups.push([
       "wanted",
-      <span className="font-medium text-slate-900">
+      <span className="font-medium text-[#0F0F10]">
         待补充主题（被引用但尚未创建）
       </span>,
       `${wanted.length} 篇`,
@@ -124,29 +124,29 @@ export function KbLintHealth(p: KbLintHealthProps) {
         return row(
           it.target,
           <>
-            <code className="truncate font-mono font-medium text-slate-900">
+            <code className="truncate font-mono font-medium text-[#0F0F10]">
               {it.target}
             </code>
-            <span className={`${Q.CLS.mono} text-slate-500`}>
+            <span className={`${Q.CLS.mono} text-[#5C626E]`}>
               被引用 {it.count} 次
             </span>
           </>,
           refs.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-slate-500">
+            <div className="flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-[#5C626E]">
               <span>引用来源：</span>
               {refs.map((r, i) => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => p.onNavigateWiki(r)}
-                  className="cursor-pointer font-mono text-xs text-slate-600 hover:text-blue-600 hover:underline"
+                  className="cursor-pointer font-mono text-xs text-[#474B54] transition-colors duration-150 hover:text-[#1D63DF] hover:underline"
                 >
                   {titleOf(r)}
                   {i < refs.length - 1 ? "、" : ""}
                 </button>
               ))}
               {hidden > 0 && (
-                <span className="font-mono text-xs text-slate-400">
+                <span className="font-mono text-xs tabular-nums text-[#666B76]">
                   +{hidden}
                 </span>
               )}
@@ -176,7 +176,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
   const chev = (
     <ChevronRight
       size={14}
-      className={`shrink-0 text-slate-500 transition-transform ${expanded ? "rotate-90" : ""}`}
+      className={`shrink-0 text-[#5C626E] transition-transform duration-150 ${expanded ? "rotate-90" : ""}`}
     />
   );
 
@@ -187,7 +187,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
       title="规范体检"
       loading={loading && report === null}
       collapsed={!warnings.length && !wanted.length}
-      leadDot="bg-emerald-500"
+      leadDot="bg-[#00C352]"
       empty={
         <>
           全部通过（<span className="font-mono tabular-nums">{pageCount}</span>{" "}
@@ -198,19 +198,19 @@ export function KbLintHealth(p: KbLintHealthProps) {
       toggle={[
         expanded,
         () => setExpanded((v) => !v),
-        hasCritical ? "bg-red-600" : "bg-amber-500",
+        hasCritical ? "bg-[#D92D20]" : "bg-[#F59E0B]",
         chev,
       ]}
     >
       {expanded && (
-        <div className="divide-y divide-slate-200 border-t border-slate-200">
+        <div className="divide-y divide-[#E4E6EB] border-t border-[#E4E6EB]">
           {groups.map(([key, hdr, count, rows]) => (
             <div key={key} className="bg-white">
               <div className={SUB_HDR}>
                 {hdr}
-                <span className={`${Q.CLS.mono} text-slate-500`}>{count}</span>
+                <span className={`${Q.CLS.mono} text-[#5C626E]`}>{count}</span>
               </div>
-              <div className="divide-y divide-slate-100">{rows}</div>
+              <div className="divide-y divide-[#ECEEF2]">{rows}</div>
             </div>
           ))}
         </div>
