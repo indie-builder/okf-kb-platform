@@ -24,10 +24,10 @@ export function Toaster() {
     <ToastRegion
       toaster={appToaster}
       aria-label="操作提示"
-      className="fixed right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-60 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2 outline-none max-[520px]:right-4"
+      className="fixed right-[max(1.25rem,env(safe-area-inset-right))] bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-60 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2 outline-none max-[520px]:right-[max(1rem,env(safe-area-inset-right))]"
     >
       {() => (
-        <Toast className="flex items-start justify-between gap-3 rounded-xl bg-[#181D26] px-4 py-3 text-[13px] font-medium text-white shadow-[0_8px_30px_-6px_rgba(15,23,42,0.25)] transition-[opacity,transform] duration-150 data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:opacity-0">
+        <Toast className="flex items-start justify-between gap-3 rounded-xl bg-[#181D26] px-4 py-3 text-[13px] font-medium text-white shadow-[0_8px_30px_-6px_rgba(15,23,42,0.25)] transition-[transform,translate,opacity] duration-[220ms] ease-[var(--ease-out)] data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:translate-y-2 data-ending-style:opacity-0 data-ending-style:duration-[180ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0">
           <div className="flex min-w-0 items-start gap-2">
             <CheckCircle2
               size={15}

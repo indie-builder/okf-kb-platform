@@ -1,8 +1,10 @@
+import { SQL } from "bun";
 import { afterAll, beforeAll, describe, expect, test } from "e2e";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import * as S from "../../../packages/shared/dist/index.js";
 import type { ServerRuntime } from "../../../apps/server/src/app.js";
+import { PostgresDatabaseStore } from "../../../apps/server/src/db/postgres-store.js";
 import {
   GitOkfStorage,
   parseFrontmatterFields,
@@ -672,14 +674,64 @@ describe(
           await api.post(kb(kbA, `/proposals/${proposalId}/rebase`), {}),
         );
         expect(rebased.rebased).toBe(true);
+        expect(rebased.dependenciesCurrent).toBe(true);
         expect(rebased.conflictFiles).toEqual([]);
         expect(rebased.proposal.rebasedFromSha).toBe(proposal.candidateBaseSha);
         expect(rebased.proposal.reverifiedAt).toBeTruthy();
         expect(rebased.proposal.candidateBaseSha).toBe(rebased.headSha);
+        expect(rebased.proposal.candidateCommitSha).not.toBe(
+          proposal.candidateCommitSha,
+        );
+        expect(rebased.proposal.updatedAt).not.toBe(proposal.updatedAt);
+
+        const staleCommitApprove = await owner.req(
+          kb(kbA, `/proposals/${proposalId}/approve`),
+          {
+            method: "POST",
+            body: {
+              note: "Stale commit approve must be rejected",
+              expectedCandidateCommitSha: proposal.candidateCommitSha,
+            },
+          },
+        );
+        expect(staleCommitApprove.status).toBe(409);
+        const staleCommitErr = asRecord(staleCommitApprove.json?.error);
+        expect(staleCommitErr.code).toBe("proposal_changed");
+        const staleCommitDetails = asRecord(staleCommitErr.details);
+        expect(staleCommitDetails.currentCandidateCommitSha).toBe(
+          rebased.proposal.candidateCommitSha,
+        );
+        expect(staleCommitDetails.currentUpdatedAt).toBe(
+          rebased.proposal.updatedAt,
+        );
+
+        const staleUpdatedAtApprove = await owner.req(
+          kb(kbA, `/proposals/${proposalId}/approve`),
+          {
+            method: "POST",
+            body: {
+              note: "Stale updatedAt approve must be rejected",
+              expectedUpdatedAt: proposal.updatedAt,
+            },
+          },
+        );
+        expect(staleUpdatedAtApprove.status).toBe(409);
+        expect(asRecord(staleUpdatedAtApprove.json?.error).code).toBe(
+          "proposal_changed",
+        );
+
+        const stillOpenProp = S.KbProposalSchema.parse(
+          asRecord(await owner.get(kb(kbA, `/proposals/${proposalId}`)))
+            .proposal,
+        );
+        expect(stillOpenProp.status).toBe("open");
+        expect(await pageMd(owner, kbA, refundScenePath)).toBe(mainBeforeAudit);
 
         const approved = asRecord(
           await owner.post(kb(kbA, `/proposals/${proposalId}/approve`), {
             note: "Approved after clean rebase",
+            expectedCandidateCommitSha: rebased.proposal.candidateCommitSha,
+            expectedUpdatedAt: rebased.proposal.updatedAt,
           }),
         );
         const approvedProp = S.KbProposalSchema.parse(approved.proposal);
@@ -766,6 +818,100 @@ describe(
         expect(
           await gitStorageA.listBranches(secondProp.candidateBranch!),
         ).toEqual([]);
+
+        const refundPageForDrift = asRecord(
+          (await owner.getPage(kbA, refundScenePath)).page,
+        );
+        const driftProp = S.KbProposalSchema.parse(
+          asRecord(
+            await owner.post(kb(kbA, "/scenarios"), {
+              path: refundScenePath,
+              expectedVersionHash: String(refundPageForDrift.versionHash),
+              title: "退款回调处理",
+              domain: domainAPath,
+              owner: "支付交易组",
+              body: "## 规则\n\n验证关联文档变更后变基不写入 reverifiedAt 且审批返回 dependency_drift。",
+              steps: [
+                {
+                  action: "受理退款回调并发布事件",
+                  page: callbackDoc,
+                  kind: "event",
+                  symbol: "refund.completed",
+                  direction: "publishes",
+                  chainId: "callback-sync",
+                },
+                {
+                  action: "消费退款事件执行重试",
+                  page: retryDoc,
+                  kind: "event",
+                  symbol: "refund.completed",
+                  direction: "consumes",
+                  chainId: "retry-async",
+                },
+              ],
+            }),
+          ).proposal,
+        );
+        expect(driftProp.status).toBe("open");
+        expect(driftProp.candidateBranch).toBeTruthy();
+        expect(driftProp.reverifiedAt).toBeNull();
+
+        await seed(
+          owner,
+          kbA,
+          "docs/unrelated-ops-note-4.md",
+          mdDoc(
+            "Guide",
+            "第四次主分支推进",
+            "Fourth unrelated main commit to verify reverifiedAt gets cleared later.",
+            "## 记录\n\n先做一次依赖仍有效的干净变基。",
+          ),
+        );
+        const cleanDriftRebase = S.RebaseProposalResultSchema.parse(
+          await api.post(kb(kbA, `/proposals/${driftProp.id}/rebase`), {}),
+        );
+        expect(cleanDriftRebase.rebased).toBe(true);
+        expect(cleanDriftRebase.dependenciesCurrent).toBe(true);
+        expect(cleanDriftRebase.proposal.reverifiedAt).toBeTruthy();
+
+        const callbackMdBefore = await pageMd(owner, kbA, callbackDoc);
+        await seed(
+          owner,
+          kbA,
+          callbackDoc,
+          `${callbackMdBefore.trimEnd()}\n\n## 变更说明\n\n更新退款回调处理器契约以触发依赖漂移。\n`,
+        );
+
+        const driftedRebase = S.RebaseProposalResultSchema.parse(
+          await api.post(kb(kbA, `/proposals/${driftProp.id}/rebase`), {}),
+        );
+        expect(driftedRebase.rebased).toBe(true);
+        expect(driftedRebase.dependenciesCurrent).toBe(false);
+        expect(driftedRebase.proposal.reverifiedAt).toBeNull();
+
+        const persistedDriftedProp = S.KbProposalSchema.parse(
+          asRecord(await owner.get(kb(kbA, `/proposals/${driftProp.id}`)))
+            .proposal,
+        );
+        expect(persistedDriftedProp.reverifiedAt).toBeNull();
+
+        const driftedApprove = await owner.req(
+          kb(kbA, `/proposals/${driftProp.id}/approve`),
+          {
+            method: "POST",
+            body: {
+              note: "Approve after dependency drift must fail with dependency_drift",
+              expectedCandidateCommitSha:
+                driftedRebase.proposal.candidateCommitSha,
+            },
+          },
+        );
+        expect(driftedApprove.status).toBe(409);
+        const driftedErr = asRecord(driftedApprove.json?.error);
+        expect(driftedErr.code).toBe("dependency_drift");
+        expect(driftedErr.message).toBe(
+          "场景提案中的关联文档或来源已有变化，请重新编纂后复核",
+        );
       },
     );
 
@@ -1894,6 +2040,690 @@ describe(
             )?.affectedChains,
           ).toEqual(["b-doc-local-chain"]);
           expect(wsDocImpact.impactedConsumers).toEqual([]);
+        }
+      },
+    );
+
+    test(
+      "proposal lock prevents concurrent approve/reject races, missing or diverged candidate branch returns 409 proposal_changed, pre-upgrade reverifiedAt is reconciled, and audit findings stamp explicit resourceKind",
+      { timeout: 60_000 },
+      async () => {
+        const kbMain = await mkKb(owner, "Proposal Concurrency & Audit KB");
+        const kbExt = await mkKb(owner, "External Shared Ref KB");
+
+        const depDocPath = "docs/lock-dep.md";
+        await seed(
+          owner,
+          kbMain,
+          depDocPath,
+          `---\ntype: Reference\ntitle: 并发锁依赖文档\nstatus: stable\nsources:\n  - resource: repo://lock-svc/src/handler.ts\n---\n\n# 并发锁依赖文档\n\n## 说明\n\n用于验证提案并发锁、候选分支校验与历史 reverifiedAt 纠正。\n`,
+        );
+        await owner.post(kb(kbMain, "/pages/verify"), { page: depDocPath });
+
+        const mainDomainPath = String(
+          asRecord(
+            (
+              await owner.post(kb(kbMain, "/domains"), {
+                title: "提案并发域",
+                owner: "治理组",
+                body: "## 业务边界\n\n验证候选分支治理与自查资源类型。",
+              })
+            ).page,
+          ).path,
+        );
+        await owner.post(kb(kbMain, "/pages/verify"), {
+          page: mainDomainPath,
+          publish: true,
+        });
+
+        const sharedCapPath = "shared/cap-a.md";
+        const synthCapPath = "wiki/synthesis/cap-under-synthesis.md";
+        await seed(
+          owner,
+          kbExt,
+          sharedCapPath,
+          `---\ntype: Reference\ntitle: 共享能力A\nstatus: stable\ntags:\n  - ${S.SHARED_CAPABILITY_TAG}\nsources:\n  - resource: repo://ext-svc/src/cap-a.ts\n---\n\n# 共享能力A\n\n## 契约\n\n初始共享能力A契约。\n`,
+        );
+        await seed(
+          owner,
+          kbExt,
+          synthCapPath,
+          `---\ntype: Reference\ntitle: 位于synthesis目录的共享能力\nstatus: stable\ntags:\n  - ${S.SHARED_CAPABILITY_TAG}\nsources:\n  - resource: repo://ext-svc/src/cap-synth.ts\n---\n\n# 位于synthesis目录的共享能力\n\n## 契约\n\n虽位于 wiki/synthesis/ 下，但显式为 shared_capability。\n`,
+        );
+        for (const p of [sharedCapPath, synthCapPath]) {
+          await owner.post(kb(kbExt, "/pages/verify"), { page: p });
+        }
+
+        const extDomainPath = String(
+          asRecord(
+            (
+              await owner.post(kb(kbExt, "/domains"), {
+                title: "外部依赖域",
+                owner: "平台组",
+                body: "## 业务边界\n\n承载跨库依赖场景与共享能力。",
+              })
+            ).page,
+          ).path,
+        );
+        await owner.post(kb(kbExt, "/pages/verify"), {
+          page: extDomainPath,
+          publish: true,
+        });
+
+        const extScene1Path = String(
+          asRecord(
+            (
+              await owner.post(kb(kbExt, "/scenarios"), {
+                title: "外部依赖场景一",
+                domain: extDomainPath,
+                owner: "平台组",
+                body: "## 规则\n\n通过 sharedDependencies 引用的跨库场景。",
+                steps: [{ action: "调用共享能力A", page: sharedCapPath }],
+              })
+            ).page,
+          ).path,
+        );
+        const extScene2Path = String(
+          asRecord(
+            (
+              await owner.post(kb(kbExt, "/scenarios"), {
+                title: "外部依赖场景二",
+                domain: extDomainPath,
+                owner: "平台组",
+                body: "## 规则\n\n仅通过 step refKind 引用的跨库场景。",
+                steps: [{ action: "调用共享能力A", page: sharedCapPath }],
+              })
+            ).page,
+          ).path,
+        );
+        for (const p of [extScene1Path, extScene2Path]) {
+          await owner.post(kb(kbExt, "/pages/verify"), {
+            page: p,
+            publish: true,
+          });
+        }
+
+        const mainScenePath = String(
+          asRecord(
+            (
+              await owner.post(kb(kbMain, "/scenarios"), {
+                title: "并发治理验证场景",
+                domain: mainDomainPath,
+                owner: "治理组",
+                body: "## 规则\n\n关联本地文档、跨库共享能力及跨库场景。",
+                steps: [
+                  { action: "读取本地依赖", page: depDocPath },
+                  {
+                    action: "调用共享能力A",
+                    page: sharedCapPath,
+                    refKind: "shared_capability",
+                    refKbId: kbExt,
+                  },
+                  {
+                    action: "调用位于synthesis目录的共享能力",
+                    page: synthCapPath,
+                    refKind: "shared_capability",
+                    refKbId: kbExt,
+                  },
+                  {
+                    action: "调用外部场景一",
+                    page: extScene1Path,
+                    refKind: "scenario",
+                    refKbId: kbExt,
+                  },
+                  {
+                    action: "调用外部场景二",
+                    page: extScene2Path,
+                    refKind: "scenario",
+                    refKbId: kbExt,
+                  },
+                ],
+                sharedDependencies: [
+                  {
+                    id: "dep-cap-a",
+                    kind: "shared_capability",
+                    kbId: kbExt,
+                    page: sharedCapPath,
+                    role: "共享能力A依赖",
+                  },
+                  {
+                    id: "dep-scene-1",
+                    kind: "scenario",
+                    kbId: kbExt,
+                    page: extScene1Path,
+                    role: "跨库场景一依赖",
+                  },
+                ],
+              })
+            ).page,
+          ).path,
+        );
+        await owner.post(kb(kbMain, "/pages/verify"), {
+          page: mainScenePath,
+          publish: true,
+        });
+
+        const storageMain =
+          runtime.kbService.storageManager.getKbStorage(kbMain);
+        expect(storageMain instanceof GitOkfStorage).toBe(true);
+        const gitMain = storageMain as GitOkfStorage;
+
+        const createScenarioProposal = async (marker: string) => {
+          const cur = await pageMd(owner, kbMain, mainScenePath);
+          return S.KbProposalSchema.parse(
+            asRecord(
+              await api.post(
+                kb(kbMain, "/proposals"),
+                {
+                  path: mainScenePath,
+                  markdown: `${cur.trimEnd()}\n\n## ${marker}\n\n${marker}\n`,
+                  summary: `Proposal ${marker}`,
+                },
+                201,
+              ),
+            ).proposal,
+          );
+        };
+
+        for (const rejectFirst of [false, true]) {
+          const marker = rejectFirst
+            ? "race-reject-first"
+            : "race-approve-first";
+          const mainBefore = await pageMd(owner, kbMain, mainScenePath);
+          const raceProp = await createScenarioProposal(marker);
+          expect(raceProp.candidateBranch).toBeTruthy();
+
+          const approveReq = () =>
+            owner.req(kb(kbMain, `/proposals/${raceProp.id}/approve`), {
+              method: "POST",
+              body: {
+                note: "Concurrent approve",
+                expectedCandidateCommitSha: raceProp.candidateCommitSha,
+                expectedUpdatedAt: raceProp.updatedAt,
+              },
+            });
+          const rejectReq = () =>
+            owner.req(kb(kbMain, `/proposals/${raceProp.id}/reject`), {
+              method: "POST",
+              body: { note: "Concurrent reject" },
+            });
+
+          const [firstRes, secondRes] = rejectFirst
+            ? await Promise.all([rejectReq(), approveReq()])
+            : await Promise.all([approveReq(), rejectReq()]);
+          const approveRes = rejectFirst ? secondRes : firstRes;
+          const rejectRes = rejectFirst ? firstRes : secondRes;
+
+          expect([approveRes.status, rejectRes.status].sort()).toEqual([
+            200, 409,
+          ]);
+
+          const settled = S.KbProposalSchema.parse(
+            asRecord(await owner.get(kb(kbMain, `/proposals/${raceProp.id}`)))
+              .proposal,
+          );
+          const mainAfter = await pageMd(owner, kbMain, mainScenePath);
+          if (rejectRes.status === 200) {
+            expect(approveRes.status).toBe(409);
+            expect(settled.status).toBe("rejected");
+            expect(mainAfter).toBe(mainBefore);
+          } else {
+            expect(approveRes.status).toBe(200);
+            expect(rejectRes.status).toBe(409);
+            expect(settled.status).toBe("approved");
+            expect(mainAfter).toContain(marker);
+          }
+          expect(await gitMain.listBranches(raceProp.candidateBranch!)).toEqual(
+            [],
+          );
+
+          const staleStatusOverwrite = await runtime.db.updateKbProposalStatus(
+            kbMain,
+            raceProp.id,
+            {
+              status: settled.status === "rejected" ? "approved" : "rejected",
+              reviewedAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          );
+          expect(staleStatusOverwrite).toBeNull();
+          const staleRebaseOverwrite = await runtime.db.updateKbProposalRebase(
+            kbMain,
+            raceProp.id,
+            {
+              updatedAt: new Date().toISOString(),
+            },
+          );
+          expect(staleRebaseOverwrite).toBeNull();
+        }
+
+        const missingBranchProp = await createScenarioProposal("branch-guard");
+        const mainBeforeMissing = await pageMd(owner, kbMain, mainScenePath);
+        await gitMain.commitToCandidateBranch(
+          missingBranchProp.candidateBranch!,
+          missingBranchProp.candidateBranch!,
+          {
+            [mainScenePath]: `${missingBranchProp.proposedMarkdown.trimEnd()}\n\nUnseen external commit.\n`,
+          },
+          { message: "External unseen candidate commit" },
+        );
+        const divergedApprove = await owner.req(
+          kb(kbMain, `/proposals/${missingBranchProp.id}/approve`),
+          {
+            method: "POST",
+            body: {
+              note: "Should fail when candidate tip diverged",
+              expectedCandidateCommitSha: missingBranchProp.candidateCommitSha,
+              expectedUpdatedAt: missingBranchProp.updatedAt,
+            },
+          },
+        );
+        expect(divergedApprove.status).toBe(409);
+        expect(asRecord(divergedApprove.json?.error).code).toBe(
+          "proposal_changed",
+        );
+        expect(await pageMd(owner, kbMain, mainScenePath)).toBe(
+          mainBeforeMissing,
+        );
+
+        await gitMain.deleteCandidateBranch(missingBranchProp.candidateBranch!);
+        for (const force of [false, true]) {
+          const missingApprove = await owner.req(
+            kb(kbMain, `/proposals/${missingBranchProp.id}/approve`),
+            {
+              method: "POST",
+              body: {
+                note: "Should fail when candidate branch is missing",
+                force,
+              },
+            },
+          );
+          expect(missingApprove.status).toBe(409);
+          const missingErr = asRecord(missingApprove.json?.error);
+          expect(missingErr.code).toBe("proposal_changed");
+          expect(String(missingErr.message)).toContain(
+            "Candidate branch is no longer available",
+          );
+          expect(await pageMd(owner, kbMain, mainScenePath)).toBe(
+            mainBeforeMissing,
+          );
+        }
+        const stillOpenMissing = S.KbProposalSchema.parse(
+          asRecord(
+            await owner.get(kb(kbMain, `/proposals/${missingBranchProp.id}`)),
+          ).proposal,
+        );
+        expect(stillOpenMissing.status).toBe("open");
+        await owner.post(
+          kb(kbMain, `/proposals/${missingBranchProp.id}/reject`),
+          {
+            note: "Clean up missing-branch proposal",
+          },
+        );
+
+        const verifiedProp = await createScenarioProposal("verified-rebase");
+        await seed(
+          owner,
+          kbMain,
+          "docs/unrelated-rebase-bump.md",
+          mdDoc(
+            "Guide",
+            "无关变更",
+            "Advance main HEAD.",
+            "## 说明\n\n推进主干。",
+          ),
+        );
+        const verifiedRebase = S.RebaseProposalResultSchema.parse(
+          await api.post(
+            kb(kbMain, `/proposals/${verifiedProp.id}/rebase`),
+            {},
+          ),
+        );
+        expect(verifiedRebase.dependenciesCurrent).toBe(true);
+        expect(verifiedRebase.proposal.reverifiedAt).toBeTruthy();
+        await owner.post(kb(kbMain, `/proposals/${verifiedProp.id}/approve`), {
+          note: "Approve verified rebase",
+          expectedCandidateCommitSha:
+            verifiedRebase.proposal.candidateCommitSha,
+          expectedUpdatedAt: verifiedRebase.proposal.updatedAt,
+        });
+
+        const mainSceneForDrift = asRecord(
+          (await owner.getPage(kbMain, mainScenePath)).page,
+        );
+        const preUpgradeProp = S.KbProposalSchema.parse(
+          asRecord(
+            await owner.post(kb(kbMain, "/scenarios"), {
+              path: mainScenePath,
+              expectedVersionHash: String(mainSceneForDrift.versionHash),
+              title: "并发治理验证场景",
+              domain: mainDomainPath,
+              owner: "治理组",
+              body: "## 规则\n\n验证历史 pre-upgrade reverifiedAt 纠正。",
+              steps: [{ action: "读取本地依赖", page: depDocPath }],
+            }),
+          ).proposal,
+        );
+        const depMdBefore = await pageMd(owner, kbMain, depDocPath);
+        await seed(
+          owner,
+          kbMain,
+          depDocPath,
+          `${depMdBefore.trimEnd()}\n\n## 变更\n\n触发依赖漂移以验证历史 reverifiedAt 纠正。\n`,
+        );
+        const failedRebase = S.RebaseProposalResultSchema.parse(
+          await api.post(
+            kb(kbMain, `/proposals/${preUpgradeProp.id}/rebase`),
+            {},
+          ),
+        );
+        expect(failedRebase.dependenciesCurrent).toBe(false);
+        expect(failedRebase.proposal.reverifiedAt).toBeNull();
+
+        await runtime.db.updateKbProposalRebase(kbMain, preUpgradeProp.id, {
+          reverifiedAt: new Date().toISOString(),
+          updatedAt: new Date(Date.now() + 1000).toISOString(),
+        });
+
+        const getReconciled = S.KbProposalSchema.parse(
+          asRecord(
+            await owner.get(kb(kbMain, `/proposals/${preUpgradeProp.id}`)),
+          ).proposal,
+        );
+        expect(getReconciled.reverifiedAt).toBeNull();
+
+        const getVerified = S.KbProposalSchema.parse(
+          asRecord(await owner.get(kb(kbMain, `/proposals/${verifiedProp.id}`)))
+            .proposal,
+        );
+        expect(getVerified.reverifiedAt).toBeTruthy();
+
+        const listedProps = S.KbProposalListResponseSchema.parse(
+          await owner.get(kb(kbMain, "/proposals?pageSize=50")),
+        );
+        expect(
+          listedProps.items.find((p) => p.id === preUpgradeProp.id)
+            ?.reverifiedAt,
+        ).toBeNull();
+        expect(
+          listedProps.items.find((p) => p.id === verifiedProp.id)?.reverifiedAt,
+        ).toBeTruthy();
+
+        for (const p of [
+          sharedCapPath,
+          synthCapPath,
+          extScene1Path,
+          extScene2Path,
+        ]) {
+          const prev = await pageMd(owner, kbExt, p);
+          await seed(
+            owner,
+            kbExt,
+            p,
+            `${prev.trimEnd()}\n\n## 更新\n\n触发跨库 shared_dependency_changed 审计发现。\n`,
+          );
+        }
+
+        const kindAudit = S.ScenarioAuditRunSchema.parse(
+          await api.post(kb(kbMain, "/scenarios/audit"), {
+            mode: "full_self_audit",
+            autoPropose: false,
+            escalateGaps: false,
+          }),
+        );
+        const depFindings = kindAudit.findings.filter(
+          (f) => f.kind === "shared_dependency_changed",
+        );
+        expect(
+          depFindings.find((f) => f.resource === `${kbExt}:${sharedCapPath}`)
+            ?.resourceKind,
+        ).toBe("shared_capability");
+        expect(
+          depFindings.find((f) => f.resource === `${kbExt}:${synthCapPath}`)
+            ?.resourceKind,
+        ).toBe("shared_capability");
+        expect(
+          depFindings.find((f) => f.resource === `${kbExt}:${extScene1Path}`)
+            ?.resourceKind,
+        ).toBe("scenario");
+        expect(
+          depFindings.find((f) => f.resource === `${kbExt}:${extScene2Path}`)
+            ?.resourceKind,
+        ).toBe("scenario");
+      },
+    );
+
+    test(
+      "PostgreSQL advisory locks serialize concurrent callers across independent store connections and release cleanly on error without pool deadlocks",
+      { timeout: 30_000 },
+      async () => {
+        const sqlA = new SQL({ url: runtime.config.databaseUrl, max: 4 });
+        const sqlB = new SQL({ url: runtime.config.databaseUrl, max: 4 });
+        const storeA = new PostgresDatabaseStore(sqlA);
+        const storeB = new PostgresDatabaseStore(sqlB);
+        try {
+          const sameKey = `proposal:cross-replica:${Date.now()}`;
+          let active = 0;
+          let maxActive = 0;
+          const timeline: string[] = [];
+          let resolveAEntered!: () => void;
+          const aEntered = new Promise<void>((resolve) => {
+            resolveAEntered = resolve;
+          });
+
+          const [resA, resB] = await Promise.all([
+            storeA.withAdvisoryLock(sameKey, async () => {
+              active += 1;
+              maxActive = Math.max(maxActive, active);
+              timeline.push("a:enter");
+              const lockRows = await sqlB.unsafe<Array<{ granted: boolean }>>(
+                "SELECT granted FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | (objid::bigint & 4294967295)) = hashtextextended($1, 0)",
+                [sameKey],
+              );
+              expect(lockRows.some((r) => r.granted)).toBe(true);
+              expect((await storeA.ping()).ok).toBe(true);
+              resolveAEntered();
+              await Bun.sleep(150);
+              timeline.push("a:exit");
+              active -= 1;
+              return "from-a";
+            }),
+            (async () => {
+              await aEntered;
+              return storeB.withAdvisoryLock(sameKey, async () => {
+                active += 1;
+                maxActive = Math.max(maxActive, active);
+                timeline.push("b:enter");
+                expect((await storeB.ping()).ok).toBe(true);
+                timeline.push("b:exit");
+                active -= 1;
+                return "from-b";
+              });
+            })(),
+          ]);
+
+          expect([resA, resB]).toEqual(["from-a", "from-b"]);
+          expect(maxActive).toBe(1);
+          expect(timeline).toEqual(["a:enter", "a:exit", "b:enter", "b:exit"]);
+
+          const caughtErr = await storeA
+            .withAdvisoryLock(sameKey, async () => {
+              throw new Error("lock-body-failure");
+            })
+            .then(
+              () => null,
+              (err: unknown) => err,
+            );
+          expect(caughtErr instanceof Error ? caughtErr.message : "").toBe(
+            "lock-body-failure",
+          );
+          expect(
+            await storeB.withAdvisoryLock(sameKey, async () => "recovered"),
+          ).toBe("recovered");
+
+          const keyA = `proposal:parallel-a:${Date.now()}`;
+          const keyB = `proposal:parallel-b:${Date.now()}`;
+          let resolveKeyAHeld!: () => void;
+          let resolveKeyBEntered!: () => void;
+          const keyAHeld = new Promise<void>((resolve) => {
+            resolveKeyAHeld = resolve;
+          });
+          const keyBEntered = new Promise<void>((resolve) => {
+            resolveKeyBEntered = resolve;
+          });
+          const overlapped = await Promise.all([
+            storeA.withAdvisoryLock(keyA, async () => {
+              resolveKeyAHeld();
+              return Promise.race([
+                keyBEntered.then(() => true),
+                Bun.sleep(3000).then(() => false),
+              ]);
+            }),
+            (async () => {
+              await keyAHeld;
+              return storeB.withAdvisoryLock(keyB, async () => {
+                resolveKeyBEntered();
+                return true;
+              });
+            })(),
+          ]);
+          expect(overlapped).toEqual([true, true]);
+
+          const burstKey = `proposal:burst:${Date.now()}`;
+          let burstActive = 0;
+          let burstMaxActive = 0;
+          const burstResults = await Promise.all(
+            Array.from({ length: 6 }, (_, idx) =>
+              storeA.withAdvisoryLock(burstKey, async () => {
+                burstActive += 1;
+                burstMaxActive = Math.max(burstMaxActive, burstActive);
+                expect((await storeA.ping()).ok).toBe(true);
+                await Bun.sleep(15);
+                burstActive -= 1;
+                return idx;
+              }),
+            ),
+          );
+          expect(burstMaxActive).toBe(1);
+          expect(burstResults).toEqual([0, 1, 2, 3, 4, 5]);
+        } finally {
+          await Promise.all([storeA.close(), storeB.close()]);
+        }
+      },
+    );
+
+    test(
+      "dedicated advisory-lock pool prevents DB_POOL_MAX=1 and multi-key pool starvation deadlocks",
+      { timeout: 30_000 },
+      async () => {
+        const kbLock = await mkKb(owner, "Advisory Pool Max 1 KB");
+        const docPath = "docs/advisory-max1.md";
+        await seed(
+          owner,
+          kbLock,
+          docPath,
+          mdDoc(
+            "Guide",
+            "锁池隔离验证",
+            "Dedicated advisory pool verification.",
+            "## 说明\n\n验证单连接查询池不会与咨询锁死锁。",
+          ),
+        );
+        const createdProp = S.KbProposalSchema.parse(
+          asRecord(
+            await api.post(
+              kb(kbLock, "/proposals"),
+              {
+                path: docPath,
+                markdown: `${await pageMd(owner, kbLock, docPath)}\n\n## 补充\n\n单连接池查询回归。\n`,
+                summary: "Max-1 advisory lock regression proposal",
+              },
+              201,
+            ),
+          ).proposal,
+        );
+
+        const singlePoolSql = new SQL({
+          url: runtime.config.databaseUrl,
+          max: 1,
+        });
+        const singlePoolStore = new PostgresDatabaseStore(singlePoolSql);
+        try {
+          const singleKey = `proposal:max1-single:${Date.now()}`;
+          const singleResult = await Promise.race([
+            singlePoolStore.withAdvisoryLock(singleKey, async () => {
+              const ping = await singlePoolStore.ping();
+              expect(ping.ok).toBe(true);
+              const lockRows = await singlePoolSql.unsafe<
+                Array<{ granted: boolean }>
+              >(
+                "SELECT granted FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | (objid::bigint & 4294967295)) = hashtextextended($1, 0)",
+                [singleKey],
+              );
+              expect(lockRows.some((r) => r.granted)).toBe(true);
+              const loaded = await singlePoolStore.getKbProposal(
+                kbLock,
+                createdProp.id,
+              );
+              expect(loaded?.proposal.id).toBe(createdProp.id);
+              expect(loaded?.proposal.status).toBe("open");
+              return loaded?.proposal.id ?? null;
+            }),
+            Bun.sleep(5000).then(() => "DEADLOCK_TIMEOUT"),
+          ]);
+          expect(singleResult).toBe(createdProp.id);
+
+          const distinctKeys = Array.from(
+            { length: 6 },
+            (_, idx) => `proposal:max1-distinct:${Date.now()}:${idx}`,
+          );
+          let active = 0;
+          let maxActive = 0;
+          const concurrentResult = await Promise.race([
+            Promise.all(
+              distinctKeys.map((key, idx) =>
+                singlePoolStore.withAdvisoryLock(key, async () => {
+                  active += 1;
+                  maxActive = Math.max(maxActive, active);
+                  try {
+                    const ping = await singlePoolStore.ping();
+                    expect(ping.ok).toBe(true);
+                    const lockRows = await singlePoolSql.unsafe<
+                      Array<{ granted: boolean }>
+                    >(
+                      "SELECT granted FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | (objid::bigint & 4294967295)) = hashtextextended($1, 0)",
+                      [key],
+                    );
+                    expect(lockRows.some((r) => r.granted)).toBe(true);
+                    const loaded = await singlePoolStore.getKbProposal(
+                      kbLock,
+                      createdProp.id,
+                    );
+                    expect(loaded?.proposal.id).toBe(createdProp.id);
+                    await Bun.sleep(50);
+                    return { idx, proposalId: loaded?.proposal.id ?? null };
+                  } finally {
+                    active -= 1;
+                  }
+                }),
+              ),
+            ),
+            Bun.sleep(10_000).then(() => "DEADLOCK_TIMEOUT" as const),
+          ]);
+
+          expect(concurrentResult).not.toBe("DEADLOCK_TIMEOUT");
+          if (concurrentResult !== "DEADLOCK_TIMEOUT") {
+            expect(concurrentResult).toEqual(
+              distinctKeys.map((_, idx) => ({
+                idx,
+                proposalId: createdProp.id,
+              })),
+            );
+          }
+          expect(maxActive).toBeGreaterThanOrEqual(2);
+          expect(maxActive).toBeLessThanOrEqual(2);
+        } finally {
+          await singlePoolStore.close();
         }
       },
     );

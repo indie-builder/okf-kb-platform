@@ -1,4 +1,4 @@
-import type { SQL, TransactionSQL } from "bun";
+import { SQL, type TransactionSQL } from "bun";
 import { BaseDatabaseStore } from "./base-store.js";
 import * as M from "./mappers.js";
 import type { DbRow, SqlExec, SqlParam } from "./mappers.js";
@@ -31,13 +31,71 @@ const wrapPg = (exec: PgRaw): SqlExec => ({
   },
 });
 
+const ADVISORY_SSL_MODES = [
+  "disable",
+  "prefer",
+  "require",
+  "verify-ca",
+  "verify-full",
+] as const;
+
+function createAdvisorySql(source: SQL | TransactionSQL): SQL {
+  const opts = source.options as SQL.PostgresOrMySQLOptions & {
+    sslMode?: number;
+    query?: string;
+  };
+  const poolMax = typeof opts.max === "number" && opts.max > 0 ? opts.max : 10;
+  const url = new URL("postgres://localhost");
+  if (opts.hostname) url.hostname = opts.hostname;
+  if (opts.port !== undefined) url.port = String(opts.port);
+  const sslMode =
+    typeof opts.sslMode === "number"
+      ? ADVISORY_SSL_MODES[opts.sslMode]
+      : undefined;
+  if (sslMode) url.searchParams.set("sslmode", sslMode);
+  const parts =
+    typeof opts.query === "string" && opts.query ? opts.query.split("\0") : [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const key = parts[i];
+    if (key) url.searchParams.set(key, parts[i + 1] ?? "");
+  }
+  const hasCustomTls =
+    opts.tls !== undefined &&
+    typeof opts.tls === "object" &&
+    (opts.tls instanceof Blob ||
+      Object.keys(opts.tls).some((k) => k !== "serverName") ||
+      ("serverName" in opts.tls &&
+        opts.tls.serverName !== undefined &&
+        opts.tls.serverName !== opts.hostname));
+  return new SQL({
+    url: url.toString(),
+    ...(opts.path ? { path: opts.path } : {}),
+    ...(opts.username !== undefined ? { username: opts.username } : {}),
+    ...(opts.password !== undefined ? { password: opts.password } : {}),
+    ...(opts.database !== undefined ? { database: opts.database } : {}),
+    ...(opts.channelBinding ? { channelBinding: opts.channelBinding } : {}),
+    ...(hasCustomTls ? { tls: opts.tls } : sslMode ? { tls: sslMode } : {}),
+    max: Math.max(2, Math.min(poolMax, 4)),
+    idleTimeout: 30,
+    connectionTimeout: 10,
+  });
+}
+
 export class PostgresDatabaseStore extends BaseDatabaseStore {
   private readonly rootExec: SqlExec;
+  private readonly advisorySql: SQL;
+  private readonly ownsAdvisorySql: boolean;
+  private readonly advisoryQueues = new Map<string, Promise<unknown>>();
   private hasPgSearch = false;
 
-  constructor(private readonly sqlClient: SQL | TransactionSQL) {
+  constructor(
+    private readonly sqlClient: SQL | TransactionSQL,
+    advisorySql?: SQL,
+  ) {
     super();
     this.rootExec = wrapPg(sqlClient);
+    this.ownsAdvisorySql = advisorySql === undefined;
+    this.advisorySql = advisorySql ?? createAdvisorySql(sqlClient);
   }
 
   protected queryAll<R extends object = DbRow>(
@@ -69,7 +127,7 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
   ): Promise<MigrationResult> {
     const migrationResult = await this.sqlClient.begin(async (tx) => {
       const result = await applyPostgresMigrations(tx);
-      if (seed) await seed(new PostgresDatabaseStore(tx));
+      if (seed) await seed(new PostgresDatabaseStore(tx, this.advisorySql));
       return result;
     });
     const idx = await this.sqlClient.unsafe<Array<{ exists: boolean }>>(
@@ -80,7 +138,59 @@ export class PostgresDatabaseStore extends BaseDatabaseStore {
   }
 
   async close(): Promise<void> {
-    await this.sqlClient.close({ timeout: 5 });
+    const closers = this.ownsAdvisorySql
+      ? [
+          this.sqlClient.close({ timeout: 5 }),
+          this.advisorySql.close({ timeout: 5 }),
+        ]
+      : [this.sqlClient.close({ timeout: 5 })];
+    const results = await Promise.allSettled(closers);
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
+  withAdvisoryLock<R>(key: string, fn: () => Promise<R>): Promise<R> {
+    const prev = this.advisoryQueues.get(key) ?? Promise.resolve();
+    const run = prev.then(async () => {
+      const client = await this.advisorySql.reserve();
+      let locked = false;
+      let unlocked = false;
+      try {
+        await client.unsafe(
+          "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+          [key],
+        );
+        locked = true;
+        return await fn();
+      } finally {
+        if (locked) {
+          unlocked = await client
+            .unsafe<Array<{ unlocked: boolean }>>(
+              "SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked",
+              [key],
+            )
+            .then(
+              (rows) => Boolean(rows[0]?.unlocked),
+              () => false,
+            );
+        }
+        if (unlocked) {
+          await client.release().catch(() => undefined);
+        } else {
+          await client.close({ timeout: 0 }).catch(() => undefined);
+        }
+      }
+    });
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.advisoryQueues.set(key, tail);
+    return run.finally(() => {
+      if (this.advisoryQueues.get(key) === tail) {
+        this.advisoryQueues.delete(key);
+      }
+    });
   }
 
   protected async pingQuery() {

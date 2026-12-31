@@ -38,13 +38,31 @@ export const ProgressTrack = ({
 
 export const ProgressIndicator = ({
   className,
+  render,
   ...props
 }: P<typeof UiProgressIndicator>) => (
   <UiProgressIndicator
     className={cn(
-      "h-full bg-primary transition-[width] duration-200 ease-out",
+      "h-full w-full origin-left bg-primary transition-transform duration-200 ease-[var(--ease-out)] motion-reduce:transition-none",
       className,
     )}
+    render={
+      render ??
+      ((partProps, state) => (
+        <div
+          {...partProps}
+          style={{
+            ...partProps.style,
+            ...(state.percent !== null
+              ? {
+                  width: "100%",
+                  transform: `scaleX(${state.percent / 100})`,
+                }
+              : {}),
+          }}
+        />
+      ))
+    }
     {...props}
   />
 );

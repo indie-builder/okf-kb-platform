@@ -50,8 +50,7 @@ const CLS = {
     "inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-[#EAECEF] bg-white text-[#6B7280] transition-colors hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
   revBtn:
     "h-auto min-w-0 flex-1 flex-col items-stretch gap-1 p-0 text-left whitespace-normal hover:bg-transparent",
-  menuWrap:
-    "shrink-0 opacity-0 transition-opacity duration-100 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-open]]:opacity-100",
+  menuWrap: "okf-hover-reveal shrink-0 has-[[data-open]]:opacity-100!",
   gutter:
     "w-10 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-[#9CA3AF]",
   empty: "py-8 text-center text-[13px] text-[#6B7280]",
@@ -151,7 +150,10 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
         <div className="flex items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <Drw.DrawerTitle>Git 版本历史与 Diff</Drw.DrawerTitle>
-            <Drw.DrawerDescription className="truncate font-mono text-[12px]">
+            <Drw.DrawerDescription
+              className="truncate font-mono text-[12px]"
+              title={p.pagePath}
+            >
               {p.pagePath}
             </Drw.DrawerDescription>
           </div>
@@ -165,7 +167,7 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
 
         <div className="grid min-h-0 flex-1 grid-cols-[272px_1fr] bg-white max-[860px]:grid-cols-1">
           <div className="flex min-h-0 flex-col border-r border-[#EAECEF] bg-[#FAFAFB] max-[860px]:max-h-[220px] max-[860px]:border-r-0 max-[860px]:border-b">
-            <div className="border-b border-[#EAECEF] px-3.5 py-2.5 text-[12px] font-semibold text-[#4B5563]">
+            <div className="border-b border-[#EAECEF] px-3.5 py-2.5 text-[12px] font-semibold tabular-nums text-[#4B5563]">
               提交记录 ({p.revisions.length})
             </div>
             {p.loadingHistory ? (
@@ -203,15 +205,21 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                               <GitCommitHorizontal size={12} aria-hidden />
                               {rev.sha.slice(0, 8)}
                             </span>
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[#6B7280]">
+                            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-[#6B7280]">
                               <Clock size={10.5} aria-hidden />
                               {formatRelativeTime(rev.committedAt)}
                             </span>
                           </div>
-                          <div className="line-clamp-2 text-[12.5px] font-medium text-[#0F0F10]">
+                          <div
+                            className="line-clamp-2 text-[12.5px] font-medium text-[#0F0F10]"
+                            title={rev.message}
+                          >
                             {rev.message}
                           </div>
-                          <div className="truncate text-[11.5px] font-normal text-[#6B7280]">
+                          <div
+                            className="truncate text-[11.5px] font-normal text-[#6B7280]"
+                            title={rev.authorName}
+                          >
                             {rev.authorName}
                           </div>
                         </Button>

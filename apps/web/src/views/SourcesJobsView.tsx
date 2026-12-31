@@ -57,6 +57,9 @@ interface SourcesJobsViewProps {
   children?: ReactNode;
   connectionId?: string;
   jobId?: string;
+  selectedProposalId?: string;
+  onSelectProposalId?: (proposalId?: string, replace?: boolean) => void;
+  onOpenScenarioPage?: (pagePath: string) => void;
   highlightFeedbackId?: string | null;
   onNavigateSection: (next: KbSubView, connectionId?: string) => void;
   onNavigateWiki: (path: string, openProvenance?: boolean) => void;
@@ -1836,6 +1839,9 @@ export function SourcesJobsView(p: SourcesJobsViewProps) {
                   canWritePages={canGovern}
                   refreshSignal={s.sig.proposal}
                   pageTitleMap={titleMap}
+                  selectedProposalId={p.selectedProposalId}
+                  onSelectProposalId={p.onSelectProposalId}
+                  onOpenScenarioPage={p.onOpenScenarioPage}
                   onNavigateWiki={(path) => goWiki(path, false)}
                   onOpenCountChange={onOpenProposalCountChange}
                   onProposalApplied={() => {

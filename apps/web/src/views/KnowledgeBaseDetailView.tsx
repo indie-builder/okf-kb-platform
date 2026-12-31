@@ -41,6 +41,9 @@ const lv = <P, K extends string>(
   k: K,
 ) => lazy(() => fn().then((m) => ({ default: m[k] })));
 
+const AuditsView = lv(() => import("@/views/AuditsView"), "AuditsView");
+const EvalsView = lv(() => import("@/views/EvalsView"), "EvalsView");
+const LedgersView = lv(() => import("@/views/LedgersView"), "LedgersView");
 const CrossKbChatView = lv(
   () => import("@/views/CrossKbChatView"),
   "CrossKbChatView",
@@ -126,7 +129,7 @@ function toQaConfig(d: KbDraft): T.KbQaConfig {
 
 const SubViewFallback = () => (
   <div className="flex h-full min-h-0 flex-1 flex-col bg-white">
-    <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[#EAECEF] px-6">
+    <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#EAECEF] px-6">
       <div className="flex items-center gap-2.5">
         <Skeleton className="size-4 rounded" />
         <Skeleton className="h-4 w-28" />
@@ -198,16 +201,54 @@ interface KnowledgeBaseDetailViewProps {
   searchOptions?: SearchOptions;
   requestedPage?: string;
   scenarioReview?: boolean;
+  scenarioEdit?: "new" | "edit";
   onScenarioChange: (
     path?: string,
     query?: string,
     review?: boolean,
     replace?: boolean,
   ) => void;
+  onSyncScenarioEdit?: (
+    edit?: "new" | "edit",
+    pagePath?: string,
+    replace?: boolean,
+  ) => void;
   requestedSection?: string;
   openProvenance?: boolean;
   connectionId?: string;
   jobId?: string;
+  proposalId?: string;
+  auditId?: string;
+  onSelectProposalId?: (proposalId?: string, replace?: boolean) => void;
+  onSelectAuditId?: (auditId?: string, replace?: boolean) => void;
+  onOpenProposal?: (proposalId: string) => void;
+  onOpenAudit?: (auditId?: string) => void;
+  evalTab?: "routing" | "benchmark";
+  runId?: string;
+  taskId?: string;
+  arm?: string;
+  onSyncEvalsRoute?: (
+    params: {
+      evalTab?: "routing" | "benchmark";
+      runId?: string;
+      taskId?: string;
+      arm?: string;
+    },
+    replace?: boolean,
+  ) => void;
+  onOpenEvals?: (params?: {
+    evalTab?: "routing" | "benchmark";
+    runId?: string;
+    taskId?: string;
+    arm?: string;
+  }) => void;
+  ledgerId?: string;
+  scenarioPath?: string;
+  onSyncLedgersRoute?: (
+    params: { ledgerId?: string; scenarioPath?: string },
+    replace?: boolean,
+  ) => void;
+  onOpenLedgers?: (scenarioPath?: string) => void;
   onOpenSources: (connectionId?: string) => void;
   highlightFeedbackId?: string | null;
   requestedSessionId?: string;
@@ -220,11 +261,41 @@ interface KnowledgeBaseDetailViewProps {
   onExpandToCrossKbChat: (kbId: string) => void;
   onOpenWikiPage: (p: string, s?: string, prov?: boolean) => void;
   onOpenExternalWikiPage?: (kbId: string, p: string, s?: string) => void;
+  onOpenExternalScenario?: (kbId: string, pagePath?: string) => void;
+  graphMode?: "links" | "business";
+  graphScope?: "kb" | "workspace";
+  graphRoot?: string;
+  graphDepth?: number;
+  impactTarget?: string;
+  impactKind?: string;
+  impactDirection?: "reverse" | "forward" | "both";
+  impactDepth?: number;
+  onSyncGraphRoute?: (
+    mode: "links" | "business",
+    scope: "kb" | "workspace",
+    extras?: {
+      root?: string;
+      depth?: number;
+      target?: string;
+      targetKind?: string;
+      direction?: "reverse" | "forward" | "both";
+      impactDepth?: number;
+    },
+  ) => void;
+  onOpenGraphImpact?: (params?: {
+    scope?: "kb" | "workspace";
+    target?: string;
+    targetKind?: string;
+    direction?: "reverse" | "forward" | "both";
+    impactDepth?: number;
+  }) => void;
   onJumpToKbJobs: (kbId: string, feedbackId?: string) => void;
   onJumpToKbSources: (kbId: string) => void;
   onSyncWikiPath?: (pagePath: string, title?: string) => void;
   myRequests?: boolean;
-  onRequestScope: (mine: boolean, open?: boolean) => void;
+  requestId?: string;
+  onRequestScope: (mine: boolean, open?: boolean, requestId?: string) => void;
+  onSelectRequestId?: (requestId?: string, replace?: boolean) => void;
   onOpenProposalCountChange?: (count: number) => void;
   onKbUpdated: () => Promise<void>;
   onKbDeleted: () => Promise<void>;
@@ -464,8 +535,17 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         page={props.requestedPage}
         query={props.searchQuery ?? ""}
         review={!!props.scenarioReview}
+        editMode={props.scenarioEdit}
         onChange={props.onScenarioChange}
+        onSyncEditMode={props.onSyncScenarioEdit}
         onOpenPage={props.onOpenWikiPage}
+        onOpenExternalWikiPage={props.onOpenExternalWikiPage}
+        onOpenExternalScenario={props.onOpenExternalScenario}
+        onOpenAudit={props.onOpenAudit}
+        onOpenProposal={props.onOpenProposal}
+        onOpenEvals={props.onOpenEvals}
+        onOpenLedgers={props.onOpenLedgers}
+        onOpenGraphImpact={props.onOpenGraphImpact}
         onView={onNavigateView}
         onUpdated={onKbUpdated}
         onRequested={() => {
@@ -478,7 +558,28 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     return wrap(
       "graph",
       "知识图谱",
-      <GraphView key={kb.id} {...shared} onOpenInWiki={props.onOpenWikiPage} />,
+      <GraphView
+        key={kb.id}
+        {...shared}
+        initialMode={props.graphMode}
+        initialScope={props.graphScope}
+        initialRoot={props.graphRoot}
+        initialDepth={props.graphDepth}
+        initialTarget={props.impactTarget}
+        initialTargetKind={props.impactKind}
+        initialDirection={props.impactDirection}
+        initialImpactDepth={props.impactDepth}
+        onSyncGraphRoute={props.onSyncGraphRoute}
+        onOpenInWiki={props.onOpenWikiPage}
+        onOpenWikiPage={(pagePath, section) =>
+          props.onOpenWikiPage(pagePath, section)
+        }
+        onOpenScenarioPage={(pagePath) =>
+          props.onScenarioChange(pagePath, "", false)
+        }
+        onOpenExternalWikiPage={props.onOpenExternalWikiPage}
+        onOpenExternalScenario={props.onOpenExternalScenario}
+      />,
     );
   if (activeView === "requests")
     return wrap(
@@ -489,7 +590,11 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         key={kb.id}
         canReply={canWrite}
         mine={props.myRequests}
-        onScopeChange={props.onRequestScope}
+        selectedRequestId={props.requestId}
+        onSelectRequestId={props.onSelectRequestId}
+        onScopeChange={(mine, requestId) =>
+          props.onRequestScope(mine, false, requestId)
+        }
         onOpenPage={props.onOpenWikiPage}
         onChanged={props.onBadgesChanged}
       />,
@@ -579,6 +684,88 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
       />,
     );
 
+  if (activeView === "audits")
+    return wrap(
+      "audits",
+      KB_VIEW_LABELS.audits,
+      <AuditsView
+        key={kb.id}
+        config={config}
+        kb={kb}
+        canWrite={canWrite}
+        selectedAuditId={props.auditId}
+        onSelectAuditId={props.onSelectAuditId}
+        onOpenProposal={(proposalId) =>
+          props.onOpenProposal
+            ? props.onOpenProposal(proposalId)
+            : onNavigateView("review", proposalId)
+        }
+        onOpenRequests={() => onNavigateView("requests")}
+        onOpenScenarioPage={(pagePath) =>
+          props.onScenarioChange(pagePath, "", false)
+        }
+        onOpenExternalScenario={props.onOpenExternalScenario}
+        onOpenExternalWikiPage={props.onOpenExternalWikiPage}
+        onOpenWikiPage={(pagePath, section) =>
+          props.onOpenWikiPage(pagePath, section)
+        }
+        onBadgesChanged={props.onBadgesChanged}
+        onNotify={onNotify}
+      />,
+    );
+
+  if (activeView === "evals")
+    return wrap(
+      "evals",
+      KB_VIEW_LABELS.evals,
+      <EvalsView
+        key={kb.id}
+        config={config}
+        kb={kb}
+        canWrite={canWrite}
+        initialTab={props.evalTab}
+        selectedRunId={props.runId}
+        selectedTaskId={props.taskId}
+        selectedArm={props.arm}
+        onSyncRoute={props.onSyncEvalsRoute}
+        onOpenScenarioPage={(pagePath) =>
+          props.onScenarioChange(pagePath, "", false)
+        }
+        onOpenExternalScenario={props.onOpenExternalScenario}
+        onOpenWikiPage={(pagePath, section) =>
+          props.onOpenWikiPage(pagePath, section)
+        }
+        onOpenExternalWikiPage={props.onOpenExternalWikiPage}
+        onNotify={onNotify}
+      />,
+    );
+
+  if (activeView === "ledgers")
+    return wrap(
+      "ledgers",
+      KB_VIEW_LABELS.ledgers,
+      <LedgersView
+        key={kb.id}
+        config={config}
+        kb={kb}
+        selectedLedgerId={props.ledgerId}
+        initialScenarioPath={props.scenarioPath}
+        onSyncRoute={props.onSyncLedgersRoute}
+        onOpenScenarioPage={(pagePath) =>
+          props.onScenarioChange(pagePath, "", false)
+        }
+        onOpenExternalScenario={props.onOpenExternalScenario}
+        onOpenWikiPage={(pagePath, section) =>
+          props.onOpenWikiPage(pagePath, section)
+        }
+        onOpenExternalWikiPage={props.onOpenExternalWikiPage}
+        onOpenRequests={(mine, requestId) =>
+          props.onRequestScope(Boolean(mine), true, requestId)
+        }
+        onNotify={onNotify}
+      />,
+    );
+
   if (activeView !== "settings")
     return wrap(
       activeView,
@@ -590,6 +777,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         section={activeView}
         connectionId={props.connectionId}
         jobId={props.jobId}
+        selectedProposalId={props.proposalId}
+        onSelectProposalId={props.onSelectProposalId}
+        onOpenScenarioPage={(page) => props.onScenarioChange(page, "", false)}
         highlightFeedbackId={props.highlightFeedbackId}
         onNavigateSection={onNavigateView}
         onNavigateWiki={(path, prov) =>
@@ -1064,7 +1254,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
               <Button
                 variant="outline"
                 size="xs"
-                className="shrink-0 bg-white"
+                className="min-w-[76px] shrink-0 justify-center bg-white"
                 onClick={() => void onCopyId()}
               >
                 {ui.copiedId ? (

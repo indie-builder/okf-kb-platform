@@ -1018,11 +1018,22 @@ describe(
           true,
         );
         await post("/pages/verify", { page: scene }, 400);
-        const narrow = (page: string) => ({
-          ...draft,
-          title: "验收任务",
-          steps: recs(draft.steps).filter((step) => step.page === page),
-        });
+        const narrow = (page: string) => {
+          const chains = Array.isArray(draft.chains)
+            ? recs(draft.chains)
+                .map((chain) => ({
+                  ...chain,
+                  steps: recs(chain.steps).filter((step) => step.page === page),
+                }))
+                .filter((chain) => chain.steps.length > 0)
+            : undefined;
+          return {
+            ...draft,
+            title: "验收任务",
+            steps: recs(draft.steps).filter((step) => step.page === page),
+            chains: chains?.length ? chains : undefined,
+          };
+        };
         await post("/scenarios", narrow(sop), 409);
         const chosen = asRecord(
           (await post("/scenarios", narrow(consumer))).page,

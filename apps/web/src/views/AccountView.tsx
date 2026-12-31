@@ -55,7 +55,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/lib/auth-context";
-import { cn } from "@/lib/utils";
+import { cn, formatInitials } from "@/lib/utils";
 import type { ApiConfig, SessionInfo } from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
 
@@ -64,16 +64,6 @@ interface AccountViewProps {
   onBackToWorkspace: () => void;
   onSignedOut: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
-}
-
-function getInitials(name?: string | null, email?: string | null) {
-  const source = (name || email || "OK").trim();
-  if (!source) return "OK";
-  const parts = source.split(/[\s@._-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase();
 }
 
 function summarizeUserAgent(ua: string) {
@@ -361,16 +351,22 @@ export function AccountView({
               description="账号唯一登录标识，用于工作区邀请与审计记录归属。"
             >
               <div className="flex items-center gap-3">
-                <Avatar size="lg">
+                <Avatar size="lg" className="shrink-0">
                   <AvatarFallback className="bg-[#E6F0FF] font-mono text-[13px] font-semibold text-[#1B5FD6]">
-                    {getInitials(user?.name, user?.email)}
+                    {formatInitials(user?.name, user?.email)}
                   </AvatarFallback>
                 </Avatar>
                 <div className="min-w-0">
-                  <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+                  <div
+                    className="truncate text-[13.5px] font-medium text-[#0F0F10]"
+                    title={user?.name ?? "本地开发用户"}
+                  >
                     {user?.name ?? "本地开发用户"}
                   </div>
-                  <code className="block truncate font-mono text-[12px] text-[#6B7280]">
+                  <code
+                    className="block truncate font-mono text-[12px] text-[#6B7280]"
+                    title={user?.email ?? "local@dev"}
+                  >
                     {user?.email ?? "local@dev"}
                   </code>
                 </div>
@@ -460,11 +456,16 @@ export function AccountView({
                     placeholder="请输入至少 10 位新密码"
                     invalid={newPasswordTooShort}
                   />
-                  {newPasswordTooShort && (
-                    <span className="text-[12px] text-[#B42318]">
-                      新密码长度至少需要 10 位字符
-                    </span>
-                  )}
+                  <div className="min-h-5" aria-live="polite">
+                    {newPasswordTooShort && (
+                      <span
+                        role="alert"
+                        className="block text-[12px] leading-5 text-[#B42318]"
+                      >
+                        新密码长度至少需要 10 位字符
+                      </span>
+                    )}
+                  </div>
                 </div>
               </PageSettingRow>
 
@@ -482,11 +483,16 @@ export function AccountView({
                     placeholder="再次输入新密码"
                     invalid={confirmMismatch}
                   />
-                  {confirmMismatch && (
-                    <span className="text-[12px] text-[#B42318]">
-                      两次输入的新密码不一致
-                    </span>
-                  )}
+                  <div className="min-h-5" aria-live="polite">
+                    {confirmMismatch && (
+                      <span
+                        role="alert"
+                        className="block text-[12px] leading-5 text-[#B42318]"
+                      >
+                        两次输入的新密码不一致
+                      </span>
+                    )}
+                  </div>
                 </div>
               </PageSettingRow>
             </PageSettingSection>
@@ -594,7 +600,7 @@ export function AccountView({
                                   render={
                                     <span
                                       tabIndex={0}
-                                      className="inline-block max-w-[460px] cursor-default truncate text-[12px] text-[#6B7280] outline-none"
+                                      className="inline-block max-w-[min(460px,100%)] cursor-default truncate text-[12px] text-[#6B7280] outline-none"
                                     >
                                       {uaSummary}
                                     </span>
@@ -620,7 +626,7 @@ export function AccountView({
                       <DropdownMenu>
                         <DropdownMenuTrigger
                           aria-label={`会话操作 ${session.ipAddress || session.id}`}
-                          className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100"
+                          className="okf-hover-reveal data-open:opacity-100!"
                         >
                           <MoreHorizontal size={15} aria-hidden="true" />
                         </DropdownMenuTrigger>

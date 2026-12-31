@@ -290,7 +290,7 @@ function ScenarioCommands(p: {
             "选择已核验场景",
             "max-w-full h-8 w-[290px] bg-white",
           )}
-          <span>
+          <span className="tabular-nums">
             {selected.steps.length} 个核验步骤
             {evidence ? " · 包含原文读取命令" : ""}
           </span>
@@ -458,6 +458,7 @@ function McpCheck({
             <Button
               variant="ghost"
               size="xs"
+              className="min-w-[76px] justify-center"
               onClick={onCopyUrl}
               aria-label="复制 MCP 端点"
             >
@@ -506,7 +507,7 @@ function McpCheck({
             <div>
               {probe.detail}
               {probe.ok && (
-                <p className="mt-1 text-xs text-[#57677B]">
+                <p className="mt-1 text-xs tabular-nums text-[#57677B]">
                   {probe.serverMeta} · {probe.latencyMs} ms
                 </p>
               )}
@@ -551,7 +552,12 @@ function McpCheck({
             }}
             placeholder="输入业务关键词"
           />
-          <Button size="sm" type="submit" disabled={running || !query.trim()}>
+          <Button
+            size="sm"
+            type="submit"
+            className="min-w-[72px] justify-center"
+            disabled={running || !query.trim()}
+          >
             {running ? "试查中" : failure ? "重试" : "试查"}
           </Button>
         </form>
@@ -568,7 +574,7 @@ function McpCheck({
             aria-live="polite"
             className="divide-y divide-[#EBEFF5] text-[13px] text-[#596A7D]"
           >
-            <p className="pb-2">
+            <p className="pb-2 tabular-nums">
               {results.total
                 ? `命中 ${results.total} 条，展示 ${results.results.length} 条`
                 : "工具调用成功，当前范围没有匹配结果。"}
@@ -1043,7 +1049,9 @@ export function KbIntegrationsView({
                 onOpenChange={(toolsOpen) => set({ toolsOpen })}
               >
                 <Col.CollapsibleTrigger className="justify-between px-3.5 py-2.5 text-[12.5px] font-medium text-[#0F0F10]">
-                  <span>工具清单 ({countTools(st.profile)})</span>
+                  <span className="tabular-nums">
+                    工具清单 ({countTools(st.profile)})
+                  </span>
                   <L.ChevronRight
                     size={14}
                     className={cn(

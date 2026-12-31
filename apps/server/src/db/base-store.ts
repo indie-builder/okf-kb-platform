@@ -65,6 +65,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
 
   abstract init(...args: P<"init">): Promise<MigrationResult>;
   abstract close(): Promise<void>;
+  abstract withAdvisoryLock<R>(key: string, fn: () => Promise<R>): Promise<R>;
   abstract replaceSourceChunks(
     kbId: string,
     sourceId: string,
@@ -239,6 +240,22 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const sql = `UPDATE ${t} SET ${es.map(([c]) => `${c} = ${jbs.has(c) ? "?::text::jsonb" : "?"}`).join(", ")} WHERE ${w}`;
     const p = [...es.map(([, v]) => v), ...wp];
     return opts?.tx ? opts.tx.run(sql, p) : this.execSql(sql, p);
+  }
+
+  private updRet(
+    t: string,
+    patch: Record<string, SqlParam | undefined>,
+    w: string,
+    wp: readonly SqlParam[],
+    opts?: { jb?: readonly string[]; tx?: SqlExec },
+  ) {
+    const jbs = new Set(opts?.jb ?? []);
+    const es = Object.entries(patch).filter(
+      (e): e is [string, SqlParam] => e[1] !== undefined,
+    );
+    const sql = `UPDATE ${t} SET ${es.map(([c]) => `${c} = ${jbs.has(c) ? "?::text::jsonb" : "?"}`).join(", ")} WHERE ${w} RETURNING *`;
+    const p = [...es.map(([, v]) => v), ...wp];
+    return opts?.tx ? opts.tx.one(sql, p) : this.queryOne(sql, p);
   }
 
   private async page<R>(
@@ -1755,6 +1772,43 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     );
     return p;
   }
+  private async reconcileProposalReverified(
+    proposals: S.KbProposal[],
+  ): Promise<S.KbProposal[]> {
+    const targets = proposals.filter(
+      (p) => p.reverifiedAt && p.candidateCommitSha,
+    );
+    if (!targets.length) return proposals;
+    const ids = [...new Set(targets.map((p) => p.id))];
+    const wsId = targets[0]!.workspaceId;
+    const logs = await this.queryAll<{
+      resource_id: string | null;
+      metadata_json: unknown;
+    }>(
+      `SELECT resource_id, metadata_json FROM audit_logs WHERE workspace_id = ? AND action = 'proposal.rebase' AND resource_type = 'kb_proposal' AND resource_id IN (${ph(ids.length)}) ORDER BY created_at DESC, id DESC`,
+      [wsId, ...ids],
+    );
+    const latestStatus = new Map<string, boolean>();
+    for (const row of logs) {
+      if (!row.resource_id) continue;
+      const meta = M.asRecord(row.metadata_json);
+      const sha =
+        typeof meta.candidateCommitSha === "string"
+          ? meta.candidateCommitSha
+          : "";
+      if (!sha) continue;
+      const key = `${row.resource_id}\0${sha}`;
+      if (latestStatus.has(key)) continue;
+      if (typeof meta.dependenciesCurrent === "boolean") {
+        latestStatus.set(key, meta.dependenciesCurrent);
+      }
+    }
+    return proposals.map((p) => {
+      if (!p.reverifiedAt || !p.candidateCommitSha) return p;
+      const key = `${p.id}\0${p.candidateCommitSha}`;
+      return latestStatus.get(key) === false ? { ...p, reverifiedAt: null } : p;
+    });
+  }
   async getKbProposal(kbId: string, id: string) {
     const r = await this.queryOne(
       "SELECT * FROM kb_proposals WHERE id = ? AND kb_id = ? LIMIT 1",
@@ -1762,12 +1816,15 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     );
     if (!r) return null;
     const raw = M.parseJsonValue<unknown>(r.claim_ops_json);
+    const [proposal] = await this.reconcileProposalReverified([
+      M.mapKbProposal(r),
+    ]);
     return {
-      proposal: M.mapKbProposal(r),
+      proposal: proposal!,
       claimOps: Array.isArray(raw) ? (raw as S.ClaimOperation[]) : null,
     };
   }
-  listKbProposals(kbId: string, o: P<"listKbProposals">[1]) {
+  async listKbProposals(kbId: string, o: P<"listKbProposals">[1]) {
     const conds = ["kb_id = ?"];
     const p: SqlParam[] = [kbId];
     if (o.status) {
@@ -1779,7 +1836,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       p.push(o.path);
     }
     this.pushLike(conds, p, ["path", "title", "summary"], o.q);
-    return this.page(
+    const res = await this.page(
       "kb_proposals",
       conds.join(" AND "),
       p,
@@ -1788,17 +1845,16 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       M.clampOffset(o.offset),
       M.mapKbProposal,
     );
+    return {
+      ...res,
+      items: await this.reconcileProposalReverified(res.items),
+    };
   }
   async updateKbProposalStatus(
     kbId: string,
     id: string,
     patch: P<"updateKbProposalStatus">[2],
   ) {
-    const cur = await this.queryOne(
-      "SELECT * FROM kb_proposals WHERE id = ? AND kb_id = ? LIMIT 1",
-      [id, kbId],
-    );
-    if (!cur) return null;
     const u: Record<string, SqlParam | undefined> = {
       status: patch.status,
       reviewer_user_id: patch.reviewerUserId,
@@ -1808,19 +1864,19 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       reviewed_at: patch.reviewedAt,
       updated_at: patch.updatedAt,
     };
-    await this.upd("kb_proposals", u, "id = ?", [id]);
-    return M.mapKbProposal({ ...cur, ...M.pickDefined(u) });
+    const row = await this.updRet(
+      "kb_proposals",
+      u,
+      "id = ? AND kb_id = ? AND status = 'open'",
+      [id, kbId],
+    );
+    return row ? M.mapKbProposal(row) : null;
   }
   async updateKbProposalRebase(
     kbId: string,
     id: string,
     patch: P<"updateKbProposalRebase">[2],
   ) {
-    const cur = await this.queryOne(
-      "SELECT * FROM kb_proposals WHERE id = ? AND kb_id = ? LIMIT 1",
-      [id, kbId],
-    );
-    if (!cur) return null;
     const u: Record<string, SqlParam | undefined> = {
       base_version_hash: patch.baseVersionHash,
       proposed_markdown: patch.proposedMarkdown,
@@ -1833,10 +1889,14 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       reverified_at: patch.reverifiedAt,
       updated_at: patch.updatedAt,
     };
-    await this.upd("kb_proposals", u, "id = ?", [id], {
-      jb: ["lint_warnings_json"],
-    });
-    return M.mapKbProposal({ ...cur, ...M.pickDefined(u) });
+    const row = await this.updRet(
+      "kb_proposals",
+      u,
+      "id = ? AND kb_id = ? AND status = 'open'",
+      [id, kbId],
+      { jb: ["lint_warnings_json"] },
+    );
+    return row ? M.mapKbProposal(row) : null;
   }
   openProposalPaths(kbId: string) {
     return this.queryAll<{ path: string; id: string }>(
@@ -2076,6 +2136,17 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       this.pickRow(request, "id kbId question createdAt updatedAt", {
         requester,
       }),
+    );
+  }
+
+  getKnowledgeRequest(kbId: string, id: string, requester?: string) {
+    return this.by(
+      "kb_requests",
+      requester !== undefined
+        ? "kb_id = ? AND id = ? AND requester = ?"
+        : "kb_id = ? AND id = ?",
+      requester !== undefined ? [kbId, id, requester] : [kbId, id],
+      M.mapKnowledgeRequest,
     );
   }
 

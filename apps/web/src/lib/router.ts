@@ -19,6 +19,9 @@ export const KB_VIEW_LABELS = {
   jobs: "编译任务",
   quality: "文档质量",
   review: "修订提案",
+  audits: "自查与漂移",
+  evals: "评测与基准",
+  ledgers: "核验台账",
   feedback: "用户反馈",
   requests: "知识需求",
   faq: "标准问答",
@@ -54,11 +57,29 @@ export type AppRoute =
       page?: string;
       pageSection?: string;
       scenarioReview?: boolean;
+      scenarioEdit?: "new" | "edit";
       openProvenance?: boolean;
       connectionId?: string;
       jobId?: string;
+      graphMode?: "links" | "business";
+      graphScope?: "kb" | "workspace";
+      graphRoot?: string;
+      graphDepth?: number;
+      impactTarget?: string;
+      impactKind?: string;
+      impactDirection?: "reverse" | "forward" | "both";
+      impactDepth?: number;
+      proposalId?: string;
+      auditId?: string;
+      evalTab?: "routing" | "benchmark";
+      runId?: string;
+      taskId?: string;
+      arm?: string;
+      ledgerId?: string;
+      scenarioPath?: string;
       feedbackId?: string;
       myRequests?: boolean;
+      requestId?: string;
       sessionId?: string;
     }
   | {
@@ -174,13 +195,22 @@ export function parseAppRoute(
           },
         };
       }
-      if (kbView === "scenarios")
+      if (kbView === "scenarios") {
+        const rawEdit = params.get("edit");
+        const scenarioEdit =
+          rawEdit === "new"
+            ? "new"
+            : rawEdit === "1" || rawEdit === "edit"
+              ? "edit"
+              : undefined;
         return {
           ...base,
           page: params.get("page") || undefined,
           searchQuery: params.get("q") || undefined,
           scenarioReview: params.get("state") === "review",
+          scenarioEdit,
         };
+      }
       if (kbView === "wiki") {
         return {
           ...base,
@@ -190,12 +220,65 @@ export function parseAppRoute(
             params.get("panel") === "provenance" ? true : undefined,
         };
       }
+      if (kbView === "graph") {
+        const scope = params.get("scope");
+        const rawDepth = params.get("depth")?.trim();
+        const graphDepth =
+          rawDepth && /^[1-3]$/u.test(rawDepth) ? Number(rawDepth) : undefined;
+        const rawImpactDepth = params.get("impactDepth")?.trim();
+        const impactDepth =
+          rawImpactDepth && /^[1-4]$/u.test(rawImpactDepth)
+            ? Number(rawImpactDepth)
+            : undefined;
+        const direction = params.get("direction");
+        return {
+          ...base,
+          graphMode: mode === "links" || mode === "business" ? mode : undefined,
+          graphScope:
+            scope === "kb" || scope === "workspace" ? scope : undefined,
+          graphRoot: params.get("root") || undefined,
+          graphDepth,
+          impactTarget: params.get("target") || undefined,
+          impactKind: params.get("targetKind") || undefined,
+          impactDirection:
+            direction === "reverse" ||
+            direction === "forward" ||
+            direction === "both"
+              ? direction
+              : undefined,
+          impactDepth,
+        };
+      }
       if (kbView === "sources" || kbView === "sync")
         return { ...base, connectionId: params.get("connection") || undefined };
       if (kbView === "jobs")
         return { ...base, jobId: params.get("job") || undefined };
+      if (kbView === "review")
+        return { ...base, proposalId: params.get("proposalId") || undefined };
+      if (kbView === "audits")
+        return { ...base, auditId: params.get("auditId") || undefined };
+      if (kbView === "evals") {
+        const tab = params.get("tab");
+        return {
+          ...base,
+          evalTab: tab === "routing" || tab === "benchmark" ? tab : undefined,
+          runId: params.get("runId") || undefined,
+          taskId: params.get("taskId") || undefined,
+          arm: params.get("arm") || undefined,
+        };
+      }
+      if (kbView === "ledgers")
+        return {
+          ...base,
+          ledgerId: params.get("ledgerId") || undefined,
+          scenarioPath: params.get("scenario") || undefined,
+        };
       if (kbView === "requests")
-        return { ...base, myRequests: params.get("scope") === "mine" };
+        return {
+          ...base,
+          myRequests: params.get("scope") === "mine",
+          requestId: params.get("requestId") || undefined,
+        };
       if (kbView === "feedback") return { ...base, feedbackId };
       if (kbView === "ask")
         return { ...base, sessionId: params.get("session") || undefined };
@@ -299,6 +382,8 @@ export function buildAppUrl(route: AppRoute): string {
     if (route.page) params.set("page", route.page);
     if (route.searchQuery) params.set("q", route.searchQuery);
     if (route.scenarioReview) params.set("state", "review");
+    if (route.scenarioEdit === "new") params.set("edit", "new");
+    else if (route.scenarioEdit === "edit") params.set("edit", "1");
   } else if (route.kbView === "search" && route.searchQuery) {
     params.set("q", route.searchQuery);
     const opts = route.searchOptions;
@@ -309,6 +394,27 @@ export function buildAppUrl(route: AppRoute): string {
       if (opts.limit !== 10) params.set("limit", String(opts.limit));
       if (opts.hit) params.set("hit", opts.hit);
     }
+  } else if (route.kbView === "graph") {
+    if (route.graphMode) params.set("mode", route.graphMode);
+    if (route.graphScope) params.set("scope", route.graphScope);
+    if (route.graphRoot) params.set("root", route.graphRoot);
+    if (
+      route.graphDepth !== undefined &&
+      Number.isInteger(route.graphDepth) &&
+      route.graphDepth >= 1 &&
+      route.graphDepth <= 3
+    )
+      params.set("depth", String(route.graphDepth));
+    if (route.impactTarget) params.set("target", route.impactTarget);
+    if (route.impactKind) params.set("targetKind", route.impactKind);
+    if (route.impactDirection) params.set("direction", route.impactDirection);
+    if (
+      route.impactDepth !== undefined &&
+      Number.isInteger(route.impactDepth) &&
+      route.impactDepth >= 1 &&
+      route.impactDepth <= 4
+    )
+      params.set("impactDepth", String(route.impactDepth));
   } else if (
     (route.kbView === "sources" || route.kbView === "sync") &&
     route.connectionId
@@ -316,11 +422,24 @@ export function buildAppUrl(route: AppRoute): string {
     params.set("connection", route.connectionId);
   else if (route.kbView === "jobs" && route.jobId)
     params.set("job", route.jobId);
-  else if (route.kbView === "feedback" && route.feedbackId)
+  else if (route.kbView === "review" && route.proposalId)
+    params.set("proposalId", route.proposalId);
+  else if (route.kbView === "audits" && route.auditId)
+    params.set("auditId", route.auditId);
+  else if (route.kbView === "evals") {
+    if (route.evalTab) params.set("tab", route.evalTab);
+    if (route.runId) params.set("runId", route.runId);
+    if (route.taskId) params.set("taskId", route.taskId);
+    if (route.arm) params.set("arm", route.arm);
+  } else if (route.kbView === "ledgers") {
+    if (route.ledgerId) params.set("ledgerId", route.ledgerId);
+    if (route.scenarioPath) params.set("scenario", route.scenarioPath);
+  } else if (route.kbView === "feedback" && route.feedbackId)
     params.set("feedbackId", route.feedbackId);
-  else if (route.kbView === "requests" && route.myRequests)
-    params.set("scope", "mine");
-  else if (route.kbView === "ask" && route.sessionId)
+  else if (route.kbView === "requests") {
+    if (route.myRequests) params.set("scope", "mine");
+    if (route.requestId) params.set("requestId", route.requestId);
+  } else if (route.kbView === "ask" && route.sessionId)
     params.set("session", route.sessionId);
   const qs = params.toString();
   return `${base}${qs ? `?${qs}` : ""}`;

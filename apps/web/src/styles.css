@@ -28,18 +28,41 @@
   --brand-emerald-ink: #007a33;
   --brand-emerald-soft: #e6f9ee;
 
-  --background: #f5f7fa;
-  --foreground: #0f0f10;
-  --card: #ffffff;
-  --card-foreground: #0f0f10;
-  --popover: #ffffff;
-  --popover-foreground: #0f0f10;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --surface: #ffffff;
+  --surface-subtle: #fafbfc;
+  --surface-muted: #f5f7fa;
+  --surface-hover: #f3f4f6;
+  --surface-active: #e5e7eb;
+
+  --border-subtle: #eaecef;
+  --border-strong: #d8dce3;
+  --border-hover: #b8c0cc;
+
+  --text-primary: #0f0f10;
+  --text-secondary: #374151;
+  --text-muted: #59667a;
+  --text-subtle: #6b7280;
+  --text-placeholder: #68758a;
+
+  --overlay-scrim: rgba(15, 15, 16, 0.5);
+  --overlay-scrim-strong: rgba(15, 15, 16, 0.55);
+
+  --background: var(--surface-muted);
+  --foreground: var(--text-primary);
+  --card: var(--surface);
+  --card-foreground: var(--text-primary);
+  --popover: var(--surface);
+  --popover-foreground: var(--text-primary);
   --primary: #1b5fd6;
   --primary-hover: #184faf;
   --primary-foreground: #ffffff;
   --secondary: #f1f2f4;
-  --secondary-foreground: #0f0f10;
-  --muted: #f5f7fa;
+  --secondary-foreground: var(--text-primary);
+  --muted: var(--surface-muted);
   --muted-foreground: rgba(15, 15, 16, 0.65);
   --accent: #e6f0ff;
   --accent-foreground: #1b5fd6;
@@ -115,8 +138,15 @@
   html,
   body,
   #root {
-    height: 100%;
+    height: 100vh;
+    height: 100dvh;
     margin: 0;
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    overscroll-behavior: none;
   }
 
   body {
@@ -126,6 +156,7 @@
     color: var(--foreground);
     background: var(--background);
     caret-color: var(--brand-blue);
+    overscroll-behavior: none;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -154,9 +185,17 @@
     outline-offset: 2px;
   }
 
-  button:enabled,
-  [role="button"]:not([aria-disabled="true"]) {
+  button,
+  a,
+  [role="button"] {
     touch-action: manipulation;
+  }
+
+  button,
+  [role="button"],
+  [role="tab"] {
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   svg.lucide {
@@ -167,13 +206,18 @@
 [data-slot="segmented-control-indicator"] {
   position: absolute;
   z-index: 0;
-  top: var(--segmented-control-indicator-top);
-  left: var(--segmented-control-indicator-left);
+  top: 0;
+  left: 0;
   width: var(--segmented-control-indicator-width);
   height: var(--segmented-control-indicator-height);
-  transition-property: top, left, width, height;
+  transform: translate3d(
+    var(--segmented-control-indicator-left, 0px),
+    var(--segmented-control-indicator-top, 0px),
+    0
+  );
+  transition-property: transform, opacity;
   transition-duration: 180ms;
-  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-timing-function: var(--ease-out);
 }
 
 [data-slot="segmented-control-indicator"]:not([data-visible]) {
@@ -182,6 +226,60 @@
 
 [data-slot="segmented-control-indicator"][data-activation-direction="none"] {
   transition: none;
+}
+
+.okf-hover-reveal {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .okf-hover-reveal {
+    opacity: 0;
+    transition: opacity 140ms var(--ease-out);
+  }
+
+  :where(.group, [data-hover-group]):hover .okf-hover-reveal,
+  :where(.group, [data-hover-group]):focus-within .okf-hover-reveal,
+  .okf-hover-reveal:hover,
+  .okf-hover-reveal:focus-visible,
+  .okf-hover-reveal:focus-within {
+    opacity: 1;
+  }
+}
+
+@keyframes okf-shimmer {
+  0% {
+    background-position: 100% center;
+  }
+  100% {
+    background-position: 0% center;
+  }
+}
+
+.okf-shimmer {
+  --okf-shimmer-spread: 24px;
+  --okf-shimmer-duration: 2s;
+  --okf-shimmer-bg: linear-gradient(
+    90deg,
+    transparent calc(50% - var(--okf-shimmer-spread)),
+    var(--color-background),
+    transparent calc(50% + var(--okf-shimmer-spread))
+  );
+  background-image:
+    var(--okf-shimmer-bg),
+    linear-gradient(
+      var(--color-muted-foreground),
+      var(--color-muted-foreground)
+    );
+  background-size:
+    250% 100%,
+    auto;
+  background-repeat: no-repeat, padding-box;
+  background-position: 100% center;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: okf-shimmer var(--okf-shimmer-duration) linear infinite;
 }
 
 [data-slot="toast"]:not([data-type="success"]) [data-show="success"],
@@ -324,18 +422,74 @@
     min-height: 36px;
     min-width: 36px;
   }
-  input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]),
-  textarea {
-    font-size: max(1rem, 16px);
+  input,
+  textarea,
+  select {
+    font-size: 16px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .okf-shimmer {
+    animation: none;
+    background-image: none;
+    color: var(--color-muted-foreground);
+  }
+
+  .animate-spin,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none;
+  }
+
+  button:active,
+  [role="button"]:active {
+    scale: 1;
+    transform: none;
+  }
+
+  [data-slot="dialog-backdrop"]:not([data-instant]),
+  [data-slot="alert-dialog-backdrop"],
+  [data-slot="drawer-backdrop"],
+  [data-slot="collapsible-panel"] {
+    transition-property: opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease;
+  }
+
+  [data-slot="dialog-content"]:not([data-instant]),
+  [data-slot="alert-dialog-content"],
+  [data-slot="popover-content"],
+  [data-slot="menu-content"],
+  [data-slot="select-content"],
+  [data-slot="hover-card-content"],
+  [data-slot="tooltip-content"] {
+    scale: 1;
+    transform: none;
+    transition-property: opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease;
+  }
+
+  [data-slot="dialog-content"][data-sheet],
+  [data-slot="toast"] {
+    translate: 0 0;
+    scale: 1;
+    transform: none;
+    transition-property: opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease;
+  }
+
+  [data-slot="drawer-content"] {
+    transition-property: opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease;
+  }
+
+  [data-slot="segmented-control-indicator"] {
+    transition-property: opacity;
+    transition-duration: 120ms;
+    transition-timing-function: ease;
   }
 }

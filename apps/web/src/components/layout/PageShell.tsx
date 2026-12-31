@@ -1,11 +1,17 @@
 import { Menu, RefreshCw, Unplug } from "lucide-react";
-import { createContext, type ReactNode, useContext } from "react";
+import {
+  createContext,
+  type MouseEvent,
+  type ReactNode,
+  useContext,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 type N = ReactNode;
 type Box = { children: N; className?: string };
+export type PageLoadingVariant = "list" | "cards" | "split" | "wiki" | "table";
 type Navigation = {
   onOpen: (() => void) | null;
   group?: {
@@ -14,18 +20,11 @@ type Navigation = {
       key: string;
       label: string;
       active: boolean;
+      href?: string;
       onClick: () => void;
       pending?: number;
     }>;
   };
-};
-const shortTab: Record<string, string> = {
-  wiki: "文档",
-  scenarios: "场景",
-  graph: "图谱",
-  search: "检索",
-  sources: "资料",
-  requests: "需求",
 };
 const NavCtx = createContext<Navigation>({ onOpen: null });
 const ALIGN = {
@@ -35,9 +34,9 @@ const ALIGN = {
 };
 const S = {
   shell: "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white",
-  hdr: "flex min-h-[62px] max-[860px]:min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 border-b border-[#E5EAF0] bg-white px-7 max-[860px]:px-4",
+  hdr: "flex min-h-[56px] max-[860px]:min-h-[48px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 bg-white px-7 py-2 max-[860px]:pl-[max(1rem,env(safe-area-inset-left))] max-[860px]:pr-4",
   nav: "-ml-1 hidden shrink-0 text-[#4B5563] max-[860px]:inline-flex",
-  h1: "m-0 truncate text-[18px] max-[860px]:text-base font-semibold tracking-[-0.02em] text-[#17212F]",
+  h1: "m-0 min-w-0 text-[16px] font-semibold leading-snug tracking-[-0.015em] text-[#17212F] break-words min-[861px]:truncate",
   cnt: "shrink-0 rounded-md bg-[#F0F3F7] px-2 py-0.5 text-xs font-medium tabular-nums text-[#566579]",
   meta: "flex min-w-0 items-center gap-2 text-[13px] text-[#657285] max-[640px]:hidden",
   bar: "flex min-h-[54px] shrink-0 flex-wrap items-center justify-between gap-2 py-2 border-b border-[#EAECEF] bg-[#F8FAFC] px-7 text-[13px] max-[860px]:px-4",
@@ -48,32 +47,174 @@ const S = {
   act: "ml-auto flex max-w-full flex-wrap items-center justify-end gap-2",
 };
 
+const isPlainLeftClick = (event: MouseEvent<HTMLElement>) =>
+  event.button === 0 &&
+  !event.metaKey &&
+  !event.ctrlKey &&
+  !event.shiftKey &&
+  !event.altKey;
+
 export const PageNavProvider = NavCtx.Provider;
 export const PageShell = (p: Box) => (
   <div className={cn(S.shell, p.className)}>{p.children}</div>
 );
-export const PageLoading = ({ label = "正在加载" }: { label?: string }) => (
-  <div
-    role="status"
-    className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 p-6 max-[640px]:p-4"
-  >
-    <span className="sr-only">{label}</span>
-    <Skeleton className="h-8 w-2/5 max-w-60" />
-    <Skeleton className="h-10 w-full" />
-    {[0, 1, 2].map((key) => (
+export const PageLoading = ({
+  label = "正在加载",
+  variant = "list",
+}: {
+  label?: string;
+  variant?: PageLoadingVariant;
+}) => {
+  if (variant === "cards")
+    return (
       <div
-        key={key}
-        className="flex items-center gap-3 border-b border-border pb-5"
+        role="status"
+        className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 p-6 max-[640px]:p-4"
       >
-        <Skeleton className="size-9 shrink-0" />
-        <div className="flex flex-1 flex-col gap-2">
-          <Skeleton className="h-4 w-1/3" />
-          <Skeleton className="h-3 w-2/3" />
+        <span className="sr-only">{label}</span>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Skeleton className="h-10 w-full max-w-md" />
+          <Skeleton className="h-9 w-28" />
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {[0, 1, 2, 3, 4, 5].map((key) => (
+            <div
+              key={key}
+              className="flex flex-col gap-3 rounded-xl border border-border p-5"
+            >
+              <div className="flex items-center gap-3">
+                <Skeleton className="size-9 shrink-0 rounded-lg" />
+                <div className="flex flex-1 flex-col gap-2">
+                  <Skeleton className="h-4 w-2/3" />
+                  <Skeleton className="h-3 w-1/3" />
+                </div>
+              </div>
+              <Skeleton className="h-3 w-full" />
+              <Skeleton className="h-3 w-4/5" />
+              <div className="mt-1 flex items-center justify-between border-t border-border pt-3">
+                <Skeleton className="h-3 w-20" />
+                <Skeleton className="h-3 w-16" />
+              </div>
+            </div>
+          ))}
         </div>
       </div>
-    ))}
-  </div>
-);
+    );
+
+  if (variant === "split")
+    return (
+      <div role="status" className="flex min-h-0 flex-1 overflow-hidden">
+        <span className="sr-only">{label}</span>
+        <div className="hidden w-[280px] shrink-0 flex-col gap-3 border-r border-border p-4 md:flex">
+          <Skeleton className="h-9 w-full" />
+          {[0, 1, 2, 3, 4].map((key) => (
+            <div key={key} className="flex flex-col gap-1.5 py-2">
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-3 w-1/2" />
+            </div>
+          ))}
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-5 p-6 max-[640px]:p-4">
+          <div className="flex items-center justify-between gap-3">
+            <Skeleton className="h-7 w-1/3 max-w-64" />
+            <Skeleton className="h-8 w-24" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Skeleton className="h-6 w-20 rounded-full" />
+            <Skeleton className="h-6 w-24 rounded-full" />
+            <Skeleton className="h-6 w-16 rounded-full" />
+          </div>
+          <Skeleton className="h-28 w-full rounded-xl" />
+          <Skeleton className="h-40 w-full rounded-xl" />
+        </div>
+      </div>
+    );
+
+  if (variant === "wiki")
+    return (
+      <div role="status" className="flex min-h-0 flex-1 overflow-hidden">
+        <span className="sr-only">{label}</span>
+        <div className="hidden w-[248px] shrink-0 flex-col gap-2.5 border-r border-border p-4 md:flex">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="mt-2 h-4 w-4/5" />
+          <Skeleton className="ml-3 h-3.5 w-3/4" />
+          <Skeleton className="ml-3 h-3.5 w-2/3" />
+          <Skeleton className="mt-1 h-4 w-3/5" />
+          <Skeleton className="ml-3 h-3.5 w-4/5" />
+          <Skeleton className="ml-3 h-3.5 w-1/2" />
+        </div>
+        <div className="mx-auto flex w-full max-w-[780px] flex-1 flex-col gap-4 px-8 py-7 max-[640px]:px-4">
+          <Skeleton className="h-8 w-1/2" />
+          <div className="flex gap-2">
+            <Skeleton className="h-5 w-16 rounded-full" />
+            <Skeleton className="h-5 w-24 rounded-full" />
+          </div>
+          <Skeleton className="mt-2 h-4 w-full" />
+          <Skeleton className="h-4 w-11/12" />
+          <Skeleton className="h-4 w-4/5" />
+          <Skeleton className="mt-3 h-32 w-full rounded-xl" />
+          <Skeleton className="mt-2 h-4 w-full" />
+          <Skeleton className="h-4 w-3/4" />
+        </div>
+      </div>
+    );
+
+  if (variant === "table")
+    return (
+      <div
+        role="status"
+        className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-4 p-6 max-[640px]:p-4"
+      >
+        <span className="sr-only">{label}</span>
+        <div className="flex items-center justify-between gap-3">
+          <Skeleton className="h-9 w-64 max-w-full" />
+          <Skeleton className="h-9 w-24" />
+        </div>
+        <div className="overflow-hidden rounded-xl border border-border">
+          <div className="grid grid-cols-[2fr_1fr_1fr_100px] gap-4 border-b border-border bg-[#F8FAFC] px-4 py-3">
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="h-3.5 w-16" />
+            <Skeleton className="h-3.5 w-20" />
+            <Skeleton className="ml-auto h-3.5 w-12" />
+          </div>
+          {[0, 1, 2, 3, 4].map((key) => (
+            <div
+              key={key}
+              className="grid grid-cols-[2fr_1fr_1fr_100px] items-center gap-4 border-b border-border px-4 py-3.5 last:border-b-0"
+            >
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-4 w-2/3" />
+              <Skeleton className="h-4 w-1/2" />
+              <Skeleton className="ml-auto h-6 w-14 rounded-md" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+
+  return (
+    <div
+      role="status"
+      className="mx-auto flex w-full max-w-[1240px] flex-1 flex-col gap-5 p-6 max-[640px]:p-4"
+    >
+      <span className="sr-only">{label}</span>
+      <Skeleton className="h-8 w-2/5 max-w-60" />
+      <Skeleton className="h-10 w-full" />
+      {[0, 1, 2].map((key) => (
+        <div
+          key={key}
+          className="flex items-center gap-3 border-b border-border pb-5"
+        >
+          <Skeleton className="size-9 shrink-0" />
+          <div className="flex flex-1 flex-col gap-2">
+            <Skeleton className="h-4 w-1/3" />
+            <Skeleton className="h-3 w-2/3" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 export const PageState = (p: {
   icon?: N;
@@ -127,102 +268,91 @@ export function PageHeader(p: {
   className?: string;
 }) {
   const { onOpen: nav, group } = useContext(NavCtx);
-  if (group)
-    return (
-      <header className="@container/navigation shrink-0 border-b border-[#E1E6EE] bg-white">
-        <h1 className="sr-only">{p.title}</h1>
-        <div className="flex min-h-[61px] items-center justify-between gap-x-3 px-6 @max-[799px]/navigation:flex-col @max-[799px]/navigation:items-stretch @max-[799px]/navigation:px-4">
-          <nav
-            aria-label={group.label}
-            className="flex min-w-0 max-w-full items-stretch gap-5 self-stretch @max-[799px]/navigation:min-h-11 @max-[799px]/navigation:justify-start @max-[420px]/navigation:justify-between @max-[420px]/navigation:gap-2"
-          >
-            {group.items.map((item) => (
-              <Button
-                key={item.key}
-                variant="ghost"
-                aria-current={item.active ? "page" : undefined}
-                className={cn(
-                  "relative h-auto shrink gap-1.5 rounded-none px-0 text-sm font-medium text-[#59687C] hover:bg-transparent hover:text-[#184FAF] @max-[420px]/navigation:text-[13px] @max-[359px]/navigation:text-xs",
-                  item.active &&
-                    "font-semibold text-[#1B5FD6] after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-t after:bg-[#286BE1]",
-                )}
-                onClick={item.onClick}
-              >
-                {group.items.length > 5 && shortTab[item.key] ? (
-                  <>
-                    <span className="@max-[420px]/navigation:sr-only">
-                      {item.label}
-                    </span>
-                    <span
-                      aria-hidden
-                      className="hidden @max-[420px]/navigation:inline"
-                    >
-                      {shortTab[item.key]}
-                    </span>
-                  </>
-                ) : (
-                  item.label
-                )}
-                {!!item.pending && (
-                  <span
-                    aria-hidden
-                    className="rounded-md bg-[#FFF2D8] px-1.5 text-xs font-medium tabular-nums text-[#875014] @max-[500px]/navigation:hidden"
-                  >
-                    {item.pending}
-                  </span>
-                )}
-              </Button>
-            ))}
-          </nav>
-          {(p.actions || p.count !== undefined) && (
-            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 py-2 @max-[799px]/navigation:border-t @max-[799px]/navigation:border-[#EBEFF4] @max-[799px]/navigation:py-1.5">
-              {p.count !== undefined && (
+  const hasSubNav = Boolean(group && group.items.length > 1);
+  return (
+    <header
+      className={cn(
+        "@container/navigation shrink-0 bg-white",
+        !hasSubNav && "border-b border-[#E5EAF0]",
+      )}
+    >
+      <div
+        className={cn(
+          S.hdr,
+          nav && "max-[860px]:pt-[max(0.5rem,env(safe-area-inset-top))]",
+          hasSubNav && "border-b border-[#EEF1F5]",
+          p.className,
+        )}
+      >
+        <div className="flex min-w-0 max-w-full items-center gap-2.5">
+          {nav && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={S.nav}
+              onClick={nav}
+              aria-label="打开工作区导航栏"
+            >
+              <Menu size={18} aria-hidden />
+            </Button>
+          )}
+          {p.icon && (
+            <span
+              className="flex shrink-0 items-center text-[#506581] [&>svg]:size-[18px] max-[640px]:hidden"
+              aria-hidden
+            >
+              {p.icon}
+            </span>
+          )}
+          <h1 className={S.h1}>{p.title}</h1>
+          {p.count !== undefined && <span className={S.cnt}>{p.count}</span>}
+          {p.meta && <div className={S.meta}>{p.meta}</div>}
+        </div>
+        {p.actions && <div className={S.act}>{p.actions}</div>}
+      </div>
+      {hasSubNav && group && (
+        <nav
+          aria-label={group.label}
+          className="flex min-h-[40px] w-full items-stretch gap-5 overflow-x-auto overscroll-x-contain border-b border-[#E5EAF0] bg-[#FAFBFD] px-7 max-[860px]:gap-4 max-[860px]:pl-[max(1rem,env(safe-area-inset-left))] max-[860px]:pr-4"
+        >
+          {group.items.map((item) => (
+            <Button
+              key={item.key}
+              variant="ghost"
+              render={item.href ? <a href={item.href} /> : undefined}
+              aria-current={item.active ? "page" : undefined}
+              className={cn(
+                "relative h-auto min-h-[40px] rounded-none bg-transparent px-0 py-2 text-[13px] font-medium no-underline transition-colors duration-150 hover:bg-transparent active:scale-100 focus-visible:outline-offset-[-2px]",
+                item.active
+                  ? "text-[#1B5FD6] hover:text-[#1B5FD6] after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-t after:bg-[#1B5FD6]"
+                  : "text-[#59687C] hover:text-[#17212F]",
+              )}
+              onClick={(event) => {
+                if (item.href) {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
+                }
+                item.onClick();
+              }}
+            >
+              <span>{item.label}</span>
+              {!!item.pending && (
                 <span
+                  aria-hidden
                   className={cn(
-                    S.cnt,
-                    "mr-auto",
-                    typeof p.count === "number" &&
-                      "@max-[420px]/navigation:hidden",
+                    "rounded-md px-1.5 py-0.5 text-[11px] leading-none font-medium tabular-nums",
+                    item.active
+                      ? "bg-[#E6F0FF] text-[#1B5FD6]"
+                      : "bg-[#FFF2D8] text-[#875014]",
                   )}
                 >
-                  {typeof p.count === "number"
-                    ? `${p.title} ${p.count}`
-                    : p.count}
+                  {item.pending}
                 </span>
               )}
-              {p.actions}
-            </div>
-          )}
-        </div>
-      </header>
-    );
-  return (
-    <header className={cn(S.hdr, p.className)}>
-      <div className="flex min-w-0 max-w-full items-center gap-2.5">
-        {nav && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className={S.nav}
-            onClick={nav}
-            aria-label="打开工作区导航栏"
-          >
-            <Menu size={18} aria-hidden />
-          </Button>
-        )}
-        {p.icon && (
-          <span
-            className="flex shrink-0 items-center text-[#506581] [&>svg]:size-[18px] max-[640px]:hidden"
-            aria-hidden
-          >
-            {p.icon}
-          </span>
-        )}
-        <h1 className={S.h1}>{p.title}</h1>
-        {p.count !== undefined && <span className={S.cnt}>{p.count}</span>}
-        {p.meta && <div className={S.meta}>{p.meta}</div>}
-      </div>
-      {p.actions && <div className={S.act}>{p.actions}</div>}
+            </Button>
+          ))}
+        </nav>
+      )}
     </header>
   );
 }

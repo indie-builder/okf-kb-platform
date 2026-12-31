@@ -26,7 +26,7 @@ export const PopoverContent = ({
   <UiPopoverContent
     sideOffset={sideOffset}
     className={cn(
-      "z-50 flex w-[364px] flex-col gap-3 rounded-[12px] border border-[#E5E7EB] bg-white p-4 text-[#0F0F10] shadow-[0_12px_32px_-6px_rgba(15,15,16,0.16)] outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
+      "z-50 flex w-[364px] flex-col gap-3 rounded-[12px] border border-[#E5E7EB] bg-white p-4 text-[#0F0F10] shadow-[0_12px_32px_-6px_rgba(15,15,16,0.16)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
       className,
     )}
     {...props}

@@ -171,7 +171,7 @@ export function QaMessageItem(p: {
     return (
       <UserMsg text={text} body={editBox}>
         {!editing && (
-          <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          <div className="okf-hover-reveal flex items-center justify-end gap-1">
             {branch}
             <M.MessageActions className="gap-0.5">
               {msgAct(
@@ -378,7 +378,7 @@ export function QaMessageItem(p: {
         )}
         {!p.isStreaming && text && (
           <div
-            className={`flex flex-wrap items-center gap-1.5 pt-0.5 text-[#647187] transition-opacity ${p.isLatestAssistant || p.serverMessage?.feedback?.rating ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}
+            className={`flex flex-wrap items-center gap-1.5 pt-0.5 text-[#647187] ${p.isLatestAssistant || p.serverMessage?.feedback?.rating ? "opacity-100" : "okf-hover-reveal has-[[data-open]]:opacity-100!"}`}
           >
             {branch}
             <M.MessageActions className="gap-0.5">
@@ -429,7 +429,7 @@ export function QaMessageItem(p: {
               />
             </M.MessageActions>
             {timing && (
-              <span className="ml-auto font-mono text-xs tabular-nums text-[#647187] opacity-0 transition-opacity group-hover:opacity-100">
+              <span className="okf-hover-reveal ml-auto font-mono text-xs tabular-nums text-[#647187]">
                 {timing}
               </span>
             )}

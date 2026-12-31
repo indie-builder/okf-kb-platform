@@ -1,8 +1,10 @@
-import { validateCandidate } from "./scenario-ops.js";
+import { execFile } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
 import * as okf from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
 import { publicationState } from "@okf-kb/shared";
+import { validateCandidate } from "./scenario-ops.js";
 import {
   buildPaginationMeta,
   type ParsedPaginationQuery,
@@ -912,111 +914,162 @@ export async function createProposalImpl(
   return { proposal };
 }
 
+const execFileAsync = promisify(execFile);
+
+function withProposalLock<T>(
+  s: KbService,
+  kbId: string,
+  pid: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return s.db.withAdvisoryLock(`proposal:${kbId}:${pid}`, fn);
+}
+
+function readBranchTipSha(
+  rootDir: string,
+  branch: string,
+): Promise<string | null> {
+  return execFileAsync(
+    "git",
+    ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`],
+    {
+      cwd: rootDir,
+      maxBuffer: 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    },
+  ).then(
+    ({ stdout }) => stdout.trim() || null,
+    () => null,
+  );
+}
+
+function proposalChangedError(
+  message: string,
+  details: Record<string, unknown>,
+) {
+  return new AppError(
+    409,
+    "proposal_changed" as unknown as ErrorCode,
+    message,
+    {
+      code: "proposal_changed",
+      ...details,
+    },
+  );
+}
+
 export async function rebaseProposalImpl(
   s: KbService,
   a: AuthActor,
   kbId: string,
   pid: string,
 ): Promise<S.RebaseProposalResult> {
-  const { r, proposal, claimOps } = await reviewBase(s, a, kbId, pid);
-  const { kb } = r;
-  const st = await s.storageManager.initializeKbStorage(kbId);
-  if (!proposal.candidateBranch || !(st instanceof okf.GitOkfStorage)) {
-    throw badRequest(
-      `Proposal "${pid}" does not have an isolated candidate branch to rebase.`,
-    );
-  }
-  const headBefore = (await st.getHeadSha()) ?? "";
-  const previousBaseSha = proposal.candidateBaseSha ?? headBefore;
-  const p = toPrincipal(a);
-  const rebased = await st.rebaseCandidateBranch(
-    proposal.candidateBranch,
-    u.clean({ authorName: a.actorName, authorEmail: p.email }),
-  );
-  if (!rebased.rebased) {
-    return {
-      proposal,
-      rebased: false,
-      conflictFiles: rebased.conflictFiles,
-      headSha: headBefore || rebased.baseSha,
-      dependenciesCurrent: false,
-    };
-  }
-  const rebasedMd =
-    (await st.readFileAtBranch(proposal.candidateBranch, proposal.path)) ??
-    proposal.proposedMarkdown;
-  const mainMd = (await st.exists(proposal.path))
-    ? await st.read(proposal.path)
-    : null;
-  const baseVersionHash = mainMd !== null ? u.sha256Hex(mainMd) : null;
-  const lintWarnings = await s._lintPage(kb, proposal.path, rebasedMd);
-  let dependenciesCurrent = await validateCandidate(s, kb, rebasedMd).then(
-    () => true,
-    () => false,
-  );
-  if (dependenciesCurrent && claimOps?.length) {
-    dependenciesCurrent = await (async () => {
-      const [cur, resolver] = await Promise.all([
-        s.db.getPageClaims(kbId, proposal.path),
-        s.claimsService.createEvidenceResolver(kbId),
-      ]);
-      const claims = await okf.applyClaimOperations({
-        claims: cur?.claims ?? [],
-        operations: claimOps,
-        resolver,
-      });
-      const prev: S.PageClaims = {
-        schemaVersion: okf.CODE_CLAIMS_SCHEMA_VERSION,
-        pageVersion: okf.hashConceptBody(rebasedMd),
-        claims,
-      };
-      const pre = await okf.runClaimsPreflight(
-        okf.createMapClaimsPreflightStore(
-          [proposal.path],
-          new Map([[proposal.path, prev]]),
-        ),
-        resolver,
+  return withProposalLock(s, kbId, pid, async () => {
+    const { r, proposal, claimOps } = await reviewBase(s, a, kbId, pid);
+    const { kb } = r;
+    const st = await s.storageManager.initializeKbStorage(kbId);
+    if (!proposal.candidateBranch || !(st instanceof okf.GitOkfStorage)) {
+      throw badRequest(
+        `Proposal "${pid}" does not have an isolated candidate branch to rebase.`,
       );
-      return pre.issues.length === 0;
-    })().catch(() => false);
-  }
-  const now = new Date().toISOString();
-  const updated = await s.db.updateKbProposalRebase(kbId, pid, {
-    baseVersionHash,
-    proposedMarkdown: rebasedMd,
-    diffText: d.buildUnifiedDiff(proposal.path, mainMd, rebasedMd),
-    lintWarnings,
-    candidateCommitSha: rebased.commitSha,
-    candidateBaseSha: rebased.baseSha,
-    rebasedFromSha: previousBaseSha || null,
-    reverifiedAt: now,
-    updatedAt: now,
-  });
-  if (!updated) throw notFound(`Proposal "${pid}" not found.`);
-  await s._audit(
-    a,
-    kb.workspaceId,
-    "proposal.rebase",
-    "kb_proposal",
-    pid,
-    {
-      kbId,
-      path: proposal.path,
-      candidateBranch: proposal.candidateBranch,
-      rebasedFromSha: previousBaseSha || null,
-      candidateBaseSha: rebased.baseSha,
+    }
+    const headBefore = (await st.getHeadSha()) ?? "";
+    const previousBaseSha = proposal.candidateBaseSha ?? headBefore;
+    const p = toPrincipal(a);
+    const rebased = await st.rebaseCandidateBranch(
+      proposal.candidateBranch,
+      u.clean({ authorName: a.actorName, authorEmail: p.email }),
+    );
+    if (!rebased.rebased) {
+      return {
+        proposal,
+        rebased: false,
+        conflictFiles: rebased.conflictFiles,
+        headSha: headBefore || rebased.baseSha,
+        dependenciesCurrent: false,
+      };
+    }
+    const rebasedMd =
+      (await st.readFileAtBranch(proposal.candidateBranch, proposal.path)) ??
+      proposal.proposedMarkdown;
+    const mainMd = (await st.exists(proposal.path))
+      ? await st.read(proposal.path)
+      : null;
+    const baseVersionHash = mainMd !== null ? u.sha256Hex(mainMd) : null;
+    const lintWarnings = await s._lintPage(kb, proposal.path, rebasedMd);
+    let dependenciesCurrent = await validateCandidate(s, kb, rebasedMd).then(
+      () => true,
+      () => false,
+    );
+    if (dependenciesCurrent && claimOps?.length) {
+      dependenciesCurrent = await (async () => {
+        const [cur, resolver] = await Promise.all([
+          s.db.getPageClaims(kbId, proposal.path),
+          s.claimsService.createEvidenceResolver(kbId),
+        ]);
+        const claims = await okf.applyClaimOperations({
+          claims: cur?.claims ?? [],
+          operations: claimOps,
+          resolver,
+        });
+        const prev: S.PageClaims = {
+          schemaVersion: okf.CODE_CLAIMS_SCHEMA_VERSION,
+          pageVersion: okf.hashConceptBody(rebasedMd),
+          claims,
+        };
+        const pre = await okf.runClaimsPreflight(
+          okf.createMapClaimsPreflightStore(
+            [proposal.path],
+            new Map([[proposal.path, prev]]),
+          ),
+          resolver,
+        );
+        return pre.issues.length === 0;
+      })().catch(() => false);
+    }
+    const now = u.nextUpdatedAt(proposal.updatedAt);
+    const updated = await s.db.updateKbProposalRebase(kbId, pid, {
+      baseVersionHash,
+      proposedMarkdown: rebasedMd,
+      diffText: d.buildUnifiedDiff(proposal.path, mainMd, rebasedMd),
+      lintWarnings,
       candidateCommitSha: rebased.commitSha,
+      candidateBaseSha: rebased.baseSha,
+      rebasedFromSha: previousBaseSha || null,
+      reverifiedAt: dependenciesCurrent ? now : null,
+      updatedAt: now,
+    });
+    if (!updated) {
+      throw proposalChangedError(
+        `Proposal "${pid}" is no longer open; refresh proposal state before retrying.`,
+        { reason: "proposal_changed", proposalId: pid },
+      );
+    }
+    await s._audit(
+      a,
+      kb.workspaceId,
+      "proposal.rebase",
+      "kb_proposal",
+      pid,
+      {
+        kbId,
+        path: proposal.path,
+        candidateBranch: proposal.candidateBranch,
+        rebasedFromSha: previousBaseSha || null,
+        candidateBaseSha: rebased.baseSha,
+        candidateCommitSha: rebased.commitSha,
+        dependenciesCurrent,
+      },
+      r,
+    );
+    return {
+      proposal: updated,
+      rebased: true,
+      conflictFiles: [],
+      headSha: rebased.baseSha,
       dependenciesCurrent,
-    },
-    r,
-  );
-  return {
-    proposal: updated,
-    rebased: true,
-    conflictFiles: [],
-    headSha: rebased.baseSha,
-    dependenciesCurrent,
-  };
+    };
+  });
 }
 
 export async function listProposalsImpl(
@@ -1090,7 +1143,12 @@ async function saveStatus(
     reviewedAt: now,
     updatedAt: now,
   });
-  if (!upd) throw notFound(`Proposal "${pid}" not found.`);
+  if (!upd) {
+    throw proposalChangedError(
+      `Proposal "${pid}" is no longer open; refresh proposal state before retrying.`,
+      { reason: "proposal_changed", proposalId: pid },
+    );
+  }
   return upd;
 }
 
@@ -1101,164 +1159,231 @@ export async function approveProposalImpl(
   pid: string,
   i: S.ReviewProposalInput = {},
 ) {
-  const { r, proposal, claimOps } = await reviewBase(s, a, kbId, pid);
-  const { kb } = r;
-  const st = await s.storageManager.initializeKbStorage(kbId);
-  const exists = await st.exists(proposal.path);
-  s._assertKbPageLimit(kb, exists);
-  const current = exists ? await st.read(proposal.path) : null;
-  const curHash = current !== null ? u.sha256Hex(current) : null;
-  const hasCandidateBranch =
-    Boolean(proposal.candidateBranch) && st instanceof okf.GitOkfStorage;
-  if (hasCandidateBranch) {
-    const currentHeadSha = await st.getHeadSha();
+  return withProposalLock(s, kbId, pid, async () => {
+    const { r, proposal, claimOps } = await reviewBase(s, a, kbId, pid);
+    const { kb } = r;
     if (
-      !i.force &&
-      proposal.candidateBaseSha &&
-      currentHeadSha &&
-      proposal.candidateBaseSha !== currentHeadSha
+      (i.expectedCandidateCommitSha &&
+        proposal.candidateCommitSha !== i.expectedCandidateCommitSha) ||
+      (i.expectedUpdatedAt && proposal.updatedAt !== i.expectedUpdatedAt)
     ) {
-      throw new AppError(
-        409,
-        "rebase_required" as unknown as ErrorCode,
-        `Candidate branch "${proposal.candidateBranch}" is behind main HEAD (${currentHeadSha.slice(0, 12)} vs ${proposal.candidateBaseSha.slice(0, 12)}); rebase required before approving.`,
+      throw proposalChangedError(
+        "Proposal has been updated since you opened it; refresh and review the latest diff before approving.",
         {
-          code: "rebase_required",
-          reason: "rebase_required",
-          candidateBranch: proposal.candidateBranch,
-          candidateBaseSha: proposal.candidateBaseSha,
-          currentHeadSha,
+          reason: "proposal_changed",
+          currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
+          currentUpdatedAt: proposal.updatedAt,
         },
       );
     }
-  }
-  if (!i.force && proposal.baseVersionHash !== curHash) {
-    throw new PageVersionConflictError(
-      409,
-      `Version conflict: page "${proposal.path}" has been modified since this proposal was created.`,
-      curHash,
-    );
-  }
-  await validateCandidate(s, kb, proposal.proposedMarkdown);
-  const now = new Date().toISOString();
-  const finalMd = u.preparePageEdit(
-    current,
-    proposal.proposedMarkdown,
-    proposal.path,
-    kb.language,
-  ).content;
-  const cs = claimOps?.length
-    ? await s._reconcileClaimsForSync(
-        kbId,
-        proposal.path,
-        claimOps,
-        finalMd,
-        `okf-kb/human/${a.actorName}`,
-        now,
-      )
-    : null;
-  let commitSha: string | null;
-  const branchExists =
-    hasCandidateBranch &&
-    (await st.listBranches(proposal.candidateBranch!)).includes(
-      proposal.candidateBranch!,
-    );
-  if (branchExists) {
-    const merged = await st
-      .mergeCandidateBranch(
-        proposal.candidateBranch!,
-        proposal.candidateBaseSha ?? undefined,
-        u.clean({
-          message: `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
-          authorName: a.actorName,
-          authorEmail: toPrincipal(a).email,
-          force: i.force,
-        }),
-      )
-      .catch((err: unknown) => {
-        const msg = errorMessage(err);
-        if (msg.startsWith("rebase_required:")) {
-          throw new AppError(
-            409,
-            "rebase_required" as unknown as ErrorCode,
-            msg,
-            {
-              code: "rebase_required",
-              reason: "rebase_required",
-              candidateBranch: proposal.candidateBranch,
-              candidateBaseSha: proposal.candidateBaseSha,
-            },
-          );
-        }
-        throw err;
-      });
-    commitSha = merged.commitSha;
-    s.storageManager.setHeadSha(kbId, commitSha);
-    if (cs) {
-      const synced = await s._commitWikiBatch(
+    const st = await s.storageManager.initializeKbStorage(kbId);
+    const exists = await st.exists(proposal.path);
+    s._assertKbPageLimit(kb, exists);
+    const current = exists ? await st.read(proposal.path) : null;
+    const curHash = current !== null ? u.sha256Hex(current) : null;
+    const hasCandidateBranch = Boolean(proposal.candidateBranch);
+    if (hasCandidateBranch) {
+      if (!(st instanceof okf.GitOkfStorage)) {
+        throw proposalChangedError(
+          "Candidate branch is no longer available; refresh proposal state before approving.",
+          {
+            reason: "candidate_branch_missing",
+            candidateBranch: proposal.candidateBranch,
+            currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
+            currentUpdatedAt: proposal.updatedAt,
+          },
+        );
+      }
+      const branchExists = (
+        await st.listBranches(proposal.candidateBranch!)
+      ).includes(proposal.candidateBranch!);
+      const branchTipSha = branchExists
+        ? await readBranchTipSha(st.rootDir, proposal.candidateBranch!)
+        : null;
+      if (!branchExists || !branchTipSha) {
+        throw proposalChangedError(
+          "Candidate branch is no longer available; refresh proposal state before approving.",
+          {
+            reason: "candidate_branch_missing",
+            candidateBranch: proposal.candidateBranch,
+            currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
+            currentUpdatedAt: proposal.updatedAt,
+          },
+        );
+      }
+      if (
+        proposal.candidateCommitSha &&
+        branchTipSha !== proposal.candidateCommitSha
+      ) {
+        throw proposalChangedError(
+          "Candidate branch tip has changed; refresh proposal state before approving.",
+          {
+            reason: "candidate_branch_diverged",
+            candidateBranch: proposal.candidateBranch,
+            expectedCandidateCommitSha: proposal.candidateCommitSha,
+            currentCandidateCommitSha: branchTipSha,
+            currentUpdatedAt: proposal.updatedAt,
+          },
+        );
+      }
+      const currentHeadSha = await st.getHeadSha();
+      if (
+        !i.force &&
+        proposal.candidateBaseSha &&
+        currentHeadSha &&
+        proposal.candidateBaseSha !== currentHeadSha
+      ) {
+        throw new AppError(
+          409,
+          "rebase_required" as unknown as ErrorCode,
+          `Candidate branch "${proposal.candidateBranch}" is behind main HEAD (${currentHeadSha.slice(0, 12)} vs ${proposal.candidateBaseSha.slice(0, 12)}); rebase required before approving.`,
+          {
+            code: "rebase_required",
+            reason: "rebase_required",
+            candidateBranch: proposal.candidateBranch,
+            candidateBaseSha: proposal.candidateBaseSha,
+            currentHeadSha,
+          },
+        );
+      }
+    }
+    if (!i.force && proposal.baseVersionHash !== curHash) {
+      throw new PageVersionConflictError(
+        409,
+        `Version conflict: page "${proposal.path}" has been modified since this proposal was created.`,
+        curHash,
+      );
+    }
+    await validateCandidate(s, kb, proposal.proposedMarkdown);
+    const now = new Date().toISOString();
+    const finalMd = u.preparePageEdit(
+      current,
+      proposal.proposedMarkdown,
+      proposal.path,
+      kb.language,
+    ).content;
+    const cs = claimOps?.length
+      ? await s._reconcileClaimsForSync(
+          kbId,
+          proposal.path,
+          claimOps,
+          finalMd,
+          `okf-kb/human/${a.actorName}`,
+          now,
+        )
+      : null;
+    let commitSha: string | null;
+    if (hasCandidateBranch && st instanceof okf.GitOkfStorage) {
+      const merged = await st
+        .mergeCandidateBranch(
+          proposal.candidateBranch!,
+          proposal.candidateBaseSha ?? undefined,
+          u.clean({
+            message: `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
+            authorName: a.actorName,
+            authorEmail: toPrincipal(a).email,
+            force: i.force,
+          }),
+        )
+        .catch((err: unknown) => {
+          const msg = errorMessage(err);
+          if (msg.startsWith("rebase_required:")) {
+            throw new AppError(
+              409,
+              "rebase_required" as unknown as ErrorCode,
+              msg,
+              {
+                code: "rebase_required",
+                reason: "rebase_required",
+                candidateBranch: proposal.candidateBranch,
+                candidateBaseSha: proposal.candidateBaseSha,
+              },
+            );
+          }
+          if (msg.includes("does not exist")) {
+            throw proposalChangedError(
+              "Candidate branch is no longer available; refresh proposal state before approving.",
+              {
+                reason: "candidate_branch_missing",
+                candidateBranch: proposal.candidateBranch,
+                currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
+                currentUpdatedAt: proposal.updatedAt,
+              },
+            );
+          }
+          throw err;
+        });
+      commitSha = merged.commitSha;
+      s.storageManager.setHeadSha(kbId, commitSha);
+      if (cs) {
+        const synced = await s._commitWikiBatch(
+          kb,
+          `Sync claims for proposal ${pid}: ${proposal.path}`,
+          u.clean({
+            authorName: a.actorName,
+            authorEmail: toPrincipal(a).email,
+          }),
+          async (fs) => {
+            await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
+            await okf.synchronizeClaimsVerification(
+              okf.createStorageVerificationPageStore(fs, "/"),
+              cs.verByPage,
+            );
+          },
+        );
+        commitSha = synced.commitSha ?? commitSha;
+      }
+    } else {
+      const committed = await s._commitWikiBatch(
         kb,
-        `Sync claims for proposal ${pid}: ${proposal.path}`,
+        `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
         u.clean({ authorName: a.actorName, authorEmail: toPrincipal(a).email }),
         async (fs) => {
-          await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
-          await okf.synchronizeClaimsVerification(
-            okf.createStorageVerificationPageStore(fs, "/"),
-            cs.verByPage,
-          );
+          await fs.write(proposal.path, finalMd);
+          if (cs) {
+            await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
+            await okf.synchronizeClaimsVerification(
+              okf.createStorageVerificationPageStore(fs, "/"),
+              cs.verByPage,
+            );
+          }
         },
       );
-      commitSha = synced.commitSha ?? commitSha;
+      commitSha = committed.commitSha;
     }
-  } else {
-    const committed = await s._commitWikiBatch(
-      kb,
-      `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
-      u.clean({ authorName: a.actorName, authorEmail: toPrincipal(a).email }),
-      async (fs) => {
-        await fs.write(proposal.path, finalMd);
-        if (cs) {
-          await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
-          await okf.synchronizeClaimsVerification(
-            okf.createStorageVerificationPageStore(fs, "/"),
-            cs.verByPage,
-          );
-        }
-      },
-    );
-    commitSha = committed.commitSha;
-  }
-  const storedMd = await st.read(proposal.path);
-  await s.indexer.indexPage(kb, proposal.path, storedMd);
-  await s._refreshKbPageCount(kbId, kb.workspaceId);
-  await s._invalidatePageClaims(kbId, proposal.path);
-  const updated = await saveStatus(
-    s,
-    a,
-    kbId,
-    pid,
-    "approved",
-    i.note,
-    commitSha,
-    now,
-  );
-  await s._audit(
-    a,
-    kb.workspaceId,
-    "proposal.approve",
-    "kb_proposal",
-    pid,
-    {
+    const storedMd = await st.read(proposal.path);
+    await s.indexer.indexPage(kb, proposal.path, storedMd);
+    await s._refreshKbPageCount(kbId, kb.workspaceId);
+    await s._invalidatePageClaims(kbId, proposal.path);
+    const updated = await saveStatus(
+      s,
+      a,
       kbId,
-      path: proposal.path,
-      appliedCommitSha: commitSha,
-      forced: Boolean(i.force),
-      ...(proposal.candidateBranch
-        ? { candidateBranch: proposal.candidateBranch }
-        : {}),
-    },
-    r,
-  );
-  return { proposal: updated, page: u.buildOkfPage(proposal.path, storedMd) };
+      pid,
+      "approved",
+      i.note,
+      commitSha,
+      now,
+    );
+    await s._audit(
+      a,
+      kb.workspaceId,
+      "proposal.approve",
+      "kb_proposal",
+      pid,
+      {
+        kbId,
+        path: proposal.path,
+        appliedCommitSha: commitSha,
+        forced: Boolean(i.force),
+        ...(proposal.candidateBranch
+          ? { candidateBranch: proposal.candidateBranch }
+          : {}),
+      },
+      r,
+    );
+    return { proposal: updated, page: u.buildOkfPage(proposal.path, storedMd) };
+  });
 }
 
 export async function rejectProposalImpl(
@@ -1268,42 +1393,44 @@ export async function rejectProposalImpl(
   pid: string,
   i: S.ReviewProposalInput = {},
 ) {
-  const { r, proposal } = await reviewBase(s, a, kbId, pid);
-  if (proposal.candidateBranch) {
-    const st = await s.storageManager.initializeKbStorage(kbId);
-    if (st instanceof okf.GitOkfStorage) {
-      await st
-        .deleteCandidateBranch(proposal.candidateBranch)
-        .catch(() => undefined);
-    }
-  }
-  const updated = await saveStatus(
-    s,
-    a,
-    kbId,
-    pid,
-    "rejected",
-    i.note,
-    null,
-    new Date().toISOString(),
-  );
-  await s._audit(
-    a,
-    r.kb.workspaceId,
-    "proposal.reject",
-    "kb_proposal",
-    pid,
-    {
+  return withProposalLock(s, kbId, pid, async () => {
+    const { r, proposal } = await reviewBase(s, a, kbId, pid);
+    const updated = await saveStatus(
+      s,
+      a,
       kbId,
-      path: proposal.path,
-      reviewNote: i.note?.trim() || null,
-      ...(proposal.candidateBranch
-        ? { deletedCandidateBranch: proposal.candidateBranch }
-        : {}),
-    },
-    r,
-  );
-  return { proposal: updated };
+      pid,
+      "rejected",
+      i.note,
+      null,
+      new Date().toISOString(),
+    );
+    if (proposal.candidateBranch) {
+      const st = await s.storageManager.initializeKbStorage(kbId);
+      if (st instanceof okf.GitOkfStorage) {
+        await st
+          .deleteCandidateBranch(proposal.candidateBranch)
+          .catch(() => undefined);
+      }
+    }
+    await s._audit(
+      a,
+      r.kb.workspaceId,
+      "proposal.reject",
+      "kb_proposal",
+      pid,
+      {
+        kbId,
+        path: proposal.path,
+        reviewNote: i.note?.trim() || null,
+        ...(proposal.candidateBranch
+          ? { deletedCandidateBranch: proposal.candidateBranch }
+          : {}),
+      },
+      r,
+    );
+    return { proposal: updated };
+  });
 }
 
 export async function checkDiffDriftImpl(

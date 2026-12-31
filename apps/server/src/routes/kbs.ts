@@ -346,6 +346,12 @@ export function createKbRoutes(s: KbService) {
       scope: z.enum(["mine", "team"]).optional().parse(c.req.query("scope")),
     }),
   );
+  g("/requests/:requestId", (a, id, reqId, c) => {
+    const rawScope = c.req.query("scope");
+    const scope =
+      rawScope === "mine" || rawScope === "team" ? rawScope : undefined;
+    return s.getKnowledgeRequest(a, id, reqId, scope);
+  });
   pj(
     "/requests/:requestId/reply",
     S.ReplyToRequestInputSchema,

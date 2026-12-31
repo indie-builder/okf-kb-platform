@@ -30,7 +30,7 @@ import * as Tbl from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth, usePermissions } from "@/lib/auth-context";
 import type { GovernanceSubView } from "@/lib/router";
-import { cn } from "@/lib/utils";
+import { cn, formatInitials } from "@/lib/utils";
 import type * as T from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
 
@@ -147,8 +147,7 @@ const ROW_CLS =
 const MONO_N = "font-mono text-[12px] tabular-nums";
 const MONO_M = `${MONO_N} text-[#6B7280]`;
 const MONO_XS = "font-mono text-xs tabular-nums";
-const REVEAL =
-  "opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 data-open:opacity-100 max-[860px]:opacity-100";
+const REVEAL = "okf-hover-reveal data-open:opacity-100!";
 const EMPTY_CLS = "py-14 text-center text-[13px] text-[#6B7280]";
 const DAY_MS = 86_400_000;
 
@@ -234,14 +233,6 @@ function expirySpan(iso?: string) {
     </span>
   );
 }
-
-const initials = (m: T.WorkspaceMember) => {
-  const s = (m.name || m.email || m.userId).trim();
-  const p = s.split(/[\s@._-]+/).filter(Boolean);
-  return (
-    p.length >= 2 ? p[0][0] + p[1][0] : s.slice(0, 2) || "?"
-  ).toUpperCase();
-};
 
 function sel<V extends string>(
   o: ReadonlyArray<Opt<V>>,
@@ -384,13 +375,13 @@ function ScopesCell({ scopes }: { scopes: T.ApiKeyScope[] }) {
             <button
               type="button"
               aria-label={`查看全部 ${scopes.length} 项权限范围`}
-              className="inline-flex cursor-pointer items-center rounded-full border border-[#EAECEF] bg-[#F3F4F6] px-2 py-0.5 font-mono text-xs font-medium text-[#4B5563] outline-none hover:bg-[#E5E7EB] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
+              className="inline-flex cursor-pointer items-center rounded-full border border-[#EAECEF] bg-[#F3F4F6] px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-[#4B5563] outline-none hover:bg-[#E5E7EB] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF]"
             >
               +{scopes.length - 3}
             </button>
           </Hover.HoverCardTrigger>
           <Hover.HoverCardContent align="start" className="w-[264px] p-3">
-            <div className="mb-2 text-[12px] font-semibold text-[#0F0F10]">
+            <div className="mb-2 text-[12px] font-semibold tabular-nums text-[#0F0F10]">
               已授予权限 ({scopes.length})
             </div>
             <div className="flex flex-col gap-1.5">
@@ -837,7 +828,7 @@ function KeyFields(p: {
                 </label>
               ))}
             </div>
-            <p className="text-xs text-[#526580]">
+            <p className="text-xs tabular-nums text-[#526580]">
               {s.keyKbIds.length
                 ? `已选 ${s.keyKbIds.length} 个知识库`
                 : "请至少选择一个知识库。"}
@@ -1270,7 +1261,7 @@ export function ProjectGovernanceView({
         <Button
           variant="outline"
           size="xs"
-          className="bg-white"
+          className="min-w-[116px] justify-center bg-white"
           onClick={() => void copy(id, code)}
         >
           {ic(s.copiedId === id ? L.Check : L.Copy, 12)}
@@ -1314,20 +1305,30 @@ export function ProjectGovernanceView({
         const canXfer = can.xfer && m.role !== "owner" && m.userId !== user?.id;
         return tr(
           m.id,
-          <div className="flex min-w-0 items-center gap-2.5">
-            <Avatar size="sm">
+          <div className="flex min-w-0 max-w-[240px] items-center gap-2.5 @max-[920px]:max-w-none">
+            <Avatar size="sm" className="shrink-0">
               <AvatarFallback className="bg-[#E6F0FF] font-mono text-xs font-semibold text-[#1B5FD6]">
-                {initials(m)}
+                {formatInitials(m.name, m.email || m.userId)}
               </AvatarFallback>
             </Avatar>
-            <span className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+            <span
+              className="truncate text-[13.5px] font-medium text-[#0F0F10]"
+              title={m.name || m.userId}
+            >
               {m.name || m.userId}
             </span>
             {user?.id && m.userId === user.id && (
-              <Badge variant="secondary">本人</Badge>
+              <Badge variant="secondary" className="shrink-0">
+                本人
+              </Badge>
             )}
           </div>,
-          m.email,
+          <span
+            className="block min-w-0 max-w-[260px] truncate @max-[920px]:max-w-none @max-[920px]:overflow-visible @max-[920px]:whitespace-normal @max-[920px]:wrap-anywhere"
+            title={m.email}
+          >
+            {m.email}
+          </span>,
           canEdit ? (
             sel(
               memberRoles,
@@ -1397,7 +1398,7 @@ export function ProjectGovernanceView({
             {s.invites.length > 0 && (
               <div className="border-t border-[#EAECEF]">
                 <div className="flex items-center justify-between border-b border-[#EAECEF] bg-[#FAFAFB] px-6 py-2.5">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#4B5563]">
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-[#4B5563]">
                     {ic(L.Mail, 13, "text-[#6B7280]")}待接受邀请 (
                     {s.invites.length})
                   </span>
@@ -1411,7 +1412,12 @@ export function ProjectGovernanceView({
                   rows={s.invites.map((it) =>
                     tr(
                       it.id,
-                      it.email,
+                      <span
+                        className="block min-w-0 max-w-[280px] truncate @max-[920px]:max-w-none @max-[920px]:overflow-visible @max-[920px]:whitespace-normal @max-[920px]:wrap-anywhere"
+                        title={it.email}
+                      >
+                        {it.email}
+                      </span>,
                       <Badge variant="secondary">
                         {RL[it.role] ?? it.role}
                       </Badge>,
@@ -1437,7 +1443,10 @@ export function ProjectGovernanceView({
         return tr(
           k.id,
           <>
-            <div className="truncate text-[13.5px] font-medium text-[#0F0F10]">
+            <div
+              className="max-w-[220px] truncate text-[13.5px] font-medium text-[#0F0F10] @max-[920px]:max-w-none"
+              title={k.name}
+            >
               {k.name}
             </div>
             <div className={`${MONO_XS} text-[#6B7280]`}>{k.prefix}...</div>
@@ -1623,7 +1632,7 @@ export function ProjectGovernanceView({
               retry={loadAudit}
             />
           ) : s.loadingAudit ? (
-            <PS.PageLoading label="正在加载审计记录" />
+            <PS.PageLoading variant="table" label="正在加载审计记录" />
           ) : !s.auditLogs.length ? (
             <PS.PageState
               icon={<L.ScrollText size={20} />}
@@ -1637,7 +1646,7 @@ export function ProjectGovernanceView({
             </PS.PageState>
           ) : (
             <ScrollArea className="@container min-h-0 flex-1 bg-white">
-              <div className="grid grid-cols-[1.1fr_1.1fr_1fr_130px_16px] items-center gap-6 border-b border-[#EAECEF] px-7 py-3 text-xs font-medium text-[#5B6A7E] @max-[800px]:hidden">
+              <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center gap-6 border-b border-[#EAECEF] px-7 py-3 text-xs font-medium text-[#5B6A7E] @max-[800px]:hidden">
                 <span>操作</span>
                 <span>操作人</span>
                 <span>对象</span>
@@ -1648,14 +1657,20 @@ export function ProjectGovernanceView({
                   <Button
                     variant="ghost"
                     key={l.id}
-                    className="grid h-auto w-full grid-cols-[1.1fr_1.1fr_1fr_130px_16px] items-center gap-x-6 gap-y-1 rounded-none px-7 py-3.5 text-left font-normal hover:bg-[#F7FAFD] @max-[800px]:grid-cols-[minmax(0,1fr)_auto] @max-[800px]:gap-x-2 @max-[800px]:px-4"
+                    className="grid h-auto w-full grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_130px_16px] items-center gap-x-6 gap-y-1 rounded-none px-7 py-3.5 text-left font-normal hover:bg-[#F7FAFD] @max-[800px]:grid-cols-[minmax(0,1fr)_auto] @max-[800px]:gap-x-2 @max-[800px]:px-4"
                     onClick={() => set({ auditEntry: l })}
                   >
-                    <span className="min-w-0 truncate text-sm font-semibold text-[#1E2D44]">
+                    <span
+                      className="min-w-0 truncate text-sm font-semibold text-[#1E2D44]"
+                      title={auditLabel(l.action)}
+                    >
                       {auditLabel(l.action)}
                     </span>
                     <span className="flex min-w-0 flex-col gap-0.5 @max-[800px]:col-start-1 @max-[800px]:row-start-2">
-                      <span className="truncate text-[13px] text-[#384C64]">
+                      <span
+                        className="truncate text-[13px] text-[#384C64]"
+                        title={actor(l)}
+                      >
                         {actor(l)}
                       </span>
                       <span className="truncate text-xs text-[#617085] @max-[800px]:hidden">
@@ -1663,10 +1678,13 @@ export function ProjectGovernanceView({
                       </span>
                     </span>
                     <span className="flex min-w-0 flex-col gap-0.5 @max-[800px]:col-span-2 @max-[800px]:flex-row @max-[800px]:gap-2">
-                      <span className="text-[13px] text-[#465B73]">
+                      <span className="shrink-0 text-[13px] text-[#465B73]">
                         {targets[l.resourceType] ?? l.resourceType}
                       </span>
-                      <span className="truncate text-xs text-[#647187]">
+                      <span
+                        className="truncate text-xs text-[#647187]"
+                        title={resource(l) ?? undefined}
+                      >
                         {resource(l)}
                       </span>
                     </span>
@@ -1699,7 +1717,7 @@ export function ProjectGovernanceView({
                     <Dlg.DialogTitle>
                       {auditLabel(entry.action)}
                     </Dlg.DialogTitle>
-                    <Dlg.DialogDescription>
+                    <Dlg.DialogDescription className="tabular-nums">
                       {wsTitle} · {new Date(entry.createdAt).toLocaleString()}
                     </Dlg.DialogDescription>
                   </div>

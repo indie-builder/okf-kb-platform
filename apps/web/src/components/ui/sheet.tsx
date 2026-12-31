@@ -35,11 +35,20 @@ export function SheetClose({
 
 const SIDE_CLS = {
   right:
-    "inset-y-0 right-0 h-full w-3/4 border-l sm:max-w-sm data-starting-style:translate-x-full data-ending-style:translate-x-full",
-  left: "inset-y-0 left-0 h-full w-3/4 border-r sm:max-w-sm data-starting-style:-translate-x-full data-ending-style:-translate-x-full",
-  top: "inset-x-0 top-0 h-auto border-b data-starting-style:-translate-y-full data-ending-style:-translate-y-full",
+    "inset-y-0 right-0 h-full w-3/4 border-l sm:max-w-sm data-starting-style:translate-x-full data-ending-style:translate-x-full motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-ending-style:translate-x-0",
+  left: "inset-y-0 left-0 h-full w-3/4 border-r sm:max-w-sm data-starting-style:-translate-x-full data-ending-style:-translate-x-full motion-reduce:data-starting-style:translate-x-0 motion-reduce:data-ending-style:translate-x-0",
+  top: "inset-x-0 top-0 h-auto border-b data-starting-style:-translate-y-full data-ending-style:-translate-y-full motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
   bottom:
-    "inset-x-0 bottom-0 h-auto border-t data-starting-style:translate-y-full data-ending-style:translate-y-full",
+    "inset-x-0 bottom-0 h-auto border-t data-starting-style:translate-y-full data-ending-style:translate-y-full motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
+};
+
+const SAFE_AREA_CLS = {
+  right:
+    "pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pr-[env(safe-area-inset-right,0px)]",
+  left: "pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)]",
+  top: "pt-[env(safe-area-inset-top,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]",
+  bottom:
+    "pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]",
 };
 
 export function SheetContent({
@@ -55,12 +64,14 @@ export function SheetContent({
 }) {
   return (
     <>
-      <UiDialogBackdrop className="fixed inset-0 z-50 bg-[#0F0F10]/50 transition-opacity duration-200 data-starting-style:opacity-0 data-ending-style:opacity-0" />
+      <UiDialogBackdrop className="fixed inset-0 z-50 bg-[#0F0F10]/50 transition-opacity duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] motion-reduce:duration-[120ms]" />
       <UiDialogContent
+        data-sheet=""
         className={cn(
-          "fixed z-50 flex flex-col gap-4 bg-background shadow-lg outline-none transition-[transform,opacity] duration-300 ease-in-out data-starting-style:opacity-0 data-ending-style:opacity-0",
+          "fixed z-50 flex flex-col gap-4 overscroll-contain bg-background shadow-lg outline-none transition-[transform,translate,opacity] duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
           SIDE_CLS[side],
           className,
+          SAFE_AREA_CLS[side],
         )}
         {...props}
       >
@@ -68,7 +79,15 @@ export function SheetContent({
         {showCloseButton && (
           <UiDialogClose
             aria-label="Close"
-            className="absolute top-4 right-4 rounded-[6px] opacity-70 outline-none transition-opacity duration-150 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF] disabled:pointer-events-none data-disabled:pointer-events-none"
+            className={cn(
+              "absolute rounded-[6px] opacity-70 outline-none transition-opacity duration-[140ms] ease-[var(--ease-out)] hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3782FF] disabled:pointer-events-none data-disabled:pointer-events-none",
+              side === "bottom"
+                ? "top-4"
+                : "top-[calc(1rem+env(safe-area-inset-top,0px))]",
+              side === "left"
+                ? "right-4"
+                : "right-[calc(1rem+env(safe-area-inset-right,0px))]",
+            )}
           >
             <XIcon className="size-4" aria-hidden="true" />
             <span className="sr-only">Close</span>

@@ -36,7 +36,7 @@ export const ToolContent = ({
 }) => (
   <CollapsibleContent
     className={cn(
-      "data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 space-y-3 p-3 text-popover-foreground outline-none data-[closed]:animate-out data-[open]:animate-in",
+      "space-y-3 p-3 text-popover-foreground outline-none transition-[opacity,transform,translate] duration-[160ms] ease-[var(--ease-out)] data-starting-style:-translate-y-1 data-starting-style:opacity-0 data-ending-style:-translate-y-1 data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
       className,
     )}
     {...props}

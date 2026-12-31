@@ -15,6 +15,8 @@ import {
   asRecord,
   cleanEnv,
   createClient,
+  extractSessionCookie,
+  httpRequest,
   mdDoc,
   type Rec,
   recs,
@@ -2665,5 +2667,1244 @@ describe(
         }
       },
     );
+
+    test(
+      "scenario save preserves legacy single-list, dual-layer fallback, and multi-chain union references while still pruning explicit removals",
+      { timeout: 60_000 },
+      async () => {
+        const kbMain = await mkKb(owner, "Pruning Guard Main KB");
+        const kbShared = await mkKb(owner, "Pruning Guard Shared KB");
+
+        const keepGuardPath = "shared/keep-guard.md";
+        const dropGuardPath = "shared/drop-guard.md";
+        await seed(
+          owner,
+          kbShared,
+          keepGuardPath,
+          `---\ntype: Reference\ntitle: 保留跨库幂等能力\ndescription: Cross-KB shared guard kept by secondary chain.\nstatus: stable\ntags:\n  - ${S.SHARED_CAPABILITY_TAG}\nsources:\n  - resource: repo://shared/src/keep-guard.ts\n---\n\n# 保留跨库幂等能力\n\n## 契约\n\nKEEP-GUARD-TOKEN: 跨库幂等能力必须被副链完整保留。\n`,
+        );
+        await seed(
+          owner,
+          kbShared,
+          dropGuardPath,
+          `---\ntype: Reference\ntitle: 待移除跨库能力\ndescription: Cross-KB shared guard explicitly removed later.\nstatus: stable\ntags:\n  - ${S.SHARED_CAPABILITY_TAG}\nsources:\n  - resource: repo://shared/src/drop-guard.ts\n---\n\n# 待移除跨库能力\n\n## 契约\n\nDROP-GUARD-TOKEN: 显式移除后应清理关联声明。\n`,
+        );
+        for (const p of [keepGuardPath, dropGuardPath]) {
+          await owner.post(kb(kbShared, "/pages/verify"), { page: p });
+        }
+
+        const syncDoc = "docs/sync-entry.md";
+        const asyncDoc = "docs/async-worker.md";
+        const fallbackDoc = "docs/fallback-guide.md";
+        const localSharedDoc = "docs/local-shared-cap.md";
+        const removableDoc = "docs/removable-step.md";
+
+        await seed(
+          owner,
+          kbMain,
+          syncDoc,
+          `---\ntype: Reference\ntitle: 同步入口页\nstatus: stable\nsources:\n  - resource: repo://src/sync-entry.ts\n---\n\n# 同步入口页\n\n## 入口\n\nSYNC-ENTRY-MARKER: syncEntry 处理主链路请求。\n`,
+        );
+        await seed(
+          owner,
+          kbMain,
+          asyncDoc,
+          `---\ntype: Reference\ntitle: 异步处理页\nstatus: stable\nsources:\n  - resource: repo://src/async-worker.ts\n  - resource: repo://src/shared-helper.ts\n---\n\n# 异步处理页\n\n## 异步\n\nASYNC-WORKER-MARKER: asyncWorker 消费异步事件并调用 shared-helper。\n`,
+        );
+        await seed(
+          owner,
+          kbMain,
+          fallbackDoc,
+          `---\ntype: Guide\ntitle: 顶层兜底说明\nstatus: stable\nsources:\n  - resource: repo://src/fallback-guide.ts\n---\n\n# 顶层兜底说明\n\n## 兜底\n\nFALLBACK-GUIDE-MARKER: 当链路未声明步骤时回退到顶层 steps。\n`,
+        );
+        await seed(
+          owner,
+          kbMain,
+          localSharedDoc,
+          `---\ntype: Reference\ntitle: 本地共享限流能力\nstatus: stable\ntags:\n  - ${S.SHARED_CAPABILITY_TAG}\nsources:\n  - resource: repo://src/local-shared.ts\n---\n\n# 本地共享限流能力\n\n## 限流\n\nLOCAL-SHARED-MARKER: localRateLimit 为本地共享能力。\n`,
+        );
+        await seed(
+          owner,
+          kbMain,
+          removableDoc,
+          `---\ntype: Reference\ntitle: 待移除步骤页\nstatus: stable\nsources:\n  - resource: repo://src/only-removable.ts\n  - resource: repo://src/shared-helper.ts\n---\n\n# 待移除步骤页\n\n## 逻辑\n\nREMOVABLE-STEP-MARKER: 该页将在显式移除回归测试中从所有链路移除。\n`,
+        );
+        for (const p of [
+          syncDoc,
+          asyncDoc,
+          fallbackDoc,
+          localSharedDoc,
+          removableDoc,
+        ]) {
+          await owner.post(kb(kbMain, "/pages/verify"), { page: p });
+        }
+
+        const domainPath = String(
+          asRecord(
+            (
+              await owner.post(kb(kbMain, "/domains"), {
+                title: "裁剪保护测试域",
+                owner: "架构治理组",
+                body: "## 边界\n\n验证单列、双层与多链场景保存时的依赖裁剪保护。",
+              })
+            ).page,
+          ).path,
+        );
+        await owner.post(kb(kbMain, "/pages/verify"), {
+          page: domainPath,
+          publish: true,
+        });
+
+        const pageHash = async (kbId: string, pagePath: string) =>
+          String(
+            asRecord((await owner.getPage(kbId, pagePath)).page).versionHash,
+          );
+
+        const [
+          vDomain,
+          vSync,
+          vAsync,
+          vFallback,
+          vLocalShared,
+          vRemovable,
+          vKeepGuard,
+          vDropGuard,
+        ] = await Promise.all([
+          pageHash(kbMain, domainPath),
+          pageHash(kbMain, syncDoc),
+          pageHash(kbMain, asyncDoc),
+          pageHash(kbMain, fallbackDoc),
+          pageHash(kbMain, localSharedDoc),
+          pageHash(kbMain, removableDoc),
+          pageHash(kbShared, keepGuardPath),
+          pageHash(kbShared, dropGuardPath),
+        ]);
+
+        const legacyCreate = asRecord(
+          (
+            await owner.post(kb(kbMain, "/scenarios"), {
+              title: "样本一旧版单列场景",
+              domain: domainPath,
+              owner: "架构治理组",
+              body: "## 规则\n\n仅使用扁平 steps 列表。",
+              steps: [
+                {
+                  action: "核对同步入口",
+                  page: syncDoc,
+                  symbol: "syncEntry",
+                  direction: "calls",
+                },
+                {
+                  action: "核对顶层兜底",
+                  page: fallbackDoc,
+                  symbol: "fallbackDefault",
+                },
+              ],
+            })
+          ).page,
+        );
+        const legacyPath = String(legacyCreate.path);
+        await owner.post(kb(kbMain, "/scenarios"), {
+          path: legacyPath,
+          expectedVersionHash: String(legacyCreate.versionHash),
+          title: "样本一旧版单列场景",
+          domain: domainPath,
+          owner: "架构治理组",
+          body: "## 规则\n\n仅使用扁平 steps 列表（二次保存核对）。",
+          steps: [
+            {
+              action: "核对同步入口",
+              page: syncDoc,
+              symbol: "syncEntry",
+              direction: "calls",
+            },
+            {
+              action: "核对顶层兜底",
+              page: fallbackDoc,
+              symbol: "fallbackDefault",
+            },
+          ],
+          expectedDependencies: {
+            [domainPath]: vDomain,
+            [syncDoc]: vSync,
+            [fallbackDoc]: vFallback,
+          },
+        });
+        await owner.post(kb(kbMain, "/pages/verify"), {
+          page: legacyPath,
+          publish: true,
+        });
+        const legacyCatalog = S.ScenarioListSchema.parse(
+          await owner.get(kb(kbMain, "/scenarios")),
+        );
+        const legacyReport = legacyCatalog.items.find(
+          (item) => item.path === legacyPath,
+        );
+        expect(legacyReport?.state).toBe("ready");
+        expect(legacyReport?.chains).toBeUndefined();
+        expect(legacyReport?.sharedDependencies).toBeUndefined();
+        expect(legacyReport?.claimBindings).toBeUndefined();
+        expect(
+          legacyReport?.steps.map((st) => ({
+            action: st.action,
+            page: st.page,
+            symbol: st.symbol,
+            direction: st.direction,
+          })),
+        ).toEqual([
+          {
+            action: "核对同步入口",
+            page: syncDoc,
+            symbol: "syncEntry",
+            direction: "calls",
+          },
+          {
+            action: "核对顶层兜底",
+            page: fallbackDoc,
+            symbol: "fallbackDefault",
+            direction: undefined,
+          },
+        ]);
+
+        const dualCreate = asRecord(
+          (
+            await owner.post(kb(kbMain, "/scenarios"), {
+              title: "样本二双层差异场景",
+              domain: domainPath,
+              owner: "架构治理组",
+              body: "## 规则\n\n顶层 steps 与 chains[].steps 不同，且保留空步骤链路的回退语义。",
+              steps: [
+                {
+                  action: "顶层兜底步骤",
+                  page: fallbackDoc,
+                  symbol: "fallbackDefault",
+                },
+              ],
+              chains: [
+                {
+                  id: "sync-chain",
+                  name: "同步主链",
+                  entry: "syncEntry",
+                  kind: "sync",
+                  steps: [
+                    {
+                      action: "执行同步入口",
+                      page: syncDoc,
+                      kind: "api",
+                      symbol: "syncEntry",
+                      chainId: "sync-chain",
+                    },
+                  ],
+                },
+                {
+                  id: "async-chain",
+                  name: "异步副链",
+                  entry: "asyncWorker",
+                  kind: "async",
+                  steps: [
+                    {
+                      action: "执行异步处理",
+                      page: asyncDoc,
+                      kind: "event",
+                      symbol: "asyncWorker",
+                      chainId: "async-chain",
+                    },
+                  ],
+                },
+                {
+                  id: "fallback-chain",
+                  name: "顶层回退链",
+                  entry: "fallbackEntry",
+                  kind: "fallback",
+                  steps: [],
+                },
+              ],
+            })
+          ).page,
+        );
+        const dualPath = String(dualCreate.path);
+        await owner.post(kb(kbMain, "/scenarios"), {
+          path: dualPath,
+          expectedVersionHash: String(dualCreate.versionHash),
+          title: "样本二双层差异场景",
+          domain: domainPath,
+          owner: "架构治理组",
+          body: "## 规则\n\n带 expectedDependencies 二次保存后双层与回退语义保持不变。",
+          steps: [
+            {
+              action: "顶层兜底步骤",
+              page: fallbackDoc,
+              symbol: "fallbackDefault",
+            },
+          ],
+          chains: [
+            {
+              id: "sync-chain",
+              name: "同步主链",
+              entry: "syncEntry",
+              kind: "sync",
+              steps: [
+                {
+                  action: "执行同步入口",
+                  page: syncDoc,
+                  kind: "api",
+                  symbol: "syncEntry",
+                  chainId: "sync-chain",
+                },
+              ],
+            },
+            {
+              id: "async-chain",
+              name: "异步副链",
+              entry: "asyncWorker",
+              kind: "async",
+              steps: [
+                {
+                  action: "执行异步处理",
+                  page: asyncDoc,
+                  kind: "event",
+                  symbol: "asyncWorker",
+                  chainId: "async-chain",
+                },
+              ],
+            },
+            {
+              id: "fallback-chain",
+              name: "顶层回退链",
+              entry: "fallbackEntry",
+              kind: "fallback",
+              steps: [],
+            },
+          ],
+          expectedDependencies: {
+            [domainPath]: vDomain,
+            [fallbackDoc]: vFallback,
+            [syncDoc]: vSync,
+            [asyncDoc]: vAsync,
+          },
+        });
+        await owner.post(kb(kbMain, "/pages/verify"), {
+          page: dualPath,
+          publish: true,
+        });
+        const dualCatalog = S.ScenarioListSchema.parse(
+          await owner.get(kb(kbMain, "/scenarios")),
+        );
+        const dualReport = dualCatalog.items.find(
+          (item) => item.path === dualPath,
+        );
+        expect(dualReport?.state).toBe("ready");
+        expect(dualReport?.steps.map((st) => st.page)).toEqual([fallbackDoc]);
+        expect(
+          dualReport?.chains?.map((ch) => ({
+            id: ch.id,
+            pages: ch.steps.map((st) => st.page),
+          })),
+        ).toEqual([
+          { id: "sync-chain", pages: [syncDoc] },
+          { id: "async-chain", pages: [asyncDoc] },
+          { id: "fallback-chain", pages: [] },
+        ]);
+
+        const [packSync, packAsync, packFallback, packAll] = await Promise.all([
+          api.post("/api/v1/context/pack", {
+            kbId: kbMain,
+            scenario: dualPath,
+            chain: "sync-chain",
+            trust: "current",
+          }),
+          api.post("/api/v1/context/pack", {
+            kbId: kbMain,
+            scenario: dualPath,
+            chain: "async-chain",
+            trust: "current",
+          }),
+          api.post("/api/v1/context/pack", {
+            kbId: kbMain,
+            scenario: dualPath,
+            chain: "fallback-chain",
+            trust: "current",
+          }),
+          api.post("/api/v1/context/pack", {
+            kbId: kbMain,
+            scenario: dualPath,
+            trust: "current",
+          }),
+        ]).then((rows) =>
+          rows.map((r) => S.ContextPackResponseSchema.parse(r)),
+        );
+        expect(packSync.matchedPages.map((p) => p.page)).toContain(syncDoc);
+        expect(packSync.matchedPages.map((p) => p.page)).not.toContain(
+          fallbackDoc,
+        );
+        expect(packSync.matchedPages.map((p) => p.page)).not.toContain(
+          asyncDoc,
+        );
+        expect(packAsync.matchedPages.map((p) => p.page)).toContain(asyncDoc);
+        expect(packAsync.matchedPages.map((p) => p.page)).not.toContain(
+          fallbackDoc,
+        );
+        expect(packFallback.matchedPages.map((p) => p.page)).toContain(
+          fallbackDoc,
+        );
+        expect(packFallback.matchedPages.map((p) => p.page)).not.toContain(
+          syncDoc,
+        );
+        expect(packFallback.matchedPages.map((p) => p.page)).not.toContain(
+          asyncDoc,
+        );
+        expect(packAll.matchedPages.map((p) => p.page)).toEqual(
+          expect.arrayContaining([fallbackDoc, syncDoc, asyncDoc]),
+        );
+
+        const allClaims: S.ScenarioClaimBinding[] = [
+          {
+            id: "cb-sync-src",
+            statement: "同步入口声明",
+            chainId: "default-sync",
+            resource: "repo://src/sync-entry.ts#L1-L5",
+          },
+          {
+            id: "cb-async-src",
+            statement: "异步副链代码声明",
+            chainId: "secondary-async",
+            resource: "repo://src/async-worker.ts#L1-L5",
+          },
+          {
+            id: "cb-async-page",
+            statement: "异步副链文档声明",
+            chainId: "secondary-async",
+            resource: asyncDoc,
+          },
+          {
+            id: "cb-shared-helper",
+            statement: "副链与待移除页共享源码声明",
+            chainId: "secondary-async",
+            resource: "repo://src/shared-helper.ts#L1-L8",
+          },
+          {
+            id: "cb-local-shared",
+            statement: "本地共享能力页声明",
+            chainId: "secondary-async",
+            resource: localSharedDoc,
+          },
+          {
+            id: "cb-local-shared-src",
+            statement: "本地共享能力源码声明",
+            chainId: "secondary-async",
+            resource: "repo://src/local-shared.ts#L1-L5",
+          },
+          {
+            id: "cb-cross-keep",
+            statement: "保留跨库能力声明",
+            chainId: "secondary-async",
+            resource: `${kbShared}:${keepGuardPath}`,
+          },
+          {
+            id: "cb-drop-page",
+            statement: "待移除本地页声明",
+            chainId: "secondary-async",
+            resource: removableDoc,
+          },
+          {
+            id: "cb-drop-src",
+            statement: "待移除本地页独占源码声明",
+            chainId: "secondary-async",
+            resource: "repo://src/only-removable.ts#L1-L5",
+          },
+          {
+            id: "cb-drop-cross",
+            statement: "待移除跨库能力声明",
+            chainId: "secondary-async",
+            resource: `${kbShared}:${dropGuardPath}`,
+          },
+        ];
+
+        const fullExpectedDeps = {
+          [domainPath]: vDomain,
+          [syncDoc]: vSync,
+          [asyncDoc]: vAsync,
+          [localSharedDoc]: vLocalShared,
+          [removableDoc]: vRemovable,
+          [`${kbShared}:${keepGuardPath}`]: vKeepGuard,
+          [`${kbShared}:${dropGuardPath}`]: vDropGuard,
+        };
+
+        const multiCreate = asRecord(
+          (
+            await owner.post(kb(kbMain, "/scenarios"), {
+              title: "样本三默认链派生多链场景",
+              domain: domainPath,
+              owner: "架构治理组",
+              body: "## 规则\n\n顶层 steps 仅从 default-sync 派生，副链与共享依赖引用其他本地和跨库页面。",
+              steps: [
+                {
+                  action: "默认同步入口",
+                  page: syncDoc,
+                  kind: "api",
+                  symbol: "syncEntry",
+                  chainId: "default-sync",
+                },
+              ],
+              chains: [
+                {
+                  id: "default-sync",
+                  name: "默认同步链",
+                  entry: "syncEntry",
+                  kind: "sync",
+                  steps: [
+                    {
+                      action: "默认同步入口",
+                      page: syncDoc,
+                      kind: "api",
+                      symbol: "syncEntry",
+                      chainId: "default-sync",
+                    },
+                  ],
+                },
+                {
+                  id: "secondary-async",
+                  name: "异步扩展副链",
+                  entry: "asyncWorker",
+                  kind: "async",
+                  steps: [
+                    {
+                      action: "副链本地异步处理",
+                      page: asyncDoc,
+                      kind: "event",
+                      symbol: "asyncWorker",
+                      chainId: "secondary-async",
+                    },
+                    {
+                      action: "副链跨库幂等锁",
+                      page: keepGuardPath,
+                      refKind: "shared_capability",
+                      refKbId: kbShared,
+                      direction: "calls",
+                      chainId: "secondary-async",
+                    },
+                    {
+                      action: "副链待移除步骤",
+                      page: removableDoc,
+                      kind: "rule",
+                      chainId: "secondary-async",
+                    },
+                  ],
+                },
+              ],
+              sharedDependencies: [
+                {
+                  id: "dep-cross-keep",
+                  kind: "shared_capability",
+                  kbId: kbShared,
+                  page: keepGuardPath,
+                  role: "跨库防重",
+                  chainId: "secondary-async",
+                },
+                {
+                  id: "dep-local-keep",
+                  kind: "shared_capability",
+                  page: localSharedDoc,
+                  role: "本地共享限流",
+                  chainId: "secondary-async",
+                },
+                {
+                  id: "dep-cross-drop",
+                  kind: "shared_capability",
+                  kbId: kbShared,
+                  page: dropGuardPath,
+                  role: "待移除跨库依赖",
+                  chainId: "secondary-async",
+                },
+              ],
+              claimBindings: allClaims,
+              expectedDependencies: fullExpectedDeps,
+            })
+          ).page,
+        );
+        const multiPath = String(multiCreate.path);
+        const afterKeepCatalog = S.ScenarioListSchema.parse(
+          await owner.get(kb(kbMain, "/scenarios")),
+        );
+        const afterKeep = afterKeepCatalog.items.find(
+          (item) => item.path === multiPath,
+        );
+        expect(afterKeep?.steps.map((st) => st.page)).toEqual([syncDoc]);
+        expect(
+          afterKeep?.chains?.map((ch) => ({
+            id: ch.id,
+            refs: ch.steps.map((st) =>
+              st.refKbId ? `${st.refKbId}:${st.page}` : st.page,
+            ),
+          })),
+        ).toEqual([
+          { id: "default-sync", refs: [syncDoc] },
+          {
+            id: "secondary-async",
+            refs: [asyncDoc, `${kbShared}:${keepGuardPath}`, removableDoc],
+          },
+        ]);
+        expect(afterKeep?.sharedDependencies?.map((d) => d.id)).toEqual([
+          "dep-cross-keep",
+          "dep-local-keep",
+          "dep-cross-drop",
+        ]);
+        expect(afterKeep?.claimBindings?.map((cb) => cb.id)).toEqual(
+          allClaims.map((cb) => cb.id),
+        );
+
+        await owner.post(kb(kbMain, "/scenarios"), {
+          path: multiPath,
+          expectedVersionHash: String(multiCreate.versionHash),
+          title: "样本三默认链派生多链场景",
+          domain: domainPath,
+          owner: "架构治理组",
+          body: "## 规则\n\n从所有链路与共享依赖显式移除 removableDoc 与 dropGuardPath 后，仅清理对应声明。",
+          steps: [
+            {
+              action: "默认同步入口",
+              page: syncDoc,
+              kind: "api",
+              symbol: "syncEntry",
+              chainId: "default-sync",
+            },
+          ],
+          chains: [
+            {
+              id: "default-sync",
+              name: "默认同步链",
+              entry: "syncEntry",
+              kind: "sync",
+              steps: [
+                {
+                  action: "默认同步入口",
+                  page: syncDoc,
+                  kind: "api",
+                  symbol: "syncEntry",
+                  chainId: "default-sync",
+                },
+              ],
+            },
+            {
+              id: "secondary-async",
+              name: "异步扩展副链",
+              entry: "asyncWorker",
+              kind: "async",
+              steps: [
+                {
+                  action: "副链本地异步处理",
+                  page: asyncDoc,
+                  kind: "event",
+                  symbol: "asyncWorker",
+                  chainId: "secondary-async",
+                },
+                {
+                  action: "副链跨库幂等锁",
+                  page: keepGuardPath,
+                  refKind: "shared_capability",
+                  refKbId: kbShared,
+                  direction: "calls",
+                  chainId: "secondary-async",
+                },
+              ],
+            },
+          ],
+          sharedDependencies: [
+            {
+              id: "dep-cross-keep",
+              kind: "shared_capability",
+              kbId: kbShared,
+              page: keepGuardPath,
+              role: "跨库防重",
+              chainId: "secondary-async",
+            },
+            {
+              id: "dep-local-keep",
+              kind: "shared_capability",
+              page: localSharedDoc,
+              role: "本地共享限流",
+              chainId: "secondary-async",
+            },
+          ],
+          claimBindings: allClaims,
+          expectedDependencies: fullExpectedDeps,
+        });
+
+        const afterPruneCatalog = S.ScenarioListSchema.parse(
+          await owner.get(kb(kbMain, "/scenarios")),
+        );
+        const afterPrune = afterPruneCatalog.items.find(
+          (item) => item.path === multiPath,
+        );
+        expect(afterPrune?.steps.map((st) => st.page)).toEqual([syncDoc]);
+        expect(
+          afterPrune?.chains?.map((ch) => ({
+            id: ch.id,
+            refs: ch.steps.map((st) =>
+              st.refKbId ? `${st.refKbId}:${st.page}` : st.page,
+            ),
+          })),
+        ).toEqual([
+          { id: "default-sync", refs: [syncDoc] },
+          {
+            id: "secondary-async",
+            refs: [asyncDoc, `${kbShared}:${keepGuardPath}`],
+          },
+        ]);
+        expect(afterPrune?.sharedDependencies?.map((d) => d.id)).toEqual([
+          "dep-cross-keep",
+          "dep-local-keep",
+        ]);
+        expect(afterPrune?.claimBindings?.map((cb) => cb.id)).toEqual([
+          "cb-sync-src",
+          "cb-async-src",
+          "cb-async-page",
+          "cb-shared-helper",
+          "cb-local-shared",
+          "cb-local-shared-src",
+          "cb-cross-keep",
+        ]);
+        const multiMd = await pageMd(owner, kbMain, multiPath);
+        const multiFields = parseFrontmatterFields(multiMd);
+        const savedScenario = S.ScenarioDefinitionSchema.parse(
+          multiFields?.[S.SCENARIO_KEY],
+        );
+        expect(savedScenario.chains?.map((ch) => ch.id)).toEqual([
+          "default-sync",
+          "secondary-async",
+        ]);
+        expect(savedScenario.claimBindings?.map((cb) => cb.id)).toEqual([
+          "cb-sync-src",
+          "cb-async-src",
+          "cb-async-page",
+          "cb-shared-helper",
+          "cb-local-shared",
+          "cb-local-shared-src",
+          "cb-cross-keep",
+        ]);
+      },
+    );
+
+    test("GET /api/v1/kbs/:kbId/requests/:requestId enforces maintainer/requester RBAC and scenario compile preserves empty-steps fallback chains", async () => {
+      const kbReq = await mkKb(owner, "Request Lookup & Fallback Compile KB");
+      const kbOther = await mkKb(owner, "Request Lookup Isolation KB");
+
+      const inviteViewer = async (email: string, name: string, ip: string) => {
+        const inv = await owner.post(
+          "/api/v1/workspaces/ws-default/invitations",
+          { email, role: "viewer" },
+          201,
+        );
+        const token = String(inv.inviteUrl).replace("/invite/", "");
+        const acc = await httpRequest(
+          baseUrl,
+          `/api/v1/auth/invitations/${token}/accept`,
+          {
+            method: "POST",
+            headers: { "X-Forwarded-For": ip },
+            body: { name, password: "ViewerPassword123!" },
+          },
+        );
+        expect(acc.status).toBe(200);
+        return createClient(baseUrl, {
+          cookie: extractSessionCookie(acc.headers),
+          origin: baseUrl,
+        });
+      };
+
+      const viewerA = await inviteViewer(
+        "viewer-a@okf-livex.test",
+        "Viewer A",
+        "10.0.12.2",
+      );
+      const viewerB = await inviteViewer(
+        "viewer-b@okf-livex.test",
+        "Viewer B",
+        "10.0.12.3",
+      );
+
+      const viewerReq = S.KnowledgeRequestSchema.parse(
+        (
+          await viewerA.post(
+            kb(kbReq, "/requests"),
+            { question: "Viewer A 专属工单：渠道超时兜底策略是什么？" },
+            201,
+          )
+        ).request,
+      );
+      const ownerReq = S.KnowledgeRequestSchema.parse(
+        (
+          await owner.post(
+            kb(kbReq, "/requests"),
+            { question: "Owner 内部工单：灰度放量窗口如何配置？" },
+            201,
+          )
+        ).request,
+      );
+
+      const byOwner = S.KnowledgeRequestSchema.parse(
+        (await owner.get(kb(kbReq, `/requests/${viewerReq.id}`))).request,
+      );
+      expect(byOwner).toEqual(viewerReq);
+
+      const byOwnerTeam = S.KnowledgeRequestSchema.parse(
+        (await owner.get(kb(kbReq, `/requests/${viewerReq.id}?scope=team`)))
+          .request,
+      );
+      expect(byOwnerTeam).toEqual(viewerReq);
+      await owner.get(kb(kbReq, `/requests/${viewerReq.id}?scope=mine`), 404);
+      const ownerOwnMine = S.KnowledgeRequestSchema.parse(
+        (await owner.get(kb(kbReq, `/requests/${ownerReq.id}?scope=mine`)))
+          .request,
+      );
+      expect(ownerOwnMine).toEqual(ownerReq);
+
+      const byApi = S.KnowledgeRequestSchema.parse(
+        (await api.get(kb(kbReq, `/requests/${viewerReq.id}`))).request,
+      );
+      expect(byApi).toEqual(viewerReq);
+
+      const byRequester = S.KnowledgeRequestSchema.parse(
+        (await viewerA.get(kb(kbReq, `/requests/${viewerReq.id}`))).request,
+      );
+      expect(byRequester).toEqual(viewerReq);
+      const byRequesterMine = S.KnowledgeRequestSchema.parse(
+        (await viewerA.get(kb(kbReq, `/requests/${viewerReq.id}?scope=mine`)))
+          .request,
+      );
+      expect(byRequesterMine).toEqual(viewerReq);
+
+      await viewerB.get(kb(kbReq, `/requests/${viewerReq.id}`), 404);
+      await viewerB.get(kb(kbReq, `/requests/${viewerReq.id}?scope=team`), 404);
+      await viewerA.get(kb(kbReq, `/requests/${ownerReq.id}`), 404);
+      await viewerA.get(kb(kbReq, `/requests/${ownerReq.id}?scope=team`), 404);
+      await owner.get(kb(kbReq, "/requests/req_nonexistent_id"), 404);
+      await owner.get(kb(kbOther, `/requests/${viewerReq.id}`), 404);
+
+      const replied = S.KnowledgeRequestSchema.parse(
+        (
+          await owner.post(kb(kbReq, `/requests/${viewerReq.id}/reply`), {
+            answer: "超时 15 分钟后由主动查单兜底任务接管。",
+          })
+        ).request,
+      );
+      const afterReply = S.KnowledgeRequestSchema.parse(
+        (await viewerA.get(kb(kbReq, `/requests/${viewerReq.id}`))).request,
+      );
+      expect(afterReply).toEqual(replied);
+      expect(afterReply.answer).toBe("超时 15 分钟后由主动查单兜底任务接管。");
+
+      const fallbackDoc = "docs/fallback-compile.md";
+      const syncDoc = "docs/sync-compile.md";
+      const asyncDoc = "docs/async-compile.md";
+      await seed(
+        owner,
+        kbReq,
+        fallbackDoc,
+        mdDoc(
+          "Guide",
+          "兜底处理规范",
+          "Fallback specification.",
+          "## 兜底流程\n\nfallbackDefault 负责未命中专用链路时的默认兜底。",
+        ),
+      );
+      await seed(
+        owner,
+        kbReq,
+        syncDoc,
+        mdDoc(
+          "Reference",
+          "同步主链入口",
+          "Sync entry reference.",
+          "## 同步入口\n\nsyncEntry 处理实时同步请求。",
+        ),
+      );
+      await seed(
+        owner,
+        kbReq,
+        asyncDoc,
+        mdDoc(
+          "Reference",
+          "异步回调消费",
+          "Async consumer reference.",
+          "## 异步消费\n\nasyncWorker 消费回调重试事件。",
+        ),
+      );
+      for (const p of [fallbackDoc, syncDoc, asyncDoc]) {
+        await owner.post(kb(kbReq, "/pages/verify"), { page: p });
+      }
+      const domainPath = String(
+        asRecord(
+          (
+            await owner.post(kb(kbReq, "/domains"), {
+              title: "编纂回退域",
+              owner: "架构治理组",
+              body: "## 边界\n\n验证多链场景编纂时保留空步骤回退链。",
+            })
+          ).page,
+        ).path,
+      );
+      await owner.post(kb(kbReq, "/pages/verify"), {
+        page: domainPath,
+        publish: true,
+      });
+
+      const created = asRecord(
+        (
+          await owner.post(kb(kbReq, "/scenarios"), {
+            title: "含空步骤回退链的编纂场景",
+            domain: domainPath,
+            owner: "架构治理组",
+            body: "## 规则\n\n同步主链、异步副链与空步骤回退链并存。",
+            steps: [
+              {
+                action: "核对顶层兜底规范",
+                page: fallbackDoc,
+                symbol: "fallbackDefault",
+              },
+            ],
+            chains: [
+              {
+                id: "sync-chain",
+                name: "同步主链",
+                entry: "syncEntry",
+                kind: "sync",
+                steps: [
+                  {
+                    action: "执行同步入口",
+                    page: syncDoc,
+                    kind: "api",
+                    symbol: "syncEntry",
+                    chainId: "sync-chain",
+                  },
+                ],
+              },
+              {
+                id: "async-chain",
+                name: "异步副链",
+                entry: "asyncWorker",
+                kind: "async",
+                steps: [
+                  {
+                    action: "执行异步消费",
+                    page: asyncDoc,
+                    kind: "event",
+                    symbol: "asyncWorker",
+                    chainId: "async-chain",
+                  },
+                ],
+              },
+              {
+                id: "fallback-chain",
+                name: "顶层回退链",
+                entry: "fallbackEntry",
+                kind: "fallback",
+                condition: "无匹配子链时回退顶层步骤",
+                steps: [],
+              },
+            ],
+          })
+        ).page,
+      );
+      const scenePath = String(created.path);
+
+      const compiled = S.ScenarioCompilationSchema.parse(
+        await owner.post(kb(kbReq, "/scenarios/compile"), {
+          scenario: scenePath,
+          mode: "fallback",
+        }),
+      );
+      expect(compiled.draft).toBeDefined();
+      const draftChains = compiled.draft?.chains ?? [];
+      expect(draftChains.map((c) => c.id)).toEqual([
+        "sync-chain",
+        "async-chain",
+        "fallback-chain",
+      ]);
+      const preservedFallback = draftChains.find(
+        (c) => c.id === "fallback-chain",
+      );
+      expect(preservedFallback).toEqual({
+        id: "fallback-chain",
+        name: "顶层回退链",
+        entry: "fallbackEntry",
+        kind: "fallback",
+        condition: "无匹配子链时回退顶层步骤",
+        steps: [],
+      });
+
+      await owner.post(kb(kbReq, "/scenarios"), compiled.draft);
+      const afterAdopt = S.ScenarioListSchema.parse(
+        await owner.get(kb(kbReq, "/scenarios")),
+      ).items.find((item) => item.path === scenePath);
+      expect(afterAdopt?.chains?.map((c) => c.id)).toEqual([
+        "sync-chain",
+        "async-chain",
+        "fallback-chain",
+      ]);
+      expect(
+        afterAdopt?.chains?.find((c) => c.id === "fallback-chain")?.steps,
+      ).toEqual([]);
+
+      const createdFirstFallback = asRecord(
+        (
+          await owner.post(kb(kbReq, "/scenarios"), {
+            title: "首位空步骤回退链编纂场景",
+            domain: domainPath,
+            owner: "架构治理组",
+            body: "## 规则\n\n空步骤回退链位于首位时编纂与采纳均不得回填步骤。",
+            steps: [
+              {
+                action: "核对顶层兜底规范",
+                page: fallbackDoc,
+                symbol: "fallbackDefault",
+              },
+            ],
+            chains: [
+              {
+                id: "fallback-chain",
+                name: "首位顶层回退链",
+                entry: "fallbackEntry",
+                kind: "fallback",
+                condition: "无匹配子链时回退顶层步骤",
+                steps: [],
+              },
+              {
+                id: "sync-chain",
+                name: "同步主链",
+                entry: "syncEntry",
+                kind: "sync",
+                steps: [
+                  {
+                    action: "执行同步入口",
+                    page: syncDoc,
+                    kind: "api",
+                    symbol: "syncEntry",
+                    chainId: "sync-chain",
+                  },
+                ],
+              },
+              {
+                id: "async-chain",
+                name: "异步副链",
+                entry: "asyncWorker",
+                kind: "async",
+                steps: [
+                  {
+                    action: "执行异步消费",
+                    page: asyncDoc,
+                    kind: "event",
+                    symbol: "asyncWorker",
+                    chainId: "async-chain",
+                  },
+                ],
+              },
+            ],
+          })
+        ).page,
+      );
+      const firstFallbackPath = String(createdFirstFallback.path);
+
+      const compiledFirstFallback = S.ScenarioCompilationSchema.parse(
+        await owner.post(kb(kbReq, "/scenarios/compile"), {
+          scenario: firstFallbackPath,
+          mode: "fallback",
+        }),
+      );
+      expect(compiledFirstFallback.draft).toBeDefined();
+      const firstDraftChains = compiledFirstFallback.draft?.chains ?? [];
+      expect(firstDraftChains.map((c) => c.id)).toEqual([
+        "fallback-chain",
+        "sync-chain",
+        "async-chain",
+      ]);
+      expect(firstDraftChains[0]).toEqual({
+        id: "fallback-chain",
+        name: "首位顶层回退链",
+        entry: "fallbackEntry",
+        kind: "fallback",
+        condition: "无匹配子链时回退顶层步骤",
+        steps: [],
+      });
+      expect(
+        firstDraftChains
+          .find((c) => c.id === "sync-chain")
+          ?.steps.map((s) => s.page),
+      ).toEqual([syncDoc, fallbackDoc]);
+
+      await owner.post(kb(kbReq, "/scenarios"), compiledFirstFallback.draft);
+      const afterAdoptFirst = S.ScenarioListSchema.parse(
+        await owner.get(kb(kbReq, "/scenarios")),
+      ).items.find((item) => item.path === firstFallbackPath);
+      expect(afterAdoptFirst?.chains?.map((c) => c.id)).toEqual([
+        "fallback-chain",
+        "sync-chain",
+        "async-chain",
+      ]);
+      expect(afterAdoptFirst?.chains?.[0]?.steps).toEqual([]);
+
+      const createdOnlyFallback = asRecord(
+        (
+          await owner.post(kb(kbReq, "/scenarios"), {
+            title: "仅空步骤回退链编纂场景",
+            domain: domainPath,
+            owner: "架构治理组",
+            body: "## 规则\n\n仅有空步骤回退链时应独立生成主链路而不污染原回退链。",
+            steps: [
+              {
+                action: "核对顶层兜底规范",
+                page: fallbackDoc,
+                symbol: "fallbackDefault",
+              },
+            ],
+            chains: [
+              {
+                id: "fallback-only",
+                name: "唯一顶层回退链",
+                entry: "fallbackOnlyEntry",
+                kind: "fallback",
+                condition: "全部回退顶层步骤",
+                steps: [],
+              },
+            ],
+          })
+        ).page,
+      );
+      const onlyFallbackPath = String(createdOnlyFallback.path);
+
+      const compiledOnlyFallback = S.ScenarioCompilationSchema.parse(
+        await owner.post(kb(kbReq, "/scenarios/compile"), {
+          scenario: onlyFallbackPath,
+          mode: "fallback",
+        }),
+      );
+      expect(compiledOnlyFallback.draft).toBeDefined();
+      const onlyDraftChains = compiledOnlyFallback.draft?.chains ?? [];
+      expect(onlyDraftChains[0]).toEqual({
+        id: "fallback-only",
+        name: "唯一顶层回退链",
+        entry: "fallbackOnlyEntry",
+        kind: "fallback",
+        condition: "全部回退顶层步骤",
+        steps: [],
+      });
+      expect(
+        onlyDraftChains.some(
+          (c) => c.id !== "fallback-only" && c.steps.length > 0,
+        ),
+      ).toBe(true);
+
+      await owner.post(kb(kbReq, "/scenarios"), compiledOnlyFallback.draft);
+      const afterAdoptOnly = S.ScenarioListSchema.parse(
+        await owner.get(kb(kbReq, "/scenarios")),
+      ).items.find((item) => item.path === onlyFallbackPath);
+      expect(afterAdoptOnly?.chains?.[0]?.id).toBe("fallback-only");
+      expect(afterAdoptOnly?.chains?.[0]?.steps).toEqual([]);
+
+      const createdCaseDiff = asRecord(
+        (
+          await owner.post(kb(kbReq, "/scenarios"), {
+            title: "大小写区分链ID回退编纂场景",
+            domain: domainPath,
+            owner: "架构治理组",
+            body: "## 规则\n\n小写空回退链 main 与大写主链 Main 必须按精确大小写分别保留。",
+            steps: [
+              {
+                action: "核对顶层兜底规范",
+                page: fallbackDoc,
+                symbol: "fallbackDefault",
+              },
+            ],
+            chains: [
+              {
+                id: "main",
+                name: "小写空回退链",
+                entry: "mainFallbackEntry",
+                kind: "fallback",
+                condition: "未命中大写主链时回退顶层步骤",
+                steps: [],
+                branches: [
+                  {
+                    condition: "命中实时同步主链",
+                    targetChainId: "Main",
+                    rationale: "跳转到大小写区分的主链",
+                  },
+                ],
+              },
+              {
+                id: "Main",
+                name: "大写同步主链",
+                entry: "syncEntry",
+                kind: "sync",
+                steps: [
+                  {
+                    action: "执行同步入口",
+                    page: syncDoc,
+                    kind: "api",
+                    symbol: "syncEntry",
+                    chainId: "Main",
+                  },
+                ],
+              },
+            ],
+          })
+        ).page,
+      );
+      const caseDiffPath = String(createdCaseDiff.path);
+
+      const compiledCaseDiff = S.ScenarioCompilationSchema.parse(
+        await owner.post(kb(kbReq, "/scenarios/compile"), {
+          scenario: caseDiffPath,
+          mode: "fallback",
+        }),
+      );
+      expect(compiledCaseDiff.draft).toBeDefined();
+      const caseDraftChains = compiledCaseDiff.draft?.chains ?? [];
+      expect(caseDraftChains.map((c) => c.id)).toEqual(["main", "Main"]);
+      expect(caseDraftChains.find((c) => c.id === "main")).toEqual({
+        id: "main",
+        name: "小写空回退链",
+        entry: "mainFallbackEntry",
+        kind: "fallback",
+        condition: "未命中大写主链时回退顶层步骤",
+        steps: [],
+        branches: [
+          {
+            condition: "命中实时同步主链",
+            targetChainId: "Main",
+            rationale: "跳转到大小写区分的主链",
+          },
+        ],
+      });
+      const compiledMainUpper = caseDraftChains.find((c) => c.id === "Main");
+      expect(compiledMainUpper?.steps.map((s) => s.page)).toEqual([
+        syncDoc,
+        fallbackDoc,
+      ]);
+      expect(compiledMainUpper?.steps.every((s) => s.chainId === "Main")).toBe(
+        true,
+      );
+
+      await owner.post(kb(kbReq, "/scenarios"), compiledCaseDiff.draft);
+      const afterAdoptCaseDiff = S.ScenarioListSchema.parse(
+        await owner.get(kb(kbReq, "/scenarios")),
+      ).items.find((item) => item.path === caseDiffPath);
+      expect(afterAdoptCaseDiff?.chains?.map((c) => c.id)).toEqual([
+        "main",
+        "Main",
+      ]);
+      expect(
+        afterAdoptCaseDiff?.chains?.find((c) => c.id === "main")?.steps,
+      ).toEqual([]);
+      expect(
+        afterAdoptCaseDiff?.chains?.find((c) => c.id === "main")?.branches?.[0]
+          ?.targetChainId,
+      ).toBe("Main");
+      expect(
+        afterAdoptCaseDiff?.chains
+          ?.find((c) => c.id === "Main")
+          ?.steps.map((s) => s.page),
+      ).toEqual([syncDoc, fallbackDoc]);
+    });
   },
 );

@@ -1,17 +1,22 @@
 import { publicationState } from "@okf-kb/shared";
 import {
+  AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   Clock3,
+  Loader2,
   MessageCircleQuestion,
   RefreshCw,
   Reply,
+  RotateCcw,
+  X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
 import { KnowledgeRequestButton } from "@/components/KnowledgeRequestButton";
 import {
   PageHeader,
+  PageLoading,
   PageShell,
   PageState,
   PageToolbar,
@@ -23,22 +28,42 @@ import {
   useBusy,
   type NotifyFn,
 } from "@/components/quality/QualitySectionShell";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { cn, middleTruncate } from "@/lib/utils";
 import type * as T from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
+
+type PinnedLookupState =
+  | { status: "idle" }
+  | { status: "loading"; id: string; scope: "team" | "mine" }
+  | {
+      status: "found";
+      id: string;
+      scope: "team" | "mine";
+      request: T.KnowledgeRequest;
+    }
+  | { status: "not_found"; id: string; scope: "team" | "mine" }
+  | { status: "error"; id: string; scope: "team" | "mine"; message: string };
 
 export function KnowledgeRequestsView(p: {
   config: T.ApiConfig;
   kb: T.KnowledgeBase;
   canReply: boolean;
   mine?: boolean;
-  onScopeChange: (mine: boolean) => void;
+  selectedRequestId?: string;
+  onSelectRequestId?: (requestId?: string, replace?: boolean) => void;
+  onScopeChange: (mine: boolean, requestId?: string) => void;
   onOpenPage: (path: string) => void;
   onChanged: () => void;
   onNotify: NotifyFn;
 }) {
   const { config, kb, canReply, onNotify } = p;
+  const stableConfig = useMemo(
+    () => ({ serverUrl: config.serverUrl, apiKey: config.apiKey }),
+    [config.serverUrl, config.apiKey],
+  );
   const scope = canReply && !p.mine ? "team" : "mine";
   const [status, setStatus] = useState<T.RequestStatus | "all">(
     scope === "team" ? "open" : "all",
@@ -59,6 +84,137 @@ export function KnowledgeRequestsView(p: {
   const [pages, setPages] = useState<T.OkfPageSummary[]>();
   const [sourcePage, select] = useState("");
   const [busy, run] = useBusy(onNotify);
+
+  const targetRequestId = p.selectedRequestId?.trim() || undefined;
+  const [dismissedId, setDismissedId] = useState<string | undefined>(undefined);
+  const activeRequestId =
+    targetRequestId && targetRequestId !== dismissedId
+      ? targetRequestId
+      : undefined;
+  const [pinnedLookup, setPinnedLookup] = useState<PinnedLookupState>({
+    status: "idle",
+  });
+  const [locateNonce, setLocateNonce] = useState(0);
+
+  const locateSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const selectedArticleRef = useRef<HTMLElement | null>(null);
+  const lastScrolledKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      locateSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    locateSeqRef.current += 1;
+    setPinnedLookup({ status: "idle" });
+    setDismissedId(undefined);
+    lastScrolledKeyRef.current = null;
+    return () => {
+      locateSeqRef.current += 1;
+    };
+  }, [kb.id]);
+
+  useEffect(() => {
+    setDismissedId(undefined);
+    lastScrolledKeyRef.current = null;
+  }, [p.selectedRequestId]);
+
+  const listItems = data?.items ?? [];
+  const inLoadedList = Boolean(
+    activeRequestId && listItems.some((r) => r.id === activeRequestId),
+  );
+  const queueFailed = Boolean(queue.failure);
+  const queueLoaded = Boolean(data);
+
+  useEffect(() => {
+    if (!activeRequestId || inLoadedList) {
+      locateSeqRef.current += 1;
+      setPinnedLookup((prev) =>
+        prev.status === "idle" ? prev : { status: "idle" },
+      );
+      return;
+    }
+    if (!queueLoaded || queue.loading || queueFailed) return;
+
+    const seq = ++locateSeqRef.current;
+    setPinnedLookup((prev) =>
+      prev.status === "found" &&
+      prev.id === activeRequestId &&
+      prev.scope === scope
+        ? prev
+        : { status: "loading", id: activeRequestId, scope },
+    );
+
+    void api
+      .getKnowledgeRequest(stableConfig, kb.id, activeRequestId, scope)
+      .then(
+        (request) => {
+          if (locateSeqRef.current !== seq || !mountedRef.current) return;
+          setPinnedLookup({
+            status: "found",
+            id: activeRequestId,
+            scope,
+            request,
+          });
+        },
+        (err: unknown) => {
+          if (locateSeqRef.current !== seq || !mountedRef.current) return;
+          if (
+            err instanceof api.ApiClientError &&
+            (err.status === 404 || err.status === 403)
+          ) {
+            setPinnedLookup({
+              status: "not_found",
+              id: activeRequestId,
+              scope,
+            });
+            return;
+          }
+          const message =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : "无法加载指定工单";
+          setPinnedLookup({
+            status: "error",
+            id: activeRequestId,
+            scope,
+            message,
+          });
+        },
+      );
+
+    return () => {
+      locateSeqRef.current += 1;
+    };
+  }, [
+    activeRequestId,
+    inLoadedList,
+    queueLoaded,
+    queue.loading,
+    queueFailed,
+    stableConfig,
+    kb.id,
+    scope,
+    locateNonce,
+  ]);
+
+  const pager = data?.pagination;
+
+  useEffect(() => {
+    if (!activeRequestId || !inLoadedList) return;
+    const scrollKey = `${kb.id}:${activeRequestId}:${pager?.page ?? 1}`;
+    if (lastScrolledKeyRef.current === scrollKey) return;
+    const el = selectedArticleRef.current;
+    if (!el) return;
+    lastScrolledKeyRef.current = scrollKey;
+    el.scrollIntoView({ block: "nearest" });
+  }, [activeRequestId, inLoadedList, kb.id, pager?.page]);
+
   useEffect(() => {
     if (!item) return;
     let active = true;
@@ -78,7 +234,271 @@ export function KnowledgeRequestsView(p: {
       active = false;
     };
   }, [config, kb.id, item, onNotify]);
-  const pager = data?.pagination;
+
+  const handleClearSelection = () => {
+    setDismissedId(targetRequestId);
+    locateSeqRef.current += 1;
+    setPinnedLookup({ status: "idle" });
+    lastScrolledKeyRef.current = null;
+    p.onSelectRequestId?.(undefined);
+  };
+
+  const renderRequestBody = (
+    r: T.KnowledgeRequest,
+    options?: { inlineSelected?: boolean },
+  ) => (
+    <>
+      <div className="min-w-0 flex-1">
+        <div className="mb-1.5 flex flex-wrap items-center gap-2.5 text-xs">
+          {options?.inlineSelected && (
+            <Badge variant="accent">已定位工单</Badge>
+          )}
+          {r.answer ? (
+            <span className="inline-flex items-center gap-1 text-[#067461]">
+              <CheckCircle2 size={13} aria-hidden />
+              已回复
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-[#945304]">
+              <Clock3 size={13} aria-hidden />
+              待回复
+            </span>
+          )}
+          <time
+            dateTime={r.createdAt}
+            title={new Date(r.createdAt).toLocaleString()}
+            className="tabular-nums text-[#63718A]"
+          >
+            {formatRelativeTime(r.createdAt)} 提交
+          </time>
+          {options?.inlineSelected && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="h-6 px-1.5 text-[11.5px] text-[#53647B]"
+              onClick={handleClearSelection}
+            >
+              <X size={12} aria-hidden />
+              <span>清除定位</span>
+            </Button>
+          )}
+        </div>
+        <h2 className="text-[15px] font-semibold whitespace-pre-wrap wrap-anywhere text-[#18283E]">
+          {r.question}
+        </h2>
+        {r.answer && (
+          <div className="mt-3 border-l-2 border-[#CCDBF2] pl-3.5">
+            <p className="mb-1 text-xs text-[#63718A]">
+              维护者回复 · {formatRelativeTime(r.updatedAt)}
+            </p>
+            <p className="text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-[#273954]">
+              {r.answer}
+            </p>
+            {r.sourcePage && (
+              <Button
+                type="button"
+                size="sm"
+                variant="link"
+                className="mt-1 h-auto max-w-full px-0 text-left whitespace-normal wrap-anywhere"
+                onClick={() => p.onOpenPage(r.sourcePage!)}
+              >
+                {r.sourcePage.split("/").at(-1)?.replace(/\.md$/iu, "")}
+                <ArrowUpRight size={14} aria-hidden />
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      {canReply && !r.answer && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="shrink-0"
+          onClick={() => {
+            setPages(undefined);
+            select("");
+            setItem(r);
+          }}
+        >
+          <Reply size={14} aria-hidden />
+          回复
+        </Button>
+      )}
+    </>
+  );
+
+  const showPinnedLoading =
+    Boolean(activeRequestId) &&
+    !inLoadedList &&
+    pinnedLookup.status === "loading" &&
+    pinnedLookup.id === activeRequestId &&
+    pinnedLookup.scope === scope;
+  const pinnedRequest =
+    activeRequestId &&
+    !inLoadedList &&
+    pinnedLookup.status === "found" &&
+    pinnedLookup.id === activeRequestId &&
+    pinnedLookup.scope === scope
+      ? pinnedLookup.request
+      : null;
+  const showPinnedNotFound =
+    Boolean(activeRequestId) &&
+    !inLoadedList &&
+    pinnedLookup.status === "not_found" &&
+    pinnedLookup.id === activeRequestId &&
+    pinnedLookup.scope === scope;
+  const showPinnedError =
+    Boolean(activeRequestId) &&
+    !inLoadedList &&
+    pinnedLookup.status === "error" &&
+    pinnedLookup.id === activeRequestId &&
+    pinnedLookup.scope === scope;
+  const hasPinnedSection = Boolean(
+    showPinnedLoading || pinnedRequest || showPinnedNotFound || showPinnedError,
+  );
+
+  const pinnedSection = hasPinnedSection ? (
+    <div className="mx-auto max-w-[1120px] px-7 pt-4 max-[860px]:px-4">
+      {showPinnedLoading && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCEAFE] bg-[#F5F9FF] px-4 py-3 text-xs text-[#1E3A5F]"
+        >
+          <div className="flex items-center gap-2">
+            <Loader2
+              size={14}
+              className="animate-spin text-[#1B5FD6]"
+              aria-hidden
+            />
+            <span>正在定位知识工单…</span>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={handleClearSelection}
+          >
+            <X size={12} aria-hidden />
+            <span>清除定位</span>
+          </Button>
+        </div>
+      )}
+
+      {pinnedRequest && (
+        <section
+          aria-label="已定位知识工单"
+          className="rounded-xl border border-[#93C5FD] bg-[#F5F9FF]/85 p-4 ring-2 ring-[#256FE8]/20"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#DCEAFE] pb-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Badge variant="accent">已定位知识工单</Badge>
+              <span
+                title={pinnedRequest.id}
+                className="font-mono text-[11.5px] tabular-nums text-[#475569]"
+              >
+                #{middleTruncate(pinnedRequest.id, 28)}
+              </span>
+              {pinnedRequest.answer && status === "open" && (
+                <span className="text-xs text-[#53647B]">
+                  该工单已回复，不在当前「待回复」筛选中
+                </span>
+              )}
+              {!pinnedRequest.answer && status === "answered" && (
+                <span className="text-xs text-[#53647B]">
+                  该工单尚未回复，不在当前「已回复」筛选中
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="bg-white"
+              onClick={handleClearSelection}
+            >
+              <X size={12} aria-hidden />
+              <span>清除定位</span>
+            </Button>
+          </div>
+          <article className="flex items-start gap-4">
+            {renderRequestBody(pinnedRequest)}
+          </article>
+        </section>
+      )}
+
+      {(showPinnedNotFound || showPinnedError) && activeRequestId && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3 text-xs text-amber-950"
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertTriangle
+              size={16}
+              className="mt-0.5 shrink-0 text-amber-600"
+              aria-hidden
+            />
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-[13px] font-semibold text-amber-950">
+                未找到指定工单或当前范围不可见
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-amber-900">
+                <span
+                  title={activeRequestId}
+                  className="font-mono text-[11px] tabular-nums"
+                >
+                  工单 ID：{middleTruncate(activeRequestId, 32)}
+                </span>
+                {showPinnedError && pinnedLookup.status === "error" && (
+                  <span className="truncate">{pinnedLookup.message}</span>
+                )}
+                {showPinnedNotFound && canReply && scope === "mine" && (
+                  <span>当前仅查看「我提交的」，可切换至全库需求查找。</span>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {showPinnedNotFound && canReply && scope === "mine" && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="bg-white"
+                onClick={() => p.onScopeChange(false, p.selectedRequestId)}
+              >
+                切换全库需求
+              </Button>
+            )}
+            {showPinnedError && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="bg-white"
+                onClick={() => setLocateNonce((n) => n + 1)}
+              >
+                <RotateCcw size={12} aria-hidden />
+                <span>重试</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="bg-white"
+              onClick={handleClearSelection}
+            >
+              <X size={12} aria-hidden />
+              <span>清除定位</span>
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  ) : null;
+
   const waiting = scope === "team" && status === "open";
   return (
     <PageShell>
@@ -92,11 +512,13 @@ export function KnowledgeRequestsView(p: {
         actions={
           <>
             <Button
+              type="button"
               aria-label="刷新知识需求"
               size="icon"
               variant="ghost"
               onClick={() => {
                 refresh();
+                setLocateNonce((n) => n + 1);
                 p.onChanged();
               }}
             >
@@ -123,7 +545,7 @@ export function KnowledgeRequestsView(p: {
               filterSelect(
                 scope,
                 (v) => {
-                  p.onScopeChange(v === "mine");
+                  p.onScopeChange(v === "mine", activeRequestId);
                   setStatus(v === "mine" ? "all" : "open");
                 },
                 [
@@ -149,110 +571,67 @@ export function KnowledgeRequestsView(p: {
         }
         right={queue.controls}
       />
-      {!queue.loading &&
-      !queue.failure &&
-      data &&
-      !data.items.length &&
-      !queue.query ? (
-        <PageState
-          icon={
-            waiting ? (
-              <CheckCircle2 size={20} />
-            ) : (
-              <MessageCircleQuestion size={20} />
-            )
-          }
-          title={
-            status === "open"
-              ? "暂无待回复的问题"
-              : status === "answered"
-                ? "暂无已回复的问题"
-                : "还没有知识需求"
-          }
-          description={
-            waiting
-              ? "读者通过搜索、CLI 或 MCP 提交的问题会出现在这里。"
-              : scope === "mine"
-                ? "查不到需要的内容时，可提交问题，在这里查看维护者的回复。"
-                : "可在这里查看本库收到的问题和回复。"
-          }
-        />
+      {queue.failure ? (
+        queue.failure
+      ) : queue.loading && !data ? (
+        <PageLoading label="正在加载知识需求" />
       ) : (
-        queue.state ||
-        (data && (
-          <ScrollArea className="min-h-0 flex-1" key={pager?.page}>
-            <div className="mx-auto max-w-[1120px] divide-y divide-[#E4EAF1] px-7 max-[860px]:px-4">
-              {data.items.map((r) => (
-                <article key={r.id} className="flex items-start gap-4 py-5">
-                  <div className="min-w-0 flex-1">
-                    <div className="mb-1.5 flex items-center gap-3 text-xs">
-                      {r.answer ? (
-                        <span className="inline-flex items-center gap-1 text-[#067461]">
-                          <CheckCircle2 size={13} />
-                          已回复
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[#945304]">
-                          <Clock3 size={13} />
-                          待回复
-                        </span>
-                      )}
-                      <time
-                        dateTime={r.createdAt}
-                        title={new Date(r.createdAt).toLocaleString()}
-                        className="text-[#63718A]"
-                      >
-                        {formatRelativeTime(r.createdAt)} 提交
-                      </time>
-                    </div>
-                    <h2 className="text-[15px] font-semibold whitespace-pre-wrap wrap-anywhere text-[#18283E]">
-                      {r.question}
-                    </h2>
-                    {r.answer && (
-                      <div className="mt-3 border-l-2 border-[#CCDBF2] pl-3.5">
-                        <p className="mb-1 text-xs text-[#63718A]">
-                          维护者回复 · {formatRelativeTime(r.updatedAt)}
-                        </p>
-                        <p className="text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-[#273954]">
-                          {r.answer}
-                        </p>
-                        {r.sourcePage && (
-                          <Button
-                            size="sm"
-                            variant="link"
-                            className="mt-1 h-auto max-w-full px-0 text-left whitespace-normal wrap-anywhere"
-                            onClick={() => p.onOpenPage(r.sourcePage!)}
-                          >
-                            {r.sourcePage
-                              .split("/")
-                              .at(-1)
-                              ?.replace(/\.md$/iu, "")}
-                            <ArrowUpRight size={14} />
-                          </Button>
-                        )}
-                      </div>
+        <ScrollArea className="min-h-0 flex-1" key={pager?.page}>
+          {pinnedSection}
+          {queue.loading ? (
+            <PageLoading label="正在加载知识需求" />
+          ) : data && data.items.length > 0 ? (
+            <div className="mx-auto max-w-[1120px] px-7 max-[860px]:px-4">
+              {data.items.map((r, idx) => {
+                const isSelected = activeRequestId === r.id;
+                const nextIsSelected =
+                  data.items[idx + 1]?.id === activeRequestId;
+                return (
+                  <article
+                    key={r.id}
+                    ref={isSelected ? selectedArticleRef : undefined}
+                    className={cn(
+                      "flex items-start gap-4 py-5",
+                      isSelected
+                        ? "-mx-3 my-2 rounded-xl border border-[#93C5FD] bg-[#F5F9FF]/90 px-4 py-4 ring-2 ring-[#256FE8]/25"
+                        : !nextIsSelected &&
+                            "border-b border-[#E4EAF1] last:border-b-0",
                     )}
-                  </div>
-                  {canReply && !r.answer && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="shrink-0"
-                      onClick={() => {
-                        setPages(undefined);
-                        select("");
-                        setItem(r);
-                      }}
-                    >
-                      <Reply size={14} />
-                      回复
-                    </Button>
-                  )}
-                </article>
-              ))}
+                  >
+                    {renderRequestBody(r, { inlineSelected: isSelected })}
+                  </article>
+                );
+              })}
             </div>
-          </ScrollArea>
-        ))
+          ) : data && !queue.query ? (
+            <PageState
+              className={hasPinnedSection ? "min-h-48 py-10" : undefined}
+              icon={
+                waiting ? (
+                  <CheckCircle2 size={20} />
+                ) : (
+                  <MessageCircleQuestion size={20} />
+                )
+              }
+              title={
+                status === "open"
+                  ? "暂无待回复的问题"
+                  : status === "answered"
+                    ? "暂无已回复的问题"
+                    : "还没有知识需求"
+              }
+              description={
+                waiting
+                  ? "读者通过搜索、CLI 或 MCP 提交的问题会出现在这里。"
+                  : scope === "mine"
+                    ? "查不到需要的内容时，可提交问题，在这里查看维护者的回复。"
+                    : "可在这里查看本库收到的问题和回复。"
+              }
+            />
+          ) : (
+            queue.state
+          )}
+        </ScrollArea>
       )}
       {item && (
         <Modal
@@ -282,6 +661,7 @@ export function KnowledgeRequestsView(p: {
                 setItem(null);
                 onNotify("已回复知识需求", "success");
                 refresh();
+                setLocateNonce((n) => n + 1);
                 p.onChanged();
               },
               "提交回复失败",

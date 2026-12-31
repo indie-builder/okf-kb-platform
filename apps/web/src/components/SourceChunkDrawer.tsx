@@ -206,8 +206,7 @@ const CODE_CLS =
   "rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2.5 font-mono text-[12px] leading-relaxed";
 const HL_CLS =
   "border-[#3782FF] bg-[#E6F0FF]/45 shadow-[inset_0_0_0_1px_#3782FF]";
-const CP_BTN =
-  "size-6 text-[#6B7280] transition-opacity duration-150 hover:text-[#0F0F10]";
+const CP_BTN = "size-6 text-[#6B7280] hover:text-[#0F0F10]";
 
 export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
   const { config, kbId, sourceId, initialSource, highlightLines, onClose } = p;
@@ -359,9 +358,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
         ? c.metadata.charCount
         : c.content.length;
     const copied = copiedId === c.id;
-    const cpCls = copied
-      ? "opacity-100 text-[#007A33]"
-      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100";
+    const cpCls = copied ? "opacity-100 text-[#007A33]" : "okf-hover-reveal";
     return (
       <div
         key={c.id}
@@ -504,7 +501,10 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <Dr.DrawerTitle className="truncate text-[14.5px] font-semibold text-[#0F0F10]">
+                <Dr.DrawerTitle
+                  className="truncate text-[14.5px] font-semibold text-[#0F0F10]"
+                  title={source?.name || st.title || sourceId || "原文预览"}
+                >
                   {source?.name || st.title || sourceId || "原文预览"}
                 </Dr.DrawerTitle>
                 {source && source.status !== "ready" && (
@@ -522,7 +522,10 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
                   </Badge>
                 )}
               </div>
-              <Dr.DrawerDescription className="truncate font-sans text-xs text-[#6B7280]">
+              <Dr.DrawerDescription
+                className="truncate font-sans text-xs text-[#6B7280]"
+                title={desc}
+              >
                 {desc}
               </Dr.DrawerDescription>
             </div>
@@ -591,6 +594,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             <Button
               size="xs"
               variant="ghost"
+              className="min-w-[88px] justify-center"
               disabled={!markdown}
               onClick={() => void copyText("full", markdown)}
             >

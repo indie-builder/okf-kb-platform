@@ -840,6 +840,18 @@ export const listKnowledgeRequests = (
   id: S,
   o: Pg & { scope?: "team" | "mine"; status?: T.RequestStatus; q?: S } = {},
 ) => get<T.KnowledgeRequestList>(c, kbP(id, `/requests${qs(o)}`));
+export const getKnowledgeRequest = (
+  c: C,
+  kbId: S,
+  requestId: S,
+  scope?: "mine" | "team",
+) =>
+  rk<T.KnowledgeRequest>(
+    c,
+    "GET",
+    kbP(kbId, `/requests/${e(requestId)}${qs({ scope })}`),
+    "request",
+  );
 export const submitKnowledgeRequest = kbPostK<
   T.KnowledgeRequest,
   { question: S }

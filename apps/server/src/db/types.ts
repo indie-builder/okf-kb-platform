@@ -245,6 +245,7 @@ export interface DatabaseStore {
   init(seed?: (db: DatabaseStore) => Promise<void>): Promise<MigrationResult>;
   close(): Promise<void>;
   ping(): Promise<DbPingResult>;
+  withAdvisoryLock<T>(key: string, fn: () => Promise<T>): Promise<T>;
 
   listWorkspaces(): Promise<S.Workspace[]>;
   getWorkspace(id: string): Promise<S.Workspace | null>;
@@ -737,6 +738,11 @@ export interface DatabaseStore {
     request: S.KnowledgeRequest,
     requester: string,
   ): Promise<void>;
+  getKnowledgeRequest(
+    kbId: string,
+    id: string,
+    requester?: string,
+  ): Promise<S.KnowledgeRequest | null>;
   listKnowledgeRequests(
     kbId: string,
     options: SqlPaginationOptions & {

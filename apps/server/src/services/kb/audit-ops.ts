@@ -777,6 +777,8 @@ export async function runScenarioSelfAuditImpl(
         scenarioTitle: report.title,
         message: `共享依赖「${dep.title ?? dep.page}」(${refId}) 状态为 ${dep.state}`,
         resource: refId,
+        resourceKind:
+          dep.kind === "scenario" ? "scenario" : "shared_capability",
         ...(dep.chainId ? { chainId: dep.chainId } : {}),
         recommendedAction: `复核共享能力 ${refId} 的变更对场景「${report.title}」的影响`,
       });
@@ -798,6 +800,8 @@ export async function runScenarioSelfAuditImpl(
         scenarioTitle: report.title,
         message: `关联${st.refKind === "scenario" ? "场景" : "共享能力"}「${st.title ?? st.page}」(${refId}) 状态为 ${st.state}`,
         resource: refId,
+        resourceKind:
+          st.refKind === "scenario" ? "scenario" : "shared_capability",
         ...(st.chainId ? { chainId: st.chainId } : {}),
         recommendedAction: `核验 ${refId} 并更新场景「${report.title}」`,
       });

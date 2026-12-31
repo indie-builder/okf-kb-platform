@@ -19,6 +19,7 @@ import {
   PageNavProvider,
   PageHeader,
   PageLoading,
+  type PageLoadingVariant,
   PageState,
   PageShell,
 } from "@/components/layout/PageShell";
@@ -39,7 +40,7 @@ import * as Tip from "@/components/ui/tooltip";
 import { AuthProvider, useAuth, usePermissions } from "@/lib/auth-context";
 import * as R from "@/lib/router";
 import { UnsavedContext } from "@/lib/unsaved";
-import { cn } from "@/lib/utils";
+import { cn, formatInitials } from "@/lib/utils";
 import type * as T from "@/types";
 import * as Auth from "@/views/AuthViews";
 
@@ -132,11 +133,14 @@ type Icon = ComponentType<{
 type NavItem = {
   key: string;
   label: string;
+  ariaLabel?: string;
   Icon: Icon;
   active: boolean;
+  href?: string;
   badge?: ReactNode;
   pending?: number;
   dot?: "blue" | "amber";
+  compact?: boolean;
   onClick: () => void;
 };
 type Modal = {
@@ -222,7 +226,9 @@ function ScopePicker(p: {
                     }}
                   >
                     {it.lead}
-                    <span className="min-w-0 flex-1 truncate">{it.label}</span>
+                    <span className="min-w-0 flex-1 truncate" title={it.label}>
+                      {it.label}
+                    </span>
                     {detail && (
                       <span className="shrink-0 text-xs text-gray-500">
                         {detail}
@@ -281,21 +287,6 @@ const loadCfg = (): T.ApiConfig => {
   }
 };
 
-function initials(name?: string | null, email?: string | null) {
-  const clean = (v: string) =>
-    v.replace(/[(\uFF08][^)\uFF09]*[)\uFF09]?/g, "").trim();
-  const s =
-    (name ? clean(name) : "") ||
-    (email ? clean(email.split("@")[0] ?? email) : "");
-  if (!s) return "OK";
-  const cjk = s.match(/[\u4E00-\u9FFF]/g);
-  if (cjk?.length) return cjk.slice(0, 2).join("");
-  const p = s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  if (p.length >= 2)
-    return `${Array.from(p[0])[0]}${Array.from(p[1])[0]}`.toUpperCase();
-  return p.length ? Array.from(p[0]).slice(0, 2).join("").toUpperCase() : "OK";
-}
-
 const tipBtn = (
   tip: string,
   cls: string,
@@ -303,6 +294,8 @@ const tipBtn = (
   child: ReactNode,
   side: "right" | "bottom" = "right",
   key?: string,
+  ariaLabel?: string,
+  active?: boolean,
 ) => (
   <Tip.Tooltip key={key}>
     <Tip.TooltipTrigger
@@ -310,7 +303,8 @@ const tipBtn = (
         <Button
           variant="ghost"
           size="icon"
-          aria-label={tip}
+          aria-label={ariaLabel ?? tip}
+          aria-current={active ? "page" : undefined}
           className={cls}
           onClick={onClick}
         >
@@ -370,6 +364,7 @@ function AppContent(p: {
   );
   const canCreateKb = hasP("kb:create");
   const canCompile = hasP("compile:run");
+  const canSyncManage = hasP("sync:manage");
   const canQual = hasAny(["page:write", "compile:run"]);
   const canFb = hasP("page:write");
   const canMaintain = canCompile || hasAny(["source:write", "sync:manage"]);
@@ -403,6 +398,7 @@ function AppContent(p: {
     page: string;
   }>();
   const [overviewTick, setOverviewTick] = useState(0);
+  const [wsPendingCount, setWsPendingCount] = useState(0);
   const [kbMeta, setKbMeta] = useState(EMPTY_META);
   const [badgeTick, setBadgeTick] = useState(0);
   const [finding, setFinding] = useState(false);
@@ -438,7 +434,10 @@ function AppContent(p: {
       if (document.querySelector('[role="alertdialog"], [role="dialog"]'))
         return;
       const input = document.getElementById("workspace-search");
-      if (input instanceof HTMLInputElement) {
+      if (
+        input instanceof HTMLInputElement &&
+        document.activeElement !== input
+      ) {
         input.focus();
         input.select();
       } else setFinding(true);
@@ -606,6 +605,59 @@ function AppContent(p: {
       if (request === kbRequest.current) setLoadingKbs(false);
     }
   }, [ready, config, wsId]);
+
+  useEffect(() => {
+    if (!ready || !activeWs || !canTasks) {
+      setWsPendingCount(0);
+      return;
+    }
+    let off = false;
+    void api.getWorkspaceOverview(config, wsId).then(
+      (data) => {
+        if (off) return;
+        const pending = data.kbs.reduce((total, kb) => {
+          const s = kb.stats;
+          return (
+            total +
+            (canSyncManage
+              ? (s.failedConnectionCount ?? 0) + (s.partialConnectionCount ?? 0)
+              : 0) +
+            (canMaintain ? s.errorSourceCount + s.pendingSourceCount : 0) +
+            (canQual
+              ? s.claimIssueCount +
+                (s.expiredPageCount ?? 0) +
+                (s.draftPageCount ?? 0)
+              : 0) +
+            (canFb
+              ? (s.scenarioReviewCount ?? 0) +
+                (s.openProposalCount ?? 0) +
+                (s.openRequestCount ?? 0) +
+                (s.openFeedbackCount ?? 0)
+              : 0)
+          );
+        }, 0);
+        setWsPendingCount(pending);
+      },
+      () => {
+        if (!off) setWsPendingCount(0);
+      },
+    );
+    return () => {
+      off = true;
+    };
+  }, [
+    ready,
+    activeWs,
+    wsId,
+    config,
+    overviewTick,
+    badgeTick,
+    canTasks,
+    canSyncManage,
+    canMaintain,
+    canQual,
+    canFb,
+  ]);
 
   useEffect(() => {
     if (!ready || !activeKbId || !canTasks) {
@@ -897,7 +949,7 @@ function AppContent(p: {
     (auth.principal?.kind === "api_key"
       ? (auth.principal.apiKeyId ?? "API 密钥覆盖")
       : "local@dev");
-  const uInit = initials(auth.user?.name, auth.user?.email);
+  const uInit = formatInitials(auth.user?.name, auth.user?.email);
 
   const mode = route.section === "kb" ? "kb" : "primary";
   const navKb = (v: R.KbSubView, targetId?: string) => {
@@ -911,17 +963,74 @@ function AppContent(p: {
             ? { page: route.page, pageSection: route.pageSection }
             : v === "jobs"
               ? { jobId: targetId }
-              : { connectionId: targetId },
+              : v === "sources" || v === "sync"
+                ? { connectionId: targetId }
+                : v === "review"
+                  ? { proposalId: targetId }
+                  : v === "audits"
+                    ? { auditId: targetId }
+                    : v === "evals"
+                      ? targetId
+                        ? { runId: targetId }
+                        : route.kbView === "evals"
+                          ? {
+                              evalTab: route.evalTab,
+                              runId: route.runId,
+                              taskId: route.taskId,
+                              arm: route.arm,
+                            }
+                          : undefined
+                      : v === "ledgers"
+                        ? targetId
+                          ? { ledgerId: targetId }
+                          : route.kbView === "ledgers"
+                            ? {
+                                ledgerId: route.ledgerId,
+                                scenarioPath: route.scenarioPath,
+                              }
+                            : undefined
+                        : v === "requests"
+                          ? targetId
+                            ? { requestId: targetId }
+                            : route.kbView === "requests"
+                              ? {
+                                  myRequests: route.myRequests,
+                                  requestId: route.requestId,
+                                }
+                              : undefined
+                          : v === "graph"
+                            ? route.kbView === "graph"
+                              ? {
+                                  graphMode: route.graphMode,
+                                  graphScope: route.graphScope,
+                                  graphRoot: route.graphRoot,
+                                  graphDepth: route.graphDepth,
+                                  impactTarget: route.impactTarget,
+                                  impactKind: route.impactKind,
+                                  impactDirection: route.impactDirection,
+                                  impactDepth: route.impactDepth,
+                                }
+                              : undefined
+                            : undefined,
       );
   };
 
   const allowed = (...items: (NavItem | false)[]) =>
     items.filter((item): item is NavItem => Boolean(item));
-  const kbI = (key: R.KbSubView, Icon: Icon, pending?: number): NavItem => ({
+  const kbI = (
+    key: R.KbSubView,
+    Icon: Icon,
+    opts?: { label?: string; pending?: number; compact?: boolean },
+  ): NavItem => ({
     key,
-    label: R.KB_VIEW_LABELS[key],
+    label: opts?.label ?? R.KB_VIEW_LABELS[key],
     Icon,
-    pending,
+    pending: opts?.pending,
+    compact: opts?.compact,
+    href:
+      route.section === "kb"
+        ? R.buildAppUrl({ section: "kb", wsId, kbId: route.kbId, kbView: key })
+        : undefined,
     active: route.section === "kb" && route.kbView === key,
     onClick: () => navKb(key),
   });
@@ -933,29 +1042,29 @@ function AppContent(p: {
     key,
     label,
     Icon,
+    href: R.buildAppUrl({ section: "governance", wsId, govView: key }),
     active: route.section === "governance" && route.govView === key,
     onClick: () => goGov(key),
   });
-  const reading = allowed(
-    kbI("wiki", L.BookOpen),
-    kbI("scenarios", L.Route),
-    kbI("search", L.Search),
-    kbI("graph", L.Network),
-    !canMaintain && kbI("sources", L.Database),
-    !canFb && kbI("requests", L.MessageCircleQuestion),
-  );
-  const intake = allowed(
-    hasP("sync:manage") && kbI("sync", L.Cable),
-    canMaintain && kbI("sources", L.Database),
+  const intakeItems = allowed(
+    canSyncManage && kbI("sync", L.Cable),
+    kbI("sources", L.Database),
     canCompile && kbI("jobs", L.Hammer),
     (canFb || hasP("kb:update")) && kbI("exchange", L.PackageOpen),
   );
-  const maintenance = allowed(
-    canFb && kbI("review", L.GitPullRequest, kbMeta.openProposalCount),
-    canFb && kbI("requests", L.MessageCircleQuestion, kbMeta.openRequestCount),
-    canFb && kbI("feedback", L.MessagesSquare, kbMeta.openFeedbackCount),
-    canFb && kbI("faq", L.MessagesSquare),
-    canQual && kbI("quality", L.ListChecks, kbMeta.qualityCount),
+  const kbGovItems = allowed(
+    canFb &&
+      kbI("review", L.GitPullRequest, { pending: kbMeta.openProposalCount }),
+    (canFb || canQual) && kbI("audits", L.ShieldAlert),
+    (canFb || canQual) && kbI("evals", L.FlaskConical),
+    kbI("ledgers", L.ClipboardCheck),
+    kbI("requests", L.MessageCircleQuestion, {
+      pending: canFb ? kbMeta.openRequestCount : undefined,
+    }),
+    canFb &&
+      kbI("feedback", L.MessagesSquare, { pending: kbMeta.openFeedbackCount }),
+    kbI("faq", L.HelpCircle),
+    canQual && kbI("quality", L.ListChecks, { pending: kbMeta.qualityCount }),
   );
   const administration = allowed(
     hasP("member:manage") && govI("members", "成员与权限", L.Users),
@@ -969,6 +1078,7 @@ function AppContent(p: {
       key: "system",
       label: "系统与监控",
       Icon: L.Activity,
+      href: R.buildAppUrl({ section: "system", wsId }),
       active: route.section === "system",
       onClick: goSys,
     },
@@ -976,86 +1086,126 @@ function AppContent(p: {
       key: "users",
       label: "平台账号",
       Icon: L.Users,
+      href: R.buildAppUrl({ section: "users", wsId }),
       active: route.section === "users",
       onClick: () => navigate({ section: "users", wsId }),
     },
   );
-  const sections = [
-    { key: "reading", label: "查阅知识", Icon: L.BookOpen, items: reading },
-    { key: "intake", label: "资料与编译", Icon: L.Database, items: intake },
-    {
-      key: "maintenance",
-      label: "内容维护",
-      Icon: L.ListChecks,
-      items: maintenance,
-    },
-    { key: "admin", label: "工作区管理", Icon: L.Users, items: administration },
-    {
-      key: "platform",
-      label: canUsers ? "平台管理" : "系统与监控",
-      Icon: L.Activity,
-      items: platform,
-    },
-  ];
-  const activeSection =
-    route.section === "kb" && !activeKb
-      ? undefined
-      : sections.find((group) => group.items.some((item) => item.active));
-  const sectionItem = (group: (typeof sections)[number]): NavItem | false => {
-    const { key, label, Icon, items } = group;
-    const first =
-      items.find((item) => item.pending) ??
-      (key === "intake" && kbMeta.hasSources
-        ? items.find((item) => item.key === "sources")
-        : undefined) ??
-      items[0];
-    if (!first) return false;
-    const count = items.reduce((n, item) => n + (item.pending ?? 0), 0);
-    const busy = key === "intake" && !!kbMeta.activeJobId;
-    return {
-      key,
-      label,
-      Icon,
-      active: group === activeSection,
-      onClick: busy ? () => navKb("jobs") : first.onClick,
-      dot: busy ? "blue" : count ? "amber" : undefined,
-      badge: busy
-        ? ico(L.Loader2, 14, "ml-auto animate-spin text-[#A4CEFF]")
-        : count > 0 && (
-            <span className="ml-auto rounded-md bg-[#F59E0B]/15 px-1.5 py-0.5 text-xs tabular-nums text-[#FFD17F]">
-              {count}
-            </span>
-          ),
-    };
-  };
-  const [lookup, collect, maintain, manage, system] = sections.map(sectionItem);
+  const intakeActive =
+    route.section === "kb" &&
+    activeKb !== null &&
+    intakeItems.some((item) => item.active);
+  const kbGovActive =
+    route.section === "kb" &&
+    activeKb !== null &&
+    kbGovItems.some((item) => item.active);
+  const adminActive =
+    route.section === "governance" &&
+    administration.some((item) => item.active);
+  const intakeBusy = Boolean(kbMeta.activeJobId);
+  const kbGovPending = kbGovItems.reduce(
+    (sum, item) => sum + (item.pending ?? 0),
+    0,
+  );
+  const intakeLanding: R.KbSubView = canSyncManage ? "sync" : "sources";
+  const kbGovLanding: R.KbSubView = canFb ? "review" : "requests";
+  const subNavGroup =
+    intakeActive && intakeItems.length > 1
+      ? { label: "接入与编译", items: intakeItems }
+      : kbGovActive && kbGovItems.length > 1
+        ? { label: "治理", items: kbGovItems }
+        : adminActive && administration.length > 1
+          ? { label: "工作区管理", items: administration }
+          : (route.section === "system" || route.section === "users") &&
+              platform.length > 1
+            ? { label: "平台管理", items: platform }
+            : undefined;
+  const kbPrimaryItems: NavItem[] =
+    mode === "kb"
+      ? [
+          kbI("scenarios", L.Route, { label: "业务场景" }),
+          kbI("wiki", L.BookOpen, { label: "Wiki" }),
+          kbI("graph", L.Network, { label: "图谱" }),
+          {
+            key: "intake",
+            label: "接入与编译",
+            Icon: L.Database,
+            active: intakeActive,
+            onClick: () => navKb(intakeLanding),
+            dot: intakeBusy ? "blue" : undefined,
+            badge: intakeBusy ? (
+              <span className="ml-auto inline-flex items-center">
+                {ico(
+                  L.Loader2,
+                  14,
+                  "animate-spin text-[#A4CEFF] motion-reduce:hidden",
+                )}
+                <span
+                  title="编译任务运行中"
+                  className="hidden items-center gap-1 rounded-md bg-[#3782FF]/20 px-1.5 py-0.5 text-[11px] font-medium text-[#A4CEFF] motion-reduce:inline-flex"
+                >
+                  <span
+                    className="size-1.5 rounded-full bg-[#5EA0FF]"
+                    aria-hidden="true"
+                  />
+                  运行中
+                </span>
+              </span>
+            ) : undefined,
+          },
+          {
+            key: "kbGovernance",
+            label: "治理",
+            Icon: L.ListChecks,
+            active: kbGovActive,
+            onClick: () => navKb(kbGovLanding),
+            dot: kbGovPending > 0 ? "amber" : undefined,
+            badge:
+              kbGovPending > 0 ? (
+                <span className="ml-auto rounded-md bg-[#F59E0B]/15 px-1.5 py-0.5 text-xs font-medium tabular-nums text-[#FFD17F]">
+                  {kbGovPending}
+                </span>
+              ) : undefined,
+          },
+        ]
+      : [];
+  const kbUtilityItems: NavItem[] =
+    mode === "kb"
+      ? allowed(
+          kbI("ask", L.MessageSquareText, { compact: true }),
+          kbI("search", L.Search, { compact: true }),
+          kbI("integrations", L.PlugZap, { compact: true }),
+          hasP("kb:update") && kbI("settings", L.Settings, { compact: true }),
+        )
+      : [];
   const goTasks = () => navigate({ section: "tasks", wsId });
-  const navGroups = [
+  const navGroups: Array<{
+    key: string;
+    label: string;
+    scope?: boolean;
+    items: NavItem[];
+    secondaryItems?: NavItem[];
+  }> = [
     {
+      key: "workspace",
       label: "工作区",
       items: allowed(
         {
           key: "kbs",
-          label: "知识库",
+          label: "工作台",
+          ariaLabel: mode === "kb" ? "返回工作区知识库列表" : "工作台",
           Icon: L.Library,
-          active: route.section === "kbs",
+          active: route.section === "kbs" || route.section === "tasks",
+          dot: wsPendingCount > 0 ? "amber" : undefined,
+          badge:
+            wsPendingCount > 0 ? (
+              <span className="ml-auto rounded-md bg-[#F59E0B]/15 px-1.5 py-0.5 text-xs font-medium tabular-nums text-[#FFD17F]">
+                {wsPendingCount}
+              </span>
+            ) : undefined,
           onClick: () => goKbs(),
         },
-        canTasks && {
-          key: "tasks",
-          label: "工作区待办",
-          Icon: L.Inbox,
-          active: route.section === "tasks",
-          onClick: goTasks,
-        },
-        mode === "primary" && {
-          key: "integrations",
-          label: "MCP 与 CLI",
-          Icon: L.PlugZap,
-          active: route.section === "integrations",
-          onClick: () => goAccess(),
-        },
-        mode === "primary" && {
+        {
           key: "chat",
           label: "跨库问答",
           Icon: L.MessageSquareText,
@@ -1065,25 +1215,69 @@ function AppContent(p: {
       ),
     },
     {
+      key: "kb",
       label: "当前知识库",
       scope: true,
-      items:
-        mode === "kb"
-          ? allowed(
-              lookup,
-              kbI("integrations", L.PlugZap),
-              kbI("ask", L.MessageSquareText),
-              collect,
-              maintain,
-              hasP("kb:update") && kbI("settings", L.Settings),
-            )
-          : [],
+      items: kbPrimaryItems,
+      secondaryItems: kbUtilityItems,
     },
     {
+      key: "admin",
       label: "管理",
-      items: allowed(manage, system),
+      items: allowed(
+        mode === "primary" && {
+          key: "integrations",
+          label: "MCP 与 CLI",
+          Icon: L.PlugZap,
+          active: route.section === "integrations",
+          onClick: () => goAccess(),
+        },
+        administration.length > 0 && {
+          key: "governance",
+          label: "工作区管理",
+          Icon: L.Users,
+          active: adminActive,
+          onClick: administration[0]!.onClick,
+        },
+        canSys && {
+          key: "system",
+          label: "系统监控",
+          Icon: L.Activity,
+          active: route.section === "system",
+          onClick: goSys,
+        },
+        canUsers && {
+          key: "users",
+          label: "平台用户",
+          Icon: L.UserCog,
+          active: route.section === "users",
+          onClick: () => navigate({ section: "users", wsId }),
+        },
+      ),
     },
-  ].filter((g) => g.items.length);
+  ].filter((g) => g.items.length || g.secondaryItems?.length);
+  const canAccessKbView =
+    route.section === "kb" &&
+    (kbPrimaryItems.some((item) => item.active) ||
+      kbUtilityItems.some((item) => item.active));
+  const loadingVariant: PageLoadingVariant =
+    route.section === "kbs"
+      ? "cards"
+      : route.section === "kb"
+        ? route.kbView === "wiki"
+          ? "wiki"
+          : route.kbView === "scenarios" ||
+              route.kbView === "audits" ||
+              route.kbView === "evals" ||
+              route.kbView === "ledgers" ||
+              route.kbView === "graph"
+            ? "split"
+            : route.kbView === "jobs" || route.kbView === "sources"
+              ? "table"
+              : "list"
+        : route.section === "users" || route.section === "governance"
+          ? "table"
+          : "list";
   const navAria = mode === "primary" ? "工作区主导航" : "知识库导航";
   const isImmersive =
     immersive &&
@@ -1132,7 +1326,10 @@ function AppContent(p: {
           <>
             <LibraryMark mode={m} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold leading-snug text-white">
+              <span
+                className="block truncate text-sm font-semibold leading-snug text-white"
+                title={name}
+              >
                 {name}
               </span>
               <span className="mt-0.5 block truncate text-xs leading-tight text-[#9CACC2] transition-colors group-hover:text-white/75 group-data-[open]:text-white/75">
@@ -1146,7 +1343,10 @@ function AppContent(p: {
               {ico(L.Building2, 17)}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-semibold">
+              <span
+                className="block truncate text-sm font-semibold"
+                title={name}
+              >
                 {name}
               </span>
               <span className="mt-0.5 block truncate text-xs text-[#A8B8CD]">
@@ -1275,14 +1475,29 @@ function AppContent(p: {
     </div>
   );
 
+  const renderNavBtn = (it: NavItem) => (
+    <Button
+      key={it.key}
+      aria-label={it.ariaLabel ?? it.label}
+      aria-current={it.active ? "page" : undefined}
+      variant="ghost"
+      className={cn(
+        "w-full justify-start gap-3 rounded-[8px] px-2.5 font-medium text-sidebar-muted hover:bg-sidebar-hover hover:text-white",
+        it.compact ? "h-8 text-[13px]" : "h-9 text-sm",
+        it.active &&
+          "bg-sidebar-active text-white hover:bg-sidebar-active [&>svg:first-child]:text-[#A4CEFF]",
+      )}
+      onClick={it.onClick}
+    >
+      {ico(it.Icon, it.compact ? 15 : 17)}
+      <span className="truncate">{it.label}</span>
+      {it.badge}
+    </Button>
+  );
+
   const renderExpanded = (inSheet: boolean) => (
     <div className="flex h-full flex-col">
-      <div
-        className={cn(
-          "flex h-[62px] shrink-0 items-center justify-between border-b border-sidebar-border",
-          "px-4",
-        )}
-      >
+      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-sidebar-border px-4">
         <div className="flex items-center gap-2.5">
           <BrandEmblem />
           <span className="text-[18px] font-semibold tracking-[-0.02em] text-white">
@@ -1311,11 +1526,14 @@ function AppContent(p: {
       </div>
       <div className="border-b border-sidebar-border px-3 py-2.5">
         {renderSwitcher("ws")}
-        {activeWs && route.section !== "kbs" && !inSheet && (
+        {activeWs && (
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => setFinding(true)}
+            onClick={() => {
+              setSheetOpen(false);
+              setFinding(true);
+            }}
             aria-keyshortcuts="Meta+k Control+k"
             className="mt-1.5 w-full justify-start gap-2.5 rounded-lg border border-white/10 bg-sidebar-elevated px-2.5 text-[13px] text-white/80 hover:bg-white/10 hover:text-white"
           >
@@ -1331,42 +1549,23 @@ function AppContent(p: {
         )}
       </div>
       <ScrollArea className="min-h-0 flex-1">
-        <nav aria-label={navAria} className="flex flex-col gap-4 px-3 py-4">
+        <nav aria-label={navAria} className="flex flex-col gap-3.5 px-3 py-3.5">
           {navGroups.map((g) => (
-            <div key={g.label} className="flex flex-col gap-0.5">
+            <div key={g.key} className="flex flex-col gap-0.5">
               {g.scope ? (
                 <div className="mb-1.5 border-t border-sidebar-border pt-3">
                   {renderSwitcher("kb")}
                 </div>
-              ) : g.label === "管理" ? (
+              ) : g.key === "admin" ? (
                 <div className="mx-2 mb-2 border-t border-sidebar-border" />
               ) : null}
-              {g.items.map((it) => (
-                <Button
-                  key={it.key}
-                  aria-label={
-                    it.key === "kbs" && mode === "kb"
-                      ? "返回工作区知识库列表"
-                      : it.label
-                  }
-                  aria-current={it.active ? "page" : undefined}
-                  variant="ghost"
-                  className={cn(
-                    "h-9 w-full justify-start gap-3 rounded-[8px] px-2.5 text-sm font-medium text-sidebar-muted hover:bg-sidebar-hover hover:text-white",
-                    it.active &&
-                      "bg-sidebar-active font-semibold text-white hover:bg-sidebar-active [&>svg:first-child]:text-[#A4CEFF]",
-                  )}
-                  onClick={it.onClick}
-                >
-                  {ico(it.Icon, 17)}
-                  <span className="truncate">
-                    {it.key === "kbs" && mode === "kb"
-                      ? "全部知识库"
-                      : it.label}
-                  </span>
-                  {it.badge}
-                </Button>
-              ))}
+              {g.items.map(renderNavBtn)}
+              {g.secondaryItems && g.secondaryItems.length > 0 && (
+                <>
+                  <div className="mx-2 my-1.5 border-t border-sidebar-border/70" />
+                  {g.secondaryItems.map(renderNavBtn)}
+                </>
+              )}
             </div>
           ))}
         </nav>
@@ -1402,7 +1601,7 @@ function AppContent(p: {
         />
       );
     if (!activeWs && wsStatus === "pending")
-      return <PageLoading label="正在加载工作区" />;
+      return <PageLoading label="正在加载工作区" variant="cards" />;
     if (!workspaces.length)
       return (
         <PageState
@@ -1514,7 +1713,7 @@ function AppContent(p: {
     if (route.section === "kb") {
       if (!activeKb) {
         return loadingKbs ? (
-          <PageLoading label="正在加载知识库" />
+          <PageLoading label="正在加载知识库" variant={loadingVariant} />
         ) : (
           fallbackPage(
             "知识库不存在",
@@ -1525,10 +1724,7 @@ function AppContent(p: {
       }
       if (route.kbView === "integrations") return integrations(activeKb);
       const id = activeKb.id;
-      if (
-        !activeSection &&
-        !navGroups.some((g) => g.scope && g.items.some((item) => item.active))
-      )
+      if (!canAccessKbView)
         return fallbackPage(
           "没有访问权限",
           "当前工作区角色无法使用此功能。",
@@ -1568,6 +1764,7 @@ function AppContent(p: {
           searchOptions={route.searchOptions}
           requestedPage={route.page}
           scenarioReview={route.scenarioReview}
+          scenarioEdit={route.scenarioEdit}
           onScenarioChange={(page, searchQuery, scenarioReview, replace) =>
             goKb(
               id,
@@ -1576,10 +1773,82 @@ function AppContent(p: {
               replace,
             )
           }
+          onSyncScenarioEdit={(scenarioEdit, page, replace) =>
+            goKb(id, "scenarios", { page, scenarioEdit }, replace)
+          }
           requestedSection={route.pageSection}
           openProvenance={route.openProvenance}
           connectionId={route.connectionId}
           jobId={route.jobId}
+          proposalId={route.proposalId}
+          auditId={route.auditId}
+          onSelectProposalId={(proposalId, replace) =>
+            goKb(id, "review", { proposalId }, replace)
+          }
+          onSelectAuditId={(auditId, replace) =>
+            goKb(id, "audits", { auditId }, replace)
+          }
+          onOpenProposal={(proposalId) => goKb(id, "review", { proposalId })}
+          onOpenAudit={(auditId) => goKb(id, "audits", { auditId })}
+          evalTab={route.evalTab}
+          runId={route.runId}
+          taskId={route.taskId}
+          arm={route.arm}
+          onSyncEvalsRoute={(params, replace) =>
+            goKb(id, "evals", params, replace)
+          }
+          onOpenEvals={(params) => goKb(id, "evals", params)}
+          ledgerId={route.ledgerId}
+          scenarioPath={route.scenarioPath}
+          onSyncLedgersRoute={(params, replace) =>
+            goKb(
+              id,
+              "ledgers",
+              {
+                ledgerId: params.ledgerId,
+                scenarioPath: params.scenarioPath,
+              },
+              replace,
+            )
+          }
+          onOpenLedgers={(scenarioPath) =>
+            goKb(id, "ledgers", { scenarioPath })
+          }
+          graphMode={route.graphMode}
+          graphScope={route.graphScope}
+          graphRoot={route.graphRoot}
+          graphDepth={route.graphDepth}
+          impactTarget={route.impactTarget}
+          impactKind={route.impactKind}
+          impactDirection={route.impactDirection}
+          impactDepth={route.impactDepth}
+          onSyncGraphRoute={(graphMode, graphScope, extras) =>
+            goKb(
+              id,
+              "graph",
+              {
+                graphMode,
+                graphScope,
+                graphRoot: extras?.root,
+                graphDepth: extras?.depth,
+                impactTarget: extras?.target,
+                impactKind: extras?.targetKind,
+                impactDirection: extras?.direction,
+                impactDepth: extras?.impactDepth,
+              },
+              true,
+            )
+          }
+          onOpenGraphImpact={(params) =>
+            goKb(id, "graph", {
+              graphMode: "business",
+              graphScope: params?.scope,
+              impactTarget: params?.target,
+              impactKind: params?.targetKind,
+              impactDirection: params?.direction,
+              impactDepth: params?.impactDepth,
+            })
+          }
           onOpenSources={(connectionId) =>
             goKb(id, "sources", { connectionId })
           }
@@ -1592,8 +1861,22 @@ function AppContent(p: {
           onSyncSearchQuery={onSearchQ}
           onSyncWikiPath={onSyncPath}
           myRequests={route.myRequests}
-          onRequestScope={(myRequests, open) =>
-            goKb(id, "requests", { myRequests }, !open)
+          requestId={route.requestId}
+          onRequestScope={(myRequests, open, requestId) =>
+            goKb(
+              id,
+              "requests",
+              { myRequests, requestId: requestId?.trim() || undefined },
+              !open,
+            )
+          }
+          onSelectRequestId={(requestId, replace) =>
+            goKb(
+              id,
+              "requests",
+              { myRequests: route.myRequests, requestId },
+              replace,
+            )
           }
           onSyncAskSession={(sessionId, rep) =>
             goKb(id, "ask", { sessionId }, rep)
@@ -1610,6 +1893,9 @@ function AppContent(p: {
           }
           onOpenExternalWikiPage={(kbId, page, pageSection) =>
             goKb(kbId, "wiki", { page, pageSection })
+          }
+          onOpenExternalScenario={(kbId, page) =>
+            goKb(kbId, "scenarios", { page })
           }
           onJumpToKbJobs={goJobs}
           onJumpToKbSources={(kbId) => goKb(kbId, "sources")}
@@ -1660,7 +1946,7 @@ function AppContent(p: {
       );
     }
     if (route.section === "governance") {
-      return activeSection ? (
+      return adminActive ? (
         <ProjectGovernanceView
           key={wsId + route.govView}
           config={config}
@@ -1719,7 +2005,7 @@ function AppContent(p: {
       (route.section === "chat" && !route.shareToken));
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-white">
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-white">
       <a
         href="#workspace-content"
         onClick={(event) => {
@@ -1735,8 +2021,10 @@ function AppContent(p: {
           <aside
             data-chrome="dark"
             className={cn(
-              "hidden h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-150 ease-out min-[861px]:flex",
-              collapsed ? "w-[64px]" : "w-[224px]",
+              "hidden h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar pl-[env(safe-area-inset-left,0px)] text-sidebar-foreground min-[861px]:flex",
+              collapsed
+                ? "w-[calc(64px+env(safe-area-inset-left,0px))]"
+                : "w-[calc(224px+env(safe-area-inset-left,0px))]",
             )}
           >
             {collapsed ? (
@@ -1767,9 +2055,8 @@ function AppContent(p: {
                   aria-label={navAria}
                   className="flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto"
                 >
-                  {navGroups
-                    .flatMap((g) => g.items)
-                    .map((it) =>
+                  {navGroups.flatMap((g, groupIndex) => {
+                    const renderRailItem = (it: NavItem) =>
                       tipBtn(
                         it.label,
                         cn(
@@ -1779,7 +2066,7 @@ function AppContent(p: {
                         ),
                         it.onClick,
                         <>
-                          {ico(it.Icon, 17)}
+                          {ico(it.Icon, it.compact ? 15 : 17)}
                           {it.dot && (
                             <span
                               className={cn(
@@ -1794,8 +2081,30 @@ function AppContent(p: {
                         </>,
                         "right",
                         it.key,
-                      ),
-                    )}
+                        it.ariaLabel,
+                        it.active,
+                      );
+                    return [
+                      ...(groupIndex > 0
+                        ? [
+                            <div
+                              key={`${g.key}-sep`}
+                              className="my-1 h-px w-6 shrink-0 bg-sidebar-border"
+                            />,
+                          ]
+                        : []),
+                      ...g.items.map(renderRailItem),
+                      ...(g.secondaryItems && g.secondaryItems.length > 0
+                        ? [
+                            <div
+                              key={`${g.key}-sub-sep`}
+                              className="my-0.5 h-px w-5 shrink-0 bg-sidebar-border/70"
+                            />,
+                            ...g.secondaryItems.map(renderRailItem),
+                          ]
+                        : []),
+                    ];
+                  })}
                 </nav>
                 {renderFooter(true)}
               </div>
@@ -1820,9 +2129,14 @@ function AppContent(p: {
         </>
       )}
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white pr-[env(safe-area-inset-right,0px)]",
+          isImmersive && "pl-[env(safe-area-inset-left,0px)]",
+        )}
+      >
         {showScope && (
-          <div className="hidden h-11 shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white px-3.5 max-[860px]:flex">
+          <div className="hidden min-h-[calc(2.75rem+env(safe-area-inset-top,0px))] shrink-0 items-center justify-between border-b border-[#EAECEF] bg-white pt-[env(safe-area-inset-top)] pr-3.5 pl-[max(0.875rem,env(safe-area-inset-left))] max-[860px]:flex">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -1835,6 +2149,7 @@ function AppContent(p: {
               <button
                 type="button"
                 className="min-w-0 cursor-pointer truncate font-medium text-gray-600"
+                title={activeWs?.name ?? "工作区"}
                 onClick={() => goKbs()}
               >
                 {activeWs?.name ?? "工作区"}
@@ -1842,7 +2157,10 @@ function AppContent(p: {
               {activeKb && (
                 <>
                   {ico(L.ChevronRight, 12, "shrink-0 text-gray-400")}
-                  <span className="min-w-0 truncate font-semibold text-gray-950">
+                  <span
+                    className="min-w-0 truncate font-semibold text-gray-950"
+                    title={activeKb.name}
+                  >
                     {activeKb.name}
                   </span>
                 </>
@@ -1867,16 +2185,15 @@ function AppContent(p: {
           <PageNavProvider
             value={{
               onOpen: isImmersive || showScope ? null : openMobile,
-              group:
-                !isImmersive && activeSection && activeSection.items.length > 1
-                  ? activeSection
-                  : undefined,
+              group: !isImmersive ? subNavGroup : undefined,
             }}
           >
             <ErrorBoundary
               resetKey={`${route.section}:${wsId}:${route.section === "kb" ? `${route.kbId}:${route.kbView}` : route.section === "governance" ? route.govView : ""}`}
             >
-              <Suspense fallback={<PageLoading />}>{renderView()}</Suspense>
+              <Suspense fallback={<PageLoading variant={loadingVariant} />}>
+                {renderView()}
+              </Suspense>
             </ErrorBoundary>
           </PageNavProvider>
         </main>
@@ -2036,12 +2353,14 @@ function AppContent(p: {
                 ))}
               </fieldset>
             )}
-            {modal.error && (
-              <p role="alert" className="text-sm text-[#B42318]">
-                {modal.error}
-              </p>
-            )}
-            <div className="mt-1 flex items-center justify-end gap-2">
+            <div className="min-h-5 text-[13px] leading-5 text-[#B42318]">
+              {modal.error && (
+                <p role="alert" className="m-0">
+                  {modal.error}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2">
               <D.DialogClose
                 disabled={modal.busy}
                 className={buttonVariants({ variant: "ghost", size: "sm" })}

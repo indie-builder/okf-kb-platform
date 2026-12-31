@@ -16,6 +16,7 @@ import {
 import * as api from "@/api";
 import {
   PageHeader,
+  PageLoading,
   PageShell,
   PageState,
 } from "@/components/layout/PageShell";
@@ -165,7 +166,7 @@ const C = {
     "bg-[#E6F0FF] font-semibold text-[#1B5FD6] hover:bg-[#E6F0FF] hover:text-[#1B5FD6]",
   rel: "h-auto w-full justify-start rounded-lg px-2 py-1 text-left text-[12px] font-normal text-[#4B5563] hover:bg-[#ECEFF4]/70 hover:text-[#1B5FD6]",
   ver: "h-6 px-1.5 text-xs font-medium text-[#4B5563] hover:bg-[#ECEFF4] hover:text-[#0F0F10]",
-  cAct: "flex shrink-0 items-center gap-0.5 opacity-0 pointer-events-none transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 max-lg:pointer-events-auto max-lg:opacity-100",
+  cAct: "okf-hover-reveal flex shrink-0 items-center gap-0.5 [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto",
   nav: "h-auto flex-col gap-1 rounded-xl border-[#EAECEF] bg-white px-4 py-3 hover:border-[#3782FF]/50 hover:bg-[#FAFAFB]",
   ta: "min-h-0 flex-1 resize-none rounded-none border-0 font-mono text-[13px] leading-relaxed shadow-none focus:border-0 focus:shadow-none",
   xBtn: "inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
@@ -421,6 +422,7 @@ function SourceRef(p: {
         aria-hidden
       />
       <span
+        title={p.row ? r.name : undefined}
         className={cn(
           "truncate font-medium",
           p.row && "min-w-0 flex-1",
@@ -1347,7 +1349,9 @@ export function WikiView({
                 )}
                 aria-hidden
               />
-              <span className="min-w-0 flex-1 truncate">{p.title}</span>
+              <span className="min-w-0 flex-1 truncate" title={p.title}>
+                {p.title}
+              </span>
               {p.status === "deprecated" ? (
                 <span className="shrink-0 rounded bg-[#FEF3F2] px-1.5 py-0.5 text-xs font-medium text-[#B42318]">
                   已废弃
@@ -1374,7 +1378,9 @@ export function WikiView({
               className="shrink-0 text-[#6B7280]"
               aria-hidden
             />
-            <span className="truncate">{sub.name}</span>
+            <span className="truncate" title={sub.fullPath || sub.name}>
+              {sub.name}
+            </span>
           </Tr.TreeItemLabel>
           <Tr.TreeGroup>{renderTree(sub)}</Tr.TreeGroup>
         </Tr.TreeItem>
@@ -1386,7 +1392,7 @@ export function WikiView({
     <div className="flex h-full min-h-0 flex-col bg-[#FAFAFB]">
       <div className="flex flex-col gap-2 border-b border-[#EAECEF] px-3 pt-3 pb-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[12px] font-semibold text-[#4B5563]">
+          <span className="text-[12px] font-semibold tabular-nums text-[#4B5563]">
             全部文档 ({s.pages.length})
           </span>
           {canWrite && (
@@ -1598,7 +1604,9 @@ export function WikiView({
                           className={C.rel}
                           onClick={() => nav(item.path)}
                         >
-                          <span className="truncate">{item.title}</span>
+                          <span className="truncate" title={item.title}>
+                            {item.title}
+                          </span>
                         </Button>
                       ))}
                     </div>
@@ -1663,7 +1671,7 @@ export function WikiView({
           </div>
           {pg.sources.length > 0 && (
             <div className="flex flex-col gap-2 border-b border-[#EAECEF] pb-3.5">
-              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F0F10]">
+              <div className="flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-[#0F0F10]">
                 <I.Link2 size={12} className="text-[#3782FF]" aria-hidden />
                 <span>引用原始资料 ({pg.sources.length})</span>
               </div>
@@ -1683,7 +1691,7 @@ export function WikiView({
           )}
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-semibold text-[#0F0F10]">
+              <span className="text-[12px] font-semibold tabular-nums text-[#0F0F10]">
                 引用依据 ({displayClaims.length})
               </span>
               {canWrite && (
@@ -2048,7 +2056,10 @@ export function WikiView({
                         {i === 0 ? "上一篇" : "下一篇"}
                         {i === 1 && <I.ArrowRight size={12} aria-hidden />}
                       </span>
-                      <span className="w-full truncate text-[13.5px] font-semibold text-[#0F0F10]">
+                      <span
+                        className="w-full truncate text-[13.5px] font-semibold text-[#0F0F10]"
+                        title={page.title}
+                      >
                         {page.title}
                       </span>
                     </Button>
@@ -2328,12 +2339,20 @@ export function WikiView({
             {pg && (!treeVis || immersive) ? (
               <>
                 <span className="text-[#D1D5DB]">/</span>
-                <span className="max-w-[260px] truncate text-[12.5px] text-[#6B7280]">
+                <span
+                  className="max-w-[260px] truncate text-[12.5px] text-[#6B7280]"
+                  title={pg.path}
+                >
                   {pg.path}
                 </span>
               </>
             ) : !pg ? (
-              <span className="text-[12px] text-[#6B7280]">{kb.name}</span>
+              <span
+                className="truncate text-[12px] text-[#6B7280]"
+                title={kb.name}
+              >
+                {kb.name}
+              </span>
             ) : null}
           </>
         }
@@ -2497,150 +2516,160 @@ export function WikiView({
         ref={stageRef}
         className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-white"
       >
-        {isDesktop && s.tree && (
-          <aside className="flex w-[256px] shrink-0 flex-col border-r border-[#EAECEF]">
-            {treePanel}
-          </aside>
-        )}
+        {s.loadingPages && !s.pages.length && !pg ? (
+          <PageLoading variant="wiki" label="正在加载文档" />
+        ) : (
+          <>
+            {isDesktop && s.tree && (
+              <aside className="flex w-[256px] shrink-0 flex-col border-r border-[#EAECEF]">
+                {treePanel}
+              </aside>
+            )}
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
-          {s.loadingPage ? (
-            <div className="mx-auto flex w-full max-w-[74ch] flex-1 flex-col gap-4 px-10 py-10 max-[860px]:px-5">
-              <Skeleton className="h-8 w-2/3" />
-              <Skeleton className="h-4 w-5/6" />
-              <div className="flex gap-2 pb-4">
-                <Skeleton className="h-5 w-16 rounded-full" />
-                <Skeleton className="h-5 w-24 rounded-full" />
-              </div>
-              {["w-full", "w-11/12", "w-4/5"].map((w) => (
-                <Skeleton key={w} className={`h-4 ${w}`} />
-              ))}
-              <Skeleton className="mt-4 h-36 w-full rounded-xl" />
-            </div>
-          ) : s.pageError ? (
-            <PageState
-              title={s.missingPage ? "找不到这篇文档" : "未能加载文档"}
-              icon={s.missingPage ? <I.FileQuestion size={20} /> : undefined}
-              description={
-                s.missingPage ? (
-                  <span className="wrap-anywhere">
-                    {s.path} 可能已被移动或删除。
-                  </span>
-                ) : (
-                  s.pageError
-                )
-              }
-              retry={
-                s.missingPage ? undefined : () => void loadPageDetail(s.path)
-              }
-            >
-              {landing && landing.path !== s.path && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => nav(landing.path)}
-                >
-                  返回首篇文档
-                </Button>
-              )}
-              {s.missingPage && onSearchFullText && (
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    onSearchFullText(
-                      s.path.split("/").at(-1)?.replace(/\.md$/i, "") ?? "",
+            <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
+              {s.loadingPage ? (
+                <div className="mx-auto flex w-full max-w-[74ch] flex-1 flex-col gap-4 px-10 py-10 max-[860px]:px-5">
+                  <Skeleton className="h-8 w-2/3" />
+                  <Skeleton className="h-4 w-5/6" />
+                  <div className="flex gap-2 pb-4">
+                    <Skeleton className="h-5 w-16 rounded-full" />
+                    <Skeleton className="h-5 w-24 rounded-full" />
+                  </div>
+                  {["w-full", "w-11/12", "w-4/5"].map((w) => (
+                    <Skeleton key={w} className={`h-4 ${w}`} />
+                  ))}
+                  <Skeleton className="mt-4 h-36 w-full rounded-xl" />
+                </div>
+              ) : s.pageError ? (
+                <PageState
+                  title={s.missingPage ? "找不到这篇文档" : "未能加载文档"}
+                  icon={
+                    s.missingPage ? <I.FileQuestion size={20} /> : undefined
+                  }
+                  description={
+                    s.missingPage ? (
+                      <span className="wrap-anywhere">
+                        {s.path} 可能已被移动或删除。
+                      </span>
+                    ) : (
+                      s.pageError
                     )
                   }
+                  retry={
+                    s.missingPage
+                      ? undefined
+                      : () => void loadPageDetail(s.path)
+                  }
                 >
-                  搜索相关内容
-                </Button>
-              )}
-            </PageState>
-          ) : s.listError && !pg ? (
-            <PageState
-              title="未能加载文档目录"
-              description={s.listError}
-              retry={() => void loadPagesList()}
-            />
-          ) : !pg ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-[#6B7280]">
-              <I.FileText size={28} aria-hidden />
-              <h3 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
-                {s.loadingPages
-                  ? "正在加载文档…"
-                  : s.pages.length
-                    ? "选择一篇文档"
-                    : "库中还没有文档"}
-              </h3>
-              {!s.loadingPages &&
-                (canWrite ? (
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <IconBtn
-                      s="sm"
-                      icon={I.FilePlus2}
-                      sz={14}
-                      label="新建文档"
-                      onClick={() => setD({ cOpen: true })}
-                    />
+                  {landing && landing.path !== s.path && (
                     <Button
-                      variant="outline"
                       size="sm"
-                      onClick={() => onAddContent("exchange")}
+                      variant="outline"
+                      onClick={() => nav(landing.path)}
                     >
-                      导入知识包
+                      返回首篇文档
                     </Button>
-                    {hasPermission("source:write") && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onAddContent("sources")}
-                      >
-                        接入资料
-                      </Button>
-                    )}
-                  </div>
-                ) : (
-                  !s.pages.length && (
-                    <>
-                      <p className="m-0 max-w-md text-[13px]">
-                        可以请本库维护者补充内容，或切换到其他知识库。
-                      </p>
-                      <KnowledgeRequestButton
-                        config={config}
-                        kbs={[kb]}
-                        onNotify={onNotify}
-                        onCreated={() => onAddContent("requests")}
-                      />
-                    </>
-                  )
-                ))}
-            </div>
-          ) : !isEditing ? (
-            <Resiz.ResizablePanelGroup
-              orientation="horizontal"
-              className="min-h-0 flex-1"
-            >
-              <Resiz.ResizablePanel id="wiki-article" minSize="60%">
-                {readerArticle}
-              </Resiz.ResizablePanel>
-              {inlineInspector && s.inspector && (
-                <>
-                  <Resiz.ResizableHandle />
-                  <Resiz.ResizablePanel
-                    id="wiki-inspector"
-                    defaultSize="284px"
-                    minSize="240px"
-                    maxSize="420px"
-                  >
-                    {inspectorPanel}
+                  )}
+                  {s.missingPage && onSearchFullText && (
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        onSearchFullText(
+                          s.path.split("/").at(-1)?.replace(/\.md$/i, "") ?? "",
+                        )
+                      }
+                    >
+                      搜索相关内容
+                    </Button>
+                  )}
+                </PageState>
+              ) : s.listError && !pg ? (
+                <PageState
+                  title="未能加载文档目录"
+                  description={s.listError}
+                  retry={() => void loadPagesList()}
+                />
+              ) : !pg ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-[#6B7280]">
+                  <I.FileText size={28} aria-hidden />
+                  <h3 className="m-0 text-[15px] font-semibold text-[#0F0F10]">
+                    {s.loadingPages
+                      ? "正在加载文档…"
+                      : s.pages.length
+                        ? "选择一篇文档"
+                        : "库中还没有文档"}
+                  </h3>
+                  {!s.loadingPages &&
+                    (canWrite ? (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <IconBtn
+                          s="sm"
+                          icon={I.FilePlus2}
+                          sz={14}
+                          label="新建文档"
+                          onClick={() => setD({ cOpen: true })}
+                        />
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => onAddContent("exchange")}
+                        >
+                          导入知识包
+                        </Button>
+                        {hasPermission("source:write") && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => onAddContent("sources")}
+                          >
+                            接入资料
+                          </Button>
+                        )}
+                      </div>
+                    ) : (
+                      !s.pages.length && (
+                        <>
+                          <p className="m-0 max-w-md text-[13px]">
+                            可以请本库维护者补充内容，或切换到其他知识库。
+                          </p>
+                          <KnowledgeRequestButton
+                            config={config}
+                            kbs={[kb]}
+                            onNotify={onNotify}
+                            onCreated={() => onAddContent("requests")}
+                          />
+                        </>
+                      )
+                    ))}
+                </div>
+              ) : !isEditing ? (
+                <Resiz.ResizablePanelGroup
+                  orientation="horizontal"
+                  className="min-h-0 flex-1"
+                >
+                  <Resiz.ResizablePanel id="wiki-article" minSize="60%">
+                    {readerArticle}
                   </Resiz.ResizablePanel>
-                </>
+                  {inlineInspector && s.inspector && (
+                    <>
+                      <Resiz.ResizableHandle />
+                      <Resiz.ResizablePanel
+                        id="wiki-inspector"
+                        defaultSize="284px"
+                        minSize="240px"
+                        maxSize="420px"
+                      >
+                        {inspectorPanel}
+                      </Resiz.ResizablePanel>
+                    </>
+                  )}
+                </Resiz.ResizablePanelGroup>
+              ) : (
+                editorBody
               )}
-            </Resiz.ResizablePanelGroup>
-          ) : (
-            editorBody
-          )}
-        </section>
+            </section>
+          </>
+        )}
 
         {!isDesktop && (
           <MobileSheet
@@ -2727,7 +2756,10 @@ export function WikiView({
             </Field>
           ) : (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-3 py-2 text-[12px] text-[#6B7280]">
-              <span className="truncate font-mono">
+              <span
+                className="truncate font-mono"
+                title={computedPath || undefined}
+              >
                 {computedPath
                   ? `目标路径：${computedPath}`
                   : "输入标题后将自动生成路径"}

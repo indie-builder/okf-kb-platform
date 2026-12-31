@@ -298,7 +298,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
             {manage && (
               <Button
                 size="xs"
-                className="h-8 @max-[630px]:ml-auto"
+                className="h-8 min-w-[96px] justify-center @max-[630px]:ml-auto"
                 variant="outline"
                 disabled={!!kind}
                 onClick={() => void runAction(conn, "run")}
@@ -367,7 +367,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="text-[#657185]">上次同步</span>
               <span
-                className="text-[#354255]"
+                className="tabular-nums text-[#354255]"
                 title={
                   conn.lastSyncAt
                     ? new Date(conn.lastSyncAt).toLocaleString()
@@ -379,7 +379,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
               {syncTime &&
                 (conn.lastSyncStatus === "partial" ||
                   conn.lastSyncStatus === "success") && (
-                  <span className="text-[#354255]">
+                  <span className="tabular-nums text-[#354255]">
                     {changes || "内容无变化"}
                   </span>
                 )}
@@ -510,7 +510,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
         <h2 className="m-0 text-sm font-semibold text-gray-950">
           选择来源平台
         </h2>
-        <span className="text-xs text-gray-500">
+        <span className="text-xs tabular-nums text-gray-500">
           共 {data.plugins.length} 个连接器
         </span>
       </div>
@@ -525,7 +525,7 @@ export function ExternalSyncPanel(p: ExternalSyncPanelProps) {
   ) : (
     <section className="space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-sm font-semibold text-gray-950">
+        <h2 className="m-0 text-sm font-semibold tabular-nums text-gray-950">
           已配置连接 ({data.pg?.total ?? data.conns.length})
         </h2>
       </div>

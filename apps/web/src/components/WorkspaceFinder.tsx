@@ -39,8 +39,11 @@ export function WorkspaceFinder({
   };
   return (
     <D.Dialog open onOpenChange={(o) => !o && onClose()}>
-      <D.DialogBackdrop />
-      <D.DialogContent className="top-[min(14dvh,132px)] max-h-[78dvh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-xl p-0 max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0">
+      <D.DialogBackdrop instant />
+      <D.DialogContent
+        instant
+        className="top-[min(14dvh,132px)] max-h-[78dvh] max-w-[620px] translate-y-0 gap-0 overflow-hidden rounded-xl p-0 max-[520px]:top-3 max-[520px]:max-h-[calc(100dvh-1.5rem)] max-[520px]:p-0"
+      >
         <D.DialogTitle className="sr-only">快速查找</D.DialogTitle>
         <D.DialogDescription className="sr-only">
           搜索当前工作区的知识库、常见问题和文档章节

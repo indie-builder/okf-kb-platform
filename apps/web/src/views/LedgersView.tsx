@@ -1,0 +1,2079 @@
+import * as I from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as api from "@/api";
+import {
+  PageHeader,
+  PageLoading,
+  PageShell,
+  PageState,
+} from "@/components/layout/PageShell";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input, InputClear, InputGroup } from "@/components/ui/input";
+import {
+  Progress,
+  ProgressIndicator,
+  ProgressLabel,
+  ProgressTrack,
+} from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+import { cn, middleTruncate } from "@/lib/utils";
+import type {
+  ApiConfig,
+  ExcludedPath,
+  KnowledgeBase,
+  LedgerContradiction,
+  LedgerContradictionStatus,
+  LedgerListResponse,
+  VerificationFact,
+  VerificationFactStatus,
+  VerificationLedger,
+  VerificationLedgerStatus,
+} from "@/types";
+import {
+  evidenceOrigin,
+  formatRelativeTime,
+  formatSourceAnchor,
+  isRawPath,
+  normalizeWikiPath,
+} from "@/utils/markdown";
+
+export interface LedgersViewProps {
+  config: ApiConfig;
+  kb: KnowledgeBase;
+  selectedLedgerId?: string;
+  initialScenarioPath?: string;
+  onSyncRoute?: (
+    params: { ledgerId?: string; scenarioPath?: string },
+    replace?: boolean,
+  ) => void;
+  onOpenScenarioPage: (pagePath?: string) => void;
+  onOpenExternalScenario?: (kbId: string, pagePath?: string) => void;
+  onOpenWikiPage: (pagePath: string, section?: string) => void;
+  onOpenExternalWikiPage?: (
+    kbId: string,
+    pagePath: string,
+    section?: string,
+  ) => void;
+  onOpenRequests: (mine?: boolean, requestId?: string) => void;
+  onNotify: (message: string, tone?: "info" | "success" | "error") => void;
+}
+
+type LedgerStatusFilter = "all" | VerificationLedgerStatus;
+type DetailSectionTab =
+  "all" | "facts" | "contradictions" | "resources" | "gaps";
+
+interface KbPageTarget {
+  kbId?: string;
+  pagePath: string;
+  section?: string;
+}
+
+const MAX_EVIDENCE_VISITS = 12;
+const BUDGET_LIMIT_LABEL = "证据访问预算已达上限（12/12，建议停止扩展）";
+const LEDGER_PAGE_SIZE = 50;
+const LINE_ANCHOR_RE = /^L\d+(?:-L\d+)?$/iu;
+const OKF_PAGE_URI_RE = /^okf:\/\/kbs\/([^/#]+)\/pages\/([^#]+)(?:#(.+))?$/iu;
+
+const LEDGER_STATUS_META: Record<
+  VerificationLedgerStatus,
+  {
+    label: string;
+    variant: "accent" | "success" | "destructive" | "warning";
+  }
+> = {
+  open: { label: "进行中", variant: "accent" },
+  verified: { label: "已核验", variant: "success" },
+  blocked: { label: "已阻断", variant: "destructive" },
+  gap_reported: { label: "已上报缺口", variant: "warning" },
+};
+
+const STATUS_FILTER_OPTIONS: Array<{
+  value: LedgerStatusFilter;
+  label: string;
+}> = [
+  { value: "all", label: "全部状态" },
+  { value: "open", label: "进行中" },
+  { value: "blocked", label: "已阻断" },
+  { value: "verified", label: "已核验" },
+  { value: "gap_reported", label: "已上报缺口" },
+];
+
+const getLedgerStopReasonMeta = (
+  ledger: VerificationLedger,
+): { label: string; variant: "destructive" | "warning" } | null => {
+  if (ledger.status === "blocked") {
+    if (ledger.contradictions.length > 0)
+      return { label: "冲突阻断", variant: "destructive" };
+    if (ledger.uncoveredScope.length > 0)
+      return { label: "未覆盖范围阻断", variant: "warning" };
+    return { label: "已阻断", variant: "destructive" };
+  }
+  if (!ledger.stopRecommended) return null;
+  if (new Set(ledger.visitedResources).size >= MAX_EVIDENCE_VISITS) return null;
+  return { label: "建议停止扩展", variant: "warning" };
+};
+
+const FACT_STATUS_META: Record<
+  VerificationFactStatus,
+  { label: string; variant: "success" | "warning" | "destructive" }
+> = {
+  confirmed: { label: "已确认", variant: "success" },
+  unconfirmed_lead: { label: "未核实线索", variant: "warning" },
+  contradicted: { label: "存在冲突", variant: "destructive" },
+};
+
+const CONTRADICTION_STATUS_META: Record<
+  LedgerContradictionStatus,
+  { label: string; variant: "destructive" | "warning" }
+> = {
+  open: { label: "未解决冲突", variant: "destructive" },
+  escalated: { label: "已升级处理", variant: "warning" },
+};
+
+const errMsg = (err: unknown, fallback: string) =>
+  err instanceof Error && err.message.trim() ? err.message : fallback;
+
+const normalizeScenarioFilter = (raw?: string) => {
+  const trimmed = raw?.trim();
+  return trimmed ? normalizeWikiPath(trimmed) : undefined;
+};
+
+const formatDateTime = (iso: string) => {
+  const ts = Date.parse(iso);
+  return Number.isNaN(ts) ? iso : new Date(ts).toLocaleString("zh-CN");
+};
+
+const extractAnchorLabel = (resource?: string) => {
+  if (!resource) return undefined;
+  const idx = resource.indexOf("#");
+  if (idx < 0) return undefined;
+  const raw = resource.slice(idx + 1).trim();
+  return raw ? (formatSourceAnchor(raw) ?? raw) : undefined;
+};
+
+const parseKbPageTarget = (raw?: string): KbPageTarget | null => {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+
+  const okfMatch = OKF_PAGE_URI_RE.exec(trimmed);
+  if (okfMatch) {
+    const targetKbId = (okfMatch[1] ?? "").trim();
+    const pagePath = normalizeWikiPath((okfMatch[2] ?? "").trim());
+    const rawHash = okfMatch[3]?.trim();
+    const section =
+      rawHash && !LINE_ANCHOR_RE.test(rawHash) ? rawHash : undefined;
+    if (targetKbId && pagePath.endsWith(".md") && !isRawPath(pagePath))
+      return { kbId: targetKbId, pagePath, section };
+    return null;
+  }
+
+  if (trimmed.includes("://")) return null;
+
+  const hashIdx = trimmed.indexOf("#");
+  const base = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).trim();
+  const rawHash = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim() : undefined;
+  const section =
+    rawHash && !LINE_ANCHOR_RE.test(rawHash) ? rawHash : undefined;
+
+  const colonIdx = base.indexOf(":");
+  if (colonIdx > 0) {
+    const targetKbId = base.slice(0, colonIdx).trim();
+    const pagePath = normalizeWikiPath(base.slice(colonIdx + 1).trim());
+    if (targetKbId && pagePath.endsWith(".md") && !isRawPath(pagePath))
+      return { kbId: targetKbId, pagePath, section };
+    return null;
+  }
+
+  const pagePath = normalizeWikiPath(base);
+  if (!pagePath.endsWith(".md") || isRawPath(pagePath)) return null;
+  return { pagePath, section };
+};
+
+export function LedgersView({
+  config,
+  kb,
+  selectedLedgerId,
+  initialScenarioPath,
+  onSyncRoute,
+  onOpenScenarioPage,
+  onOpenExternalScenario,
+  onOpenWikiPage,
+  onOpenExternalWikiPage,
+  onOpenRequests,
+  onNotify,
+}: LedgersViewProps) {
+  const stableConfig = useMemo(
+    () => ({ serverUrl: config.serverUrl, apiKey: config.apiKey }),
+    [config.serverUrl, config.apiKey],
+  );
+  const normalizedInitialScenario =
+    normalizeScenarioFilter(initialScenarioPath);
+
+  const [statusFilter, setStatusFilter] = useState<LedgerStatusFilter>("all");
+  const [scenarioFilter, setScenarioFilter] = useState<string | undefined>(
+    normalizedInitialScenario,
+  );
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+
+  const filterKey = `${kb.id}\0${statusFilter}\0${scenarioFilter ?? ""}\0${debouncedQuery}`;
+  const [pageState, setPageState] = useState({ key: filterKey, page: 1 });
+  const currentPage = pageState.key === filterKey ? pageState.page : 1;
+  const setPage = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      setPageState((prev) => {
+        const base = prev.key === filterKey ? prev.page : 1;
+        const resolved = typeof next === "function" ? next(base) : next;
+        return { key: filterKey, page: Math.max(1, resolved) };
+      });
+    },
+    [filterKey],
+  );
+
+  const [ledgers, setLedgers] = useState<VerificationLedger[]>([]);
+  const [listPagination, setListPagination] = useState<
+    LedgerListResponse["pagination"] | null
+  >(null);
+  const [listLoaded, setListLoaded] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
+  const [listRefreshing, setListRefreshing] = useState(false);
+  const [listError, setListError] = useState("");
+  const [listRetryNonce, setListRetryNonce] = useState(0);
+
+  const [localSelectedId, setLocalSelectedId] = useState<string | undefined>(
+    selectedLedgerId,
+  );
+  const [detailLedger, setDetailLedger] = useState<VerificationLedger | null>(
+    null,
+  );
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [detailRetryNonce, setDetailRetryNonce] = useState(0);
+  const [detailTab, setDetailTab] = useState<DetailSectionTab>("all");
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">(
+    selectedLedgerId ? "detail" : "list",
+  );
+
+  const listSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const prevKbIdRef = useRef(kb.id);
+  const prevSelectedPropRef = useRef(selectedLedgerId);
+  const prevScenarioPropRef = useRef(normalizedInitialScenario);
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listSeqRef.current += 1;
+      detailSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(
+    () => () => {
+      listSeqRef.current += 1;
+      detailSeqRef.current += 1;
+    },
+    [kb.id],
+  );
+
+  useEffect(() => {
+    if (prevKbIdRef.current === kb.id) return;
+    prevKbIdRef.current = kb.id;
+    prevSelectedPropRef.current = selectedLedgerId;
+    prevScenarioPropRef.current = normalizedInitialScenario;
+    listSeqRef.current += 1;
+    detailSeqRef.current += 1;
+    setStatusFilter("all");
+    setScenarioFilter(normalizedInitialScenario);
+    setSearchInput("");
+    setDebouncedQuery("");
+    setPageState({
+      key: `${kb.id}\0all\0${normalizedInitialScenario ?? ""}\0`,
+      page: 1,
+    });
+    setLedgers([]);
+    setListPagination(null);
+    setListLoaded(false);
+    setListLoading(true);
+    setListRefreshing(false);
+    setListError("");
+    setLocalSelectedId(selectedLedgerId);
+    setDetailLedger(null);
+    setDetailLoading(false);
+    setDetailError("");
+    setDetailTab("all");
+    setMobilePane(selectedLedgerId ? "detail" : "list");
+  }, [kb.id, normalizedInitialScenario, selectedLedgerId]);
+
+  useEffect(() => {
+    if (prevSelectedPropRef.current === selectedLedgerId) return;
+    prevSelectedPropRef.current = selectedLedgerId;
+    setLocalSelectedId(selectedLedgerId);
+    setDetailError("");
+    setDetailTab("all");
+    if (selectedLedgerId) setMobilePane("detail");
+  }, [selectedLedgerId]);
+
+  useEffect(() => {
+    if (prevScenarioPropRef.current === normalizedInitialScenario) return;
+    prevScenarioPropRef.current = normalizedInitialScenario;
+    setScenarioFilter(normalizedInitialScenario);
+  }, [normalizedInitialScenario]);
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (!trimmed) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const fetchList = useCallback(
+    (background: boolean) => {
+      const seq = ++listSeqRef.current;
+      if (background) {
+        setListRefreshing(true);
+      } else {
+        setListLoading(true);
+        setListError("");
+      }
+      void api
+        .listLedgers(stableConfig, kb.id, {
+          page: currentPage,
+          pageSize: LEDGER_PAGE_SIZE,
+          status: statusFilter === "all" ? undefined : statusFilter,
+          scenarioPath: scenarioFilter,
+          q: debouncedQuery || undefined,
+        })
+        .then(
+          (res) => {
+            if (listSeqRef.current !== seq || !mountedRef.current) return;
+            setLedgers(res.items);
+            setListPagination(res.pagination);
+            setListLoaded(true);
+            setListError("");
+            setListLoading(false);
+            setListRefreshing(false);
+            if (currentPage > 1 && res.pagination.totalPages < currentPage)
+              setPage(Math.max(1, res.pagination.totalPages));
+          },
+          (err: unknown) => {
+            if (listSeqRef.current !== seq || !mountedRef.current) return;
+            const msg = errMsg(err, "无法加载核验台账列表");
+            setListError(msg);
+            setListLoading(false);
+            setListRefreshing(false);
+            if (background) onNotifyRef.current(msg, "error");
+          },
+        );
+    },
+    [
+      stableConfig,
+      kb.id,
+      currentPage,
+      statusFilter,
+      scenarioFilter,
+      debouncedQuery,
+      setPage,
+    ],
+  );
+
+  useEffect(() => {
+    fetchList(false);
+  }, [fetchList, listRetryNonce]);
+
+  const hasActiveServerFilters =
+    statusFilter !== "all" ||
+    Boolean(scenarioFilter) ||
+    Boolean(debouncedQuery);
+  const hasActiveFilters =
+    hasActiveServerFilters || Boolean(searchInput.trim());
+
+  const visibleLedgers = useMemo(() => {
+    const synced =
+      detailLedger && detailLedger.kbId === kb.id
+        ? ledgers.map((item) =>
+            item.id === detailLedger.id ? detailLedger : item,
+          )
+        : ledgers;
+    if (
+      currentPage === 1 &&
+      !hasActiveServerFilters &&
+      detailLedger &&
+      detailLedger.kbId === kb.id &&
+      !synced.some((item) => item.id === detailLedger.id)
+    )
+      return [detailLedger, ...synced];
+    return synced;
+  }, [currentPage, hasActiveServerFilters, detailLedger, kb.id, ledgers]);
+
+  const activeLedgerId =
+    selectedLedgerId !== undefined
+      ? selectedLedgerId
+      : localSelectedId &&
+          visibleLedgers.some((item) => item.id === localSelectedId)
+        ? localSelectedId
+        : visibleLedgers[0]?.id;
+
+  useEffect(() => {
+    setDetailTab("all");
+    if (!activeLedgerId) {
+      detailSeqRef.current += 1;
+      setDetailLedger(null);
+      setDetailError("");
+      setDetailLoading(false);
+      return;
+    }
+    const seq = ++detailSeqRef.current;
+    setDetailError("");
+    setDetailLoading(true);
+    void api.getLedger(stableConfig, kb.id, activeLedgerId).then(
+      (ledger) => {
+        if (detailSeqRef.current !== seq || !mountedRef.current) return;
+        setDetailLedger(ledger);
+        setDetailError("");
+        setDetailLoading(false);
+      },
+      (err: unknown) => {
+        if (detailSeqRef.current !== seq || !mountedRef.current) return;
+        setDetailLedger(null);
+        setDetailError(
+          err instanceof api.ApiClientError &&
+            (err.status === 404 || err.status === 403)
+            ? "未找到该核验台账或无权访问"
+            : errMsg(err, "未找到该核验台账或无权访问"),
+        );
+        setDetailLoading(false);
+      },
+    );
+  }, [stableConfig, kb.id, activeLedgerId, detailRetryNonce]);
+
+  const activeDetail =
+    activeLedgerId &&
+    detailLedger &&
+    detailLedger.id === activeLedgerId &&
+    detailLedger.kbId === kb.id
+      ? detailLedger
+      : null;
+
+  const openScenarioTarget = useCallback(
+    (rawPath: string) => {
+      const target = parseKbPageTarget(rawPath);
+      if (target?.kbId && target.kbId !== kb.id && onOpenExternalScenario) {
+        onOpenExternalScenario(target.kbId, target.pagePath);
+        return;
+      }
+      onOpenScenarioPage(target ? target.pagePath : normalizeWikiPath(rawPath));
+    },
+    [kb.id, onOpenExternalScenario, onOpenScenarioPage],
+  );
+
+  const openWikiTarget = useCallback(
+    (target: KbPageTarget) => {
+      if (target.kbId && target.kbId !== kb.id) {
+        onOpenExternalWikiPage?.(target.kbId, target.pagePath, target.section);
+        return;
+      }
+      onOpenWikiPage(target.pagePath, target.section);
+    },
+    [kb.id, onOpenExternalWikiPage, onOpenWikiPage],
+  );
+
+  const canOpenTarget = useCallback(
+    (target: KbPageTarget | null): target is KbPageTarget =>
+      Boolean(
+        target &&
+        (!target.kbId || target.kbId === kb.id || onOpenExternalWikiPage),
+      ),
+    [kb.id, onOpenExternalWikiPage],
+  );
+
+  const selectLedger = (ledgerId?: string, replace?: boolean) => {
+    setLocalSelectedId(ledgerId);
+    setDetailError("");
+    setDetailTab("all");
+    if (ledgerId) setMobilePane("detail");
+    else setMobilePane("list");
+    onSyncRoute?.({ ledgerId, scenarioPath: scenarioFilter }, replace);
+  };
+
+  const handleClearScenarioFilter = () => {
+    setScenarioFilter(undefined);
+    setLocalSelectedId(undefined);
+    setDetailError("");
+    onSyncRoute?.({ ledgerId: undefined, scenarioPath: undefined });
+  };
+
+  const handleResetFilters = () => {
+    setStatusFilter("all");
+    setScenarioFilter(undefined);
+    setSearchInput("");
+    setDebouncedQuery("");
+    setLocalSelectedId(undefined);
+    setDetailError("");
+    onSyncRoute?.({ ledgerId: undefined, scenarioPath: undefined });
+  };
+
+  const handleReturnToList = () => {
+    setLocalSelectedId(undefined);
+    setDetailError("");
+    setDetailLedger(null);
+    setMobilePane("list");
+    onSyncRoute?.({ ledgerId: undefined, scenarioPath: scenarioFilter }, true);
+  };
+
+  const handleRefresh = () => {
+    fetchList(listLoaded);
+    if (activeLedgerId) setDetailRetryNonce((n) => n + 1);
+  };
+
+  const listTotal = listPagination?.total ?? 0;
+  const totalPages = Math.max(
+    1,
+    listPagination?.totalPages ?? Math.ceil(listTotal / LEDGER_PAGE_SIZE),
+  );
+  const showPagination =
+    listLoaded && (listTotal > LEDGER_PAGE_SIZE || totalPages > 1);
+  const hasPrevPage = listPagination ? listPagination.hasPrev : currentPage > 1;
+  const hasNextPage = listPagination
+    ? listPagination.hasNext
+    : currentPage < totalPages;
+
+  const headerCount = listLoaded
+    ? hasActiveServerFilters
+      ? listTotal
+      : Math.max(listTotal, visibleLedgers.length)
+    : undefined;
+
+  const initialSplitLoading =
+    listLoading && !listLoaded && !activeDetail && !detailError;
+
+  const visitedResources = useMemo(
+    () => (activeDetail ? [...new Set(activeDetail.visitedResources)] : []),
+    [activeDetail],
+  );
+  const visitedScenarios = useMemo(
+    () => (activeDetail ? [...new Set(activeDetail.visitedScenarios)] : []),
+    [activeDetail],
+  );
+  const uncoveredScope = useMemo(
+    () => (activeDetail ? [...new Set(activeDetail.uncoveredScope)] : []),
+    [activeDetail],
+  );
+  const gapRequestIds = useMemo(
+    () => (activeDetail ? [...new Set(activeDetail.gapRequestIds)] : []),
+    [activeDetail],
+  );
+
+  const renderResourceLink = (resource?: string, maxLen = 54) => {
+    if (!resource) return null;
+    const wikiTarget = parseKbPageTarget(resource);
+    const openable = canOpenTarget(wikiTarget);
+    const isExternal = Boolean(wikiTarget?.kbId && wikiTarget.kbId !== kb.id);
+    const anchorLabel = extractAnchorLabel(resource);
+
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span
+          title={resource}
+          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[#E5EAF0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11.5px] text-[#334155]"
+        >
+          <I.FileCode2
+            size={11}
+            className="shrink-0 text-[#64748B]"
+            aria-hidden
+          />
+          <span className="truncate">{middleTruncate(resource, maxLen)}</span>
+        </span>
+        {anchorLabel && (
+          <Badge
+            variant="outline"
+            className="font-mono text-[11px] tabular-nums"
+          >
+            {anchorLabel}
+          </Badge>
+        )}
+        {openable && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => openWikiTarget(wikiTarget)}
+          >
+            {isExternal ? (
+              <I.ExternalLink size={12} aria-hidden />
+            ) : (
+              <I.FileText size={12} aria-hidden />
+            )}
+            <span>{isExternal ? "打开跨库文档" : "打开文档"}</span>
+          </Button>
+        )}
+      </div>
+    );
+  };
+
+  const renderFactCard = (fact: VerificationFact) => {
+    const statusMeta = FACT_STATUS_META[fact.status];
+    const lineLabel = fact.lineRange
+      ? (formatSourceAnchor(fact.lineRange) ?? fact.lineRange)
+      : undefined;
+    return (
+      <article
+        key={fact.id}
+        className={cn(
+          "flex min-w-0 flex-col gap-2 rounded-xl border bg-white p-3.5",
+          fact.status === "contradicted"
+            ? "border-[#fecdca] bg-[#FEF3F2]/35"
+            : "border-[#E5EAF0]",
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+            {fact.chainId && (
+              <Badge variant="outline" className="font-mono text-[11px]">
+                链路 {middleTruncate(fact.chainId, 24)}
+              </Badge>
+            )}
+            {fact.environment && (
+              <Badge variant="secondary" className="text-[11px]">
+                {fact.environment}
+              </Badge>
+            )}
+            {fact.revision && (
+              <span
+                title={fact.revision}
+                className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#475569]"
+              >
+                @{middleTruncate(fact.revision, 14)}
+              </span>
+            )}
+            {lineLabel && (
+              <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#475569]">
+                {lineLabel}
+              </span>
+            )}
+          </div>
+          <time
+            dateTime={fact.verifiedAt}
+            title={formatDateTime(fact.verifiedAt)}
+            className="shrink-0 text-[11px] tabular-nums text-[#64748B]"
+          >
+            {formatRelativeTime(fact.verifiedAt)}
+          </time>
+        </div>
+        <p className="m-0 break-words text-[13.5px] leading-relaxed text-[#17212F]">
+          {fact.statement}
+        </p>
+        {fact.resource && renderResourceLink(fact.resource)}
+      </article>
+    );
+  };
+
+  const renderContradictionCard = (item: LedgerContradiction) => {
+    const statusMeta = CONTRADICTION_STATUS_META[item.resolutionStatus];
+    return (
+      <article
+        key={item.id}
+        className="flex min-w-0 flex-col gap-3 rounded-xl border border-[#fecdca] bg-[#FEF3F2]/55 p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <I.AlertOctagon
+              size={15}
+              className="shrink-0 text-[#B42318]"
+              aria-hidden
+            />
+            <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+          </div>
+          <span
+            title={item.id}
+            className="font-mono text-[11px] tabular-nums text-[#7A271A]"
+          >
+            #{middleTruncate(item.id, 22)}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-[#fecdca] bg-white p-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#912018]">
+              冲突主张 A
+            </span>
+            <p className="m-0 break-words text-[13px] leading-relaxed text-[#17212F]">
+              {item.claimA}
+            </p>
+            {item.resourceA && renderResourceLink(item.resourceA, 42)}
+          </div>
+          <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-[#fecdca] bg-white p-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#912018]">
+              冲突主张 B
+            </span>
+            <p className="m-0 break-words text-[13px] leading-relaxed text-[#17212F]">
+              {item.claimB}
+            </p>
+            {item.resourceB && renderResourceLink(item.resourceB, 42)}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const renderExcludedPathCard = (item: ExcludedPath) => {
+    const key = `${item.chainId ?? ""}\0${item.path ?? ""}\0${item.reason}\0${item.evidenceRef ?? ""}`;
+    const pathTarget = parseKbPageTarget(item.path);
+    const canOpenPath = canOpenTarget(pathTarget);
+    const isExternalPath = Boolean(
+      pathTarget?.kbId && pathTarget.kbId !== kb.id,
+    );
+    return (
+      <article
+        key={key}
+        className="flex min-w-0 flex-col gap-2 rounded-xl border border-[#E5EAF0] bg-[#FAFBFD] p-3.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Badge variant="secondary">已排除</Badge>
+            {item.chainId && (
+              <Badge variant="outline" className="font-mono text-[11px]">
+                链路 {middleTruncate(item.chainId, 24)}
+              </Badge>
+            )}
+            {item.path && (
+              <span
+                title={item.path}
+                className="min-w-0 truncate font-mono text-xs font-medium text-[#334155]"
+              >
+                {middleTruncate(item.path, 52)}
+              </span>
+            )}
+          </div>
+          {canOpenPath && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => openWikiTarget(pathTarget)}
+            >
+              {isExternalPath ? (
+                <I.ExternalLink size={12} aria-hidden />
+              ) : (
+                <I.FileText size={12} aria-hidden />
+              )}
+              <span>{isExternalPath ? "打开跨库文档" : "打开文档"}</span>
+            </Button>
+          )}
+        </div>
+        <p className="m-0 break-words text-[13px] leading-relaxed text-[#334155]">
+          {item.reason}
+        </p>
+        {item.evidenceRef && (
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-[#64748B]">
+              排除依据
+            </span>
+            {renderResourceLink(item.evidenceRef)}
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  const renderContradictionsSection = (ledger: VerificationLedger) => (
+    <section aria-label="冲突与矛盾记录" className="flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <I.Scale
+            size={15}
+            className={
+              ledger.contradictions.length > 0
+                ? "text-[#B42318]"
+                : "text-[#59667A]"
+            }
+            aria-hidden
+          />
+          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+            冲突与矛盾记录
+          </h3>
+          <span
+            className={cn(
+              "rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums",
+              ledger.contradictions.length > 0
+                ? "bg-[#FEF3F2] text-[#B42318]"
+                : "bg-[#F0F3F7] text-[#59667A]",
+            )}
+          >
+            {ledger.contradictions.length}
+          </span>
+        </div>
+      </div>
+      {ledger.contradictions.length > 0 ? (
+        <div className="flex flex-col gap-2.5">
+          {ledger.contradictions.map(renderContradictionCard)}
+        </div>
+      ) : (
+        <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+          当前未记录事实冲突或证据矛盾。
+        </p>
+      )}
+    </section>
+  );
+
+  const renderFactsSection = (ledger: VerificationLedger) => (
+    <div className="flex flex-col gap-5">
+      <section aria-label="已确认事实" className="flex flex-col gap-2.5">
+        <div className="flex items-center gap-2">
+          <I.CheckCircle2 size={15} className="text-[#007A33]" aria-hidden />
+          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+            已确认事实
+          </h3>
+          <span className="rounded-md bg-[#E6F9EE] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#007A33]">
+            {ledger.confirmedFacts.length}
+          </span>
+        </div>
+        {ledger.confirmedFacts.length > 0 ? (
+          <div className="flex flex-col gap-2.5">
+            {ledger.confirmedFacts.map(renderFactCard)}
+          </div>
+        ) : (
+          <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+            暂无已确认事实记录。
+          </p>
+        )}
+      </section>
+
+      <section aria-label="未核实线索" className="flex flex-col gap-2.5">
+        <div className="flex items-center gap-2">
+          <I.HelpCircle size={15} className="text-[#9A4A00]" aria-hidden />
+          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+            未核实线索
+          </h3>
+          <span className="rounded-md bg-[#FFF7E6] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#9A4A00]">
+            {ledger.unconfirmedLeads.length}
+          </span>
+        </div>
+        {ledger.unconfirmedLeads.length > 0 ? (
+          <div className="flex flex-col gap-2.5">
+            {ledger.unconfirmedLeads.map(renderFactCard)}
+          </div>
+        ) : (
+          <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+            暂无待进一步核实的线索。
+          </p>
+        )}
+      </section>
+
+      <section aria-label="已排除路径" className="flex flex-col gap-2.5">
+        <div className="flex items-center gap-2">
+          <I.Ban size={15} className="text-[#59667A]" aria-hidden />
+          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+            已排除路径
+          </h3>
+          <span className="rounded-md bg-[#F0F3F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#59667A]">
+            {ledger.excludedPaths.length}
+          </span>
+        </div>
+        {ledger.excludedPaths.length > 0 ? (
+          <div className="flex flex-col gap-2.5">
+            {ledger.excludedPaths.map(renderExcludedPathCard)}
+          </div>
+        ) : (
+          <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+            暂无已排除的调用链路或分支路径。
+          </p>
+        )}
+      </section>
+    </div>
+  );
+
+  const renderVisitedResourcesSection = () => (
+    <section aria-label="已访问证据资源" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <I.FolderSearch size={15} className="text-[#1B5FD6]" aria-hidden />
+          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+            已访问证据资源
+          </h3>
+          <span className="rounded-md bg-[#E6F0FF] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#1B5FD6]">
+            {visitedResources.length} / {MAX_EVIDENCE_VISITS}
+          </span>
+        </div>
+        {visitedResources.length >= MAX_EVIDENCE_VISITS && (
+          <Badge variant="warning">{BUDGET_LIMIT_LABEL}</Badge>
+        )}
+      </div>
+
+      {visitedResources.length > 0 ? (
+        <div className="overflow-hidden rounded-xl border border-[#E5EAF0] bg-white">
+          {visitedResources.map((resource, idx) => {
+            const wikiTarget = parseKbPageTarget(resource);
+            const openable = canOpenTarget(wikiTarget);
+            const isExternal = Boolean(
+              wikiTarget?.kbId && wikiTarget.kbId !== kb.id,
+            );
+            const anchorLabel = extractAnchorLabel(resource);
+            return (
+              <div
+                key={resource}
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] px-3.5 py-2.5 last:border-b-0"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  <span className="w-6 shrink-0 font-mono text-[11px] tabular-nums text-[#64748B]">
+                    {String(idx + 1).padStart(2, "0")}
+                  </span>
+                  <Badge variant="outline" className="shrink-0 text-[11px]">
+                    {wikiTarget ? "OKF 文档" : evidenceOrigin(resource)}
+                  </Badge>
+                  <span
+                    title={resource}
+                    className="min-w-0 truncate font-mono text-xs text-[#17212F]"
+                  >
+                    {middleTruncate(resource, 60)}
+                  </span>
+                  {anchorLabel && (
+                    <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#475569]">
+                      {anchorLabel}
+                    </span>
+                  )}
+                </div>
+                {openable && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => openWikiTarget(wikiTarget)}
+                  >
+                    {isExternal ? (
+                      <I.ExternalLink size={12} aria-hidden />
+                    ) : (
+                      <I.FileText size={12} aria-hidden />
+                    )}
+                    <span>{isExternal ? "打开跨库文档" : "打开文档"}</span>
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+          尚未记录已访问的证据资源。
+        </p>
+      )}
+
+      {visitedScenarios.length > 0 && (
+        <div className="flex flex-col gap-2 pt-1">
+          <div className="flex items-center gap-2 text-xs font-medium text-[#59667A]">
+            <I.Route size={13} aria-hidden />
+            <span>已访问业务场景</span>
+            <span className="font-mono tabular-nums">
+              {visitedScenarios.length}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {visitedScenarios.map((scenario) => (
+              <Button
+                key={scenario}
+                type="button"
+                size="xs"
+                variant="outline"
+                title={scenario}
+                onClick={() => openScenarioTarget(scenario)}
+              >
+                <I.Route size={12} aria-hidden />
+                <span className="font-mono">
+                  {middleTruncate(scenario, 40)}
+                </span>
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+
+  const renderGapsSection = () => (
+    <section aria-label="未覆盖与已上报缺口" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <I.MessageCircleQuestion
+            size={15}
+            className="text-[#9A4A00]"
+            aria-hidden
+          />
+          <h3 className="m-0 text-sm font-semibold text-[#17212F]">
+            未覆盖与已上报缺口
+          </h3>
+          <span className="rounded-md bg-[#FFF7E6] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#9A4A00]">
+            {uncoveredScope.length + gapRequestIds.length}
+          </span>
+        </div>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => onOpenRequests()}
+        >
+          <I.MessageCircleQuestion size={12} aria-hidden />
+          <span>查看知识工单</span>
+        </Button>
+      </div>
+
+      {uncoveredScope.length === 0 && gapRequestIds.length === 0 ? (
+        <p className="m-0 rounded-xl border border-dashed border-[#E5EAF0] px-4 py-3 text-xs text-[#64748B]">
+          暂无未覆盖范围或已上报的知识缺口工单。
+        </p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {uncoveredScope.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-xl border border-[#fcd99b] bg-[#FFF7E6]/55 p-3.5">
+              <div className="text-xs font-semibold text-[#9A4A00]">
+                未覆盖范围（{uncoveredScope.length}）
+              </div>
+              <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[13px] leading-relaxed text-[#17212F]">
+                {uncoveredScope.map((scope) => (
+                  <li key={scope} className="break-words">
+                    {scope}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {gapRequestIds.length > 0 && (
+            <div className="flex flex-col gap-2 rounded-xl border border-[#E5EAF0] bg-white p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#334155]">
+                  已创建知识需求工单（{gapRequestIds.length}）
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  onClick={() => onOpenRequests()}
+                >
+                  <span>前往知识需求处理</span>
+                  <I.ArrowRight size={12} aria-hidden />
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {gapRequestIds.map((reqId) => (
+                  <Button
+                    key={reqId}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    title={reqId}
+                    onClick={() => onOpenRequests(false, reqId)}
+                  >
+                    <I.Ticket size={12} aria-hidden />
+                    <span className="font-mono tabular-nums">
+                      {middleTruncate(reqId, 28)}
+                    </span>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+
+  return (
+    <PageShell>
+      <PageHeader
+        icon={<I.ClipboardCheck size={17} />}
+        title="核验台账"
+        count={headerCount}
+        meta={
+          <span className="truncate text-[12px] text-[#6B7280]">{kb.name}</span>
+        }
+        actions={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-w-[84px] justify-center"
+            disabled={listLoading || listRefreshing}
+            onClick={handleRefresh}
+          >
+            <I.RefreshCw
+              size={13}
+              className={cn((listLoading || listRefreshing) && "animate-spin")}
+              aria-hidden
+            />
+            <span>刷新</span>
+          </Button>
+        }
+      />
+
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#EAECEF] bg-[#F8FAFC] px-7 py-2.5 max-[860px]:px-4">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <Select<LedgerStatusFilter>
+            items={STATUS_FILTER_OPTIONS}
+            value={statusFilter}
+            onValueChange={(val) => {
+              if (val === null) return;
+              setStatusFilter(val);
+              setLocalSelectedId(undefined);
+              onSyncRoute?.(
+                { ledgerId: undefined, scenarioPath: scenarioFilter },
+                true,
+              );
+            }}
+          >
+            <SelectTrigger
+              aria-label="按状态筛选核验台账"
+              className="h-8 w-[132px] bg-white text-xs"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {STATUS_FILTER_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <InputGroup className="h-8 w-[260px] bg-white max-[640px]:w-full">
+            <I.Search
+              size={13}
+              className="shrink-0 text-[#6B7280]"
+              aria-hidden
+            />
+            <Input
+              aria-label="搜索核验台账"
+              className="h-8 text-[12.5px]"
+              placeholder="搜索任务标识、场景路径或执行者…"
+              value={searchInput}
+              onValueChange={(next, details) => {
+                setSearchInput(next);
+                if (details.reason === "clear-press" || !next.trim())
+                  setDebouncedQuery("");
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter")
+                  setDebouncedQuery(searchInput.trim());
+                if (event.key === "Escape" && searchInput) {
+                  setSearchInput("");
+                  setDebouncedQuery("");
+                }
+              }}
+            />
+            <InputClear
+              aria-label="清空搜索关键词"
+              onClick={() => {
+                setSearchInput("");
+                setDebouncedQuery("");
+              }}
+            >
+              <I.X size={12} aria-hidden />
+            </InputClear>
+          </InputGroup>
+
+          {scenarioFilter && (
+            <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[#b8d4ff] bg-[#E6F0FF] py-0.5 pl-2.5 pr-1 text-xs text-[#1B5FD6]">
+              <I.Route size={12} className="shrink-0" aria-hidden />
+              <span className="shrink-0 font-medium">场景</span>
+              <span
+                title={scenarioFilter}
+                className="min-w-0 truncate font-mono text-[11.5px]"
+              >
+                {middleTruncate(scenarioFilter, 36)}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="h-6 rounded-md px-1.5 text-[11.5px] text-[#1B5FD6] hover:bg-[#D5E6FF] hover:text-[#1747A2]"
+                onClick={handleClearScenarioFilter}
+              >
+                <I.X size={12} aria-hidden />
+                <span>清除场景筛选</span>
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={handleResetFilters}
+            >
+              <I.RotateCcw size={12} aria-hidden />
+              <span>重置筛选</span>
+            </Button>
+          )}
+          <span className="hidden items-center gap-1 text-[11.5px] tabular-nums text-[#64748B] sm:inline-flex">
+            <I.Lock size={12} aria-hidden />
+            <span>只读核验 · 预算上限 {MAX_EVIDENCE_VISITS}</span>
+          </span>
+        </div>
+      </div>
+
+      {initialSplitLoading ? (
+        <PageLoading variant="split" label="正在加载核验台账" />
+      ) : listError &&
+        !visibleLedgers.length &&
+        !activeDetail &&
+        !selectedLedgerId ? (
+        <PageState
+          title="未能加载核验台账"
+          description={listError}
+          retry={() => setListRetryNonce((n) => n + 1)}
+        />
+      ) : !visibleLedgers.length && !selectedLedgerId && !hasActiveFilters ? (
+        <PageState
+          icon={<I.ClipboardCheck size={20} />}
+          title="暂无核验台账"
+          description="智能体或研发成员通过 CLI（okfkb scenario ledger open）或 MCP（kb_ledger_open）开启任务核验后，已确认事实、未核实线索、阻断原因、证据访问预算与缺口工单会自动汇总在此。"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            onClick={() => onOpenScenarioPage()}
+          >
+            <I.Route size={14} aria-hidden />
+            <span>前往业务场景</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => onOpenRequests()}
+          >
+            <I.MessageCircleQuestion size={14} aria-hidden />
+            <span>查看知识工单</span>
+          </Button>
+        </PageState>
+      ) : (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <aside
+            aria-label="核验台账列表"
+            className={cn(
+              "flex min-h-0 w-[320px] shrink-0 flex-col border-r border-[#EAECEF] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 lg:w-[348px]",
+              mobilePane === "detail" &&
+                (activeDetail ||
+                  detailError ||
+                  detailLoading ||
+                  Boolean(activeLedgerId)) &&
+                "max-md:hidden",
+            )}
+          >
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EAECEF] px-4">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-[#344156]">
+                  台账记录
+                </span>
+                <span className="rounded-md bg-[#EEF2F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#59667A]">
+                  {headerCount ?? visibleLedgers.length}
+                </span>
+              </div>
+              {listRefreshing && (
+                <I.Loader2
+                  size={12}
+                  className="animate-spin text-[#64748B]"
+                  aria-label="正在刷新列表"
+                />
+              )}
+            </div>
+
+            <div
+              ref={listScrollRef}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5"
+            >
+              {!visibleLedgers.length ? (
+                <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
+                  <div className="flex size-10 items-center justify-center rounded-xl bg-[#EEF2F7] text-[#59667A]">
+                    <I.ClipboardCheck size={18} aria-hidden />
+                  </div>
+                  <p className="m-0 text-[13px] font-medium text-[#17212F]">
+                    {hasActiveFilters ? "未找到匹配的核验台账" : "暂无核验台账"}
+                  </p>
+                  <p className="m-0 text-xs leading-5 text-[#637083]">
+                    {hasActiveFilters
+                      ? "请调整状态、场景路径或关键词筛选条件。"
+                      : "使用 okfkb scenario ledger open 或 kb_ledger_open 创建核验台账。"}
+                  </p>
+                  {hasActiveFilters ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="mt-1"
+                      onClick={handleResetFilters}
+                    >
+                      重置筛选
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="mt-1"
+                      onClick={() => onOpenScenarioPage()}
+                    >
+                      前往业务场景
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {visibleLedgers.map((item) => {
+                    const statusMeta = LEDGER_STATUS_META[item.status];
+                    const stopReasonMeta = getLedgerStopReasonMeta(item);
+                    const isSelected = activeLedgerId === item.id;
+                    const visitedCount = new Set(item.visitedResources).size;
+                    const budgetExhausted = visitedCount >= MAX_EVIDENCE_VISITS;
+
+                    return (
+                      <Button
+                        key={item.id}
+                        type="button"
+                        variant="ghost"
+                        aria-current={isSelected ? "true" : undefined}
+                        onClick={() => selectLedger(item.id)}
+                        className={cn(
+                          "flex h-auto w-full flex-col items-stretch justify-start gap-2 whitespace-normal rounded-[10px] border px-3 py-2.5 text-left font-normal active:scale-100 motion-reduce:transition-none",
+                          isSelected
+                            ? "border-[#93C5FD] bg-[#E6F0FF]/85 text-foreground hover:bg-[#E6F0FF]"
+                            : "border-transparent bg-white text-foreground hover:border-[#DCE3EE] hover:bg-[#F3F6FA]",
+                        )}
+                      >
+                        <div className="flex w-full items-start justify-between gap-2">
+                          <span
+                            title={item.taskKey}
+                            className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-snug text-[#17212F]"
+                          >
+                            {item.taskKey}
+                          </span>
+                          <Badge
+                            variant={statusMeta.variant}
+                            className="shrink-0"
+                          >
+                            {statusMeta.label}
+                          </Badge>
+                        </div>
+
+                        {((stopReasonMeta &&
+                          stopReasonMeta.label !== statusMeta.label) ||
+                          budgetExhausted ||
+                          item.environment) && (
+                          <div className="flex w-full flex-wrap items-center gap-1.5">
+                            {stopReasonMeta &&
+                              stopReasonMeta.label !== statusMeta.label && (
+                                <Badge
+                                  variant={stopReasonMeta.variant}
+                                  title={item.stopReason}
+                                  className="px-1.5 py-0 text-[11px]"
+                                >
+                                  <I.OctagonAlert size={11} aria-hidden />
+                                  <span>{stopReasonMeta.label}</span>
+                                </Badge>
+                              )}
+                            {budgetExhausted && (
+                              <Badge
+                                variant="warning"
+                                className="px-1.5 py-0 text-[11px]"
+                              >
+                                <I.Gauge size={11} aria-hidden />
+                                <span>{BUDGET_LIMIT_LABEL}</span>
+                              </Badge>
+                            )}
+                            {item.environment && (
+                              <Badge
+                                variant="outline"
+                                className="px-1.5 py-0 text-[11px]"
+                              >
+                                {item.environment}
+                              </Badge>
+                            )}
+                          </div>
+                        )}
+
+                        {(stopReasonMeta || budgetExhausted) &&
+                          item.stopReason?.trim() && (
+                            <span
+                              title={item.stopReason}
+                              className="line-clamp-1 w-full text-[11px] leading-4 text-[#7A271A]"
+                            >
+                              {item.stopReason.trim()}
+                            </span>
+                          )}
+
+                        <div className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] tabular-nums text-[#475569]">
+                          <span
+                            className={cn(
+                              "font-mono",
+                              budgetExhausted && "font-semibold text-[#B42318]",
+                            )}
+                          >
+                            证据 {visitedCount}/{MAX_EVIDENCE_VISITS}
+                          </span>
+                          <span>事实 {item.confirmedFacts.length}</span>
+                          <span
+                            className={cn(
+                              item.contradictions.length > 0 &&
+                                "font-semibold text-[#B42318]",
+                            )}
+                          >
+                            冲突 {item.contradictions.length}
+                          </span>
+                          {item.gapRequestIds.length > 0 && (
+                            <span className="text-[#9A4A00]">
+                              工单 {item.gapRequestIds.length}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex w-full items-center justify-between gap-2 text-[11px] text-[#64748B]">
+                          <span
+                            title={item.scenarioPath ?? item.actor}
+                            className="inline-flex min-w-0 items-center gap-1 truncate font-mono"
+                          >
+                            {item.scenarioPath ? (
+                              <>
+                                <I.Route
+                                  size={11}
+                                  className="shrink-0"
+                                  aria-hidden
+                                />
+                                <span className="truncate">
+                                  {middleTruncate(item.scenarioPath, 26)}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="truncate">{item.actor}</span>
+                            )}
+                          </span>
+                          <time
+                            dateTime={item.updatedAt}
+                            title={formatDateTime(item.updatedAt)}
+                            className="shrink-0 tabular-nums"
+                          >
+                            {formatRelativeTime(item.updatedAt)}
+                          </time>
+                        </div>
+                      </Button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {showPagination && (
+              <div
+                role="navigation"
+                aria-label="核验台账分页"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#EAECEF] bg-white px-3 py-2 text-xs tabular-nums text-[#59667A]"
+              >
+                <span className="whitespace-nowrap text-[11.5px]">
+                  第 {currentPage} / {totalPages} 页 · 共 {listTotal} 条
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={listLoading || listRefreshing || !hasPrevPage}
+                    onClick={() => {
+                      setPage((p) => Math.max(1, p - 1));
+                      listScrollRef.current?.scrollTo({ top: 0 });
+                    }}
+                  >
+                    <I.ChevronLeft size={12} aria-hidden />
+                    <span>上一页</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={listLoading || listRefreshing || !hasNextPage}
+                    onClick={() => {
+                      setPage((p) => Math.min(totalPages, p + 1));
+                      listScrollRef.current?.scrollTo({ top: 0 });
+                    }}
+                  >
+                    <span>下一页</span>
+                    <I.ChevronRight size={12} aria-hidden />
+                  </Button>
+                </div>
+              </div>
+            )}
+          </aside>
+
+          <section
+            aria-label="核验台账详情"
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-white",
+              mobilePane === "list" &&
+                visibleLedgers.length > 0 &&
+                "max-md:hidden",
+            )}
+          >
+            {detailError ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="flex items-center border-b border-[#EAECEF] px-4 py-2.5 md:hidden">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={handleReturnToList}
+                  >
+                    <I.ArrowLeft size={13} aria-hidden />
+                    <span>返回台账列表</span>
+                  </Button>
+                </div>
+                <PageState
+                  icon={<I.AlertTriangle size={20} />}
+                  title="未找到该核验台账或无权访问"
+                  description={
+                    activeLedgerId
+                      ? `${detailError}（台账标识：${middleTruncate(activeLedgerId, 32)}）`
+                      : detailError
+                  }
+                  retry={() => setDetailRetryNonce((n) => n + 1)}
+                >
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    onClick={handleReturnToList}
+                  >
+                    返回台账列表
+                  </Button>
+                </PageState>
+              </div>
+            ) : !activeDetail && (detailLoading || Boolean(activeLedgerId)) ? (
+              <PageLoading variant="list" label="正在加载核验台账详情" />
+            ) : !activeDetail ? (
+              <PageState
+                icon={<I.ClipboardCheck size={20} />}
+                title={
+                  hasActiveFilters
+                    ? "当前筛选条件下无核验台账"
+                    : "选择一条核验台账查看详情"
+                }
+                description={
+                  hasActiveFilters
+                    ? "请清除或调整筛选条件以查看其他任务核验记录。"
+                    : "在左侧列表选择核验台账，或前往业务场景查看关联的核验记录。"
+                }
+              >
+                {hasActiveFilters ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleResetFilters}
+                  >
+                    重置筛选
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onOpenScenarioPage()}
+                  >
+                    <I.Route size={14} aria-hidden />
+                    <span>前往业务场景</span>
+                  </Button>
+                )}
+              </PageState>
+            ) : (
+              (() => {
+                const statusMeta = LEDGER_STATUS_META[activeDetail.status];
+                const stopReasonMeta = getLedgerStopReasonMeta(activeDetail);
+                const visitedCount = visitedResources.length;
+                const budgetExhausted = visitedCount >= MAX_EVIDENCE_VISITS;
+                const budgetPercent = Math.min(
+                  100,
+                  Math.round((visitedCount / MAX_EVIDENCE_VISITS) * 100),
+                );
+                const isDangerBanner =
+                  activeDetail.status === "blocked" ||
+                  activeDetail.contradictions.length > 0;
+                const showAlertBanner = Boolean(
+                  stopReasonMeta || budgetExhausted,
+                );
+                const alertDescription =
+                  activeDetail.stopReason?.trim() ||
+                  (activeDetail.status === "blocked"
+                    ? activeDetail.contradictions.length > 0
+                      ? `检测到 ${activeDetail.contradictions.length} 项事实冲突，已阻断继续扩展以避免基于错误前提推进。`
+                      : uncoveredScope.length > 0
+                        ? `存在 ${uncoveredScope.length} 项未覆盖范围，请先补充知识或通过知识工单上报缺口。`
+                        : "当前核验台账已处于阻断状态，请先复核阻断原因与关联证据后再继续推进。"
+                    : budgetExhausted
+                      ? `已达到单任务证据资源访问上限（${MAX_EVIDENCE_VISITS}/${MAX_EVIDENCE_VISITS}），建议停止扩展并基于现有事实收敛结论。`
+                      : activeDetail.contradictions.length > 0
+                        ? `检测到 ${activeDetail.contradictions.length} 项事实冲突，建议停止扩展并先核实冲突依据。`
+                        : "当前台账已触发停止规则，请复核已确认事实与证据状态后再决定是否继续。");
+
+                return (
+                  <div className="mx-auto flex w-full max-w-[980px] flex-col gap-5 px-6 py-5 max-[860px]:px-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EAECEF] pb-4">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                        <div className="flex items-center gap-2 md:hidden">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            className="-ml-2"
+                            onClick={() => setMobilePane("list")}
+                          >
+                            <I.ArrowLeft size={13} aria-hidden />
+                            <span>返回台账列表</span>
+                          </Button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={statusMeta.variant}>
+                            {statusMeta.label}
+                          </Badge>
+                          {stopReasonMeta &&
+                            stopReasonMeta.label !== statusMeta.label && (
+                              <Badge variant={stopReasonMeta.variant}>
+                                <I.OctagonAlert size={11} aria-hidden />
+                                <span>{stopReasonMeta.label}</span>
+                              </Badge>
+                            )}
+                          {budgetExhausted && (
+                            <Badge variant="warning">
+                              <I.Gauge size={11} aria-hidden />
+                              <span>{BUDGET_LIMIT_LABEL}</span>
+                            </Badge>
+                          )}
+                          {activeDetail.environment && (
+                            <Badge variant="outline">
+                              {activeDetail.environment}
+                            </Badge>
+                          )}
+                          {detailLoading && (
+                            <I.Loader2
+                              size={13}
+                              className="animate-spin text-[#64748B]"
+                              aria-label="正在刷新台账详情"
+                            />
+                          )}
+                        </div>
+
+                        <h2 className="m-0 break-words text-[16px] font-semibold leading-snug text-[#17212F]">
+                          {activeDetail.taskKey}
+                        </h2>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#64748B]">
+                          <span
+                            title={activeDetail.id}
+                            className="font-mono text-[11.5px] tabular-nums text-[#475569]"
+                          >
+                            #{middleTruncate(activeDetail.id, 26)}
+                          </span>
+                          <span>执行者：{activeDetail.actor}</span>
+                          <time
+                            dateTime={activeDetail.updatedAt}
+                            title={`更新于 ${formatDateTime(activeDetail.updatedAt)}`}
+                            className="tabular-nums"
+                          >
+                            更新于 {formatRelativeTime(activeDetail.updatedAt)}
+                          </time>
+                          <time
+                            dateTime={activeDetail.createdAt}
+                            title={`创建于 ${formatDateTime(activeDetail.createdAt)}`}
+                            className="font-mono text-[11px] tabular-nums text-[#94A3B8]"
+                          >
+                            {formatDateTime(activeDetail.createdAt)}
+                          </time>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {activeDetail.scenarioPath && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            title={activeDetail.scenarioPath}
+                            onClick={() =>
+                              openScenarioTarget(activeDetail.scenarioPath!)
+                            }
+                          >
+                            <I.Route size={14} aria-hidden />
+                            <span>打开关联场景</span>
+                          </Button>
+                        )}
+                        {(gapRequestIds.length > 0 ||
+                          uncoveredScope.length > 0) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onOpenRequests()}
+                          >
+                            <I.MessageCircleQuestion size={14} aria-hidden />
+                            <span>查看知识工单</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {showAlertBanner && (
+                      <div
+                        role="alert"
+                        className={cn(
+                          "flex flex-wrap items-start justify-between gap-3 rounded-xl border p-4",
+                          isDangerBanner
+                            ? "border-[#fecdca] bg-[#FEF3F2] text-[#B42318]"
+                            : "border-[#fcd99b] bg-[#FFF7E6] text-[#9A4A00]",
+                        )}
+                      >
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                          <I.OctagonAlert
+                            size={18}
+                            className="mt-0.5 shrink-0"
+                            aria-hidden
+                          />
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[13.5px] font-semibold">
+                              <span>
+                                {activeDetail.status === "blocked"
+                                  ? "核验已阻断"
+                                  : "建议停止继续扩展检索"}
+                              </span>
+                              {stopReasonMeta && (
+                                <Badge
+                                  variant={stopReasonMeta.variant}
+                                  className="bg-white"
+                                >
+                                  {stopReasonMeta.label}
+                                </Badge>
+                              )}
+                              {budgetExhausted && (
+                                <Badge variant="warning" className="bg-white">
+                                  {BUDGET_LIMIT_LABEL}
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="m-0 break-words text-xs leading-5 opacity-95">
+                              {alertDescription}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          {activeDetail.contradictions.length > 0 && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              className="border-[#fecdca] bg-white text-[#B42318] hover:bg-[#FEF3F2]"
+                              onClick={() => setDetailTab("contradictions")}
+                            >
+                              <span>
+                                查看 {activeDetail.contradictions.length} 项冲突
+                              </span>
+                            </Button>
+                          )}
+                          {gapRequestIds.length > 0 && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              className="bg-white"
+                              onClick={() => onOpenRequests()}
+                            >
+                              <span>查看知识工单</span>
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+                      <section
+                        aria-label="证据资源访问预算"
+                        className={cn(
+                          "flex flex-col justify-between gap-3 rounded-xl border p-4",
+                          budgetExhausted
+                            ? "border-[#fecdca] bg-[#FEF3F2]/45"
+                            : "border-[#EAECEF] bg-[#FAFBFD]",
+                        )}
+                      >
+                        <Progress
+                          value={Math.min(visitedCount, MAX_EVIDENCE_VISITS)}
+                          max={MAX_EVIDENCE_VISITS}
+                          className="gap-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <ProgressLabel className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#334155]">
+                              <I.Gauge
+                                size={14}
+                                className={
+                                  budgetExhausted
+                                    ? "text-[#B42318]"
+                                    : "text-[#1B5FD6]"
+                                }
+                                aria-hidden
+                              />
+                              <span>证据资源访问预算</span>
+                            </ProgressLabel>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={cn(
+                                  "font-mono text-base font-semibold tabular-nums",
+                                  budgetExhausted
+                                    ? "text-[#B42318]"
+                                    : "text-[#17212F]",
+                                )}
+                              >
+                                {visitedCount} / {MAX_EVIDENCE_VISITS}
+                              </span>
+                              <span className="font-mono text-xs tabular-nums text-[#64748B]">
+                                {budgetPercent}%
+                              </span>
+                            </div>
+                          </div>
+                          <ProgressTrack className="h-2 bg-[#E5EAF0]">
+                            <ProgressIndicator
+                              className={
+                                budgetExhausted
+                                  ? "bg-[#D92D20]"
+                                  : visitedCount >= 9
+                                    ? "bg-[#F59E0B]"
+                                    : "bg-[#1B5FD6]"
+                              }
+                            />
+                          </ProgressTrack>
+                        </Progress>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs tabular-nums text-[#59667A]">
+                            已去重访问 {visitedCount} 项证据资源 ·{" "}
+                            {visitedScenarios.length} 个关联场景
+                          </span>
+                          {budgetExhausted && (
+                            <Badge variant="warning">
+                              <I.Gauge size={11} aria-hidden />
+                              <span>{BUDGET_LIMIT_LABEL}</span>
+                            </Badge>
+                          )}
+                        </div>
+                      </section>
+
+                      <section
+                        aria-label="核验统计摘要"
+                        className="grid grid-cols-2 gap-2.5"
+                      >
+                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] text-[#64748B]">
+                            已确认事实
+                          </div>
+                          <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#007A33]">
+                            {activeDetail.confirmedFacts.length}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] text-[#64748B]">
+                            未核实线索
+                          </div>
+                          <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#9A4A00]">
+                            {activeDetail.unconfirmedLeads.length}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] text-[#64748B]">
+                            冲突记录
+                          </div>
+                          <div
+                            className={cn(
+                              "mt-1 font-mono text-lg font-semibold tabular-nums",
+                              activeDetail.contradictions.length > 0
+                                ? "text-[#B42318]"
+                                : "text-[#17212F]",
+                            )}
+                          >
+                            {activeDetail.contradictions.length}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#EAECEF] bg-[#FAFBFD] px-3.5 py-2.5">
+                          <div className="text-[11.5px] text-[#64748B]">
+                            未覆盖 / 工单
+                          </div>
+                          <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#17212F]">
+                            {uncoveredScope.length} / {gapRequestIds.length}
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+
+                    {activeDetail.scenarioPath &&
+                      (() => {
+                        const normalizedDetailScenario =
+                          normalizeScenarioFilter(activeDetail.scenarioPath);
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#E5EAF0] bg-[#FAFBFD] px-4 py-3">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <I.Route
+                                size={15}
+                                className="shrink-0 text-[#1B5FD6]"
+                                aria-hidden
+                              />
+                              <span className="shrink-0 text-xs font-medium text-[#59667A]">
+                                所属业务场景
+                              </span>
+                              <span
+                                title={activeDetail.scenarioPath}
+                                className="min-w-0 truncate font-mono text-xs font-medium text-[#17212F]"
+                              >
+                                {middleTruncate(activeDetail.scenarioPath, 60)}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {normalizedDetailScenario &&
+                                scenarioFilter !== normalizedDetailScenario && (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      setScenarioFilter(
+                                        normalizedDetailScenario,
+                                      );
+                                      onSyncRoute?.({
+                                        ledgerId: activeDetail.id,
+                                        scenarioPath: normalizedDetailScenario,
+                                      });
+                                    }}
+                                  >
+                                    <I.Filter size={12} aria-hidden />
+                                    <span>筛选同场景台账</span>
+                                  </Button>
+                                )}
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                onClick={() =>
+                                  openScenarioTarget(activeDetail.scenarioPath!)
+                                }
+                              >
+                                <I.ArrowUpRight size={12} aria-hidden />
+                                <span>打开关联场景</span>
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                    <Tabs
+                      value={detailTab}
+                      onValueChange={(value) => {
+                        if (
+                          value === "all" ||
+                          value === "facts" ||
+                          value === "contradictions" ||
+                          value === "resources" ||
+                          value === "gaps"
+                        )
+                          setDetailTab(value);
+                      }}
+                      className="gap-4"
+                    >
+                      <TabsList
+                        aria-label="核验台账内容分组"
+                        className="w-fit max-w-full overflow-x-auto"
+                      >
+                        <TabsTab value="all">全部总览</TabsTab>
+                        <TabsTab value="facts">
+                          <span>事实与路径</span>
+                          <span className="font-mono text-[11px] tabular-nums opacity-75">
+                            {activeDetail.confirmedFacts.length +
+                              activeDetail.unconfirmedLeads.length +
+                              activeDetail.excludedPaths.length}
+                          </span>
+                        </TabsTab>
+                        <TabsTab value="contradictions">
+                          <span>冲突记录</span>
+                          <span
+                            className={cn(
+                              "font-mono text-[11px] tabular-nums",
+                              activeDetail.contradictions.length > 0
+                                ? "font-semibold text-[#B42318]"
+                                : "opacity-75",
+                            )}
+                          >
+                            {activeDetail.contradictions.length}
+                          </span>
+                        </TabsTab>
+                        <TabsTab value="resources">
+                          <span>已访问资源</span>
+                          <span className="font-mono text-[11px] tabular-nums opacity-75">
+                            {visitedCount}/{MAX_EVIDENCE_VISITS}
+                          </span>
+                        </TabsTab>
+                        <TabsTab value="gaps">
+                          <span>缺口与工单</span>
+                          <span className="font-mono text-[11px] tabular-nums opacity-75">
+                            {uncoveredScope.length + gapRequestIds.length}
+                          </span>
+                        </TabsTab>
+                      </TabsList>
+
+                      <TabsPanel value="all" className="flex flex-col gap-6">
+                        {activeDetail.contradictions.length > 0 &&
+                          renderContradictionsSection(activeDetail)}
+                        {renderFactsSection(activeDetail)}
+                        {activeDetail.contradictions.length === 0 &&
+                          renderContradictionsSection(activeDetail)}
+                        {renderVisitedResourcesSection()}
+                        {renderGapsSection()}
+                      </TabsPanel>
+
+                      <TabsPanel value="facts">
+                        {renderFactsSection(activeDetail)}
+                      </TabsPanel>
+
+                      <TabsPanel value="contradictions">
+                        {renderContradictionsSection(activeDetail)}
+                      </TabsPanel>
+
+                      <TabsPanel value="resources">
+                        {renderVisitedResourcesSection()}
+                      </TabsPanel>
+
+                      <TabsPanel value="gaps">{renderGapsSection()}</TabsPanel>
+                    </Tabs>
+                  </div>
+                );
+              })()
+            )}
+          </section>
+        </div>
+      )}
+    </PageShell>
+  );
+}

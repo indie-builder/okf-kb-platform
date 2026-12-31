@@ -28,7 +28,7 @@ export const DropdownMenuTrigger = ({
 }: P<typeof UiMenuTrigger>) => (
   <UiMenuTrigger
     className={cn(
-      "inline-flex size-7 cursor-pointer items-center justify-center rounded-[8px] text-[#6B7280] outline-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:bg-[#F1F2F4] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#F1F2F4] data-open:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50",
+      "inline-flex size-7 cursor-pointer select-none touch-manipulation items-center justify-center rounded-[8px] text-[#6B7280] outline-none transition-[background-color,border-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] hover:bg-[#F1F2F4] hover:text-[#0F0F10] focus-visible:shadow-[inset_0_0_0_1.5px_#3782FF] data-open:bg-[#F1F2F4] data-open:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50",
       className,
     )}
     {...props}
@@ -45,7 +45,7 @@ export const DropdownMenuContent = ({
     align={align}
     sideOffset={sideOffset}
     className={cn(
-      "z-50 min-w-[168px] max-h-[min(calc(100dvh-1rem),var(--available-height))] max-w-[calc(100vw-1rem)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[10px] border border-[#E5E7EB] bg-white p-1 text-[#0F0F10] shadow-[0_8px_24px_-4px_rgba(15,15,16,0.12)] outline-none origin-(--transform-origin) transition-[opacity,transform] duration-150 data-starting-style:scale-96 data-starting-style:opacity-0 data-ending-style:scale-96 data-ending-style:opacity-0",
+      "z-50 min-w-[168px] max-h-[min(calc(100dvh-1rem),var(--available-height))] max-w-[calc(100vw-1rem)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[10px] border border-[#E5E7EB] bg-white p-1 text-[#0F0F10] shadow-[0_8px_24px_-4px_rgba(15,15,16,0.12)] outline-none origin-(--transform-origin) transition-[transform,scale,opacity] duration-[160ms] ease-[var(--ease-out)] data-starting-style:scale-[0.96] data-starting-style:opacity-0 data-ending-style:scale-[0.96] data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:scale-100 motion-reduce:data-ending-style:scale-100",
       className,
     )}
     {...props}

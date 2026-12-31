@@ -95,7 +95,7 @@ export const ChainOfThoughtHeader = memo(
           </span>
           <ChevronDownIcon
             className={cn(
-              "size-4 transition-transform",
+              "size-4 transition-transform duration-[160ms] ease-[var(--ease-out)]",
               isOpen ? "rotate-180" : "rotate-0",
             )}
           />
@@ -128,7 +128,7 @@ export const ChainOfThoughtStep = memo(
   }) => (
     <div
       className={cn(
-        "flex gap-2 text-sm fade-in-0 slide-in-from-top-2 animate-in",
+        "flex gap-2 text-sm transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)]",
         STEP_STYLES[status],
         className,
       )}
@@ -181,7 +181,7 @@ export const ChainOfThoughtContent = memo(
       <Collapsible open={isOpen}>
         <CollapsibleContent
           className={cn(
-            "mt-2 space-y-3 data-[closed]:fade-out-0 data-[closed]:slide-out-to-top-2 data-[open]:slide-in-from-top-2 text-popover-foreground outline-none data-[closed]:animate-out data-[open]:animate-in",
+            "mt-2 space-y-3 text-popover-foreground outline-none transition-[opacity,transform,translate] duration-[160ms] ease-[var(--ease-out)] data-starting-style:-translate-y-1 data-starting-style:opacity-0 data-ending-style:-translate-y-1 data-ending-style:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[120ms] motion-reduce:data-starting-style:translate-y-0 motion-reduce:data-ending-style:translate-y-0",
             className,
           )}
           {...props}

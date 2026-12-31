@@ -42,7 +42,7 @@ function groupSessions(sessions: T.ChatSession[]) {
 }
 
 const MENU_WRAP =
-  "pointer-events-none absolute top-0 right-0 bottom-0 flex items-center rounded-r-[9px] pr-1.5 pl-6 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[data-open]]:pointer-events-auto has-[[data-open]]:opacity-100 bg-gradient-to-l to-transparent";
+  "okf-hover-reveal pointer-events-none absolute top-0 right-0 bottom-0 flex items-center rounded-r-[9px] pr-1.5 pl-6 has-[[data-open]]:opacity-100! bg-gradient-to-l to-transparent";
 
 export function QaSessionSidebar(p: {
   sessions: T.ChatSession[];
@@ -126,14 +126,14 @@ export function QaSessionSidebar(p: {
           <div className="flex items-center justify-between gap-2 rounded-[9px] bg-[#EBF2FF]/80 px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-[#1B5FD6]">
               <I.History size={13} className="shrink-0" aria-hidden />
-              <span className="truncate">
+              <span className="truncate tabular-nums">
                 {p.legacySessionCount} 条本地历史会话
               </span>
             </div>
             <Button
               size="xs"
               variant="default"
-              className="h-6 shrink-0 px-2 text-xs"
+              className="h-6 min-w-[58px] shrink-0 justify-center px-2 text-xs"
               disabled={p.importingLegacy}
               onClick={() => void p.onImportLegacy()}
             >
@@ -199,7 +199,8 @@ export function QaSessionSidebar(p: {
                             />
                           )}
                           <span
-                            className={`truncate text-[13px] leading-snug ${active ? "font-medium text-[#0F0F10]" : "font-normal text-[#1F2937]"}`}
+                            title={s.title}
+                            className={`truncate text-[13px] leading-snug font-medium ${active ? "text-[#0F0F10]" : "text-[#374151]"}`}
                           >
                             {s.title}
                           </span>
@@ -211,12 +212,15 @@ export function QaSessionSidebar(p: {
                             />
                           )}
                         </div>
-                        <span className="truncate text-xs leading-tight text-[#647187]">
+                        <span
+                          title={scope}
+                          className="truncate text-xs leading-tight tabular-nums text-[#647187]"
+                        >
                           {scope}
                         </span>
                       </button>
                       <div
-                        className={`${MENU_WRAP} ${active ? "from-[#ECEFF4] via-[#ECEFF4]/95" : "from-[#F1F2F4] via-[#F1F2F4]/95"}`}
+                        className={`${MENU_WRAP} ${active ? "from-[#ECEFF4] via-[#ECEFF4]/95" : "from-[#FAFAFB] via-[#FAFAFB]/95 group-hover:from-[#F1F2F4] group-hover:via-[#F1F2F4]/95"}`}
                       >
                         {menuBtn(
                           [
@@ -239,7 +243,7 @@ export function QaSessionSidebar(p: {
                           "end",
                           <DropdownMenuTrigger
                             aria-label={`会话操作 ${s.title}`}
-                            className="size-6 rounded-md text-[#6B7280] hover:bg-white/80 hover:text-[#0F0F10]"
+                            className="pointer-events-auto size-6 rounded-md text-[#6B7280] hover:bg-white/80 hover:text-[#0F0F10] data-open:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto"
                           >
                             <I.MoreHorizontal size={13} aria-hidden />
                           </DropdownMenuTrigger>,

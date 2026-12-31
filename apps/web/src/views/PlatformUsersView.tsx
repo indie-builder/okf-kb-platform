@@ -161,7 +161,7 @@ export default function PlatformUsersView({
           retry={() => reload((n) => n + 1)}
         />
       ) : loading ? (
-        <PageLoading label="正在加载账号" />
+        <PageLoading variant="table" label="正在加载账号" />
       ) : !data?.users.length ? (
         <PageState title={query ? "没有匹配的账号" : "尚无平台账号"}>
           {query && (
@@ -197,7 +197,10 @@ export default function PlatformUsersView({
                   className="grid grid-cols-[minmax(0,1.3fr)_minmax(110px,0.7fr)_100px_140px_64px] items-center gap-5 px-7 py-4 text-[13px] text-[#45566C] @max-[790px]:grid-cols-[minmax(0,1fr)_auto_auto] @max-[790px]:gap-2 @max-[790px]:px-4"
                 >
                   <div className="min-w-0 @max-[790px]:col-span-2">
-                    <p className="truncate text-sm font-semibold text-[#192A41]">
+                    <p
+                      className="truncate text-sm font-semibold text-[#192A41]"
+                      title={account.name}
+                    >
                       {account.name}
                       {me && "（本人）"}
                     </p>
@@ -208,17 +211,27 @@ export default function PlatformUsersView({
                       {account.email}
                     </p>
                   </div>
-                  <span className={admin ? "font-medium text-[#1B5FD6]" : ""}>
+                  <span
+                    className={
+                      admin
+                        ? "whitespace-nowrap font-medium text-[#1B5FD6]"
+                        : "whitespace-nowrap"
+                    }
+                  >
                     {admin ? "平台管理员" : "普通账号"}
                   </span>
                   <span
-                    className={disabled ? "text-[#B42318]" : "text-[#007A33]"}
+                    className={
+                      disabled
+                        ? "whitespace-nowrap text-[#B42318]"
+                        : "whitespace-nowrap text-[#007A33]"
+                    }
                   >
                     {disabled ? "已停用" : "正常"}
                   </span>
                   <span
                     title={account.lastLoginAt ?? undefined}
-                    className="text-xs text-[#617084] @max-[790px]:col-start-1 @max-[790px]:row-start-3"
+                    className="text-xs tabular-nums text-[#617084] @max-[790px]:col-start-1 @max-[790px]:row-start-3"
                   >
                     <span className="hidden @max-[790px]:inline">
                       最近登录{" "}
@@ -299,7 +312,9 @@ export default function PlatformUsersView({
           >
             <ChevronLeft size={15} />
           </Button>
-          第 {page} / {pager.totalPages} 页
+          <span className="tabular-nums">
+            第 {page} / {pager.totalPages} 页
+          </span>
           <Button
             variant="outline"
             size="icon"

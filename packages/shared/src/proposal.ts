@@ -54,7 +54,9 @@ export const CreateProposalInputSchema = o(
   { claimOps: a(ClaimOperationSchema).optional() },
 );
 export type CreateProposalInput = I<typeof CreateProposalInputSchema>;
-export const ReviewProposalInputSchema = o("note:d1000? force:b?");
+export const ReviewProposalInputSchema = o(
+  "note:d1000? force:b? expectedCandidateCommitSha:t128? expectedUpdatedAt:t64?",
+);
 export type ReviewProposalInput = I<typeof ReviewProposalInputSchema>;
 export const CheckDiffHunkSchema = o("start:pi end:pi");
 export type CheckDiffHunk = I<typeof CheckDiffHunkSchema>;
@@ -103,6 +105,7 @@ export const ScenarioAuditFindingSchema = o(
   {
     kind: ScenarioAuditFindingKindSchema,
     severity: ew("info warning critical"),
+    resourceKind: ew("scenario shared_capability page").optional(),
   },
 );
 export type ScenarioAuditFinding = I<typeof ScenarioAuditFindingSchema>;

@@ -131,6 +131,13 @@ const slugId = (raw: string, fallback: string) => {
   return cleaned || fallback;
 };
 
+const normalizeChainId = (raw: string, fallback: string) => {
+  const trimmed = raw.trim();
+  return trimmed && trimmed.length <= 120
+    ? trimmed
+    : U.trunc(slugId(raw, fallback), 120);
+};
+
 const cleanExcerpt = (raw?: string) =>
   (raw ?? "")
     .replace(/<untrusted-snippet[^>]*>|<\/untrusted-snippet>/gu, " ")
@@ -168,7 +175,7 @@ const normalizeBranch = (
   b: T.ScenarioSynthesisBranch,
 ): T.ScenarioSynthesisBranch => ({
   condition: U.trunc(b.condition.trim(), 500),
-  targetChainId: U.trunc(slugId(b.targetChainId, b.targetChainId), 120),
+  targetChainId: normalizeChainId(b.targetChainId, b.targetChainId.trim()),
   ...U.def({
     rationale: b.rationale?.trim()
       ? U.trunc(b.rationale.trim(), 500)
@@ -200,7 +207,10 @@ const normalizeChain = (
   c: T.ScenarioSynthesisChain,
   idx: number,
 ): T.ScenarioSynthesisChain => {
-  const id = U.trunc(slugId(c.id, `chain-${idx + 1}`), 120);
+  const id = normalizeChainId(c.id, `chain-${idx + 1}`);
+  const branches = c.branches
+    ?.map(normalizeBranch)
+    .filter((b) => b.condition && b.targetChainId);
   return {
     id,
     name: U.trunc(c.name.trim(), 200),
@@ -217,9 +227,7 @@ const normalizeChain = (
             ),
           ]
         : undefined,
-      branches: c.branches?.length
-        ? c.branches.map(normalizeBranch)
-        : undefined,
+      branches: branches?.length ? branches : undefined,
     }),
     steps: c.steps.map((s) =>
       normalizeStep({ ...s, chainId: s.chainId ?? id }),
@@ -713,22 +721,60 @@ function buildDeterministicSynthesis(opts: T.SynthesizeScenarioOptions): Omit<
       ex.chains.flatMap((c) => c.steps.map((s) => U.normPath(s.page))),
     );
     const extraSteps = baseSteps.filter((s) => !coveredPages.has(s.page));
-    chains = ex.chains.map((chain, idx) => ({
-      ...chain,
-      controlIds: chain.controlIds?.length
-        ? chain.controlIds
-        : idx === 0 && controlIds.length
-          ? controlIds
-          : undefined,
-      steps: [
-        ...chain.steps.map((s) =>
-          normalizeStep({ ...s, chainId: s.chainId ?? chain.id }),
-        ),
-        ...(idx === 0
-          ? extraSteps.map((s) => ({ ...s, chainId: chain.id }))
-          : []),
-      ],
-    }));
+    const primaryIdx = ex.chains.findIndex((c) => c.steps.length > 0);
+    chains = ex.chains.map((chain, idx) => {
+      const id = normalizeChainId(chain.id, `chain-${idx + 1}`);
+      return {
+        ...chain,
+        id,
+        controlIds: chain.controlIds?.length
+          ? chain.controlIds
+          : idx === primaryIdx && controlIds.length
+            ? controlIds
+            : undefined,
+        steps:
+          chain.steps.length === 0
+            ? []
+            : [
+                ...chain.steps.map((s) =>
+                  normalizeStep({ ...s, chainId: s.chainId ?? id }),
+                ),
+                ...(idx === primaryIdx
+                  ? extraSteps.map((s) => ({ ...s, chainId: id }))
+                  : []),
+              ],
+      };
+    });
+    if (primaryIdx === -1 && extraSteps.length > 0) {
+      const existingIds = new Set(
+        chains.flatMap((c) => [c.id, c.id.toLowerCase()]),
+      );
+      const primaryReg =
+        registrations.find((r) => r.kind !== "cron") ?? registrations[0];
+      const baseId = slugId(primaryReg?.kind ?? "main-sync", "main-sync");
+      let syncId = baseId;
+      for (let n = 2; existingIds.has(syncId); n += 1) {
+        syncId = U.trunc(`${baseId}-${n}`, 120);
+      }
+      const primaryEntry =
+        primaryReg?.target ??
+        callChains[0]?.from ??
+        extraSteps[0]?.symbol ??
+        title;
+      chains.push({
+        id: syncId,
+        name: primaryReg ? `主链路 (${primaryReg.target})` : "主同步链路",
+        entry: primaryEntry,
+        kind: "sync",
+        ...U.def({
+          condition: opts.environment
+            ? `默认入口（环境：${opts.environment}）`
+            : "业务主入口触发",
+          controlIds: controlIds.length ? controlIds : undefined,
+        }),
+        steps: extraSteps.map((s) => ({ ...s, chainId: syncId })),
+      });
+    }
   } else {
     chains = [];
     const asyncSteps = baseSteps.filter(
@@ -872,10 +918,13 @@ function buildDeterministicSynthesis(opts: T.SynthesizeScenarioOptions): Omit<
     for (const s of chain.steps)
       if (!pageToChain.has(s.page)) pageToChain.set(s.page, chain.id);
 
+  const primaryChainId =
+    chains.find((c) => c.steps.length > 0)?.id ?? chains[0]?.id;
+
   const steps = baseSteps.map((s) =>
     normalizeStep({
       ...s,
-      chainId: s.chainId ?? pageToChain.get(s.page) ?? chains[0]?.id,
+      chainId: s.chainId ?? pageToChain.get(s.page) ?? primaryChainId,
     }),
   );
 
@@ -906,7 +955,7 @@ function buildDeterministicSynthesis(opts: T.SynthesizeScenarioOptions): Omit<
       statement: stmt,
       resource: res,
       ...U.def({
-        chainId: pageToChain.get(U.normPath(c.page)) ?? chains[0]?.id,
+        chainId: pageToChain.get(U.normPath(c.page)) ?? primaryChainId,
         controlIds:
           c.kind === "config" && controlIds.length ? controlIds : undefined,
         revision: c.revision,
@@ -924,7 +973,7 @@ function buildDeterministicSynthesis(opts: T.SynthesizeScenarioOptions): Omit<
       resource: ctrl.resource,
       controlIds: [ctrl.id],
       ...U.def({
-        chainId: chains[0]?.id,
+        chainId: primaryChainId,
         environment: opts.environment ?? ctrl.environments[0],
       }),
     });
@@ -1267,7 +1316,15 @@ export async function synthesizeScenarioWithAgent(
     );
 
   const sub = submitted as T.ScenarioSynthesisSubmission;
-  const chains = sub.chains?.length ? sub.chains : baseline.chains;
+  const existingEmptyIds = new Set(
+    (opts.existingScenario?.chains ?? [])
+      .filter((c) => c.steps.length === 0)
+      .map((c) => c.id.trim())
+      .filter(Boolean),
+  );
+  const chains = (sub.chains?.length ? sub.chains : baseline.chains).map((c) =>
+    existingEmptyIds.has(c.id) ? { ...c, steps: [] } : c,
+  );
   const steps = sub.steps?.length
     ? sub.steps
     : chains.flatMap((c) => c.steps).length

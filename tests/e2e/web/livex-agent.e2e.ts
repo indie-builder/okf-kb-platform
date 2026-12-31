@@ -435,26 +435,33 @@ describe(
         );
 
         await agent.act(
-          "Click the '编辑场景' button to open the Scenario Editor dialog and make sure the structured sections for chains ('链路与分支'), runtime controls ('运行时开关与环境控制'), claim bindings ('逐断言依据绑定'), and cross-KB shared dependencies ('跨场景与跨库共享能力') are visible.",
+          "Click the '编辑场景' button to open the focused full-page Scenario Editor workbench (/scenarios?page=...&edit=1) and make sure the heading '编辑业务场景' and the structured sections for chains ('链路与分支'), runtime controls ('运行时开关与环境控制'), claim bindings ('逐断言依据绑定'), and cross-KB shared dependencies ('跨场景与跨库共享能力') are visible.",
         );
 
-        const editorDialog = screen.getByRole("dialog");
-        await expect(editorDialog).toBeVisible();
+        await expect(browser).toHaveURL(
+          new RegExp(
+            `/projects/${wsId}/kbs/${kbA}/scenarios\\?(?:[^#]*&)?page=[^&]+&edit=1(?:&|$)`,
+          ),
+        );
         await expect(
-          editorDialog.getByRole("button", { name: /链路与分支/ }),
+          screen.getByRole("heading", { name: "编辑业务场景" }),
+        ).toBeVisible();
+        await expect(screen.getByRole("dialog")).toBeHidden();
+        await expect(
+          screen.getByRole("button", { name: /链路与分支/ }),
         ).toBeVisible();
         await expect(
-          editorDialog.getByRole("button", { name: /运行时开关与环境控制/ }),
+          screen.getByRole("button", { name: /运行时开关与环境控制/ }),
         ).toBeVisible();
         await expect(
-          editorDialog.getByRole("button", { name: /逐断言依据绑定/ }),
+          screen.getByRole("button", { name: /逐断言依据绑定/ }),
         ).toBeVisible();
         await expect(
-          editorDialog.getByRole("button", { name: /跨场景与跨库共享能力/ }),
+          screen.getByRole("button", { name: /跨场景与跨库共享能力/ }),
         ).toBeVisible();
 
         await agent.assert(
-          "The Scenario Editor dialog is open with pre-populated structured sections for chains, runtime controls, claim bindings, and cross-KB shared capability dependencies, and has no error messages.",
+          "The focused full-page Scenario Editor workbench ('编辑业务场景') is open (not a modal dialog) with pre-populated structured sections for chains, runtime controls, claim bindings, and cross-KB shared capability dependencies, and has no error messages.",
           { explore: true },
         );
 
@@ -674,6 +681,11 @@ describe(
         await expect(
           screen.getByRole("checkbox", { name: "工作区跨库图谱" }),
         ).toBeChecked();
+        await expect(browser).toHaveURL(
+          new RegExp(
+            `/projects/${wsId}/kbs/${kbA}/graph\\?(?:[^#]*&)?mode=business(?:&[^#]*)?&scope=workspace`,
+          ),
+        );
         await expect(screen.getByText("正向 / 反向影响检视")).toBeVisible();
         await expect(screen.getByText("未能加载业务知识图谱")).toBeHidden();
 
@@ -889,25 +901,26 @@ describe(
         ).toBeVisible();
 
         await agent.act(
-          "Click the '全量自查' button in the top header to open the audit dialog, then click '执行全量自查' and wait for the audit findings to finish rendering.",
+          "Click the '全量自查' button in the top header to navigate to the Audits workbench (/audits), then click '执行全量自查' and wait for the audit findings to finish rendering.",
         );
 
-        const auditDialog = screen.getByRole("dialog");
-        await expect(auditDialog).toBeVisible();
+        await expect(browser).toHaveURL(
+          new RegExp(`/projects/${wsId}/kbs/${kbA}/audits`),
+        );
         await expect(
-          auditDialog.getByText("标识: onShadowLedgerRefund"),
+          screen.getByRole("heading", { name: "自查与漂移" }),
         ).toBeVisible();
         await expect(
-          auditDialog.getByText("开关: gray_refund_v2"),
+          screen.getByText("标识: onShadowLedgerRefund"),
         ).toBeVisible();
+        await expect(screen.getByText("开关: gray_refund_v2")).toBeVisible();
+        await expect(screen.getByText("未登记消费方").first()).toBeVisible();
+        await expect(screen.getByText("配置/开关变更").first()).toBeVisible();
 
         await agent.assert(
-          "The full self-audit dialog clearly shows findings including an unregistered consumer ('未登记消费方' / 'onShadowLedgerRefund') and a config control change ('配置/开关变更' / 'gray_refund_v2'), plus a generated candidate proposal badge.",
+          "The Audits workbench ('自查与漂移') clearly shows findings including an unregistered consumer ('未登记消费方' / 'onShadowLedgerRefund') and a config control change ('配置/开关变更' / 'gray_refund_v2'), plus a generated candidate proposal with a '复核提案' button.",
           { explore: true },
         );
-
-        await agent.act("Close the '全量自查与漂移审计' dialog.");
-        await expect(auditDialog).toBeHidden();
 
         await api.put(`/api/v1/kbs/${kbA}/pages/content`, {
           path: "docs/main-advance-note.md",
@@ -915,22 +928,47 @@ describe(
             "---\ntype: Guide\ntitle: 主干推进记录\nstatus: stable\n---\n\n# 主干推进记录\n\n推进主分支 HEAD 以验证候选分支变基复核。\n",
         });
 
-        await browser.reload();
-        await expect(
-          screen.getByRole("heading", { name: "退款回调处理" }),
-        ).toBeVisible();
+        await agent.act(
+          "Click the '复核提案' button on the audit finding to jump directly to /review?proposalId=..., and verify the candidate-branch proposal detail is opened.",
+        );
+
+        await expect(browser).toHaveURL(
+          new RegExp(`/projects/${wsId}/kbs/${kbA}/review\\?proposalId=[^&]+`),
+        );
         await expect(screen.getByText("候选分支隔离提案")).toBeVisible();
 
         await agent.act(
-          "On the '退款回调处理' scenario page, click the '变基复核' button for the pending candidate-branch proposal and wait for the rebase result banner to appear.",
+          "In the /review workbench, click the '变基复核' button for the candidate-branch proposal and wait for the rebase result to appear.",
         );
 
         await expect(screen.getByText(/变基成功/)).toBeVisible();
         await expect(screen.getByText(/已复核/)).toBeVisible();
 
         await agent.assert(
-          "The candidate-branch proposal banner confirms the rebase succeeded ('变基成功') and shows the re-verified badge ('已复核') with no conflicts or error alerts.",
+          "In the /review workbench, the candidate-branch proposal confirms the rebase succeeded ('变基成功') and shows the re-verified status ('已复核') with no conflicts or error alerts.",
         );
+
+        const approveBtn = screen.getByRole("button", { name: "批准合入" });
+        await expect(approveBtn).toBeVisible();
+        await expect(approveBtn).toHaveAttribute(
+          "data-agent-confirm",
+          /批准并合入/,
+        );
+        await approveBtn.click();
+
+        await expect(screen.getByText(/已合入/).first()).toBeVisible();
+        const returnToScenarioBtn = screen
+          .getByRole("button", { name: "回到场景" })
+          .first();
+        await expect(returnToScenarioBtn).toBeVisible();
+        await returnToScenarioBtn.click();
+
+        await expect(browser).toHaveURL(
+          new RegExp(`/projects/${wsId}/kbs/${kbA}/scenarios`),
+        );
+        await expect(
+          screen.getByRole("heading", { name: "退款回调处理" }),
+        ).toBeVisible();
 
         const errors = await browser.evaluate(readRuntimeErrors);
         expect(errors).toEqual([]);
@@ -1136,47 +1174,50 @@ describe(
         ).toBeVisible();
 
         await agent.act(
-          "Click the '任务评测' button in the header to open the evaluation dialog, switch to the '历史记录' tab, and click 'LiveX 四层路由基线评测' to view the 4-level routing evaluation matrix.",
+          "Click the '任务评测' button in the header to navigate to the full-page Evals workbench (/evals), ensure the '历史记录' sub-tab is active under '四层路由评测', and click 'LiveX 四层路由基线评测' to view the 4-level routing evaluation matrix.",
         );
 
-        const evalDialog = screen.getByRole("dialog");
-        await expect(evalDialog).toBeVisible();
-        await expect(evalDialog.getByText("四层路由评分矩阵")).toBeVisible();
+        await expect(browser).toHaveURL(
+          new RegExp(`/projects/${wsId}/kbs/${kbId}/evals`),
+        );
         await expect(
-          evalDialog.getByRole("cell", { name: "业务域" }),
+          screen.getByRole("heading", { name: "评测与基准" }),
         ).toBeVisible();
+        await expect(screen.getByText("四层路由评分矩阵")).toBeVisible();
         await expect(
-          evalDialog.getByRole("cell", { name: "场景" }),
+          screen.getByRole("cell", { name: "业务域" }),
         ).toBeVisible();
+        await expect(screen.getByRole("cell", { name: "场景" })).toBeVisible();
+        await expect(screen.getByRole("cell", { name: "仓库" })).toBeVisible();
         await expect(
-          evalDialog.getByRole("cell", { name: "仓库" }),
-        ).toBeVisible();
-        await expect(
-          evalDialog.getByRole("cell", { name: "核心链路" }),
+          screen.getByRole("cell", { name: "核心链路" }),
         ).toBeVisible();
 
         await agent.assert(
-          "The evaluation dialog displays the 4-level routing matrix ('四层路由评分矩阵') showing precision, recall, and F1 for 业务域, 场景, 仓库, and 核心链路.",
+          "The full-page Evals workbench ('评测与基准') displays the 4-level routing matrix ('四层路由评分矩阵') showing precision, recall, and F1 for 业务域, 场景, 仓库, and 核心链路.",
           { explore: true },
         );
 
         await agent.act(
-          "Switch to the '交付基准对照' tab, open '基准历史', click 'LiveX 三组交付对照基准', and expand the '跨境换汇退款汇率锁定' (task-uncovered-missing-kb) task so its 7-stage execution trace and missing_knowledge divergence are visible.",
+          "Switch to the '交付基准对照' tab, ensure '基准历史与详情' is active, click 'LiveX 三组交付对照基准' in the benchmark history list, and select the '跨境换汇退款汇率锁定' (task-uncovered-missing-kb) task (or click its '检查轨迹' button) so its 7-stage execution trace and missing_knowledge divergence are visible.",
         );
 
+        await expect(browser).toHaveURL(
+          new RegExp(
+            `/projects/${wsId}/kbs/${kbId}/evals\\?(?:[^#]*&)?tab=benchmark`,
+          ),
+        );
         await expect(
-          evalDialog.getByText("数据集 · ds-livex-2026.1"),
+          screen.getByText("数据集 · ds-livex-2026.1"),
         ).toBeVisible();
+        await expect(screen.getByText("被测系统 · sut-1.0.0")).toBeVisible();
+        await expect(screen.getByText("测评器 · eval-1.0.0")).toBeVisible();
         await expect(
-          evalDialog.getByText("被测系统 · sut-1.0.0"),
-        ).toBeVisible();
-        await expect(evalDialog.getByText("测评器 · eval-1.0.0")).toBeVisible();
-        await expect(
-          evalDialog.getByText("missing_knowledge").first(),
+          screen.getByText("missing_knowledge").first(),
         ).toBeVisible();
 
         await agent.assert(
-          "The 3-arm benchmark comparison view displays version tags (ds-livex-2026.1, sut-1.0.0, eval-1.0.0), the 3-arm table (无知识库, RAG, 场景知识库), the expanded 7-stage execution trace (understand/route/retrieve/verify/plan/code/test), and the missing_knowledge ('缺资料') root-cause pill.",
+          "The 3-arm benchmark comparison view displays version tags (ds-livex-2026.1, sut-1.0.0, eval-1.0.0), the 3-arm table (无知识库, RAG, 场景知识库), the 7-stage execution trace inspector (understand/route/retrieve/verify/plan/code/test), and the missing_knowledge ('缺资料') root-cause pill.",
           { explore: true },
         );
 
@@ -1184,9 +1225,9 @@ describe(
           "Click the '复跑受影响任务' button, check the '缺资料' (missing_knowledge) root-cause filter checkbox, and click '确认复跑受影响任务', then wait until the rerun result ('复跑记录') finishes loading.",
         );
 
-        await expect(evalDialog.getByText("复跑记录")).toBeVisible();
-        await expect(evalDialog.getByText("父运行关联")).toBeVisible();
-        await expect(evalDialog.getByText("本次复跑").first()).toBeVisible();
+        await expect(screen.getByText("复跑记录")).toBeVisible();
+        await expect(screen.getByText("父运行关联")).toBeVisible();
+        await expect(screen.getByText("本次复跑").first()).toBeVisible();
 
         await agent.assert(
           "The targeted benchmark rerun completed cleanly in the UI, displaying the new rerun record ('复跑记录') linked to its parent run ('父运行关联') with updated scores and no error alerts.",

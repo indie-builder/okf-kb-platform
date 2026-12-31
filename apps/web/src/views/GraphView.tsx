@@ -1,19 +1,26 @@
 import {
   AlertCircle,
   ArrowDownLeft,
+  ArrowLeft,
   ArrowUpRight,
   BookOpen,
+  Check,
+  ChevronDown,
+  Copy,
   Crosshair,
   GitFork,
   Layers,
+  List,
   Maximize2,
   Moon,
   Network,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
+  Route,
   Search,
   Shuffle,
+  SlidersHorizontal,
   Sun,
   X,
   ZoomIn,
@@ -32,18 +39,34 @@ import { MarkdownPreview } from "@/components/MarkdownPreview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import * as R from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import * as Sh from "@/components/ui/sheet";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control";
 import * as Sel from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import * as Tip from "@/components/ui/tooltip";
-import { cn } from "@/lib/utils";
+import { cn, middleTruncate } from "@/lib/utils";
 import {
   BUSINESS_EDGE_TYPES,
   BUSINESS_NODE_KINDS,
-  GRAPH_DIRECTIONS,
+  IMPACT_TARGET_KINDS,
 } from "@okf-kb/shared";
 import type {
   ApiConfig,
@@ -54,19 +77,54 @@ import type {
   BusinessNodeKind,
   GraphDirection,
   ImpactAnalysisResponse,
+  ImpactedConsumer,
+  ImpactTargetKind,
   KnowledgeBase,
   WikiGraph,
   WikiNode,
 } from "@/types";
 import * as md from "@/utils/markdown";
 
+interface GraphRouteExtras {
+  root?: string;
+  depth?: number;
+  target?: string;
+  targetKind?: string;
+  direction?: "reverse" | "forward" | "both";
+  impactDepth?: number;
+}
+
 interface GraphViewProps {
   config: ApiConfig;
   kb: KnowledgeBase;
-  onOpenInWiki: (pagePath: string, section?: string) => void;
+  initialMode?: "links" | "business";
+  initialScope?: "kb" | "workspace";
+  initialRoot?: string;
+  initialDepth?: number;
+  initialTarget?: string;
+  initialTargetKind?: string;
+  initialDirection?: "reverse" | "forward" | "both";
+  initialImpactDepth?: number;
+  onSyncGraphRoute?: (
+    mode: "links" | "business",
+    scope: "kb" | "workspace",
+    extras?: GraphRouteExtras,
+  ) => void;
+  onOpenInWiki?: (pagePath: string, section?: string) => void;
+  onOpenWikiPage?: (pagePath: string, section?: string) => void;
+  onOpenScenarioPage?: (pagePath: string) => void;
+  onOpenExternalWikiPage?: (
+    kbId: string,
+    pagePath: string,
+    section?: string,
+  ) => void;
+  onOpenExternalScenario?: (kbId: string, pagePath?: string) => void;
+  onNotify?: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
 type GraphMode = "wiki" | "business";
+type BizPanelMode = "impact" | "list" | null;
+type MobilePane = "list" | "impact" | "canvas";
 type EpistemicRelation =
   | "supersedes"
   | "contradicts"
@@ -75,6 +133,14 @@ type EpistemicRelation =
   | "complements"
   | "links_to";
 type RelationFilter = "all" | "supersedes" | "contradicts" | "reinforce";
+
+type ActiveImpactQuery = {
+  target: string;
+  targetKind: ImpactTargetKind;
+  direction: GraphDirection;
+  maxDepth: 1 | 2 | 3 | 4;
+  nonce: number;
+};
 
 type SimNode = {
   id: string;
@@ -155,11 +221,62 @@ const BIZ_EDGE_META: Record<
   uses_shared_capability: { label: "使用共享能力", color: "#0D9488" },
   gated_by: { label: "开关管控", color: "#E11D48", dashed: true },
 };
+const IMPACT_DIRECTIONS: ReadonlyArray<GraphDirection> = [
+  "reverse",
+  "forward",
+  "both",
+];
 const DIRECTION_LABEL: Record<GraphDirection, string> = {
-  reverse: "反向追溯",
+  reverse: "反向影响",
   forward: "正向影响",
   both: "双向",
 };
+const TARGET_KIND_LABEL: Record<ImpactTargetKind, string> = {
+  auto: "自动识别",
+  file: "代码文件",
+  symbol: "代码符号",
+  event: "消息事件",
+  config_flag: "配置/开关",
+  scenario: "业务场景",
+  shared_capability: "共享能力",
+};
+const IMPACT_TARGET_KIND_SET = new Set<string>(IMPACT_TARGET_KINDS);
+const TARGET_KIND_ITEMS = IMPACT_TARGET_KINDS.map((kind) => ({
+  value: kind,
+  label: TARGET_KIND_LABEL[kind],
+}));
+const IMPACT_DEPTH_ITEMS = [
+  { value: "1", label: "1 跳" },
+  { value: "2", label: "2 跳" },
+  { value: "3", label: "3 跳" },
+  { value: "4", label: "4 跳" },
+];
+const BIZ_STATE_LABEL: Record<string, string> = {
+  ready: "已就绪",
+  review: "待复核",
+  draft: "草稿",
+  deprecated: "已废弃",
+  historical: "已归档",
+};
+const DOC_BACKED_BIZ_KINDS = new Set<BusinessNodeKind>([
+  "domain",
+  "shared_capability",
+  "page",
+]);
+const canOpenBizNode = (node: BusinessGraphNode) =>
+  node.kind === "scenario"
+    ? Boolean(node.path || node.kbId)
+    : Boolean(
+        node.path &&
+        (DOC_BACKED_BIZ_KINDS.has(node.kind) || /\.md$/i.test(node.path)),
+      );
+const canOpenConsumer = (item: ImpactedConsumer) =>
+  item.kind === "scenario"
+    ? Boolean(item.path)
+    : Boolean(
+        item.path &&
+        (DOC_BACKED_BIZ_KINDS.has(item.kind) || /\.md$/i.test(item.path)),
+      );
 const PALETTE = [
   "#3B82F6",
   "#0D9488",
@@ -195,16 +312,26 @@ const S = {
   cBtnD: "size-7 rounded-lg text-white/80 hover:bg-[#262626] hover:text-white",
   cBtnL:
     "size-7 rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
-  idleD: "text-white/75 hover:bg-white/10 hover:text-white",
-  idleL: "text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#0F0F10]",
-  relAct:
-    "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-xs transition-colors bg-white font-medium text-[#0F0F10] shadow-[0_1px_2px_rgba(15,23,42,0.06)]",
-  relIdle:
-    "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-xs transition-colors text-[#64748B] hover:text-[#0F0F10]",
 };
 
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, v));
+const normalizeBizDepth = (v?: number): 1 | 2 | 3 => {
+  if (v === 1 || v === 2 || v === 3) return v;
+  if (typeof v === "number" && Number.isFinite(v))
+    return clamp(Math.round(v), 1, 3) as 1 | 2 | 3;
+  return 2;
+};
+const normalizeImpactDepth = (v?: number): 1 | 2 | 3 | 4 => {
+  if (v === 1 || v === 2 || v === 3 || v === 4) return v;
+  if (typeof v === "number" && Number.isFinite(v))
+    return clamp(Math.round(v), 1, 4) as 1 | 2 | 3 | 4;
+  return 3;
+};
+const normalizeTargetKind = (v?: string): ImpactTargetKind =>
+  v && IMPACT_TARGET_KIND_SET.has(v) ? (v as ImpactTargetKind) : "auto";
+const normalizeDirection = (v?: string): GraphDirection =>
+  v === "forward" || v === "both" || v === "reverse" ? v : "reverse";
 const tint = (color: string, a: number) => ({
   backgroundColor: md.hexToRgba(color, a),
   color,
@@ -733,29 +860,119 @@ function TipBtn({
 }
 
 export function GraphView(p: GraphViewProps) {
-  const { config, kb, onOpenInWiki } = p;
+  const {
+    config,
+    kb,
+    initialMode,
+    initialScope,
+    initialRoot,
+    initialDepth,
+    initialTarget,
+    initialTargetKind,
+    initialDirection,
+    initialImpactDepth,
+    onSyncGraphRoute,
+    onOpenInWiki,
+    onOpenWikiPage,
+    onOpenScenarioPage,
+    onOpenExternalWikiPage,
+    onOpenExternalScenario,
+    onNotify,
+  } = p;
+
+  const openWikiPage = (pagePath: string, section?: string) => {
+    const fn = onOpenWikiPage ?? onOpenInWiki;
+    if (fn) fn(pagePath, section);
+  };
+  const openCurrentScenario = (pagePath: string) => {
+    if (onOpenScenarioPage) onOpenScenarioPage(pagePath);
+    else if (onOpenExternalScenario) onOpenExternalScenario(kb.id, pagePath);
+    else openWikiPage(pagePath);
+  };
+  const openExternalWiki = (
+    targetKbId: string,
+    pagePath: string,
+    section?: string,
+  ) => {
+    if (onOpenExternalWikiPage)
+      onOpenExternalWikiPage(targetKbId, pagePath, section);
+    else onNotify?.(`无法跳转至跨库文档 ${targetKbId}/${pagePath}`, "info");
+  };
+  const openExternalScenario = (targetKbId: string, pagePath?: string) => {
+    if (onOpenExternalScenario) onOpenExternalScenario(targetKbId, pagePath);
+    else if (pagePath && onOpenExternalWikiPage)
+      onOpenExternalWikiPage(targetKbId, pagePath);
+    else
+      onNotify?.(
+        `无法跳转至跨库场景 ${targetKbId}${pagePath ? `/${pagePath}` : ""}`,
+        "info",
+      );
+  };
+  const openBizTarget = (node: BusinessGraphNode) => {
+    if (!canOpenBizNode(node)) return;
+    const targetKbId = node.kbId;
+    const isCrossKb = Boolean(targetKbId && targetKbId !== kb.id);
+    if (isCrossKb && targetKbId) {
+      if (node.kind === "scenario") openExternalScenario(targetKbId, node.path);
+      else if (node.path) openExternalWiki(targetKbId, node.path);
+      return;
+    }
+    if (node.kind === "scenario" && node.path) {
+      openCurrentScenario(node.path);
+      return;
+    }
+    if (node.path) openWikiPage(node.path);
+  };
+
+  const initialTrimmedTarget = initialTarget?.trim() ?? "";
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined"
-      ? window.matchMedia("(min-width: 1080px)").matches
+      ? window.matchMedia("(min-width: 861px)").matches
       : true,
   );
-  const [mode, setMode] = useState<GraphMode>("wiki");
+  const [mode, setMode] = useState<GraphMode>(() =>
+    initialMode === "business" || Boolean(initialTrimmedTarget)
+      ? "business"
+      : "wiki",
+  );
   const [graph, setGraph] = useState<WikiGraph | null>(null);
   const [bizGraph, setBizGraph] = useState<BusinessGraphResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState("");
   const [hovered, setHovered] = useState<SimNode | null>(null);
-  const [bizOpts, setBizOpts] = useState({
-    includeWorkspace: false,
-    depth: 2 as 1 | 2 | 3,
-    rootId: null as string | null,
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [copiedRepoKey, setCopiedRepoKey] = useState<string | null>(null);
+  const [bizPanel, setBizPanel] = useState<BizPanelMode>(() =>
+    initialTrimmedTarget ? "impact" : null,
+  );
+  const [mobilePane, setMobilePane] = useState<MobilePane>(() =>
+    initialTrimmedTarget ? "impact" : "list",
+  );
+  const [bizOpts, setBizOpts] = useState(() => ({
+    includeWorkspace: initialScope === "workspace",
+    depth: normalizeBizDepth(initialDepth),
+    rootId: initialRoot?.trim() || null,
     edgeTypes: [] as BusinessEdgeType[],
-    nodeKind: ALL_TYPES as string,
-  });
-  const [impactCfg, setImpactCfg] = useState({
-    direction: "reverse" as GraphDirection,
-    maxDepth: 3 as 1 | 2 | 3 | 4,
-  });
+    nodeKinds: [] as BusinessNodeKind[],
+  }));
+  const [impactDraft, setImpactDraft] = useState(() => ({
+    target: initialTrimmedTarget,
+    targetKind: normalizeTargetKind(initialTargetKind),
+    direction: normalizeDirection(initialDirection),
+    maxDepth: normalizeImpactDepth(initialImpactDepth),
+  }));
+  const [activeImpact, setActiveImpact] = useState<ActiveImpactQuery | null>(
+    () =>
+      initialTrimmedTarget
+        ? {
+            target: initialTrimmedTarget,
+            targetKind: normalizeTargetKind(initialTargetKind),
+            direction: normalizeDirection(initialDirection),
+            maxDepth: normalizeImpactDepth(initialImpactDepth),
+            nonce: 1,
+          }
+        : null,
+  );
   const [impactState, setImpactState] = useState<{
     loading: boolean;
     error: string;
@@ -769,7 +986,6 @@ export function GraphView(p: GraphViewProps) {
     dark: false,
     selectedId: null as string | null,
     hubOpen: false,
-    mobileOpen: false,
     orphansOpen: false,
   });
   const patch = useCallback(
@@ -782,10 +998,109 @@ export function GraphView(p: GraphViewProps) {
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const zoomRef = useRef<HTMLSpanElement | null>(null);
   const simRef = useRef(createSim());
+  const needsFitRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const wikiReqSeqRef = useRef(0);
+  const bizReqSeqRef = useRef(0);
+  const impactReqSeqRef = useRef(0);
+  const modeRef = useRef<GraphMode>(mode);
+  modeRef.current = mode;
+  const activeImpactRef = useRef<ActiveImpactQuery | null>(activeImpact);
+  activeImpactRef.current = activeImpact;
+  const filterOpenRef = useRef(filterOpen);
+  filterOpenRef.current = filterOpen;
 
   simRef.current.dark = ui.dark;
   simRef.current.selectedId = ui.selectedId;
   simRef.current.relFilter = mode === "wiki" ? ui.rel : "all";
+
+  const copyRepoText = useCallback(
+    (key: string, text: string) => {
+      if (!text || !navigator?.clipboard?.writeText) return;
+      void navigator.clipboard.writeText(text).then(
+        () => {
+          setCopiedRepoKey(key);
+          if (copyTimerRef.current !== null)
+            window.clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = window.setTimeout(() => {
+            setCopiedRepoKey((cur) => (cur === key ? null : cur));
+          }, 1800);
+        },
+        () => onNotify?.("复制失败，请允许浏览器访问剪贴板", "error"),
+      );
+    },
+    [onNotify],
+  );
+
+  const syncRoute = useCallback(
+    (overrides?: {
+      mode?: GraphMode;
+      includeWorkspace?: boolean;
+      rootId?: string | null;
+      depth?: 1 | 2 | 3;
+      target?: string;
+      targetKind?: ImpactTargetKind;
+      direction?: GraphDirection;
+      impactDepth?: 1 | 2 | 3 | 4;
+    }) => {
+      const nextMode = overrides?.mode ?? mode;
+      const nextWorkspace =
+        overrides?.includeWorkspace ?? bizOpts.includeWorkspace;
+      const nextRoot =
+        overrides && "rootId" in overrides ? overrides.rootId : bizOpts.rootId;
+      const nextDepth = overrides?.depth ?? bizOpts.depth;
+      const nextTarget =
+        overrides && "target" in overrides
+          ? overrides.target
+          : (activeImpact?.target ?? "");
+      const nextTargetKind =
+        overrides?.targetKind ??
+        activeImpact?.targetKind ??
+        impactDraft.targetKind;
+      const nextDirection =
+        overrides?.direction ??
+        activeImpact?.direction ??
+        impactDraft.direction;
+      const nextImpactDepth =
+        overrides?.impactDepth ??
+        activeImpact?.maxDepth ??
+        impactDraft.maxDepth;
+
+      const urlMode = nextMode === "business" ? "business" : "links";
+      const urlScope = nextWorkspace ? "workspace" : "kb";
+      if (nextMode !== "business") {
+        onSyncGraphRoute?.(urlMode, urlScope, {});
+        return;
+      }
+      const cleanTarget = nextTarget?.trim() || undefined;
+      const extras: GraphRouteExtras = {
+        ...(nextRoot ? { root: nextRoot } : {}),
+        ...(nextDepth !== 2 ? { depth: nextDepth } : {}),
+        ...(cleanTarget
+          ? {
+              target: cleanTarget,
+              targetKind: nextTargetKind,
+              direction: nextDirection,
+              impactDepth: nextImpactDepth,
+            }
+          : nextImpactDepth !== 3
+            ? { impactDepth: nextImpactDepth }
+            : {}),
+      };
+      onSyncGraphRoute?.(urlMode, urlScope, extras);
+    },
+    [
+      mode,
+      bizOpts.includeWorkspace,
+      bizOpts.rootId,
+      bizOpts.depth,
+      activeImpact,
+      impactDraft.targetKind,
+      impactDraft.direction,
+      impactDraft.maxDepth,
+      onSyncGraphRoute,
+    ],
+  );
 
   const draw = useCallback(() => {
     const s = simRef.current;
@@ -808,49 +1123,62 @@ export function GraphView(p: GraphViewProps) {
     s.rafId = window.requestAnimationFrame(tick);
   }, []);
 
-  const loadWikiGraph = useCallback(async () => {
+  const loadWikiGraph = useCallback(() => {
+    const reqSeq = ++wikiReqSeqRef.current;
+    bizReqSeqRef.current += 1;
+    impactReqSeqRef.current += 1;
     setLoading(true);
     setFailure("");
-    try {
-      const data = await getGraph(config, kb.id);
-      setGraph(data);
-      setUi((s) => ({
-        ...s,
-        selectedId:
-          s.selectedId && data.nodes.some((n) => n.id === s.selectedId)
-            ? s.selectedId
-            : null,
-      }));
-    } catch (e) {
-      setFailure(e instanceof Error ? e.message : "请检查连接后重试。");
-    } finally {
-      setLoading(false);
-    }
+    void getGraph(config, kb.id).then(
+      (data) => {
+        if (reqSeq !== wikiReqSeqRef.current) return;
+        setGraph(data);
+        setUi((s) => ({
+          ...s,
+          selectedId:
+            s.selectedId && data.nodes.some((n) => n.id === s.selectedId)
+              ? s.selectedId
+              : null,
+        }));
+        setLoading(false);
+      },
+      (e: unknown) => {
+        if (reqSeq !== wikiReqSeqRef.current) return;
+        setFailure(e instanceof Error ? e.message : "请检查连接后重试。");
+        setLoading(false);
+      },
+    );
   }, [config, kb.id]);
 
-  const loadBizGraph = useCallback(async () => {
+  const loadBizGraph = useCallback(() => {
+    const reqSeq = ++bizReqSeqRef.current;
+    wikiReqSeqRef.current += 1;
     setLoading(true);
     setFailure("");
-    try {
-      const data = await getBusinessGraph(config, kb.id, {
-        includeWorkspace: bizOpts.includeWorkspace,
-        depth: bizOpts.depth,
-        ...(bizOpts.rootId ? { rootId: bizOpts.rootId } : {}),
-        ...(bizOpts.edgeTypes.length ? { edgeTypes: bizOpts.edgeTypes } : {}),
-      });
-      setBizGraph(data);
-      setUi((s) => ({
-        ...s,
-        selectedId:
-          s.selectedId && data.nodes.some((n) => n.id === s.selectedId)
-            ? s.selectedId
-            : null,
-      }));
-    } catch (e) {
-      setFailure(e instanceof Error ? e.message : "无法加载业务知识图谱。");
-    } finally {
-      setLoading(false);
-    }
+    void getBusinessGraph(config, kb.id, {
+      includeWorkspace: bizOpts.includeWorkspace,
+      depth: bizOpts.depth,
+      ...(bizOpts.rootId ? { rootId: bizOpts.rootId } : {}),
+      ...(bizOpts.edgeTypes.length ? { edgeTypes: bizOpts.edgeTypes } : {}),
+    }).then(
+      (data) => {
+        if (reqSeq !== bizReqSeqRef.current) return;
+        setBizGraph(data);
+        setUi((s) => ({
+          ...s,
+          selectedId:
+            s.selectedId && data.nodes.some((n) => n.id === s.selectedId)
+              ? s.selectedId
+              : null,
+        }));
+        setLoading(false);
+      },
+      (e: unknown) => {
+        if (reqSeq !== bizReqSeqRef.current) return;
+        setFailure(e instanceof Error ? e.message : "无法加载业务知识图谱。");
+        setLoading(false);
+      },
+    );
   }, [
     config,
     kb.id,
@@ -860,33 +1188,177 @@ export function GraphView(p: GraphViewProps) {
     bizOpts.edgeTypes,
   ]);
 
+  useEffect(
+    () => () => {
+      wikiReqSeqRef.current += 1;
+      bizReqSeqRef.current += 1;
+      impactReqSeqRef.current += 1;
+      if (copyTimerRef.current !== null)
+        window.clearTimeout(copyTimerRef.current);
+    },
+    [kb.id],
+  );
+
+  const prevRouteRef = useRef({
+    mode: initialMode,
+    scope: initialScope,
+    root: initialRoot,
+    depth: initialDepth,
+    target: initialTarget,
+    targetKind: initialTargetKind,
+    direction: initialDirection,
+    impactDepth: initialImpactDepth,
+  });
+
   useEffect(() => {
-    if (mode === "wiki") void loadWikiGraph();
-    else void loadBizGraph();
+    const prev = prevRouteRef.current;
+    const nextTrimmedTarget = initialTarget?.trim() ?? "";
+    const modeChanged = prev.mode !== initialMode;
+    const scopeChanged = prev.scope !== initialScope;
+    const rootChanged = prev.root !== initialRoot;
+    const depthChanged = prev.depth !== initialDepth;
+    const impactDepthChanged = prev.impactDepth !== initialImpactDepth;
+    const impactRouteChanged =
+      prev.target !== initialTarget ||
+      prev.targetKind !== initialTargetKind ||
+      prev.direction !== initialDirection ||
+      impactDepthChanged;
+
+    prev.mode = initialMode;
+    prev.scope = initialScope;
+    prev.root = initialRoot;
+    prev.depth = initialDepth;
+    prev.target = initialTarget;
+    prev.targetKind = initialTargetKind;
+    prev.direction = initialDirection;
+    prev.impactDepth = initialImpactDepth;
+
+    if (modeChanged || (impactRouteChanged && nextTrimmedTarget)) {
+      const nextMode: GraphMode =
+        initialMode === "business" || Boolean(nextTrimmedTarget)
+          ? "business"
+          : "wiki";
+      if (modeRef.current !== nextMode) {
+        setMode(nextMode);
+        setHovered(null);
+        patch({ selectedId: null });
+      }
+    }
+    if (scopeChanged) {
+      const nextWorkspace = initialScope === "workspace";
+      setBizOpts((s) =>
+        s.includeWorkspace === nextWorkspace
+          ? s
+          : { ...s, includeWorkspace: nextWorkspace },
+      );
+    }
+    if (rootChanged) {
+      const nextRoot = initialRoot?.trim() || null;
+      setBizOpts((s) =>
+        s.rootId === nextRoot ? s : { ...s, rootId: nextRoot },
+      );
+    }
+    if (depthChanged) {
+      const nextDepth = normalizeBizDepth(initialDepth);
+      setBizOpts((s) =>
+        s.depth === nextDepth ? s : { ...s, depth: nextDepth },
+      );
+    }
+    if (impactDepthChanged) {
+      const nextImpactDepth = normalizeImpactDepth(initialImpactDepth);
+      setImpactDraft((d) =>
+        d.maxDepth === nextImpactDepth
+          ? d
+          : { ...d, maxDepth: nextImpactDepth },
+      );
+    }
+    if (impactRouteChanged) {
+      const nextKind = normalizeTargetKind(initialTargetKind);
+      const nextDir = normalizeDirection(initialDirection);
+      const nextImpactDepth = normalizeImpactDepth(initialImpactDepth);
+      const cur = activeImpactRef.current;
+      const matchesCurrent =
+        (cur?.target ?? "") === nextTrimmedTarget &&
+        (!nextTrimmedTarget ||
+          (cur?.targetKind === nextKind &&
+            cur?.direction === nextDir &&
+            cur?.maxDepth === nextImpactDepth));
+      if (!matchesCurrent) {
+        if (nextTrimmedTarget) {
+          setImpactDraft((d) => ({
+            ...d,
+            target: nextTrimmedTarget,
+            targetKind: nextKind,
+            direction: nextDir,
+            maxDepth: nextImpactDepth,
+          }));
+          setActiveImpact({
+            target: nextTrimmedTarget,
+            targetKind: nextKind,
+            direction: nextDir,
+            maxDepth: nextImpactDepth,
+            nonce: (cur?.nonce ?? 0) + 1,
+          });
+          setBizPanel("impact");
+          setMobilePane("impact");
+        } else {
+          impactReqSeqRef.current += 1;
+          setActiveImpact(null);
+          setImpactDraft((d) => ({
+            ...d,
+            target: "",
+            targetKind: nextKind,
+            direction: nextDir,
+            maxDepth: nextImpactDepth,
+          }));
+          setImpactState({ loading: false, error: "", data: null });
+          patch({ selectedId: null });
+        }
+      }
+    }
+  }, [
+    initialMode,
+    initialScope,
+    initialRoot,
+    initialDepth,
+    initialTarget,
+    initialTargetKind,
+    initialDirection,
+    initialImpactDepth,
+    patch,
+  ]);
+
+  useEffect(() => {
+    if (mode === "wiki") loadWikiGraph();
+    else loadBizGraph();
   }, [mode, loadWikiGraph, loadBizGraph]);
 
   const reloadCurrent = useCallback(() => {
-    if (mode === "wiki") void loadWikiGraph();
-    else void loadBizGraph();
+    if (mode === "wiki") loadWikiGraph();
+    else loadBizGraph();
   }, [mode, loadWikiGraph, loadBizGraph]);
 
   useEffect(() => {
     const sim = simRef.current;
-    const media = window.matchMedia("(min-width: 1080px)");
-    const onChange = (e: MediaQueryListEvent) => {
-      setIsDesktop(e.matches);
-      if (e.matches) patch({ mobileOpen: false });
-    };
+    const media = window.matchMedia("(min-width: 861px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
     setIsDesktop(media.matches);
     media.addEventListener("change", onChange);
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
       if (
         /^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName ?? "") ||
-        t?.isContentEditable
+        t?.isContentEditable ||
+        t?.closest("[role='dialog'], [role='listbox'], [role='menu']")
       )
         return;
-      if (e.ctrlKey || e.metaKey || e.altKey || !canvasRef.current) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "Escape") {
+        if (!filterOpenRef.current) patch({ selectedId: null });
+        return;
+      }
+      if (!canvasRef.current) return;
       if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         sim.cam.zoom = clamp(sim.cam.zoom * 1.22, 0.25, 3.5);
@@ -899,17 +1371,12 @@ export function GraphView(p: GraphViewProps) {
         e.preventDefault();
         fitGraphView(sim, canvasRef.current);
         draw();
-      } else if (e.key === "Escape") {
-        patch({ selectedId: null, mobileOpen: false });
       }
     };
     window.addEventListener("keydown", onKey);
-    const obs = containerRef.current ? new ResizeObserver(draw) : null;
-    if (obs && containerRef.current) obs.observe(containerRef.current);
     return () => {
       media.removeEventListener("change", onChange);
       window.removeEventListener("keydown", onKey);
-      obs?.disconnect();
       if (sim.rafId !== null) {
         window.cancelAnimationFrame(sim.rafId);
         sim.rafId = null;
@@ -917,7 +1384,7 @@ export function GraphView(p: GraphViewProps) {
     };
   }, [draw, patch]);
 
-  const { nodeMap, hubNodes, orphanNodes, relCounts, edgeRels } =
+  const { nodeMap, hubNodes, orphanNodes, relCounts, edgeRels, typeCounts } =
     useMemo(() => {
       const nodes = graph?.nodes ?? [];
       const counts = {
@@ -927,6 +1394,8 @@ export function GraphView(p: GraphViewProps) {
         typedTotal: 0,
       };
       const byPair = new Map<string, EpistemicRelation>();
+      const byType = new Map<string, number>();
+      for (const n of nodes) byType.set(n.type, (byType.get(n.type) ?? 0) + 1);
       for (const e of graph?.edges ?? []) {
         const rel = readEdgeRel(e);
         const m = relMeta(rel);
@@ -949,6 +1418,7 @@ export function GraphView(p: GraphViewProps) {
         ),
         relCounts: counts,
         edgeRels: byPair,
+        typeCounts: byType,
       };
     }, [graph]);
 
@@ -1002,15 +1472,17 @@ export function GraphView(p: GraphViewProps) {
 
   const matchedBiz = useMemo(() => {
     const q = ui.search.trim().toLowerCase();
+    const kindSet =
+      bizOpts.nodeKinds.length > 0 ? new Set(bizOpts.nodeKinds) : null;
     return (bizGraph?.nodes ?? []).filter(
       (n) =>
-        (bizOpts.nodeKind === ALL_TYPES || n.kind === bizOpts.nodeKind) &&
+        (!kindSet || kindSet.has(n.kind)) &&
         (!q ||
           `${n.label} ${n.id} ${n.path ?? ""} ${n.repository ?? ""} ${n.owner ?? ""} ${n.kbName ?? ""}`
             .toLowerCase()
             .includes(q)),
     );
-  }, [bizGraph, bizOpts.nodeKind, ui.search]);
+  }, [bizGraph, bizOpts.nodeKinds, ui.search]);
 
   const visibleIds = useMemo(
     () =>
@@ -1022,64 +1494,115 @@ export function GraphView(p: GraphViewProps) {
     [mode, matchedWiki, matchedBiz],
   );
 
+  const hasWikiNodes =
+    graph?.nodes.some((n) => n.id !== "index" || n.type !== "Section") ?? false;
+  const hasBizNodes = (bizGraph?.nodes.length ?? 0) > 0;
+  const hasNodes = mode === "wiki" ? hasWikiNodes : hasBizNodes;
+  const canvasVisible = isDesktop || mobilePane === "canvas";
+
   useEffect(() => {
     if (mode === "wiki") {
       if (!graph) return;
       initWikiSim(simRef.current, graph, canvasRef.current);
-      draw();
+      needsFitRef.current = !canvasRef.current;
+      if (canvasRef.current) draw();
     } else {
       if (!bizGraph) return;
       initBusinessSim(simRef.current, bizGraph, kb.id, canvasRef.current);
-      draw();
+      needsFitRef.current = !canvasRef.current;
+      if (canvasRef.current) draw();
     }
   }, [mode, graph, bizGraph, kb.id, draw]);
 
   useEffect(() => {
     simRef.current.visible = visibleIds;
-    draw();
-  }, [visibleIds, ui.rel, ui.dark, ui.selectedId, mode, draw]);
+    if (canvasVisible) draw();
+  }, [visibleIds, ui.rel, ui.dark, ui.selectedId, mode, canvasVisible, draw]);
+
+  useEffect(() => {
+    if (!canvasVisible || !containerRef.current) return;
+    const obs = new ResizeObserver(() => {
+      if (canvasRef.current) draw();
+    });
+    obs.observe(containerRef.current);
+    if (canvasRef.current && simRef.current.nodes.length > 0) {
+      if (needsFitRef.current) {
+        fitGraphView(simRef.current, canvasRef.current);
+        needsFitRef.current = false;
+      }
+      draw();
+    }
+    return () => obs.disconnect();
+  }, [canvasVisible, mode, loading, hasNodes, draw]);
 
   const selectedBiz =
     mode === "business" && ui.selectedId
       ? (bizNodeMap.get(ui.selectedId) ?? null)
       : null;
 
-  const loadImpact = useCallback(
-    async (node: BusinessGraphNode) => {
-      setImpactState({ loading: true, error: "", data: null });
-      try {
-        const res = await analyzeImpact(config, kb.id, {
-          target: node.id,
-          targetKind: "auto",
-          direction: impactCfg.direction,
-          maxDepth: impactCfg.maxDepth,
-          includeWorkspace: bizOpts.includeWorkspace,
-        });
+  useEffect(() => {
+    if (mode !== "business" || !activeImpact || !activeImpact.target.trim()) {
+      impactReqSeqRef.current += 1;
+      setImpactState({ loading: false, error: "", data: null });
+      return;
+    }
+    const reqSeq = ++impactReqSeqRef.current;
+    setImpactState((prev) => ({ loading: true, error: "", data: prev.data }));
+    void analyzeImpact(config, kb.id, {
+      target: activeImpact.target.trim(),
+      targetKind: activeImpact.targetKind,
+      direction: activeImpact.direction,
+      maxDepth: activeImpact.maxDepth,
+      includeWorkspace: bizOpts.includeWorkspace,
+    }).then(
+      (res) => {
+        if (reqSeq !== impactReqSeqRef.current) return;
         setImpactState({ loading: false, error: "", data: res });
-      } catch (e) {
+      },
+      (e: unknown) => {
+        if (reqSeq !== impactReqSeqRef.current) return;
         setImpactState({
           loading: false,
           error: e instanceof Error ? e.message : "影响分析失败",
           data: null,
         });
-      }
-    },
-    [
-      config,
-      kb.id,
-      impactCfg.direction,
-      impactCfg.maxDepth,
-      bizOpts.includeWorkspace,
-    ],
-  );
+      },
+    );
+  }, [mode, config, kb.id, activeImpact, bizOpts.includeWorkspace]);
 
-  useEffect(() => {
-    if (mode !== "business" || !selectedBiz) {
-      setImpactState({ loading: false, error: "", data: null });
-      return;
-    }
-    void loadImpact(selectedBiz);
-  }, [mode, selectedBiz, loadImpact]);
+  const triggerImpactQuery = (
+    target: string,
+    targetKind: ImpactTargetKind,
+    direction: GraphDirection,
+    sync = true,
+    maxDepth: 1 | 2 | 3 | 4 = impactDraft.maxDepth,
+  ) => {
+    const trimmed = target.trim();
+    if (!trimmed) return;
+    setImpactDraft((d) => ({
+      ...d,
+      target: trimmed,
+      targetKind,
+      direction,
+      maxDepth,
+    }));
+    setActiveImpact((prev) => ({
+      target: trimmed,
+      targetKind,
+      direction,
+      maxDepth,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+    setBizPanel("impact");
+    if (!isDesktop) setMobilePane("impact");
+    if (sync)
+      syncRoute({
+        target: trimmed,
+        targetKind,
+        direction,
+        impactDepth: maxDepth,
+      });
+  };
 
   const toWorld = (cx: number, cy: number) => {
     const r = canvasRef.current?.getBoundingClientRect();
@@ -1118,10 +1641,12 @@ export function GraphView(p: GraphViewProps) {
       ...(!visibleIds.has(id)
         ? { search: "", type: ALL_TYPES, rel: "all" }
         : {}),
-      ...(!isDesktop ? { mobileOpen: true } : {}),
     });
-    if (mode === "business" && !visibleIds.has(id)) {
-      setBizOpts((s) => ({ ...s, nodeKind: ALL_TYPES }));
+    if (mode === "business") {
+      if (!visibleIds.has(id)) setBizOpts((s) => ({ ...s, nodeKinds: [] }));
+      triggerImpactQuery(id, "auto", impactDraft.direction, true);
+    } else if (!isDesktop) {
+      setMobilePane("list");
     }
     const sim = simRef.current.nodes.find((n) => n.id === id);
     if (sim) {
@@ -1130,8 +1655,29 @@ export function GraphView(p: GraphViewProps) {
         y: sim.y,
         zoom: Math.max(simRef.current.cam.zoom, 1.05),
       };
-      draw();
+      needsFitRef.current = false;
+      if (canvasVisible) draw();
     }
+  };
+
+  const locateOnCanvas = (id: string) => {
+    const sim = simRef.current.nodes.find((n) => n.id === id);
+    patch({
+      selectedId: id,
+      ...(!visibleIds.has(id) ? { search: "" } : {}),
+    });
+    if (mode === "business" && !visibleIds.has(id))
+      setBizOpts((s) => ({ ...s, nodeKinds: [] }));
+    if (sim) {
+      simRef.current.cam = {
+        x: sim.x,
+        y: sim.y,
+        zoom: Math.max(simRef.current.cam.zoom, 1.05),
+      };
+      needsFitRef.current = false;
+    }
+    if (!isDesktop) setMobilePane("canvas");
+    else draw();
   };
 
   const zoomBy = (f: number) => {
@@ -1221,10 +1767,14 @@ export function GraphView(p: GraphViewProps) {
       if (!s.moved) {
         const w = toWorld(e.clientX, e.clientY);
         const hit = wasDrag ? wasDrag.node : hitNode(w.x, w.y);
-        patch({
-          selectedId: hit?.id ?? null,
-          ...(hit && !isDesktop ? { mobileOpen: true } : {}),
-        });
+        if (hit) {
+          patch({ selectedId: hit.id });
+          if (mode === "business")
+            triggerImpactQuery(hit.id, "auto", impactDraft.direction, true);
+          else if (!isDesktop) setMobilePane("list");
+        } else {
+          patch({ selectedId: null });
+        }
       }
       draw();
     },
@@ -1233,10 +1783,10 @@ export function GraphView(p: GraphViewProps) {
       const hit = hitNode(w.x, w.y);
       if (!hit) return;
       if (mode === "wiki") {
-        onOpenInWiki(`${hit.id}.md`);
+        openWikiPage(`${hit.id}.md`);
       } else {
         const bn = bizNodeMap.get(hit.id);
-        if (bn?.path && (!bn.kbId || bn.kbId === kb.id)) onOpenInWiki(bn.path);
+        if (bn && canOpenBizNode(bn)) openBizTarget(bn);
       }
     },
     onPointerLeave: () => {
@@ -1260,10 +1810,6 @@ export function GraphView(p: GraphViewProps) {
     mode === "wiki" && ui.selectedId
       ? (nodeMap.get(ui.selectedId) ?? null)
       : null;
-  const hasWikiNodes =
-    graph?.nodes.some((n) => n.id !== "index" || n.type !== "Section") ?? false;
-  const hasBizNodes = (bizGraph?.nodes.length ?? 0) > 0;
-  const hasNodes = mode === "wiki" ? hasWikiNodes : hasBizNodes;
   const totalCount =
     mode === "wiki"
       ? (graph?.nodes.length ?? 0)
@@ -1276,27 +1822,59 @@ export function GraphView(p: GraphViewProps) {
 
   const filter = (next: Partial<Pick<typeof ui, "search" | "type" | "rel">>) =>
     patch({ ...next, selectedId: null });
+  const wikiFilterCount =
+    (ui.type !== ALL_TYPES ? 1 : 0) + (ui.rel !== "all" ? 1 : 0);
+  const bizFilterCount =
+    bizOpts.nodeKinds.length +
+    bizOpts.edgeTypes.length +
+    (bizOpts.depth !== 2 ? 1 : 0) +
+    (bizOpts.rootId ? 1 : 0);
+  const activeFilterCount = mode === "wiki" ? wikiFilterCount : bizFilterCount;
   const isFiltering =
     mode === "wiki"
-      ? ui.search.trim().length > 0 || ui.type !== ALL_TYPES || ui.rel !== "all"
-      : ui.search.trim().length > 0 ||
-        bizOpts.nodeKind !== ALL_TYPES ||
-        bizOpts.edgeTypes.length > 0 ||
-        bizOpts.rootId !== null;
+      ? ui.search.trim().length > 0 || wikiFilterCount > 0
+      : ui.search.trim().length > 0 || bizFilterCount > 0;
   const dark = ui.dark;
   const surf = dark ? S.surfD : S.surfL;
   const cBtn = dark ? S.cBtnD : S.cBtnL;
-  const idlePill = dark ? S.idleD : S.idleL;
   const selMeta = selectedWiki ? readNodeMeta(selectedWiki) : null;
   const selTc = selectedWiki
     ? colorForType(selectedWiki.type, graph?.types)
     : "";
-  const closeSel = () =>
-    patch({ selectedId: null, ...(!isDesktop ? { mobileOpen: false } : {}) });
+  const closeWikiSel = () => patch({ selectedId: null });
   const openReplaced = () => {
     const id = selMeta?.supersededBy ?? "";
     if (nodeMap.has(id)) focusNode(id);
-    else onOpenInWiki(id.endsWith(".md") ? id : `${id}.md`);
+    else openWikiPage(id.endsWith(".md") ? id : `${id}.md`);
+  };
+
+  const resetWikiFilters = (clearSearch = true) =>
+    patch({
+      ...(clearSearch ? { search: "" } : {}),
+      type: ALL_TYPES,
+      rel: "all",
+      selectedId: null,
+    });
+  const resetBizFilters = (clearSearch = true) => {
+    patch({ ...(clearSearch ? { search: "" } : {}), selectedId: null });
+    setBizOpts((s) => ({
+      ...s,
+      depth: 2,
+      rootId: null,
+      edgeTypes: [],
+      nodeKinds: [],
+    }));
+    syncRoute({ rootId: null, depth: 2 });
+  };
+
+  const toggleBizNodeKind = (kind: BusinessNodeKind) => {
+    patch({ selectedId: null });
+    setBizOpts((prev) => ({
+      ...prev,
+      nodeKinds: prev.nodeKinds.includes(kind)
+        ? prev.nodeKinds.filter((item) => item !== kind)
+        : [...prev.nodeKinds, kind],
+    }));
   };
 
   const toggleBizEdge = (et: BusinessEdgeType) => {
@@ -1312,8 +1890,19 @@ export function GraphView(p: GraphViewProps) {
   const switchMode = (nextMode: GraphMode) => {
     if (nextMode === mode) return;
     setHovered(null);
-    patch({ selectedId: null, search: "", mobileOpen: false });
+    setFilterOpen(false);
+    patch({ selectedId: null, search: "" });
+    if (nextMode === "wiki") {
+      impactReqSeqRef.current += 1;
+      setActiveImpact(null);
+      setImpactState({ loading: false, error: "", data: null });
+      if (mobilePane === "impact") setMobilePane("list");
+    }
     setMode(nextMode);
+    syncRoute({
+      mode: nextMode,
+      ...(nextMode === "wiki" ? { target: "" } : {}),
+    });
   };
 
   const selGroups = selectedWiki
@@ -1363,7 +1952,9 @@ export function GraphView(p: GraphViewProps) {
                   className="h-auto w-full justify-between gap-2 rounded-none px-1.5 py-2 text-left text-[12.5px] font-medium text-[#0F0F10] hover:bg-[#FAFAFB] hover:text-[#1B5FD6]"
                   onClick={() => focusNode(id)}
                 >
-                  <span className="truncate">{target?.title ?? id}</span>
+                  <span className="truncate" title={target?.title ?? id}>
+                    {target?.title ?? id}
+                  </span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     {badge && (
                       <span
@@ -1424,14 +2015,16 @@ export function GraphView(p: GraphViewProps) {
             {selMeta?.deprecated && selMeta.supersededBy && (
               <div className="mt-1.5 flex items-center gap-1.5 text-[12px] text-[#64748B]">
                 <span>被</span>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
                   onClick={openReplaced}
-                  className="cursor-pointer font-medium text-[#4F46E5] hover:underline"
+                  className="h-auto min-w-0 shrink rounded px-0.5 py-0 text-[12px] font-medium text-[#4F46E5] hover:bg-transparent hover:text-[#4F46E5] hover:underline"
                 >
                   {nodeMap.get(selMeta.supersededBy)?.title ??
                     selMeta.supersededBy}
-                </button>
+                </Button>
                 <span>替代</span>
               </div>
             )}
@@ -1439,7 +2032,7 @@ export function GraphView(p: GraphViewProps) {
           <Button
             variant="ghost"
             size="icon-sm"
-            onClick={closeSel}
+            onClick={closeWikiSel}
             aria-label="关闭节点详情侧栏"
           >
             <X size={15} aria-hidden />
@@ -1465,7 +2058,7 @@ export function GraphView(p: GraphViewProps) {
         <Button
           size="sm"
           className="w-full"
-          onClick={() => onOpenInWiki(`${selectedWiki.id}.md`)}
+          onClick={() => openWikiPage(`${selectedWiki.id}.md`)}
         >
           <BookOpen size={13} aria-hidden />
           {md.isRawPath(selectedWiki.id) ? "查看原文" : "阅读完整文档"}
@@ -1491,7 +2084,7 @@ export function GraphView(p: GraphViewProps) {
               onNavigateWiki={(tp, sec) => {
                 const id = md.normalizeWikiPath(tp).replace(/\.md$/i, "");
                 if (nodeMap.has(id)) focusNode(id);
-                else onOpenInWiki(tp, sec);
+                else openWikiPage(tp, sec);
               }}
             />
           )}
@@ -1500,343 +2093,559 @@ export function GraphView(p: GraphViewProps) {
     </div>
   );
 
-  const selectedBizView = selectedBiz && (
+  const impactWorkbenchView = (
     <div className={S.col}>
-      <div className="flex flex-col gap-2.5 border-b border-[#EAECEF] px-5 py-4">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-              <span
-                className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-semibold"
-                style={tint(BIZ_NODE_META[selectedBiz.kind].color, 0.12)}
-              >
-                <span
-                  className="size-1.5 rounded-full"
-                  style={{
-                    backgroundColor: BIZ_NODE_META[selectedBiz.kind].color,
-                  }}
-                  aria-hidden
-                />
-                {BIZ_NODE_META[selectedBiz.kind].label}
-              </span>
-              {selectedBiz.kbId && selectedBiz.kbId !== kb.id && (
-                <Badge variant="outline">
-                  跨库: {selectedBiz.kbName ?? selectedBiz.kbId}
-                </Badge>
-              )}
-              {selectedBiz.state && (
-                <Badge variant="secondary">{selectedBiz.state}</Badge>
-              )}
-              {bizGraph?.layers[selectedBiz.id] !== undefined && (
-                <span className="font-mono text-xs text-[#6B7280]">
-                  L{bizGraph.layers[selectedBiz.id]}
-                </span>
-              )}
-            </div>
-            <h2 className="m-0 text-base font-bold leading-snug tracking-[-0.015em] wrap-anywhere text-[#0F0F10]">
-              {selectedBiz.label}
-            </h2>
-            {(selectedBiz.path || selectedBiz.repository) && (
-              <p className="mt-1 font-mono text-[11px] text-[#64748B] wrap-anywhere">
-                {selectedBiz.path ?? selectedBiz.repository}
-              </p>
-            )}
-          </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={closeSel}
-            aria-label="关闭业务节点详情"
-          >
-            <X size={15} aria-hidden />
-          </Button>
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-[#0F172A]">
+          <GitFork size={13} className="shrink-0 text-[#1B5FD6]" aria-hidden />
+          <span className="truncate">正向 / 反向影响检视</span>
         </div>
-        {(selectedBiz.owner ||
-          selectedBiz.environments?.length ||
-          selectedBiz.chainIds?.length) && (
-          <div className="flex flex-wrap gap-1.5 text-xs text-[#475569]">
-            {selectedBiz.owner && (
-              <Badge variant="secondary">负责人: {selectedBiz.owner}</Badge>
-            )}
-            {selectedBiz.environments?.map((env) => (
-              <Badge key={env} variant="outline">
-                {env}
-              </Badge>
-            ))}
-            {selectedBiz.chainIds?.map((cid) => (
-              <Badge key={cid} variant="accent">
-                链路: {cid}
-              </Badge>
-            ))}
-          </div>
-        )}
-        <div className="flex flex-wrap gap-2">
-          {selectedBiz.path &&
-            (!selectedBiz.kbId || selectedBiz.kbId === kb.id) && (
-              <Button
-                size="xs"
-                className="flex-1"
-                onClick={() => onOpenInWiki(selectedBiz.path!)}
-              >
-                <BookOpen size={13} aria-hidden />
-                打开文档
-              </Button>
-            )}
-          <Button
-            size="xs"
-            variant={
-              bizOpts.rootId === selectedBiz.id ? "secondary" : "outline"
-            }
-            className="flex-1"
-            onClick={() =>
-              setBizOpts((prev) => ({
-                ...prev,
-                rootId: prev.rootId === selectedBiz.id ? null : selectedBiz.id,
-              }))
-            }
-          >
-            <Crosshair size={13} aria-hidden />
-            {bizOpts.rootId === selectedBiz.id
-              ? "恢复全图"
-              : `中心展开 (${bizOpts.depth}跳)`}
-          </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {hasBizNodes && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-7 px-2 text-xs text-[#475569]"
+              aria-label="返回业务实体列表"
+              onClick={() => {
+                if (isDesktop) setBizPanel("list");
+                else setMobilePane("list");
+              }}
+            >
+              <ArrowLeft size={12} aria-hidden />
+              列表
+            </Button>
+          )}
+          {activeImpact && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="重新分析影响"
+              disabled={impactState.loading}
+              onClick={() =>
+                setActiveImpact((prev) =>
+                  prev ? { ...prev, nonce: prev.nonce + 1 } : prev,
+                )
+              }
+            >
+              <RefreshCw
+                size={12}
+                className={impactState.loading ? "animate-spin" : ""}
+                aria-hidden
+              />
+            </Button>
+          )}
+          {isDesktop && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="关闭影响分析工作台"
+              onClick={() => {
+                setBizPanel(null);
+                patch({ selectedId: null });
+              }}
+            >
+              <X size={14} aria-hidden />
+            </Button>
+          )}
         </div>
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-5 px-5 py-4 pb-8">
-          <section className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
-                <GitFork size={13} className="text-[#1B5FD6]" aria-hidden />
-                <span>正向 / 反向影响检视</span>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="重新分析影响"
-                disabled={impactState.loading}
-                onClick={() => void loadImpact(selectedBiz)}
-              >
-                <RefreshCw
-                  size={12}
-                  className={impactState.loading ? "animate-spin" : ""}
-                />
-              </Button>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div
-                role="group"
-                aria-label="影响追溯方向"
-                className="inline-flex rounded-lg border border-[#EAECEF] bg-[#F8FAFC] p-0.5"
-              >
-                {GRAPH_DIRECTIONS.map((dir) => (
-                  <button
-                    key={dir}
-                    type="button"
-                    aria-pressed={impactCfg.direction === dir}
-                    onClick={() =>
-                      setImpactCfg((prev) => ({ ...prev, direction: dir }))
-                    }
-                    className={
-                      impactCfg.direction === dir ? S.relAct : S.relIdle
-                    }
-                  >
-                    {DIRECTION_LABEL[dir]}
-                  </button>
-                ))}
-              </div>
-              <Sel.Select<string>
-                value={String(impactCfg.maxDepth)}
-                items={[
-                  { value: "1", label: "1 跳" },
-                  { value: "2", label: "2 跳" },
-                  { value: "3", label: "3 跳" },
-                  { value: "4", label: "4 跳" },
-                ]}
-                onValueChange={(v) => {
-                  if (v)
-                    setImpactCfg((prev) => ({
-                      ...prev,
-                      maxDepth: Number(v) as 1 | 2 | 3 | 4,
-                    }));
-                }}
-              >
-                <Sel.SelectTrigger
-                  aria-label="影响分析跳数"
-                  className="h-7 w-[74px] text-xs"
+        <div className="space-y-4 px-4 py-3.5 pb-8">
+          {selectedBiz && (
+            <section className="flex flex-col gap-2.5 rounded-xl border border-[#EAECEF] bg-[#FAFBFD] p-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-semibold"
+                      style={tint(BIZ_NODE_META[selectedBiz.kind].color, 0.12)}
+                    >
+                      <span
+                        className="size-1.5 rounded-full"
+                        style={{
+                          backgroundColor:
+                            BIZ_NODE_META[selectedBiz.kind].color,
+                        }}
+                        aria-hidden
+                      />
+                      {BIZ_NODE_META[selectedBiz.kind].label}
+                    </span>
+                    {selectedBiz.kbId && selectedBiz.kbId !== kb.id && (
+                      <Badge variant="outline">
+                        跨库: {selectedBiz.kbName ?? selectedBiz.kbId}
+                      </Badge>
+                    )}
+                    {selectedBiz.state && (
+                      <Badge variant="secondary">
+                        {BIZ_STATE_LABEL[selectedBiz.state] ??
+                          selectedBiz.state}
+                      </Badge>
+                    )}
+                    {bizGraph?.layers[selectedBiz.id] !== undefined && (
+                      <span className="font-mono text-xs tabular-nums text-[#6B7280]">
+                        L{bizGraph.layers[selectedBiz.id]}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="m-0 text-[15px] font-bold leading-snug tracking-[-0.015em] wrap-anywhere text-[#0F0F10]">
+                    {selectedBiz.label}
+                  </h2>
+                  {(selectedBiz.path || selectedBiz.repository) && (
+                    <p className="mt-1 mb-0 font-mono text-[11px] text-[#64748B] wrap-anywhere">
+                      {selectedBiz.path ?? selectedBiz.repository}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="取消选中业务节点"
+                  onClick={() => patch({ selectedId: null })}
                 >
-                  <Sel.SelectValue />
-                </Sel.SelectTrigger>
-                <Sel.SelectContent>
-                  {["1", "2", "3", "4"].map((d) => (
-                    <Sel.SelectItem key={d} value={d}>
-                      {d} 跳
-                    </Sel.SelectItem>
+                  <X size={14} aria-hidden />
+                </Button>
+              </div>
+              {(selectedBiz.owner ||
+                selectedBiz.environments?.length ||
+                selectedBiz.chainIds?.length) && (
+                <div className="flex flex-wrap gap-1.5 text-xs text-[#475569]">
+                  {selectedBiz.owner && (
+                    <Badge variant="secondary">
+                      负责人: {selectedBiz.owner}
+                    </Badge>
+                  )}
+                  {selectedBiz.environments?.map((env) => (
+                    <Badge key={env} variant="outline">
+                      {env}
+                    </Badge>
                   ))}
-                </Sel.SelectContent>
-              </Sel.Select>
+                  {selectedBiz.chainIds?.map((cid) => (
+                    <Badge key={cid} variant="accent">
+                      链路: {cid}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {canOpenBizNode(selectedBiz) && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    className="flex-1"
+                    title={
+                      selectedBiz.kbId && selectedBiz.kbId !== kb.id
+                        ? `${selectedBiz.kbId}/${selectedBiz.path ?? ""}`
+                        : selectedBiz.path
+                    }
+                    onClick={() => openBizTarget(selectedBiz)}
+                  >
+                    {selectedBiz.kind === "scenario" ? (
+                      <Route size={13} aria-hidden />
+                    ) : (
+                      <BookOpen size={13} aria-hidden />
+                    )}
+                    {selectedBiz.kind === "scenario" ? "打开场景" : "打开文档"}
+                    {selectedBiz.kbId && selectedBiz.kbId !== kb.id && (
+                      <ArrowUpRight size={12} aria-hidden />
+                    )}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={
+                    bizOpts.rootId === selectedBiz.id ? "secondary" : "outline"
+                  }
+                  className="flex-1 tabular-nums"
+                  onClick={() => {
+                    const nextRoot =
+                      bizOpts.rootId === selectedBiz.id ? null : selectedBiz.id;
+                    setBizOpts((prev) => ({ ...prev, rootId: nextRoot }));
+                    syncRoute({ rootId: nextRoot });
+                  }}
+                >
+                  <Crosshair size={13} aria-hidden />
+                  {bizOpts.rootId === selectedBiz.id
+                    ? "恢复全图"
+                    : `中心展开 (${bizOpts.depth}跳)`}
+                </Button>
+              </div>
+            </section>
+          )}
+
+          <form
+            className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-[#EAECEF] bg-white p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmed = impactDraft.target.trim();
+              if (!trimmed) return;
+              patch({
+                selectedId: bizNodeMap.has(trimmed) ? trimmed : null,
+              });
+              triggerImpactQuery(
+                trimmed,
+                impactDraft.targetKind,
+                impactDraft.direction,
+                true,
+              );
+            }}
+          >
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="graph-impact-target"
+                className="text-xs font-medium text-[#334155]"
+              >
+                目标文件 / 符号 / 事件 / 开关 / 场景 / 共享能力
+              </label>
+              <InputGroup className="h-8 bg-white">
+                <Search
+                  size={13}
+                  className="shrink-0 text-[#6B7280]"
+                  aria-hidden
+                />
+                <Input
+                  id="graph-impact-target"
+                  aria-label="图谱影响目标"
+                  className="h-7 font-mono text-xs"
+                  value={impactDraft.target}
+                  onValueChange={(target) => {
+                    setImpactDraft((d) => ({ ...d, target }));
+                    if (!target.trim()) {
+                      impactReqSeqRef.current += 1;
+                      setActiveImpact(null);
+                      setImpactState({ loading: false, error: "", data: null });
+                      patch({ selectedId: null });
+                      syncRoute({ target: "" });
+                    }
+                  }}
+                  placeholder="例如 refund.completed、gray_refund_v2 或代码路径"
+                />
+                <InputClear aria-label="清空影响目标">
+                  <X size={11} aria-hidden />
+                </InputClear>
+              </InputGroup>
             </div>
 
+            <div className="grid grid-cols-[minmax(0,1fr)_90px] gap-2">
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-[11px] font-medium text-[#64748B]">
+                  目标类型
+                </span>
+                <Sel.Select<string>
+                  value={impactDraft.targetKind}
+                  items={TARGET_KIND_ITEMS}
+                  onValueChange={(v) => {
+                    if (!v) return;
+                    const nextKind = normalizeTargetKind(v);
+                    setImpactDraft((d) => ({ ...d, targetKind: nextKind }));
+                    if (
+                      activeImpact &&
+                      activeImpact.target === impactDraft.target.trim()
+                    ) {
+                      setActiveImpact((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              targetKind: nextKind,
+                              nonce: prev.nonce + 1,
+                            }
+                          : prev,
+                      );
+                      syncRoute({ targetKind: nextKind });
+                    }
+                  }}
+                >
+                  <Sel.SelectTrigger
+                    aria-label="目标类型"
+                    className="h-8 text-xs"
+                  >
+                    <Sel.SelectValue />
+                  </Sel.SelectTrigger>
+                  <Sel.SelectContent>
+                    {TARGET_KIND_ITEMS.map((item) => (
+                      <Sel.SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </Sel.SelectItem>
+                    ))}
+                  </Sel.SelectContent>
+                </Sel.Select>
+              </div>
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-[11px] font-medium text-[#64748B]">
+                  最大跳数
+                </span>
+                <Sel.Select<string>
+                  value={String(impactDraft.maxDepth)}
+                  items={IMPACT_DEPTH_ITEMS}
+                  onValueChange={(v) => {
+                    if (!v) return;
+                    const nextDepth = normalizeImpactDepth(Number(v));
+                    setImpactDraft((d) => ({ ...d, maxDepth: nextDepth }));
+                    if (activeImpact) {
+                      setActiveImpact((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              maxDepth: nextDepth,
+                              nonce: prev.nonce + 1,
+                            }
+                          : prev,
+                      );
+                    }
+                    syncRoute({ impactDepth: nextDepth });
+                  }}
+                >
+                  <Sel.SelectTrigger
+                    aria-label="影响分析跳数"
+                    className="h-8 text-xs"
+                  >
+                    <Sel.SelectValue />
+                  </Sel.SelectTrigger>
+                  <Sel.SelectContent>
+                    {IMPACT_DEPTH_ITEMS.map((item) => (
+                      <Sel.SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </Sel.SelectItem>
+                    ))}
+                  </Sel.SelectContent>
+                </Sel.Select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <SegmentedControl
+                aria-label="影响追溯方向"
+                value={impactDraft.direction}
+                onValueChange={(v) => {
+                  if (v !== "reverse" && v !== "forward" && v !== "both")
+                    return;
+                  setImpactDraft((d) => ({ ...d, direction: v }));
+                  if (activeImpact) {
+                    setActiveImpact((prev) =>
+                      prev
+                        ? { ...prev, direction: v, nonce: prev.nonce + 1 }
+                        : prev,
+                    );
+                    syncRoute({ direction: v });
+                  }
+                }}
+              >
+                {IMPACT_DIRECTIONS.map((dir) => (
+                  <SegmentedControlItem
+                    key={dir}
+                    value={dir}
+                    className="px-2 py-1 text-xs"
+                  >
+                    {DIRECTION_LABEL[dir]}
+                  </SegmentedControlItem>
+                ))}
+              </SegmentedControl>
+              <Button
+                type="submit"
+                size="xs"
+                className="min-w-[82px]"
+                disabled={!impactDraft.target.trim() || impactState.loading}
+              >
+                {impactState.loading ? "分析中…" : "分析影响"}
+              </Button>
+            </div>
+          </form>
+
+          <section aria-live="polite" className="space-y-3 text-xs">
             {impactState.loading ? (
               <div className="space-y-2 py-2">
                 <Skeleton className="h-5 w-2/3" />
-                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
               </div>
             ) : impactState.error ? (
-              <p className="text-xs text-destructive">{impactState.error}</p>
+              <p role="alert" className="m-0 text-xs text-destructive">
+                {impactState.error}
+              </p>
             ) : impactState.data ? (
-              <div className="space-y-3 text-xs">
-                <div className="flex flex-wrap gap-1">
-                  <Badge variant="outline">
+              <>
+                <div className="flex flex-wrap items-center gap-1">
+                  <Badge variant="accent">
+                    {DIRECTION_LABEL[impactState.data.direction]}
+                  </Badge>
+                  <Badge variant="outline" className="tabular-nums">
+                    起点 {impactState.data.resolvedNodeIds.length}
+                  </Badge>
+                  <Badge variant="outline" className="tabular-nums">
                     业务域 {impactState.data.impactedDomains.length}
                   </Badge>
-                  <Badge variant="outline">
+                  <Badge variant="outline" className="tabular-nums">
                     场景 {impactState.data.impactedScenarios.length}
                   </Badge>
-                  <Badge variant="outline">
-                    上游/消费方 {impactState.data.impactedConsumers.length}
+                  <Badge variant="outline" className="tabular-nums">
+                    调用/消费方 {impactState.data.impactedConsumers.length}
                   </Badge>
-                  <Badge variant="outline">
+                  <Badge variant="outline" className="tabular-nums">
                     共享能力{" "}
                     {impactState.data.impactedSharedCapabilities.length}
                   </Badge>
-                  <Badge variant="outline">
+                  <Badge variant="outline" className="tabular-nums">
                     仓库 {impactState.data.impactedRepos.length}
                   </Badge>
                 </div>
 
-                {!!impactState.data.impactedDomains.length && (
-                  <div className="space-y-1">
-                    <div className="font-semibold text-[#334155]">
-                      所属 / 受影响业务域
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {impactState.data.impactedDomains.map((d) => (
-                        <button
-                          key={d.nodeId}
-                          type="button"
-                          onClick={() =>
-                            bizNodeMap.has(d.nodeId) && focusNode(d.nodeId)
-                          }
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#DBEAFE] bg-[#EFF6FF] px-2 py-0.5 text-xs font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]"
-                        >
-                          <span>{d.title}</span>
-                          {d.owner && (
-                            <span className="opacity-75">· {d.owner}</span>
-                          )}
-                          <span className="font-mono text-[10px] opacity-75">
-                            {d.hops}跳
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                {!impactState.data.resolvedNodeIds.length && (
+                  <p className="m-0 rounded-lg border border-[#EAECEF] bg-[#F8FAFC] px-3 py-2.5 text-xs text-[#64748B]">
+                    在当前图谱范围内未匹配到目标节点。可尝试勾选「跨库工作区」或切换目标类型后重新分析。
+                  </p>
                 )}
 
-                {!!impactState.data.impactedScenarios.length && (
-                  <div className="space-y-1">
-                    <div className="font-semibold text-[#334155]">
-                      受影响场景（{impactState.data.impactedScenarios.length}）
-                    </div>
-                    <div className="divide-y divide-[#F1F5F9] rounded-lg border border-[#EAECEF]">
-                      {impactState.data.impactedScenarios.map((sc) => (
-                        <div key={sc.nodeId} className="space-y-1 px-2.5 py-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                bizNodeMap.has(sc.nodeId)
-                                  ? focusNode(sc.nodeId)
-                                  : sc.kbId === kb.id && onOpenInWiki(sc.path)
-                              }
-                              className="cursor-pointer truncate text-left font-medium text-[#1B5FD6] hover:underline"
-                            >
-                              {sc.title}
-                            </button>
-                            <span className="shrink-0 font-mono text-[11px] text-[#64748B]">
-                              {sc.hops}跳
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {sc.kbId !== kb.id && (
-                              <Badge variant="outline">
-                                {sc.kbName ?? sc.kbId}
-                              </Badge>
-                            )}
-                            {sc.affectedChains.map((cid) => (
-                              <Badge key={cid} variant="accent">
-                                {cid}
-                              </Badge>
-                            ))}
-                            {sc.viaEdges.map((et) => (
-                              <span
-                                key={et}
-                                className="rounded px-1.5 py-0.5 text-[11px] font-medium"
-                                style={tint(BIZ_EDGE_META[et].color, 0.12)}
-                              >
-                                {BIZ_EDGE_META[et].label}
+                {!!impactState.data.impactedDomains.length && (
+                  <div className="space-y-1.5">
+                    <h3 className="m-0 text-xs font-semibold tabular-nums text-[#334155]">
+                      受影响业务域（{impactState.data.impactedDomains.length}）
+                    </h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {impactState.data.impactedDomains.map((d) => (
+                        <div
+                          key={d.nodeId}
+                          className="inline-flex max-w-full items-center gap-0.5 rounded-md border border-[#DBEAFE] bg-[#EFF6FF] text-xs font-medium text-[#1D4ED8]"
+                        >
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            title={`${d.kbId}/${d.path}`}
+                            onClick={() =>
+                              d.kbId === kb.id
+                                ? openWikiPage(d.path)
+                                : openExternalWiki(d.kbId, d.path)
+                            }
+                            className="h-auto min-w-0 shrink justify-start gap-1 rounded-md px-2 py-1 text-left text-xs font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]/60 hover:text-[#1D4ED8] hover:underline"
+                          >
+                            <span className="truncate">{d.title}</span>
+                            {d.kbName && d.kbId !== kb.id && (
+                              <span className="shrink-0 opacity-80">
+                                · {d.kbName}
                               </span>
-                            ))}
-                          </div>
+                            )}
+                            {d.owner && (
+                              <span className="shrink-0 opacity-75">
+                                ({d.owner})
+                              </span>
+                            )}
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+                              {d.hops}跳
+                            </span>
+                            {d.kbId !== kb.id && (
+                              <ArrowUpRight
+                                size={11}
+                                className="shrink-0"
+                                aria-hidden
+                              />
+                            )}
+                          </Button>
+                          {bizNodeMap.has(d.nodeId) && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`在图谱中定位 ${d.title}`}
+                              title="在图谱中定位"
+                              onClick={() => locateOnCanvas(d.nodeId)}
+                              className="size-6 shrink-0 rounded-none rounded-r-md border-l border-[#DBEAFE] text-[#1D4ED8]/75 hover:bg-[#DBEAFE] hover:text-[#1D4ED8]"
+                            >
+                              <Crosshair size={11} aria-hidden />
+                            </Button>
+                          )}
                         </div>
                       ))}
                     </div>
                   </div>
                 )}
 
-                {!!impactState.data.impactedConsumers.length && (
-                  <div className="space-y-1">
-                    <div className="font-semibold text-[#334155]">
-                      上游调用方 / MQ 消费方（
-                      {impactState.data.impactedConsumers.length}）
-                    </div>
+                {!!impactState.data.impactedScenarios.length && (
+                  <div className="space-y-1.5">
+                    <h3 className="m-0 text-xs font-semibold tabular-nums text-[#334155]">
+                      受影响场景（{impactState.data.impactedScenarios.length}）
+                    </h3>
                     <div className="divide-y divide-[#F1F5F9] rounded-lg border border-[#EAECEF]">
-                      {impactState.data.impactedConsumers.map((item) => (
+                      {impactState.data.impactedScenarios.map((sc) => (
                         <div
-                          key={item.nodeId}
-                          className="space-y-0.5 px-2.5 py-2"
+                          key={sc.nodeId}
+                          className="space-y-1.5 px-2.5 py-2"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                bizNodeMap.has(item.nodeId) &&
-                                focusNode(item.nodeId)
-                              }
-                              className="cursor-pointer truncate text-left font-medium text-[#0F172A] hover:text-[#1B5FD6]"
-                            >
-                              {item.label}
-                            </button>
-                            <span className="shrink-0 font-mono text-[11px] text-[#64748B]">
-                              {item.hops}跳
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span
-                              className="rounded px-1.5 py-0.5 text-[11px] font-medium"
-                              style={tint(
-                                BIZ_EDGE_META[item.viaEdge].color,
-                                0.12,
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                title={`${sc.kbId}/${sc.path}`}
+                                onClick={() =>
+                                  sc.kbId === kb.id
+                                    ? openCurrentScenario(sc.path)
+                                    : openExternalScenario(sc.kbId, sc.path)
+                                }
+                                className="h-auto min-w-0 shrink justify-start gap-1 rounded px-0.5 py-0 text-left text-xs font-medium text-[#1B5FD6] hover:bg-transparent hover:text-[#1B5FD6] hover:underline"
+                              >
+                                <span className="truncate">{sc.title}</span>
+                                {sc.kbId !== kb.id && (
+                                  <ArrowUpRight
+                                    size={12}
+                                    className="shrink-0"
+                                    aria-hidden
+                                  />
+                                )}
+                              </Button>
+                              {bizNodeMap.has(sc.nodeId) && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label={`在图谱中定位 ${sc.title}`}
+                                  title="在图谱中定位"
+                                  onClick={() => locateOnCanvas(sc.nodeId)}
+                                  className="size-5 shrink-0 rounded text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                                >
+                                  <Crosshair size={11} aria-hidden />
+                                </Button>
                               )}
-                            >
-                              {BIZ_EDGE_META[item.viaEdge].label}
+                            </div>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#64748B]">
+                              {sc.hops}跳
                             </span>
-                            <Badge variant="secondary">
-                              {BIZ_NODE_META[item.kind].label}
-                            </Badge>
-                            {item.topic && (
-                              <code className="rounded bg-slate-100 px-1 text-[10px]">
-                                {item.topic}
-                              </code>
-                            )}
                           </div>
-                          {(item.repository || item.path) && (
-                            <div className="font-mono text-[10px] text-[#64748B] wrap-anywhere">
-                              {[item.repository, item.path]
-                                .filter(Boolean)
-                                .join(" · ")}
+                          {(sc.kbId !== kb.id ||
+                            sc.domain ||
+                            sc.affectedChains.length > 0 ||
+                            sc.viaEdges.length > 0) && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {sc.kbId !== kb.id && (
+                                <Badge variant="outline">
+                                  跨库: {sc.kbName ?? sc.kbId}
+                                </Badge>
+                              )}
+                              {sc.domain && (
+                                <span className="text-[11px] text-[#64748B]">
+                                  {sc.domain}
+                                </span>
+                              )}
+                              {sc.affectedChains.map((cid) => (
+                                <Badge key={cid} variant="accent">
+                                  链路: {cid}
+                                </Badge>
+                              ))}
+                              {sc.viaEdges.map((et) => (
+                                <span
+                                  key={et}
+                                  className="rounded px-1.5 py-0.5 text-[11px] font-medium"
+                                  style={tint(BIZ_EDGE_META[et].color, 0.12)}
+                                >
+                                  {BIZ_EDGE_META[et].label}
+                                </span>
+                              ))}
                             </div>
                           )}
                         </div>
@@ -1845,26 +2654,190 @@ export function GraphView(p: GraphViewProps) {
                   </div>
                 )}
 
-                {!!impactState.data.impactedSharedCapabilities.length && (
-                  <div className="space-y-1">
-                    <div className="font-semibold text-[#334155]">
-                      受影响共享能力
+                {!!impactState.data.impactedConsumers.length && (
+                  <div className="space-y-1.5">
+                    <h3 className="m-0 text-xs font-semibold tabular-nums text-[#334155]">
+                      调用方 / MQ 消费方（
+                      {impactState.data.impactedConsumers.length}）
+                    </h3>
+                    <div className="divide-y divide-[#F1F5F9] rounded-lg border border-[#EAECEF]">
+                      {impactState.data.impactedConsumers.map((item) => {
+                        const docClickable = canOpenConsumer(item);
+                        const inGraph = bizNodeMap.has(item.nodeId);
+                        const isCross = Boolean(
+                          item.kbId && item.kbId !== kb.id,
+                        );
+                        return (
+                          <div
+                            key={item.nodeId}
+                            className="space-y-1 px-2.5 py-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {docClickable && item.path ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    title={
+                                      item.kbId
+                                        ? `${item.kbId}/${item.path}`
+                                        : item.path
+                                    }
+                                    onClick={() => {
+                                      const pth = item.path;
+                                      if (!pth) return;
+                                      if (item.kind === "scenario") {
+                                        if (isCross && item.kbId)
+                                          openExternalScenario(item.kbId, pth);
+                                        else openCurrentScenario(pth);
+                                      } else if (isCross && item.kbId) {
+                                        openExternalWiki(item.kbId, pth);
+                                      } else {
+                                        openWikiPage(pth);
+                                      }
+                                    }}
+                                    className="h-auto min-w-0 shrink justify-start gap-1 rounded px-0.5 py-0 text-left text-xs font-medium text-[#1B5FD6] hover:bg-transparent hover:text-[#1B5FD6] hover:underline"
+                                  >
+                                    <span className="truncate">
+                                      {item.label}
+                                    </span>
+                                    {isCross && (
+                                      <ArrowUpRight
+                                        size={12}
+                                        className="shrink-0"
+                                        aria-hidden
+                                      />
+                                    )}
+                                  </Button>
+                                ) : inGraph ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    title={item.label}
+                                    onClick={() => focusNode(item.nodeId)}
+                                    className="h-auto min-w-0 shrink justify-start rounded px-0.5 py-0 text-left text-xs font-medium text-[#0F172A] hover:bg-transparent hover:text-[#1B5FD6]"
+                                  >
+                                    <span className="truncate">
+                                      {item.label}
+                                    </span>
+                                  </Button>
+                                ) : (
+                                  <span
+                                    title={item.label}
+                                    className="truncate font-medium text-[#0F172A]"
+                                  >
+                                    {item.label}
+                                  </span>
+                                )}
+                                {docClickable && inGraph && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    aria-label={`在图谱中定位 ${item.label}`}
+                                    title="在图谱中定位"
+                                    onClick={() => locateOnCanvas(item.nodeId)}
+                                    className="size-5 shrink-0 rounded text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                                  >
+                                    <Crosshair size={11} aria-hidden />
+                                  </Button>
+                                )}
+                              </div>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#64748B]">
+                                {item.hops}跳
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[11px] font-medium"
+                                style={tint(
+                                  BIZ_EDGE_META[item.viaEdge].color,
+                                  0.12,
+                                )}
+                              >
+                                {BIZ_EDGE_META[item.viaEdge].label}
+                              </span>
+                              <Badge variant="secondary">
+                                {BIZ_NODE_META[item.kind].label}
+                              </Badge>
+                              {item.topic && (
+                                <code className="rounded bg-[#F1F5F9] px-1 py-0.25 font-mono text-[10px] text-[#334155]">
+                                  {item.topic}
+                                </code>
+                              )}
+                            </div>
+                            {(item.repository || item.path) && (
+                              <div className="font-mono text-[10px] text-[#64748B] wrap-anywhere">
+                                {[item.repository, item.path]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
-                    <div className="flex flex-wrap gap-1">
+                  </div>
+                )}
+
+                {!!impactState.data.impactedSharedCapabilities.length && (
+                  <div className="space-y-1.5">
+                    <h3 className="m-0 text-xs font-semibold tabular-nums text-[#334155]">
+                      受影响共享能力（
+                      {impactState.data.impactedSharedCapabilities.length}）
+                    </h3>
+                    <div className="flex flex-wrap gap-1.5">
                       {impactState.data.impactedSharedCapabilities.map(
                         (cap) => (
-                          <button
+                          <div
                             key={cap.nodeId}
-                            type="button"
-                            onClick={() =>
-                              bizNodeMap.has(cap.nodeId)
-                                ? focusNode(cap.nodeId)
-                                : cap.kbId === kb.id && onOpenInWiki(cap.path)
-                            }
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#CCFBF1] bg-[#F0FDFA] px-2 py-0.5 text-xs font-medium text-[#0F766E] hover:bg-[#CCFBF1]"
+                            className="inline-flex max-w-full items-center gap-0.5 rounded-md border border-[#CCFBF1] bg-[#F0FDFA] text-xs font-medium text-[#0F766E]"
                           >
-                            {cap.title} · {cap.hops}跳
-                          </button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              title={`${cap.kbId}/${cap.path}`}
+                              onClick={() =>
+                                cap.kbId === kb.id
+                                  ? openWikiPage(cap.path)
+                                  : openExternalWiki(cap.kbId, cap.path)
+                              }
+                              className="h-auto min-w-0 shrink justify-start gap-1 rounded-md px-2 py-1 text-left text-xs font-medium text-[#0F766E] hover:bg-[#CCFBF1]/60 hover:text-[#0F766E] hover:underline"
+                            >
+                              <span className="truncate">{cap.title}</span>
+                              {cap.kbId !== kb.id && (
+                                <span className="shrink-0 opacity-80">
+                                  ({cap.kbName ?? cap.kbId})
+                                </span>
+                              )}
+                              <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+                                {cap.hops}跳
+                              </span>
+                              {cap.kbId !== kb.id && (
+                                <ArrowUpRight
+                                  size={11}
+                                  className="shrink-0"
+                                  aria-hidden
+                                />
+                              )}
+                            </Button>
+                            {bizNodeMap.has(cap.nodeId) && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`在图谱中定位 ${cap.title}`}
+                                title="在图谱中定位"
+                                onClick={() => locateOnCanvas(cap.nodeId)}
+                                className="size-6 shrink-0 rounded-none rounded-r-md border-l border-[#CCFBF1] text-[#0F766E]/75 hover:bg-[#CCFBF1] hover:text-[#0F766E]"
+                              >
+                                <Crosshair size={11} aria-hidden />
+                              </Button>
+                            )}
+                          </div>
                         ),
                       )}
                     </div>
@@ -1872,271 +2845,347 @@ export function GraphView(p: GraphViewProps) {
                 )}
 
                 {!!impactState.data.impactedRepos.length && (
-                  <div className="space-y-1">
-                    <div className="font-semibold text-[#334155]">
-                      涉及代码仓库
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {impactState.data.impactedRepos.map((repo) => (
-                        <Badge
-                          key={repo.nodeId}
-                          variant="outline"
-                          className="font-mono text-[11px]"
-                        >
-                          {repo.repository} · {repo.hops}跳
-                        </Badge>
-                      ))}
+                  <div className="space-y-1.5">
+                    <h3 className="m-0 text-xs font-semibold tabular-nums text-[#334155]">
+                      涉及代码仓库（{impactState.data.impactedRepos.length}）
+                    </h3>
+                    <div className="flex flex-col gap-1.5">
+                      {impactState.data.impactedRepos.map((repo) => {
+                        const copyKey = `repo:${repo.nodeId}`;
+                        const copied = copiedRepoKey === copyKey;
+                        return (
+                          <div
+                            key={repo.nodeId}
+                            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#EAECEF] bg-[#FAFBFD] px-2.5 py-1.5"
+                          >
+                            <span
+                              title={repo.repository}
+                              className="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-[#0F172A]"
+                            >
+                              {middleTruncate(repo.repository, 40)}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span className="font-mono text-[11px] tabular-nums text-[#64748B]">
+                                {repo.hops}跳
+                              </span>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="h-6 min-w-[58px] px-1.5 text-[11px] text-[#475569] hover:bg-white hover:text-[#0F172A]"
+                                aria-label={`复制仓库地址 ${repo.repository}`}
+                                onClick={() =>
+                                  copyRepoText(copyKey, repo.repository)
+                                }
+                              >
+                                {copied ? (
+                                  <>
+                                    <Check
+                                      size={11}
+                                      className="text-emerald-600"
+                                      aria-hidden
+                                    />
+                                    已复制
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy size={11} aria-hidden />
+                                    复制
+                                  </>
+                                )}
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
 
                 {!!impactState.data.traversalPaths.length && (
-                  <details>
-                    <summary className="cursor-pointer font-medium text-[#1E3A5F]">
-                      跳数追溯路径（{impactState.data.traversalPaths.length}{" "}
-                      条）
-                    </summary>
-                    <div className="mt-1.5 space-y-1.5 rounded-lg border border-[#EAECEF] bg-[#F8FAFC] p-2 font-mono text-[11px] text-[#334155]">
-                      {impactState.data.traversalPaths.map((tp, idx) => (
-                        <div key={idx} className="wrap-anywhere">
-                          <span className="mr-1 text-[#64748B]">
-                            [{tp.hops}跳]
-                          </span>
-                          {tp.steps.map((st, si) => (
-                            <span key={si}>
-                              {si === 0 && (
-                                <span>
-                                  {bizNodeMap.get(st.from)?.label ?? st.from}
+                  <Collapsible>
+                    <CollapsibleTrigger className="group justify-between font-medium text-[#1E3A5F]">
+                      <span className="tabular-nums">
+                        跳数追溯路径（{impactState.data.traversalPaths.length}{" "}
+                        条）
+                      </span>
+                      <ChevronDown
+                        size={13}
+                        className="shrink-0 text-[#64748B] transition-transform duration-150 group-data-open:rotate-180"
+                        aria-hidden
+                      />
+                    </CollapsibleTrigger>
+                    <CollapsiblePanel className="bg-[#F8FAFC] p-2.5">
+                      <div className="space-y-1.5 font-mono text-[11px] text-[#334155]">
+                        {impactState.data.traversalPaths.map((tp) => {
+                          const pathKey = `${tp.targetNodeId}->${tp.impactedNodeId}:${tp.hops}:${tp.steps.map((s) => `${s.from}:${s.edgeType}:${s.to}`).join("|")}`;
+                          return (
+                            <div key={pathKey} className="wrap-anywhere">
+                              <span className="mr-1 tabular-nums text-[#64748B]">
+                                [{tp.hops}跳]
+                              </span>
+                              {tp.steps.map((st, si) => (
+                                <span
+                                  key={`${st.from}-${st.edgeType}-${st.to}-${st.chainId ?? ""}-${si}`}
+                                >
+                                  {si === 0 && (
+                                    <span>
+                                      {bizNodeMap.get(st.from)?.label ??
+                                        st.from}
+                                    </span>
+                                  )}
+                                  <span className="mx-1 text-[#1B5FD6]">
+                                    —[{BIZ_EDGE_META[st.edgeType].label}
+                                    {st.chainId ? `#${st.chainId}` : ""}]→
+                                  </span>
+                                  <span>
+                                    {bizNodeMap.get(st.to)?.label ?? st.to}
+                                  </span>
                                 </span>
-                              )}
-                              <span className="mx-1 text-[#1B5FD6]">
-                                —[{BIZ_EDGE_META[st.edgeType].label}
-                                {st.chainId ? `#${st.chainId}` : ""}]→
-                              </span>
-                              <span>
-                                {bizNodeMap.get(st.to)?.label ?? st.to}
-                              </span>
-                            </span>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  </details>
+                              ))}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </CollapsiblePanel>
+                  </Collapsible>
                 )}
 
-                {!impactState.data.impactedDomains.length &&
+                {impactState.data.resolvedNodeIds.length > 0 &&
+                  !impactState.data.impactedDomains.length &&
                   !impactState.data.impactedScenarios.length &&
                   !impactState.data.impactedConsumers.length &&
+                  !impactState.data.impactedSharedCapabilities.length &&
                   !impactState.data.impactedRepos.length && (
-                    <p className="text-muted-foreground">
-                      在当前方向（{DIRECTION_LABEL[impactCfg.direction]}）和{" "}
-                      {impactCfg.maxDepth} 跳内没有更多受影响节点。
+                    <p className="m-0 text-xs text-[#64748B]">
+                      在当前方向（{DIRECTION_LABEL[impactState.data.direction]}
+                      ）和 {activeImpact?.maxDepth ?? impactDraft.maxDepth}{" "}
+                      跳内没有更多受影响节点。
                     </p>
                   )}
-              </div>
-            ) : null}
+              </>
+            ) : (
+              <p className="m-0 rounded-lg border border-dashed border-[#E2E8F0] bg-[#FAFBFD] px-3 py-3 text-xs leading-relaxed text-[#64748B]">
+                点击画布或实体列表中的业务节点，或在上方输入代码文件、符号、MQ
+                事件、配置开关、场景或共享能力以分析正向与反向变更影响。
+              </p>
+            )}
           </section>
 
-          {(
-            [
+          {selectedBiz &&
+            (
               [
-                "out",
-                bizOutMap.get(selectedBiz.id) ?? [],
-                true,
-                `直接出边（${(bizOutMap.get(selectedBiz.id) ?? []).length}）`,
-              ],
-              [
-                "in",
-                bizInMap.get(selectedBiz.id) ?? [],
-                false,
-                `直接入边（${(bizInMap.get(selectedBiz.id) ?? []).length}）`,
-              ],
-            ] as Array<[string, BusinessGraphEdge[], boolean, string]>
-          )
-            .filter((g) => g[1].length > 0)
-            .map(([key, edges, isOut, label]) => (
-              <section
-                key={key}
-                className="flex flex-col gap-1 border-t border-[#EAECEF] pt-4"
-              >
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F0F10]">
-                  {isOut ? (
-                    <ArrowUpRight
-                      size={13}
-                      className="text-[#3782FF]"
-                      aria-hidden
-                    />
-                  ) : (
-                    <ArrowDownLeft
-                      size={13}
-                      className="text-[#00C352]"
-                      aria-hidden
-                    />
-                  )}
-                  <span>{label}</span>
-                </div>
-                <div className="flex flex-col divide-y divide-[#F1F2F4]">
-                  {edges.map((edge) => {
-                    const peerId = isOut ? edge.to : edge.from;
-                    const peer = bizNodeMap.get(peerId);
-                    const em = BIZ_EDGE_META[edge.type];
-                    return (
-                      <Button
-                        key={edge.id}
-                        variant="ghost"
-                        className="h-auto w-full justify-between gap-2 rounded-none px-1.5 py-2 text-left text-[12.5px] font-medium text-[#0F0F10] hover:bg-[#FAFAFB] hover:text-[#1B5FD6]"
-                        onClick={() => peer && focusNode(peer.id)}
-                      >
-                        <span className="truncate">
-                          {peer?.label ?? peerId}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
+                [
+                  "out",
+                  bizOutMap.get(selectedBiz.id) ?? [],
+                  true,
+                  `直接出边（${(bizOutMap.get(selectedBiz.id) ?? []).length}）`,
+                ],
+                [
+                  "in",
+                  bizInMap.get(selectedBiz.id) ?? [],
+                  false,
+                  `直接入边（${(bizInMap.get(selectedBiz.id) ?? []).length}）`,
+                ],
+              ] as Array<[string, BusinessGraphEdge[], boolean, string]>
+            )
+              .filter((g) => g[1].length > 0)
+              .map(([key, edges, isOut, label]) => (
+                <section
+                  key={key}
+                  className="flex flex-col gap-1 border-t border-[#EAECEF] pt-3.5"
+                >
+                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F0F10]">
+                    {isOut ? (
+                      <ArrowUpRight
+                        size={13}
+                        className="text-[#3782FF]"
+                        aria-hidden
+                      />
+                    ) : (
+                      <ArrowDownLeft
+                        size={13}
+                        className="text-[#00C352]"
+                        aria-hidden
+                      />
+                    )}
+                    <span>{label}</span>
+                  </div>
+                  <div className="flex flex-col divide-y divide-[#F1F2F4]">
+                    {edges.map((edge) => {
+                      const peerId = isOut ? edge.to : edge.from;
+                      const peer = bizNodeMap.get(peerId);
+                      const em = BIZ_EDGE_META[edge.type];
+                      return (
+                        <Button
+                          key={edge.id}
+                          variant="ghost"
+                          className="h-auto w-full justify-between gap-2 rounded-none px-1.5 py-2 text-left text-[12.5px] font-medium text-[#0F0F10] hover:bg-[#FAFAFB] hover:text-[#1B5FD6]"
+                          onClick={() => peer && focusNode(peer.id)}
+                        >
                           <span
-                            className="rounded px-1.5 py-0.5 text-[11px] font-medium"
-                            style={tint(em.color, 0.12)}
+                            className="truncate"
+                            title={peer?.label ?? peerId}
                           >
-                            {em.label}
+                            {peer?.label ?? peerId}
                           </span>
-                          {edge.chainId && (
-                            <span className="font-mono text-[11px] text-[#64748B]">
-                              #{edge.chainId}
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[11px] font-medium"
+                              style={tint(em.color, 0.12)}
+                            >
+                              {em.label}
                             </span>
-                          )}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
-              </section>
-            ))}
+                            {edge.chainId && (
+                              <span className="font-mono text-[11px] text-[#64748B]">
+                                #{edge.chainId}
+                              </span>
+                            )}
+                          </span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
         </div>
       </ScrollArea>
     </div>
   );
 
-  const hubView =
-    mode === "wiki" ? (
-      graph && hasWikiNodes ? (
-        <div className={S.col}>
-          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
-            <span className="text-[12px] font-semibold text-[#4B5563]">
-              {isFiltering ? "匹配的节点" : "关联排行"}
-            </span>
-            <span className="font-mono text-xs tabular-nums text-[#6B7280]">
-              {matchedWiki.length} 个节点
-            </span>
+  const wikiHubView =
+    graph && hasWikiNodes ? (
+      <div className={S.col}>
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
+          <span className="text-[12px] font-semibold text-[#4B5563]">
+            {isFiltering ? "匹配的节点" : "关联排行"}
+          </span>
+          <span className="font-mono text-xs tabular-nums text-[#6B7280]">
+            {matchedWiki.length} 个节点
+          </span>
+          {isDesktop && (
             <Button
               variant="ghost"
               size="icon-sm"
               aria-label="关闭节点列表"
-              onClick={() => patch({ mobileOpen: false, hubOpen: false })}
+              onClick={() => patch({ hubOpen: false })}
             >
-              <X size={14} />
+              <X size={14} aria-hidden />
             </Button>
-          </div>
-          {!isFiltering && orphanNodes.length > 0 && (
-            <div className="border-b border-[#EAECEF] px-4 py-2.5">
-              <div className="flex flex-col gap-1.5 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#9A4A00]">
-                    <AlertCircle size={13} aria-hidden />
-                    <span>{orphanNodes.length} 篇孤立文档尚未建立互链</span>
-                  </div>
-                  {orphanNodes.length > 4 && (
-                    <button
-                      type="button"
-                      onClick={() => patch({ orphansOpen: !ui.orphansOpen })}
-                      className="shrink-0 cursor-pointer text-xs font-medium text-[#9A4A00] hover:underline"
+          )}
+        </div>
+        {!isFiltering && orphanNodes.length > 0 && (
+          <div className="border-b border-[#EAECEF] px-4 py-2.5">
+            <div className="flex flex-col gap-1.5 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#9A4A00]">
+                  <AlertCircle size={13} aria-hidden />
+                  <span className="tabular-nums">
+                    {orphanNodes.length} 篇孤立文档尚未建立互链
+                  </span>
+                </div>
+                {orphanNodes.length > 4 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => patch({ orphansOpen: !ui.orphansOpen })}
+                    className="h-auto shrink-0 rounded px-1 py-0 text-xs font-medium text-[#9A4A00] hover:bg-transparent hover:text-[#9A4A00] hover:underline"
+                  >
+                    {ui.orphansOpen
+                      ? "收起"
+                      : `展开全部 (${orphanNodes.length})`}
+                  </Button>
+                )}
+              </div>
+              <div className="flex max-h-36 flex-wrap gap-1 overflow-y-auto">
+                {(ui.orphansOpen ? orphanNodes : orphanNodes.slice(0, 4)).map(
+                  (n) => (
+                    <Button
+                      key={n.id}
+                      variant="ghost"
+                      size="xs"
+                      className="h-5 rounded bg-white/85 px-1.5 text-xs text-[#9A4A00] hover:bg-white"
+                      onClick={() => focusNode(n.id)}
                     >
-                      {ui.orphansOpen
-                        ? "收起"
-                        : `展开全部 (${orphanNodes.length})`}
-                    </button>
-                  )}
-                </div>
-                <div className="flex max-h-36 flex-wrap gap-1 overflow-y-auto">
-                  {(ui.orphansOpen ? orphanNodes : orphanNodes.slice(0, 4)).map(
-                    (n) => (
-                      <Button
-                        key={n.id}
-                        variant="ghost"
-                        size="xs"
-                        className="h-5 rounded bg-white/85 px-1.5 text-xs text-[#9A4A00] hover:bg-white"
-                        onClick={() => focusNode(n.id)}
-                      >
-                        {n.title}
-                      </Button>
-                    ),
-                  )}
-                </div>
+                      {n.title}
+                    </Button>
+                  ),
+                )}
               </div>
             </div>
-          )}
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="divide-y divide-[#EAECEF]">
-              {!matchedWiki.length && (
-                <PageState title="没有匹配的节点">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      filter({ type: ALL_TYPES, search: "", rel: "all" })
-                    }
-                  >
-                    重置筛选条件
-                  </Button>
-                </PageState>
-              )}
-              {hubNodes
-                .filter((n) => visibleIds.has(n.id))
-                .map((n) => (
-                  <Button
-                    key={n.id}
-                    variant="ghost"
-                    className="flex h-auto w-full items-center justify-between gap-3 rounded-none px-4 py-2.5 text-left hover:bg-[#FAFAFB]"
-                    onClick={() => focusNode(n.id)}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className="size-2 shrink-0 rounded-full"
-                        style={{
-                          backgroundColor: colorForType(n.type, graph.types),
-                        }}
-                        aria-hidden
-                      />
-                      <span className="truncate text-[13px] font-medium text-[#0F0F10]">
-                        {n.title}
-                      </span>
-                    </div>
-                    <span className="shrink-0 whitespace-nowrap font-mono text-[12px] tabular-nums text-[#6B7280]">
-                      {n.links.length + n.backlinks.length} 关联
+          </div>
+        )}
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="divide-y divide-[#EAECEF]">
+            {!matchedWiki.length && (
+              <PageState title="没有匹配的节点">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => resetWikiFilters()}
+                >
+                  重置筛选条件
+                </Button>
+              </PageState>
+            )}
+            {hubNodes
+              .filter((n) => visibleIds.has(n.id))
+              .map((n) => (
+                <Button
+                  key={n.id}
+                  variant="ghost"
+                  className="flex h-auto w-full items-center justify-between gap-3 rounded-none px-4 py-2.5 text-left hover:bg-[#FAFAFB]"
+                  onClick={() => focusNode(n.id)}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="size-2 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: colorForType(n.type, graph.types),
+                      }}
+                      aria-hidden
+                    />
+                    <span
+                      className="truncate text-[13px] font-medium text-[#0F0F10]"
+                      title={n.title}
+                    >
+                      {n.title}
                     </span>
-                  </Button>
-                ))}
-            </div>
-          </ScrollArea>
-        </div>
-      ) : null
-    ) : bizGraph && hasBizNodes ? (
-      <div className={S.col}>
-        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
-          <span className="text-[12px] font-semibold text-[#4B5563]">
-            业务实体列表
-          </span>
-          <span className="font-mono text-xs tabular-nums text-[#6B7280]">
-            {matchedBiz.length} 个节点
-          </span>
+                  </div>
+                  <span className="shrink-0 whitespace-nowrap font-mono text-[12px] tabular-nums text-[#6B7280]">
+                    {n.links.length + n.backlinks.length} 关联
+                  </span>
+                </Button>
+              ))}
+          </div>
+        </ScrollArea>
+      </div>
+    ) : null;
+
+  const bizListView = (
+    <div className={S.col}>
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-[#FAFAFB] px-4">
+        <span className="text-[12px] font-semibold text-[#4B5563]">
+          业务实体列表
+        </span>
+        <span className="font-mono text-xs tabular-nums text-[#6B7280]">
+          {matchedBiz.length} 个节点
+        </span>
+        {isDesktop && (
           <Button
             variant="ghost"
             size="icon-sm"
             aria-label="关闭业务节点列表"
-            onClick={() => patch({ mobileOpen: false, hubOpen: false })}
+            onClick={() => setBizPanel(null)}
           >
-            <X size={14} />
+            <X size={14} aria-hidden />
           </Button>
-        </div>
+        )}
+      </div>
+      {bizGraph && (
         <div className="flex flex-wrap gap-1 border-b border-[#EAECEF] px-4 py-2 text-[11px] text-[#64748B]">
-          <Badge variant="outline">
+          <Badge variant="outline" className="tabular-nums">
             {bizGraph.scope.mode === "workspace"
               ? `工作区跨库 (${bizGraph.scope.kbIds.length} 个库)`
               : "当前知识库"}
@@ -2146,31 +3195,62 @@ export function GraphView(p: GraphViewProps) {
           ).map((k) => (
             <span
               key={k}
-              className="rounded px-1.5 py-0.5 font-medium"
+              className="rounded px-1.5 py-0.5 font-medium tabular-nums"
               style={tint(BIZ_NODE_META[k].color, 0.1)}
             >
               {BIZ_NODE_META[k].label} {bizGraph.countsByKind[k]}
             </span>
           ))}
         </div>
-        <ScrollArea className="min-h-0 flex-1">
+      )}
+      <ScrollArea className="min-h-0 flex-1">
+        {loading ? (
+          <div className="space-y-2.5 p-4">
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+          </div>
+        ) : failure ? (
+          <PageState
+            title="未能加载业务知识图谱"
+            description={failure}
+            retry={reloadCurrent}
+          />
+        ) : !hasBizNodes ? (
+          <PageState
+            icon={<Layers size={20} />}
+            title="还没有可展示的业务图谱节点"
+            description="创建业务域、业务场景或共享能力文档后，这里会呈现域、场景、事件、开关与仓库间的有向业务关系。"
+          >
+            {bizFilterCount > 0 ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => resetBizFilters()}
+              >
+                重置筛选
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openWikiPage("")}
+              >
+                <BookOpen size={13} aria-hidden />
+                前往知识文档
+              </Button>
+            )}
+          </PageState>
+        ) : (
           <div className="divide-y divide-[#EAECEF]">
             {!matchedBiz.length && (
               <PageState title="没有匹配的业务节点">
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => {
-                    patch({ search: "" });
-                    setBizOpts((s) => ({
-                      ...s,
-                      nodeKind: ALL_TYPES,
-                      edgeTypes: [],
-                      rootId: null,
-                    }));
-                  }}
+                  onClick={() => resetBizFilters()}
                 >
-                  重置筛选条件
+                  重置筛选
                 </Button>
               </PageState>
             )}
@@ -2180,11 +3260,15 @@ export function GraphView(p: GraphViewProps) {
                 const deg =
                   (bizOutMap.get(n.id)?.length ?? 0) +
                   (bizInMap.get(n.id)?.length ?? 0);
+                const selected = ui.selectedId === n.id;
                 return (
                   <Button
                     key={n.id}
                     variant="ghost"
-                    className="flex h-auto w-full items-center justify-between gap-2 rounded-none px-4 py-2.5 text-left hover:bg-[#FAFAFB]"
+                    className={cn(
+                      "flex h-auto w-full items-center justify-between gap-2 rounded-none px-4 py-2.5 text-left hover:bg-[#FAFAFB]",
+                      selected && "bg-[#EFF6FF] hover:bg-[#EFF6FF]",
+                    )}
                     onClick={() => focusNode(n.id)}
                   >
                     <div className="flex min-w-0 items-center gap-2">
@@ -2193,7 +3277,10 @@ export function GraphView(p: GraphViewProps) {
                         style={{ backgroundColor: BIZ_NODE_META[n.kind].color }}
                         aria-hidden
                       />
-                      <span className="truncate text-[13px] font-medium text-[#0F0F10]">
+                      <span
+                        className="truncate text-[13px] font-medium text-[#0F0F10]"
+                        title={n.label}
+                      >
                         {n.label}
                       </span>
                     </div>
@@ -2201,6 +3288,7 @@ export function GraphView(p: GraphViewProps) {
                       {n.kbId && n.kbId !== kb.id && (
                         <Badge
                           variant="outline"
+                          title={n.kbName ?? n.kbId}
                           className="max-w-[120px] truncate text-[10px]"
                         >
                           {n.kbName ? `跨库: ${n.kbName}` : "跨库"}
@@ -2214,13 +3302,10 @@ export function GraphView(p: GraphViewProps) {
                 );
               })}
           </div>
-        </ScrollArea>
-      </div>
-    ) : null;
-
-  const selectedActive = mode === "wiki" ? selectedWiki : selectedBiz;
-  const rightPanel =
-    (mode === "wiki" ? selectedWikiView : selectedBizView) ?? hubView;
+        )}
+      </ScrollArea>
+    </div>
+  );
 
   const ctrlItems =
     (mode === "wiki" ? graph : bizGraph) && hasNodes
@@ -2255,162 +3340,6 @@ export function GraphView(p: GraphViewProps) {
           ],
         ] as const)
       : [];
-
-  const typeBar =
-    mode === "wiki"
-      ? graph &&
-        graph.types.length > 0 &&
-        (!isDesktop ? (
-          <div className="absolute top-3.5 left-4 z-5 max-w-[calc(100%-2rem)]">
-            <Sel.Select<string>
-              value={ui.type}
-              items={[
-                { value: ALL_TYPES, label: `全部类型 (${graph.nodes.length})` },
-                ...graph.types.map((t) => ({
-                  value: t,
-                  label: md.localizeOkfType(t),
-                })),
-              ]}
-              onValueChange={(value) => {
-                if (value) filter({ type: value });
-              }}
-            >
-              <Sel.SelectTrigger
-                aria-label="按文档类型筛选图谱"
-                tone={dark ? "sidebar" : "default"}
-                className="h-9 w-auto max-w-full shadow-sm"
-              >
-                <Sel.SelectValue />
-              </Sel.SelectTrigger>
-              <Sel.SelectContent>
-                <Sel.SelectItem value={ALL_TYPES}>
-                  全部类型 ({graph.nodes.length})
-                </Sel.SelectItem>
-                {graph.types.map((t) => (
-                  <Sel.SelectItem key={t} value={t}>
-                    <span
-                      className="mr-2 inline-block size-2 rounded-sm"
-                      style={{ backgroundColor: colorForType(t, graph.types) }}
-                      aria-hidden
-                    />
-                    {md.localizeOkfType(t)}
-                  </Sel.SelectItem>
-                ))}
-              </Sel.SelectContent>
-            </Sel.Select>
-          </div>
-        ) : (
-          <div
-            role="group"
-            aria-label="按文档类型筛选图谱"
-            className={cn(
-              "absolute top-3.5 left-4 z-5 flex max-w-[calc(100%-2rem)] items-center gap-1 overflow-x-auto rounded-xl border p-1 backdrop-blur-sm",
-              surf,
-            )}
-          >
-            <Button
-              variant="ghost"
-              size="xs"
-              className={cn(
-                "h-6 shrink-0 rounded-lg px-2 text-xs",
-                ui.type === ALL_TYPES
-                  ? dark
-                    ? "bg-white/15 font-medium text-white"
-                    : "bg-[#ECEFF4] font-medium text-[#0F0F10]"
-                  : idlePill,
-              )}
-              aria-pressed={ui.type === ALL_TYPES}
-              onClick={() => filter({ type: ALL_TYPES })}
-            >
-              全部 ({graph.nodes.length})
-            </Button>
-            {graph.types.map((t) => (
-              <Button
-                key={t}
-                variant="ghost"
-                size="xs"
-                className={cn(
-                  "h-6 shrink-0 gap-1.5 rounded-lg px-2 text-xs",
-                  ui.type === t
-                    ? "bg-[#E6F0FF] font-medium text-[#1B5FD6] hover:bg-[#E6F0FF]"
-                    : idlePill,
-                )}
-                aria-pressed={ui.type === t}
-                onClick={() => filter({ type: ui.type === t ? ALL_TYPES : t })}
-              >
-                <span
-                  className="size-2 rounded-[3px]"
-                  style={{ backgroundColor: colorForType(t, graph.types) }}
-                  aria-hidden
-                />
-                <span>{md.localizeOkfType(t)}</span>
-              </Button>
-            ))}
-          </div>
-        ))
-      : bizGraph &&
-        hasBizNodes && (
-          <div
-            role="group"
-            aria-label="按业务实体类型筛选图谱"
-            className={cn(
-              "absolute top-3.5 left-4 z-5 flex max-w-[calc(100%-2rem)] items-center gap-1 overflow-x-auto rounded-xl border p-1 backdrop-blur-sm",
-              surf,
-            )}
-          >
-            <Button
-              variant="ghost"
-              size="xs"
-              className={cn(
-                "h-6 shrink-0 rounded-lg px-2 text-xs",
-                bizOpts.nodeKind === ALL_TYPES
-                  ? dark
-                    ? "bg-white/15 font-medium text-white"
-                    : "bg-[#ECEFF4] font-medium text-[#0F0F10]"
-                  : idlePill,
-              )}
-              aria-pressed={bizOpts.nodeKind === ALL_TYPES}
-              onClick={() => {
-                patch({ selectedId: null });
-                setBizOpts((s) => ({ ...s, nodeKind: ALL_TYPES }));
-              }}
-            >
-              全部 ({bizGraph.nodes.length})
-            </Button>
-            {BUSINESS_NODE_KINDS.filter(
-              (k) => (bizGraph.countsByKind[k] ?? 0) > 0,
-            ).map((k) => (
-              <Button
-                key={k}
-                variant="ghost"
-                size="xs"
-                className={cn(
-                  "h-6 shrink-0 gap-1.5 rounded-lg px-2 text-xs",
-                  bizOpts.nodeKind === k
-                    ? "bg-[#E6F0FF] font-medium text-[#1B5FD6] hover:bg-[#E6F0FF]"
-                    : idlePill,
-                )}
-                aria-pressed={bizOpts.nodeKind === k}
-                onClick={() => {
-                  patch({ selectedId: null });
-                  setBizOpts((s) => ({
-                    ...s,
-                    nodeKind: s.nodeKind === k ? ALL_TYPES : k,
-                  }));
-                }}
-              >
-                <span
-                  className="size-2 rounded-[3px]"
-                  style={{ backgroundColor: BIZ_NODE_META[k].color }}
-                  aria-hidden
-                />
-                <span>
-                  {BIZ_NODE_META[k].label} ({bizGraph.countsByKind[k]})
-                </span>
-              </Button>
-            ))}
-          </div>
-        );
 
   const hoverTip = hovered && (
     <div
@@ -2568,27 +3497,19 @@ export function GraphView(p: GraphViewProps) {
               : "创建业务域、业务场景或共享能力文档后，这里会呈现域、场景、事件、开关与仓库间的有向业务关系。"
           }
         >
-          {mode === "business" &&
-          (bizOpts.edgeTypes.length > 0 || bizOpts.rootId !== null) ? (
+          {mode === "business" && bizFilterCount > 0 ? (
             <Button
               size="sm"
               variant="outline"
-              onClick={() =>
-                setBizOpts((s) => ({
-                  ...s,
-                  edgeTypes: [],
-                  nodeKind: ALL_TYPES,
-                  rootId: null,
-                }))
-              }
+              onClick={() => resetBizFilters()}
             >
-              重置图谱筛选
+              重置筛选
             </Button>
           ) : (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => onOpenInWiki("")}
+              onClick={() => openWikiPage("")}
             >
               <BookOpen size={13} aria-hidden />
               前往知识文档
@@ -2603,31 +3524,23 @@ export function GraphView(p: GraphViewProps) {
             className="block size-full cursor-grab touch-none active:cursor-grabbing"
             {...canvasEvents}
           />
-          {typeBar}
           {isFiltering && matchedCount === 0 && (
             <div className="pointer-events-none absolute inset-0 z-5 flex items-center justify-center p-6">
               <div className="pointer-events-auto flex flex-col items-center gap-2.5 rounded-xl border border-[#EAECEF] bg-white/95 px-5 py-4 text-center shadow-[0_12px_28px_-4px_rgba(15,15,16,0.12)]">
                 <div className="text-[13.5px] font-semibold text-[#0F0F10]">
                   没有匹配的图谱节点
                 </div>
-                <p className="m-0 text-[12px] text-[#6B7280]">
+                <p className="m-0 text-[12px] tabular-nums text-[#6B7280]">
                   当前筛选条件下命中 0 / {totalCount} 个节点
                 </p>
                 <Button
                   size="xs"
                   variant="outline"
-                  onClick={() => {
-                    patch({ search: "", type: ALL_TYPES, rel: "all" });
-                    if (mode === "business")
-                      setBizOpts((s) => ({
-                        ...s,
-                        nodeKind: ALL_TYPES,
-                        edgeTypes: [],
-                        rootId: null,
-                      }));
-                  }}
+                  onClick={() =>
+                    mode === "wiki" ? resetWikiFilters() : resetBizFilters()
+                  }
                 >
-                  重置筛选条件
+                  重置筛选
                 </Button>
               </div>
             </div>
@@ -2639,84 +3552,455 @@ export function GraphView(p: GraphViewProps) {
     </div>
   );
 
+  const filterPopover = (
+    <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={mode === "business" ? "筛选业务图谱" : "筛选知识图谱"}
+            className={cn(
+              "h-8 gap-1.5 px-2.5 text-xs",
+              activeFilterCount > 0 &&
+                "border-[#B8D4FF] bg-[#EFF6FF] text-[#1B5FD6] hover:border-[#93C5FD] hover:bg-[#E6F0FF]",
+            )}
+          >
+            <SlidersHorizontal size={13} aria-hidden />
+            <span>筛选</span>
+            {activeFilterCount > 0 && (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#1B5FD6] px-1 font-mono text-[10px] font-semibold tabular-nums text-white">
+                {activeFilterCount}
+              </span>
+            )}
+          </Button>
+        }
+      />
+      <PopoverContent
+        align="start"
+        className="w-[388px] max-w-[calc(100vw-2rem)] p-4"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <PopoverTitle>
+              {mode === "business" ? "业务图谱筛选" : "图谱筛选"}
+            </PopoverTitle>
+            <PopoverDescription>
+              {mode === "business"
+                ? "按实体类型、关系类型与展开深度收窄画布视图。"
+                : "按文档类型与语义关系筛选画布节点。"}
+            </PopoverDescription>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={activeFilterCount === 0}
+            onClick={() =>
+              mode === "business"
+                ? resetBizFilters(false)
+                : resetWikiFilters(false)
+            }
+          >
+            重置筛选
+          </Button>
+        </div>
+
+        {mode === "business" ? (
+          <div className="flex flex-col gap-3.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-medium text-[#334155]">
+                <span>实体类型</span>
+                <span className="tabular-nums text-[11px] text-[#64748B]">
+                  {bizOpts.nodeKinds.length > 0
+                    ? `已选 ${bizOpts.nodeKinds.length} / ${BUSINESS_NODE_KINDS.length}`
+                    : "全部显示"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {BUSINESS_NODE_KINDS.map((kind) => {
+                  const checked = bizOpts.nodeKinds.includes(kind);
+                  const meta = BIZ_NODE_META[kind];
+                  const cnt = bizGraph?.countsByKind[kind] ?? 0;
+                  return (
+                    <label
+                      key={kind}
+                      className={cn(
+                        "flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-xs transition-colors",
+                        checked
+                          ? "border-[#B8D4FF] bg-[#EFF6FF] text-[#0F172A]"
+                          : "border-[#EAECEF] bg-[#FAFBFD] text-[#334155] hover:bg-[#F3F4F6]",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Checkbox
+                          aria-label={`实体类型 ${meta.label}`}
+                          checked={checked}
+                          onCheckedChange={() => toggleBizNodeKind(kind)}
+                        />
+                        <span
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: meta.color }}
+                          aria-hidden
+                        />
+                        <span className="truncate font-medium">
+                          {meta.label}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#64748B]">
+                        {cnt}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 border-t border-[#F1F2F4] pt-3">
+              <div className="flex items-center justify-between text-xs font-medium text-[#334155]">
+                <span>关系类型</span>
+                <span className="tabular-nums text-[11px] text-[#64748B]">
+                  {bizOpts.edgeTypes.length > 0
+                    ? `已选 ${bizOpts.edgeTypes.length} / ${BUSINESS_EDGE_TYPES.length}`
+                    : "全部关系"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {BUSINESS_EDGE_TYPES.map((et) => {
+                  const checked = bizOpts.edgeTypes.includes(et);
+                  const meta = BIZ_EDGE_META[et];
+                  const cnt = bizGraph?.countsByEdgeType[et] ?? 0;
+                  return (
+                    <label
+                      key={et}
+                      className={cn(
+                        "flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-xs transition-colors",
+                        checked
+                          ? "border-[#B8D4FF] bg-[#EFF6FF] text-[#0F172A]"
+                          : "border-[#EAECEF] bg-[#FAFBFD] text-[#334155] hover:bg-[#F3F4F6]",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Checkbox
+                          aria-label={`关系类型 ${meta.label}`}
+                          checked={checked}
+                          onCheckedChange={() => toggleBizEdge(et)}
+                        />
+                        <span
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: meta.color }}
+                          aria-hidden
+                        />
+                        <span className="truncate font-medium">
+                          {meta.label}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#64748B]">
+                        {cnt}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[#F1F2F4] pt-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[#334155]">
+                  图谱浏览深度
+                </div>
+                <div className="text-[11px] text-[#64748B]">
+                  支持 1–3 跳展开浏览
+                </div>
+              </div>
+              <SegmentedControl
+                aria-label="选择业务图谱跳数深度"
+                value={String(bizOpts.depth)}
+                onValueChange={(v) => {
+                  if (v !== "1" && v !== "2" && v !== "3") return;
+                  const nextDepth = Number(v) as 1 | 2 | 3;
+                  setBizOpts((s) => ({ ...s, depth: nextDepth }));
+                  syncRoute({ depth: nextDepth });
+                }}
+              >
+                {["1", "2", "3"].map((d) => (
+                  <SegmentedControlItem
+                    key={d}
+                    value={d}
+                    className="px-2.5 py-1 text-xs tabular-nums"
+                  >
+                    {d} 跳
+                  </SegmentedControlItem>
+                ))}
+              </SegmentedControl>
+            </div>
+
+            {bizOpts.rootId && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs text-[#1D4ED8]">
+                <span className="min-w-0 truncate">
+                  中心视图:{" "}
+                  {bizNodeMap.get(bizOpts.rootId)?.label ?? bizOpts.rootId}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="h-6 px-1.5 text-xs text-[#1D4ED8] hover:bg-[#DBEAFE]"
+                  onClick={() => {
+                    setBizOpts((s) => ({ ...s, rootId: null }));
+                    syncRoute({ rootId: null });
+                  }}
+                >
+                  退出中心视图
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3.5">
+            {graph && graph.types.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-[#334155]">
+                  文档类型
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={ui.type === ALL_TYPES ? "secondary" : "outline"}
+                    className="tabular-nums"
+                    onClick={() => filter({ type: ALL_TYPES })}
+                  >
+                    全部 ({graph.nodes.length})
+                  </Button>
+                  {graph.types.map((t) => (
+                    <Button
+                      key={t}
+                      type="button"
+                      size="xs"
+                      variant={ui.type === t ? "secondary" : "outline"}
+                      className={cn(
+                        "gap-1.5 tabular-nums",
+                        ui.type === t &&
+                          "border-[#B8D4FF] bg-[#EFF6FF] text-[#1B5FD6]",
+                      )}
+                      onClick={() =>
+                        filter({ type: ui.type === t ? ALL_TYPES : t })
+                      }
+                    >
+                      <span
+                        className="size-2 rounded-full"
+                        style={{
+                          backgroundColor: colorForType(t, graph.types),
+                        }}
+                        aria-hidden
+                      />
+                      <span>{md.localizeOkfType(t)}</span>
+                      <span className="font-mono text-[11px] opacity-75">
+                        {typeCounts.get(t) ?? 0}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {relCounts.typedTotal > 0 && (
+              <div className="space-y-1.5 border-t border-[#F1F2F4] pt-3">
+                <div className="text-xs font-medium text-[#334155]">
+                  语义关系
+                </div>
+                <SegmentedControl
+                  aria-label="按语义关系筛选"
+                  value={ui.rel}
+                  onValueChange={(v) => {
+                    if (
+                      v === "all" ||
+                      v === "supersedes" ||
+                      v === "contradicts" ||
+                      v === "reinforce"
+                    )
+                      filter({ rel: v });
+                  }}
+                >
+                  {REL_FILTERS.map(([val, label, dotColor]) => {
+                    const cnt = val === "all" ? 0 : relCounts[val];
+                    return (
+                      <SegmentedControlItem
+                        key={val}
+                        value={val}
+                        className="px-2 py-1 text-xs"
+                      >
+                        {dotColor && (
+                          <span
+                            className="size-1.5 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                            aria-hidden
+                          />
+                        )}
+                        <span>{label}</span>
+                        {cnt > 0 && (
+                          <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
+                            {cnt}
+                          </span>
+                        )}
+                      </SegmentedControlItem>
+                    );
+                  })}
+                </SegmentedControl>
+              </div>
+            )}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+
   const showDesktopRight =
-    isDesktop && Boolean(selectedActive || (ui.hubOpen && hasNodes));
-  const rightActive = isDesktop
-    ? Boolean(selectedActive || ui.hubOpen)
-    : ui.mobileOpen;
+    isDesktop &&
+    (mode === "business"
+      ? bizPanel !== null
+      : Boolean(selectedWiki || (ui.hubOpen && hasWikiNodes)));
+  const desktopRightPanel =
+    mode === "business"
+      ? bizPanel === "impact"
+        ? impactWorkbenchView
+        : bizListView
+      : (selectedWikiView ?? wikiHubView);
+
+  const wikiRightActive = isDesktop
+    ? Boolean(selectedWiki || ui.hubOpen)
+    : mobilePane === "list";
+  const bizImpactActive = isDesktop
+    ? bizPanel === "impact"
+    : mobilePane === "impact";
+  const bizListActive = isDesktop ? bizPanel === "list" : mobilePane === "list";
+
   const countText = hasNodes
     ? `${totalCount} 节点 · ${edgeCount} 关系`
     : undefined;
-  const toggleRight = () =>
-    isDesktop
-      ? selectedActive
-        ? patch({ selectedId: null, hubOpen: false })
-        : patch({ hubOpen: !ui.hubOpen })
-      : patch({ mobileOpen: !ui.mobileOpen });
 
   const headerActions = (
-    <>
-      <TipBtn
-        tip="刷新图谱"
-        variant="outline"
-        size="icon-sm"
-        aria-disabled={loading}
-        className={loading ? "opacity-50" : undefined}
-        onClick={() => {
-          if (!loading) reloadCurrent();
-        }}
-        aria-label="刷新知识图谱"
-      >
-        <RefreshCw
-          size={13}
-          className={loading ? "animate-spin" : ""}
-          aria-hidden
-        />
-      </TipBtn>
-      {hasNodes && (
-        <TipBtn
-          tip={
-            selectedActive
-              ? "收起节点详情"
-              : mode === "business"
-                ? "业务节点列表"
-                : isFiltering
-                  ? "节点列表"
-                  : "关联排行"
-          }
-          variant={rightActive ? "secondary" : "outline"}
-          size="xs"
-          onClick={toggleRight}
-          aria-pressed={rightActive}
-          aria-label={
-            selectedActive
-              ? "切换节点详情"
-              : mode === "business"
-                ? "切换业务节点列表"
-                : isFiltering
-                  ? "切换节点列表"
-                  : "切换关联排行"
-          }
-        >
-          {rightActive ? (
-            <PanelRightClose size={13} aria-hidden />
+    <TipBtn
+      tip="刷新图谱"
+      variant="outline"
+      size="icon-sm"
+      aria-disabled={loading}
+      className={loading ? "opacity-50" : undefined}
+      onClick={() => {
+        if (!loading) reloadCurrent();
+      }}
+      aria-label="刷新知识图谱"
+    >
+      <RefreshCw
+        size={13}
+        className={loading ? "animate-spin" : ""}
+        aria-hidden
+      />
+    </TipBtn>
+  );
+
+  const workspaceBody = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {!isDesktop && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#EAECEF] bg-white px-4 py-2">
+          {mode === "business" ? (
+            <SegmentedControl
+              aria-label="业务图谱移动视图切换"
+              value={mobilePane}
+              onValueChange={(v) => {
+                if (v === "list" || v === "impact" || v === "canvas")
+                  setMobilePane(v);
+              }}
+              className="w-full"
+            >
+              <SegmentedControlItem
+                value="list"
+                className="flex-1 justify-center"
+              >
+                实体列表
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="impact"
+                className="flex-1 justify-center"
+              >
+                变更影响
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="canvas"
+                className="flex-1 justify-center"
+              >
+                图谱画布
+              </SegmentedControlItem>
+            </SegmentedControl>
           ) : (
-            <PanelRightOpen size={13} aria-hidden />
+            <SegmentedControl
+              aria-label="文档图谱移动视图切换"
+              value={mobilePane === "canvas" ? "canvas" : "list"}
+              onValueChange={(v) => {
+                if (v === "list" || v === "canvas") setMobilePane(v);
+              }}
+              className="w-full"
+            >
+              <SegmentedControlItem
+                value="list"
+                className="flex-1 justify-center"
+              >
+                {selectedWiki ? "节点详情" : "节点列表"}
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="canvas"
+                className="flex-1 justify-center"
+              >
+                图谱画布
+              </SegmentedControlItem>
+            </SegmentedControl>
           )}
-          <span>
-            {selectedActive
-              ? mode === "business"
-                ? "节点与影响"
-                : "节点详情"
-              : mode === "business"
-                ? "实体列表"
-                : isFiltering
-                  ? "节点列表"
-                  : "关联排行"}
-          </span>
-        </TipBtn>
+        </div>
       )}
-    </>
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {isDesktop ? (
+          <R.ResizablePanelGroup
+            orientation="horizontal"
+            className="min-h-0 flex-1"
+          >
+            <R.ResizablePanel id="graph-canvas" minSize="42%">
+              {canvasStage}
+            </R.ResizablePanel>
+            {showDesktopRight && desktopRightPanel && (
+              <>
+                <R.ResizableHandle />
+                <R.ResizablePanel
+                  id="graph-inspector"
+                  defaultSize={
+                    mode === "business" && bizPanel === "impact"
+                      ? "420px"
+                      : "340px"
+                  }
+                  minSize="300px"
+                  maxSize="540px"
+                >
+                  {desktopRightPanel}
+                </R.ResizablePanel>
+              </>
+            )}
+          </R.ResizablePanelGroup>
+        ) : mobilePane === "canvas" ? (
+          canvasStage
+        ) : mode === "business" ? (
+          mobilePane === "impact" ? (
+            <div className="min-h-0 flex-1">{impactWorkbenchView}</div>
+          ) : (
+            <div className="min-h-0 flex-1">{bizListView}</div>
+          )
+        ) : (
+          <div className="min-h-0 flex-1">
+            {selectedWikiView ?? wikiHubView ?? canvasStage}
+          </div>
+        )}
+      </div>
+    </div>
   );
 
   return (
@@ -2736,276 +4020,179 @@ export function GraphView(p: GraphViewProps) {
         }
         actions={headerActions}
       />
-      <PageToolbar>
-        <div
-          role="tablist"
-          aria-label="图谱模式切换"
-          className="inline-flex shrink-0 items-center rounded-lg border border-[#EAECEF] bg-[#F3F4F6] p-0.5"
-        >
-          {(
-            [
-              ["wiki", "文档链接图谱"],
-              ["business", "业务知识图谱"],
-            ] as const
-          ).map(([val, labelText]) => (
-            <button
-              key={val}
-              type="button"
-              role="tab"
-              aria-selected={mode === val}
-              onClick={() => switchMode(val)}
-              className={mode === val ? S.relAct : S.relIdle}
-            >
-              {labelText}
-            </button>
-          ))}
-        </div>
+      <Tabs
+        value={mode}
+        onValueChange={(v) => {
+          if (v === "wiki" || v === "business") switchMode(v);
+        }}
+        className="min-h-0 flex-1 overflow-hidden"
+      >
+        <PageToolbar className="gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <TabsList aria-label="图谱模式切换">
+              <TabsTab value="wiki">文档链接图谱</TabsTab>
+              <TabsTab value="business">业务知识图谱</TabsTab>
+            </TabsList>
 
-        {mode === "wiki" ? (
-          hasWikiNodes && (
-            <>
-              {relCounts.typedTotal > 0 && (
-                <div
-                  role="group"
-                  aria-label="按语义关系筛选"
-                  className="inline-flex max-w-full items-center overflow-x-auto whitespace-nowrap rounded-lg border border-[#EAECEF] bg-[#F8FAFC] p-0.5"
-                >
-                  {REL_FILTERS.map(([val, label, dot]) => {
-                    const cnt = val === "all" ? 0 : relCounts[val];
-                    return (
-                      <button
-                        key={val}
-                        type="button"
-                        aria-pressed={ui.rel === val}
-                        onClick={() => filter({ rel: val })}
-                        className={ui.rel === val ? S.relAct : S.relIdle}
-                      >
-                        {dot && (
-                          <span
-                            className="size-1.5 rounded-full"
-                            style={{ backgroundColor: dot }}
-                            aria-hidden
-                          />
-                        )}
-                        <span>{label}</span>
-                        {relCounts.typedTotal > 0 && cnt > 0 && (
-                          <span className="font-mono text-xs tabular-nums text-[#6B7280]">
-                            {cnt}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <InputGroup className="h-8 w-[240px] bg-white max-[640px]:w-full">
+            {mode === "business" && (
+              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#D8DCE3] bg-white px-2.5 text-xs font-medium text-[#334155] transition-colors hover:border-[#B8C0CC]">
+                <Checkbox
+                  aria-label="工作区跨库图谱"
+                  checked={bizOpts.includeWorkspace}
+                  onCheckedChange={(checked) => {
+                    const nextWorkspace = !!checked;
+                    setBizOpts((s) => ({
+                      ...s,
+                      includeWorkspace: nextWorkspace,
+                    }));
+                    syncRoute({ includeWorkspace: nextWorkspace });
+                  }}
+                />
+                <span>跨库工作区</span>
+              </label>
+            )}
+
+            {(mode === "business" ||
+              (hasWikiNodes &&
+                ((graph?.types.length ?? 0) > 0 ||
+                  relCounts.typedTotal > 0))) &&
+              filterPopover}
+
+            {mode === "business" && bizOpts.rootId && (
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                onClick={() => {
+                  setBizOpts((s) => ({ ...s, rootId: null }));
+                  syncRoute({ rootId: null });
+                }}
+              >
+                <X size={12} aria-hidden />
+                退出中心视图
+              </Button>
+            )}
+          </div>
+
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[640px]:ml-0 max-[640px]:w-full">
+            {(mode === "business" || hasWikiNodes) && (
+              <InputGroup className="h-8 w-[220px] bg-white max-[640px]:w-full">
                 <Search
                   size={13}
                   className="shrink-0 text-[#6B7280]"
                   aria-hidden
                 />
                 <Input
-                  aria-label="筛选图谱节点"
+                  aria-label={
+                    mode === "business" ? "筛选业务图谱节点" : "筛选图谱节点"
+                  }
                   className="h-7 text-[12.5px]"
                   value={ui.search}
                   onValueChange={(search) => filter({ search })}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;
                     if (e.key === "Escape") filter({ search: "" });
-                    if (e.key === "Enter" && matchedWiki.length > 0) {
-                      e.preventDefault();
-                      focusNode(matchedWiki[0].id);
+                    if (e.key === "Enter") {
+                      if (mode === "wiki" && matchedWiki.length > 0) {
+                        e.preventDefault();
+                        focusNode(matchedWiki[0].id);
+                      } else if (mode === "business" && matchedBiz.length > 0) {
+                        e.preventDefault();
+                        focusNode(matchedBiz[0].id);
+                      }
                     }
                   }}
-                  placeholder="筛选节点或标签，回车定位"
+                  placeholder={
+                    mode === "business"
+                      ? "筛选实体、仓库或负责人"
+                      : "筛选节点或标签，回车定位"
+                  }
                 />
-                <InputClear aria-label="清空节点筛选">
+                <InputClear
+                  aria-label={
+                    mode === "business" ? "清空业务节点筛选" : "清空节点筛选"
+                  }
+                >
                   <X size={11} aria-hidden />
                 </InputClear>
               </InputGroup>
-            </>
-          )
-        ) : (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAECEF] bg-white px-2.5 py-1 text-xs font-medium text-[#334155]">
-              <Checkbox
-                aria-label="工作区跨库图谱"
-                checked={bizOpts.includeWorkspace}
-                onCheckedChange={(checked) => {
-                  patch({ selectedId: null });
-                  setBizOpts((s) => ({
-                    ...s,
-                    includeWorkspace: !!checked,
-                  }));
-                }}
-              />
-              <span>跨库工作区</span>
-            </label>
-            <Sel.Select<string>
-              value={String(bizOpts.depth)}
-              items={[
-                { value: "1", label: "展开深度: 1 跳" },
-                { value: "2", label: "展开深度: 2 跳" },
-                { value: "3", label: "展开深度: 3 跳" },
-              ]}
-              onValueChange={(v) => {
-                if (v)
-                  setBizOpts((s) => ({
-                    ...s,
-                    depth: Number(v) as 1 | 2 | 3,
-                  }));
-              }}
-            >
-              <Sel.SelectTrigger
-                aria-label="选择业务图谱跳数深度"
-                className="h-8 w-[132px] bg-white text-xs"
-              >
-                <Sel.SelectValue />
-              </Sel.SelectTrigger>
-              <Sel.SelectContent>
-                <Sel.SelectItem value="1">展开深度: 1 跳</Sel.SelectItem>
-                <Sel.SelectItem value="2">展开深度: 2 跳</Sel.SelectItem>
-                <Sel.SelectItem value="3">展开深度: 3 跳</Sel.SelectItem>
-              </Sel.SelectContent>
-            </Sel.Select>
-            {bizOpts.rootId && (
-              <Button
-                size="xs"
-                variant="secondary"
-                onClick={() => setBizOpts((s) => ({ ...s, rootId: null }))}
-              >
-                <X size={12} />
-                退出中心视图
-              </Button>
             )}
-            <div
-              role="group"
-              aria-label="按业务边类型筛选"
-              className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-[#EAECEF] bg-[#F8FAFC] p-0.5"
-            >
-              <button
-                type="button"
-                aria-pressed={bizOpts.edgeTypes.length === 0}
-                onClick={() => setBizOpts((s) => ({ ...s, edgeTypes: [] }))}
-                className={
-                  bizOpts.edgeTypes.length === 0 ? S.relAct : S.relIdle
-                }
-              >
-                全部边
-              </button>
-              {BUSINESS_EDGE_TYPES.map((et) => {
-                const active = bizOpts.edgeTypes.includes(et);
-                const meta = BIZ_EDGE_META[et];
-                const cnt = bizGraph?.countsByEdgeType[et] ?? 0;
-                return (
-                  <button
-                    key={et}
+
+            {isDesktop &&
+              (mode === "business" ? (
+                <>
+                  <Button
                     type="button"
-                    aria-pressed={active}
-                    onClick={() => toggleBizEdge(et)}
-                    className={active ? S.relAct : S.relIdle}
+                    size="sm"
+                    variant={bizImpactActive ? "secondary" : "outline"}
+                    aria-pressed={bizImpactActive}
+                    className="h-8 px-2.5 text-xs"
+                    onClick={() =>
+                      setBizPanel((cur) => (cur === "impact" ? null : "impact"))
+                    }
                   >
-                    <span
-                      className="size-1.5 rounded-full"
-                      style={{ backgroundColor: meta.color }}
-                      aria-hidden
-                    />
-                    <span>{meta.label}</span>
-                    {cnt > 0 && (
-                      <span className="font-mono text-[11px] tabular-nums text-[#6B7280]">
-                        {cnt}
-                      </span>
+                    <GitFork size={13} aria-hidden />
+                    变更影响
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={bizListActive ? "secondary" : "outline"}
+                    aria-pressed={bizListActive}
+                    className="h-8 px-2.5 text-xs"
+                    onClick={() =>
+                      setBizPanel((cur) => (cur === "list" ? null : "list"))
+                    }
+                  >
+                    <List size={13} aria-hidden />
+                    实体列表
+                  </Button>
+                </>
+              ) : (
+                hasWikiNodes && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={wikiRightActive ? "secondary" : "outline"}
+                    aria-pressed={wikiRightActive}
+                    className="h-8 px-2.5 text-xs"
+                    onClick={() => {
+                      if (selectedWiki)
+                        patch({ selectedId: null, hubOpen: false });
+                      else patch({ hubOpen: !ui.hubOpen });
+                    }}
+                  >
+                    {wikiRightActive ? (
+                      <PanelRightClose size={13} aria-hidden />
+                    ) : (
+                      <PanelRightOpen size={13} aria-hidden />
                     )}
-                  </button>
-                );
-              })}
-            </div>
-            <InputGroup className="ml-auto h-8 w-[220px] bg-white max-[640px]:ml-0 max-[640px]:w-full">
-              <Search
-                size={13}
-                className="shrink-0 text-[#6B7280]"
-                aria-hidden
-              />
-              <Input
-                aria-label="筛选业务图谱节点"
-                className="h-7 text-[12.5px]"
-                value={ui.search}
-                onValueChange={(search) => filter({ search })}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Escape") filter({ search: "" });
-                  if (e.key === "Enter" && matchedBiz.length > 0) {
-                    e.preventDefault();
-                    focusNode(matchedBiz[0].id);
-                  }
-                }}
-                placeholder="筛选实体、仓库或负责人"
-              />
-              <InputClear aria-label="清空业务节点筛选">
-                <X size={11} aria-hidden />
-              </InputClear>
-            </InputGroup>
+                    <span>
+                      {selectedWiki
+                        ? "节点详情"
+                        : isFiltering
+                          ? "节点列表"
+                          : "关联排行"}
+                    </span>
+                  </Button>
+                )
+              ))}
           </div>
-        )}
-      </PageToolbar>
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {isDesktop ? (
-          <R.ResizablePanelGroup
-            orientation="horizontal"
-            className="min-h-0 flex-1"
-          >
-            <R.ResizablePanel id="graph-canvas" minSize="50%">
-              {canvasStage}
-            </R.ResizablePanel>
-            {showDesktopRight && (
-              <>
-                <R.ResizableHandle />
-                <R.ResizablePanel
-                  id="graph-inspector"
-                  defaultSize={selectedActive ? "410px" : "320px"}
-                  minSize="280px"
-                  maxSize="540px"
-                >
-                  {rightPanel}
-                </R.ResizablePanel>
-              </>
-            )}
-          </R.ResizablePanelGroup>
-        ) : (
-          canvasStage
-        )}
-      </div>
-      {!isDesktop && (
-        <Sh.Sheet
-          open={ui.mobileOpen && rightPanel !== null}
-          onOpenChange={(open) =>
-            patch({
-              mobileOpen: open,
-              ...(!open && selectedActive ? { selectedId: null } : {}),
-            })
-          }
+        </PageToolbar>
+
+        <TabsPanel
+          value="wiki"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <Sh.SheetContent
-            side="right"
-            showCloseButton={false}
-            className="w-[360px] max-w-[92vw] gap-0 p-0"
-          >
-            <Sh.SheetHeader className="sr-only">
-              <Sh.SheetTitle>
-                {selectedWiki
-                  ? selectedWiki.title
-                  : selectedBiz
-                    ? selectedBiz.label
-                    : mode === "business"
-                      ? "业务实体列表"
-                      : "关联排行"}
-              </Sh.SheetTitle>
-              <Sh.SheetDescription>查看节点详情与影响分析</Sh.SheetDescription>
-            </Sh.SheetHeader>
-            {rightPanel}
-          </Sh.SheetContent>
-        </Sh.Sheet>
-      )}
+          {workspaceBody}
+        </TabsPanel>
+        <TabsPanel
+          value="business"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          {workspaceBody}
+        </TabsPanel>
+      </Tabs>
     </PageShell>
   );
 }

@@ -23,7 +23,13 @@ export const DrawerBackdrop = ({
   className,
   ...props
 }: P<typeof UiDrawerBackdrop>) => (
-  <UiDrawerBackdrop className={cn("bg-slate-950/45", className)} {...props} />
+  <UiDrawerBackdrop
+    className={cn(
+      "bg-slate-950/45 transition-opacity duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] data-dragging:transition-none motion-reduce:duration-[120ms]",
+      className,
+    )}
+    {...props}
+  />
 );
 
 export const DrawerContent = ({
@@ -32,7 +38,7 @@ export const DrawerContent = ({
 }: P<typeof UiDrawerContent>) => (
   <UiDrawerContent
     className={cn(
-      "flex h-full w-[min(860px,92vw)] flex-col border-l border-border bg-card text-card-foreground shadow-2xl outline-none",
+      "flex h-full w-[min(860px,92vw)] flex-col overscroll-contain border-l border-border bg-card pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] text-card-foreground shadow-2xl outline-none transition-[transform,opacity] duration-[260ms] ease-[var(--ease-drawer)] data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[200ms] data-dragging:transition-none motion-reduce:transition-opacity motion-reduce:duration-[120ms]",
       className,
     )}
     {...props}

@@ -10,7 +10,13 @@ import {
 import * as okf from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import { workspaceSystemPrincipal } from "../auth.js";
-import { badRequest, conflict, forbidden } from "../errors.js";
+import {
+  AppError,
+  badRequest,
+  conflict,
+  type ErrorCode,
+  forbidden,
+} from "../errors.js";
 import type { KbService } from "../kb-service.js";
 import type { AuthActor } from "./types.js";
 import * as u from "./text-utils.js";
@@ -520,7 +526,12 @@ export async function validateCandidate(
     { chains: def.chains, sharedDependencies: def.sharedDependencies },
   );
   if (def.candidate !== okf.sha256(JSON.stringify(current)))
-    throw conflict("场景提案中的关联文档或来源已有变化，请重新编纂后复核");
+    throw new AppError(
+      409,
+      "dependency_drift" as unknown as ErrorCode,
+      "场景提案中的关联文档或来源已有变化，请重新编纂后复核",
+      { code: "dependency_drift", reason: "dependency_drift" },
+    );
 }
 
 async function researchInputs(
@@ -1027,13 +1038,32 @@ export async function compileScenario(
           }),
       ];
 
-  const validChains = synth.chains
+  const existingEmptyChains = (old?.chains ?? []).filter(
+    (ch) => ch.steps.length === 0,
+  );
+  const existingEmptyChainIds = new Set(existingEmptyChains.map((ch) => ch.id));
+  const filteredSynthChains = synth.chains
     .map((ch) => ({
       ...ch,
-      steps: ch.steps.filter((st) => isValidRef(st.refKbId ?? kb.id, st.page)),
+      steps: existingEmptyChainIds.has(ch.id)
+        ? []
+        : ch.steps.filter((st) => isValidRef(st.refKbId ?? kb.id, st.page)),
     }))
-    .filter((ch) => ch.steps.length > 0)
-    .slice(0, 12);
+    .filter((ch) => ch.steps.length > 0 || existingEmptyChainIds.has(ch.id));
+  const keptSynthChains = filteredSynthChains.slice(0, 12);
+  const keptChainIds = new Set(keptSynthChains.map((ch) => ch.id));
+  const missingEmptyChains = existingEmptyChains
+    .filter((ch) => !keptChainIds.has(ch.id))
+    .map((ch) => ({ ...ch, steps: [] }));
+  const validChains: S.ScenarioChain[] = missingEmptyChains.length
+    ? [
+        ...keptSynthChains.slice(
+          0,
+          Math.max(0, 12 - missingEmptyChains.length),
+        ),
+        ...missingEmptyChains,
+      ]
+    : keptSynthChains;
   const includeChains =
     validChains.length > 0 &&
     (Boolean(old?.chains?.length) ||
@@ -1478,63 +1508,66 @@ export async function saveBusinessPage(
     const old = prev?.scenario;
     const snapshots = await s.sourceSnapshots(kb);
 
-    const keptStepKeys = new Set(
-      input.steps.map((step) =>
-        step.refKbId && step.refKbId !== kb.id
-          ? `${step.refKbId}:${step.page}`
-          : step.page,
+    const depKey = (pagePath: string, refKbId?: string) =>
+      refKbId && refKbId !== kb.id ? `${refKbId}:${pagePath}` : pagePath;
+
+    const keptPageKeys = new Set([
+      ...input.steps.map((step) => depKey(step.page, step.refKbId)),
+      ...(input.chains ?? []).flatMap((ch) =>
+        ch.steps.map((step) => depKey(step.page, step.refKbId)),
+      ),
+      ...(input.sharedDependencies ?? []).map((dep) =>
+        depKey(dep.page, dep.kbId),
+      ),
+    ]);
+    const expectedKeys = input.expectedDependencies
+      ? Object.keys(input.expectedDependencies)
+      : [];
+    const removedLocalPages = new Set(
+      expectedKeys.filter(
+        (k) => k !== domain.path && pages.has(k) && !keptPageKeys.has(k),
       ),
     );
-    const removedLocalPages = new Set(
-      input.expectedDependencies
-        ? Object.keys(input.expectedDependencies).filter(
-            (k) => k !== domain.path && pages.has(k) && !keptStepKeys.has(k),
-          )
-        : [],
-    );
+    const removedPages = new Set([
+      ...removedLocalPages,
+      ...expectedKeys.filter(
+        (k) =>
+          k !== domain.path &&
+          !pages.has(k) &&
+          !keptPageKeys.has(k) &&
+          k.includes(":") &&
+          !/^[a-z][a-z0-9+.-]*:\/\//iu.test(k),
+      ),
+    ]);
     const keptLocalSources = new Set(
-      input.steps
-        .filter((st) => !st.refKbId || st.refKbId === kb.id)
-        .flatMap((st) =>
-          (pages.get(st.page)?.sources ?? []).map((src) =>
-            okf.sourceKey(okf.canonicalEvidence(src.resource, snapshots)),
-          ),
-        ),
+      [...keptPageKeys].flatMap((key) =>
+        (pages.get(key)?.sources ?? []).flatMap((src) => [
+          okf.sourceKey(src.resource),
+          okf.sourceKey(okf.canonicalEvidence(src.resource, snapshots)),
+        ]),
+      ),
     );
     const removedSources = new Set(
       [...removedLocalPages].flatMap((p) =>
         (pages.get(p)?.sources ?? [])
-          .map((src) =>
+          .flatMap((src) => [
+            okf.sourceKey(src.resource),
             okf.sourceKey(okf.canonicalEvidence(src.resource, snapshots)),
-          )
+          ])
           .filter((k) => !keptLocalSources.has(k)),
       ),
     );
 
-    const rawChains =
-      removedLocalPages.size > 0 && input.chains
-        ? input.chains
-            .map((ch) => ({
-              ...ch,
-              steps: ch.steps.filter(
-                (st) =>
-                  Boolean(st.refKbId && st.refKbId !== kb.id) ||
-                  !removedLocalPages.has(st.page),
-              ),
-            }))
-            .filter((ch) => ch.steps.length > 0)
-        : input.chains;
-
     const rawClaimBindings =
-      removedLocalPages.size > 0 && input.claimBindings
+      removedPages.size > 0 && input.claimBindings
         ? input.claimBindings.filter((cb) => {
             const k1 = okf.sourceKey(cb.resource);
             const k2 = okf.sourceKey(
               okf.canonicalEvidence(cb.resource, snapshots),
             );
             return (
-              !removedLocalPages.has(k1) &&
-              !removedLocalPages.has(k2) &&
+              !removedPages.has(k1) &&
+              !removedPages.has(k2) &&
               !removedSources.has(k1) &&
               !removedSources.has(k2)
             );
@@ -1543,7 +1576,7 @@ export async function saveBusinessPage(
 
     const crossKbIds = [
       ...input.steps.flatMap((st) => (st.refKbId ? [st.refKbId] : [])),
-      ...(rawChains ?? []).flatMap((ch) =>
+      ...(input.chains ?? []).flatMap((ch) =>
         ch.steps.flatMap((st) => (st.refKbId ? [st.refKbId] : [])),
       ),
       ...(input.sharedDependencies ?? []).flatMap((d) =>
@@ -1576,13 +1609,19 @@ export async function saveBusinessPage(
         old?.steps.find(
           (arg) =>
             arg.page === ref.path && (arg.refKbId ?? kb.id) === targetKbId,
-        )?.version;
+        )?.version ??
+        old?.chains
+          ?.flatMap((ch) => ch.steps)
+          .find(
+            (arg) =>
+              arg.page === ref.path && (arg.refKbId ?? kb.id) === targetKbId,
+          )?.version;
       return u.clean({ ...step, version });
     };
 
     const steps = input.steps.map((step) => validateStep(step));
-    const chains = rawChains?.length
-      ? rawChains.map((chain) => {
+    const chains = input.chains?.length
+      ? input.chains.map((chain) => {
           const prevChain = old?.chains?.find((c) => c.id === chain.id);
           return u.clean({
             ...chain,

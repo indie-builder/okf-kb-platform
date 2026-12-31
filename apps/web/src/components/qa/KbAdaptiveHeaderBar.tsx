@@ -76,11 +76,13 @@ export function KbAdaptiveHeaderBar(p: {
     : p.sidebarCollapsed
       ? "展开会话列表"
       : "收起会话列表";
+  const title =
+    p.activeSession?.title || (p.lockedKbId ? "库内问答" : "跨库问答");
 
   return (
     <>
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="flex min-h-[56px] shrink-0 items-center justify-between gap-3 border-b border-[#EAECEF] bg-white px-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {iconBtn(
             I.PanelLeft,
             navLbl,
@@ -88,9 +90,10 @@ export function KbAdaptiveHeaderBar(p: {
             16,
           )}
           <h1
-            className={`m-0 max-w-[360px] truncate tracking-[-0.015em] text-[#0F0F10] ${p.activeSession ? "text-[14px] font-medium" : "text-[14.5px] font-semibold"}`}
+            title={title}
+            className={`m-0 min-w-0 flex-1 truncate tracking-[-0.015em] text-[#0F0F10] ${p.activeSession ? "text-[14px] font-medium" : "text-[14.5px] font-semibold"}`}
           >
-            {p.activeSession?.title || (p.lockedKbId ? "库内问答" : "跨库问答")}
+            {title}
           </h1>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -153,13 +156,16 @@ export function KbAdaptiveHeaderBar(p: {
         shareUrl ? (
           <div className="flex flex-col gap-3">
             <div className="flex items-center gap-1.5 rounded-lg border border-[#EAECEF] bg-[#FAFAFB] px-2.5 py-1.5">
-              <code className="min-w-0 flex-1 truncate font-mono text-xs text-[#374151]">
+              <code
+                title={shareUrl}
+                className="min-w-0 flex-1 truncate font-mono text-xs text-[#374151]"
+              >
                 {shareUrl}
               </code>
               <Button
                 variant="outline"
                 size="xs"
-                className="shrink-0 bg-white"
+                className="min-w-[76px] shrink-0 justify-center bg-white"
                 onClick={() => void copyShare()}
               >
                 {copied ? (

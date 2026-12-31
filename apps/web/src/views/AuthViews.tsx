@@ -256,9 +256,13 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
             invalid={passwordTooShort}
             required
           />
-          {passwordTooShort && (
-            <FieldError>密码长度至少需要 10 位字符</FieldError>
-          )}
+          <div className="min-h-5" aria-live="polite">
+            {passwordTooShort && (
+              <FieldError className="leading-5">
+                密码长度至少需要 10 位字符
+              </FieldError>
+            )}
+          </div>
         </Field>
 
         <Field name="setupConfirmPassword" invalid={confirmMismatch}>
@@ -271,7 +275,13 @@ export function SetupView({ config, onSuccess }: SetupViewProps) {
             invalid={confirmMismatch}
             required
           />
-          {confirmMismatch && <FieldError>两次输入的密码不一致</FieldError>}
+          <div className="min-h-5" aria-live="polite">
+            {confirmMismatch && (
+              <FieldError className="leading-5">
+                两次输入的密码不一致
+              </FieldError>
+            )}
+          </div>
         </Field>
 
         <Field name="setupWorkspaceName">
@@ -539,9 +549,13 @@ export function RegisterView({
             invalid={passwordTooShort}
             required
           />
-          {passwordTooShort && (
-            <FieldError>密码长度至少需要 10 位字符</FieldError>
-          )}
+          <div className="min-h-5" aria-live="polite">
+            {passwordTooShort && (
+              <FieldError className="leading-5">
+                密码长度至少需要 10 位字符
+              </FieldError>
+            )}
+          </div>
         </Field>
 
         <Field name="registerConfirmPassword" invalid={confirmMismatch}>
@@ -554,7 +568,13 @@ export function RegisterView({
             invalid={confirmMismatch}
             required
           />
-          {confirmMismatch && <FieldError>两次输入的密码不一致</FieldError>}
+          <div className="min-h-5" aria-live="polite">
+            {confirmMismatch && (
+              <FieldError className="leading-5">
+                两次输入的密码不一致
+              </FieldError>
+            )}
+          </div>
         </Field>
 
         <Button
@@ -754,10 +774,16 @@ export function InviteAcceptView({
     >
       <div className="mb-5 divide-y divide-[#F1F2F4] border-y border-[#F1F2F4] text-[12.5px]">
         <div className="flex items-center justify-between gap-2 py-2.5">
-          <span className="text-[#6B7280]">受邀邮箱</span>
-          <span className="inline-flex items-center gap-1.5 font-mono font-medium text-[#0F0F10]">
-            <Mail size={12} className="text-[#6B7280]" aria-hidden="true" />
-            {preview.emailMasked}
+          <span className="shrink-0 text-[#6B7280]">受邀邮箱</span>
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-medium text-[#0F0F10]">
+            <Mail
+              size={12}
+              className="shrink-0 text-[#6B7280]"
+              aria-hidden="true"
+            />
+            <span className="truncate" title={preview.emailMasked}>
+              {preview.emailMasked}
+            </span>
           </span>
         </div>
         <div className="flex items-center justify-between gap-2 py-2.5">
@@ -857,9 +883,13 @@ export function InviteAcceptView({
                 invalid={passwordTooShort}
                 required
               />
-              {passwordTooShort && (
-                <FieldError>密码长度至少需要 10 位字符</FieldError>
-              )}
+              <div className="min-h-5" aria-live="polite">
+                {passwordTooShort && (
+                  <FieldError className="leading-5">
+                    密码长度至少需要 10 位字符
+                  </FieldError>
+                )}
+              </div>
             </Field>
 
             <Field name="inviteConfirmPassword" invalid={confirmMismatch}>
@@ -872,7 +902,13 @@ export function InviteAcceptView({
                 invalid={confirmMismatch}
                 required
               />
-              {confirmMismatch && <FieldError>两次输入的密码不一致</FieldError>}
+              <div className="min-h-5" aria-live="polite">
+                {confirmMismatch && (
+                  <FieldError className="leading-5">
+                    两次输入的密码不一致
+                  </FieldError>
+                )}
+              </div>
             </Field>
           </>
         )}

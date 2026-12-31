@@ -505,6 +505,28 @@ export class KbService {
     return { items, pagination: buildPaginationMeta(total, offset, pageSize) };
   }
 
+  async getKnowledgeRequest(
+    auth: AuthActor,
+    kbId: string,
+    id: string,
+    scope?: "mine" | "team",
+  ): Promise<{ request: S.KnowledgeRequest }> {
+    const { permissions } = await this.requireKbPermission(
+      auth,
+      kbId,
+      "kb:read",
+    );
+    const request = await this.db.getKnowledgeRequest(
+      kbId,
+      id,
+      scope === "mine" || !permissions.has("page:write")
+        ? requesterId(auth)
+        : undefined,
+    );
+    if (!request) throw notFound(`Knowledge request "${id}" not found.`);
+    return { request };
+  }
+
   async replyToRequest(
     auth: AuthActor,
     kbId: string,
