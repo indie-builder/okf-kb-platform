@@ -120,6 +120,7 @@ const NO_SUB = [
   "/ledgers",
   "/scenarios/audits",
   "/benchmarks",
+  "/eval-suites",
   "/sync/operations",
 ];
 const cacheable = (p: S) =>
@@ -594,6 +595,37 @@ export const listBenchmarks = (c: C, id: S, q: T.PaginationQuery = {}) =>
   get<T.BenchmarkHistory>(c, kbP(id, `/benchmarks${qs(q)}`));
 export const getBenchmark = (c: C, id: S, runId: S) =>
   get<T.BenchmarkRun>(c, kbP(id, `/benchmarks/${e(runId)}`));
+export const generateEvalSuite = (
+  c: C,
+  id: S,
+  b: Partial<T.GenerateEvalSuiteInput> = {},
+) =>
+  post<T.GenerateEvalSuiteResponse>(c, kbP(id, "/eval-suites/generate"), b, {
+    clear: b.save !== false || Boolean(b.runImmediately),
+  });
+export const listEvalSuites = (c: C, id: S, q: T.PaginationQuery = {}) =>
+  get<T.EvalSuiteListResponse>(c, kbP(id, `/eval-suites${qs(q)}`));
+export const getEvalSuite = (c: C, id: S, suiteId: S) =>
+  get<T.EvalSuite>(c, kbP(id, `/eval-suites/${e(suiteId)}`));
+export const deleteEvalSuite = (c: C, id: S, suiteId: S) =>
+  req<{ deleted: boolean; suiteId: string }>(
+    c,
+    "DELETE",
+    kbP(id, `/eval-suites/${e(suiteId)}`),
+    { clear: true },
+  );
+export const runEvalSuite = (
+  c: C,
+  id: S,
+  suiteId: S,
+  b: Partial<T.RunEvalSuiteInput> = {},
+) =>
+  post<T.EvalSuiteRunResponse>(
+    c,
+    kbP(id, `/eval-suites/${e(suiteId)}/run`),
+    b,
+    { clear: b.save !== false },
+  );
 
 export const listPages = kbAll<T.OkfPageSummary>("/pages", "pages");
 export const getPageContent = (c: C, id: S, path: S) =>

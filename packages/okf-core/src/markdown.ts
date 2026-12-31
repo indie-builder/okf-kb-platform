@@ -62,6 +62,18 @@ const LIST_MARKER_RE = /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/u;
 const OPEN_FENCE_RE = /^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$/u;
 const INLINE_PROTECTED_RE =
   /\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^>]*>|https?:\/\/[^\s<>"'`)\]]+/gu;
+const TRUNCATION_MARKER_RE = /(?:\.\.\.|…)\s*\[truncated\]/giu;
+const HTML_COMMENT_RE = /<!--[\s\S]*?(?:-->|$)/gu;
+const HTML_TAG_RE = /<[^>]+>/gu;
+const SUBSTANTIVE_BODY_TOKEN_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const IGNORED_BODY_TOKEN_TYPES = new Set([
+  "heading",
+  "hr",
+  "space",
+  "def",
+  "checkbox",
+]);
 export const EPISTEMIC_RELATIONS = [...FM_RELS, "links_to"] as const;
 export type EpistemicRelation = (typeof EPISTEMIC_RELATIONS)[number];
 export const EPISTEMIC_EDGE_WEIGHTS: Record<EpistemicRelation, number> = {
@@ -799,6 +811,66 @@ export const parseMarkdownSections = (md: string): ParsedHeadingSection[] => {
   const b = stripFrontmatter(md);
   return b ? sectionsFromTokens(marked.lexer(b)) : [];
 };
+const collectSubstantiveTokens = (
+  tokens: readonly Token[],
+  joiner: string,
+): string =>
+  tokens
+    .map((tok): string => {
+      if (IGNORED_BODY_TOKEN_TYPES.has(tok.type)) return "";
+      if (tok.type === "br") return " ";
+      if (tok.type === "html") {
+        const html =
+          "text" in tok && typeof tok.text === "string" ? tok.text : "";
+        return joiner === " " || /^<br\b/iu.test(html.trim())
+          ? html.replace(HTML_COMMENT_RE, " ").replace(HTML_TAG_RE, " ")
+          : "";
+      }
+      if (
+        tok.type === "code" ||
+        tok.type === "codespan" ||
+        tok.type === "escape"
+      )
+        return "text" in tok && typeof tok.text === "string" ? tok.text : "";
+      if (tok.type === "blockquote")
+        return Array.isArray(tok.tokens)
+          ? collectSubstantiveTokens(tok.tokens, " ")
+          : "";
+      if (tok.type === "list")
+        return (tok as Tokens.List).items
+          .map((item) => collectSubstantiveTokens(item.tokens, " "))
+          .join(" ");
+      if (tok.type === "table") {
+        const table = tok as Tokens.Table;
+        return [...table.header, ...table.rows.flat()]
+          .map((cell) =>
+            cell.tokens.length
+              ? collectSubstantiveTokens(cell.tokens, "")
+              : cell.text,
+          )
+          .join(" ");
+      }
+      if ("tokens" in tok && Array.isArray(tok.tokens) && tok.tokens.length)
+        return collectSubstantiveTokens(tok.tokens, "");
+      if ("text" in tok && typeof tok.text === "string") return tok.text;
+      return joiner === " " ? tok.raw : "";
+    })
+    .join(joiner);
+export function extractSubstantiveMarkdownBody(raw: string): string {
+  const cleaned = raw.replace(TRUNCATION_MARKER_RE, " ");
+  if (!cleaned.trim()) return "";
+  return collectSubstantiveTokens(marked.lexer(cleaned), " ")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+export function hasSubstantiveMarkdownBody(raw: string): boolean {
+  const body = extractSubstantiveMarkdownBody(raw);
+  if (!body) return false;
+  const tokens = body.match(SUBSTANTIVE_BODY_TOKEN_RE) ?? [];
+  return body.length >= 8 || (tokens.length >= 2 && body.length >= 4);
+}
 export function extractRelevantExcerpt(
   raw: string,
   terms: readonly string[] = [],

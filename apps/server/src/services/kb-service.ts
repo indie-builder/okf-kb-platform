@@ -47,6 +47,7 @@ import {
 import * as audits from "./kb/audit-ops.js";
 import * as benchmarks from "./kb/benchmark-ops.js";
 import { executeCompileJobInner, finalizeKbBundle } from "./kb/compile-ops.js";
+import * as evalOps from "./kb/eval-service.js";
 import * as gov from "./kb/governance-ops.js";
 import * as graphOps from "./kb/graph-ops.js";
 import * as ledgers from "./kb/ledger-ops.js";
@@ -310,6 +311,30 @@ export class KbService {
 
   async getKbVersionTag(kb: S.KnowledgeBase) {
     return `${await this.storageManager.getCachedHeadSha(kb.id)}:${kb.updatedAt}`;
+  }
+
+  async readFreshKbRevision(kbId: string) {
+    const kb = await this.db.getKnowledgeBase(kbId);
+    if (!kb) throw notFound(`Knowledge base "${kbId}" not found.`);
+    const st = this.storageManager.getKbStorage(kb.id);
+    const headSha = (await st.getHeadSha().catch(() => null))?.trim() ?? "";
+    if (!headSha) {
+      throw conflict("知识库尚未形成已提交版本，无法生成或运行评测");
+    }
+    const status = await runGit(["status", "--porcelain"], {
+      cwd: st.rootDir,
+      timeoutMs: 10_000,
+      maxBuffer: 1024 * 1024,
+    }).catch(() => null);
+    if (!status) {
+      throw conflict("知识库尚未形成已提交版本，无法生成或运行评测");
+    }
+    if (status.stdout.trim().length > 0) {
+      throw conflict("知识库存在未提交的草稿写入，请等待提交完成后再运行评测");
+    }
+    this.storageManager.setHeadSha(kb.id, headSha);
+    const versionTag = `${headSha}:${kb.updatedAt}`;
+    return { kb, headSha, versionTag };
   }
 
   async computeKbEtag(
@@ -1680,33 +1705,56 @@ export class KbService {
     return run;
   }
 
-  async runScenarioEvaluation(
+  runScenarioEvaluation(
     auth: AuthActor,
     kbId: string,
     input: S.RunEvaluation,
   ): Promise<S.EvaluationRun> {
-    const r = await this.requireKbPermission(
-      auth,
-      kbId,
-      input.save ? "page:write" : "kb:read",
-    );
+    return this.runScenarioEvaluationInternal(auth, kbId, input);
+  }
+
+  async runScenarioEvaluationInternal(
+    auth: AuthActor,
+    kbId: string,
+    input: S.RunEvaluation,
+    internalOpts?: {
+      suiteId?: string | null;
+      skipSave?: boolean;
+      requireWrite?: boolean;
+    },
+  ): Promise<S.EvaluationRun> {
+    const r = await this.requireKbPermission(auth, kbId, "kb:read");
+    if (input.save || input.replay || internalOpts?.requireWrite) {
+      await this.requireKbPermission(auth, kbId, "page:write");
+    }
     const prior = input.replay
       ? await this.getEvaluation(auth, kbId, input.replay)
       : undefined;
     const tasks = prior ? evaluationTasks(prior) : input.cases!;
     const maxTokens = input.maxTokens ?? prior?.maxTokens ?? 6000;
-    const revision = await this.getKbVersionTag(r.kb);
-    const catalog = await this.scenariosForKb(r.kb);
+    const before = await this.readFreshKbRevision(kbId);
+    const revision = before.versionTag;
+    const catalog = await this.scenariosForKb(before.kb);
     const { cases, ...scores } = await evaluateScenarios(
       tasks,
       catalog,
       (task) => this.packContext(auth, { ...task, kbId, maxTokens }),
     );
-    if ((await this.getKbVersionTag(r.kb)) !== revision)
+    const after = await this.readFreshKbRevision(kbId);
+    if (
+      after.versionTag !== before.versionTag ||
+      after.headSha !== before.headSha
+    ) {
       throw conflict("评测过程中知识库已更新，请重新运行以使用同一版本");
-    const run = {
+    }
+    const evaluatedRevisionSha = after.headSha;
+    const suiteId = internalOpts?.suiteId ?? prior?.suiteId ?? null;
+    const run: S.EvaluationRun = u.clean({
+      ...(input.save ? { id: u.makeId("eval") } : {}),
       kbId,
       revision,
+      evaluatedRevisionSha,
+      suiteId,
       actor: auth.actorName,
       name: input.name ?? prior?.name ?? "场景评测",
       maxTokens,
@@ -1714,9 +1762,9 @@ export class KbService {
       replay: prior?.id,
       cases,
       scores,
-    };
-    if (!input.save) return run;
-    const saved = { ...run, id: u.makeId("eval") };
+    });
+    if (!input.save || internalOpts?.skipSave) return run;
+    const saved = { ...run, id: run.id ?? u.makeId("eval") };
     await this.db.saveScenarioEvaluation(saved);
     await this.auditKb(
       auth,
@@ -1789,7 +1837,7 @@ export class KbService {
     return new u.InMemorySnapshotBackend(files);
   }
 
-  private async getKbSnapshotBackend(kb: S.KnowledgeBase) {
+  async getKbSnapshotBackend(kb: S.KnowledgeBase) {
     const key = `snapshot:${kb.id}:${await this.getKbVersionTag(kb)}`;
     const cached = await this.cache.getOrSet(key, () =>
       this.loadKbSnapshot(kb.id),
@@ -3045,6 +3093,49 @@ export class KbService {
   getBenchmark(auth: AuthActor, kbId: string, runId: string) {
     return benchmarks.getBenchmarkImpl(this, auth, kbId, runId);
   }
+  generateEvalSuite(
+    auth: AuthActor,
+    kbId: string,
+    input: S.GenerateEvalSuiteInput,
+  ): Promise<S.GenerateEvalSuiteResponse> {
+    return evalOps.generateEvalSuiteImpl(this, auth, kbId, input);
+  }
+  listEvalSuites(
+    auth: AuthActor,
+    kbId: string,
+    query: ParsedPaginationQuery,
+  ): Promise<S.EvalSuiteListResponse> {
+    return evalOps.listEvalSuitesImpl(this, auth, kbId, query);
+  }
+  getEvalSuite(
+    auth: AuthActor,
+    kbId: string,
+    suiteId: string,
+  ): Promise<S.EvalSuite> {
+    return evalOps.getEvalSuiteImpl(this, auth, kbId, suiteId);
+  }
+  deleteEvalSuite(
+    auth: AuthActor,
+    kbId: string,
+    suiteId: string,
+  ): Promise<{ deleted: true; suiteId: string }> {
+    return evalOps.deleteEvalSuiteImpl(this, auth, kbId, suiteId);
+  }
+  runEvalSuite(
+    auth: AuthActor,
+    kbId: string,
+    suiteId: string,
+    input?: S.RunEvalSuiteInput,
+  ): Promise<S.EvalSuiteRunResponse> {
+    return evalOps.runEvalSuiteImpl(this, auth, kbId, suiteId, input);
+  }
+  runPostSyncAutoEval(
+    kbId: string,
+    suiteId: string,
+    opts: { expectedHeadSha?: string } = {},
+  ): Promise<evalOps.PostSyncAutoEvalResult> {
+    return evalOps.runPostSyncAutoEvalImpl(this, kbId, suiteId, opts);
+  }
   checkDiffDrift(auth: AuthActor, kbId: string, input: S.CheckDiffRequest) {
     return gov.checkDiffDriftImpl(this, auth, kbId, input);
   }
@@ -3535,6 +3626,7 @@ export class KbService {
     auth: AuthActor,
     kbId: string,
     params: TriggerCompileParams & {
+      autoEvalSuiteId?: string | null;
       provisioningLink?: { opId: string; now: string; detail?: string };
       clearNeedsCompileConnectionId?: string;
     } = {},
@@ -3545,6 +3637,7 @@ export class KbService {
     const {
       provisioningLink,
       clearNeedsCompileConnectionId,
+      autoEvalSuiteId,
       ...compileParams
     } = params;
     if (compileParams.resumeJobId) {
@@ -3576,7 +3669,7 @@ export class KbService {
         : undefined);
     await this.db.createCompileJobWithOptions(
       job,
-      { ...compileParams },
+      { ...compileParams, autoEvalSuiteId: autoEvalSuiteId ?? null },
       link,
       clearNeedsCompileConnectionId,
     );

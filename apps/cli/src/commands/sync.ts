@@ -13,9 +13,9 @@ import { waitForCompileJob } from "./compile.js";
 const USAGE = `Usage: okfkb sync <subcommand> [options]
 Subcommands:
   plugins [--json]  |  list [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]
-  provision <type> [--workspace <wsId>] [--kb <kbId>] [--name <name>] [--description <text>] [--language <lang>] [--mode incremental|full] [--schedule <expr>] [--no-auto-compile] [--no-auto-scenarios] [--sync-deletions] [--compile-mode init|update|full|incremental] [--wait] [--interval <ms>] [--max-wait <ms>] [--json] [connector opts]
+  provision <type> [--workspace <wsId>] [--kb <kbId>] [--name <name>] [--description <text>] [--language <lang>] [--mode incremental|full] [--schedule <expr>] [--no-auto-compile] [--no-auto-scenarios] [--auto-eval-suite <suiteId>] [--sync-deletions] [--compile-mode init|update|full|incremental] [--wait] [--interval <ms>] [--max-wait <ms>] [--json] [connector opts]
   operations [--workspace <wsId>] [--kb <kbId>] [--connection <connId>] [--op <opId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]
-  add <type> --name <name> [--auto-scenarios|--no-auto-scenarios] [--space-id <id> [--wiki-node <nodeToken>]...] [options]  |  update <connId> [--auto-scenarios|--no-auto-scenarios] [options]  |  pause|resume|delete <connId> [--kb <kbId>] [--json]
+  add <type> --name <name> [--auto-scenarios|--no-auto-scenarios] [--auto-eval-suite <suiteId>] [--space-id <id> [--wiki-node <nodeToken>]...] [options]  |  update <connId> [--auto-scenarios|--no-auto-scenarios] [--auto-eval-suite <suiteId>|--clear-auto-eval-suite] [options]  |  pause|resume|delete <connId> [--kb <kbId>] [--json]
   browse|test [<connId> | --type <type> ...] [--parent <id>] [--kb <kbId>] [--json]
   run <connId> [--kb <kbId>] [--mode incremental|full] [--wait] [--interval <ms>] [--max-wait <ms>] [--json]
   logs <connId> [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]`;
@@ -65,22 +65,30 @@ const fmtStage = (st: S.ProvisionStage) =>
       ? `${st.status} (${st.detail})`
       : st.status;
 const fmtOpProgress = (op: S.ProvisioningOperation) =>
-  `[${op.status}] sync=${fmtStage(op.stages.sync)} | compile=${fmtStage(op.stages.compile)} | scenarios=${fmtStage(op.stages.scenarios)}`;
+  `[${op.status}] sync=${fmtStage(op.stages.sync)} | compile=${fmtStage(op.stages.compile)} | scenarios=${fmtStage(op.stages.scenarios)}${op.stages.eval ? ` | eval=${fmtStage(op.stages.eval)}` : ""}`;
 const printOpDetails = (
   op: S.ProvisioningOperation,
-  extra?: { kbName?: string; deduplicated?: boolean },
+  extra?: {
+    kbName?: string;
+    deduplicated?: boolean;
+    autoEvalSuiteId?: string | null;
+  },
 ) =>
   A.outLines(
     `Provisioning operation ${op.id} [${op.status}] (${op.connectorType})`,
     `  Workspace:    ${op.workspaceId}`,
     `  KB:           ${extra?.kbName ? `${extra.kbName} (${op.kbId})` : op.kbId}${op.reusedKb ? " [reused]" : ""}`,
     `  Connection:   ${op.connectionId}${op.reusedConnection ? " [reused]" : ""}`,
+    extra?.autoEvalSuiteId && `  Auto-eval:    ${extra.autoEvalSuiteId}`,
     extra?.deduplicated !== undefined &&
       `  Deduplicated: ${extra.deduplicated ? "yes" : "no"}`,
-    `  Stages:       sync=${fmtStage(op.stages.sync)}, compile=${fmtStage(op.stages.compile)}, scenarios=${fmtStage(op.stages.scenarios)}`,
+    `  Stages:       sync=${fmtStage(op.stages.sync)}, compile=${fmtStage(op.stages.compile)}, scenarios=${fmtStage(op.stages.scenarios)}${op.stages.eval ? `, eval=${fmtStage(op.stages.eval)}` : ""}`,
     `  Generated:    ${op.generatedDomainCount} domain(s), ${op.generatedScenarioCount} scenario(s), ${op.proposalCount} proposal(s)`,
     op.syncRunId && `  Sync run:     ${op.syncRunId}`,
     op.compileJobId && `  Compile job:  ${op.compileJobId}`,
+    op.evaluatedRevisionSha && `  Eval rev:     ${op.evaluatedRevisionSha}`,
+    op.evalEvaluationRunId && `  Eval routing: ${op.evalEvaluationRunId}`,
+    op.evalBenchmarkRunId && `  Eval bench:   ${op.evalBenchmarkRunId}`,
     op.traceId && `  Trace ID:     ${op.traceId}`,
     op.errorMessage && `  Error:        ${op.errorMessage}`,
     `  Created:      ${op.createdAt}`,
@@ -88,6 +96,12 @@ const printOpDetails = (
   );
 const chkExclusive = (a: unknown, z: unknown, f1: string, f2: string) => {
   if (a && z) throw new A.CliError(`Cannot specify both ${f1} and ${f2}.`);
+};
+const parseOptNonEmpty = (raw: string | undefined, flag: string) => {
+  if (raw === undefined) return undefined;
+  const v = raw.trim();
+  if (!v) throw new A.CliError(`Option ${flag} must not be empty.`);
+  return v;
 };
 async function resolveWorkspaceClient(explicit?: string) {
   const { config, client } = await createClient();
@@ -213,11 +227,11 @@ const parseMode = (raw?: string) =>
 export async function syncCommand(argv: readonly string[]): Promise<void> {
   const m = A.matchSub(argv, USAGE, "sync", {
     plugins: "json:b help:b:h",
-    provision: `${CONN} workspace:s kb:s name:s:n description:s:d language:s:l mode:s:m schedule:s auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b sync-deletions:b compile-mode:s wait:b:w interval:s max-wait:s json:b help:b:h`,
+    provision: `${CONN} workspace:s kb:s name:s:n description:s:d language:s:l mode:s:m schedule:s auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b auto-eval-suite:s sync-deletions:b compile-mode:s wait:b:w interval:s max-wait:s json:b help:b:h`,
     operations: `workspace:s:w kb:s connection:s op:s ${A.PAGE_OPT_SPEC}`,
     list: A.KB_PAGE_OPT_SPEC,
-    add: `${CONN} name:s:n kb:s mode:s:m schedule:s auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b sync-deletions:b json:b help:b:h`,
-    update: `${CONN} name:s:n kb:s mode:s:m status:s schedule:s clear-schedule:b auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b sync-deletions:b no-sync-deletions:b json:b help:b:h`,
+    add: `${CONN} name:s:n kb:s mode:s:m schedule:s auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b auto-eval-suite:s sync-deletions:b json:b help:b:h`,
+    update: `${CONN} name:s:n kb:s mode:s:m status:s schedule:s clear-schedule:b auto-compile:b no-auto-compile:b auto-scenarios:b no-auto-scenarios:b auto-eval-suite:s clear-auto-eval-suite:b sync-deletions:b no-sync-deletions:b json:b help:b:h`,
     pause: A.KB_OPT_SPEC,
     resume: A.KB_OPT_SPEC,
     browse: `${CONN} kb:s type:s:t parent:s json:b help:b:h`,
@@ -300,6 +314,10 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         : b["auto-scenarios"]
           ? true
           : undefined,
+      autoEvalSuiteId: parseOptNonEmpty(
+        s["auto-eval-suite"],
+        "--auto-eval-suite",
+      ),
       syncDeletions: b["sync-deletions"] || undefined,
       compileMode,
     };
@@ -342,6 +360,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
       printOpDetails(finalOp, {
         kbName: res.kb.name,
         deduplicated: res.deduplicated,
+        autoEvalSuiteId: res.connection.autoEvalSuiteId,
       });
     if (finalOp.status === "failed" || finalOp.status === "partial")
       process.exitCode = 1;
@@ -370,7 +389,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
     if (b.json)
       return A.printJson({ workspaceId: wsId, operations, pagination });
     return A.printTable(
-      "OP ID|KB|TYPE|STATUS|SYNC|COMPILE|SCENARIOS|DOMAINS/SCENARIOS/PROPOSALS|STARTED",
+      "OP ID|KB|TYPE|STATUS|SYNC|COMPILE|SCENARIOS|EVAL|DOMAINS/SCENARIOS/PROPOSALS|STARTED",
       operations.map((op) => [
         op.id,
         op.kbId,
@@ -379,6 +398,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         op.stages.sync.status,
         op.stages.compile.status,
         op.stages.scenarios.status,
+        op.stages.eval?.status ?? "-",
         `${op.generatedDomainCount}/${op.generatedScenarioCount}/${op.proposalCount}`,
         op.createdAt,
       ]),
@@ -395,7 +415,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
     );
     if (b.json) return A.printJson({ kbId, connections, pagination });
     return A.printTable(
-      "ID|NAME|TYPE|STATUS|MODE|SCHEDULE|AUTO-COMPILE|LAST SYNC",
+      "ID|NAME|TYPE|STATUS|MODE|SCHEDULE|AUTO-COMPILE|AUTO-EVAL|LAST SYNC",
       connections.map((c) => [
         c.id,
         c.name,
@@ -404,6 +424,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         c.syncMode,
         c.syncSchedule ?? "-",
         c.autoCompile ? "yes" : "no",
+        c.autoEvalSuiteId ?? "-",
         c.lastSyncStatus
           ? `${c.lastSyncStatus}${c.lastSyncAt ? ` (${c.lastSyncAt})` : ""}`
           : "-",
@@ -446,12 +467,16 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
           : b["no-auto-scenarios"]
             ? false
             : undefined,
+        autoEvalSuiteId: parseOptNonEmpty(
+          s["auto-eval-suite"],
+          "--auto-eval-suite",
+        ),
         syncDeletions: b["sync-deletions"] || undefined,
       },
     );
     return done(
       { connection: c },
-      `Created sync connection ${c.name} (${c.id})\n  KB:             ${c.kbId}\n  Type:           ${c.type}\n  Mode:           ${c.syncMode}\n  Schedule:       ${c.syncSchedule ?? "(manual)"}\n  Auto-compile:   ${c.autoCompile ? "enabled" : "disabled"}\n  Auto-scenarios: ${c.autoGenerateScenarios ? "enabled" : "disabled"}\n  Credentials:    token=${c.configSummary.hasToken ? "set" : "unset"}, appSecret=${c.configSummary.hasAppSecret ? "set" : "unset"}`,
+      `Created sync connection ${c.name} (${c.id})\n  KB:             ${c.kbId}\n  Type:           ${c.type}\n  Mode:           ${c.syncMode}\n  Schedule:       ${c.syncSchedule ?? "(manual)"}\n  Auto-compile:   ${c.autoCompile ? "enabled" : "disabled"}\n  Auto-scenarios: ${c.autoGenerateScenarios ? "enabled" : "disabled"}\n  Auto-eval:      ${c.autoEvalSuiteId ?? "(none)"}\n  Credentials:    token=${c.configSummary.hasToken ? "set" : "unset"}, appSecret=${c.configSummary.hasAppSecret ? "set" : "unset"}`,
     );
   }
   if (sub === "update") {
@@ -485,6 +510,12 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
       "--schedule",
       "--clear-schedule",
     );
+    chkExclusive(
+      s["auto-eval-suite"] !== undefined,
+      b["clear-auto-eval-suite"],
+      "--auto-eval-suite",
+      "--clear-auto-eval-suite",
+    );
     const cfg = buildCfg(s, ms);
     const patch: S.UpdateSyncConnectionInput = {
       ...(s.name?.trim() ? { name: s.name.trim() } : {}),
@@ -506,6 +537,16 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
         : b["no-auto-scenarios"]
           ? { autoGenerateScenarios: false }
           : {}),
+      ...(b["clear-auto-eval-suite"]
+        ? { autoEvalSuiteId: null }
+        : s["auto-eval-suite"] !== undefined
+          ? {
+              autoEvalSuiteId: parseOptNonEmpty(
+                s["auto-eval-suite"],
+                "--auto-eval-suite",
+              ),
+            }
+          : {}),
       ...(b["sync-deletions"]
         ? { syncDeletions: true }
         : b["no-sync-deletions"]
@@ -525,7 +566,7 @@ export async function syncCommand(argv: readonly string[]): Promise<void> {
     );
     return done(
       { connection: c },
-      `Updated sync connection ${c.name} (${c.id}) [status: ${c.status}, mode: ${c.syncMode}, schedule: ${c.syncSchedule ?? "(manual)"}]`,
+      `Updated sync connection ${c.name} (${c.id}) [status: ${c.status}, mode: ${c.syncMode}, schedule: ${c.syncSchedule ?? "(manual)"}, auto-eval: ${c.autoEvalSuiteId ?? "(none)"}]`,
     );
   }
   if (sub === "pause" || sub === "resume") {

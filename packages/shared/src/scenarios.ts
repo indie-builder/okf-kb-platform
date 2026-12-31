@@ -78,7 +78,7 @@ const ObservationSchema = o(
     o.baseline !== undefined,
   "Record a reviewed answer or a task outcome.",
 );
-const caseSchema = z.object({
+export const CaseSchema = z.object({
   query: trim(2000),
   activeFiles: ContextPackRequestSchema.shape.activeFiles,
   repository: ContextPackRequestSchema.shape.repository,
@@ -88,9 +88,11 @@ const caseSchema = z.object({
   expectedChains: z.array(trim(200)).optional(),
   requiredPages: z.array(trim(1000)).optional(),
   requiredFacts: z.array(trim(1000)).optional(),
+  strictLevels: z.boolean().optional(),
   observation: ObservationSchema.optional(),
 });
-export const ScenarioCasesSchema = z.array(caseSchema).min(1);
+export type ScenarioCase = z.infer<typeof CaseSchema>;
+export const ScenarioCasesSchema = z.array(CaseSchema).min(1);
 export type ScenarioCases = z.infer<typeof ScenarioCasesSchema>;
 export const RunEvaluationSchema = z
   .object({
@@ -140,6 +142,9 @@ export const ScenarioScoresSchema = o(
     assistedSuccess: score,
     successDelta: score,
     levels: RoutingLevelsSchema.optional(),
+    abstentionTotal: nni.optional(),
+    abstentionPassed: nni.optional(),
+    abstentionRate: n.min(0).max(1).nullable().optional(),
   },
 );
 export type ScenarioScores = z.infer<typeof ScenarioScoresSchema>;
@@ -153,7 +158,7 @@ const OutcomeSchema = z.enum([
   "incorrect",
   "task_failed",
 ]);
-const ResultSchema = caseSchema.extend({
+const ResultSchema = CaseSchema.extend({
   ...o(
     "actual:sA missing:sA unavailable:sA retrievedPages:sA missingPages:sA missingFacts:sA tokens:nni actualDomains:sA? actualRepos:sA? actualChains:sA?",
   ).shape,
@@ -165,7 +170,7 @@ export const ScenarioEvaluationSchema = ScenarioScoresSchema.extend({
 });
 export type ScenarioEvaluation = z.infer<typeof ScenarioEvaluationSchema>;
 export const RunSummarySchema = o(
-  "id:s1? kbId:s1 name:s1 createdAt:s1 actor:s1 revision:s1 replay:s1? maxTokens:pi",
+  "id:s1? kbId:s1 name:s1 createdAt:s1 actor:s1 revision:s1 replay:s1? suiteId:s1~? evaluatedRevisionSha:s1? maxTokens:pi",
   {
     scores: ScenarioScoresSchema,
   },
@@ -279,7 +284,9 @@ export async function evaluateScenarios(
     retrieved = 0,
     correct = 0,
     requiredFacts = 0,
-    matchedFacts = 0;
+    matchedFacts = 0,
+    abstentionTotal = 0,
+    abstentionPassed = 0;
   for (const input of inputs) {
     const { query, activeFiles, repository } = input;
     const result = await context({
@@ -303,14 +310,15 @@ export async function evaluateScenarios(
       ...new Set(matchedReports.flatMap((report) => deriveReportRepos(report))),
     ];
     const expected = [...new Set(input.expected)];
+    const isAbstention = expected.length === 0;
     const missing = expected.filter((path) => !states.has(path));
     const unavailable = expected.filter(
       (path) => states.has(path) && states.get(path) !== "ready",
     );
     const hits = actual.filter((path) => expected.includes(path)).length;
-    const needsEvidence = Boolean(
-      input.requiredPages?.length || input.requiredFacts?.length,
-    );
+    const needsEvidence =
+      !isAbstention &&
+      Boolean(input.requiredPages?.length || input.requiredFacts?.length);
     const pages = new Set<string>();
     const focusedChains = new Map<string, string>();
     let content = "",
@@ -337,17 +345,22 @@ export async function evaluateScenarios(
         }),
       ),
     ];
-    const missingPages = (input.requiredPages ?? []).filter(
-      (page) => !pages.has(page),
-    );
+    const missingPages = isAbstention
+      ? []
+      : (input.requiredPages ?? []).filter((page) => !pages.has(page));
     const norm = (s: string) =>
       s.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ");
     const packed = norm(content);
-    const facts = input.requiredFacts ?? [];
+    const facts = isAbstention ? [] : (input.requiredFacts ?? []);
     const missingFacts = facts.filter((f) => !packed.includes(norm(f)));
     requiredFacts += facts.length;
     matchedFacts += facts.length - missingFacts.length;
-    if (!missing.length && !unavailable.length && !result.budget.truncated) {
+    if (
+      !isAbstention &&
+      !missing.length &&
+      !unavailable.length &&
+      !result.budget.truncated
+    ) {
       relevant += expected.length;
       retrieved += actual.length;
       correct += hits;
@@ -356,10 +369,21 @@ export async function evaluateScenarios(
       levelAcc.scenario.retrieved += actual.length;
       levelAcc.scenario.hits += hits;
     }
+    const abstentionHit = actual.length === 0 && !result.budget.truncated;
+    if (isAbstention) {
+      abstentionTotal += 1;
+      abstentionPassed += abstentionHit ? 1 : 0;
+    }
     const levelPass: CaseLevelPass = {
-      scenario: hits === expected.length && hits === actual.length,
+      scenario: isAbstention
+        ? abstentionHit
+        : hits === expected.length && hits === actual.length,
     };
-    if (input.expectedDomains !== undefined && !result.budget.truncated) {
+    if (
+      !isAbstention &&
+      input.expectedDomains !== undefined &&
+      !result.budget.truncated
+    ) {
       const expDomains = [...new Set(input.expectedDomains)];
       const domainHits = actualDomains.filter((d) =>
         expDomains.includes(d),
@@ -371,7 +395,11 @@ export async function evaluateScenarios(
       levelPass.domain =
         domainHits === expDomains.length && domainHits === actualDomains.length;
     }
-    if (input.expectedRepos !== undefined && !result.budget.truncated) {
+    if (
+      !isAbstention &&
+      input.expectedRepos !== undefined &&
+      !result.budget.truncated
+    ) {
       const expRepos = [...new Set(input.expectedRepos.map(normRepo))];
       const repoHits = actualRepos.filter((r) => expRepos.includes(r)).length;
       levelAcc.repo.total += 1;
@@ -381,7 +409,11 @@ export async function evaluateScenarios(
       levelPass.repo =
         repoHits === expRepos.length && repoHits === actualRepos.length;
     }
-    if (input.expectedChains !== undefined && !result.budget.truncated) {
+    if (
+      !isAbstention &&
+      input.expectedChains !== undefined &&
+      !result.budget.truncated
+    ) {
       const expChains = [...new Set(input.expectedChains)];
       const chainHits = actualChains.filter((c) =>
         expChains.includes(c),
@@ -393,21 +425,38 @@ export async function evaluateScenarios(
       levelPass.coreChain =
         chainHits === expChains.length && chainHits === actualChains.length;
     }
-    const outcome = missing.length
-      ? "uncovered"
-      : unavailable.length
-        ? "review"
-        : truncated
-          ? "truncated"
-          : hits !== expected.length || hits !== actual.length
-            ? "miss"
-            : missingPages.length || missingFacts.length
-              ? "evidence"
-              : input.observation?.correct === false
-                ? "incorrect"
-                : input.observation?.assisted === false
-                  ? "task_failed"
-                  : "pass";
+    const strictLevelFailed =
+      input.strictLevels === true &&
+      (levelPass.domain === false ||
+        levelPass.repo === false ||
+        levelPass.coreChain === false);
+    const outcome = isAbstention
+      ? result.budget.truncated
+        ? "truncated"
+        : actual.length > 0
+          ? "miss"
+          : input.observation?.correct === false
+            ? "incorrect"
+            : input.observation?.assisted === false
+              ? "task_failed"
+              : "pass"
+      : missing.length
+        ? "uncovered"
+        : unavailable.length
+          ? "review"
+          : truncated
+            ? "truncated"
+            : hits !== expected.length ||
+                hits !== actual.length ||
+                strictLevelFailed
+              ? "miss"
+              : missingPages.length || missingFacts.length
+                ? "evidence"
+                : input.observation?.correct === false
+                  ? "incorrect"
+                  : input.observation?.assisted === false
+                    ? "task_failed"
+                    : "pass";
     cases.push({
       ...input,
       expected,
@@ -425,7 +474,7 @@ export async function evaluateScenarios(
       outcome,
     });
   }
-  const positives = cases.filter((c) => c.expected.length);
+  const positives = cases.filter((c) => c.expected.length > 0);
   const covered = positives.filter((c) => !c.missing.length);
   const ready = covered.filter((c) => !c.unavailable.length);
   const ratio = (num: number, den: number) => (den ? num / den : null);
@@ -477,6 +526,9 @@ export async function evaluateScenarios(
       repo: buildLevel(levelAcc.repo),
       coreChain: buildLevel(levelAcc.coreChain),
     },
+    abstentionTotal,
+    abstentionPassed,
+    abstentionRate: ratio(abstentionPassed, abstentionTotal),
     cases,
   };
 }
@@ -506,6 +558,7 @@ export type BenchmarkResolvedExecutionMode = I<
 export const BenchmarkTaskSpecSchema = o(
   "id:t120 title:t200 query:t2000 prompt:t4000? scenario:page? chain:t200? environment:t120? repository:t1000? checkCommand:t500?",
   {
+    sourceScenarioPath: s1.optional(),
     activeFiles: a(sMax(500)).max(100).optional(),
     expectedDomains: a(trim(1000)).optional(),
     expectedScenarios: a(trim(1000)).optional(),
@@ -580,6 +633,7 @@ export type RerunBenchmarkInput = I<typeof RerunBenchmarkInputSchema>;
 export const BenchmarkTaskResultSchema = o(
   "taskId:s1 title:s1 query:s1 reusedFromParent:b?",
   {
+    evaluatedRevision: z.string().min(1).optional(),
     task: BenchmarkTaskSpecSchema,
     arms: a(BenchmarkArmResultSchema),
   },
@@ -598,8 +652,10 @@ export const BenchmarkArmSummarySchema = o(
 export type BenchmarkArmSummary = I<typeof BenchmarkArmSummarySchema>;
 
 export const BenchmarkRunSummarySchema = o(
-  "id:s1 kbId:s1 name:s1 datasetVersion:s1 sutVersion:s1 evaluatorVersion:s1 parentRunId:s1~? revision:s1? createdAt:s1 totalTasks:nni rerunTaskCount:nni? latencyMs:nn? scenarioVsNoKbDelta:n? scenarioVsRagDelta:n?",
+  "id:s1 kbId:s1 name:s1 datasetVersion:s1 sutVersion:s1 evaluatorVersion:s1 parentRunId:s1~? suiteId:s1~? evaluatedRevisionSha:s1? revision:s1? createdAt:s1 totalTasks:nni rerunTaskCount:nni? latencyMs:nn? scenarioVsNoKbDelta:n? scenarioVsRagDelta:n?",
   {
+    suiteBacked: z.boolean().optional(),
+    maxTokens: z.number().int().min(200).max(128000).optional(),
     executionMode: BenchmarkResolvedExecutionModeSchema,
     arms: a(BenchmarkArmSchema),
     armSummaries: a(BenchmarkArmSummarySchema),
@@ -617,3 +673,112 @@ export const BenchmarkHistorySchema = z.object({
   pagination: PaginationMetaSchema,
 });
 export type BenchmarkHistory = I<typeof BenchmarkHistorySchema>;
+
+export const [EVAL_SUITE_KINDS, EvalSuiteKindSchema] = E(
+  "routing benchmark both",
+);
+export type EvalSuiteKind = I<typeof EvalSuiteKindSchema>;
+export const [EVAL_SUITE_GENERATION_MODES, EvalSuiteGenerationModeSchema] = E(
+  "deterministic hybrid",
+);
+export type EvalSuiteGenerationMode = I<typeof EvalSuiteGenerationModeSchema>;
+
+export const EvalSuiteLeakageFindingSchema = o(
+  "taskId:s1 field:s1 leakedToken:s1 message:s1",
+  {
+    severity: z.enum(["error", "warning"]),
+  },
+);
+export type EvalSuiteLeakageFinding = I<typeof EvalSuiteLeakageFindingSchema>;
+
+export const EvalSuiteLeakageReportSchema = o("checkedTasks:nni passed:b", {
+  findings: a(EvalSuiteLeakageFindingSchema),
+});
+export type EvalSuiteLeakageReport = I<typeof EvalSuiteLeakageReportSchema>;
+
+export const EvalSuiteProvenanceSchema = o(
+  "generatorVersion:s1 generatedFromRevisionSha:s1 generatedAt:s1 sourceScenarioCount:nni sourcePageCount:nni llmEnriched:b",
+  {
+    generationMode: EvalSuiteGenerationModeSchema,
+    benchmarkScopeLabel: z.literal("context-and-planning"),
+  },
+);
+export type EvalSuiteProvenance = I<typeof EvalSuiteProvenanceSchema>;
+
+export const EvalSuiteSchema = o(
+  "id:s1 workspaceId:s1 kbId:s1 name:s1 description:s1? datasetVersion:s1 generatedFromRevisionSha:s1 positiveCount:nni abstentionCount:nni createdBy:s1 createdAt:s1",
+  {
+    kind: EvalSuiteKindSchema,
+    routingCases: a(CaseSchema),
+    benchmarkTasks: a(BenchmarkTaskSpecSchema),
+    leakageReport: EvalSuiteLeakageReportSchema,
+    provenance: EvalSuiteProvenanceSchema,
+  },
+);
+export type EvalSuite = I<typeof EvalSuiteSchema>;
+
+export const EvalSuiteSummarySchema = o(
+  "id:s1 workspaceId:s1 kbId:s1 name:s1 description:s1? datasetVersion:s1 generatedFromRevisionSha:s1 routingCaseCount:nni benchmarkTaskCount:nni positiveCount:nni abstentionCount:nni leakagePassed:b leakageErrorCount:nni createdBy:s1 createdAt:s1",
+  {
+    kind: EvalSuiteKindSchema,
+    provenance: EvalSuiteProvenanceSchema,
+  },
+);
+export type EvalSuiteSummary = I<typeof EvalSuiteSummarySchema>;
+
+export const EvalSuiteListResponseSchema = z.object({
+  items: a(EvalSuiteSummarySchema),
+  pagination: PaginationMetaSchema,
+});
+export type EvalSuiteListResponse = I<typeof EvalSuiteListResponseSchema>;
+
+export const GenerateEvalSuiteInputSchema = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(1000).optional(),
+  kind: EvalSuiteKindSchema.default("both"),
+  maxCases: z.number().int().min(1).max(50).default(12),
+  includeAbstentions: z.boolean().default(true),
+  abstentionCount: z.number().int().min(0).max(10).default(2),
+  generationMode: EvalSuiteGenerationModeSchema.default("deterministic"),
+  save: z.boolean().default(true),
+  runImmediately: z.boolean().default(false),
+  executionMode: BenchmarkExecutionModeSchema.optional(),
+  arms: z.array(BenchmarkArmSchema).min(1).max(3).optional(),
+  maxTokens: z.number().int().min(200).max(128000).optional(),
+});
+export type GenerateEvalSuiteInput = I<typeof GenerateEvalSuiteInputSchema>;
+
+export const RunEvalSuiteInputSchema = z.object({
+  kind: EvalSuiteKindSchema.optional(),
+  name: z.string().trim().min(1).max(200).optional(),
+  save: z.boolean().optional(),
+  maxTokens: z.number().int().min(200).max(128000).optional(),
+  arms: z.array(BenchmarkArmSchema).min(1).max(3).optional(),
+  executionMode: BenchmarkExecutionModeSchema.optional(),
+  sutVersion: z.string().trim().min(1).max(120).optional(),
+  evaluatorVersion: z.string().trim().min(1).max(120).optional(),
+  failOnLeakage: z.boolean().default(true),
+});
+export type RunEvalSuiteInput = I<typeof RunEvalSuiteInputSchema>;
+
+export const EvalSuiteRunResponseSchema = z.object({
+  suiteId: s1,
+  suiteDatasetVersion: s1,
+  generatedFromRevisionSha: s1,
+  evaluatedRevisionSha: s1,
+  triggeredBy: z.enum(["manual", "auto_sync"]).default("manual"),
+  evaluationRunId: s1.nullable().optional(),
+  benchmarkRunId: s1.nullable().optional(),
+  routingRun: EvaluationRunSchema.optional(),
+  benchmarkRun: BenchmarkRunSchema.optional(),
+});
+export type EvalSuiteRunResponse = I<typeof EvalSuiteRunResponseSchema>;
+
+export const GenerateEvalSuiteResponseSchema = z.object({
+  suite: EvalSuiteSchema,
+  saved: z.boolean(),
+  run: EvalSuiteRunResponseSchema.optional(),
+});
+export type GenerateEvalSuiteResponse = I<
+  typeof GenerateEvalSuiteResponseSchema
+>;

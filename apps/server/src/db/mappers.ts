@@ -2,6 +2,7 @@ import type { PersistedGeneratedProvenanceSnapshot } from "@okf-kb/okf-core";
 import type * as S from "@okf-kb/shared";
 import {
   API_KEY_SCOPES,
+  EVAL_SUITE_KINDS,
   PROVISION_RUN_STATUSES,
   PROVISION_STAGE_STATUSES,
   USAGE_EVENT_KINDS,
@@ -310,7 +311,7 @@ export const mapSyncConnection = (r: DbRow): T.StoredSyncConnection =>
     {
       str: "id workspaceId kbId name type status syncMode encryptedConfig createdAt updatedAt",
       nulStr:
-        "sourceIdentityKey syncSchedule lastSyncAt lastSyncStatus errorMessage",
+        "sourceIdentityKey syncSchedule autoEvalSuiteId lastSyncAt lastSyncStatus errorMessage",
       num: "pendingResyncSeq",
       bool: "autoCompile autoGenerateScenarios syncDeletions pendingResync needsCompile needsReconcile",
     },
@@ -346,7 +347,7 @@ export const mapProvisioningOperation = (r: DbRow): S.ProvisioningOperation => {
     {
       str: "id workspaceId kbId connectionId sourceIdentityKey connectorType createdAt updatedAt",
       nulStr:
-        "syncRunId compileJobId evaluatedRevisionSha errorMessage traceId finishedAt",
+        "syncRunId compileJobId evaluatedRevisionSha evalEvaluationRunId evalBenchmarkRunId errorMessage traceId finishedAt",
       num: "generatedDomainCount generatedScenarioCount proposalCount",
       bool: "reusedKb reusedConnection",
     },
@@ -358,6 +359,9 @@ export const mapProvisioningOperation = (r: DbRow): S.ProvisioningOperation => {
         sync: toProvisionStage(rawStages.sync),
         compile: toProvisionStage(rawStages.compile),
         scenarios: toProvisionStage(rawStages.scenarios),
+        ...(rawStages.eval !== undefined && rawStages.eval !== null
+          ? { eval: toProvisionStage(rawStages.eval) }
+          : {}),
       },
     },
   );
@@ -519,6 +523,16 @@ export const mapScenarioAudit = (r: DbRow): S.ScenarioAuditRun => {
   };
 };
 
+export const mapScenarioEvaluationSummary = (r: DbRow): S.RunSummary => ({
+  ...parseJsonValue<S.RunSummary>(r.summary)!,
+  suiteId: ns(r, "suite_id"),
+});
+
+export const mapScenarioEvaluation = (r: DbRow): S.EvaluationRun => ({
+  ...mapScenarioEvaluationSummary(r),
+  cases: parseJsonValue<S.EvaluationRun["cases"]>(r.cases)!,
+});
+
 export const mapBenchmarkRunSummary = (r: DbRow): S.BenchmarkRunSummary => {
   const summary =
     parseJsonValue<Partial<S.BenchmarkRunSummary>>(r.summary_json) ?? {};
@@ -535,6 +549,13 @@ export const mapBenchmarkRunSummary = (r: DbRow): S.BenchmarkRunSummary => {
       : summary.parentRunId === null
         ? { parentRunId: null }
         : {}),
+    suiteId: ns(r, "suite_id"),
+    ...(typeof summary.suiteBacked === "boolean"
+      ? { suiteBacked: summary.suiteBacked }
+      : {}),
+    ...(summary.evaluatedRevisionSha !== undefined
+      ? { evaluatedRevisionSha: summary.evaluatedRevisionSha }
+      : {}),
     ...(summary.revision !== undefined ? { revision: summary.revision } : {}),
     createdAt: s(r, "created_at"),
     totalTasks: typeof summary.totalTasks === "number" ? summary.totalTasks : 0,
@@ -549,6 +570,9 @@ export const mapBenchmarkRunSummary = (r: DbRow): S.BenchmarkRunSummary => {
       : {}),
     ...(summary.scenarioVsRagDelta !== undefined
       ? { scenarioVsRagDelta: summary.scenarioVsRagDelta }
+      : {}),
+    ...(typeof summary.maxTokens === "number"
+      ? { maxTokens: summary.maxTokens }
       : {}),
     executionMode:
       summary.executionMode === "claude-agent-sdk"
@@ -566,6 +590,130 @@ export const mapBenchmarkRun = (r: DbRow): S.BenchmarkRun => {
   return {
     ...mapBenchmarkRunSummary(r),
     tasks: Array.isArray(tasks) ? tasks : [],
+  };
+};
+
+const toEvalSuiteKind = (v: string): S.EvalSuiteKind =>
+  (EVAL_SUITE_KINDS as readonly string[]).includes(v)
+    ? (v as S.EvalSuiteKind)
+    : "both";
+
+const toEvalSuiteProvenance = (
+  value: unknown,
+  r: DbRow,
+): S.EvalSuiteProvenance =>
+  parseJsonValue<S.EvalSuiteProvenance>(value) ?? {
+    generatorVersion: "unknown",
+    generatedFromRevisionSha: s(r, "generated_from_revision_sha"),
+    generatedAt: s(r, "created_at"),
+    sourceScenarioCount: 0,
+    sourcePageCount: 0,
+    llmEnriched: false,
+    generationMode: "deterministic",
+    benchmarkScopeLabel: "context-and-planning",
+  };
+
+export const mapEvalSuiteSummary = (r: DbRow): S.EvalSuiteSummary => {
+  const data =
+    r.suite_json !== undefined
+      ? (parseJsonValue<Partial<S.EvalSuite>>(r.suite_json) ?? {})
+      : undefined;
+  const rawDesc = data !== undefined ? data.description : ns(r, "description");
+  const description =
+    typeof rawDesc === "string" && rawDesc.length > 0 ? rawDesc : undefined;
+  const routingCaseCount =
+    data !== undefined
+      ? Array.isArray(data.routingCases)
+        ? data.routingCases.length
+        : 0
+      : n(r, "routing_case_count");
+  const benchmarkTaskCount =
+    data !== undefined
+      ? Array.isArray(data.benchmarkTasks)
+        ? data.benchmarkTasks.length
+        : 0
+      : n(r, "benchmark_task_count");
+  const positiveCount =
+    data !== undefined
+      ? typeof data.positiveCount === "number"
+        ? data.positiveCount
+        : 0
+      : n(r, "positive_count");
+  const abstentionCount =
+    data !== undefined
+      ? typeof data.abstentionCount === "number"
+        ? data.abstentionCount
+        : 0
+      : n(r, "abstention_count");
+  const leakagePassed =
+    data !== undefined
+      ? Boolean(data.leakageReport?.passed)
+      : b(r, "leakage_passed");
+  const leakageErrorCount =
+    data !== undefined
+      ? Array.isArray(data.leakageReport?.findings)
+        ? data.leakageReport.findings.filter((f) => f.severity === "error")
+            .length
+        : 0
+      : n(r, "leakage_error_count");
+  return {
+    id: s(r, "id"),
+    workspaceId: s(r, "workspace_id"),
+    kbId: s(r, "kb_id"),
+    name: s(r, "name"),
+    ...(description ? { description } : {}),
+    kind: toEvalSuiteKind(s(r, "kind")),
+    datasetVersion: s(r, "dataset_version"),
+    generatedFromRevisionSha: s(r, "generated_from_revision_sha"),
+    routingCaseCount,
+    benchmarkTaskCount,
+    positiveCount,
+    abstentionCount,
+    leakagePassed,
+    leakageErrorCount,
+    provenance: toEvalSuiteProvenance(
+      data !== undefined ? data.provenance : r.provenance_json,
+      r,
+    ),
+    createdBy: s(r, "created_by"),
+    createdAt: s(r, "created_at"),
+  };
+};
+
+export const mapEvalSuite = (r: DbRow): S.EvalSuite => {
+  const data = parseJsonValue<Partial<S.EvalSuite>>(r.suite_json) ?? {};
+  const description =
+    typeof data.description === "string" && data.description.length > 0
+      ? data.description
+      : undefined;
+  const leakageReport = parseJsonValue<S.EvalSuiteLeakageReport>(
+    data.leakageReport,
+  ) ?? {
+    checkedTasks: 0,
+    passed: false,
+    findings: [],
+  };
+  return {
+    id: s(r, "id"),
+    workspaceId: s(r, "workspace_id"),
+    kbId: s(r, "kb_id"),
+    name: s(r, "name"),
+    ...(description ? { description } : {}),
+    kind: toEvalSuiteKind(s(r, "kind")),
+    datasetVersion: s(r, "dataset_version"),
+    generatedFromRevisionSha: s(r, "generated_from_revision_sha"),
+    routingCases: Array.isArray(data.routingCases) ? data.routingCases : [],
+    benchmarkTasks: Array.isArray(data.benchmarkTasks)
+      ? data.benchmarkTasks
+      : [],
+    positiveCount:
+      typeof data.positiveCount === "number" ? data.positiveCount : 0,
+    abstentionCount:
+      typeof data.abstentionCount === "number" ? data.abstentionCount : 0,
+    leakageReport,
+    provenance: toEvalSuiteProvenance(data.provenance, r),
+    createdBy: s(r, "created_by"),
+    createdAt: s(r, "created_at"),
   };
 };
 

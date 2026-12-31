@@ -14,6 +14,7 @@ import {
 
 const CAS = { onDelete: "cascade" } as const;
 const NUL = { onDelete: "set null" } as const;
+const RES = { onDelete: "restrict" } as const;
 const pk = (n = "id") => text(n).primaryKey();
 const req = (n: string) => text(n).notNull();
 const wsFk = () => req("workspace_id").references(() => workspaces.id, CAS);
@@ -302,6 +303,10 @@ export const externalSyncConnections = pgTable(
     syncSchedule: text("sync_schedule"),
     autoCompile: boolean("auto_compile").notNull().default(true),
     autoGenerateScenarios: boolF("auto_generate_scenarios"),
+    autoEvalSuiteId: text("auto_eval_suite_id").references(
+      () => evalSuites.id,
+      RES,
+    ),
     syncDeletions: boolF("sync_deletions"),
     pendingResync: boolF("pending_resync"),
     pendingResyncSeq: int0("pending_resync_seq"),
@@ -346,6 +351,8 @@ export const syncProvisioningOperations = pgTable(
     syncRunId: text("sync_run_id"),
     compileJobId: text("compile_job_id"),
     evaluatedRevisionSha: text("evaluated_revision_sha"),
+    evalEvaluationRunId: text("eval_evaluation_run_id"),
+    evalBenchmarkRunId: text("eval_benchmark_run_id"),
     generatedDomainCount: int0("generated_domain_count"),
     generatedScenarioCount: int0("generated_scenario_count"),
     proposalCount: int0("proposal_count"),
@@ -512,16 +519,42 @@ export const kbProposals = pgTable(
   ],
 );
 
+export const evalSuites = pgTable(
+  "eval_suites",
+  {
+    id: pk(),
+    workspaceId: wsFk(),
+    kbId: kbFk(),
+    name: req("name"),
+    kind: req("kind"),
+    datasetVersion: req("dataset_version"),
+    generatedFromRevisionSha: req("generated_from_revision_sha"),
+    suiteJson: jsonb("suite_json").$type<Record<string, unknown>>().notNull(),
+    createdBy: req("created_by"),
+    createdAt: req("created_at"),
+  },
+  (t) => [
+    ix("idx_eval_suites_kb").on(t.kbId, t.createdAt.desc()),
+    ix("idx_eval_suites_ws_kb").on(t.workspaceId, t.kbId, t.createdAt.desc()),
+  ],
+);
+
 export const scenarioEvaluations = pgTable(
   "scenario_evaluations",
   {
     id: pk(),
     kbId: kbFk(),
+    suiteId: text("suite_id").references(() => evalSuites.id, NUL),
     createdAt: req("created_at"),
     summary: jsonb("summary").notNull(),
     cases: jsonb("cases").notNull(),
   },
-  (t) => [ix("idx_scenario_evaluations_kb").on(t.kbId, t.createdAt.desc())],
+  (t) => [
+    ix("idx_scenario_evaluations_kb").on(t.kbId, t.createdAt.desc()),
+    ix("idx_scenario_evaluations_suite")
+      .on(t.suiteId)
+      .where(sql`${t.suiteId} IS NOT NULL`),
+  ],
 );
 
 export const verificationLedgers = pgTable(
@@ -570,13 +603,19 @@ export const benchmarkRuns = pgTable(
     sutVersion: req("sut_version"),
     evaluatorVersion: req("evaluator_version"),
     parentRunId: text("parent_run_id"),
+    suiteId: text("suite_id").references(() => evalSuites.id, NUL),
     createdAt: req("created_at"),
     summaryJson: jsonb("summary_json")
       .$type<Record<string, unknown>>()
       .notNull(),
     tasksJson: jsonb("tasks_json").$type<unknown[]>().notNull(),
   },
-  (t) => [ix("idx_benchmark_runs_kb").on(t.kbId, t.createdAt.desc())],
+  (t) => [
+    ix("idx_benchmark_runs_kb").on(t.kbId, t.createdAt.desc()),
+    ix("idx_benchmark_runs_suite")
+      .on(t.suiteId)
+      .where(sql`${t.suiteId} IS NOT NULL`),
+  ],
 );
 
 export const kbRequests = pgTable(
@@ -657,6 +696,7 @@ export const postgresSchema = {
   kbProposals,
   verificationLedgers,
   scenarioAudits,
+  evalSuites,
   benchmarkRuns,
   kbRequests,
   kbFaqs,

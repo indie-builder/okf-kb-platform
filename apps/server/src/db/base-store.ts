@@ -32,9 +32,11 @@ const C = {
   audit:
     "id workspaceId actorKeyId actorUserId actorEmail authType actorRole action resourceType resourceId requestId traceId createdAt",
   run: "id kbId workspaceId mode language status summary createdAt updatedAt finishedAt",
-  sync: "id workspaceId kbId name type sourceIdentityKey status syncMode syncSchedule autoCompile autoGenerateScenarios syncDeletions pendingResync pendingResyncSeq needsCompile needsReconcile encryptedConfig lastSyncAt lastSyncStatus errorMessage createdAt updatedAt",
+  sync: "id workspaceId kbId name type sourceIdentityKey status syncMode syncSchedule autoCompile autoGenerateScenarios autoEvalSuiteId syncDeletions pendingResync pendingResyncSeq needsCompile needsReconcile encryptedConfig lastSyncAt lastSyncStatus errorMessage createdAt updatedAt",
   provOp:
-    "id workspaceId kbId connectionId sourceIdentityKey connectorType status reusedKb reusedConnection syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId createdAt updatedAt finishedAt",
+    "id workspaceId kbId connectionId sourceIdentityKey connectorType status reusedKb reusedConnection syncRunId compileJobId evaluatedRevisionSha evalEvaluationRunId evalBenchmarkRunId generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId createdAt updatedAt finishedAt",
+  provOpUpd:
+    "status syncRunId compileJobId evaluatedRevisionSha evalEvaluationRunId evalBenchmarkRunId generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
   slog: "id connectionId kbId workspaceId status trigger syncMode itemsAdded itemsUpdated itemsDeleted itemsSkipped compileJobId driftIssueCount errorMessage traceId startedAt finishedAt",
   csess:
     "id workspaceId actorKeyId actorUserId title activeProfile pinned shareToken shareExpiresAt messageCount lastMessageAt createdAt updatedAt",
@@ -982,6 +984,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       ...r,
       sourceIdentityKey: r.sourceIdentityKey ?? null,
       autoGenerateScenarios: Boolean(r.autoGenerateScenarios),
+      autoEvalSuiteId: r.autoEvalSuiteId ?? null,
       pendingResync: Boolean(r.pendingResync),
       pendingResyncSeq: Math.max(0, Math.trunc(r.pendingResyncSeq ?? 0)),
       needsCompile: Boolean(r.needsCompile),
@@ -1392,7 +1395,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   }
   createCompileJobWithOptions(
     job: S.CompileJob,
-    options: Record<string, unknown>,
+    options: T.CompileJobOptions,
     provisioningLink?: {
       opId: string;
       now: string;
@@ -1478,11 +1481,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       if (!next) return null;
       const updated = await this.updRet(
         "sync_provisioning_operations",
-        this.pickRow(
-          next,
-          "status syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
-          { stages_json: js(next.stages) },
-        ),
+        this.pickRow(next, C.provOpUpd, { stages_json: js(next.stages) }),
         "workspace_id = ? AND id = ?",
         [workspaceId, opId],
         { jb: ["stages_json"], tx },
@@ -1490,19 +1489,29 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       return updated ? M.mapProvisioningOperation(updated) : next;
     });
   }
-  saveCompileJobOptions(jobId: string, options: Record<string, unknown>) {
+  saveCompileJobOptions(jobId: string, options: T.CompileJobOptions) {
     return this.ins(
       "compile_job_options",
       { job_id: jobId, options_json: js(options) },
       { jb: ["options_json"], conflict: "job_id", noUp: [] },
     );
   }
-  async getCompileJobOptions(jobId: string) {
+  async getCompileJobOptions(jobId: string): Promise<T.CompileJobOptions> {
     const r = await this.queryOne<{ options_json: unknown }>(
       "SELECT options_json FROM compile_job_options WHERE job_id = ? LIMIT 1",
       [jobId],
     );
-    return r ? M.asRecord(r.options_json) : {};
+    if (!r) return {};
+    const rec = M.asRecord(r.options_json);
+    if (
+      rec.autoEvalSuiteId !== undefined &&
+      typeof rec.autoEvalSuiteId !== "string" &&
+      rec.autoEvalSuiteId !== null
+    ) {
+      const { autoEvalSuiteId: _ignored, ...rest } = rec;
+      return rest;
+    }
+    return rec as T.CompileJobOptions;
   }
   async recoverStaleRunningJobs(staleBeforeIso: string, errorMessage: string) {
     const recoveredJobs = await this.inTx(async (tx) => {
@@ -1549,6 +1558,12 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
                   detail: "Skipped due to compile failure",
                   error: null,
                 },
+          ...this.recoverEvalStage(
+            op.stages.eval,
+            now,
+            opErr,
+            "Skipped due to compile failure",
+          ),
         };
         await this.upd(
           "sync_provisioning_operations",
@@ -1849,6 +1864,8 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         cols.auto_compile = patch.autoCompile;
       if (patch.autoGenerateScenarios !== undefined)
         cols.auto_generate_scenarios = Boolean(patch.autoGenerateScenarios);
+      if (patch.autoEvalSuiteId !== undefined)
+        cols.auto_eval_suite_id = patch.autoEvalSuiteId;
       if (patch.syncDeletions !== undefined)
         cols.sync_deletions = patch.syncDeletions;
       if (patch.encryptedConfig !== undefined)
@@ -1988,11 +2005,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   updateProvisioningOperation(op: S.ProvisioningOperation) {
     return this.upd(
       "sync_provisioning_operations",
-      this.pickRow(
-        op,
-        "status syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
-        { stages_json: js(op.stages) },
-      ),
+      this.pickRow(op, C.provOpUpd, { stages_json: js(op.stages) }),
       "id = ?",
       [op.id],
       { jb: ["stages_json"] },
@@ -2014,11 +2027,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       if (!next) return null;
       const updated = await this.updRet(
         "sync_provisioning_operations",
-        this.pickRow(
-          next,
-          "status syncRunId compileJobId evaluatedRevisionSha generatedDomainCount generatedScenarioCount proposalCount errorMessage traceId updatedAt finishedAt",
-          { stages_json: js(next.stages) },
-        ),
+        this.pickRow(next, C.provOpUpd, { stages_json: js(next.stages) }),
         "workspace_id = ? AND id = ?",
         [workspaceId, opId],
         { jb: ["stages_json"], tx },
@@ -2073,6 +2082,42 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const { where, params } = this.provFilter(workspaceId, filters);
     return this.cnt("sync_provisioning_operations", where, params);
   }
+  private recoverEvalStage(
+    stage: S.ProvisionStage | undefined,
+    now: string,
+    reason: string,
+    skipDetail: string,
+    failPending = false,
+  ): { eval?: S.ProvisionStage } {
+    if (!stage) return {};
+    if (
+      stage.status === "running" ||
+      (failPending && stage.status === "pending")
+    ) {
+      return {
+        eval: {
+          ...stage,
+          status: "failed",
+          startedAt: stage.startedAt ?? now,
+          finishedAt: now,
+          error: reason,
+        },
+      };
+    }
+    if (stage.status === "pending") {
+      return {
+        eval: {
+          status: "skipped",
+          startedAt: null,
+          finishedAt: now,
+          detail: skipDetail,
+          error: null,
+        },
+      };
+    }
+    return { eval: stage };
+  }
+
   private classifyAbandonedProvisioningOp(
     row: DbRow,
     staleBeforeIso: string,
@@ -2124,6 +2169,12 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
                     error: null,
                   }
                 : op.stages.scenarios,
+          ...this.recoverEvalStage(
+            op.stages.eval,
+            now,
+            reason,
+            "Skipped due to compile failure",
+          ),
         },
       };
     }
@@ -2133,6 +2184,9 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     if (op.compileJobId !== null && cjStatus === "complete") {
       const reason =
         "Recovered stale provisioning operation after linked compile job completed";
+      const scenariosDone =
+        op.stages.scenarios.status === "completed" ||
+        op.stages.scenarios.status === "skipped";
       return {
         reason,
         stages: {
@@ -2147,17 +2201,22 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
                   detail: op.stages.compile.detail,
                   error: null,
                 },
-          scenarios:
-            op.stages.scenarios.status === "completed" ||
-            op.stages.scenarios.status === "skipped"
-              ? op.stages.scenarios
-              : {
-                  status: "failed",
-                  startedAt: op.stages.scenarios.startedAt ?? now,
-                  finishedAt: now,
-                  detail: op.stages.scenarios.detail,
-                  error: reason,
-                },
+          scenarios: scenariosDone
+            ? op.stages.scenarios
+            : {
+                status: "failed",
+                startedAt: op.stages.scenarios.startedAt ?? now,
+                finishedAt: now,
+                detail: op.stages.scenarios.detail,
+                error: reason,
+              },
+          ...this.recoverEvalStage(
+            op.stages.eval,
+            now,
+            reason,
+            "Skipped due to failure",
+            scenariosDone,
+          ),
         },
       };
     }
@@ -2196,6 +2255,12 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
                     error: reason,
                   }
                 : op.stages.scenarios,
+          ...this.recoverEvalStage(
+            op.stages.eval,
+            now,
+            reason,
+            "Skipped due to compile failure",
+          ),
         },
       };
     }
@@ -2238,6 +2303,12 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
                   error: null,
                 }
               : op.stages.scenarios,
+          ...this.recoverEvalStage(
+            op.stages.eval,
+            now,
+            reason,
+            "Skipped due to failure",
+          ),
         },
       };
     }
@@ -2266,6 +2337,12 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
                   error: null,
                 }
               : op.stages.scenarios,
+          ...this.recoverEvalStage(
+            op.stages.eval,
+            now,
+            reason,
+            "Skipped due to compile failure",
+          ),
         },
       };
     }
@@ -2284,6 +2361,12 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
             detail: op.stages.scenarios.detail,
             error: reason,
           },
+          ...this.recoverEvalStage(
+            op.stages.eval,
+            now,
+            reason,
+            "Skipped due to failure",
+          ),
         },
       };
     }
@@ -2857,45 +2940,44 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     });
   }
 
-  async saveScenarioEvaluation({
-    cases,
-    ...run
-  }: S.EvaluationRun & { id: string }) {
-    await this.ins(
+  private saveScenarioEvaluationWith(
+    { cases, ...run }: S.EvaluationRun & { id: string },
+    tx?: SqlExec,
+  ) {
+    return this.ins(
       "scenario_evaluations",
       {
         id: run.id,
         kb_id: run.kbId,
+        suite_id: run.suiteId ?? null,
         created_at: run.createdAt,
         summary: js(run),
         cases: js(cases),
       },
-      { jb: ["summary", "cases"] },
+      { jb: ["summary", "cases"], tx },
     );
+  }
+  async saveScenarioEvaluation(run: S.EvaluationRun & { id: string }) {
+    await this.saveScenarioEvaluationWith(run);
   }
   async getScenarioEvaluation(kbId: string, id: string) {
     const row = await this.queryOne(
-      "SELECT summary, cases FROM scenario_evaluations WHERE kb_id = ? AND id = ?",
+      "SELECT suite_id, summary, cases FROM scenario_evaluations WHERE kb_id = ? AND id = ?",
       [kbId, id],
     );
-    return row
-      ? {
-          ...M.parseJsonValue<S.RunSummary>(row.summary)!,
-          cases: M.parseJsonValue<S.EvaluationRun["cases"]>(row.cases)!,
-        }
-      : null;
+    return row ? M.mapScenarioEvaluation(row) : null;
   }
   async listScenarioEvaluations(kbId: string, limit: number, offset: number) {
     const [total, items] = await Promise.all([
       this.cnt("scenario_evaluations", "kb_id = ?", [kbId]),
       this.queryAll(
-        "SELECT summary FROM scenario_evaluations WHERE kb_id = ? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
+        "SELECT suite_id, summary FROM scenario_evaluations WHERE kb_id = ? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
         [kbId, limit, offset],
       ),
     ]);
     return {
       total,
-      items: items.map((r) => M.parseJsonValue<S.RunSummary>(r.summary)!),
+      items: items.map(M.mapScenarioEvaluationSummary),
     };
   }
 
@@ -3016,9 +3098,9 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     );
   }
 
-  async saveBenchmarkRun(run: S.BenchmarkRun) {
+  private saveBenchmarkRunWith(run: S.BenchmarkRun, tx?: SqlExec) {
     const { tasks, ...summary } = run;
-    await this.ins(
+    return this.ins(
       "benchmark_runs",
       {
         id: run.id,
@@ -3028,12 +3110,16 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         sut_version: run.sutVersion,
         evaluator_version: run.evaluatorVersion,
         parent_run_id: run.parentRunId ?? null,
+        suite_id: run.suiteId ?? null,
         created_at: run.createdAt,
         summary_json: js(summary),
         tasks_json: js(tasks),
       },
-      { jb: ["summary_json", "tasks_json"] },
+      { jb: ["summary_json", "tasks_json"], tx },
     );
+  }
+  async saveBenchmarkRun(run: S.BenchmarkRun) {
+    await this.saveBenchmarkRunWith(run);
     return run;
   }
   getBenchmarkRun(kbId: string, id: string) {
@@ -3050,11 +3136,169 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     const [total, rows] = await Promise.all([
       this.cnt("benchmark_runs", "kb_id = ?", [kbId]),
       this.queryAll(
-        "SELECT id, kb_id, name, dataset_version, sut_version, evaluator_version, parent_run_id, created_at, summary_json FROM benchmark_runs WHERE kb_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        "SELECT id, kb_id, name, dataset_version, sut_version, evaluator_version, parent_run_id, suite_id, created_at, summary_json FROM benchmark_runs WHERE kb_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
         [kbId, lim, off],
       ),
     ]);
     return { total, items: rows.map(M.mapBenchmarkRunSummary) };
+  }
+  async saveEvalSuiteRunsAtomic(input: {
+    routingRun?: S.EvaluationRun;
+    benchmarkRun?: S.BenchmarkRun;
+  }) {
+    const { routingRun, benchmarkRun } = input;
+    if (!routingRun && !benchmarkRun) return {};
+    const routingWithId = routingRun
+      ? (() => {
+          if (!routingRun.id) {
+            throw new Error(
+              "EvaluationRun id is required to persist routingRun.",
+            );
+          }
+          return { ...routingRun, id: routingRun.id };
+        })()
+      : undefined;
+    await this.inTx(async (tx) => {
+      if (routingWithId) {
+        await this.saveScenarioEvaluationWith(routingWithId, tx);
+      }
+      if (benchmarkRun) {
+        await this.saveBenchmarkRunWith(benchmarkRun, tx);
+      }
+    });
+    return {
+      ...(routingWithId ? { routingRun: routingWithId } : {}),
+      ...(benchmarkRun ? { benchmarkRun } : {}),
+    };
+  }
+
+  async createEvalSuite(suite: S.EvalSuite) {
+    await this.ins(
+      "eval_suites",
+      {
+        id: suite.id,
+        workspace_id: suite.workspaceId,
+        kb_id: suite.kbId,
+        name: suite.name,
+        kind: suite.kind,
+        dataset_version: suite.datasetVersion,
+        generated_from_revision_sha: suite.generatedFromRevisionSha,
+        suite_json: js(suite),
+        created_by: suite.createdBy,
+        created_at: suite.createdAt,
+      },
+      { jb: ["suite_json"] },
+    );
+    return suite;
+  }
+  async listEvalSuites(kbId: string, o: T.SqlPaginationOptions) {
+    const conds = ["kb_id = ?"];
+    const params: SqlParam[] = [kbId];
+    this.pushLike(
+      conds,
+      params,
+      [
+        "name",
+        "dataset_version",
+        "kind",
+        "generated_from_revision_sha",
+        "coalesce(suite_json->>'description', '')",
+      ],
+      o.q,
+    );
+    const where = conds.join(" AND ");
+    const col = o.sortBy === "name" ? "name" : "created_at";
+    const dir = o.sortOrder === "asc" ? "ASC" : "DESC";
+    const lim = M.clampLimit(o.limit);
+    const off = M.clampOffset(o.offset);
+    const [total, rows] = await Promise.all([
+      this.cnt("eval_suites", where, params),
+      this.queryAll(
+        `SELECT
+           id, workspace_id, kb_id, name, kind, dataset_version,
+           generated_from_revision_sha, created_by, created_at,
+           suite_json->>'description' AS description,
+           COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(suite_json->'routingCases') = 'array' THEN suite_json->'routingCases' ELSE '[]'::jsonb END), 0) AS routing_case_count,
+           COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(suite_json->'benchmarkTasks') = 'array' THEN suite_json->'benchmarkTasks' ELSE '[]'::jsonb END), 0) AS benchmark_task_count,
+           COALESCE((suite_json->>'positiveCount')::integer, 0) AS positive_count,
+           COALESCE((suite_json->>'abstentionCount')::integer, 0) AS abstention_count,
+           COALESCE((suite_json->'leakageReport'->>'passed')::boolean, false) AS leakage_passed,
+           COALESCE((
+             SELECT count(*)
+             FROM jsonb_array_elements(
+               CASE WHEN jsonb_typeof(suite_json->'leakageReport'->'findings') = 'array'
+                 THEN suite_json->'leakageReport'->'findings'
+                 ELSE '[]'::jsonb
+               END
+             ) AS f
+             WHERE f->>'severity' = 'error'
+           ), 0) AS leakage_error_count,
+           suite_json->'provenance' AS provenance_json
+         FROM eval_suites
+         WHERE ${where}
+         ORDER BY ${col} ${dir}, id ${dir}
+         LIMIT ? OFFSET ?`,
+        [...params, lim, off],
+      ),
+    ]);
+    return { items: rows.map(M.mapEvalSuiteSummary), total };
+  }
+  getEvalSuite(kbId: string, suiteId: string) {
+    return this.by(
+      "eval_suites",
+      "kb_id = ? AND id = ?",
+      [kbId, suiteId],
+      M.mapEvalSuite,
+    );
+  }
+  async deleteEvalSuiteIfUnreferenced(kbId: string, suiteId: string) {
+    try {
+      return await this.inTx(async (tx) => {
+        const suite = await tx.one<{ id: string }>(
+          "SELECT id FROM eval_suites WHERE kb_id = ? AND id = ? FOR UPDATE",
+          [kbId, suiteId],
+        );
+        if (!suite) return { status: "not_found" as const };
+        const refs = await tx.all<{ id: string }>(
+          "SELECT id FROM external_sync_connections WHERE kb_id = ? AND auto_eval_suite_id = ? ORDER BY id ASC FOR SHARE",
+          [kbId, suiteId],
+        );
+        if (refs.length > 0) {
+          return {
+            status: "referenced" as const,
+            connectionIds: refs.map((r) => r.id),
+          };
+        }
+        const deleted = await tx.all<{ id: string }>(
+          "DELETE FROM eval_suites WHERE kb_id = ? AND id = ? RETURNING id",
+          [kbId, suiteId],
+        );
+        return {
+          status:
+            deleted.length > 0 ? ("deleted" as const) : ("not_found" as const),
+        };
+      });
+    } catch (error) {
+      let cur: unknown = error;
+      let isFk = false;
+      while (typeof cur === "object" && cur !== null) {
+        const { code, errno, cause } = cur as Record<string, unknown>;
+        if (errno === "23503" || code === "23503") {
+          isFk = true;
+          break;
+        }
+        cur = cause;
+      }
+      if (!isFk) throw error;
+      const refs = await this.queryAll<{ id: string }>(
+        "SELECT id FROM external_sync_connections WHERE kb_id = ? AND auto_eval_suite_id = ? ORDER BY id ASC",
+        [kbId, suiteId],
+      );
+      return {
+        status: "referenced" as const,
+        connectionIds: refs.map((r) => r.id),
+      };
+    }
   }
 
   async createKnowledgeRequest(request: S.KnowledgeRequest, requester: string) {

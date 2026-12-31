@@ -29,7 +29,7 @@ const parseIntParam = (raw: string | undefined, key: string) => {
 
 export function createLiveXRoutes(s: KbService) {
   const r = H.createRouter();
-  const { g, p, pj, oj } = H.bind(r, "/kbs/:kbId");
+  const { g, p, d, pj, oj } = H.bind(r, "/kbs/:kbId");
   const { pq } = H;
 
   pj(
@@ -92,6 +92,20 @@ export function createLiveXRoutes(s: KbService) {
   );
   g("/benchmarks", (a, id, _, c) => s.listBenchmarks(a, id, pq(c)));
   g("/benchmarks/:runId", s.getBenchmark.bind(s));
+
+  oj(
+    "/eval-suites/generate",
+    S.GenerateEvalSuiteInputSchema,
+    s.generateEvalSuite.bind(s),
+  );
+  g("/eval-suites", (a, id, _, c) => s.listEvalSuites(a, id, pq(c)));
+  g("/eval-suites/:suiteId", s.getEvalSuite.bind(s));
+  d("/eval-suites/:suiteId", s.deleteEvalSuite.bind(s));
+  oj(
+    "/eval-suites/:suiteId/run",
+    S.RunEvalSuiteInputSchema,
+    (a, id, body, suiteId) => s.runEvalSuite(a, id, suiteId, body),
+  );
 
   return r;
 }

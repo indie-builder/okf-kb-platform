@@ -92,9 +92,14 @@ export const FeishuSyncConfigSchema = lo(
 export type FeishuSyncConfig = I<typeof FeishuSyncConfigSchema>;
 export const ExternalSyncConfigInputSchema = rec;
 export type ExternalSyncConfigInput = I<typeof ExternalSyncConfigInputSchema>;
+const autoEvalSuiteId = s.trim().min(1).nullable().optional();
 const crSync = o(
   "name:t160 config:rec syncSchedule:t120~? autoCompile:b? autoGenerateScenarios:b? syncDeletions:b?",
-  { type: ExternalConnectorTypeSchema, syncMode: SyncModeSchema.optional() },
+  {
+    type: ExternalConnectorTypeSchema,
+    syncMode: SyncModeSchema.optional(),
+    autoEvalSuiteId,
+  },
 );
 export const CreateSyncConnectionInputSchema = crSync;
 export type CreateSyncConnectionInput = I<typeof crSync>;
@@ -115,6 +120,7 @@ export const ExternalSyncConnectionSchema = o(
     syncMode: SyncModeSchema,
     configSummary: cfgSum,
     lastSyncStatus: SyncRunStatusSchema.nullable(),
+    autoEvalSuiteId,
   },
 );
 export type ExternalSyncConnection = I<typeof ExternalSyncConnectionSchema>;
@@ -186,11 +192,12 @@ const provStages = obj({
   sync: provStage,
   compile: provStage,
   scenarios: provStage,
+  eval: provStage.optional(),
 });
 export const ProvisionStagesSchema = provStages;
 export type ProvisionStages = I<typeof provStages>;
 const provOp = o(
-  "id:s1 workspaceId:s1 kbId:s1 connectionId:s1 sourceIdentityKey:s1 reusedKb:b reusedConnection:b syncRunId:s1~ compileJobId:s1~ evaluatedRevisionSha:s1~ generatedDomainCount:nni generatedScenarioCount:nni proposalCount:nni errorMessage:s~ traceId:s1~ createdAt:s1 updatedAt:s1 finishedAt:s~",
+  "id:s1 workspaceId:s1 kbId:s1 connectionId:s1 sourceIdentityKey:s1 reusedKb:b reusedConnection:b syncRunId:s1~ compileJobId:s1~ evaluatedRevisionSha:s1~ evalEvaluationRunId:s1~? evalBenchmarkRunId:s1~? generatedDomainCount:nni generatedScenarioCount:nni proposalCount:nni errorMessage:s~ traceId:s1~ createdAt:s1 updatedAt:s1 finishedAt:s~",
   {
     connectorType: ExternalConnectorTypeSchema,
     status: ProvisionRunStatusSchema,
@@ -205,6 +212,7 @@ const provKbIn = o(
     type: ExternalConnectorTypeSchema,
     syncMode: SyncModeSchema.optional(),
     compileMode: ProvisionCompileModeSchema.optional(),
+    autoEvalSuiteId,
   },
 );
 export const ProvisionExternalKbInputSchema = provKbIn;

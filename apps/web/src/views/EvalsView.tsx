@@ -93,6 +93,7 @@ interface RoutingCaseDraft {
   requiredFacts?: string[];
   repository?: string;
   activeFiles?: string[];
+  strictLevels?: boolean;
   requireSteps: boolean;
   correct: TriBool;
   baseline: TriBool;
@@ -128,6 +129,17 @@ const ARM_LABELS: Record<T.BenchmarkArm, string> = {
   rag: "RAG",
   "scenario-kb": "场景知识库",
 };
+
+const EVAL_SUITE_KIND_LABELS: Record<T.EvalSuiteKind, string> = {
+  routing: "路由评测",
+  benchmark: "上下文与规划基准",
+  both: "路由 + 基准",
+};
+
+const EVAL_SUITES_PAGE_SIZE = 20;
+const BENCH_HISTORY_PAGE_SIZE = 10;
+const BENCH_SUMMARY_SCAN_PAGE_SIZE = 100;
+const BENCH_SUMMARY_SCAN_MAX_PAGES = 20;
 
 const EXEC_MODE_OPTIONS: Array<{
   value: T.BenchmarkExecutionMode;
@@ -182,6 +194,12 @@ const DIVERGENCE_META: Record<
   },
 };
 
+const ROUTING_LEVEL_FIELDS = [
+  ["expectedDomains", "预期业务域", "如 domains/refund.md"],
+  ["expectedRepos", "预期仓库", "如 org/payments"],
+  ["expectedChains", "预期核心链路", "如 callback-sync"],
+] as const;
+
 const TASK_LIST_FIELDS = [
   ["expectedDomains", "预期业务域（逗号分隔）", "domains/refund.md"],
   ["expectedScenarios", "预期场景（逗号分隔）", "scenarios/refund-callback.md"],
@@ -228,6 +246,44 @@ const isBenchmarkArm = (value?: string): value is T.BenchmarkArm =>
 const normalizeArm = (value?: string): T.BenchmarkArm | undefined =>
   isBenchmarkArm(value) ? value : undefined;
 
+const isSuiteBackedBenchmark = (
+  item?: Pick<T.BenchmarkRunSummary, "suiteId" | "suiteBacked"> | null,
+) => Boolean(item?.suiteId || item?.suiteBacked);
+
+const isForbiddenError = (err: unknown) =>
+  err instanceof api.ApiClientError && err.status === 403;
+
+const scanBenchmarkSummary = async (
+  config: T.ApiConfig,
+  kbId: string,
+  runId: string,
+  isCurrent: () => boolean,
+) => {
+  let page = 1;
+  let totalPages = 1;
+  let scannedCount = 0;
+  while (page <= Math.min(totalPages, BENCH_SUMMARY_SCAN_MAX_PAGES)) {
+    const res = await api.listBenchmarks(config, kbId, {
+      page,
+      pageSize: BENCH_SUMMARY_SCAN_PAGE_SIZE,
+    });
+    if (!isCurrent()) return { status: "cancelled" as const };
+    const matched = res.items.find((item) => item.id === runId);
+    if (matched) return { status: "found" as const, summary: matched };
+    scannedCount += res.items.length;
+    totalPages = res.pagination.totalPages;
+    if (
+      !res.pagination.hasNext ||
+      page >= totalPages ||
+      res.items.length === 0
+    ) {
+      return { status: "not_found" as const };
+    }
+    page += 1;
+  }
+  return { status: "limit_reached" as const, scannedCount };
+};
+
 const pct = (n: number | null) =>
   n === null ? "—" : `${(100 * n).toFixed(1)}%`;
 
@@ -240,11 +296,6 @@ const splitList = (value: string) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-const optList = (value: string) => {
-  const list = splitList(value);
-  return list.length ? list : undefined;
-};
-
 const joinList = (items?: readonly string[]) => (items ?? []).join(", ");
 
 const optText = (value?: string) => {
@@ -256,6 +307,9 @@ const cleanList = (items?: readonly string[]) => {
   const cleaned = (items ?? []).map((s) => s.trim()).filter(Boolean);
   return cleaned.length ? cleaned : undefined;
 };
+
+const cleanOptionalList = (items?: readonly string[]) =>
+  items === undefined ? undefined : items.map((s) => s.trim()).filter(Boolean);
 
 const uniqueStrings = (values: ReadonlyArray<string | undefined | null>) => {
   const seen = new Set<string>();
@@ -350,18 +404,15 @@ function draftsToScenarioCases(
       d.requireSteps && primary ? primary.steps.map((s) => s.page) : [];
     const requiredPages = cleanList([...(d.requiredPages ?? []), ...stepPages]);
     const hasObservation = Boolean(d.correct || d.baseline || d.assisted);
+    const expectedDomains = cleanOptionalList(d.expectedDomains);
+    const expectedRepos = cleanOptionalList(d.expectedRepos);
+    const expectedChains = cleanOptionalList(d.expectedChains);
     return {
       query: d.query.trim(),
       expected: cleanList(d.expected) ?? [],
-      ...(cleanList(d.expectedDomains)
-        ? { expectedDomains: cleanList(d.expectedDomains) }
-        : {}),
-      ...(cleanList(d.expectedRepos)
-        ? { expectedRepos: cleanList(d.expectedRepos) }
-        : {}),
-      ...(cleanList(d.expectedChains)
-        ? { expectedChains: cleanList(d.expectedChains) }
-        : {}),
+      ...(expectedDomains !== undefined ? { expectedDomains } : {}),
+      ...(expectedRepos !== undefined ? { expectedRepos } : {}),
+      ...(expectedChains !== undefined ? { expectedChains } : {}),
       ...(requiredPages ? { requiredPages } : {}),
       ...(cleanList(d.requiredFacts)
         ? { requiredFacts: cleanList(d.requiredFacts) }
@@ -370,6 +421,7 @@ function draftsToScenarioCases(
       ...(cleanList(d.activeFiles)
         ? { activeFiles: cleanList(d.activeFiles) }
         : {}),
+      ...(d.strictLevels !== undefined ? { strictLevels: d.strictLevels } : {}),
       ...(hasObservation
         ? {
             observation: {
@@ -389,13 +441,17 @@ function scenarioCasesToDrafts(cases: T.ScenarioCases): RoutingCaseDraft[] {
     uid: makeDraftUid(),
     query: c.query,
     expected: [...c.expected],
-    expectedDomains: c.expectedDomains ? [...c.expectedDomains] : undefined,
-    expectedRepos: c.expectedRepos ? [...c.expectedRepos] : undefined,
-    expectedChains: c.expectedChains ? [...c.expectedChains] : undefined,
+    expectedDomains:
+      c.expectedDomains !== undefined ? [...c.expectedDomains] : undefined,
+    expectedRepos:
+      c.expectedRepos !== undefined ? [...c.expectedRepos] : undefined,
+    expectedChains:
+      c.expectedChains !== undefined ? [...c.expectedChains] : undefined,
     requiredPages: c.requiredPages ? [...c.requiredPages] : undefined,
     requiredFacts: c.requiredFacts ? [...c.requiredFacts] : undefined,
     repository: c.repository,
     activeFiles: c.activeFiles ? [...c.activeFiles] : undefined,
+    strictLevels: c.strictLevels,
     requireSteps: false,
     correct: toTriBool(c.observation?.correct),
     baseline: toTriBool(c.observation?.baseline),
@@ -623,6 +679,7 @@ function CsvInput(p: {
   placeholder?: string;
   disabled?: boolean;
   ariaLabel?: string;
+  preserveEmpty?: boolean;
   onChange: (next: string[] | undefined) => void;
 }) {
   const joined = joinList(p.value);
@@ -645,7 +702,12 @@ function CsvInput(p: {
       onBlur={() => setText(joined)}
       onValueChange={(v) => {
         setText(v);
-        const parsed = optList(v);
+        const list = splitList(v);
+        const parsed = list.length
+          ? list
+          : p.preserveEmpty && p.value?.length === 0
+            ? []
+            : undefined;
         syncedRef.current = joinList(parsed);
         p.onChange(parsed);
       }}
@@ -665,6 +727,57 @@ function DivergencePill(p: {
         <span className="font-mono text-[11px]">{p.rootCause}</span>
       )}
     </Badge>
+  );
+}
+
+function RunSuiteRevisionBadges(p: {
+  suiteId?: string | null;
+  evaluatedRevisionSha?: string;
+  suiteName?: string;
+  compact?: boolean;
+}) {
+  if (!p.suiteId && !p.evaluatedRevisionSha) return null;
+  return (
+    <>
+      {p.suiteId && (
+        <Badge
+          variant="outline"
+          title={
+            p.suiteName
+              ? `关联评测集：${p.suiteName} (${p.suiteId})`
+              : `关联评测集：${p.suiteId}`
+          }
+          className={cn(
+            "border-[#e5e7eb] bg-[#fafbfd] font-mono font-normal text-[#474b54]",
+            p.compact ? "px-1.5 py-0 text-[10.5px]" : "text-[11px]",
+          )}
+        >
+          <I.Layers
+            size={p.compact ? 10 : 11}
+            className="text-[#5e6ad2]"
+            aria-hidden
+          />
+          <span>suite:{middleTruncate(p.suiteId, p.compact ? 10 : 16)}</span>
+        </Badge>
+      )}
+      {p.evaluatedRevisionSha && (
+        <Badge
+          variant="outline"
+          title={`评测修订版本：${p.evaluatedRevisionSha}`}
+          className={cn(
+            "border-[#e5e7eb] bg-[#fafbfd] font-mono font-normal tabular-nums text-[#474b54]",
+            p.compact ? "px-1.5 py-0 text-[10.5px]" : "text-[11px]",
+          )}
+        >
+          <I.GitCommitHorizontal
+            size={p.compact ? 10 : 11}
+            className="text-[#5c626e]"
+            aria-hidden
+          />
+          <span>rev:{p.evaluatedRevisionSha.slice(0, 8)}</span>
+        </Badge>
+      )}
+    </>
   );
 }
 
@@ -746,6 +859,7 @@ function RoutingRunDetail(p: {
   canWrite: boolean;
   replaying: boolean;
   catalogByPath: ReadonlyMap<string, T.ScenarioReport>;
+  suiteNameById?: ReadonlyMap<string, string>;
   onReplay: (run: T.EvaluationRun) => void;
   onOpenScenario: (path: string) => void;
   onOpenWiki: (path: string, section?: string) => void;
@@ -753,6 +867,15 @@ function RoutingRunDetail(p: {
   const { run, previous, catalogByPath } = p;
   const { scores } = run;
   const exportTasks = useMemo(() => evaluationTasks(run), [run]);
+  const abstentionTotal = scores.abstentionTotal ?? 0;
+  const abstentionPassed = scores.abstentionPassed ?? 0;
+  const abstentionRate =
+    scores.abstentionRate !== undefined
+      ? scores.abstentionRate
+      : abstentionTotal > 0
+        ? abstentionPassed / abstentionTotal
+        : null;
+  const hasAbstentions = abstentionTotal > 0;
 
   return (
     <section
@@ -773,6 +896,13 @@ function RoutingRunDetail(p: {
             </Badge>
             {run.replay && <Badge variant="accent">重放记录</Badge>}
             {!run.id && <Badge variant="secondary">未保存</Badge>}
+            <RunSuiteRevisionBadges
+              suiteId={run.suiteId}
+              evaluatedRevisionSha={run.evaluatedRevisionSha}
+              suiteName={
+                run.suiteId ? p.suiteNameById?.get(run.suiteId) : undefined
+              }
+            />
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5C626E] tabular-nums">
             <time dateTime={run.createdAt}>
@@ -840,16 +970,22 @@ function RoutingRunDetail(p: {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <div
+        className={cn(
+          "grid grid-cols-2 gap-2.5",
+          hasAbstentions ? "lg:grid-cols-5" : "lg:grid-cols-4",
+        )}
+      >
         <div className="rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3.5 py-3">
           <div className="text-[11.5px] font-medium text-[#5C626E]">
-            场景覆盖率 / 可用覆盖
+            {hasAbstentions ? "正向场景覆盖 / 可用" : "场景覆盖率 / 可用覆盖"}
           </div>
           <div className="mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums text-[#0F0F10]">
             {pct(scores.coverage)}
           </div>
           <div className="mt-0.5 text-[11.5px] tabular-nums text-[#666B76]">
-            可用 {pct(scores.readyCoverage)} ({scores.ready}/{scores.positive})
+            {hasAbstentions ? "正向可用" : "可用"} {pct(scores.readyCoverage)} (
+            {scores.ready}/{scores.positive})
           </div>
         </div>
         <div className="rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3.5 py-3">
@@ -863,6 +999,19 @@ function RoutingRunDetail(p: {
             P {pct(scores.precision)} · R {pct(scores.recall)}
           </div>
         </div>
+        {hasAbstentions && (
+          <div className="rounded-[8px] border border-[#e5e7eb] bg-[#fafbfd] px-3.5 py-3">
+            <div className="text-[11.5px] font-medium text-[#5c626e]">
+              拒答准确度
+            </div>
+            <div className="mt-1 font-mono text-[18px] font-semibold tracking-[-0.02em] tabular-nums text-[#0d0f14]">
+              {pct(abstentionRate)}
+            </div>
+            <div className="mt-0.5 text-[11.5px] tabular-nums text-[#666b76]">
+              {abstentionPassed} / {abstentionTotal} 负例正确拒答
+            </div>
+          </div>
+        )}
         <div className="rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3.5 py-3">
           <div className="text-[11.5px] font-medium text-[#5C626E]">
             必需事实命中率
@@ -909,7 +1058,9 @@ function RoutingRunDetail(p: {
       {scores.levels && <RoutingLevelMatrix levels={scores.levels} />}
 
       <p className="m-0 text-xs leading-5 text-[#5C626E]">
-        未覆盖和待复核的任务不计入定位精度；无对应真值或实测记录时显示「—」。
+        {hasAbstentions
+          ? "正向覆盖率与定位 F1 仅统计正向用例，负例拒答准确度独立计分，不与未覆盖正向场景混淆；未覆盖和待复核的任务不计入定位精度；无对应真值或实测记录时显示「—」。"
+          : "未覆盖和待复核的任务不计入定位精度；无对应真值或实测记录时显示「—」。"}
       </p>
 
       <div className="flex flex-col gap-2.5">
@@ -958,6 +1109,17 @@ function RoutingRunDetail(p: {
                     <span className="font-mono text-xs tabular-nums text-[#5C626E]">
                       {formatTokenCount(c.tokens)} tok
                     </span>
+                    {c.strictLevels && (
+                      <Badge
+                        variant="outline"
+                        className="border-[#E4E6EB] bg-[#FAFBFD] text-[11px] font-normal text-[#474B54]"
+                      >
+                        严格 4 层匹配
+                      </Badge>
+                    )}
+                    {c.expected.length === 0 && (
+                      <Badge variant="secondary">拒答负例</Badge>
+                    )}
                     <Badge variant={om.variant}>{om.label}</Badge>
                   </div>
                 </div>
@@ -1834,6 +1996,7 @@ function BenchmarkDetailSection(p: {
   selectedArm?: T.BenchmarkArm;
   busy: boolean;
   catalogByPath: ReadonlyMap<string, T.ScenarioReport>;
+  suiteNameById?: ReadonlyMap<string, string>;
   onSelectParent: (runId: string) => void;
   onSelectTask: (taskId?: string, arm?: T.BenchmarkArm) => void;
   onSelectArm: (arm?: T.BenchmarkArm) => void;
@@ -2088,6 +2251,13 @@ function BenchmarkDetailSection(p: {
         <Badge variant="outline">数据集 · {run.datasetVersion}</Badge>
         <Badge variant="accent">被测系统 · {run.sutVersion}</Badge>
         <Badge variant="secondary">测评器 · {run.evaluatorVersion}</Badge>
+        <RunSuiteRevisionBadges
+          suiteId={run.suiteId}
+          evaluatedRevisionSha={run.evaluatedRevisionSha}
+          suiteName={
+            run.suiteId ? p.suiteNameById?.get(run.suiteId) : undefined
+          }
+        />
         {run.scenarioVsNoKbDelta !== undefined && (
           <Badge
             variant={run.scenarioVsNoKbDelta >= 0 ? "success" : "warning"}
@@ -3051,6 +3221,250 @@ function BenchmarkDetailSection(p: {
   );
 }
 
+function BenchmarkSummaryOnlySection(p: {
+  summary: T.BenchmarkRunSummary;
+  suiteName?: string;
+  onSelectParent?: () => void;
+}) {
+  const { summary } = p;
+  return (
+    <section
+      aria-label="交付基准只读摘要"
+      className="flex min-w-0 flex-col gap-5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#ECEEF2] pb-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="m-0 text-[16px] font-semibold tracking-[-0.015em] text-[#0F0F10] wrap-anywhere">
+              {summary.name}
+            </h2>
+            <Badge variant="outline">
+              {RESOLVED_EXEC_MODE_LABELS[summary.executionMode]}
+            </Badge>
+            {summary.parentRunId && <Badge variant="accent">复跑记录</Badge>}
+            <Badge variant="secondary" className="gap-1">
+              <I.Lock size={11} aria-hidden />
+              <span>仅摘要</span>
+            </Badge>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[#5C626E]">
+            <time dateTime={summary.createdAt}>
+              {new Date(summary.createdAt).toLocaleString("zh-CN")}
+            </time>
+            <span>共 {summary.totalTasks} 个任务</span>
+            {summary.rerunTaskCount !== undefined && (
+              <span>本次复跑 {summary.rerunTaskCount} 个</span>
+            )}
+            {summary.latencyMs !== undefined && (
+              <span>总耗时 {formatMs(summary.latencyMs)}</span>
+            )}
+            {summary.revision && (
+              <span title={summary.revision} className="font-mono">
+                知识库版本 {summary.revision.slice(0, 8)}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline">数据集 · {summary.datasetVersion}</Badge>
+        <Badge variant="accent">被测系统 · {summary.sutVersion}</Badge>
+        <Badge variant="secondary">测评器 · {summary.evaluatorVersion}</Badge>
+        <RunSuiteRevisionBadges
+          suiteId={summary.suiteId}
+          evaluatedRevisionSha={summary.evaluatedRevisionSha}
+          suiteName={p.suiteName}
+        />
+        {summary.scenarioVsNoKbDelta !== undefined && (
+          <Badge
+            variant={summary.scenarioVsNoKbDelta >= 0 ? "success" : "warning"}
+            className="tabular-nums"
+          >
+            场景知识库 vs 无知识库{" "}
+            {formatScoreDelta(summary.scenarioVsNoKbDelta)} 分
+          </Badge>
+        )}
+        {summary.scenarioVsRagDelta !== undefined && (
+          <Badge
+            variant={summary.scenarioVsRagDelta >= 0 ? "success" : "warning"}
+            className="tabular-nums"
+          >
+            场景知识库 vs RAG {formatScoreDelta(summary.scenarioVsRagDelta)} 分
+          </Badge>
+        )}
+      </div>
+
+      {summary.parentRunId && (
+        <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#C9DDFE] bg-[#EEF4FF] px-4 py-2.5 text-xs">
+          <I.GitBranch
+            size={14}
+            className="shrink-0 text-[#1D63DF]"
+            aria-hidden
+          />
+          <span className="font-semibold text-[#1D63DF]">父运行关联</span>
+          {p.onSelectParent ? (
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              className="h-auto p-0 font-mono text-xs"
+              title={summary.parentRunId}
+              onClick={p.onSelectParent}
+            >
+              {middleTruncate(summary.parentRunId, 32)}
+            </Button>
+          ) : (
+            <span
+              title={summary.parentRunId}
+              className="font-mono text-[#0F0F10]"
+            >
+              {middleTruncate(summary.parentRunId, 32)}
+            </span>
+          )}
+          {summary.rerunTaskCount !== undefined && (
+            <span className="tabular-nums text-[#474B54]">
+              复跑 {summary.rerunTaskCount} / {summary.totalTasks} 任务
+            </span>
+          )}
+        </div>
+      )}
+
+      <div
+        role="note"
+        className="flex items-start gap-3 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] px-4 py-3 text-[13px] leading-5 text-[#474B54]"
+      >
+        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-[#E4E6EB] bg-white text-[#5E6AD2]">
+          <I.Lock size={14} aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold text-[#0F0F10]">
+            受保护评测套件 · 只读汇总视图
+          </div>
+          <p className="m-0 mt-0.5 text-xs leading-5 text-[#5C626E]">
+            该评测关联受保护的评测套件，仅具写入权限的维护者可查看原始任务真值与完整轨迹
+          </p>
+        </div>
+      </div>
+
+      <section aria-label="三臂对照总览" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="m-0 text-[13.5px] font-semibold tracking-[-0.01em] text-[#0F0F10]">
+            三臂对照汇总
+          </h3>
+          <span className="text-xs text-[#5C626E]">
+            对比各对照组在综合得分、通过率、四项质量维度与 Token
+            成本上的汇总表现
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+          {summary.armSummaries.map((armSummary) => {
+            const divergences = FIRST_DIVERGENCE_KINDS.map(
+              (kind) => [kind, armSummary.divergenceCounts[kind] ?? 0] as const,
+            ).filter(([, count]) => count > 0);
+            const isScenario = armSummary.arm === "scenario-kb";
+            return (
+              <div
+                key={armSummary.arm}
+                className={cn(
+                  "flex flex-col gap-3 rounded-[10px] border p-4",
+                  isScenario
+                    ? "border-[#C9DDFE] bg-[#EEF4FF]/40"
+                    : "border-[#E4E6EB] bg-white",
+                )}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[13.5px] font-semibold text-[#0F0F10]">
+                      {ARM_LABELS[armSummary.arm]}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-[#5C626E]">
+                      通过 {armSummary.passedTasks}/{armSummary.totalTasks} (
+                      {pct(armSummary.passRate)})
+                      {armSummary.passRateDelta !== undefined && (
+                        <span
+                          className={`ml-1 ${deltaTone(armSummary.passRateDelta)}`}
+                        >
+                          {formatPctDelta(armSummary.passRateDelta)}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <div className="text-[11px] text-[#5C626E]">综合</div>
+                    <div className="flex items-baseline justify-end gap-1">
+                      <span className="font-mono text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#0F0F10]">
+                        {armSummary.avgDimensions.overall}
+                      </span>
+                      {armSummary.overallDelta !== undefined && (
+                        <span
+                          className={`font-mono text-xs font-medium ${deltaTone(armSummary.overallDelta)}`}
+                        >
+                          {formatScoreDelta(armSummary.overallDelta)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[#ECEEF2] pt-3 text-xs tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#5C626E]">功能正确性</span>
+                    <span className="font-mono font-medium text-[#0F0F10]">
+                      {armSummary.avgDimensions.functional}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#5C626E]">实现完整度</span>
+                    <span className="font-mono font-medium text-[#0F0F10]">
+                      {armSummary.avgDimensions.implementation}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#5C626E]">兼容与安全</span>
+                    <span className="font-mono font-medium text-[#0F0F10]">
+                      {armSummary.avgDimensions.compatibilitySafety}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#5C626E]">工程质量</span>
+                    <span className="font-mono font-medium text-[#0F0F10]">
+                      {armSummary.avgDimensions.engineeringQuality}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 border-t border-[#ECEEF2] pt-2.5">
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11.5px] tabular-nums text-[#5C626E]">
+                    <span>
+                      Token {formatTokenCount(armSummary.totalTokens)}
+                    </span>
+                    <span>均耗 {formatMs(armSummary.avgLatencyMs)}</span>
+                  </div>
+                  {divergences.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {divergences.map(([kind, count]) => (
+                        <Badge
+                          key={kind}
+                          variant={DIVERGENCE_META[kind].variant}
+                          className="tabular-nums"
+                        >
+                          {DIVERGENCE_META[kind].label} {count}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </section>
+  );
+}
+
 export function EvalsView({
   config,
   kb,
@@ -3088,6 +3502,22 @@ export function EvalsView({
   const catalogByPath = useMemo(
     () => new Map(catalog.map((s) => [s.path, s])),
     [catalog],
+  );
+
+  const [evalSuites, setEvalSuites] = useState<T.EvalSuiteSummary[]>([]);
+  const [evalSuitesPage, setEvalSuitesPage] = useState(1);
+  const [evalSuitesTotal, setEvalSuitesTotal] = useState(0);
+  const [evalSuitesPagination, setEvalSuitesPagination] =
+    useState<T.PaginationMeta | null>(null);
+  const [evalSuitesLoading, setEvalSuitesLoading] = useState(true);
+  const [evalSuitesLoaded, setEvalSuitesLoaded] = useState(false);
+  const [evalSuitesRefreshing, setEvalSuitesRefreshing] = useState(false);
+  const [evalSuitesError, setEvalSuitesError] = useState("");
+  const [suiteActionBusy, setSuiteActionBusy] = useState<string | null>(null);
+  const [quickEvalError, setQuickEvalError] = useState("");
+  const suiteNameById = useMemo(
+    () => new Map(evalSuites.map((s) => [s.id, s.name])),
+    [evalSuites],
   );
 
   const [routingPage, setRoutingPage] = useState(1);
@@ -3148,10 +3578,17 @@ export function EvalsView({
   const [benchDetailRun, setBenchDetailRun] = useState<T.BenchmarkRun | null>(
     null,
   );
+  const [cachedBenchSummary, setCachedBenchSummary] =
+    useState<T.BenchmarkRunSummary | null>(null);
   const [benchParentRun, setBenchParentRun] = useState<T.BenchmarkRun>();
   const [benchRunSaved, setBenchRunSaved] = useState(true);
   const [benchDetailLoading, setBenchDetailLoading] = useState(false);
   const [benchDetailError, setBenchDetailError] = useState("");
+  const [benchDetailRestricted, setBenchDetailRestricted] = useState<
+    | { runId: string; reason: "forbidden" }
+    | { runId: string; reason: "scan_limit"; scannedCount: number }
+    | null
+  >(null);
   const [benchDetailRetryNonce, setBenchDetailRetryNonce] = useState(0);
 
   const [benchName, setBenchName] = useState("");
@@ -3184,6 +3621,8 @@ export function EvalsView({
   const routingFileRef = useRef<HTMLInputElement>(null);
 
   const initSeqRef = useRef(0);
+  const evalSuitesSeqRef = useRef(0);
+  const suiteActionSeqRef = useRef(0);
   const routingHistSeqRef = useRef(0);
   const routingDetailSeqRef = useRef(0);
   const routingRunSeqRef = useRef(0);
@@ -3194,6 +3633,8 @@ export function EvalsView({
   routingDetailRunRef.current = routingDetailRun;
   const benchDetailRunRef = useRef(benchDetailRun);
   benchDetailRunRef.current = benchDetailRun;
+  const cachedBenchSummaryRef = useRef(cachedBenchSummary);
+  cachedBenchSummaryRef.current = cachedBenchSummary;
   const prevRoutingRetryNonceRef = useRef(routingDetailRetryNonce);
   const prevBenchRetryNonceRef = useRef(benchDetailRetryNonce);
   const mountedRef = useRef(true);
@@ -3208,6 +3649,8 @@ export function EvalsView({
     return () => {
       mountedRef.current = false;
       initSeqRef.current += 1;
+      evalSuitesSeqRef.current += 1;
+      suiteActionSeqRef.current += 1;
       routingHistSeqRef.current += 1;
       routingDetailSeqRef.current += 1;
       routingRunSeqRef.current += 1;
@@ -3220,6 +3663,8 @@ export function EvalsView({
   useEffect(
     () => () => {
       initSeqRef.current += 1;
+      evalSuitesSeqRef.current += 1;
+      suiteActionSeqRef.current += 1;
       routingHistSeqRef.current += 1;
       routingDetailSeqRef.current += 1;
       routingRunSeqRef.current += 1;
@@ -3234,6 +3679,8 @@ export function EvalsView({
     if (prevKbIdRef.current === kb.id) return;
     prevKbIdRef.current = kb.id;
     initSeqRef.current += 1;
+    evalSuitesSeqRef.current += 1;
+    suiteActionSeqRef.current += 1;
     routingHistSeqRef.current += 1;
     routingDetailSeqRef.current += 1;
     routingRunSeqRef.current += 1;
@@ -3244,6 +3691,16 @@ export function EvalsView({
     const nextTab = initialTab ?? "routing";
     setActiveTab(nextTab);
     setCatalog([]);
+    setEvalSuites([]);
+    setEvalSuitesPage(1);
+    setEvalSuitesTotal(0);
+    setEvalSuitesPagination(null);
+    setEvalSuitesLoading(true);
+    setEvalSuitesLoaded(false);
+    setEvalSuitesRefreshing(false);
+    setEvalSuitesError("");
+    setSuiteActionBusy(null);
+    setQuickEvalError("");
     setRoutingPage(1);
     setRoutingHistory(null);
     setRoutingHistLoading(canWrite);
@@ -3284,10 +3741,12 @@ export function EvalsView({
       nextTab === "benchmark" ? normalizeArm(selectedArm) : undefined,
     );
     setBenchDetailRun(null);
+    setCachedBenchSummary(null);
     setBenchParentRun(undefined);
     setBenchRunSaved(true);
     setBenchDetailLoading(false);
     setBenchDetailError("");
+    setBenchDetailRestricted(null);
     setBenchTasks(buildInitialBenchmarkTaskDrafts([]));
     benchTasksTouchedRef.current = false;
     setBenchJsonMode(false);
@@ -3330,6 +3789,8 @@ export function EvalsView({
     } else {
       if (runChanged || tabChanged) {
         setLocalBenchRunId(selectedRunId);
+        setBenchDetailError("");
+        setBenchDetailRestricted(null);
         setBenchRunSaved(true);
         if (selectedRunId) {
           setBenchSubMode("history");
@@ -3343,6 +3804,7 @@ export function EvalsView({
 
   useEffect(() => {
     const seq = ++initSeqRef.current;
+    const sSeq = ++evalSuitesSeqRef.current;
     const rSeq = ++routingHistSeqRef.current;
     const bSeq = ++benchHistSeqRef.current;
 
@@ -3357,14 +3819,23 @@ export function EvalsView({
     }
     setBenchHistLoading(true);
     setBenchHistError("");
+    setEvalSuitesLoading(true);
+    setEvalSuitesError("");
 
     void Promise.allSettled([
       canWrite
         ? api.getScenarioEvaluations(config, kb.id, 1)
         : Promise.resolve(null),
-      api.listBenchmarks(config, kb.id, { page: 1, pageSize: 10 }),
+      api.listBenchmarks(config, kb.id, {
+        page: 1,
+        pageSize: BENCH_HISTORY_PAGE_SIZE,
+      }),
       api.listScenarios(config, kb.id),
-    ]).then(([evalRes, benchRes, scenarioRes]) => {
+      api.listEvalSuites(config, kb.id, {
+        page: 1,
+        pageSize: EVAL_SUITES_PAGE_SIZE,
+      }),
+    ]).then(([evalRes, benchRes, scenarioRes, suiteRes]) => {
       if (initSeqRef.current !== seq || !mountedRef.current) return;
 
       if (canWrite && routingHistSeqRef.current === rSeq) {
@@ -3410,8 +3881,97 @@ export function EvalsView({
           );
         }
       }
+
+      if (evalSuitesSeqRef.current === sSeq) {
+        if (suiteRes.status === "fulfilled") {
+          setEvalSuites(suiteRes.value.items);
+          setEvalSuitesTotal(
+            suiteRes.value.pagination.total ?? suiteRes.value.items.length,
+          );
+          setEvalSuitesPage(
+            suiteRes.value.pagination.total === 0
+              ? 1
+              : suiteRes.value.pagination.page,
+          );
+          setEvalSuitesPagination(suiteRes.value.pagination);
+          setEvalSuitesError("");
+          setEvalSuitesLoaded(true);
+        } else {
+          setEvalSuitesError(
+            errMsg(suiteRes.reason, "无法加载已保存评测集列表"),
+          );
+        }
+        setEvalSuitesLoading(false);
+        setEvalSuitesRefreshing(false);
+      }
     });
   }, [config, kb.id, canWrite]);
+
+  const fetchEvalSuites = useCallback(
+    (pageNum: number, background: boolean) => {
+      const seq = ++evalSuitesSeqRef.current;
+      const requestedPage = Math.max(1, pageNum);
+      if (background) setEvalSuitesRefreshing(true);
+      else {
+        setEvalSuitesLoading(true);
+        setEvalSuitesError("");
+      }
+      const load = (targetPage: number) => {
+        void api
+          .listEvalSuites(config, kb.id, {
+            page: targetPage,
+            pageSize: EVAL_SUITES_PAGE_SIZE,
+          })
+          .then(
+            (res) => {
+              if (evalSuitesSeqRef.current !== seq || !mountedRef.current)
+                return;
+              if (res.pagination.total === 0) {
+                setEvalSuites([]);
+                setEvalSuitesTotal(0);
+                setEvalSuitesPage(1);
+                setEvalSuitesPagination({
+                  ...res.pagination,
+                  page: 1,
+                  hasPrev: false,
+                  hasNext: false,
+                });
+                setEvalSuitesLoaded(true);
+                setEvalSuitesError("");
+                setEvalSuitesLoading(false);
+                setEvalSuitesRefreshing(false);
+                return;
+              }
+              const maxPage = Math.max(1, res.pagination.totalPages);
+              if (res.items.length === 0 && targetPage > maxPage) {
+                setEvalSuitesPage(maxPage);
+                load(maxPage);
+                return;
+              }
+              setEvalSuites(res.items);
+              setEvalSuitesTotal(res.pagination.total);
+              setEvalSuitesPage(res.pagination.page);
+              setEvalSuitesPagination(res.pagination);
+              setEvalSuitesLoaded(true);
+              setEvalSuitesError("");
+              setEvalSuitesLoading(false);
+              setEvalSuitesRefreshing(false);
+            },
+            (err: unknown) => {
+              if (evalSuitesSeqRef.current !== seq || !mountedRef.current)
+                return;
+              const msg = errMsg(err, "无法加载已保存评测集列表");
+              setEvalSuitesError(msg);
+              setEvalSuitesLoading(false);
+              setEvalSuitesRefreshing(false);
+              if (background) onNotify(msg, "error");
+            },
+          );
+      };
+      load(requestedPage);
+    },
+    [config, kb.id, onNotify],
+  );
 
   const fetchRoutingHistory = useCallback(
     (pageNum: number, background: boolean) => {
@@ -3453,7 +4013,10 @@ export function EvalsView({
         setBenchHistError("");
       }
       void api
-        .listBenchmarks(config, kb.id, { page: pageNum, pageSize: 10 })
+        .listBenchmarks(config, kb.id, {
+          page: pageNum,
+          pageSize: BENCH_HISTORY_PAGE_SIZE,
+        })
         .then(
           (res) => {
             if (benchHistSeqRef.current !== seq || !mountedRef.current) return;
@@ -3507,16 +4070,64 @@ export function EvalsView({
     return base;
   }, [benchHistory, benchRunSaved, benchDetailRun, kb.id]);
 
+  const benchItemsRef = useRef(benchItems);
+  benchItemsRef.current = benchItems;
+
   const effectiveRoutingRunId =
     localRoutingRunId ??
     (activeTab === "routing" ? selectedRunId : undefined) ??
     routingItems[0]?.id;
 
+  const defaultBenchRunId = canWrite
+    ? benchItems[0]?.id
+    : (benchItems.find((item) => !isSuiteBackedBenchmark(item))?.id ??
+      benchItems[0]?.id);
+
   const effectiveBenchRunId = benchRunSaved
     ? (localBenchRunId ??
       (activeTab === "benchmark" ? selectedRunId : undefined) ??
-      benchItems[0]?.id)
+      defaultBenchRunId)
     : undefined;
+
+  const liveBenchSummary = useMemo(
+    () =>
+      effectiveBenchRunId
+        ? (benchItems.find((item) => item.id === effectiveBenchRunId) ?? null)
+        : null,
+    [benchItems, effectiveBenchRunId],
+  );
+
+  useEffect(() => {
+    if (liveBenchSummary) setCachedBenchSummary(liveBenchSummary);
+  }, [liveBenchSummary]);
+
+  const selectedBenchSummary =
+    liveBenchSummary ??
+    (cachedBenchSummary &&
+    cachedBenchSummary.kbId === kb.id &&
+    cachedBenchSummary.id === effectiveBenchRunId
+      ? cachedBenchSummary
+      : null);
+
+  const displayedSuiteBackedSummary =
+    !canWrite &&
+    benchRunSaved &&
+    selectedBenchSummary &&
+    isSuiteBackedBenchmark(selectedBenchSummary)
+      ? selectedBenchSummary
+      : null;
+
+  const isSelectedBenchSuiteBacked = Boolean(displayedSuiteBackedSummary);
+  const hasSelectedBenchSummary = Boolean(selectedBenchSummary);
+  const benchDetailRestriction =
+    !canWrite &&
+    benchRunSaved &&
+    !displayedSuiteBackedSummary &&
+    effectiveBenchRunId &&
+    benchDetailRestricted?.runId === effectiveBenchRunId
+      ? benchDetailRestricted
+      : null;
+  const benchDetailForbidden = benchDetailRestriction !== null;
 
   const displayedRoutingRun =
     routingDetailRun &&
@@ -3526,9 +4137,11 @@ export function EvalsView({
       : null;
 
   const displayedBenchRun =
+    !displayedSuiteBackedSummary &&
     benchDetailRun &&
     benchDetailRun.kbId === kb.id &&
-    (!effectiveBenchRunId || benchDetailRun.id === effectiveBenchRunId)
+    (!effectiveBenchRunId || benchDetailRun.id === effectiveBenchRunId) &&
+    (canWrite || !isSuiteBackedBenchmark(benchDetailRun))
       ? benchDetailRun
       : null;
 
@@ -3541,8 +4154,10 @@ export function EvalsView({
   );
 
   const benchDetailPending = Boolean(
-    benchDetailLoading ||
-    (effectiveBenchRunId && !displayedBenchRun && !benchDetailError),
+    !displayedSuiteBackedSummary &&
+    !benchDetailForbidden &&
+    (benchDetailLoading ||
+      (effectiveBenchRunId && !displayedBenchRun && !benchDetailError)),
   );
 
   useEffect(() => {
@@ -3607,61 +4222,206 @@ export function EvalsView({
       setBenchDetailRun(null);
       setBenchParentRun(undefined);
       setBenchDetailError("");
+      setBenchDetailRestricted(null);
+      setBenchDetailLoading(false);
+      return;
+    }
+    if (!canWrite && isSelectedBenchSuiteBacked) {
+      benchDetailSeqRef.current += 1;
+      setBenchDetailRun(null);
+      setBenchParentRun(undefined);
+      setBenchDetailError("");
+      setBenchDetailRestricted(null);
+      setBenchDetailLoading(false);
+      return;
+    }
+    if (!canWrite && !hasSelectedBenchSummary && !benchHistLoaded) {
+      benchDetailSeqRef.current += 1;
       setBenchDetailLoading(false);
       return;
     }
     if (
       !isRetry &&
       benchDetailRunRef.current?.id === effectiveBenchRunId &&
-      benchDetailRunRef.current.kbId === kb.id
+      benchDetailRunRef.current.kbId === kb.id &&
+      (canWrite || !isSuiteBackedBenchmark(benchDetailRunRef.current))
     ) {
       benchDetailSeqRef.current += 1;
       setBenchDetailError("");
+      setBenchDetailRestricted(null);
       setBenchDetailLoading(false);
       return;
     }
     const seq = ++benchDetailSeqRef.current;
-    setBenchDetailError("");
-    setBenchDetailLoading(true);
-    void api.getBenchmark(config, kb.id, effectiveBenchRunId).then(
-      (loaded) => {
-        if (benchDetailSeqRef.current !== seq || !mountedRef.current) return;
-        setBenchDetailRun(loaded);
-        setBenchRunSaved(true);
-        setBenchDetailError("");
-        setBenchDetailLoading(false);
-        if (loaded.parentRunId) {
-          void api.getBenchmark(config, kb.id, loaded.parentRunId).then(
-            (parent) => {
-              if (benchDetailSeqRef.current !== seq || !mountedRef.current)
-                return;
-              setBenchParentRun(parent);
+    const isCurrent = () =>
+      benchDetailSeqRef.current === seq && mountedRef.current;
+
+    const loadBenchmarkDetail = () => {
+      void api.getBenchmark(config, kb.id, effectiveBenchRunId).then(
+        (loaded) => {
+          if (!isCurrent()) return;
+          setBenchDetailRun(loaded);
+          setBenchRunSaved(true);
+          setBenchDetailError("");
+          setBenchDetailRestricted(null);
+          setBenchDetailLoading(false);
+          if (!loaded.parentRunId) {
+            setBenchParentRun(undefined);
+            return;
+          }
+          const parentRunId = loaded.parentRunId;
+          const fetchParent = () => {
+            void api.getBenchmark(config, kb.id, parentRunId).then(
+              (parent) => {
+                if (!isCurrent()) return;
+                setBenchParentRun(parent);
+              },
+              () => {
+                if (!isCurrent()) return;
+                setBenchParentRun(undefined);
+              },
+            );
+          };
+          if (canWrite) {
+            fetchParent();
+            return;
+          }
+          const knownParent =
+            benchItemsRef.current.find((item) => item.id === parentRunId) ??
+            (cachedBenchSummaryRef.current?.kbId === kb.id &&
+            cachedBenchSummaryRef.current.id === parentRunId
+              ? cachedBenchSummaryRef.current
+              : undefined);
+          if (knownParent) {
+            if (isSuiteBackedBenchmark(knownParent)) {
+              setBenchParentRun(undefined);
+            } else {
+              fetchParent();
+            }
+            return;
+          }
+          void scanBenchmarkSummary(config, kb.id, parentRunId, isCurrent).then(
+            (scan) => {
+              if (!isCurrent()) return;
+              if (
+                scan.status === "found" &&
+                !isSuiteBackedBenchmark(scan.summary)
+              ) {
+                fetchParent();
+              } else {
+                setBenchParentRun(undefined);
+              }
             },
             () => {
-              if (benchDetailSeqRef.current !== seq || !mountedRef.current)
-                return;
+              if (!isCurrent()) return;
               setBenchParentRun(undefined);
             },
           );
-        } else {
+        },
+        (err: unknown) => {
+          if (!isCurrent()) return;
+          setBenchDetailRun(null);
           setBenchParentRun(undefined);
-        }
-      },
-      (err: unknown) => {
-        if (benchDetailSeqRef.current !== seq || !mountedRef.current) return;
-        setBenchDetailRun(null);
-        setBenchParentRun(undefined);
-        setBenchDetailError(
-          errMsg(err, "无法加载该交付基准记录，可能不存在或当前账号无权访问"),
-        );
-        setBenchDetailLoading(false);
-      },
-    );
+          if (!canWrite && isForbiddenError(err)) {
+            setBenchDetailRestricted({
+              runId: effectiveBenchRunId,
+              reason: "forbidden",
+            });
+            setBenchDetailError("");
+          } else {
+            setBenchDetailRestricted(null);
+            setBenchDetailError(
+              errMsg(
+                err,
+                "无法加载该交付基准记录，可能不存在或当前账号无权访问",
+              ),
+            );
+          }
+          setBenchDetailLoading(false);
+        },
+      );
+    };
+
+    setBenchDetailError("");
+    setBenchDetailRestricted(null);
+    setBenchDetailLoading(true);
+
+    if (!canWrite && !hasSelectedBenchSummary) {
+      void scanBenchmarkSummary(
+        config,
+        kb.id,
+        effectiveBenchRunId,
+        isCurrent,
+      ).then(
+        (scan) => {
+          if (!isCurrent()) return;
+          if (scan.status === "cancelled") return;
+          if (scan.status === "found") {
+            setCachedBenchSummary(scan.summary);
+            if (isSuiteBackedBenchmark(scan.summary)) {
+              setBenchDetailRun(null);
+              setBenchParentRun(undefined);
+              setBenchDetailError("");
+              setBenchDetailRestricted(null);
+              setBenchDetailLoading(false);
+            }
+            return;
+          }
+          if (scan.status === "not_found") {
+            setBenchDetailRun(null);
+            setBenchParentRun(undefined);
+            setBenchDetailRestricted(null);
+            setBenchDetailError(
+              "未找到该交付基准记录，可能已被删除或不属于当前知识库",
+            );
+            setBenchDetailLoading(false);
+            return;
+          }
+          setBenchDetailRun(null);
+          setBenchParentRun(undefined);
+          setBenchDetailError("");
+          setBenchDetailRestricted({
+            runId: effectiveBenchRunId,
+            reason: "scan_limit",
+            scannedCount: scan.scannedCount,
+          });
+          setBenchDetailLoading(false);
+        },
+        (err: unknown) => {
+          if (!isCurrent()) return;
+          setBenchDetailRun(null);
+          setBenchParentRun(undefined);
+          if (isForbiddenError(err)) {
+            setBenchDetailRestricted({
+              runId: effectiveBenchRunId,
+              reason: "forbidden",
+            });
+            setBenchDetailError("");
+          } else {
+            setBenchDetailRestricted(null);
+            setBenchDetailError(
+              errMsg(
+                err,
+                "无法加载该交付基准记录，可能不存在或当前账号无权访问",
+              ),
+            );
+          }
+          setBenchDetailLoading(false);
+        },
+      );
+      return;
+    }
+
+    loadBenchmarkDetail();
   }, [
     config,
     kb.id,
+    canWrite,
     effectiveBenchRunId,
     benchRunSaved,
+    isSelectedBenchSuiteBacked,
+    hasSelectedBenchSummary,
+    benchHistLoaded,
     benchDetailRetryNonce,
   ]);
 
@@ -3720,10 +4480,15 @@ export function EvalsView({
   };
 
   const selectBenchmarkRun = (runId?: string, replace?: boolean) => {
+    const matched = runId
+      ? (benchItems.find((item) => item.id === runId) ?? null)
+      : null;
+    if (matched) setCachedBenchSummary(matched);
     setLocalBenchRunId(runId);
     setLocalBenchTaskId(undefined);
     setLocalBenchArm(undefined);
     setBenchDetailError("");
+    setBenchDetailRestricted(null);
     setBenchRunSaved(true);
     setBenchSubMode("history");
     setBenchMobilePane(runId ? "detail" : "list");
@@ -4041,6 +4806,7 @@ export function EvalsView({
         setBenchDetailRun(created);
         setBenchRunSaved(benchSave);
         setBenchDetailError("");
+        setBenchDetailRestricted(null);
         setBenchDetailLoading(false);
         setLocalBenchTaskId(undefined);
         setLocalBenchArm(undefined);
@@ -4074,6 +4840,284 @@ export function EvalsView({
     );
   };
 
+  const applySuiteRunResult = (
+    runRes: T.EvalSuiteRunResponse,
+    preferredTab: EvalTabKey,
+  ) => {
+    const routingId =
+      runRes.routingRun?.id ?? runRes.evaluationRunId ?? undefined;
+    const benchmarkId =
+      runRes.benchmarkRun?.id ?? runRes.benchmarkRunId ?? undefined;
+
+    if (runRes.routingRun) {
+      routingDetailSeqRef.current += 1;
+      setRoutingDetailRun(runRes.routingRun);
+      setRoutingDetailError("");
+      setRoutingDetailLoading(false);
+      setPreviousRoutingRun(undefined);
+      setLocalRoutingRunId(routingId);
+      setRoutingPage(1);
+      fetchRoutingHistory(1, true);
+    } else if (routingId) {
+      setLocalRoutingRunId(routingId);
+      setRoutingDetailError("");
+      setPreviousRoutingRun(undefined);
+      setRoutingPage(1);
+      fetchRoutingHistory(1, true);
+    }
+
+    if (runRes.benchmarkRun) {
+      benchDetailSeqRef.current += 1;
+      setBenchParentRun(undefined);
+      setBenchDetailRun(runRes.benchmarkRun);
+      setBenchRunSaved(true);
+      setBenchDetailError("");
+      setBenchDetailRestricted(null);
+      setBenchDetailLoading(false);
+      setLocalBenchRunId(runRes.benchmarkRun.id);
+      setLocalBenchTaskId(undefined);
+      setLocalBenchArm(undefined);
+      setBenchPage(1);
+      fetchBenchHistory(1, true);
+    } else if (benchmarkId) {
+      setLocalBenchRunId(benchmarkId);
+      setLocalBenchTaskId(undefined);
+      setLocalBenchArm(undefined);
+      setBenchDetailError("");
+      setBenchDetailRestricted(null);
+      setBenchRunSaved(true);
+      setBenchPage(1);
+      fetchBenchHistory(1, true);
+    }
+
+    const hasRouting = Boolean(runRes.routingRun || routingId);
+    const hasBenchmark = Boolean(runRes.benchmarkRun || benchmarkId);
+    const targetTab: EvalTabKey =
+      preferredTab === "benchmark"
+        ? hasBenchmark
+          ? "benchmark"
+          : "routing"
+        : hasRouting
+          ? "routing"
+          : hasBenchmark
+            ? "benchmark"
+            : preferredTab;
+
+    setActiveTab(targetTab);
+    if (targetTab === "benchmark") {
+      setBenchSubMode("history");
+      setBenchMobilePane("detail");
+      onSyncRoute?.({
+        evalTab: "benchmark",
+        runId: benchmarkId,
+        taskId: undefined,
+        arm: undefined,
+      });
+    } else {
+      setRoutingSubMode("history");
+      setRoutingMobilePane("detail");
+      onSyncRoute?.({
+        evalTab: "routing",
+        runId: routingId,
+      });
+    }
+
+    const revShort = runRes.evaluatedRevisionSha.slice(0, 8);
+    const runRefs = [
+      routingId && `路由 #${routingId.slice(0, 8)}`,
+      benchmarkId && `基准 #${benchmarkId.slice(0, 8)}`,
+    ].filter(Boolean);
+    const refText = runRefs.length ? ` · ${runRefs.join(" / ")}` : "";
+    if (runRes.routingRun && !runRes.benchmarkRun) {
+      const { passed, total } = runRes.routingRun.scores;
+      onNotify(
+        `路由评测完成（rev ${revShort}${refText}）：${passed}/${total} 通过`,
+        passed === total ? "success" : "info",
+      );
+      return;
+    }
+    if (runRes.benchmarkRun && !runRes.routingRun) {
+      onNotify(
+        `上下文与规划基准评测完成（rev ${revShort}${refText}）：共 ${runRes.benchmarkRun.totalTasks} 个任务`,
+        "success",
+      );
+      return;
+    }
+    onNotify(`评测集执行完成（rev ${revShort}${refText}）`, "success");
+  };
+
+  const upsertSavedSuite = (suite: T.EvalSuite) => {
+    const summary: T.EvalSuiteSummary = {
+      id: suite.id,
+      workspaceId: suite.workspaceId,
+      kbId: suite.kbId,
+      name: suite.name,
+      description: suite.description,
+      datasetVersion: suite.datasetVersion,
+      generatedFromRevisionSha: suite.generatedFromRevisionSha,
+      kind: suite.kind,
+      routingCaseCount: suite.routingCases.length,
+      benchmarkTaskCount: suite.benchmarkTasks.length,
+      positiveCount: suite.positiveCount,
+      abstentionCount: suite.abstentionCount,
+      leakagePassed: suite.leakageReport.passed,
+      leakageErrorCount: suite.leakageReport.findings.filter(
+        (f) => f.severity === "error",
+      ).length,
+      provenance: suite.provenance,
+      createdBy: suite.createdBy,
+      createdAt: suite.createdAt,
+    };
+    const isExisting = evalSuites.some((s) => s.id === suite.id);
+    setEvalSuites((prev) =>
+      [summary, ...prev.filter((s) => s.id !== suite.id)].slice(
+        0,
+        EVAL_SUITES_PAGE_SIZE,
+      ),
+    );
+    if (!isExisting) setEvalSuitesTotal((n) => n + 1);
+    setEvalSuitesLoaded(true);
+    setEvalSuitesError("");
+  };
+
+  const handleQuickGenerate = (kind: "routing" | "benchmark") => {
+    if (!canWrite || suiteActionBusy) return;
+    const seq = ++suiteActionSeqRef.current;
+    setQuickEvalError("");
+    setSuiteActionBusy(
+      kind === "routing" ? "generate-routing" : "generate-benchmark",
+    );
+    const input: Partial<T.GenerateEvalSuiteInput> =
+      kind === "routing"
+        ? {
+            kind: "routing",
+            includeAbstentions: true,
+            abstentionCount: 2,
+            save: true,
+            runImmediately: true,
+          }
+        : {
+            kind: "benchmark",
+            includeAbstentions: true,
+            save: true,
+            runImmediately: true,
+            executionMode: "deterministic-sim",
+          };
+    void api.generateEvalSuite(config, kb.id, input).then(
+      (res) => {
+        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
+        setSuiteActionBusy(null);
+        if (res.saved) {
+          if (evalSuitesPage === 1) upsertSavedSuite(res.suite);
+          else setEvalSuitesPage(1);
+          fetchEvalSuites(1, true);
+        }
+        if (res.run) {
+          applySuiteRunResult(res.run, kind);
+        } else {
+          onNotify(`已生成评测集「${res.suite.name}」`, "success");
+        }
+      },
+      (err: unknown) => {
+        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
+        const msg = errMsg(
+          err,
+          kind === "routing"
+            ? "一键生成并运行路由冒烟评测失败"
+            : "运行上下文与规划基准评测失败",
+        );
+        setSuiteActionBusy(null);
+        setQuickEvalError(msg);
+        onNotify(msg, "error");
+      },
+    );
+  };
+
+  const handleRunEvalSuite = (suite: T.EvalSuiteSummary) => {
+    if (!canWrite || suiteActionBusy) return;
+    const seq = ++suiteActionSeqRef.current;
+    setQuickEvalError("");
+    setSuiteActionBusy(`run:${suite.id}`);
+    const input: Partial<T.RunEvalSuiteInput> =
+      suite.kind === "routing"
+        ? { save: true }
+        : { save: true, executionMode: "deterministic-sim" };
+    void api.runEvalSuite(config, kb.id, suite.id, input).then(
+      (runRes) => {
+        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
+        setSuiteActionBusy(null);
+        const preferredTab: EvalTabKey =
+          suite.kind === "benchmark"
+            ? "benchmark"
+            : suite.kind === "routing"
+              ? "routing"
+              : activeTab;
+        applySuiteRunResult(runRes, preferredTab);
+      },
+      (err: unknown) => {
+        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
+        const msg = errMsg(err, `运行评测集「${suite.name}」失败`);
+        setSuiteActionBusy(null);
+        setQuickEvalError(msg);
+        onNotify(msg, "error");
+      },
+    );
+  };
+
+  const handleDeleteEvalSuite = (suite: T.EvalSuiteSummary) => {
+    if (!canWrite || suiteActionBusy) return;
+    const seq = ++suiteActionSeqRef.current;
+    setQuickEvalError("");
+    setSuiteActionBusy(`delete:${suite.id}`);
+    void api.deleteEvalSuite(config, kb.id, suite.id).then(
+      () => {
+        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
+        setSuiteActionBusy(null);
+        const pageSize =
+          evalSuitesPagination?.pageSize ?? EVAL_SUITES_PAGE_SIZE;
+        const currentPage = evalSuitesPagination?.page ?? evalSuitesPage;
+        const nextTotal = Math.max(
+          0,
+          Math.max(evalSuitesTotal, evalSuites.length) - 1,
+        );
+        const remaining = evalSuites.filter((item) => item.id !== suite.id);
+        const maxPage = Math.max(1, Math.ceil(nextTotal / pageSize));
+        const targetPage =
+          remaining.length === 0 && currentPage > 1
+            ? Math.min(currentPage - 1, maxPage)
+            : Math.min(currentPage, maxPage);
+        if (targetPage !== currentPage) {
+          setEvalSuites([]);
+          setEvalSuitesTotal(nextTotal);
+          setEvalSuitesPage(targetPage);
+          setEvalSuitesPagination(null);
+          fetchEvalSuites(targetPage, false);
+        } else {
+          setEvalSuites(remaining);
+          setEvalSuitesTotal(nextTotal);
+          fetchEvalSuites(targetPage, true);
+        }
+        onNotify(`已删除评测集「${suite.name}」`, "success");
+      },
+      (err: unknown) => {
+        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
+        setSuiteActionBusy(null);
+        if (err instanceof api.ApiClientError && err.status === 409) {
+          const detail = err.message.trim();
+          const msg = detail
+            ? `无法删除评测集「${suite.name}」：已绑定外部同步连接（${detail}）`
+            : `无法删除评测集「${suite.name}」：该评测集已绑定外部同步连接，请先解除绑定`;
+          setQuickEvalError(msg);
+          onNotify(msg, "error");
+          return;
+        }
+        const msg = errMsg(err, `删除评测集「${suite.name}」失败`);
+        setQuickEvalError(msg);
+        onNotify(msg, "error");
+      },
+    );
+  };
+
   const handleRerunBenchmark = (input: T.RerunBenchmarkInput) => {
     if (
       !canWrite ||
@@ -4096,6 +5140,7 @@ export function EvalsView({
         setBenchDetailRun(next);
         setBenchRunSaved(true);
         setBenchDetailError("");
+        setBenchDetailRestricted(null);
         setBenchDetailLoading(false);
         setLocalBenchRunId(next.id);
         setLocalBenchTaskId(undefined);
@@ -4159,7 +5204,31 @@ export function EvalsView({
     benchHistLoading &&
     !benchHistLoaded &&
     !displayedBenchRun &&
+    !displayedSuiteBackedSummary &&
+    !benchDetailForbidden &&
     !benchDetailError;
+
+  const evalSuitesPageSize =
+    evalSuitesPagination?.pageSize ?? EVAL_SUITES_PAGE_SIZE;
+  const evalSuitesTotalCount = Math.max(evalSuitesTotal, evalSuites.length);
+  const evalSuitesTotalPages = Math.max(
+    1,
+    Math.ceil(evalSuitesTotalCount / evalSuitesPageSize),
+  );
+  const evalSuitesDisplayedPage = Math.min(
+    evalSuitesPagination?.page ?? evalSuitesPage,
+    evalSuitesTotalPages,
+  );
+  const evalSuitesHasPrev = evalSuitesDisplayedPage > 1;
+  const evalSuitesHasNext = evalSuitesDisplayedPage < evalSuitesTotalPages;
+  const evalSuitesRangeStart =
+    evalSuites.length > 0
+      ? (evalSuitesDisplayedPage - 1) * evalSuitesPageSize + 1
+      : 0;
+  const evalSuitesRangeEnd =
+    evalSuites.length > 0 ? evalSuitesRangeStart + evalSuites.length - 1 : 0;
+  const showEvalSuitesPagination =
+    evalSuitesTotalPages > 1 || evalSuitesDisplayedPage > 1;
 
   const routingCanSubmit =
     !routingBusy &&
@@ -4202,6 +5271,371 @@ export function EvalsView({
           <span className="truncate text-[12px] text-[#5C626E]">{kb.name}</span>
         }
       />
+
+      <section
+        aria-label="快速评测与已保存评测集"
+        className="shrink-0 border-b border-[#e5e7eb] bg-[#fafbfd] px-6 py-2.5 max-[860px]:px-4"
+      >
+        <div className="overflow-hidden rounded-[10px] border border-[#e5e7eb] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] border border-[#e5e7eb] bg-[#f4f5fc] text-[#5e6ad2]">
+                <I.Sparkles size={13} aria-hidden />
+              </span>
+              <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#0d0f14]">
+                快速评测与评测集
+              </span>
+              {evalSuitesLoaded && (
+                <span className="rounded-[5px] border border-[#e5e7eb] bg-[#f7f8fa] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5c626e]">
+                  共 {evalSuitesTotalCount} 套
+                </span>
+              )}
+              <span className="rounded-[5px] border border-[#e5e7eb] bg-[#fafbfd] px-2 py-0.5 text-[11px] text-[#5c626e]">
+                上下文与规划评测 · 确定性仿真
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {canWrite ? (
+                <>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={Boolean(suiteActionBusy)}
+                    className="border border-transparent bg-[#5e6ad2] text-white shadow-[0_1px_2px_rgba(13,15,20,0.08)] hover:bg-[#4f5bc0] active:bg-[#434eab]"
+                    data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
+                    onClick={() => handleQuickGenerate("routing")}
+                  >
+                    {suiteActionBusy === "generate-routing" ? (
+                      <I.Loader2
+                        size={12}
+                        className="animate-spin"
+                        aria-hidden
+                      />
+                    ) : (
+                      <I.Zap size={12} aria-hidden />
+                    )}
+                    <span>
+                      {suiteActionBusy === "generate-routing"
+                        ? "生成并运行路由冒烟中…"
+                        : "一键生成并运行路由冒烟评测"}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={Boolean(suiteActionBusy)}
+                    className="border-[#e5e7eb] bg-white text-[#0d0f14] hover:border-[#c8cdd8] hover:bg-[#fafbfd]"
+                    title="上下文与规划评测 · 确定性仿真"
+                    data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
+                    onClick={() => handleQuickGenerate("benchmark")}
+                  >
+                    {suiteActionBusy === "generate-benchmark" ? (
+                      <I.Loader2
+                        size={12}
+                        className="animate-spin"
+                        aria-hidden
+                      />
+                    ) : (
+                      <I.FlaskConical
+                        size={12}
+                        className="text-[#5e6ad2]"
+                        aria-hidden
+                      />
+                    )}
+                    <span>
+                      {suiteActionBusy === "generate-benchmark"
+                        ? "运行上下文与规划基准中…"
+                        : "按需运行上下文与规划基准评测"}
+                    </span>
+                  </Button>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11.5px] text-[#5c626e]">
+                  <I.Lock size={11} aria-hidden />
+                  <span>只读模式 · 可浏览已保存评测集</span>
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="刷新已保存评测集"
+                disabled={evalSuitesLoading || evalSuitesRefreshing}
+                onClick={() => fetchEvalSuites(evalSuitesPage, true)}
+              >
+                <I.RefreshCw
+                  size={12}
+                  className={cn(
+                    (evalSuitesLoading || evalSuitesRefreshing) &&
+                      "animate-spin",
+                  )}
+                  aria-hidden
+                />
+              </Button>
+            </div>
+          </div>
+
+          {quickEvalError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 border-t border-[#fecdca] bg-[#fef3f2] px-3.5 py-2 text-xs text-[#b42318]"
+            >
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                {quickEvalError}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="关闭快速评测错误提示"
+                className="size-6 text-[#b42318] hover:bg-[#fee4e2] hover:text-[#b42318]"
+                onClick={() => setQuickEvalError("")}
+              >
+                <I.X size={12} aria-hidden />
+              </Button>
+            </div>
+          )}
+
+          <div className="border-t border-[#e5e7eb]">
+            {evalSuitesLoading && !evalSuites.length ? (
+              <div className="flex items-center gap-2 px-3.5 py-2 text-xs text-[#5c626e]">
+                <I.Loader2 size={12} className="animate-spin" aria-hidden />
+                <span>正在加载已保存评测集…</span>
+              </div>
+            ) : evalSuitesError && !evalSuites.length ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs text-[#b42318]">
+                <span className="min-w-0 flex-1">{evalSuitesError}</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 border-[#e5e7eb]"
+                  onClick={() => fetchEvalSuites(evalSuitesPage, false)}
+                >
+                  重试
+                </Button>
+              </div>
+            ) : !evalSuites.length ? (
+              <div className="px-3.5 py-2 text-xs text-[#5c626e]">
+                {canWrite
+                  ? "尚无已保存评测集；点击上方一键操作可按当前知识库版本自动生成并保存。"
+                  : "当前知识库尚无已保存评测集。"}
+              </div>
+            ) : (
+              <>
+                {evalSuitesError && (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-2 border-b border-[#fecdca] bg-[#fef3f2] px-3.5 py-2 text-xs text-[#b42318]"
+                  >
+                    <span className="min-w-0 flex-1 wrap-anywhere">
+                      {evalSuitesError}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="h-6 border-[#fecdca] bg-white text-[#b42318] hover:bg-[#fee4e2]"
+                      onClick={() => fetchEvalSuites(evalSuitesPage, false)}
+                    >
+                      重试
+                    </Button>
+                  </div>
+                )}
+                <div
+                  aria-label="已保存评测集列表"
+                  className="max-h-[136px] divide-y divide-[#e5e7eb] overflow-y-auto overscroll-contain"
+                >
+                  {evalSuites.map((suite) => {
+                    const isActiveSuite =
+                      (activeTab === "routing" &&
+                        displayedRoutingRun?.suiteId === suite.id) ||
+                      (activeTab === "benchmark" &&
+                        (displayedBenchRun?.suiteId ??
+                          displayedSuiteBackedSummary?.suiteId) === suite.id);
+                    const runningThis = suiteActionBusy === `run:${suite.id}`;
+                    const deletingThis =
+                      suiteActionBusy === `delete:${suite.id}`;
+                    return (
+                      <div
+                        key={suite.id}
+                        className={cn(
+                          "flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 py-2 text-xs transition-colors duration-150",
+                          isActiveSuite
+                            ? "bg-[#f4f5fc]"
+                            : "bg-white hover:bg-[#fafbfd]",
+                        )}
+                      >
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                          <span
+                            className="max-w-[240px] truncate font-medium text-[#0d0f14]"
+                            title={suite.name}
+                          >
+                            {suite.name}
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className="border-[#e5e7eb] bg-[#fafbfd] text-[11px] font-normal text-[#474b54]"
+                          >
+                            {EVAL_SUITE_KIND_LABELS[suite.kind]}
+                          </Badge>
+                          <span className="font-mono text-[11px] text-[#5c626e]">
+                            {suite.datasetVersion}
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums text-[#5c626e]">
+                            正向 {suite.positiveCount} / 拒答{" "}
+                            {suite.abstentionCount}
+                          </span>
+                          <Badge
+                            variant={
+                              suite.leakagePassed ? "success" : "destructive"
+                            }
+                            title={
+                              suite.leakagePassed
+                                ? "防泄露检查通过"
+                                : `检测到 ${suite.leakageErrorCount} 处泄露违规`
+                            }
+                            className="text-[11px]"
+                          >
+                            {suite.leakagePassed ? (
+                              <I.ShieldCheck size={11} aria-hidden />
+                            ) : (
+                              <I.ShieldAlert size={11} aria-hidden />
+                            )}
+                            <span>
+                              {suite.leakagePassed ? "无泄露" : "存在泄露"}
+                            </span>
+                          </Badge>
+                          <span
+                            title={`生成基线修订：${suite.generatedFromRevisionSha}`}
+                            className="inline-flex items-center gap-1 rounded-[5px] border border-[#e5e7eb] bg-[#fafbfd] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[#5c626e]"
+                          >
+                            <I.GitCommitHorizontal size={10} aria-hidden />
+                            <span>
+                              {suite.generatedFromRevisionSha.slice(0, 8)}
+                            </span>
+                          </span>
+                        </div>
+
+                        {canWrite && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={Boolean(suiteActionBusy)}
+                              className="h-6 border-[#e5e7eb] bg-white px-2 text-[11.5px] text-[#0d0f14] hover:border-[#5e6ad2]/50 hover:text-[#5e6ad2]"
+                              aria-label={`运行评测集 ${suite.name}`}
+                              onClick={() => handleRunEvalSuite(suite)}
+                            >
+                              {runningThis ? (
+                                <I.Loader2
+                                  size={11}
+                                  className="animate-spin"
+                                  aria-hidden
+                                />
+                              ) : (
+                                <I.Play size={11} aria-hidden />
+                              )}
+                              <span>{runningThis ? "运行中…" : "运行"}</span>
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={Boolean(suiteActionBusy)}
+                              className="h-6 px-2 text-[11.5px] text-[#5c626e] hover:bg-[#fef3f2] hover:text-[#b42318]"
+                              aria-label={`删除评测集 ${suite.name}`}
+                              data-agent-confirm={`删除评测集「${suite.name}」`}
+                              onClick={() => handleDeleteEvalSuite(suite)}
+                            >
+                              {deletingThis ? (
+                                <I.Loader2
+                                  size={11}
+                                  className="animate-spin"
+                                  aria-hidden
+                                />
+                              ) : (
+                                <I.Trash2 size={11} aria-hidden />
+                              )}
+                              <span>{deletingThis ? "删除中…" : "删除"}</span>
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                {showEvalSuitesPagination && (
+                  <div
+                    aria-label="已保存评测集分页"
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e5e7eb] bg-[#fafbfd] px-3.5 py-2 text-xs tabular-nums text-[#5c626e]"
+                  >
+                    <span>
+                      第{" "}
+                      {evalSuitesRangeStart === evalSuitesRangeEnd
+                        ? evalSuitesRangeStart
+                        : `${evalSuitesRangeStart}–${evalSuitesRangeEnd}`}{" "}
+                      套 · 共 {evalSuitesTotalCount} 套
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="h-6 border-[#e5e7eb] bg-white px-2 text-[11.5px] text-[#0d0f14] hover:border-[#c8cdd8] hover:bg-[#fafbfd]"
+                        disabled={
+                          evalSuitesLoading ||
+                          evalSuitesRefreshing ||
+                          Boolean(suiteActionBusy) ||
+                          !evalSuitesHasPrev
+                        }
+                        onClick={() => {
+                          const nextPage = Math.max(
+                            1,
+                            evalSuitesDisplayedPage - 1,
+                          );
+                          setEvalSuitesPage(nextPage);
+                          fetchEvalSuites(nextPage, false);
+                        }}
+                      >
+                        上一页
+                      </Button>
+                      <span className="font-mono text-[11.5px]">
+                        {evalSuitesDisplayedPage} / {evalSuitesTotalPages}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="h-6 border-[#e5e7eb] bg-white px-2 text-[11.5px] text-[#0d0f14] hover:border-[#c8cdd8] hover:bg-[#fafbfd]"
+                        disabled={
+                          evalSuitesLoading ||
+                          evalSuitesRefreshing ||
+                          Boolean(suiteActionBusy) ||
+                          !evalSuitesHasNext
+                        }
+                        onClick={() => {
+                          const nextPage = Math.min(
+                            evalSuitesTotalPages,
+                            evalSuitesDisplayedPage + 1,
+                          );
+                          setEvalSuitesPage(nextPage);
+                          fetchEvalSuites(nextPage, false);
+                        }}
+                      >
+                        下一页
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </section>
 
       <Tabs
         value={activeTab}
@@ -4421,6 +5855,12 @@ export function EvalsView({
                                 </div>
                                 <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-[#5C626E]">
                                   <span>F1 {pct(item.scores.f1)}</span>
+                                  {(item.scores.abstentionTotal ?? 0) > 0 && (
+                                    <span>
+                                      拒答 {item.scores.abstentionPassed ?? 0}/
+                                      {item.scores.abstentionTotal}
+                                    </span>
+                                  )}
                                   <span>
                                     {formatTokenCount(item.scores.tokens)} tok
                                   </span>
@@ -4438,6 +5878,23 @@ export function EvalsView({
                                   {item.actor} · 版本{" "}
                                   {item.revision.slice(0, 8)}
                                 </div>
+                                {(item.suiteId ||
+                                  item.evaluatedRevisionSha) && (
+                                  <div className="flex w-full flex-wrap items-center gap-1">
+                                    <RunSuiteRevisionBadges
+                                      suiteId={item.suiteId}
+                                      evaluatedRevisionSha={
+                                        item.evaluatedRevisionSha
+                                      }
+                                      suiteName={
+                                        item.suiteId
+                                          ? suiteNameById.get(item.suiteId)
+                                          : undefined
+                                      }
+                                      compact
+                                    />
+                                  </div>
+                                )}
                               </Button>
                             );
                           })}
@@ -4585,6 +6042,7 @@ export function EvalsView({
                           canWrite={canWrite}
                           replaying={routingBusy === "replay"}
                           catalogByPath={catalogByPath}
+                          suiteNameById={suiteNameById}
                           onReplay={handleReplayRoutingEval}
                           onOpenScenario={openScenarioLink}
                           onOpenWiki={openWikiLink}
@@ -4679,7 +6137,8 @@ export function EvalsView({
                       <p className="m-0 text-xs text-[#5C626E]">
                         提交 ScenarioCases JSON 数组；支持 query / expected /
                         expectedDomains / expectedRepos / expectedChains /
-                        requiredPages / requiredFacts / observation。
+                        requiredPages / requiredFacts / strictLevels /
+                        observation。
                       </p>
                     </div>
                   ) : (
@@ -4690,11 +6149,11 @@ export function EvalsView({
                           ? catalogByPath.get(primaryPath)
                           : undefined;
                         const levelGtCount = [
-                          draft.expectedDomains?.length,
-                          draft.expectedRepos?.length,
-                          draft.expectedChains?.length,
-                          draft.repository?.trim(),
-                          draft.activeFiles?.length,
+                          draft.expectedDomains !== undefined,
+                          draft.expectedRepos !== undefined,
+                          draft.expectedChains !== undefined,
+                          Boolean(draft.repository?.trim()),
+                          Boolean(draft.activeFiles?.length),
                         ].filter(Boolean).length;
                         const hasMeasured = Boolean(
                           draft.correct || draft.baseline || draft.assisted,
@@ -4755,6 +6214,22 @@ export function EvalsView({
                                   从预期场景填充四层真值
                                 </Button>
                               )}
+                              <label
+                                className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-[#474B54]"
+                                title="开启后，业务域、仓库或核心链路任意一层未匹配即判定该用例未通过"
+                              >
+                                <Checkbox
+                                  aria-label={`用例 ${idx + 1} 严格 4 层匹配`}
+                                  checked={Boolean(draft.strictLevels)}
+                                  disabled={Boolean(routingBusy)}
+                                  onCheckedChange={(v) =>
+                                    updateDraft({
+                                      strictLevels: v ? true : undefined,
+                                    })
+                                  }
+                                />
+                                <span>严格 4 层匹配</span>
+                              </label>
                               {routingDrafts.length > 1 && (
                                 <Button
                                   type="button"
@@ -4858,42 +6333,74 @@ export function EvalsView({
                               </CollapsibleTrigger>
                               <CollapsiblePanel>
                                 <div className="grid grid-cols-1 gap-2.5 py-1 md:grid-cols-3">
-                                  <label className={FIELD_CLS}>
-                                    预期业务域
-                                    <CsvInput
-                                      ariaLabel={`用例 ${idx + 1} 预期业务域`}
-                                      disabled={Boolean(routingBusy)}
-                                      placeholder="如 domains/refund.md"
-                                      value={draft.expectedDomains}
-                                      onChange={(next) =>
-                                        updateDraft({ expectedDomains: next })
-                                      }
-                                    />
-                                  </label>
-                                  <label className={FIELD_CLS}>
-                                    预期仓库
-                                    <CsvInput
-                                      ariaLabel={`用例 ${idx + 1} 预期仓库`}
-                                      disabled={Boolean(routingBusy)}
-                                      placeholder="如 org/payments"
-                                      value={draft.expectedRepos}
-                                      onChange={(next) =>
-                                        updateDraft({ expectedRepos: next })
-                                      }
-                                    />
-                                  </label>
-                                  <label className={FIELD_CLS}>
-                                    预期核心链路
-                                    <CsvInput
-                                      ariaLabel={`用例 ${idx + 1} 预期核心链路`}
-                                      disabled={Boolean(routingBusy)}
-                                      placeholder="如 callback-sync"
-                                      value={draft.expectedChains}
-                                      onChange={(next) =>
-                                        updateDraft({ expectedChains: next })
-                                      }
-                                    />
-                                  </label>
+                                  {ROUTING_LEVEL_FIELDS.map(
+                                    ([key, label, placeholder]) => {
+                                      const value = draft[key];
+                                      const isExplicitEmpty =
+                                        value !== undefined &&
+                                        value.length === 0;
+                                      return (
+                                        <div key={key} className={FIELD_CLS}>
+                                          <div className="flex min-h-[20px] flex-wrap items-center justify-between gap-1.5">
+                                            <span>{label}</span>
+                                            {isExplicitEmpty ? (
+                                              <span className="inline-flex items-center gap-1">
+                                                <Badge
+                                                  variant="accent"
+                                                  className="px-1.5 py-0 font-mono text-[10.5px] leading-[18px]"
+                                                >
+                                                  显式空集 []
+                                                </Badge>
+                                                <button
+                                                  type="button"
+                                                  disabled={Boolean(
+                                                    routingBusy,
+                                                  )}
+                                                  aria-label={`清除用例 ${idx + 1} ${label}为不限制`}
+                                                  title="清除为不限制（省略该字段）"
+                                                  className="cursor-pointer rounded-[4px] px-1 py-0 text-[11px] leading-[18px] font-normal text-[#5C626E] transition-colors hover:bg-[#F2F4F7] hover:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50"
+                                                  onClick={() =>
+                                                    updateDraft({
+                                                      [key]: undefined,
+                                                    })
+                                                  }
+                                                >
+                                                  不限制
+                                                </button>
+                                              </span>
+                                            ) : value === undefined ? (
+                                              <button
+                                                type="button"
+                                                disabled={Boolean(routingBusy)}
+                                                aria-label={`将用例 ${idx + 1} ${label}设为显式空集`}
+                                                title="显式要求该层级返回空集 []"
+                                                className="cursor-pointer rounded-[4px] px-1 py-0 text-[11px] leading-[18px] font-normal text-[#5C626E] transition-colors hover:bg-[#F2F4F7] hover:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50"
+                                                onClick={() =>
+                                                  updateDraft({ [key]: [] })
+                                                }
+                                              >
+                                                设为空集 []
+                                              </button>
+                                            ) : null}
+                                          </div>
+                                          <CsvInput
+                                            ariaLabel={`用例 ${idx + 1} ${label}`}
+                                            disabled={Boolean(routingBusy)}
+                                            placeholder={
+                                              isExplicitEmpty
+                                                ? "显式空集 []（要求无命中）"
+                                                : placeholder
+                                            }
+                                            preserveEmpty
+                                            value={value}
+                                            onChange={(next) =>
+                                              updateDraft({ [key]: next })
+                                            }
+                                          />
+                                        </div>
+                                      );
+                                    },
+                                  )}
                                   <label className={FIELD_CLS}>
                                     上下文仓库（选填）
                                     <Input
@@ -5125,6 +6632,7 @@ export function EvalsView({
                       canWrite={canWrite}
                       replaying={false}
                       catalogByPath={catalogByPath}
+                      suiteNameById={suiteNameById}
                       onReplay={handleReplayRoutingEval}
                       onOpenScenario={openScenarioLink}
                       onOpenWiki={openWikiLink}
@@ -5179,8 +6687,8 @@ export function EvalsView({
                 <span className="inline-flex items-center gap-1.5 text-xs text-[#5C626E]">
                   <I.Lock size={12} aria-hidden />
                   <span>
-                    只读模式：可完整查阅三臂基准指标与 7
-                    阶段轨迹，发起运行或复跑需要编辑权限
+                    只读模式：可查阅非套件基准的完整 7
+                    阶段轨迹及套件评测运行的汇总指标，发起运行或复跑需要编辑权限
                   </span>
                 </span>
               )}
@@ -5192,7 +6700,11 @@ export function EvalsView({
             >
               {benchInitialLoading ? (
                 <PageLoading variant="split" label="正在加载交付基准历史" />
-              ) : benchHistError && !benchItems.length && !displayedBenchRun ? (
+              ) : benchHistError &&
+                !benchItems.length &&
+                !displayedBenchRun &&
+                !displayedSuiteBackedSummary &&
+                !benchDetailForbidden ? (
                 <PageState
                   title="未能加载交付基准历史"
                   description={benchHistError}
@@ -5206,6 +6718,8 @@ export function EvalsView({
                       "flex min-h-0 w-[272px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 xl:w-[296px]",
                       benchMobilePane === "detail" &&
                         (displayedBenchRun ||
+                          displayedSuiteBackedSummary ||
+                          benchDetailForbidden ||
                           benchDetailError ||
                           benchDetailPending) &&
                         "max-md:hidden",
@@ -5269,6 +6783,7 @@ export function EvalsView({
                           {benchItems.map((item) => {
                             const isSelected =
                               benchRunSaved && effectiveBenchRunId === item.id;
+                            const suiteBacked = isSuiteBackedBenchmark(item);
                             return (
                               <Button
                                 key={item.id}
@@ -5292,6 +6807,15 @@ export function EvalsView({
                                   </span>
                                   {item.parentRunId && (
                                     <Badge variant="accent">复跑</Badge>
+                                  )}
+                                  {!canWrite && suiteBacked && (
+                                    <Badge
+                                      variant="outline"
+                                      className="shrink-0 border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0 text-[10.5px] font-normal text-[#5C626E]"
+                                    >
+                                      <I.Lock size={10} aria-hidden />
+                                      <span>仅摘要</span>
+                                    </Badge>
                                   )}
                                 </div>
                                 <div className="flex w-full flex-wrap items-center gap-1.5 text-[11px] text-[#5C626E]">
@@ -5328,6 +6852,23 @@ export function EvalsView({
                                     </span>
                                   )}
                                 </div>
+                                {(item.suiteId ||
+                                  item.evaluatedRevisionSha) && (
+                                  <div className="flex w-full flex-wrap items-center gap-1">
+                                    <RunSuiteRevisionBadges
+                                      suiteId={item.suiteId}
+                                      evaluatedRevisionSha={
+                                        item.evaluatedRevisionSha
+                                      }
+                                      suiteName={
+                                        item.suiteId
+                                          ? suiteNameById.get(item.suiteId)
+                                          : undefined
+                                      }
+                                      compact
+                                    />
+                                  </div>
+                                )}
                               </Button>
                             );
                           })}
@@ -5384,7 +6925,50 @@ export function EvalsView({
                         "max-md:hidden",
                     )}
                   >
-                    {benchDetailError ? (
+                    {benchDetailRestriction ? (
+                      <div className="flex min-h-0 flex-1 flex-col">
+                        <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => setBenchMobilePane("list")}
+                          >
+                            <I.ArrowLeft size={13} aria-hidden />
+                            <span>返回基准列表</span>
+                          </Button>
+                        </div>
+                        <PageState
+                          icon={<I.Lock size={20} />}
+                          title={
+                            benchDetailRestriction.reason === "scan_limit"
+                              ? "超出近期历史摘要范围 · 只读限制"
+                              : "受保护评测套件 · 只读限制"
+                          }
+                          description={`${
+                            benchDetailRestriction.reason === "scan_limit"
+                              ? `该记录超出最近 ${benchDetailRestriction.scannedCount.toLocaleString("zh-CN")} 条历史摘要范围，或仅限具写入权限的维护者（page:write）直接查看，请在左侧历史列表中翻页查找`
+                              : "该评测关联受保护的评测套件，仅具写入权限的维护者可查看原始任务真值与完整轨迹"
+                          }${
+                            effectiveBenchRunId
+                              ? `（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
+                              : ""
+                          }`}
+                        >
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() =>
+                              selectBenchmarkRun(defaultBenchRunId, true)
+                            }
+                          >
+                            {benchItems.length > 0
+                              ? "查看最新基准"
+                              : "返回基准列表"}
+                          </Button>
+                        </PageState>
+                      </div>
+                    ) : benchDetailError ? (
                       <div className="flex min-h-0 flex-1 flex-col">
                         <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
                           <Button
@@ -5411,7 +6995,7 @@ export function EvalsView({
                             type="button"
                             size="sm"
                             onClick={() =>
-                              selectBenchmarkRun(benchItems[0]?.id, true)
+                              selectBenchmarkRun(defaultBenchRunId, true)
                             }
                           >
                             {benchItems.length > 0
@@ -5425,6 +7009,42 @@ export function EvalsView({
                         variant="list"
                         label="正在加载交付基准详情"
                       />
+                    ) : displayedSuiteBackedSummary ? (
+                      <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
+                        <div className="flex items-center md:hidden">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            className="-ml-2"
+                            onClick={() => setBenchMobilePane("list")}
+                          >
+                            <I.ArrowLeft size={13} aria-hidden />
+                            <span>返回基准列表</span>
+                          </Button>
+                        </div>
+                        <BenchmarkSummaryOnlySection
+                          key={displayedSuiteBackedSummary.id}
+                          summary={displayedSuiteBackedSummary}
+                          suiteName={
+                            displayedSuiteBackedSummary.suiteId
+                              ? suiteNameById.get(
+                                  displayedSuiteBackedSummary.suiteId,
+                                )
+                              : undefined
+                          }
+                          onSelectParent={
+                            displayedSuiteBackedSummary.parentRunId
+                              ? () => {
+                                  if (displayedSuiteBackedSummary.parentRunId)
+                                    selectBenchmarkRun(
+                                      displayedSuiteBackedSummary.parentRunId,
+                                    );
+                                }
+                              : undefined
+                          }
+                        />
+                      </div>
                     ) : !displayedBenchRun ? (
                       <PageState
                         icon={<I.FlaskConical size={20} />}
@@ -5470,6 +7090,7 @@ export function EvalsView({
                           selectedArm={localBenchArm}
                           busy={Boolean(benchBusy)}
                           catalogByPath={catalogByPath}
+                          suiteNameById={suiteNameById}
                           onSelectParent={(parentId) =>
                             selectBenchmarkRun(parentId)
                           }

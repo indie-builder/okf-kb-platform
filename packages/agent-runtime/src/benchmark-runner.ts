@@ -38,6 +38,62 @@ const resolveApiKey = (explicit?: string) =>
   (explicit !== undefined ? explicit : process.env.ANTHROPIC_API_KEY)?.trim() ||
   undefined;
 
+const normPagePath = (p: string) =>
+  p
+    .normalize("NFKC")
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/\/+/gu, "/")
+    .replace(/\/(?:\.\/)+/gu, "/")
+    .replace(/^(?:\.\/|\/)+/gu, "")
+    .replace(/\/+$/gu, "")
+    .toLowerCase();
+
+const samePagePath = (actual: string, expected: string) => {
+  const a = normPagePath(actual);
+  return Boolean(a) && a === normPagePath(expected);
+};
+
+const pageListIncludes = (
+  haystack: readonly string[] | undefined,
+  expected: string,
+) => Boolean(haystack?.some((actual) => samePagePath(actual, expected)));
+
+const ACTIVE_CONTROL_LINE_RE = /\[ACTIVE(?::[^\]]*)?\]/iu;
+const INACTIVE_CONTROL_LINE_RE = /\[INACTIVE(?::[^\]]*)?\]/iu;
+
+const splitControlMetadataIds = (
+  retrieved: T.BenchmarkRetrievalPayload,
+): { activeIds: string[]; inactiveIds: string[] } => {
+  const activeIds: string[] = [];
+  const inactiveIds: string[] = [];
+  const raw = retrieved.metadata?.activeControls;
+  if (!Array.isArray(raw)) return { activeIds, inactiveIds };
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const target =
+      rec.appliesToEnvironment === true
+        ? activeIds
+        : rec.appliesToEnvironment === false
+          ? inactiveIds
+          : null;
+    if (!target) continue;
+    if (typeof rec.key === "string" && rec.key.trim()) target.push(rec.key);
+    if (typeof rec.id === "string" && rec.id.trim()) target.push(rec.id);
+  }
+  return { activeIds, inactiveIds };
+};
+
+const exactListIncludes = (
+  list: readonly string[] | undefined,
+  target: string,
+) => {
+  if (!list?.length) return false;
+  const t = norm(target);
+  return Boolean(t) && list.some((item) => norm(item) === t);
+};
+
 const listIncludes = (
   haystack: readonly string[] | undefined,
   target: string,
@@ -61,12 +117,30 @@ const factInCatalog = (
   return norm(catalog.catalogText).includes(needle);
 };
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+const containsControlToken = (haystackNorm: string, tokenNorm: string) => {
+  if (!tokenNorm) return false;
+  return new RegExp(
+    `(?:^|[^a-z0-9_./-])${escapeRegExp(tokenNorm)}(?![a-z0-9_/-])(?!\\.[a-z0-9_])`,
+    "u",
+  ).test(haystackNorm);
+};
+
 const controlInCatalog = (
   ctrl: string,
   catalog: T.BenchmarkCatalogFacts,
 ): boolean =>
-  listIncludes(catalog.availableControls, ctrl) ||
-  norm(catalog.catalogText).includes(norm(ctrl));
+  exactListIncludes(catalog.availableControls, ctrl) ||
+  containsControlToken(
+    norm(
+      catalog.catalogText
+        .split(/\r?\n/u)
+        .filter((line) => !INACTIVE_CONTROL_LINE_RE.test(line))
+        .join("\n"),
+    ),
+    norm(ctrl),
+  );
 
 const parseRepoResource = (
   resource: string,
@@ -118,7 +192,7 @@ export function attributeFirstDivergence(
     (c) => !listIncludes(catalogFacts.availableChains, c),
   );
   const missingPages = (task.requiredPages ?? []).filter(
-    (p) => !listIncludes(catalogFacts.availablePages, p),
+    (p) => !pageListIncludes(catalogFacts.availablePages, p),
   );
   const missingFacts = (task.requiredFacts ?? []).filter(
     (f) => !factInCatalog(f, catalogFacts),
@@ -536,15 +610,11 @@ async function evaluateTaskArm(
     (f) => !retrievedNorm.includes(norm(f)),
   );
   const requiredPages = task.requiredPages ?? [];
-  const matchedPages = requiredPages.filter(
-    (p) =>
-      listIncludes(retrieved.matchedPages, p) ||
-      retrievedNorm.includes(norm(p)),
+  const matchedPages = requiredPages.filter((p) =>
+    pageListIncludes(retrieved.matchedPages, p),
   );
   const missingPages = requiredPages.filter(
-    (p) =>
-      !listIncludes(retrieved.matchedPages, p) &&
-      !retrievedNorm.includes(norm(p)),
+    (p) => !pageListIncludes(retrieved.matchedPages, p),
   );
 
   const factRatio = requiredFacts.length
@@ -580,16 +650,46 @@ async function evaluateTaskArm(
   });
 
   const requiredControls = task.requiredControls ?? [];
-  const matchedControls = requiredControls.filter(
-    (c) =>
-      listIncludes(retrieved.matchedControls, c) ||
-      retrievedNorm.includes(norm(c)),
+  const retrievedLines = retrieved.content.split(/\r?\n/u);
+  const activeControlTextNorm = norm(
+    retrievedLines
+      .filter((line) => !INACTIVE_CONTROL_LINE_RE.test(line))
+      .join("\n"),
   );
-  const missingControls = requiredControls.filter(
-    (c) =>
-      !listIncludes(retrieved.matchedControls, c) &&
-      !retrievedNorm.includes(norm(c)),
+  const inactiveControlLinesNorm = norm(
+    retrievedLines
+      .filter((line) => INACTIVE_CONTROL_LINE_RE.test(line))
+      .join("\n"),
   );
+  const activeTaggedLinesNorm = norm(
+    retrievedLines
+      .filter(
+        (line) =>
+          ACTIVE_CONTROL_LINE_RE.test(line) &&
+          !INACTIVE_CONTROL_LINE_RE.test(line),
+      )
+      .join("\n"),
+  );
+  const {
+    activeIds: explicitActiveMetaControls,
+    inactiveIds: explicitInactiveMetaControls,
+  } = splitControlMetadataIds(retrieved);
+  const isControlMatched = (c: string) => {
+    const cn = norm(c);
+    const explicitlyActive = exactListIncludes(explicitActiveMetaControls, c);
+    const explicitlyInactive =
+      !explicitlyActive &&
+      (exactListIncludes(explicitInactiveMetaControls, c) ||
+        (containsControlToken(inactiveControlLinesNorm, cn) &&
+          !containsControlToken(activeTaggedLinesNorm, cn)));
+    if (explicitlyInactive) return false;
+    return (
+      exactListIncludes(retrieved.matchedControls, c) ||
+      containsControlToken(activeControlTextNorm, cn)
+    );
+  };
+  const matchedControls = requiredControls.filter(isControlMatched);
+  const missingControls = requiredControls.filter((c) => !isControlMatched(c));
 
   const requiredEvidence = task.requiredEvidenceResources ?? [];
   const verifiedEvidence: string[] = [];

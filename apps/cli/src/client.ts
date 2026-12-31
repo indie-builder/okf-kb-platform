@@ -398,6 +398,40 @@ export class OkfKbClient {
     this.g(K(id, "/benchmarks"), S.BenchmarkHistorySchema, query);
   getBenchmark = (id: string, runId: string) =>
     this.g(K(id, `/benchmarks/${enc(runId)}`), S.BenchmarkRunSchema);
+  generateEvalSuite = (
+    id: string,
+    body: z.input<typeof S.GenerateEvalSuiteInputSchema> = {},
+  ) =>
+    this.p(
+      K(id, "/eval-suites/generate"),
+      S.GenerateEvalSuiteResponseSchema,
+      body,
+    );
+  listEvalSuites = (id: string, query?: S.PaginationQuery) =>
+    this.g(K(id, "/eval-suites"), S.EvalSuiteListResponseSchema, query);
+  getEvalSuite = (id: string, suiteId: string) =>
+    this.g(K(id, `/eval-suites/${enc(suiteId)}`), S.EvalSuiteSchema);
+  deleteEvalSuite = (id: string, suiteId: string) =>
+    this.req("DELETE", K(id, `/eval-suites/${enc(suiteId)}`), {
+      schema: z.object({ deleted: z.boolean(), suiteId: z.string() }),
+    });
+  runEvalSuite = (
+    id: string,
+    suiteId: string,
+    body: z.input<typeof S.RunEvalSuiteInputSchema> = {},
+  ) =>
+    this.p(
+      K(id, `/eval-suites/${enc(suiteId)}/run`),
+      S.EvalSuiteRunResponseSchema,
+      body,
+    );
+  listScenarioEvaluations = (id: string, query?: S.PaginationQuery) =>
+    this.g(K(id, "/scenarios/evaluations"), S.EvaluationHistorySchema, query);
+  getScenarioEvaluation = (id: string, runId: string) =>
+    this.g(
+      K(id, `/scenarios/evaluations/${enc(runId)}`),
+      S.EvaluationRunSchema,
+    );
   getPageContent = (id: string, path: string) =>
     this.g<{
       page: S.OkfPage;

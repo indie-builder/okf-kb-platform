@@ -17,6 +17,7 @@ import {
   ContextPackRequestSchema,
   CreateProposalInputSchema,
   FirstDivergenceKindSchema,
+  GenerateEvalSuiteInputSchema,
   ImpactAnalysisQuerySchema,
   LedgerContradictionStatusSchema,
   MCP_TOOL_SCHEMAS,
@@ -32,6 +33,7 @@ import {
   RequestStatusSchema,
   RerunBenchmarkInputSchema,
   RunBenchmarkInputSchema,
+  RunEvalSuiteInputSchema,
   RunEvaluationSchema,
   SaveDomainSchema,
   SaveScenarioSchema,
@@ -44,7 +46,12 @@ import {
 import type { Context } from "hono";
 import { z } from "zod";
 import type { AppVariables } from "../services/auth.js";
-import { badRequest, errorMessage, HttpError } from "../services/errors.js";
+import {
+  badRequest,
+  errorMessage,
+  forbidden,
+  HttpError,
+} from "../services/errors.js";
 import type { AuthActor, KbService } from "../services/kb-service.js";
 import { toPrincipal } from "../services/kb/types.js";
 import type { SyncService } from "../services/sync-service.js";
@@ -260,6 +267,9 @@ const TOOL_SCHEMAS = {
     rootCauses: z.array(FirstDivergenceKindSchema).optional(),
   }),
   kb_benchmark_runs: kbObj({ runId: s1.optional(), ...pageArgs }),
+  kb_eval_suites: kbObj({ suiteId: s1.optional(), ...pageArgs }),
+  kb_eval_generate: GenerateEvalSuiteInputSchema.safeExtend({ kbId: s1 }),
+  kb_eval_run: RunEvalSuiteInputSchema.safeExtend({ kbId: s1, suiteId: s1 }),
   kb_sync_provision: ProvisionExternalKbInputSchema.extend({
     workspaceId: s1.optional(),
   }),
@@ -317,7 +327,10 @@ const TOOL_DESC: Record<string, string> = Object.fromEntries(
     "kb_scenario_audit: Run an incremental or full_self_audit proactive scan across all ingested repositories and config files to detect unregistered consumers, entrypoints, compensations, changed runtime controls, outdated repo baselines, and changed shared dependencies, optionally opening candidate-branch proposals and escalating gaps.",
     "kb_proposal_rebase: Rebase a pending scenario proposal's isolated candidate Git branch onto the latest main HEAD and re-verify dependencies, lint warnings, and grounded claims preflight before approval.",
     "kb_benchmark_run: Run a reproducible 3-arm delivery benchmark (no-kb, rag, scenario-kb) with explicit datasetVersion/sutVersion/evaluatorVersion and first-divergence attribution, or selectively rerun diverged/affected tasks by supplying parentRunId.",
-    "kb_benchmark_runs: List saved benchmark runs for a knowledge base, or provide runId to fetch full per-task traces, 4-dimension scores, and first-divergence attributions.",
+    "kb_benchmark_runs: List saved benchmark runs for a knowledge base, or provide runId to fetch full per-task traces, 4-dimension scores, and first-divergence attributions (suite-backed run details require the 'full' MCP profile and page:write).",
+    "kb_eval_suites: List saved standardized evaluation suite summaries (without ground truth), or provide suiteId (requires 'full' MCP profile and page:write) to inspect the full immutable suite including cases, benchmark tasks, and leakage report.",
+    "kb_eval_generate: Generate a standardized leakage-checked evaluation suite (routing cases with verified abstention negatives and/or arm-neutral context-and-planning benchmark tasks) from ready business scenarios, optionally saving and running immediately.",
+    "kb_eval_run: Run a saved standardized evaluation suite against the current knowledge base revision with pre-execution leakage checks, revision drift guards, and atomic persistence.",
     "kb_sync_provision: Auto-provision or incrementally re-sync an OKF knowledge base from an external source (GitHub, GitLab, Feishu/Lark), triggering compilation and grounded scenario draft generation.",
     "kb_sync_provision_status: Inspect a specific external auto-provisioning operation by operationId, or list recent provisioning operations in a workspace filtered by kbId or connectionId.",
   ].map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)]),
@@ -369,10 +382,10 @@ export { MCP_PROFILES, type McpProfile } from "@okf-kb/shared";
 const pSet = (s: string) => new Set(s.split(" "));
 const MCP_PROFILE_TOOLS: Record<McpProfile, ReadonlySet<string> | null> = {
   agent: pSet(
-    "kb_list_scenarios kb_read_evidence kb_compile_scenario kb_context kb_search kb_read_batch kb_check_diff kb_check_duplicate kb_propose_page kb_request_knowledge kb_list_requests kb_ledger_open kb_ledger_record kb_ledger_get kb_business_graph kb_impact_analysis kb_scenario_audit kb_benchmark_runs kb_sync_provision_status",
+    "kb_list_scenarios kb_read_evidence kb_compile_scenario kb_context kb_search kb_read_batch kb_check_diff kb_check_duplicate kb_propose_page kb_request_knowledge kb_list_requests kb_ledger_open kb_ledger_record kb_ledger_get kb_business_graph kb_impact_analysis kb_scenario_audit kb_benchmark_runs kb_eval_suites kb_sync_provision_status",
   ),
   read: pSet(
-    "kb_context kb_search kb_read kb_read_batch kb_list_scenarios kb_read_evidence kb_ledger_get kb_business_graph kb_impact_analysis kb_benchmark_runs kb_sync_provision_status",
+    "kb_context kb_search kb_read kb_read_batch kb_list_scenarios kb_read_evidence kb_ledger_get kb_business_graph kb_impact_analysis kb_benchmark_runs kb_eval_suites kb_sync_provision_status",
   ),
   full: null,
 };
@@ -602,8 +615,44 @@ export function createScopedMcpServer(
       ? s.rerunBenchmark(auth, k, RerunBenchmarkInputSchema.parse(i))
       : s.runBenchmark(auth, k, RunBenchmarkInputSchema.parse(i)),
   );
-  skb("kb_benchmark_runs", (k, i) =>
-    i.runId ? s.getBenchmark(auth, k, i.runId) : s.listBenchmarks(auth, k, i),
+  skb("kb_benchmark_runs", async (k, i) => {
+    if (!i.runId) return s.listBenchmarks(auth, k, i);
+    const run = await s.getBenchmark(auth, k, i.runId);
+    if (profile !== "full" && Boolean(run.suiteId || run.suiteBacked)) {
+      throw forbidden(
+        "Fetching suite-backed benchmark details requires the 'full' MCP profile.",
+      );
+    }
+    return run;
+  });
+  skb("kb_eval_suites", async (k, i) => {
+    if (i.suiteId) {
+      if (profile !== "full") {
+        throw forbidden(
+          "Fetching full evaluation suite details requires the 'full' MCP profile.",
+        );
+      }
+      return s.getEvalSuite(auth, k, i.suiteId);
+    }
+    const page = i.page ?? 1;
+    const pageSize = i.pageSize ?? 20;
+    return s.listEvalSuites(auth, k, {
+      page,
+      pageSize,
+      offset: (page - 1) * pageSize,
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+  });
+  skb(
+    "kb_eval_generate",
+    (k, i) => s.generateEvalSuite(auth, k, i),
+    GenerateEvalSuiteInputSchema.safeExtend(optKb),
+  );
+  skb(
+    "kb_eval_run",
+    (k, { suiteId, ...rest }) => s.runEvalSuite(auth, k, suiteId, rest),
+    RunEvalSuiteInputSchema.safeExtend({ ...optKb, suiteId: s1 }),
   );
   if (syncService) {
     const provisionActor = kb0 ? auth : (mcpOpts?.rawActor ?? auth);

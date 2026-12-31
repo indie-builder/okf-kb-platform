@@ -16,7 +16,7 @@ import * as okf from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import { buildPaginationMeta } from "../../lib/pagination.js";
 import { runGit, SubprocessError } from "../../lib/subprocess.js";
-import { notFound } from "../errors.js";
+import { badRequest, conflict, notFound } from "../errors.js";
 import type { KbService } from "../kb-service.js";
 import { readSourceDocumentWithRetry } from "../storage-manager.js";
 import * as u from "./text-utils.js";
@@ -24,9 +24,87 @@ import type { AuthActor } from "./types.js";
 
 const DEFAULT_BENCHMARK_MAX_TOKENS = 6000;
 const GIT_SHA_RE = /^[0-9a-f]{7,64}$/iu;
+const INACTIVE_CONTROL_LINE_RE = /^.*\[INACTIVE(?::[^\]]*)?\].*$/gimu;
 
 const norm = (value: string) =>
   value.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
+
+const stripInactiveControlLines = (text: string) =>
+  text.replace(INACTIVE_CONTROL_LINE_RE, "");
+
+const controlAppliesToEnvironment = (
+  environments: readonly string[],
+  targetEnv?: string,
+) => {
+  const target = targetEnv?.trim().toLowerCase();
+  if (!target || !environments.length) return true;
+  return environments.some((e) => {
+    const v = e.trim().toLowerCase();
+    return v === "*" || v === "all" || v === target;
+  });
+};
+
+const normRelPagePath = (p: string) =>
+  p
+    .normalize("NFKC")
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/\/+/gu, "/")
+    .replace(/\/(?:\.\/)+/gu, "/")
+    .replace(/^(?:\.\/|\/)+/gu, "")
+    .replace(/\/+$/gu, "")
+    .toLowerCase();
+
+const extractPackedPageSection = (
+  packedMarkdown: string,
+  targetHeader: string,
+  kbName: string,
+  allPageHeaders: ReadonlySet<string>,
+) => {
+  const lines = packedMarkdown.split(/\r?\n/u);
+  const sectionsStart = lines.findIndex(
+    (line) => line.trim() === "## Sections",
+  );
+  if (sectionsStart < 0) return null;
+  let startIdx = -1;
+  for (let i = sectionsStart + 1; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (
+      trimmed === "## Related Pages (1-hop Neighbors)" ||
+      trimmed === "## Provenance & Drift Warnings"
+    ) {
+      break;
+    }
+    if (trimmed !== targetHeader) continue;
+    const nextLine = lines[i + 1];
+    if (
+      nextLine?.startsWith("> KB: ") &&
+      !nextLine.startsWith(`> KB: ${kbName} | `) &&
+      nextLine.trim() !== `> KB: ${kbName}`
+    ) {
+      continue;
+    }
+    startIdx = i + 1;
+    break;
+  }
+  if (startIdx < 0) return null;
+  if (startIdx < lines.length && lines[startIdx]!.startsWith("> KB: ")) {
+    startIdx += 1;
+  }
+  let endIdx = lines.length;
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (
+      allPageHeaders.has(trimmed) ||
+      trimmed === "## Related Pages (1-hop Neighbors)" ||
+      trimmed === "## Provenance & Drift Warnings"
+    ) {
+      endIdx = i;
+      break;
+    }
+  }
+  return lines.slice(startIdx, endIdx).join("\n").trim();
+};
 
 const textKey = (value: string) =>
   value
@@ -646,21 +724,28 @@ async function buildSupplyPorts(
       let truncated = false;
 
       for (const hit of flatHits) {
+        const body = hit.content.trim();
+        if (!body) continue;
         const heading = hit.heading ? ` · ${hit.heading}` : "";
-        const block = `### ${hit.title} (${hit.page}${heading})\n${hit.content}`;
+        const header = `### ${hit.title} (${hit.page}${heading})`;
+        const block = `${header}\n${body}`;
         const blockTokens = u.estimateTokens(block);
         const remaining = maxTokens - usedTokens;
         if (remaining > 0 && blockTokens <= remaining) {
           blocks.push(block);
           usedTokens += blockTokens;
-          matchedPages.push(hit.page);
-          for (const src of hit.sources ?? []) evidenceResources.push(src);
+          if (okf.hasSubstantiveMarkdownBody(body)) {
+            matchedPages.push(hit.page);
+            for (const src of hit.sources ?? []) evidenceResources.push(src);
+          }
         } else {
           truncated = true;
-          if (remaining >= 40) {
-            const trimmed = u.trimTextToTokenBudget(block, remaining);
-            if (trimmed.content) {
-              blocks.push(trimmed.content);
+          const headerTokens = u.estimateTokens(header) + 1;
+          const bodyRemaining = remaining - headerTokens;
+          if (remaining >= 40 && bodyRemaining >= 16) {
+            const trimmedBody = u.trimTextToTokenBudget(body, bodyRemaining);
+            if (okf.hasSubstantiveMarkdownBody(trimmedBody.content)) {
+              blocks.push(`${header}\n${trimmedBody.content}`);
               matchedPages.push(hit.page);
               for (const src of hit.sources ?? []) evidenceResources.push(src);
             }
@@ -771,16 +856,57 @@ async function buildSupplyPorts(
             excludedChainIds,
           );
 
-      const activeControls = packRes.activeControls
-        ? packRes.activeControls.filter((c) => c.appliesToEnvironment !== false)
-        : (report.controls ?? []).filter((c) => {
-            if (!task.environment || !c.environments.length) return true;
-            const env = task.environment.trim().toLowerCase();
-            return c.environments.some((e) => e.trim().toLowerCase() === env);
-          });
+      const activeControls = (
+        packRes.activeControls ??
+        report.controls ??
+        []
+      ).filter((c) => {
+        if ("appliesToEnvironment" in c && c.appliesToEnvironment === false) {
+          return false;
+        }
+        return controlAppliesToEnvironment(c.environments, task.environment);
+      });
+
+      const activePackedNorm = norm(
+        stripInactiveControlLines(packRes.packedMarkdown),
+      );
+      const pageHeaders = new Set(
+        packRes.matchedPages.map((m) =>
+          `### ${m.title} (\`${m.page}\`)`.trim(),
+        ),
+      );
+      const includedPages = packRes.matchedPages.filter((m) => {
+        if (m.sections.length === 0) return false;
+        const targetHeader = `### ${m.title} (\`${m.page}\`)`.trim();
+        const packedSection = extractPackedPageSection(
+          packRes.packedMarkdown,
+          targetHeader,
+          m.kbName,
+          pageHeaders,
+        );
+        return Boolean(
+          packedSection && okf.hasSubstantiveMarkdownBody(packedSection),
+        );
+      });
+      const includedPageKeySet = new Set(
+        includedPages.map((m) => `${m.kbId}\0${m.page}`),
+      );
+      const includedCitations = packRes.citations.filter((c) =>
+        includedPageKeySet.has(`${c.kbId}\0${c.page}`),
+      );
+      const tokenInPacked = (token: string) => {
+        const nt = norm(token);
+        if (!nt) return false;
+        return new RegExp(
+          `(?:^|[^a-z0-9_./-])${nt.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![a-z0-9_/-])(?!\\.[a-z0-9_])`,
+          "u",
+        ).test(activePackedNorm);
+      };
 
       const includedShared = packRes.sharedDependencies
-        ? packRes.sharedDependencies.filter((d) => d.included)
+        ? packRes.sharedDependencies.filter(
+            (d) => d.included && includedPageKeySet.has(`${d.kbId}\0${d.page}`),
+          )
         : [];
 
       const matchedScenarios = uniqueStrings([
@@ -791,27 +917,31 @@ async function buildSupplyPorts(
       ]);
       const matchedDomains = uniqueStrings([report.domainPath, report.domain]);
       const matchedRepos = deriveScenarioRepos(report, gitSourcesById);
-      const matchedPages = uniqueStrings([
-        ...packRes.matchedPages.map((p) => p.page),
-        report.path,
-        ...includedShared.map((d) => d.page),
-      ]);
+      const matchedPages = uniqueStrings(includedPages.map((p) => p.page));
       const matchedControls = uniqueStrings(
-        activeControls.flatMap((c) => [c.key, c.id]),
+        activeControls.flatMap((c) => {
+          const keyHit = tokenInPacked(c.key);
+          const idHit = tokenInPacked(c.id);
+          if (keyHit) return [c.key, c.id];
+          if (idHit) return [c.id];
+          return [];
+        }),
       );
-      const evidenceResources = uniqueStrings([
+      const evidenceCandidates = uniqueStrings([
         ...report.evidence.flatMap((e) => [
           e.resource,
           ...e.citations.map((c) => c.resource),
         ]),
         ...(report.claimBindings ?? []).map((cb) => cb.resource),
         ...activeControls.flatMap((c) => (c.resource ? [c.resource] : [])),
-        ...packRes.citations.flatMap((c) => c.sources ?? []),
+        ...includedCitations.flatMap((c) => c.sources ?? []),
       ]);
+      const evidenceResources = evidenceCandidates.filter((res) => {
+        const nr = norm(res);
+        return Boolean(nr && activePackedNorm.includes(nr));
+      });
       const sharedDependencies = uniqueStrings(
-        packRes.sharedDependencies
-          ? includedShared.map((d) => d.page)
-          : (report.sharedDependencies ?? []).map((d) => d.page),
+        includedShared.map((d) => d.page),
       );
 
       return {
@@ -971,20 +1101,26 @@ async function diffChangedPagesSinceRevision(
     throw err;
   }
   for (const line of stdout.split(/\r?\n/u)) {
-    const rel = line.trim().replace(/^\/+/u, "");
-    if (rel.toLowerCase().endsWith(".md")) changed.add(rel);
+    const rel = normRelPagePath(line);
+    if (rel.endsWith(".md")) changed.add(rel);
   }
   if (!changed.size) return changed;
   const scenarios = await s.scenariosForKb(kb);
   for (const r of scenarios) {
+    const scenarioPath = normRelPagePath(r.path);
     const touched =
-      changed.has(r.path) ||
-      changed.has(r.domainPath) ||
-      r.steps.some((step) => changed.has(step.page)) ||
+      changed.has(scenarioPath) ||
+      changed.has(normRelPagePath(r.domainPath)) ||
+      r.steps.some((step) => changed.has(normRelPagePath(step.page))) ||
+      (r.chains ?? []).some((c) =>
+        c.steps.some((step) => changed.has(normRelPagePath(step.page))),
+      ) ||
       (r.sharedDependencies ?? []).some(
-        (dep) => (!dep.kbId || dep.kbId === kb.id) && changed.has(dep.page),
+        (dep) =>
+          (!dep.kbId || dep.kbId === kb.id) &&
+          changed.has(normRelPagePath(dep.page)),
       );
-    if (touched) changed.add(r.path);
+    if (touched && scenarioPath) changed.add(scenarioPath);
   }
   return changed;
 }
@@ -1043,30 +1179,55 @@ async function selectAffectedTaskIds(
     return affected;
   }
 
-  const changedPaths = await diffChangedPagesSinceRevision(
-    s,
-    kb,
-    parent.revision,
+  const distinctRevs = uniqueStrings(
+    parent.tasks.map((pt) => pt.evaluatedRevision ?? parent.revision),
   );
-  if (changedPaths.size) {
+  const changedPathsByRev = new Map<string, Set<string>>();
+  for (const rev of distinctRevs) {
+    changedPathsByRev.set(rev, await diffChangedPagesSinceRevision(s, kb, rev));
+  }
+  const anyChanged = [...changedPathsByRev.values()].some(
+    (set) => set.size > 0,
+  );
+  if (anyChanged) {
     const graph = await s.getGraphForKb(kb);
-    const changedText = norm(
-      graph.nodes
-        .filter((node) => changedPaths.has(`${node.id}.md`))
-        .map((node) => `${node.title}\n${node.description}\n${node.body}`)
-        .join("\n"),
-    );
+    const changedTextByRev = new Map<string, string>();
+    for (const [rev, changedPaths] of changedPathsByRev) {
+      if (!changedPaths.size) continue;
+      changedTextByRev.set(
+        rev,
+        norm(
+          graph.nodes
+            .filter((node) =>
+              changedPaths.has(normRelPagePath(`${node.id}.md`)),
+            )
+            .map((node) => `${node.title}\n${node.description}\n${node.body}`)
+            .join("\n"),
+        ),
+      );
+    }
     for (const pt of parent.tasks) {
+      const taskRev = pt.evaluatedRevision ?? parent.revision;
+      if (!taskRev) continue;
+      const changedPaths = changedPathsByRev.get(taskRev);
+      if (!changedPaths?.size) continue;
       const refs = uniqueStrings([
         pt.task.scenario,
+        pt.task.sourceScenarioPath,
         ...(pt.task.expectedScenarios ?? []),
         ...(pt.task.expectedDomains ?? []),
         ...(pt.task.requiredPages ?? []),
       ]);
-      if (refs.some((ref) => changedPaths.has(ref))) {
+      if (
+        refs.some((ref) => {
+          const normalizedRef = normRelPagePath(ref);
+          return Boolean(normalizedRef) && changedPaths.has(normalizedRef);
+        })
+      ) {
         affected.add(pt.taskId);
         continue;
       }
+      const changedText = changedTextByRev.get(taskRev) ?? "";
       const hadMissingKnowledge = primaryArmsForTask(pt, arms).some(
         (a) => a.firstDivergence?.rootCause === "missing_knowledge",
       );
@@ -1091,18 +1252,26 @@ async function selectAffectedTaskIds(
   return affected;
 }
 
+export interface RunBenchmarkInternalOptions {
+  skipSave?: boolean;
+  suiteId?: string | null;
+}
+
 export async function runBenchmarkImpl(
   s: KbService,
   auth: AuthActor,
   kbId: string,
   input: S.RunBenchmarkInput,
+  opts?: RunBenchmarkInternalOptions,
 ): Promise<S.BenchmarkRun> {
+  await s.requireKbPermission(auth, kbId, "kb:read");
   const r = await s.requireKbPermission(auth, kbId, "page:write");
   const { kb } = r;
   const arms = [...new Set(input.arms)];
   const maxTokens = input.maxTokens ?? DEFAULT_BENCHMARK_MAX_TOKENS;
-  const revision = await s.getKbVersionTag(kb);
-  const ports = await buildSupplyPorts(s, auth, kb, maxTokens);
+  const before = await s.readFreshKbRevision(kb.id);
+  const revision = before.versionTag;
+  const ports = await buildSupplyPorts(s, auth, before.kb, maxTokens);
 
   const suite = await runBenchmarkSuite({
     datasetVersion: input.datasetVersion,
@@ -1116,10 +1285,20 @@ export async function runBenchmarkImpl(
     anthropicApiKey: s.config.anthropicApiKey,
   });
 
+  const after = await s.readFreshKbRevision(kb.id);
+  if (
+    after.versionTag !== before.versionTag ||
+    after.headSha !== before.headSha
+  ) {
+    throw conflict("评测过程中知识库已更新，请重新运行以使用同一版本");
+  }
+  const evaluatedRevisionSha = after.headSha;
+
   const tasks: S.BenchmarkTaskResult[] = suite.tasks.map((t) => ({
     taskId: t.taskId,
     title: t.title,
     query: t.query,
+    evaluatedRevision: revision,
     task: t.task,
     arms: t.arms,
   }));
@@ -1139,10 +1318,14 @@ export async function runBenchmarkImpl(
       sutVersion: suite.sutVersion,
       evaluatorVersion: suite.evaluatorVersion,
       parentRunId: null,
+      suiteId: opts?.suiteId ?? null,
+      suiteBacked: Boolean(opts?.suiteId) || undefined,
+      evaluatedRevisionSha,
       revision,
       createdAt: new Date().toISOString(),
       totalTasks: tasks.length,
       latencyMs: suite.latencyMs,
+      maxTokens,
       executionMode: suite.executionMode,
       arms: suite.arms,
       armSummaries,
@@ -1151,7 +1334,7 @@ export async function runBenchmarkImpl(
     }),
   );
 
-  if (input.save !== false) {
+  if (input.save !== false && !opts?.skipSave) {
     await s.db.saveBenchmarkRun(run);
     await s._audit(
       auth,
@@ -1181,6 +1364,7 @@ export async function rerunBenchmarkImpl(
   input: S.RerunBenchmarkInput,
 ): Promise<S.BenchmarkRun> {
   const t0 = performance.now();
+  await s.requireKbPermission(auth, kbId, "kb:read");
   const r = await s.requireKbPermission(auth, kbId, "page:write");
   const { kb } = r;
   const parent = await s.db.getBenchmarkRun(kb.id, input.parentRunId);
@@ -1190,62 +1374,94 @@ export async function rerunBenchmarkImpl(
     );
   }
 
+  if (input.taskIds?.length) {
+    const parentTaskIds = new Set(parent.tasks.map((pt) => pt.taskId));
+    const unknown = uniqueStrings(
+      input.taskIds.filter((id) => !parentTaskIds.has(id)),
+    );
+    if (unknown.length > 0) {
+      throw badRequest(
+        `Unknown taskId(s) in parent benchmark run: ${unknown.join(", ")}`,
+      );
+    }
+  }
+
   const arms = input.arms?.length ? [...new Set(input.arms)] : [...parent.arms];
   const datasetVersion = parent.datasetVersion;
   const sutVersion = input.sutVersion ?? parent.sutVersion;
   const evaluatorVersion = input.evaluatorVersion ?? parent.evaluatorVersion;
-  const revision = await s.getKbVersionTag(kb);
-  const affectedIds = await selectAffectedTaskIds(parent, arms, input, s, kb);
+  const maxTokens = parent.maxTokens ?? DEFAULT_BENCHMARK_MAX_TOKENS;
+  const before = await s.readFreshKbRevision(kb.id);
+  const revision = before.versionTag;
+  const affectedIds = await selectAffectedTaskIds(
+    parent,
+    arms,
+    input,
+    s,
+    before.kb,
+  );
   const tasksToRun = parent.tasks
     .filter((pt) => affectedIds.has(pt.taskId))
     .map((pt) => pt.task);
 
-  const rerunMap = new Map<string, S.BenchmarkTaskResult>();
-  let executionMode: S.BenchmarkResolvedExecutionMode = parent.executionMode;
-
-  if (tasksToRun.length) {
-    const maxTokens = DEFAULT_BENCHMARK_MAX_TOKENS;
-    const ports = await buildSupplyPorts(s, auth, kb, maxTokens);
-    const suite = await runBenchmarkSuite({
-      datasetVersion,
-      sutVersion,
-      evaluatorVersion,
-      arms,
-      tasks: tasksToRun,
-      ports,
-      executionMode:
-        parent.executionMode === "deterministic-sim"
-          ? "deterministic-sim"
-          : "auto",
-      maxTokens,
-      anthropicApiKey: s.config.anthropicApiKey,
-    });
-    executionMode = suite.executionMode;
-    for (const outcome of suite.tasks) {
-      rerunMap.set(outcome.taskId, {
-        taskId: outcome.taskId,
-        title: outcome.title,
-        query: outcome.query,
-        task: outcome.task,
-        reusedFromParent: false,
-        arms: outcome.arms,
-      });
-    }
+  if (tasksToRun.length === 0) {
+    throw badRequest(
+      "No affected tasks found to rerun in parent benchmark run.",
+    );
   }
+
+  const rerunMap = new Map<string, S.BenchmarkTaskResult>();
+  const ports = await buildSupplyPorts(s, auth, before.kb, maxTokens);
+  const suite = await runBenchmarkSuite({
+    datasetVersion,
+    sutVersion,
+    evaluatorVersion,
+    arms,
+    tasks: tasksToRun,
+    ports,
+    executionMode:
+      parent.executionMode === "deterministic-sim"
+        ? "deterministic-sim"
+        : "auto",
+    maxTokens,
+    anthropicApiKey: s.config.anthropicApiKey,
+  });
+  const executionMode: S.BenchmarkResolvedExecutionMode = suite.executionMode;
+  for (const outcome of suite.tasks) {
+    rerunMap.set(outcome.taskId, {
+      taskId: outcome.taskId,
+      title: outcome.title,
+      query: outcome.query,
+      task: outcome.task,
+      reusedFromParent: false,
+      evaluatedRevision: revision,
+      arms: outcome.arms,
+    });
+  }
+
+  const after = await s.readFreshKbRevision(kb.id);
+  if (
+    after.versionTag !== before.versionTag ||
+    after.headSha !== before.headSha
+  ) {
+    throw conflict("评测过程中知识库已更新，请重新运行以使用同一版本");
+  }
+  const evaluatedRevisionSha = after.headSha;
 
   const mergedTasks: S.BenchmarkTaskResult[] = parent.tasks.map((pt) => {
     const fresh = rerunMap.get(pt.taskId);
     if (fresh) return fresh;
-    return {
+    return u.clean({
       taskId: pt.taskId,
       title: pt.title,
       query: pt.query,
       task: pt.task,
       reusedFromParent: true,
+      evaluatedRevision: pt.evaluatedRevision ?? parent.revision,
       arms: arms
         .map((arm) => pt.arms.find((a) => a.arm === arm))
         .filter((a): a is S.BenchmarkArmResult => a !== undefined),
-    };
+    });
   });
 
   const parentSummaryByArm = new Map(
@@ -1266,11 +1482,15 @@ export async function rerunBenchmarkImpl(
       sutVersion,
       evaluatorVersion,
       parentRunId: parent.id,
+      suiteId: parent.suiteId ?? null,
+      suiteBacked: Boolean(parent.suiteBacked || parent.suiteId) || undefined,
+      evaluatedRevisionSha,
       revision,
       createdAt: new Date().toISOString(),
       totalTasks: mergedTasks.length,
       rerunTaskCount: tasksToRun.length,
       latencyMs: round2(performance.now() - t0),
+      maxTokens,
       executionMode,
       arms,
       armSummaries,
@@ -1339,6 +1559,9 @@ export async function getBenchmarkImpl(
     throw notFound(
       `Benchmark run "${runId}" not found in knowledge base "${kbId}".`,
     );
+  }
+  if (run.suiteId || run.suiteBacked) {
+    await s.requireKbPermission(auth, kbId, "page:write");
   }
   return S.BenchmarkRunSchema.parse(run);
 }

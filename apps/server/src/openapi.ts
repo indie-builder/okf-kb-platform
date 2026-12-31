@@ -10,6 +10,12 @@ import {
   ReadScenarioEvidenceSchema,
   ScenarioEvidenceResultSchema,
   ScenarioListSchema,
+  EvalSuiteSchema,
+  EvalSuiteListResponseSchema,
+  GenerateEvalSuiteInputSchema,
+  GenerateEvalSuiteResponseSchema,
+  RunEvalSuiteInputSchema,
+  EvalSuiteRunResponseSchema,
 } from "@okf-kb/shared";
 type Schema = Record<string, unknown>;
 type Param = {
@@ -154,6 +160,10 @@ const SCHEMAS: Record<string, Schema> = {
   ScenarioEvidence: z.toJSONSchema(ScenarioEvidenceResultSchema),
   ScenarioEvaluation: z.toJSONSchema(EvaluationRunSchema),
   ScenarioHistory: z.toJSONSchema(EvaluationHistorySchema),
+  EvalSuite: z.toJSONSchema(EvalSuiteSchema),
+  EvalSuiteList: z.toJSONSchema(EvalSuiteListResponseSchema),
+  GenerateEvalSuiteResponse: z.toJSONSchema(GenerateEvalSuiteResponseSchema),
+  EvalSuiteRunResponse: z.toJSONSchema(EvalSuiteRunResponseSchema),
   ErrorCode: enm(
     "bad_request validation_error unauthorized forbidden not_found conflict payload_too_large unprocessable_entity rate_limited bad_gateway service_unavailable gateway_timeout internal_error",
   ),
@@ -357,6 +367,33 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     qp("page", PAGE_1),
     qp("pageSize", PAGE_SIZE_20),
   ],
+  "POST /api/v1/kbs/{kbId}/eval-suites/generate": {
+    body: {
+      required: false,
+      content: {
+        "application/json": {
+          schema: z.toJSONSchema(GenerateEvalSuiteInputSchema, { io: "input" }),
+        },
+      },
+    },
+  },
+  "GET /api/v1/kbs/{kbId}/eval-suites": [
+    qp("page", PAGE_1),
+    qp("pageSize", PAGE_SIZE_20),
+    qp("q"),
+    qp("sortBy", enm("createdAt name")),
+    qp("sortOrder", enm("asc desc")),
+  ],
+  "POST /api/v1/kbs/{kbId}/eval-suites/{suiteId}/run": {
+    body: {
+      required: false,
+      content: {
+        "application/json": {
+          schema: z.toJSONSchema(RunEvalSuiteInputSchema, { io: "input" }),
+        },
+      },
+    },
+  },
   "GET /api/v1/kbs/{kbId}/graph": [qp("view", enm("links"))],
   "GET /api/v1/kbs/{kbId}/claims": [qp("view", enm("issues"))],
   "GET /api/v1/kbs/{kbId}/pages/content": [qp("path", STR, true)],
@@ -590,6 +627,11 @@ POST /api/v1/kbs/{kbId}/scenarios/evidence | Read untrusted source text for an e
 POST /api/v1/kbs/{kbId}/scenarios/evaluate | Run cases or replay a saved suite. Save and replay require page write permission | 200:#ScenarioEvaluation:Results and measured outcomes | 400,403,404,409
 GET /api/v1/kbs/{kbId}/scenarios/evaluations | List saved evaluations for maintainers | 200:#ScenarioHistory:Saved run summaries | 403,404
 GET /api/v1/kbs/{kbId}/scenarios/evaluations/{runId} | Read a saved evaluation and individual tasks | 200:#ScenarioEvaluation:Saved run | 403,404
+POST /api/v1/kbs/{kbId}/eval-suites/generate | Generate a standardized leakage-checked evaluation suite from ready business scenarios (kb:read + page:write) | 200:#GenerateEvalSuiteResponse:Generated evaluation suite and optional immediate run | 400,403,404,409
+GET /api/v1/kbs/{kbId}/eval-suites | List saved evaluation suite summaries without ground truth (kb:read) | 200:#EvalSuiteList:Paginated evaluation suite summaries | 403,404
+GET /api/v1/kbs/{kbId}/eval-suites/{suiteId} | Read a full saved evaluation suite including routing cases and benchmark tasks (kb:read + page:write) | 200:#EvalSuite:Full evaluation suite | 403,404
+DELETE /api/v1/kbs/{kbId}/eval-suites/{suiteId} | Delete an unreferenced saved evaluation suite (page:write; 409 if bound to an external sync connection) | Evaluation suite deleted | 403,404,409
+POST /api/v1/kbs/{kbId}/eval-suites/{suiteId}/run | Run a saved evaluation suite against the current KB revision with leakage and drift guards (kb:read + page:write) | 200:#EvalSuiteRunResponse:Evaluation suite run results | 400,403,404,409
 GET /api/v1/kbs/{kbId}/pages | List OKF concept pages | Page summaries
 GET /api/v1/kbs/{kbId}/pages/content | Read OKF page markdown, claims, and validation | Page content
 PUT /api/v1/kbs/{kbId}/pages/content | Upsert OKF page with repair, Git commit, index sync, and H2 re-index | Saved page

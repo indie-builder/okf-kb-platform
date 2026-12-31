@@ -13,6 +13,7 @@ import {
 import { compileCommand as compile } from "./commands/compile.js";
 import { contextCommand as context } from "./commands/context.js";
 import { scenarioCommand } from "./commands/scenario.js";
+import { evalCommand } from "./commands/eval.js";
 import { evaluateScenarioCommand } from "./commands/eval-scenarios.js";
 import { doctorCommand as doctor } from "./commands/doctor.js";
 import { factSweepCommand as factSweep } from "./commands/fact-sweep.js";
@@ -58,6 +59,7 @@ Commands:
   search     <query> [--local <dir>] [--kb <kbId>] [--trust all|current|reviewed] [--path <hint>] [--limit <n>] [--mode graph|bm25|exact] [--expand-hops 0|1] [--include-raw] [--json]
   read       <page> [--section <anchor>] [--kb <kbId>] [--provenance] [--json]
   scenario  domains | domain | list | show | compile | save | evidence
+  eval       generate | suites | suite <id> | delete <id> | run <id> | history | show <runId> | trace <runId> | rerun <runId>
   eval-scenarios <tasks.json> [--save <name>] [--kb <kbId> | --local <dir>] [--fail-on-miss] | --list | --show <id> | --replay <id>
   context    [query] [--scenarios | --scenario <path>] [--local <dir>] [--kb <kbId>] [--trust all|current|reviewed] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]
   ask        [<question>] [--stdin] [--kb <kbId>] [--max-turns <n>] [--no-stream]
@@ -92,6 +94,7 @@ const CMDS: Record<string, (argv: readonly string[]) => Promise<void>> = {
   read,
   context,
   scenario: scenarioCommand,
+  eval: evalCommand,
   "eval-scenarios": evaluateScenarioCommand,
   ask,
   pull,

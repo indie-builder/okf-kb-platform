@@ -214,6 +214,7 @@ export interface StoredSyncConnection {
   syncSchedule: string | null;
   autoCompile: boolean;
   autoGenerateScenarios?: boolean;
+  autoEvalSuiteId?: string | null;
   syncDeletions: boolean;
   pendingResync?: boolean;
   pendingResyncSeq?: number;
@@ -253,6 +254,7 @@ export type ExternalSyncConnectionPatch = Partial<
     | "syncSchedule"
     | "autoCompile"
     | "autoGenerateScenarios"
+    | "autoEvalSuiteId"
     | "syncDeletions"
     | "encryptedConfig"
     | "lastSyncCursor"
@@ -264,6 +266,13 @@ export type ExternalSyncConnectionPatch = Partial<
 export interface ExternalSyncConnectionAtomicUpdate {
   patch: ExternalSyncConnectionPatch;
   clearNeedsCompile?: boolean;
+}
+
+export interface CompileJobOptions {
+  autoGenerateScenarios?: boolean;
+  provisioningOperationId?: string;
+  autoEvalSuiteId?: string | null;
+  [key: string]: unknown;
 }
 
 export interface StoredKbProposalRecord {
@@ -549,7 +558,7 @@ export interface DatabaseStore {
   upsertCompileJob(job: S.CompileJob): Promise<S.CompileJob>;
   createCompileJobWithOptions(
     job: S.CompileJob,
-    options: Record<string, unknown>,
+    options: CompileJobOptions,
     provisioningLink?: {
       opId: string;
       now: string;
@@ -566,9 +575,9 @@ export interface DatabaseStore {
   ): Promise<S.ProvisioningOperation | null>;
   saveCompileJobOptions(
     jobId: string,
-    options: Record<string, unknown>,
+    options: CompileJobOptions,
   ): Promise<void>;
-  getCompileJobOptions(jobId: string): Promise<Record<string, unknown>>;
+  getCompileJobOptions(jobId: string): Promise<CompileJobOptions>;
   claimNextPendingCompileJob(): Promise<S.CompileJob | null>;
   recoverStaleRunningJobs(
     staleBeforeIso: string,
@@ -885,6 +894,27 @@ export interface DatabaseStore {
     limit?: number,
     offset?: number,
   ): Promise<{ items: S.BenchmarkRunSummary[]; total: number }>;
+  saveEvalSuiteRunsAtomic(input: {
+    routingRun?: S.EvaluationRun;
+    benchmarkRun?: S.BenchmarkRun;
+  }): Promise<{
+    routingRun?: S.EvaluationRun;
+    benchmarkRun?: S.BenchmarkRun;
+  }>;
+
+  createEvalSuite(suite: S.EvalSuite): Promise<S.EvalSuite>;
+  listEvalSuites(
+    kbId: string,
+    options: SqlPaginationOptions,
+  ): Promise<{ items: S.EvalSuiteSummary[]; total: number }>;
+  getEvalSuite(kbId: string, suiteId: string): Promise<S.EvalSuite | null>;
+  deleteEvalSuiteIfUnreferenced(
+    kbId: string,
+    suiteId: string,
+  ): Promise<{
+    status: "deleted" | "not_found" | "referenced";
+    connectionIds?: string[];
+  }>;
   createKnowledgeRequest(
     request: S.KnowledgeRequest,
     requester: string,

@@ -14,6 +14,7 @@ import { badRequest, errorMessage } from "../errors.js";
 import type { KbService } from "../kb-service.js";
 import { readSourceDocumentWithRetry } from "../storage-manager.js";
 import {
+  type AutoScenarioGenerationResult,
   autoGenerateScenariosForKb,
   resolveAutoScenarioOutcome,
 } from "./auto-scenario-ops.js";
@@ -400,6 +401,11 @@ export async function executeCompileJobInner(
   const autoGenerateScenarios = Boolean(
     params.autoGenerateScenarios ?? storedOpts.autoGenerateScenarios,
   );
+  const autoEvalSuiteId =
+    typeof storedOpts.autoEvalSuiteId === "string" &&
+    storedOpts.autoEvalSuiteId.trim()
+      ? storedOpts.autoEvalSuiteId.trim()
+      : null;
   let resolvedOpId =
     params.provisioningOperationId ??
     (typeof storedOpts.provisioningOperationId === "string"
@@ -520,6 +526,7 @@ export async function executeCompileJobInner(
     const persistedOpts: Record<string, unknown> = {
       ...storedOpts,
       ...params,
+      ...(autoEvalSuiteId ? { autoEvalSuiteId } : {}),
     };
     let resumed: u.CompileCheckpoint | null = null;
     if (params.resumeJobId) {
@@ -769,9 +776,8 @@ export async function executeCompileJobInner(
     const opId = await resolveOpId();
     const compileDoneAt = new Date().toISOString();
     const compileDetail = `${res.completedCount} page(s), ${fin.sectionCount} section(s)`;
-    let terminalOpMutator:
-      | ((op: S.ProvisioningOperation) => S.ProvisioningOperation | null)
-      | undefined;
+    let scenarioRes: AutoScenarioGenerationResult | null = null;
+    let scenDoneAt: string | null = null;
     if (autoGenerateScenarios) {
       scenarioStartAt = compileDoneAt;
       scenarioCompileDetail = compileDetail;
@@ -812,81 +818,224 @@ export async function executeCompileJobInner(
         );
       }
       scenarioStageStarted = true;
-      const scenarioRes = await autoGenerateScenariosForKb(
+      scenarioRes = await autoGenerateScenariosForKb(
         s,
         workspaceSystemPrincipal(kb.workspaceId, "okf-kb/auto-provision"),
         kb,
         fin.revisionSha ?? "HEAD",
       );
-      const scenDoneAt = new Date().toISOString();
-      if (opId) {
-        terminalOpMutator = (op) => {
-          const outcome = resolveAutoScenarioOutcome(
+      scenDoneAt = new Date().toISOString();
+    }
+    const finalHeadSha = (await st.getHeadSha())?.trim() ?? "";
+    if (finalHeadSha) s.storageManager.setHeadSha(kb.id, finalHeadSha);
+    let evalStage: S.ProvisionStage | undefined;
+    let evalEvaluationRunId: string | null = null;
+    let evalBenchmarkRunId: string | null = null;
+    if (autoEvalSuiteId) {
+      const scenarioWriteFailures = scenarioRes
+        ? Math.max(
+            scenarioRes.failedWriteCount,
+            scenarioRes.writeFailures.length,
+          )
+        : 0;
+      const scenarioOutcome = scenarioRes
+        ? resolveAutoScenarioOutcome(
             scenarioRes,
-            op.stages.scenarios.startedAt ?? compileDoneAt,
-            scenDoneAt,
-          );
+            scenarioStartAt ?? compileDoneAt,
+            scenDoneAt ?? new Date().toISOString(),
+          )
+        : null;
+      const scenarioFailed =
+        autoGenerateScenarios &&
+        (!scenarioRes ||
+          scenarioWriteFailures > 0 ||
+          scenarioOutcome?.status === "failed" ||
+          scenarioOutcome?.status === "partial");
+      const skipReason =
+        res.completedCount <= 0
+          ? "Skipped auto-eval because no pages were compiled"
+          : res.failedCount > 0
+            ? `Skipped auto-eval because ${res.failedCount} page(s) failed during compilation`
+            : scenarioFailed
+              ? "Skipped auto-eval because scenario generation failed or had write failures"
+              : autoGenerateScenarios &&
+                  scenarioRes?.skippedReason === "no_compiled_pages"
+                ? "Skipped auto-eval because scenario generation was skipped (no_compiled_pages)"
+                : finalHeadSha === ""
+                  ? "Skipped auto-eval because final revision SHA was unavailable"
+                  : null;
+      if (skipReason) {
+        evalStage = {
+          status: "skipped",
+          startedAt: null,
+          finishedAt: new Date().toISOString(),
+          detail: skipReason,
+          error: null,
+        };
+      } else {
+        const evalStartedAt = new Date().toISOString();
+        await saveJob({
+          progress: 98,
+          currentStep: "evaluating",
+          message: "Running post-sync auto-evaluation",
+        }).catch(() => undefined);
+        if (opId) {
+          await db
+            .updateProvisioningOperationAtomic(kb.workspaceId, opId, (op) => ({
+              ...op,
+              compileJobId: op.compileJobId ?? job.id,
+              evaluatedRevisionSha: finalHeadSha,
+              stages: {
+                ...op.stages,
+                compile:
+                  op.stages.compile.status === "completed"
+                    ? op.stages.compile
+                    : {
+                        status: "completed",
+                        startedAt:
+                          op.stages.compile.startedAt ??
+                          job.startedAt ??
+                          compileDoneAt,
+                        finishedAt: compileDoneAt,
+                        detail: compileDetail,
+                        error: null,
+                      },
+                scenarios: scenarioRes
+                  ? resolveAutoScenarioOutcome(
+                      scenarioRes,
+                      op.stages.scenarios.startedAt ?? compileDoneAt,
+                      scenDoneAt ?? evalStartedAt,
+                    ).stage
+                  : {
+                      status: "skipped",
+                      startedAt: null,
+                      finishedAt: compileDoneAt,
+                      detail: "autoGenerateScenarios disabled",
+                      error: null,
+                    },
+                eval: {
+                  status: "running",
+                  startedAt: evalStartedAt,
+                  finishedAt: null,
+                  detail: null,
+                  error: null,
+                },
+              },
+              updatedAt: evalStartedAt,
+            }))
+            .catch(() => undefined);
+        }
+        try {
+          const evalRes = await s.runPostSyncAutoEval(kb.id, autoEvalSuiteId, {
+            expectedHeadSha: finalHeadSha,
+          });
+          const evalFinishedAt = new Date().toISOString();
+          evalEvaluationRunId = evalRes.evaluationRunId ?? null;
+          evalBenchmarkRunId = evalRes.benchmarkRunId ?? null;
+          const detail =
+            evalRes.status === "failed"
+              ? redactUrlSecrets(evalRes.detail)
+              : evalRes.detail;
+          evalStage = {
+            status: evalRes.status,
+            startedAt: evalStartedAt,
+            finishedAt: evalFinishedAt,
+            detail,
+            error: evalRes.status === "failed" ? detail : null,
+          };
+        } catch (evalErr) {
+          const evalFinishedAt = new Date().toISOString();
+          const evalMsg = redactUrlSecrets(errorMessage(evalErr));
+          s._warn("post_sync_auto_eval_failed", {
+            kbId: kb.id,
+            jobId: job.id,
+            suiteId: autoEvalSuiteId,
+            error: evalMsg,
+          });
+          evalStage = {
+            status: "failed",
+            startedAt: evalStartedAt,
+            finishedAt: evalFinishedAt,
+            detail: evalMsg,
+            error: evalMsg,
+          };
+        }
+      }
+    }
+    const opDoneAt = evalStage?.finishedAt ?? scenDoneAt ?? compileDoneAt;
+    const evaluatedRevisionSha =
+      finalHeadSha || scenarioRes?.revisionSha || fin.revisionSha || null;
+    const terminalOpMutator:
+      | ((op: S.ProvisioningOperation) => S.ProvisioningOperation | null)
+      | undefined = opId
+      ? (op) => {
+          const compileStage: S.ProvisionStage =
+            op.stages.compile.status === "completed"
+              ? op.stages.compile
+              : {
+                  status: "completed",
+                  startedAt:
+                    op.stages.compile.startedAt ??
+                    job.startedAt ??
+                    compileDoneAt,
+                  finishedAt: compileDoneAt,
+                  detail: compileDetail,
+                  error: null,
+                };
+          if (scenarioRes) {
+            const outcome = resolveAutoScenarioOutcome(
+              scenarioRes,
+              op.stages.scenarios.startedAt ?? compileDoneAt,
+              scenDoneAt ?? opDoneAt,
+            );
+            return {
+              ...op,
+              compileJobId: op.compileJobId ?? job.id,
+              status: outcome.status,
+              evaluatedRevisionSha:
+                evaluatedRevisionSha ?? op.evaluatedRevisionSha ?? null,
+              evalEvaluationRunId,
+              evalBenchmarkRunId,
+              generatedDomainCount: scenarioRes.generatedDomainCount,
+              generatedScenarioCount: scenarioRes.generatedScenarioCount,
+              proposalCount: scenarioRes.proposalCount,
+              stages: {
+                ...op.stages,
+                compile: compileStage,
+                scenarios: outcome.stage,
+                ...(evalStage ? { eval: evalStage } : {}),
+              },
+              errorMessage: outcome.errorMessage,
+              updatedAt: opDoneAt,
+              finishedAt: opDoneAt,
+            };
+          }
           return {
             ...op,
             compileJobId: op.compileJobId ?? job.id,
-            status: outcome.status,
+            status: "completed",
             evaluatedRevisionSha:
-              scenarioRes.revisionSha || fin.revisionSha || null,
-            generatedDomainCount: scenarioRes.generatedDomainCount,
-            generatedScenarioCount: scenarioRes.generatedScenarioCount,
-            proposalCount: scenarioRes.proposalCount,
+              evaluatedRevisionSha ?? op.evaluatedRevisionSha ?? null,
+            evalEvaluationRunId,
+            evalBenchmarkRunId,
             stages: {
               ...op.stages,
-              compile:
-                op.stages.compile.status === "completed"
-                  ? op.stages.compile
-                  : {
-                      status: "completed",
-                      startedAt:
-                        op.stages.compile.startedAt ??
-                        job.startedAt ??
-                        compileDoneAt,
-                      finishedAt: compileDoneAt,
-                      detail: compileDetail,
-                      error: null,
-                    },
-              scenarios: outcome.stage,
+              compile: compileStage,
+              scenarios: {
+                status: "skipped",
+                startedAt: null,
+                finishedAt: compileDoneAt,
+                detail: "autoGenerateScenarios disabled",
+                error: null,
+              },
+              ...(evalStage ? { eval: evalStage } : {}),
             },
-            errorMessage: outcome.errorMessage,
-            updatedAt: scenDoneAt,
-            finishedAt: scenDoneAt,
+            errorMessage: null,
+            updatedAt: opDoneAt,
+            finishedAt: opDoneAt,
           };
-        };
-      }
-    } else if (opId) {
-      terminalOpMutator = (op) => ({
-        ...op,
-        compileJobId: op.compileJobId ?? job.id,
-        status: "completed",
-        evaluatedRevisionSha: fin.revisionSha ?? null,
-        stages: {
-          ...op.stages,
-          compile: {
-            status: "completed",
-            startedAt:
-              op.stages.compile.startedAt ?? job.startedAt ?? compileDoneAt,
-            finishedAt: compileDoneAt,
-            detail: compileDetail,
-            error: null,
-          },
-          scenarios: {
-            status: "skipped",
-            startedAt: null,
-            finishedAt: compileDoneAt,
-            detail: "autoGenerateScenarios disabled",
-            error: null,
-          },
-        },
-        errorMessage: null,
-        updatedAt: compileDoneAt,
-        finishedAt: compileDoneAt,
-      });
-    }
+        }
+      : undefined;
     const warn = fin.lintWarnings.length
       ? ` (${fin.lintWarnings.length} lint warning(s))`
       : "";
@@ -989,6 +1138,17 @@ export async function executeCompileJobInner(
                 detail: null,
                 error: failMsg,
               },
+              ...(autoEvalSuiteId || op.stages.eval
+                ? {
+                    eval: {
+                      status: "skipped" as const,
+                      startedAt: null,
+                      finishedAt: failAt,
+                      detail: "Skipped due to scenario generation failure",
+                      error: null,
+                    },
+                  }
+                : {}),
             },
             errorMessage: failMsg,
             updatedAt: failAt,
@@ -1015,6 +1175,17 @@ export async function executeCompileJobInner(
                 detail: "Skipped due to compile failure",
                 error: null,
               },
+              ...(autoEvalSuiteId || op.stages.eval
+                ? {
+                    eval: {
+                      status: "skipped" as const,
+                      startedAt: null,
+                      finishedAt: failAt,
+                      detail: "Skipped due to compile failure",
+                      error: null,
+                    },
+                  }
+                : {}),
             },
             errorMessage: failMsg,
             updatedAt: failAt,

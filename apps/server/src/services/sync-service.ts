@@ -215,8 +215,16 @@ export class SyncService {
   private perm = (
     a: AuthActor,
     kbId: string,
-    p: "sync:read" | "sync:manage" | "compile:run" | "page:write",
+    p: "sync:read" | "sync:manage" | "compile:run" | "page:write" | "kb:read",
   ) => this.d.kbService.requireKbPermission(a, kbId, p);
+  private async validateAutoEvalSuite(kbId: string, suiteId: string) {
+    const suite = await this.d.db.getEvalSuite(kbId, suiteId);
+    if (!suite) {
+      throw badRequest(
+        `Eval suite "${suiteId}" not found in knowledge base "${kbId}".`,
+      );
+    }
+  }
   private staleBeforeIso = () =>
     new Date(
       Date.now() - (this.d.config.compileJobStaleSec || 900) * 1000,
@@ -355,6 +363,7 @@ export class SyncService {
       needsReconcile: _nr,
       ...rest
     } = rec;
+    const autoEvalSuiteId = rec.autoEvalSuiteId ?? null;
     try {
       const dec = this.dec(encryptedConfig);
       const hasSecret =
@@ -369,10 +378,11 @@ export class SyncService {
             hasAppSecret: typeof dec.appSecret === "string",
             hasWebhookSecret: hasSecret,
           };
-      return { ...rest, configSummary };
+      return { ...rest, autoEvalSuiteId, configSummary };
     } catch {
       return {
         ...rest,
+        autoEvalSuiteId,
         configSummary: { hasToken: false, hasAppSecret: false },
       };
     }
@@ -425,10 +435,21 @@ export class SyncService {
     const res = await this.perm(a, kbId, "sync:manage");
     const autoCompile = inp.autoCompile ?? true;
     const autoGenerateScenarios = Boolean(inp.autoGenerateScenarios);
+    const autoEvalSuiteId =
+      inp.autoEvalSuiteId === undefined || inp.autoEvalSuiteId === null
+        ? null
+        : inp.autoEvalSuiteId.trim();
     if (autoCompile) await this.perm(a, kbId, "compile:run");
     if (autoGenerateScenarios) await this.perm(a, kbId, "page:write");
+    if (inp.autoEvalSuiteId !== undefined) {
+      await this.perm(a, kbId, "page:write");
+      await this.perm(a, kbId, "kb:read");
+    }
     const plugin = this.reqPlugin(inp.type);
     validateSyncSchedule(inp.syncSchedule);
+    if (autoEvalSuiteId !== null) {
+      await this.validateAutoEvalSuite(res.kb.id, autoEvalSuiteId);
+    }
     const now = nowIso();
     const rec: StoredSyncConnection = {
       id: uid("sync"),
@@ -442,6 +463,7 @@ export class SyncService {
       syncSchedule: inp.syncSchedule ?? null,
       autoCompile,
       autoGenerateScenarios,
+      autoEvalSuiteId,
       syncDeletions: inp.syncDeletions ?? false,
       encryptedConfig: this.enc(this.valCfg(plugin, inp.config)),
       lastSyncAt: null,
@@ -471,7 +493,27 @@ export class SyncService {
     inp: S.UpdateSyncConnectionInput,
   ) {
     const res = await this.perm(a, kbId, "sync:manage");
+    const requestedAutoEvalSuiteId =
+      inp.autoEvalSuiteId === undefined
+        ? undefined
+        : inp.autoEvalSuiteId === null
+          ? null
+          : inp.autoEvalSuiteId.trim();
+    if (requestedAutoEvalSuiteId !== undefined) {
+      if (!res.permissions.has("page:write")) {
+        throw forbidden('Action requires permission "page:write".');
+      }
+      if (!res.permissions.has("kb:read")) {
+        throw forbidden('Action requires permission "kb:read".');
+      }
+    }
     if (inp.syncSchedule !== undefined) validateSyncSchedule(inp.syncSchedule);
+    if (
+      requestedAutoEvalSuiteId !== undefined &&
+      requestedAutoEvalSuiteId !== null
+    ) {
+      await this.validateAutoEvalSuite(res.kb.id, requestedAutoEvalSuiteId);
+    }
     const isBehaviorChange = Object.keys(pickDef(inp)).some(
       (k) => k !== "name" && !(k === "status" && inp.status === "paused"),
     );
@@ -482,6 +524,10 @@ export class SyncService {
         const effectiveAutoCompile = inp.autoCompile ?? ex.autoCompile;
         const effectiveAutoGenerateScenarios =
           inp.autoGenerateScenarios ?? Boolean(ex.autoGenerateScenarios);
+        const effectiveAutoEvalSuiteId =
+          requestedAutoEvalSuiteId === undefined
+            ? (ex.autoEvalSuiteId ?? null)
+            : requestedAutoEvalSuiteId;
         if (isBehaviorChange) {
           if (effectiveAutoCompile && !res.permissions.has("compile:run")) {
             throw forbidden('Action requires permission "compile:run".');
@@ -492,11 +538,22 @@ export class SyncService {
           ) {
             throw forbidden('Action requires permission "page:write".');
           }
+          if (effectiveAutoEvalSuiteId !== null) {
+            if (!res.permissions.has("page:write")) {
+              throw forbidden('Action requires permission "page:write".');
+            }
+            if (!res.permissions.has("kb:read")) {
+              throw forbidden('Action requires permission "kb:read".');
+            }
+          }
         }
         const plugin = this.reqPlugin(ex.type);
         const { config, ...fields } = inp;
         const patch: ExternalSyncConnectionPatch = {
           ...pickDef(fields),
+          ...(requestedAutoEvalSuiteId !== undefined
+            ? { autoEvalSuiteId: requestedAutoEvalSuiteId }
+            : {}),
           updatedAt: nowIso(),
         };
         if (config !== undefined) {
@@ -642,6 +699,13 @@ export class SyncService {
     validateSyncSchedule(input.syncSchedule);
     const autoCompile = input.autoCompile ?? true;
     const autoGenerateScenarios = input.autoGenerateScenarios ?? true;
+    const hasAutoEvalInput = input.autoEvalSuiteId !== undefined;
+    const requestedAutoEvalSuiteId =
+      input.autoEvalSuiteId === undefined
+        ? undefined
+        : input.autoEvalSuiteId === null
+          ? null
+          : input.autoEvalSuiteId.trim();
     const wsRes = await this.d.kbService.requireWorkspacePermission(
       actor,
       wsId,
@@ -659,6 +723,14 @@ export class SyncService {
         wsId,
         "page:write",
       );
+    if (hasAutoEvalInput) {
+      await this.d.kbService.requireWorkspacePermission(
+        actor,
+        wsId,
+        "page:write",
+      );
+      await this.d.kbService.requireWorkspacePermission(actor, wsId, "kb:read");
+    }
     const rawIdentity = resolveConnectorSourceIdentityFromRaw(
       plugin,
       input.config,
@@ -671,7 +743,10 @@ export class SyncService {
     }
     const principal = toP(actor);
     const traceId = principal.traceId ?? getRequestContext()?.traceId ?? null;
-    const checkKbPerms = async (targetKbId: string) => {
+    const checkKbPerms = async (
+      targetKbId: string,
+      requireAutoEvalPerms: boolean,
+    ) => {
       const r = await this.d.kbService.requireKbPermission(
         actor,
         targetKbId,
@@ -689,6 +764,18 @@ export class SyncService {
           targetKbId,
           "page:write",
         );
+      if (requireAutoEvalPerms) {
+        await this.d.kbService.requireKbPermission(
+          actor,
+          targetKbId,
+          "page:write",
+        );
+        await this.d.kbService.requireKbPermission(
+          actor,
+          targetKbId,
+          "kb:read",
+        );
+      }
       return r;
     };
     const preExisting =
@@ -734,7 +821,19 @@ export class SyncService {
                 "External source is already bound to another knowledge base in this workspace.",
               );
             }
-            const kbPerm = await checkKbPerms(existingConn.kbId);
+            const kbPerm = await checkKbPerms(
+              existingConn.kbId,
+              hasAutoEvalInput || Boolean(existingConn.autoEvalSuiteId),
+            );
+            if (
+              requestedAutoEvalSuiteId !== undefined &&
+              requestedAutoEvalSuiteId !== null
+            ) {
+              await this.validateAutoEvalSuite(
+                kbPerm.kb.id,
+                requestedAutoEvalSuiteId,
+              );
+            }
             const activeOp = await this.d.db.findActiveProvisioningOperation(
               existingConn.id,
             );
@@ -751,6 +850,16 @@ export class SyncService {
                 existingConn.kbId,
                 existingConn.id,
                 (latest) => {
+                  if (!hasAutoEvalInput && latest.autoEvalSuiteId) {
+                    if (!kbPerm.permissions.has("page:write")) {
+                      throw forbidden(
+                        'Action requires permission "page:write".',
+                      );
+                    }
+                    if (!kbPerm.permissions.has("kb:read")) {
+                      throw forbidden('Action requires permission "kb:read".');
+                    }
+                  }
                   const previous = this.dec(latest.encryptedConfig);
                   const mergedCfg = this.mergePreservedConfig(
                     plugin,
@@ -785,6 +894,9 @@ export class SyncService {
                       : {}),
                     autoCompile,
                     autoGenerateScenarios,
+                    ...(requestedAutoEvalSuiteId !== undefined
+                      ? { autoEvalSuiteId: requestedAutoEvalSuiteId }
+                      : {}),
                     ...(input.syncDeletions !== undefined
                       ? { syncDeletions: input.syncDeletions }
                       : {}),
@@ -834,6 +946,7 @@ export class SyncService {
               syncSchedule: input.syncSchedule ?? null,
               autoCompile,
               autoGenerateScenarios,
+              autoEvalSuiteId: requestedAutoEvalSuiteId ?? null,
               syncDeletions: input.syncDeletions ?? false,
               pendingResync: false,
               encryptedConfig: this.enc(validatedCfg),
@@ -846,10 +959,19 @@ export class SyncService {
               updatedAt: now,
             });
             if (input.kbId) {
-              const kbPerm = await checkKbPerms(input.kbId);
+              const kbPerm = await checkKbPerms(input.kbId, hasAutoEvalInput);
               if (kbPerm.kb.workspaceId !== wsId) {
                 throw badRequest(
                   `Knowledge base "${input.kbId}" does not belong to workspace "${wsId}".`,
+                );
+              }
+              if (
+                requestedAutoEvalSuiteId !== undefined &&
+                requestedAutoEvalSuiteId !== null
+              ) {
+                await this.validateAutoEvalSuite(
+                  kbPerm.kb.id,
+                  requestedAutoEvalSuiteId,
                 );
               }
               kb = kbPerm.kb;
@@ -871,6 +993,14 @@ export class SyncService {
               if (principal.allowedKbIds != null || opts.denyNewKb) {
                 throw forbidden(
                   "KB-scoped credentials cannot auto-provision a new knowledge base.",
+                );
+              }
+              if (
+                requestedAutoEvalSuiteId !== undefined &&
+                requestedAutoEvalSuiteId !== null
+              ) {
+                throw badRequest(
+                  `Eval suite "${requestedAutoEvalSuiteId}" cannot be configured when provisioning a new knowledge base; create the knowledge base and eval suite first.`,
                 );
               }
               kb = prepared.kb;
@@ -911,6 +1041,8 @@ export class SyncService {
             syncRunId: null,
             compileJobId: null,
             evaluatedRevisionSha: null,
+            evalEvaluationRunId: null,
+            evalBenchmarkRunId: null,
             generatedDomainCount: 0,
             generatedScenarioCount: 0,
             proposalCount: 0,
@@ -918,6 +1050,7 @@ export class SyncService {
               sync: runningStage(opNow),
               compile: pendingStage(),
               scenarios: pendingStage(),
+              ...(conn.autoEvalSuiteId ? { eval: pendingStage() } : {}),
             },
             errorMessage: null,
             traceId,
@@ -1057,6 +1190,21 @@ export class SyncService {
                     : current.stages.scenarios.status === "pending"
                       ? skippedStage(failAt, "Skipped due to failure")
                       : current.stages.scenarios,
+                ...(current.stages.eval
+                  ? {
+                      eval:
+                        current.stages.eval.status === "running"
+                          ? {
+                              ...current.stages.eval,
+                              status: "failed" as const,
+                              finishedAt: failAt,
+                              error: msg,
+                            }
+                          : current.stages.eval.status === "pending"
+                            ? skippedStage(failAt, "Skipped due to failure")
+                            : current.stages.eval,
+                    }
+                  : {}),
               },
               errorMessage: msg,
               updatedAt: failAt,
@@ -1450,6 +1598,10 @@ export class SyncService {
       if (initialRec.autoCompile) await this.perm(a, kbId, "compile:run");
       if (initialRec.autoGenerateScenarios)
         await this.perm(a, kbId, "page:write");
+      if (initialRec.autoEvalSuiteId) {
+        await this.perm(a, kbId, "page:write");
+        await this.perm(a, kbId, "kb:read");
+      }
     }
     this.reqPlugin(initialRec.type);
     const handleActiveConflict = async (operationId?: string) => {
@@ -1549,6 +1701,10 @@ export class SyncService {
     if (trigger === "manual" || p.kind !== "system") {
       if (rec.autoCompile) await this.perm(a, kbId, "compile:run");
       if (rec.autoGenerateScenarios) await this.perm(a, kbId, "page:write");
+      if (rec.autoEvalSuiteId) {
+        await this.perm(a, kbId, "page:write");
+        await this.perm(a, kbId, "kb:read");
+      }
     }
     const expectedEncryptedConfig = rec.encryptedConfig;
     const claimedPendingSeq = rec.pendingResync
@@ -1616,7 +1772,12 @@ export class SyncService {
           },
         );
       }
-      if (!provOpId && (rec.autoCompile || rec.autoGenerateScenarios)) {
+      if (
+        !provOpId &&
+        (rec.autoCompile ||
+          rec.autoGenerateScenarios ||
+          Boolean(rec.autoEvalSuiteId))
+      ) {
         const opNow = nowIso();
         const sourceIdentityKey =
           rec.sourceIdentityKey ??
@@ -1634,6 +1795,8 @@ export class SyncService {
           syncRunId: runLogId,
           compileJobId: null,
           evaluatedRevisionSha: null,
+          evalEvaluationRunId: null,
+          evalBenchmarkRunId: null,
           generatedDomainCount: 0,
           generatedScenarioCount: 0,
           proposalCount: 0,
@@ -1641,6 +1804,7 @@ export class SyncService {
             sync: runningStage(opNow),
             compile: pendingStage(),
             scenarios: pendingStage(),
+            ...(rec.autoEvalSuiteId ? { eval: pendingStage() } : {}),
           },
           errorMessage: null,
           traceId,
@@ -1893,6 +2057,14 @@ export class SyncService {
               },
               compile: skippedStage(truncAt, "Skipped due to truncated sync"),
               scenarios: skippedStage(truncAt, "Skipped due to truncated sync"),
+              ...(rec.autoEvalSuiteId || op.stages.eval
+                ? {
+                    eval: skippedStage(
+                      truncAt,
+                      "Skipped auto-eval because sync inventory was truncated",
+                    ),
+                  }
+                : {}),
             },
             errorMessage: null,
             updatedAt: truncAt,
@@ -1916,6 +2088,9 @@ export class SyncService {
                 detail: syncDetail,
                 error: null,
               },
+              ...(rec.autoEvalSuiteId
+                ? { eval: op.stages.eval ?? pendingStage() }
+                : {}),
             },
             updatedAt: syncDoneAt,
           }));
@@ -1926,6 +2101,10 @@ export class SyncService {
             ...(rec.autoGenerateScenarios
               ? { autoGenerateScenarios: true }
               : {}),
+            autoEvalSuiteId:
+              !fetchedTruncated && rec.autoEvalSuiteId
+                ? rec.autoEvalSuiteId
+                : null,
             ...(provOpId
               ? {
                   provisioningOperationId: provOpId,
@@ -2049,6 +2228,9 @@ export class SyncService {
                   }
                 : skippedStage(failAt, "Skipped due to sync failure"),
               scenarios: skippedStage(failAt, "Skipped due to failure"),
+              ...(rec.autoEvalSuiteId || op.stages.eval
+                ? { eval: skippedStage(failAt, "Skipped due to failure") }
+                : {}),
             },
             errorMessage: msg,
             updatedAt: failAt,
@@ -2079,6 +2261,14 @@ export class SyncService {
               },
               compile: skippedStage(syncDoneAt, skipReason),
               scenarios: runningStage(syncDoneAt),
+              ...(rec.autoEvalSuiteId || op.stages.eval
+                ? {
+                    eval: skippedStage(
+                      syncDoneAt,
+                      "Skipped auto-eval because no new revision was compiled",
+                    ),
+                  }
+                : {}),
             },
             updatedAt: syncDoneAt,
           }));
@@ -2154,6 +2344,14 @@ export class SyncService {
                 syncDoneAt,
                 "autoGenerateScenarios disabled",
               ),
+              ...(rec.autoEvalSuiteId || op.stages.eval
+                ? {
+                    eval: skippedStage(
+                      syncDoneAt,
+                      "Skipped auto-eval because no new revision was compiled",
+                    ),
+                  }
+                : {}),
             },
             errorMessage: null,
             updatedAt: syncDoneAt,

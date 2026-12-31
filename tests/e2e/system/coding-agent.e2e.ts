@@ -21,7 +21,7 @@ const PROD_SECRET = "e2e-coding-agent-strong-secret-0123456789abcdef";
 const WS = "/api/v1/workspaces/ws-default";
 const kb = (id: string, sub = "") => `/api/v1/kbs/${id}${sub}`;
 const ALL_TOOLS =
-  "kb_ask kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_compile_status kb_context kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_sync_provision kb_sync_provision_status kb_verify_page".split(
+  "kb_ask kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_compile_status kb_context kb_eval_generate kb_eval_run kb_eval_suites kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_sync_provision kb_sync_provision_status kb_verify_page".split(
     " ",
   );
 const ALL_TPLS =
@@ -693,11 +693,11 @@ describe(
 
     test("MCP toolset profiles (?profile=agent, ?profile=read, ?profile=full, and X-OKF-MCP-Profile header)", async () => {
       const agentTools =
-        "kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_context kb_impact_analysis kb_ledger_get kb_ledger_open kb_ledger_record kb_list_requests kb_list_scenarios kb_propose_page kb_read_batch kb_read_evidence kb_request_knowledge kb_scenario_audit kb_search kb_sync_provision_status".split(
+        "kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_context kb_eval_suites kb_impact_analysis kb_ledger_get kb_ledger_open kb_ledger_record kb_list_requests kb_list_scenarios kb_propose_page kb_read_batch kb_read_evidence kb_request_knowledge kb_scenario_audit kb_search kb_sync_provision_status".split(
           " ",
         );
       const readTools =
-        "kb_benchmark_runs kb_business_graph kb_context kb_impact_analysis kb_ledger_get kb_list_scenarios kb_read kb_read_batch kb_read_evidence kb_search kb_sync_provision_status".split(
+        "kb_benchmark_runs kb_business_graph kb_context kb_eval_suites kb_impact_analysis kb_ledger_get kb_list_scenarios kb_read kb_read_batch kb_read_evidence kb_search kb_sync_provision_status".split(
           " ",
         );
       for (const [qs, tools] of [
