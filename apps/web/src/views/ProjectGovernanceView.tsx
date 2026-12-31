@@ -111,6 +111,8 @@ const SCOPE_DESC: Record<T.ApiKeyScope, string> = {
   "audit:read": "查询工作区审计日志",
   "workspace:admin": "管理成员、邀请、API 密钥与工作区信息",
   "workspace:owner": "删除工作区或转让所有权",
+  "attestation:record": "记录计算凭证（仅限受信任执行器/管理员）",
+  "attestation:approve": "审批已鉴证计算定义（仅限管理员）",
 };
 const KEY_PRESETS = [
   {

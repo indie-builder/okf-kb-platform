@@ -13,11 +13,16 @@ const P = (
   "apikey:manage audit:read kb:delete workspace:delete workspace:transfer"
 ).split(" ") as Permission[];
 
+const ATTESTATION_PERMISSIONS: readonly Permission[] = [
+  "attestation:record",
+  "attestation:approve",
+];
+
 export const ROLE_PERMISSIONS: Record<RbacRole, ReadonlySet<Permission>> = {
   viewer: new Set(P.slice(0, 3)),
   editor: new Set(P.slice(0, 9)),
-  admin: new Set(P.slice(0, 14)),
-  owner: new Set(P),
+  admin: new Set([...P.slice(0, 14), ...ATTESTATION_PERMISSIONS]),
+  owner: new Set([...P, ...ATTESTATION_PERMISSIONS]),
 };
 
 export const SCOPE_TO_PERMISSIONS: Record<ApiKeyScope, readonly Permission[]> =
@@ -30,6 +35,8 @@ export const SCOPE_TO_PERMISSIONS: Record<ApiKeyScope, readonly Permission[]> =
     "audit:read": [P[12]!],
     "workspace:admin": P.slice(9, 13),
     "workspace:owner": P.slice(14),
+    "attestation:record": ["attestation:record"],
+    "attestation:approve": ["attestation:approve"],
   };
 
 export const hasMinimumRole = (r: RbacRole, min: RbacRole) =>

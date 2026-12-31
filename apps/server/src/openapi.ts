@@ -1,5 +1,16 @@
 import { z } from "zod";
 import {
+  ApproveComputationDefinitionInputSchema,
+  AttestComputationInputSchema,
+  AttestComputationVerdictSchema,
+  AttestedComputationContractSchema,
+  AttestedComputationListResponseSchema,
+  ComputationApprovalRecordSchema,
+  ExportOkfBundleResponseSchema,
+  PushOkfBundleInputSchema,
+  PushOkfBundleResponseSchema,
+  RecordComputationReceiptInputSchema,
+  RecordComputationReceiptResponseSchema,
   SaveScenarioSchema,
   SaveDomainSchema,
   ScenarioCompileSchema,
@@ -164,6 +175,19 @@ const SCHEMAS: Record<string, Schema> = {
   EvalSuiteList: z.toJSONSchema(EvalSuiteListResponseSchema),
   GenerateEvalSuiteResponse: z.toJSONSchema(GenerateEvalSuiteResponseSchema),
   EvalSuiteRunResponse: z.toJSONSchema(EvalSuiteRunResponseSchema),
+  ExportOkfBundleResponse: z.toJSONSchema(ExportOkfBundleResponseSchema),
+  PushOkfBundleResponse: z.toJSONSchema(PushOkfBundleResponseSchema),
+  AttestedComputationContract: z.toJSONSchema(
+    AttestedComputationContractSchema,
+  ),
+  AttestedComputationListResponse: z.toJSONSchema(
+    AttestedComputationListResponseSchema,
+  ),
+  ComputationApprovalRecord: z.toJSONSchema(ComputationApprovalRecordSchema),
+  RecordComputationReceiptResponse: z.toJSONSchema(
+    RecordComputationReceiptResponseSchema,
+  ),
+  AttestComputationVerdict: z.toJSONSchema(AttestComputationVerdictSchema),
   ErrorCode: enm(
     "bad_request validation_error unauthorized forbidden not_found conflict payload_too_large unprocessable_entity rate_limited bad_gateway service_unavailable gateway_timeout internal_error",
   ),
@@ -437,11 +461,33 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     "sourceKbId prefix dryRun:bool overwrite:bool",
     "sourceKbId",
   ),
+  "GET /api/v1/kbs/{kbId}/export/viz": {
+    responses: {
+      "200": {
+        description:
+          "Offline sanitized OKF v0.3 HTML visualizer attachment with strict CSP header",
+        content: { "text/html": { schema: STR } },
+      },
+    },
+  },
+  "POST /api/v1/kbs/{kbId}/bundle/push": requestBody(PushOkfBundleInputSchema),
+  "POST /api/v1/kbs/{kbId}/computations/approve": requestBody(
+    ApproveComputationDefinitionInputSchema,
+  ),
+  "POST /api/v1/kbs/{kbId}/computations/receipts": requestBody(
+    RecordComputationReceiptInputSchema,
+  ),
+  "POST /api/v1/kbs/{kbId}/computations/attest": requestBody(
+    AttestComputationInputSchema,
+  ),
   "POST /api/v1/kbs/{kbId}/import/okf": body(
-    "files:$ mode:$ commitMessage",
+    "files:$ mode:$ commitMessage portable:bool",
     "files",
     {
-      files: arr(model("path content", "*"), { minItems: 1, maxItems: 2000 }),
+      files: arr(model("path content encoding:utf8|base64", "path content"), {
+        minItems: 1,
+        maxItems: 2000,
+      }),
       mode: enm("merge replace", { default: "merge" }),
     },
   ),
@@ -649,8 +695,14 @@ POST /api/v1/kbs/{kbId}/facts/sweep | Plan or apply a tri-state fact sweep acros
 POST /api/v1/kbs/{kbId}/migrate-v03 | Migrate knowledge base bundle to OKF v0.3 with optional RFC-3986 portable link conversion (kb:update, editor+) | 200:#MigrateOkfV03Response:OKF v0.3 migration result | 400,403,404
 POST /api/v1/kbs/{kbId}/patterns/share | Sanitize and anonymize a pattern page with DLP guard and optionally publish into targetKbId (kb:read on source, kb:update on target when writing) | 200:#SharePatternResponse:Pattern sanitization and share report | 400,403,404,409
 POST /api/v1/kbs/{kbId}/patterns/pull | Pull sanitized, non-blocked, duplicate-safe pattern pages from sourceKbId into this KB (kb:update on target, kb:read on source) | 200:#PullPatternsResponse:Pattern pull report | 400,403,404,422
-GET /api/v1/kbs/{kbId}/export/okf | Export complete OKF v0.3 markdown bundle | OKF bundle files
-POST /api/v1/kbs/{kbId}/import/okf | Import an OKF v0.3 markdown bundle in merge or replace mode with atomic Git commit and full reindex (page:write, editor+) | 200:#ImportOkfBundleResponse:OKF bundle imported and reindexed | 400,403,404,422
+GET /api/v1/kbs/{kbId}/export/okf | Export complete portable OKF v0.3 bundle from committed HEAD with headSha and UTF-8/base64 files | 200:#ExportOkfBundleResponse:Portable OKF v0.3 bundle snapshot | 403,404,409
+GET /api/v1/kbs/{kbId}/export/viz | Export offline sanitized OKF v0.3 single-file HTML visualizer from committed HEAD (kb:read) |  | 403,404,409
+POST /api/v1/kbs/{kbId}/import/okf | Import an OKF v0.3 portable bundle in merge or replace mode with atomic Git commit and full reindex (page:write, editor+) | 200:#ImportOkfBundleResponse:OKF bundle imported and reindexed | 400,403,404,413,422
+POST /api/v1/kbs/{kbId}/bundle/push | Atomically push portable OKF v0.3 bundle upserts and deletes with optimistic expectedHeadSha check (kb:read + page:write) | 200:#PushOkfBundleResponse:OKF bundle pushed or dry-run validated | 400,403,404,409,413,422
+GET /api/v1/kbs/{kbId}/computations | List OKF v0.3 Attested Computation contracts and definition approval states from committed HEAD (kb:read) | 200:#AttestedComputationListResponse:Attested computation contracts | 403,404,409
+POST /api/v1/kbs/{kbId}/computations/approve | Approve a committed OKF v0.3 Attested Computation definition bound to revision and digests (kb:read + attestation:approve) | 200:#ComputationApprovalRecord:Computation definition approval record | 400,403,404,409
+POST /api/v1/kbs/{kbId}/computations/receipts | Record an immutable execution receipt for an OKF v0.3 Attested Computation (attestation:record only) | 200:#RecordComputationReceiptResponse:Recorded or deduplicated computation receipt | 400,403,404,409
+POST /api/v1/kbs/{kbId}/computations/attest | Attest an execution jobId against a committed OKF v0.3 Attested Computation contract and authoritative receipt (kb:read) | 200:#AttestComputationVerdict:Attestation verdict and gate decision | 400,403,404,409
 GET /api/v1/kbs/{kbId}/claims | Inspect grounded claims and evidence drift | Claims and grounding issues
 POST /api/v1/kbs/{kbId}/claims/check-diff | Check a unified git diff or changed file list against KB claims and sources for drift | 200:#CheckDiffResponse:Drift gate report and optional repair prompt
 GET /api/v1/kbs/{kbId}/proposals | List page revision proposals for a knowledge base | Paginated proposals with openCount

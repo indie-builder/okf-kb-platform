@@ -962,4 +962,28 @@ export interface DatabaseStore {
     periodDays: number;
     monthlyQuotaTokens: number;
   }): Promise<S.WorkspaceUsageSummary>;
+
+  recordComputationReceiptImmutable(
+    receipt: S.ComputationReceiptRecord,
+  ): Promise<{
+    status: "inserted" | "deduplicated" | "conflict";
+    receipt: S.ComputationReceiptRecord;
+  }>;
+  getComputationReceipt(
+    kbId: string,
+    runtime: string,
+    jobId: string,
+  ): Promise<S.ComputationReceiptRecord | null>;
+  upsertComputationApproval(
+    approval: S.ComputationApprovalRecord,
+  ): Promise<S.ComputationApprovalRecord>;
+  getComputationApproval(
+    kbId: string,
+    pagePath: string,
+    contractDigest: string,
+    computationDigest: string,
+  ): Promise<S.ComputationApprovalRecord | null>;
+  listComputationApprovals(
+    kbId: string,
+  ): Promise<S.ComputationApprovalRecord[]>;
 }

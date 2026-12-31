@@ -62,10 +62,34 @@ const INDEX_FILE = "index.md";
 const RESERVED_BUNDLE = new Set([INDEX_FILE, "log.md"]);
 const EXCLUDED = new Set([INDEX_FILE, "log.md", "instructions.md"]);
 export const isRawPath = (p: string) => /^\/?raw\//iu.test(p);
-export const isWikiConceptPath = (p: string) =>
-  !isRawPath(p) &&
-  !/^\/?(?:purpose|gemini)\.md$/iu.test(p) &&
-  !EXCLUDED.has(px.basename(p).toLowerCase());
+const hasInvalidConceptPath = (p: string): boolean => {
+  if (!p || p.includes("\0") || p.startsWith("\\")) return true;
+  const norm = p.replaceAll("\\", "/");
+  const trimmed = norm.startsWith("/") ? norm.slice(1) : norm;
+  if (!trimmed || !/\.md$/iu.test(trimmed)) return true;
+  return trimmed.split("/").some((seg) => !seg || seg.startsWith("."));
+};
+export const isWikiConceptPath = (p: string) => {
+  if (hasInvalidConceptPath(p)) return false;
+  const norm = p.replaceAll("\\", "/");
+  const trimmed = norm.startsWith("/") ? norm.slice(1) : norm;
+  return (
+    !isRawPath(trimmed) &&
+    !/^(?:purpose|gemini)\.md$/iu.test(trimmed) &&
+    !EXCLUDED.has(px.basename(trimmed).toLowerCase())
+  );
+};
+export const isOkfConceptDocument = (
+  relPath: string,
+  markdown: string,
+): boolean => {
+  if (hasInvalidConceptPath(relPath)) return false;
+  const norm = relPath.replaceAll("\\", "/");
+  const trimmed = norm.startsWith("/") ? norm.slice(1) : norm;
+  if (isReservedBundleFile(trimmed)) return false;
+  const fm = parseFrontmatterFields(markdown);
+  return Boolean(fm && isNonEmpty(fm.type));
+};
 const bunYaml = (() => {
   const b = (globalThis as { Bun?: { YAML?: { parse?: unknown } } }).Bun;
   return typeof b?.YAML?.parse === "function"
@@ -645,11 +669,10 @@ export function deriveTrustTier(
   let hasMachine = false;
   for (const e of asRecArr(fm.verified)) {
     if (!isNonEmpty(e.by)) continue;
+    const verMs = parseOkfTimestampMs(e.at);
+    if (verMs === null) continue;
+    if (genMs !== null && verMs < genMs) continue;
     const by = e.by.trim();
-    if (genMs !== null) {
-      const verMs = parseOkfTimestampMs(e.at);
-      if (verMs === null || verMs < genMs) continue;
-    }
     if (by.startsWith("human:")) {
       if (by.slice(6).trim()) return "human-reviewed";
     } else {
@@ -1595,12 +1618,16 @@ export async function synchronizeWikiIndexes(
       }
       if (!isMarkdownFile(e, n)) continue;
       const fp = px.join(dir.path, n);
-      if (!isWikiConceptPath(px.relative(root, fp))) continue;
-      const f = parseFrontmatterFields(await normalizeFile(b, fp, t));
+      const rel = px.relative(root, fp);
+      if (!isWikiConceptPath(rel)) continue;
+      const raw = await b.read(fp);
+      if (!isOkfConceptDocument(rel, raw)) continue;
+      const normalized = normalizeConceptContent(raw, fp, t);
+      if (normalized.changed) await b.write(fp, normalized.content);
+      const f = parseFrontmatterFields(normalized.content);
       const d = isNonEmpty(f?.description) ? f.description : undefined;
       const title = isNonEmpty(f?.title) ? f.title : px.basename(n, ".md");
       files.push([encodeURIComponent(n), title, d]);
-      const rel = px.relative(root, fp);
       if (rel.startsWith("wiki/"))
         wikiFiles.push([
           rel.split("/").map(encodeURIComponent).join("/"),
@@ -1653,17 +1680,21 @@ export async function listWikiConceptPaths(
   includeRaw = false,
 ): Promise<string[]> {
   const root = normalizeVirtualPath(rootPath);
-  return (await collectDirs(b, root))
-    .flatMap((d) =>
-      d.entries.flatMap((e) =>
-        isMarkdownFile(e, eName(e)) ? [px.join(d.path, eName(e))] : [],
-      ),
-    )
-    .filter((p) => {
+  const candidates = (await collectDirs(b, root)).flatMap((d) =>
+    d.entries.flatMap((e) =>
+      isMarkdownFile(e, eName(e)) ? [px.join(d.path, eName(e))] : [],
+    ),
+  );
+  const kept = await Promise.all(
+    candidates.map(async (p): Promise<string | null> => {
       const rel = px.relative(root, p);
-      return isWikiConceptPath(rel) || (includeRaw && isRawPath(rel));
-    })
-    .sort(cmp);
+      if (includeRaw && isRawPath(rel)) return p;
+      if (!isWikiConceptPath(rel)) return null;
+      const content = await b.read(p).catch(() => null);
+      return content !== null && isOkfConceptDocument(rel, content) ? p : null;
+    }),
+  );
+  return kept.filter((p): p is string => p !== null).sort(cmp);
 }
 const copyGen = (g?: GeneratedEvent) =>
   g ? { generated: { by: g.by, ...(g.at ? { at: g.at } : {}) } } : {};

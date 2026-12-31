@@ -222,6 +222,13 @@ export type ApiClient = ReturnType<typeof createClient>;
 export class TestHarness {
   private readonly databases: Awaited<ReturnType<typeof createTestDatabase>>[] =
     [];
+  private sharedCounts = {
+    databases: 0,
+    tempDirs: 0,
+    runtimes: 0,
+    servers: 0,
+    procs: 0,
+  };
   readonly tempDirs: string[] = [];
   readonly runtimes: ServerRuntime[] = [];
   readonly servers: Array<ReturnType<typeof Bun.serve>> = [];
@@ -274,12 +281,12 @@ export class TestHarness {
         DATABASE_URL: await this.database(),
       }),
     );
+    this.runtimes.push(runtime);
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch: runtime.app.fetch,
     });
-    this.runtimes.push(runtime);
     this.servers.push(server);
     const baseUrl = `http://127.0.0.1:${server.port}`;
     return {
@@ -346,18 +353,51 @@ export class TestHarness {
     return proc;
   }
 
+  markSharedBoots() {
+    this.sharedCounts = {
+      databases: this.databases.length,
+      tempDirs: this.tempDirs.length,
+      runtimes: this.runtimes.length,
+      servers: this.servers.length,
+      procs: this.procs.length,
+    };
+  }
+
+  private async cleanupFrom(counts: typeof this.sharedCounts) {
+    const procs = this.procs.splice(counts.procs);
+    const servers = this.servers.splice(counts.servers);
+    const runtimes = this.runtimes.splice(counts.runtimes);
+    const databases = this.databases.splice(counts.databases);
+    const tempDirs = this.tempDirs.splice(counts.tempDirs);
+    const errors: unknown[] = [];
+    const run = async (tasks: Promise<unknown>[]) => {
+      for (const r of await Promise.allSettled(tasks)) {
+        if (r.status === "rejected") errors.push(r.reason);
+      }
+    };
+    await run(procs.map((p) => stopProcess(p)));
+    for (const s of servers) s.stop(true);
+    await run(runtimes.map((r) => r.close()));
+    await run(databases.map((db) => db.drop()));
+    for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1)
+      throw new AggregateError(errors, "Test harness cleanup failed");
+  }
+
+  async cleanupTestBoots() {
+    await this.cleanupFrom(this.sharedCounts);
+  }
+
   async cleanup() {
-    for (const p of this.procs) await stopProcess(p);
-    for (const s of this.servers) s.stop(true);
-    for (const r of this.runtimes) await r.close();
-    for (const db of this.databases) await db.drop();
-    this.databases.length = 0;
-    for (const d of this.tempDirs) rmSync(d, { recursive: true, force: true });
-    this.procs.length =
-      this.servers.length =
-      this.runtimes.length =
-      this.tempDirs.length =
-        0;
+    this.sharedCounts = {
+      databases: 0,
+      tempDirs: 0,
+      runtimes: 0,
+      servers: 0,
+      procs: 0,
+    };
+    await this.cleanupFrom(this.sharedCounts);
   }
 }
 

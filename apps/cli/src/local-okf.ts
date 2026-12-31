@@ -114,7 +114,12 @@ async function loadBundle(
     const kbId = prefix && subKbIds.has(prefix) ? prefix : "local";
     const localPath = kbId === "local" ? rel : rel.slice(kbId.length + 1);
     const isRaw = C.isRawPath(localPath);
-    if (!C.isWikiConceptPath(localPath) && !isRaw) continue;
+    if (
+      !isRaw &&
+      (!C.isWikiConceptPath(localPath) ||
+        !C.isOkfConceptDocument(localPath, raw))
+    )
+      continue;
     const srcs = uniq([
       ...C.readTags(f.sources, true),
       ...C.asRecArr(f.sources).map((x) => sf(x.resource) ?? ""),
@@ -466,8 +471,7 @@ function scoreUnits(
     const expanded = C.expandHitsWithEpistemicGraph(baseHits, b.graph, {
       limit: lim,
       includeRaw,
-      acceptPage:
-        o.trust && o.trust !== "all" ? (page) => b.byPath.has(page) : undefined,
+      acceptPage: (page) => b.byPath.has(page),
     });
     const results: S.KbSearchResult[] = [];
     for (const eh of expanded.hits) {

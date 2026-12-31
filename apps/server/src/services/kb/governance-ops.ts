@@ -420,8 +420,8 @@ export async function migrateOkfV03Impl(
   const { kb } = r;
   const dryRun = Boolean(i.dryRun);
   const portableLinks = Boolean(i.portableLinks);
-  const st = await s.storageManager.initializeKbStorage(kbId);
   if (dryRun) {
+    const st = s.storageManager.getKbStorage(kb.id);
     const res = await okf.migrateBundleToOkfV03(st, {
       dryRun: true,
       portableLinks,
@@ -436,39 +436,44 @@ export async function migrateOkfV03Impl(
       commitSha: null,
     };
   }
-  let res: okf.OkfV03MigrationResult = {
-    dryRun: false,
-    migratedPages: [],
-    portableLinksConverted: 0,
-    warnings: [],
-  };
   const msg =
     i.commitMessage?.trim() ||
     `Migrate OKF bundle to v0.3${portableLinks ? " (portable links)" : ""}`;
-  const { commitSha } = await s._commitWikiBatch(
-    kb,
-    msg,
-    { authorName: a.actorName },
-    async (fs) => {
-      res = await okf.migrateBundleToOkfV03(fs, {
-        dryRun: false,
-        portableLinks,
-        rootPath: "/",
-      });
-      await u.prependKbLogEntry(fs, {
-        action: "migrate-v03",
-        summary: `Migrated ${res.migratedPages.length} page(s) to OKF v0.3 (${res.portableLinksConverted} portable link(s) converted)`,
-      });
-    },
-    false,
-  );
-  const { pageCount } = await s.indexer.reindexKnowledgeBase(kb, st);
-  await s.db.updateKnowledgeBase(kbId, {
-    pageCount,
-    updatedAt: u.nextUpdatedAt(kb.updatedAt),
+  const { res, commitSha } = await s.withKbWriteLock(kb.id, async () => {
+    const latestKb = (await s.db.getKnowledgeBase(kb.id)) ?? kb;
+    const st = await s.storageManager.initializeKbStorage(latestKb.id);
+    let migrationRes: okf.OkfV03MigrationResult = {
+      dryRun: false,
+      migratedPages: [],
+      portableLinksConverted: 0,
+      warnings: [],
+    };
+    const committed = await s._commitWikiBatch(
+      latestKb,
+      msg,
+      { authorName: a.actorName },
+      async (fs) => {
+        migrationRes = await okf.migrateBundleToOkfV03(fs, {
+          dryRun: false,
+          portableLinks,
+          rootPath: "/",
+        });
+        await u.prependKbLogEntry(fs, {
+          action: "migrate-v03",
+          summary: `Migrated ${migrationRes.migratedPages.length} page(s) to OKF v0.3 (${migrationRes.portableLinksConverted} portable link(s) converted)`,
+        });
+      },
+      false,
+    );
+    const { pageCount } = await s.indexer.reindexKnowledgeBase(latestKb, st);
+    await s.db.updateKnowledgeBase(latestKb.id, {
+      pageCount,
+      updatedAt: u.nextUpdatedAt(latestKb.updatedAt),
+    });
+    await s._invalidateKbMeta(latestKb.id, latestKb.workspaceId);
+    await s._invalidatePageClaims(latestKb.id);
+    return { res: migrationRes, commitSha: committed.commitSha };
   });
-  await s._invalidateKbMeta(kbId, kb.workspaceId);
-  await s._invalidatePageClaims(kbId);
   await s._audit(
     a,
     kb.workspaceId,
@@ -525,64 +530,67 @@ export async function sharePatternImpl(
   });
   let commitSha: string | null | undefined;
   if (!report.blocked && !dryRun && targetPerm) {
-    const targetKb = targetPerm.kb;
-    const targetSt = await s.storageManager.initializeKbStorage(targetKb.id);
-    const exists = await targetSt.exists(targetPath);
-    s._assertKbPageLimit(targetKb, exists);
-    const candPage = u.buildOkfPage(targetPath, report.sanitizedMarkdown);
-    const dupRes = okf.checkDuplicateSafety(
-      {
-        path: targetPath,
-        title: candPage.title,
-        markdown: report.sanitizedMarkdown,
-        aliases: candPage.aliases,
-      },
-      await s._getCachedDuplicateIndexForKb(targetKb),
-    );
-    if (dupRes.createSafety === "exists" && dupRes.matches.length > 0) {
-      const top = dupRes.matches[0]!;
-      throw conflict(
-        `Target KB "${targetKb.id}" already contains a duplicate pattern at "${top.path}" ("${top.title}").`,
+    commitSha = await s.withKbWriteLock(targetPerm.kb.id, async () => {
+      const targetKb =
+        (await s.db.getKnowledgeBase(targetPerm.kb.id)) ?? targetPerm.kb;
+      const targetSt = await s.storageManager.initializeKbStorage(targetKb.id);
+      const exists = await targetSt.exists(targetPath);
+      s._assertKbPageLimit(targetKb, exists);
+      const candPage = u.buildOkfPage(targetPath, report.sanitizedMarkdown);
+      const dupRes = okf.checkDuplicateSafety(
+        {
+          path: targetPath,
+          title: candPage.title,
+          markdown: report.sanitizedMarkdown,
+          aliases: candPage.aliases,
+        },
+        await s._getCachedDuplicateIndexForKb(targetKb),
       );
-    }
-    const finalMd = okf.repairOkfFrontmatter(
-      report.sanitizedMarkdown,
-      targetPath,
-      okf.resolveConceptTypeLabel(targetKb.language),
-    ).content;
-    const committed = await s._commitWikiBatch(
-      targetKb,
-      `Share sanitized pattern ${sourcePage} -> ${targetPath}`,
-      { authorName: a.actorName },
-      async (fs) => {
-        await fs.write(targetPath, finalMd);
-        await u.prependKbLogEntry(fs, {
-          action: "share-pattern",
-          summary: `Shared sanitized pattern \`${targetPath}\` from \`${sourceKbId}/${sourcePage}\` (${report.replacementsApplied} replacement(s))`,
-        });
-      },
-    );
-    commitSha = committed.commitSha;
-    const { pageCount } = await s.indexer.reindexKnowledgeBase(
-      targetKb,
-      targetSt,
-    );
-    await s.db.updateKnowledgeBase(targetKb.id, {
-      pageCount,
-      updatedAt: u.nextUpdatedAt(targetKb.updatedAt),
+      if (dupRes.createSafety === "exists" && dupRes.matches.length > 0) {
+        const top = dupRes.matches[0]!;
+        throw conflict(
+          `Target KB "${targetKb.id}" already contains a duplicate pattern at "${top.path}" ("${top.title}").`,
+        );
+      }
+      const finalMd = okf.repairOkfFrontmatter(
+        report.sanitizedMarkdown,
+        targetPath,
+        okf.resolveConceptTypeLabel(targetKb.language),
+      ).content;
+      const committed = await s._commitWikiBatch(
+        targetKb,
+        `Share sanitized pattern ${sourcePage} -> ${targetPath}`,
+        { authorName: a.actorName },
+        async (fs) => {
+          await fs.write(targetPath, finalMd);
+          await u.prependKbLogEntry(fs, {
+            action: "share-pattern",
+            summary: `Shared sanitized pattern \`${targetPath}\` from \`${sourceKbId}/${sourcePage}\` (${report.replacementsApplied} replacement(s))`,
+          });
+        },
+      );
+      const { pageCount } = await s.indexer.reindexKnowledgeBase(
+        targetKb,
+        targetSt,
+      );
+      await s.db.updateKnowledgeBase(targetKb.id, {
+        pageCount,
+        updatedAt: u.nextUpdatedAt(targetKb.updatedAt),
+      });
+      await s._invalidateKbMeta(targetKb.id, targetKb.workspaceId);
+      await s._invalidatePageClaims(targetKb.id);
+      return committed.commitSha;
     });
-    await s._invalidateKbMeta(targetKb.id, targetKb.workspaceId);
-    await s._invalidatePageClaims(targetKb.id);
     await s._audit(
       a,
-      targetKb.workspaceId,
+      targetPerm.kb.workspaceId,
       "pattern.share",
       "okf_page",
-      `${targetKb.id}:${targetPath}`,
+      `${targetPerm.kb.id}:${targetPath}`,
       {
         sourceKbId,
         sourcePage,
-        targetKbId: targetKb.id,
+        targetKbId: targetPerm.kb.id,
         targetPath,
         replacementsApplied: report.replacementsApplied,
         commitSha,
@@ -636,108 +644,133 @@ export async function pullPatternsImpl(
     return p.path === norm || p.path.startsWith(dir);
   });
   const sourceSt = s.storageManager.getKbStorage(sourceKb.id);
-  const targetSt = await s.storageManager.initializeKbStorage(targetKb.id);
-  const existingTargetPaths = new Set(
-    (await okf.listWikiConceptPaths(targetSt, "/")).map((p) =>
-      p.replace(/^\/+/u, ""),
-    ),
+  const sanitizedCandidates = await Promise.all(
+    candidates.map(async (cand) => ({
+      path: cand.path,
+      report: okf.sanitizePatternMarkdown(await sourceSt.read(cand.path)),
+    })),
   );
-  const activeDupIndex = [...(await s._getCachedDuplicateIndexForKb(targetKb))];
-  const pulled: string[] = [];
-  const skippedDuplicates: S.PullPatternSkipped[] = [];
-  const blocked: S.PullPatternBlocked[] = [];
-  const toWrite: Array<{ path: string; content: string }> = [];
-  for (const cand of candidates) {
-    const rawMd = await sourceSt.read(cand.path);
-    const report = okf.sanitizePatternMarkdown(rawMd);
-    if (report.blocked) {
-      blocked.push({ page: cand.path, findings: report.findings });
-      continue;
-    }
-    if (!overwrite && existingTargetPaths.has(cand.path)) {
-      skippedDuplicates.push({
-        page: cand.path,
-        reason: "exists (target path already exists)",
-      });
-      continue;
-    }
-    const parsedPage = u.buildOkfPage(cand.path, report.sanitizedMarkdown);
-    const dupRes = okf.checkDuplicateSafety(
-      {
-        path: cand.path,
-        title: parsedPage.title,
-        markdown: report.sanitizedMarkdown,
-        aliases: parsedPage.aliases,
-      },
-      activeDupIndex,
+  const planAndApply = async () => {
+    const currentTargetKb = dryRun
+      ? targetKb
+      : ((await s.db.getKnowledgeBase(targetKb.id)) ?? targetKb);
+    const targetSt = dryRun
+      ? s.storageManager.getKbStorage(currentTargetKb.id)
+      : await s.storageManager.initializeKbStorage(currentTargetKb.id);
+    const existingTargetPaths = new Set(
+      (await okf.listWikiConceptPaths(targetSt, "/")).map((p) =>
+        p.replace(/^\/+/u, ""),
+      ),
     );
-    if (!overwrite && dupRes.createSafety === "exists") {
-      const top = dupRes.matches[0];
-      skippedDuplicates.push({
-        page: cand.path,
-        reason: top ? `exists (matches ${top.path})` : "exists",
-      });
-      continue;
-    }
-    const finalMd = okf.repairOkfFrontmatter(
-      report.sanitizedMarkdown,
-      cand.path,
-      okf.resolveConceptTypeLabel(targetKb.language),
-    ).content;
-    toWrite.push({ path: cand.path, content: finalMd });
-    pulled.push(cand.path);
-    activeDupIndex.push(
-      okf.prepareDuplicateEntry({
-        path: cand.path,
-        title: parsedPage.title,
-        description: parsedPage.description,
-        tags: parsedPage.tags,
-        aliases: parsedPage.aliases,
-        body: okf.splitFrontmatter(finalMd).body,
-      }),
-    );
-  }
-  let commitSha: string | null | undefined;
-  if (!dryRun && toWrite.length > 0) {
-    const newCount = toWrite.filter(
-      (e) => !existingTargetPaths.has(e.path),
-    ).length;
-    const projected = existingTargetPaths.size + newCount;
-    if (s.config.kbMaxPages > 0 && projected > s.config.kbMaxPages) {
-      throw new AppError(
-        422,
-        "unprocessable_entity",
-        "Knowledge base page limit reached",
+    const activeDupIndex = [
+      ...(await s._getCachedDuplicateIndexForKb(currentTargetKb)),
+    ];
+    const pulled: string[] = [];
+    const skippedDuplicates: S.PullPatternSkipped[] = [];
+    const blocked: S.PullPatternBlocked[] = [];
+    const toWrite: Array<{ path: string; content: string }> = [];
+    for (const { path: candPath, report } of sanitizedCandidates) {
+      if (report.blocked) {
+        blocked.push({ page: candPath, findings: report.findings });
+        continue;
+      }
+      if (
+        !overwrite &&
+        (existingTargetPaths.has(candPath) || (await targetSt.exists(candPath)))
+      ) {
+        skippedDuplicates.push({
+          page: candPath,
+          reason: "exists (target path already exists)",
+        });
+        continue;
+      }
+      const parsedPage = u.buildOkfPage(candPath, report.sanitizedMarkdown);
+      const dupRes = okf.checkDuplicateSafety(
         {
-          kbId: targetKb.id,
-          pageCount: projected,
-          maxPages: s.config.kbMaxPages,
+          path: candPath,
+          title: parsedPage.title,
+          markdown: report.sanitizedMarkdown,
+          aliases: parsedPage.aliases,
         },
+        activeDupIndex,
+      );
+      if (!overwrite && dupRes.createSafety === "exists") {
+        const top = dupRes.matches[0];
+        skippedDuplicates.push({
+          page: candPath,
+          reason: top ? `exists (matches ${top.path})` : "exists",
+        });
+        continue;
+      }
+      const finalMd = okf.repairOkfFrontmatter(
+        report.sanitizedMarkdown,
+        candPath,
+        okf.resolveConceptTypeLabel(currentTargetKb.language),
+      ).content;
+      toWrite.push({ path: candPath, content: finalMd });
+      pulled.push(candPath);
+      activeDupIndex.push(
+        okf.prepareDuplicateEntry({
+          path: candPath,
+          title: parsedPage.title,
+          description: parsedPage.description,
+          tags: parsedPage.tags,
+          aliases: parsedPage.aliases,
+          body: okf.splitFrontmatter(finalMd).body,
+        }),
       );
     }
-    const committed = await s._commitWikiBatch(
-      targetKb,
-      `Pull ${pulled.length} sanitized pattern(s) from ${sourceKb.id}`,
-      { authorName: a.actorName },
-      async (fs) => {
-        for (const item of toWrite) await fs.write(item.path, item.content);
-        await u.prependKbLogEntry(fs, {
-          action: "pull-patterns",
-          summary: `Pulled ${pulled.length} pattern(s) from \`${sourceKb.id}\` (${skippedDuplicates.length} skipped, ${blocked.length} blocked)`,
-        });
-      },
-    );
-    commitSha = committed.commitSha;
-    const { pageCount } = await s.indexer.reindexKnowledgeBase(
-      targetKb,
-      targetSt,
-    );
-    await s.db.updateKnowledgeBase(targetKb.id, {
-      pageCount,
-      updatedAt: u.nextUpdatedAt(targetKb.updatedAt),
-    });
-    await s._invalidateKbMeta(targetKb.id, targetKb.workspaceId);
-    await s._invalidatePageClaims(targetKb.id);
+    let commitSha: string | null | undefined;
+    if (!dryRun && toWrite.length > 0) {
+      const newCount = toWrite.filter(
+        (e) => !existingTargetPaths.has(e.path),
+      ).length;
+      const projected = existingTargetPaths.size + newCount;
+      if (s.config.kbMaxPages > 0 && projected > s.config.kbMaxPages) {
+        throw new AppError(
+          422,
+          "unprocessable_entity",
+          "Knowledge base page limit reached",
+          {
+            kbId: currentTargetKb.id,
+            pageCount: projected,
+            maxPages: s.config.kbMaxPages,
+          },
+        );
+      }
+      const committed = await s._commitWikiBatch(
+        currentTargetKb,
+        `Pull ${pulled.length} sanitized pattern(s) from ${sourceKb.id}`,
+        { authorName: a.actorName },
+        async (fs) => {
+          for (const item of toWrite) await fs.write(item.path, item.content);
+          await u.prependKbLogEntry(fs, {
+            action: "pull-patterns",
+            summary: `Pulled ${pulled.length} pattern(s) from \`${sourceKb.id}\` (${skippedDuplicates.length} skipped, ${blocked.length} blocked)`,
+          });
+        },
+      );
+      commitSha = committed.commitSha;
+      const { pageCount } = await s.indexer.reindexKnowledgeBase(
+        currentTargetKb,
+        targetSt,
+      );
+      await s.db.updateKnowledgeBase(currentTargetKb.id, {
+        pageCount,
+        updatedAt: u.nextUpdatedAt(currentTargetKb.updatedAt),
+      });
+      await s._invalidateKbMeta(
+        currentTargetKb.id,
+        currentTargetKb.workspaceId,
+      );
+      await s._invalidatePageClaims(currentTargetKb.id);
+    }
+    return { pulled, skippedDuplicates, blocked, commitSha };
+  };
+  const { pulled, skippedDuplicates, blocked, commitSha } = dryRun
+    ? await planAndApply()
+    : await s.withKbWriteLock(targetKb.id, planAndApply);
+  if (!dryRun && pulled.length > 0) {
     await s._audit(
       a,
       targetKb.workspaceId,
@@ -774,139 +807,147 @@ export async function createProposalImpl(
   i: S.CreateProposalInput & { blockOnDlp?: boolean },
 ) {
   const r = await s.requireKbPermission(a, kbId, "page:write");
-  const { kb } = r;
   const rel = u.normalizePagePath(i.path);
-  const st = await s.storageManager.initializeKbStorage(kbId);
-  const exMd = (await st.exists(rel)) ? await st.read(rel) : null;
-  const baseVersionHash =
-    i.baseVersionHash?.trim() || (exMd !== null ? u.sha256Hex(exMd) : null);
-  const lintWarnings = await s._lintPage(kb, rel, i.markdown);
-  const dlp = lintWarnings.filter((w) => w.code === "dlp_leak");
-  if (i.blockOnDlp && dlp.length) {
-    throw new AppError(
-      422,
-      "unprocessable_entity",
-      `Proposal blocked by DLP guard (dlp_violation): ${dlp.map((w) => w.message).join("; ")}`,
-      { reason: "dlp_violation", warnings: dlp },
-    );
-  }
-  let preflightSummary: S.KbProposalPreflightSummary | null = null;
-  const claimOps = i.claimOps?.length ? i.claimOps : null;
-  if (claimOps) {
-    try {
-      const [cur, resolver] = await Promise.all([
-        s.db.getPageClaims(kbId, rel),
-        s.claimsService.createEvidenceResolver(kbId),
-      ]);
-      const claims = await okf.applyClaimOperations({
-        claims: cur?.claims ?? [],
-        operations: claimOps,
-        resolver,
-      });
-      const prev: S.PageClaims = {
-        schemaVersion: okf.CODE_CLAIMS_SCHEMA_VERSION,
-        pageVersion: okf.hashConceptBody(i.markdown),
-        claims,
-      };
-      const pre = await okf.runClaimsPreflight(
-        okf.createMapClaimsPreflightStore([rel], new Map([[rel, prev]])),
-        resolver,
-      );
-      preflightSummary = {
-        totalClaims: claims.length,
-        staleCount: pre.issues.filter((x) => x.kind === "stale").length,
-        unresolvedCount: pre.issues.filter((x) => x.kind === "unresolved")
-          .length,
-      };
-    } catch (err) {
-      throw badRequest(
-        err instanceof okf.EvidenceResourceError
-          ? err.message
-          : errorMessage(err),
-      );
-    }
-  }
   const p = toPrincipal(a);
-  const now = new Date().toISOString();
-  const proposalId = u.makeId("prop", 14);
+  const claimOps = i.claimOps?.length ? i.claimOps : null;
   const scenarioDef = okf.readScenario(
     okf.parseFrontmatterFields(i.markdown) ?? {},
   );
-  let candidateBranch: string | null = null;
-  let candidateCommitSha: string | null = null;
-  let candidateBaseSha: string | null = null;
-  if (scenarioDef && st instanceof okf.GitOkfStorage) {
-    const rawSlug = path.posix
-      .basename(rel, ".md")
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/gu, "-")
-      .replace(/^-+|-+$/gu, "")
-      .slice(0, 40);
-    const branchSlug = rawSlug || `scn-${u.sha256Hex(rel).slice(0, 8)}`;
-    const branchName = `okf/candidate/${branchSlug}/${proposalId}`;
-    const prepared = u.preparePageEdit(
-      exMd,
-      i.markdown,
-      rel,
-      kb.language,
-    ).content;
-    const committed = await st.commitToCandidateBranch(
-      branchName,
-      "HEAD",
-      { [rel]: prepared },
-      u.clean({
-        message: `Candidate proposal ${proposalId}: ${i.summary?.trim() || rel}`,
-        authorName: a.actorName,
-        authorEmail: p.email,
-      }),
-    );
-    candidateBranch = committed.branch;
-    candidateCommitSha = committed.commitSha;
-    candidateBaseSha = committed.baseSha;
-  }
-  const proposal: S.KbProposal = {
-    id: proposalId,
-    kbId,
-    workspaceId: kb.workspaceId,
-    path: rel,
-    title: u.buildOkfPage(rel, i.markdown).title,
-    summary: i.summary?.trim() ?? "",
-    status: "open",
-    baseVersionHash,
-    proposedMarkdown: i.markdown,
-    diffText: d.buildUnifiedDiff(rel, exMd, i.markdown),
-    lintWarnings,
-    preflightSummary,
-    proposerUserId: p.userId ?? null,
-    proposerEmail: p.email ?? null,
-    proposerKeyId: p.apiKeyId ?? null,
-    proposerKind: p.kind,
-    reviewerUserId: null,
-    reviewerEmail: null,
-    reviewNote: null,
-    appliedCommitSha: null,
-    candidateBranch,
-    candidateCommitSha,
-    candidateBaseSha,
-    rebasedFromSha: null,
-    reverifiedAt: null,
-    createdAt: now,
-    updatedAt: now,
-    reviewedAt: null,
-  };
-  await s.db.createKbProposal(proposal, claimOps);
+  const proposal = await s.withKbWriteLock(r.kb.id, async () => {
+    const kb = (await s.db.getKnowledgeBase(r.kb.id)) ?? r.kb;
+    const st = await s.storageManager.initializeKbStorage(kb.id);
+    const exMd = (await st.exists(rel)) ? await st.read(rel) : null;
+    const baseVersionHash =
+      i.baseVersionHash?.trim() || (exMd !== null ? u.sha256Hex(exMd) : null);
+    const lintWarnings = await s._lintPage(kb, rel, i.markdown);
+    const dlp = lintWarnings.filter((w) => w.code === "dlp_leak");
+    if (i.blockOnDlp && dlp.length) {
+      throw new AppError(
+        422,
+        "unprocessable_entity",
+        `Proposal blocked by DLP guard (dlp_violation): ${dlp.map((w) => w.message).join("; ")}`,
+        { reason: "dlp_violation", warnings: dlp },
+      );
+    }
+    let preflightSummary: S.KbProposalPreflightSummary | null = null;
+    if (claimOps) {
+      try {
+        const [cur, resolver] = await Promise.all([
+          s.db.getPageClaims(kb.id, rel),
+          s.claimsService.createEvidenceResolver(kb.id),
+        ]);
+        const claims = await okf.applyClaimOperations({
+          claims: cur?.claims ?? [],
+          operations: claimOps,
+          resolver,
+        });
+        const prev: S.PageClaims = {
+          schemaVersion: okf.CODE_CLAIMS_SCHEMA_VERSION,
+          pageVersion: okf.hashConceptBody(i.markdown),
+          claims,
+        };
+        const pre = await okf.runClaimsPreflight(
+          okf.createMapClaimsPreflightStore([rel], new Map([[rel, prev]])),
+          resolver,
+        );
+        preflightSummary = {
+          totalClaims: claims.length,
+          staleCount: pre.issues.filter((x) => x.kind === "stale").length,
+          unresolvedCount: pre.issues.filter((x) => x.kind === "unresolved")
+            .length,
+        };
+      } catch (err) {
+        throw badRequest(
+          err instanceof okf.EvidenceResourceError
+            ? err.message
+            : errorMessage(err),
+        );
+      }
+    }
+    const now = new Date().toISOString();
+    const proposalId = u.makeId("prop", 14);
+    let candidateBranch: string | null = null;
+    let candidateCommitSha: string | null = null;
+    let candidateBaseSha: string | null = null;
+    if (scenarioDef && st instanceof okf.GitOkfStorage) {
+      const rawSlug = path.posix
+        .basename(rel, ".md")
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/gu, "-")
+        .replace(/^-+|-+$/gu, "")
+        .slice(0, 40);
+      const branchSlug = rawSlug || `scn-${u.sha256Hex(rel).slice(0, 8)}`;
+      const branchName = `okf/candidate/${branchSlug}/${proposalId}`;
+      const prepared = u.preparePageEdit(
+        exMd,
+        i.markdown,
+        rel,
+        kb.language,
+      ).content;
+      const committed = await st.commitToCandidateBranch(
+        branchName,
+        "HEAD",
+        { [rel]: prepared },
+        u.clean({
+          message: `Candidate proposal ${proposalId}: ${i.summary?.trim() || rel}`,
+          authorName: a.actorName,
+          authorEmail: p.email,
+        }),
+      );
+      candidateBranch = committed.branch;
+      candidateCommitSha = committed.commitSha;
+      candidateBaseSha = committed.baseSha;
+    }
+    const created: S.KbProposal = {
+      id: proposalId,
+      kbId: kb.id,
+      workspaceId: kb.workspaceId,
+      path: rel,
+      title: u.buildOkfPage(rel, i.markdown).title,
+      summary: i.summary?.trim() ?? "",
+      status: "open",
+      baseVersionHash,
+      proposedMarkdown: i.markdown,
+      diffText: d.buildUnifiedDiff(rel, exMd, i.markdown),
+      lintWarnings,
+      preflightSummary,
+      proposerUserId: p.userId ?? null,
+      proposerEmail: p.email ?? null,
+      proposerKeyId: p.apiKeyId ?? null,
+      proposerKind: p.kind,
+      reviewerUserId: null,
+      reviewerEmail: null,
+      reviewNote: null,
+      appliedCommitSha: null,
+      candidateBranch,
+      candidateCommitSha,
+      candidateBaseSha,
+      rebasedFromSha: null,
+      reverifiedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      reviewedAt: null,
+    };
+    await s.db.createKbProposal(created, claimOps);
+    return created;
+  });
   await s._audit(
     a,
-    kb.workspaceId,
+    r.kb.workspaceId,
     "proposal.create",
     "kb_proposal",
     proposal.id,
     {
-      kbId,
+      kbId: r.kb.id,
       path: rel,
-      lintWarningCount: lintWarnings.length,
+      lintWarningCount: proposal.lintWarnings.length,
       hasClaimOps: Boolean(claimOps),
-      ...(candidateBranch ? { candidateBranch, candidateCommitSha } : {}),
+      ...(proposal.candidateBranch
+        ? {
+            candidateBranch: proposal.candidateBranch,
+            candidateCommitSha: proposal.candidateCommitSha,
+          }
+        : {}),
     },
     r,
   );
@@ -916,10 +957,10 @@ export async function createProposalImpl(
 function withProposalLock<T>(
   s: KbService,
   kbId: string,
-  pid: string,
+  _pid: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  return s.db.withAdvisoryLock(`proposal:${kbId}:${pid}`, fn);
+  return s.withKbWriteLock(kbId, fn);
 }
 
 function readBranchTipSha(
@@ -960,10 +1001,11 @@ export async function rebaseProposalImpl(
   kbId: string,
   pid: string,
 ): Promise<S.RebaseProposalResult> {
-  return withProposalLock(s, kbId, pid, async () => {
-    const { r, proposal, claimOps } = await reviewBase(s, a, kbId, pid);
-    const { kb } = r;
-    const st = await s.storageManager.initializeKbStorage(kbId);
+  const r = await s.requireKbPermission(a, kbId, "page:write");
+  const outcome = await withProposalLock(s, r.kb.id, pid, async () => {
+    const kb = (await s.db.getKnowledgeBase(r.kb.id)) ?? r.kb;
+    const { proposal, claimOps } = await getOpenProposal(s, kb.id, pid);
+    const st = await s.storageManager.initializeKbStorage(kb.id);
     if (!proposal.candidateBranch || !(st instanceof okf.GitOkfStorage)) {
       throw badRequest(
         `Proposal "${pid}" does not have an isolated candidate branch to rebase.`,
@@ -978,11 +1020,14 @@ export async function rebaseProposalImpl(
     );
     if (!rebased.rebased) {
       return {
-        proposal,
-        rebased: false,
-        conflictFiles: rebased.conflictFiles,
-        headSha: headBefore || rebased.baseSha,
-        dependenciesCurrent: false,
+        result: {
+          proposal,
+          rebased: false,
+          conflictFiles: rebased.conflictFiles,
+          headSha: headBefore || rebased.baseSha,
+          dependenciesCurrent: false,
+        },
+        auditMeta: null,
       };
     }
     const rebasedMd =
@@ -1000,8 +1045,8 @@ export async function rebaseProposalImpl(
     if (dependenciesCurrent && claimOps?.length) {
       dependenciesCurrent = await (async () => {
         const [cur, resolver] = await Promise.all([
-          s.db.getPageClaims(kbId, proposal.path),
-          s.claimsService.createEvidenceResolver(kbId),
+          s.db.getPageClaims(kb.id, proposal.path),
+          s.claimsService.createEvidenceResolver(kb.id),
         ]);
         const claims = await okf.applyClaimOperations({
           claims: cur?.claims ?? [],
@@ -1024,7 +1069,7 @@ export async function rebaseProposalImpl(
       })().catch(() => false);
     }
     const now = u.nextUpdatedAt(proposal.updatedAt);
-    const updated = await s.db.updateKbProposalRebase(kbId, pid, {
+    const updated = await s.db.updateKbProposalRebase(kb.id, pid, {
       baseVersionHash,
       proposedMarkdown: rebasedMd,
       diffText: d.buildUnifiedDiff(proposal.path, mainMd, rebasedMd),
@@ -1041,14 +1086,16 @@ export async function rebaseProposalImpl(
         { reason: "proposal_changed", proposalId: pid },
       );
     }
-    await s._audit(
-      a,
-      kb.workspaceId,
-      "proposal.rebase",
-      "kb_proposal",
-      pid,
-      {
-        kbId,
+    return {
+      result: {
+        proposal: updated,
+        rebased: true,
+        conflictFiles: [],
+        headSha: rebased.baseSha,
+        dependenciesCurrent,
+      },
+      auditMeta: {
+        kbId: kb.id,
         path: proposal.path,
         candidateBranch: proposal.candidateBranch,
         rebasedFromSha: previousBaseSha || null,
@@ -1056,16 +1103,20 @@ export async function rebaseProposalImpl(
         candidateCommitSha: rebased.commitSha,
         dependenciesCurrent,
       },
-      r,
-    );
-    return {
-      proposal: updated,
-      rebased: true,
-      conflictFiles: [],
-      headSha: rebased.baseSha,
-      dependenciesCurrent,
     };
   });
+  if (outcome.auditMeta) {
+    await s._audit(
+      a,
+      r.kb.workspaceId,
+      "proposal.rebase",
+      "kb_proposal",
+      pid,
+      outcome.auditMeta,
+      r,
+    );
+  }
+  return outcome.result;
 }
 
 export async function listProposalsImpl(
@@ -1105,18 +1156,12 @@ export async function listProposalsImpl(
   };
 }
 
-async function reviewBase(
-  s: KbService,
-  a: AuthActor,
-  kbId: string,
-  pid: string,
-) {
-  const r = await s.requireKbPermission(a, kbId, "page:write");
+async function getOpenProposal(s: KbService, kbId: string, pid: string) {
   const rec = await s.db.getKbProposal(kbId, pid);
   if (!rec) throw notFound(`Proposal "${pid}" not found.`);
   if (rec.proposal.status !== "open")
     throw conflict(`Proposal "${pid}" is already ${rec.proposal.status}.`);
-  return { r, ...rec };
+  return rec;
 }
 
 async function saveStatus(
@@ -1155,231 +1200,247 @@ export async function approveProposalImpl(
   pid: string,
   i: S.ReviewProposalInput = {},
 ) {
-  return withProposalLock(s, kbId, pid, async () => {
-    const { r, proposal, claimOps } = await reviewBase(s, a, kbId, pid);
-    const { kb } = r;
-    if (
-      (i.expectedCandidateCommitSha &&
-        proposal.candidateCommitSha !== i.expectedCandidateCommitSha) ||
-      (i.expectedUpdatedAt && proposal.updatedAt !== i.expectedUpdatedAt)
-    ) {
-      throw proposalChangedError(
-        "Proposal has been updated since you opened it; refresh and review the latest diff before approving.",
-        {
-          reason: "proposal_changed",
-          currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
-          currentUpdatedAt: proposal.updatedAt,
-        },
-      );
-    }
-    const st = await s.storageManager.initializeKbStorage(kbId);
-    const exists = await st.exists(proposal.path);
-    s._assertKbPageLimit(kb, exists);
-    const current = exists ? await st.read(proposal.path) : null;
-    const curHash = current !== null ? u.sha256Hex(current) : null;
-    const hasCandidateBranch = Boolean(proposal.candidateBranch);
-    if (hasCandidateBranch) {
-      if (!(st instanceof okf.GitOkfStorage)) {
+  const r = await s.requireKbPermission(a, kbId, "page:write");
+  const { updated, proposal, commitSha, storedMd } = await withProposalLock(
+    s,
+    r.kb.id,
+    pid,
+    async () => {
+      const kb = (await s.db.getKnowledgeBase(r.kb.id)) ?? r.kb;
+      const { proposal, claimOps } = await getOpenProposal(s, kb.id, pid);
+      if (
+        (i.expectedCandidateCommitSha &&
+          proposal.candidateCommitSha !== i.expectedCandidateCommitSha) ||
+        (i.expectedUpdatedAt && proposal.updatedAt !== i.expectedUpdatedAt)
+      ) {
         throw proposalChangedError(
-          "Candidate branch is no longer available; refresh proposal state before approving.",
+          "Proposal has been updated since you opened it; refresh and review the latest diff before approving.",
           {
-            reason: "candidate_branch_missing",
-            candidateBranch: proposal.candidateBranch,
+            reason: "proposal_changed",
             currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
             currentUpdatedAt: proposal.updatedAt,
           },
         );
       }
-      const branchExists = (
-        await st.listBranches(proposal.candidateBranch!)
-      ).includes(proposal.candidateBranch!);
-      const branchTipSha = branchExists
-        ? await readBranchTipSha(st.rootDir, proposal.candidateBranch!)
-        : null;
-      if (!branchExists || !branchTipSha) {
-        throw proposalChangedError(
-          "Candidate branch is no longer available; refresh proposal state before approving.",
-          {
-            reason: "candidate_branch_missing",
-            candidateBranch: proposal.candidateBranch,
-            currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
-            currentUpdatedAt: proposal.updatedAt,
-          },
-        );
+      const now = new Date().toISOString();
+      const st = await s.storageManager.initializeKbStorage(kb.id);
+      const exists = await st.exists(proposal.path);
+      s._assertKbPageLimit(kb, exists);
+      const current = exists ? await st.read(proposal.path) : null;
+      const curHash = current !== null ? u.sha256Hex(current) : null;
+      const hasCandidateBranch = Boolean(proposal.candidateBranch);
+      if (hasCandidateBranch) {
+        if (!(st instanceof okf.GitOkfStorage)) {
+          throw proposalChangedError(
+            "Candidate branch is no longer available; refresh proposal state before approving.",
+            {
+              reason: "candidate_branch_missing",
+              candidateBranch: proposal.candidateBranch,
+              currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
+              currentUpdatedAt: proposal.updatedAt,
+            },
+          );
+        }
+        const branchExists = (
+          await st.listBranches(proposal.candidateBranch!)
+        ).includes(proposal.candidateBranch!);
+        const branchTipSha = branchExists
+          ? await readBranchTipSha(st.rootDir, proposal.candidateBranch!)
+          : null;
+        if (!branchExists || !branchTipSha) {
+          throw proposalChangedError(
+            "Candidate branch is no longer available; refresh proposal state before approving.",
+            {
+              reason: "candidate_branch_missing",
+              candidateBranch: proposal.candidateBranch,
+              currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
+              currentUpdatedAt: proposal.updatedAt,
+            },
+          );
+        }
+        if (
+          proposal.candidateCommitSha &&
+          branchTipSha !== proposal.candidateCommitSha
+        ) {
+          throw proposalChangedError(
+            "Candidate branch tip has changed; refresh proposal state before approving.",
+            {
+              reason: "candidate_branch_diverged",
+              candidateBranch: proposal.candidateBranch,
+              expectedCandidateCommitSha: proposal.candidateCommitSha,
+              currentCandidateCommitSha: branchTipSha,
+              currentUpdatedAt: proposal.updatedAt,
+            },
+          );
+        }
+        const currentHeadSha = await st.getHeadSha();
+        if (
+          !i.force &&
+          proposal.candidateBaseSha &&
+          currentHeadSha &&
+          proposal.candidateBaseSha !== currentHeadSha
+        ) {
+          throw new AppError(
+            409,
+            "rebase_required" as unknown as ErrorCode,
+            `Candidate branch "${proposal.candidateBranch}" is behind main HEAD (${currentHeadSha.slice(0, 12)} vs ${proposal.candidateBaseSha.slice(0, 12)}); rebase required before approving.`,
+            {
+              code: "rebase_required",
+              reason: "rebase_required",
+              candidateBranch: proposal.candidateBranch,
+              candidateBaseSha: proposal.candidateBaseSha,
+              currentHeadSha,
+            },
+          );
+        }
       }
-      if (
-        proposal.candidateCommitSha &&
-        branchTipSha !== proposal.candidateCommitSha
-      ) {
-        throw proposalChangedError(
-          "Candidate branch tip has changed; refresh proposal state before approving.",
-          {
-            reason: "candidate_branch_diverged",
-            candidateBranch: proposal.candidateBranch,
-            expectedCandidateCommitSha: proposal.candidateCommitSha,
-            currentCandidateCommitSha: branchTipSha,
-            currentUpdatedAt: proposal.updatedAt,
-          },
-        );
-      }
-      const currentHeadSha = await st.getHeadSha();
-      if (
-        !i.force &&
-        proposal.candidateBaseSha &&
-        currentHeadSha &&
-        proposal.candidateBaseSha !== currentHeadSha
-      ) {
-        throw new AppError(
+      if (!i.force && proposal.baseVersionHash !== curHash) {
+        throw new PageVersionConflictError(
           409,
-          "rebase_required" as unknown as ErrorCode,
-          `Candidate branch "${proposal.candidateBranch}" is behind main HEAD (${currentHeadSha.slice(0, 12)} vs ${proposal.candidateBaseSha.slice(0, 12)}); rebase required before approving.`,
-          {
-            code: "rebase_required",
-            reason: "rebase_required",
-            candidateBranch: proposal.candidateBranch,
-            candidateBaseSha: proposal.candidateBaseSha,
-            currentHeadSha,
-          },
+          `Version conflict: page "${proposal.path}" has been modified since this proposal was created.`,
+          curHash,
         );
       }
-    }
-    if (!i.force && proposal.baseVersionHash !== curHash) {
-      throw new PageVersionConflictError(
-        409,
-        `Version conflict: page "${proposal.path}" has been modified since this proposal was created.`,
-        curHash,
-      );
-    }
-    await validateCandidate(s, kb, proposal.proposedMarkdown);
-    const now = new Date().toISOString();
-    const finalMd = u.preparePageEdit(
-      current,
-      proposal.proposedMarkdown,
-      proposal.path,
-      kb.language,
-    ).content;
-    const cs = claimOps?.length
-      ? await s._reconcileClaimsForSync(
-          kbId,
-          proposal.path,
-          claimOps,
-          finalMd,
-          `okf-kb/human/${a.actorName}`,
-          now,
-        )
-      : null;
-    let commitSha: string | null;
-    if (hasCandidateBranch && st instanceof okf.GitOkfStorage) {
-      const merged = await st
-        .mergeCandidateBranch(
-          proposal.candidateBranch!,
-          proposal.candidateBaseSha ?? undefined,
-          u.clean({
-            message: `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
-            authorName: a.actorName,
-            authorEmail: toPrincipal(a).email,
-            force: i.force,
-          }),
-        )
-        .catch((err: unknown) => {
-          const msg = errorMessage(err);
-          if (msg.startsWith("rebase_required:")) {
-            throw new AppError(
-              409,
-              "rebase_required" as unknown as ErrorCode,
-              msg,
-              {
-                code: "rebase_required",
-                reason: "rebase_required",
-                candidateBranch: proposal.candidateBranch,
-                candidateBaseSha: proposal.candidateBaseSha,
-              },
-            );
-          }
-          if (msg.includes("does not exist")) {
-            throw proposalChangedError(
-              "Candidate branch is no longer available; refresh proposal state before approving.",
-              {
-                reason: "candidate_branch_missing",
-                candidateBranch: proposal.candidateBranch,
-                currentCandidateCommitSha: proposal.candidateCommitSha ?? null,
-                currentUpdatedAt: proposal.updatedAt,
-              },
-            );
-          }
-          throw err;
-        });
-      commitSha = merged.commitSha;
-      s.storageManager.setHeadSha(kbId, commitSha);
-      if (cs) {
-        const synced = await s._commitWikiBatch(
+      await validateCandidate(s, kb, proposal.proposedMarkdown);
+      const finalMd = u.preparePageEdit(
+        current,
+        proposal.proposedMarkdown,
+        proposal.path,
+        kb.language,
+      ).content;
+      const cs = claimOps?.length
+        ? await s._reconcileClaimsForSync(
+            kb.id,
+            proposal.path,
+            claimOps,
+            finalMd,
+            `okf-kb/human/${a.actorName}`,
+            now,
+          )
+        : null;
+      let nextCommitSha: string | null;
+      if (hasCandidateBranch && st instanceof okf.GitOkfStorage) {
+        const merged = await st
+          .mergeCandidateBranch(
+            proposal.candidateBranch!,
+            proposal.candidateBaseSha ?? undefined,
+            u.clean({
+              message: `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
+              authorName: a.actorName,
+              authorEmail: toPrincipal(a).email,
+              force: i.force,
+            }),
+          )
+          .catch((err: unknown) => {
+            const msg = errorMessage(err);
+            if (msg.startsWith("rebase_required:")) {
+              throw new AppError(
+                409,
+                "rebase_required" as unknown as ErrorCode,
+                msg,
+                {
+                  code: "rebase_required",
+                  reason: "rebase_required",
+                  candidateBranch: proposal.candidateBranch,
+                  candidateBaseSha: proposal.candidateBaseSha,
+                },
+              );
+            }
+            if (msg.includes("does not exist")) {
+              throw proposalChangedError(
+                "Candidate branch is no longer available; refresh proposal state before approving.",
+                {
+                  reason: "candidate_branch_missing",
+                  candidateBranch: proposal.candidateBranch,
+                  currentCandidateCommitSha:
+                    proposal.candidateCommitSha ?? null,
+                  currentUpdatedAt: proposal.updatedAt,
+                },
+              );
+            }
+            throw err;
+          });
+        nextCommitSha = merged.commitSha;
+        s.storageManager.setHeadSha(kb.id, nextCommitSha);
+        if (cs) {
+          const synced = await s._commitWikiBatch(
+            kb,
+            `Sync claims for proposal ${pid}: ${proposal.path}`,
+            u.clean({
+              authorName: a.actorName,
+              authorEmail: toPrincipal(a).email,
+            }),
+            async (fs) => {
+              await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
+              await okf.synchronizeClaimsVerification(
+                okf.createStorageVerificationPageStore(fs, "/"),
+                cs.verByPage,
+              );
+            },
+          );
+          nextCommitSha = synced.commitSha ?? nextCommitSha;
+        }
+      } else {
+        const committed = await s._commitWikiBatch(
           kb,
-          `Sync claims for proposal ${pid}: ${proposal.path}`,
+          `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
           u.clean({
             authorName: a.actorName,
             authorEmail: toPrincipal(a).email,
           }),
           async (fs) => {
-            await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
-            await okf.synchronizeClaimsVerification(
-              okf.createStorageVerificationPageStore(fs, "/"),
-              cs.verByPage,
-            );
+            await fs.write(proposal.path, finalMd);
+            if (cs) {
+              await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
+              await okf.synchronizeClaimsVerification(
+                okf.createStorageVerificationPageStore(fs, "/"),
+                cs.verByPage,
+              );
+            }
           },
         );
-        commitSha = synced.commitSha ?? commitSha;
+        nextCommitSha = committed.commitSha;
       }
-    } else {
-      const committed = await s._commitWikiBatch(
-        kb,
-        `Approve proposal ${pid}: ${proposal.summary || proposal.path}`,
-        u.clean({ authorName: a.actorName, authorEmail: toPrincipal(a).email }),
-        async (fs) => {
-          await fs.write(proposal.path, finalMd);
-          if (cs) {
-            await okf.synchronizeClaimSources(fs, cs.resByPage, "/");
-            await okf.synchronizeClaimsVerification(
-              okf.createStorageVerificationPageStore(fs, "/"),
-              cs.verByPage,
-            );
-          }
-        },
+      const md = await st.read(proposal.path);
+      await s.indexer.indexPage(kb, proposal.path, md);
+      await s._refreshKbPageCount(kb.id, kb.workspaceId);
+      await s._invalidatePageClaims(kb.id, proposal.path);
+      const saved = await saveStatus(
+        s,
+        a,
+        kb.id,
+        pid,
+        "approved",
+        i.note,
+        nextCommitSha,
+        now,
       );
-      commitSha = committed.commitSha;
-    }
-    const storedMd = await st.read(proposal.path);
-    await s.indexer.indexPage(kb, proposal.path, storedMd);
-    await s._refreshKbPageCount(kbId, kb.workspaceId);
-    await s._invalidatePageClaims(kbId, proposal.path);
-    const updated = await saveStatus(
-      s,
-      a,
-      kbId,
-      pid,
-      "approved",
-      i.note,
-      commitSha,
-      now,
-    );
-    await s._audit(
-      a,
-      kb.workspaceId,
-      "proposal.approve",
-      "kb_proposal",
-      pid,
-      {
-        kbId,
-        path: proposal.path,
-        appliedCommitSha: commitSha,
-        forced: Boolean(i.force),
-        ...(proposal.candidateBranch
-          ? { candidateBranch: proposal.candidateBranch }
-          : {}),
-      },
-      r,
-    );
-    return { proposal: updated, page: u.buildOkfPage(proposal.path, storedMd) };
-  });
+      return {
+        updated: saved,
+        proposal,
+        commitSha: nextCommitSha,
+        storedMd: md,
+      };
+    },
+  );
+  await s._audit(
+    a,
+    r.kb.workspaceId,
+    "proposal.approve",
+    "kb_proposal",
+    pid,
+    {
+      kbId: r.kb.id,
+      path: proposal.path,
+      appliedCommitSha: commitSha,
+      forced: Boolean(i.force),
+      ...(proposal.candidateBranch
+        ? { candidateBranch: proposal.candidateBranch }
+        : {}),
+    },
+    r,
+  );
+  return { proposal: updated, page: u.buildOkfPage(proposal.path, storedMd) };
 }
 
 export async function rejectProposalImpl(
@@ -1389,44 +1450,51 @@ export async function rejectProposalImpl(
   pid: string,
   i: S.ReviewProposalInput = {},
 ) {
-  return withProposalLock(s, kbId, pid, async () => {
-    const { r, proposal } = await reviewBase(s, a, kbId, pid);
-    const updated = await saveStatus(
-      s,
-      a,
-      kbId,
-      pid,
-      "rejected",
-      i.note,
-      null,
-      new Date().toISOString(),
-    );
-    if (proposal.candidateBranch) {
-      const st = await s.storageManager.initializeKbStorage(kbId);
-      if (st instanceof okf.GitOkfStorage) {
-        await st
-          .deleteCandidateBranch(proposal.candidateBranch)
-          .catch(() => undefined);
+  const r = await s.requireKbPermission(a, kbId, "page:write");
+  const { proposal, updated } = await withProposalLock(
+    s,
+    r.kb.id,
+    pid,
+    async () => {
+      const { proposal } = await getOpenProposal(s, r.kb.id, pid);
+      const saved = await saveStatus(
+        s,
+        a,
+        r.kb.id,
+        pid,
+        "rejected",
+        i.note,
+        null,
+        new Date().toISOString(),
+      );
+      if (proposal.candidateBranch) {
+        const st = await s.storageManager.initializeKbStorage(r.kb.id);
+        if (st instanceof okf.GitOkfStorage) {
+          await st
+            .deleteCandidateBranch(proposal.candidateBranch)
+            .catch(() => undefined);
+        }
       }
-    }
-    await s._audit(
-      a,
-      r.kb.workspaceId,
-      "proposal.reject",
-      "kb_proposal",
-      pid,
-      {
-        kbId,
-        path: proposal.path,
-        reviewNote: i.note?.trim() || null,
-        ...(proposal.candidateBranch
-          ? { deletedCandidateBranch: proposal.candidateBranch }
-          : {}),
-      },
-      r,
-    );
-    return { proposal: updated };
-  });
+      return { proposal, updated: saved };
+    },
+  );
+  await s._audit(
+    a,
+    r.kb.workspaceId,
+    "proposal.reject",
+    "kb_proposal",
+    pid,
+    {
+      kbId: r.kb.id,
+      path: proposal.path,
+      reviewNote: i.note?.trim() || null,
+      ...(proposal.candidateBranch
+        ? { deletedCandidateBranch: proposal.candidateBranch }
+        : {}),
+    },
+    r,
+  );
+  return { proposal: updated };
 }
 
 export async function checkDiffDriftImpl(

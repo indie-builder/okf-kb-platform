@@ -83,6 +83,53 @@ const LANG_ITEMS = itemsOf(
 );
 const QA_MODES = itemsOf("auto:自动|code:代码研发|docs:文档业务");
 const MAX_PINNED = 12;
+const MAX_IMPORT_FILES = 2000;
+const BASE64_CHUNK = 0x4000;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
+
+type PortableImportFile = T.ImportOkfFile & {
+  encoding?: T.BundleFileEncoding;
+};
+
+const isPortableFolderPath = (rel: string) =>
+  Boolean(rel) &&
+  !rel.includes("\0") &&
+  rel
+    .split("/")
+    .every(
+      (seg) => seg.length > 0 && !seg.startsWith(".") && seg !== "node_modules",
+    );
+
+const decodeLosslessUtf8 = (bytes: Uint8Array) => {
+  if (bytes.includes(0)) return null;
+  try {
+    const content = UTF8_DECODER.decode(bytes);
+    const reencoded = UTF8_ENCODER.encode(content);
+    return reencoded.length === bytes.length &&
+      reencoded.every((b, i) => b === bytes[i])
+      ? content
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const encodePortableFile = (
+  path: string,
+  bytes: Uint8Array,
+): PortableImportFile => {
+  const utf8 = decodeLosslessUtf8(bytes);
+  if (utf8 !== null) return { path, content: utf8, encoding: "utf8" };
+  const binary = Array.from(
+    { length: Math.ceil(bytes.length / BASE64_CHUNK) },
+    (_, i) =>
+      String.fromCharCode(
+        ...bytes.subarray(i * BASE64_CHUNK, (i + 1) * BASE64_CHUNK),
+      ),
+  ).join("");
+  return { path, content: btoa(binary), encoding: "base64" };
+};
 
 const nonEmpty = (s: string) =>
   s
@@ -326,7 +373,11 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     reindexMsg: null as string | null,
     copiedId: false,
     createPath: null as string | null,
-    importDraft: null as { filename: string; files: T.ImportOkfFile[] } | null,
+    importDraft: null as {
+      filename: string;
+      files: PortableImportFile[];
+      portable?: boolean;
+    } | null,
     importMode: "merge" as T.ImportOkfBundleMode,
     importMsg: "",
     importing: false,
@@ -445,30 +496,47 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
     if (!selection.length) return;
     void guard(async () => {
       const [file] = selection;
-      const folder = file.webkitRelativePath.split("/")[0];
-      const bundle = folder
-        ? {
-            files: await Promise.all(
-              selection
-                .filter(
-                  (f) =>
-                    /\.md$/i.test(f.name) &&
-                    !f.webkitRelativePath.includes("/.") &&
-                    !f.webkitRelativePath.includes("/node_modules/"),
-                )
-                .map(async (f) => ({
-                  path: f.webkitRelativePath.slice(folder.length + 1),
-                  content: await f.text(),
-                })),
+      const firstRel = file.webkitRelativePath.replaceAll("\\", "/");
+      const folder = firstRel.includes("/") ? firstRel.split("/")[0] : "";
+      let bundle: unknown;
+      if (folder) {
+        const eligible = selection
+          .map((f) => {
+            const rel = f.webkitRelativePath.replaceAll("\\", "/");
+            return {
+              file: f,
+              path: rel.startsWith(`${folder}/`)
+                ? rel.slice(folder.length + 1)
+                : "",
+            };
+          })
+          .filter(({ path }) => isPortableFolderPath(path));
+        if (!eligible.length || eligible.length > MAX_IMPORT_FILES)
+          return onNotify(
+            "请检查知识包，需包含 1 至 2000 个有效文件。",
+            "error",
+          );
+        bundle = {
+          portable: true,
+          files: await Promise.all(
+            eligible.map(async ({ file: f, path }) =>
+              encodePortableFile(path, new Uint8Array(await f.arrayBuffer())),
             ),
-          }
-        : JSON.parse(await file.text());
+          ),
+        };
+      } else {
+        bundle = JSON.parse(await file.text());
+      }
       const { ImportOkfBundleInputSchema } = await import("@okf-kb/shared/okf");
       const result = ImportOkfBundleInputSchema.safeParse(bundle);
       if (!result.success)
-        return onNotify(
-          "请检查知识包，需包含 1 至 2000 个有效的 Markdown 文件。",
-          "error",
+        return onNotify("请检查知识包，需包含 1 至 2000 个有效文件。", "error");
+      const portable =
+        result.data.portable ??
+        result.data.files.some(
+          (item) =>
+            item.encoding === "base64" ||
+            !item.path.toLowerCase().endsWith(".md"),
         );
       setU({
         importMode: "merge",
@@ -477,6 +545,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
         importDraft: {
           filename: folder || file.name,
           files: result.data.files,
+          portable,
         },
       });
     }, "无法读取知识包，请检查文件格式");
@@ -484,12 +553,14 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
 
   const onConfirmImport = async (e: FormEvent) => {
     e.preventDefault();
-    if (!canWrite || !ui.importDraft || ui.importing) return;
+    const importDraft = ui.importDraft;
+    if (!canWrite || !importDraft || ui.importing) return;
     setU({ importing: true });
     await guard(async () => {
       const res = await api.importOkfBundle(config, kb.id, {
-        files: ui.importDraft!.files,
+        files: importDraft.files,
         mode: ui.importMode,
+        ...(importDraft.portable ? { portable: true } : {}),
         ...(ui.importMsg.trim() ? { commitMessage: ui.importMsg.trim() } : {}),
       });
       setU({ importDraft: null, importMsg: "", importResult: res });
@@ -797,7 +868,7 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
           <div className="border-b border-[#E4E6EB] px-6 max-[860px]:px-4">
             <Row
               label="导入与导出"
-              description="导入 Knowledge Compiler 目录中的 Markdown 文件，或用 JSON 备份和恢复文档。不含附件与同步配置。"
+              description="导入 OKF 便携目录（支持 Markdown、SQL、YAML 与图片等资源），或用 JSON 备份和恢复知识包。不含同步配置。"
             >
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -934,7 +1005,9 @@ export function KnowledgeBaseDetailView(props: KnowledgeBaseDetailViewProps) {
                   <p className="m-0 text-[12px] leading-relaxed text-[#5C626E]">
                     {ui.importMode === "merge"
                       ? "同路径文件将被更新，包括目录和日志。保留其他文件。"
-                      : "更新同路径文件并删除包中未包含的旧文档。未包含的原始资料和目录会保留。"}
+                      : ui.importDraft?.portable
+                        ? "全量覆盖：更新同路径文件，并删除知识库中未包含在该便携包内的旧文档、非 Markdown 资源（如 SQL、YAML、图片）、原始资料、日志及子目录索引（未包含根 index.md 时仅保留根 index.md）。"
+                        : "更新同路径文件并删除包中未包含的旧文档。未包含的原始资料、非 Markdown 资源、日志和子目录索引会保留。"}
                   </p>
                   <Field name="importCommitMessage">
                     <FieldLabel>提交说明（可选）</FieldLabel>

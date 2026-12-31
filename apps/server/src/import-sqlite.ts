@@ -42,8 +42,22 @@ if (version !== "0011_faq_usage" && version !== "0012_drop_embeddings")
 if (source.query("PRAGMA foreign_key_check").get())
   throw new Error("Source foreign key check failed.");
 
+const postLegacyTables = new Set<
+  (typeof postgresSchema)[keyof typeof postgresSchema]
+>([
+  postgresSchema.kbRequests,
+  postgresSchema.scenarioEvaluations,
+  postgresSchema.verificationLedgers,
+  postgresSchema.scenarioAudits,
+  postgresSchema.benchmarkRuns,
+  postgresSchema.syncProvisioningOperations,
+  postgresSchema.evalSuites,
+  postgresSchema.attestedComputationReceipts,
+  postgresSchema.attestedComputationApprovals,
+]);
+
 const tables = Object.values(postgresSchema)
-  .filter((table) => table !== postgresSchema.kbRequests)
+  .filter((table) => !postLegacyTables.has(table))
   .map((table) => {
     const name = getTableName(table);
     const columns = Object.values(getTableColumns(table))

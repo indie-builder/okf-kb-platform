@@ -432,6 +432,50 @@ export class OkfKbClient {
       K(id, `/scenarios/evaluations/${enc(runId)}`),
       S.EvaluationRunSchema,
     );
+  exportOkfBundle = (id: string) =>
+    this.g(K(id, "/export/okf"), S.ExportOkfBundleResponseSchema);
+  exportOkfViz = async (id: string) => {
+    const res = await this.okRaw(K(id, "/export/viz"), {
+      method: "GET",
+      headers: this.hdrs({
+        Accept: "text/html, application/json;q=0.5",
+      }),
+    });
+    return res.text();
+  };
+  pushOkfBundle = (
+    id: string,
+    body: z.input<typeof S.PushOkfBundleInputSchema>,
+  ) => this.p(K(id, "/bundle/push"), S.PushOkfBundleResponseSchema, body);
+  listComputations = (id: string) =>
+    this.g(K(id, "/computations"), S.AttestedComputationListResponseSchema);
+  approveComputation = (
+    id: string,
+    body: S.ApproveComputationDefinitionInput,
+  ) =>
+    this.p(
+      K(id, "/computations/approve"),
+      S.ComputationApprovalRecordSchema,
+      body,
+    );
+  recordComputationReceipt = (
+    id: string,
+    body: z.input<typeof S.RecordComputationReceiptInputSchema>,
+  ) =>
+    this.p(
+      K(id, "/computations/receipts"),
+      S.RecordComputationReceiptResponseSchema,
+      body,
+    );
+  attestComputation = (
+    id: string,
+    body: z.input<typeof S.AttestComputationInputSchema>,
+  ) =>
+    this.p(
+      K(id, "/computations/attest"),
+      S.AttestComputationVerdictSchema,
+      body,
+    );
   getPageContent = (id: string, path: string) =>
     this.g<{
       page: S.OkfPage;

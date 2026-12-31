@@ -64,11 +64,11 @@ export const AUDIT_ACTIONS: Record<string, string> = {
 export const [RBAC_ROLES, RbacRoleSchema] = E("owner admin editor viewer");
 export type RbacRole = I<typeof RbacRoleSchema>;
 export const [PERMISSIONS, PermissionSchema] = E(
-  "workspace:read workspace:update workspace:delete workspace:transfer member:manage apikey:manage audit:read kb:read kb:create kb:update kb:delete page:write source:write compile:run sync:read sync:manage",
+  "workspace:read workspace:update workspace:delete workspace:transfer member:manage apikey:manage audit:read kb:read kb:create kb:update kb:delete page:write source:write compile:run sync:read sync:manage attestation:record attestation:approve",
 );
 export type Permission = I<typeof PermissionSchema>;
 export const [API_KEY_SCOPES, ApiKeyScopeSchema] = E(
-  "kb:read kb:write kb:compile kb:admin sync:manage audit:read workspace:admin workspace:owner",
+  "kb:read kb:write kb:compile kb:admin sync:manage audit:read workspace:admin workspace:owner attestation:record attestation:approve",
 );
 export type ApiKeyScope = I<typeof ApiKeyScopeSchema>;
 export const [KNOWLEDGE_BASE_MODES, KnowledgeBaseModeSchema] =

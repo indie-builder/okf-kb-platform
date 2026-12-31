@@ -1028,25 +1028,21 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
     });
   }
   async updateKnowledgeBase(kbId: string, patch: P<"updateKnowledgeBase">[1]) {
-    const cur = await this.getKnowledgeBase(kbId);
-    if (!cur) return null;
-    const next: S.KnowledgeBase = {
-      ...cur,
-      ...M.pickDefined(patch),
-      updatedAt: patch.updatedAt ?? new Date().toISOString(),
+    const cols: Record<string, SqlParam | undefined> = {
+      updated_at: patch.updatedAt ?? new Date().toISOString(),
     };
-    await this.upd(
-      "knowledge_bases",
-      this.pickRow(next, "name description mode language updatedAt", {
-        page_count: next.pageCount ?? 0,
-        qa_config_json: jn(next.qaConfig),
-        protect_stable_pages: Boolean(next.protectStablePages),
-      }),
-      "id = ?",
-      [kbId],
-      { jb: ["qa_config_json"] },
-    );
-    return next;
+    if (patch.name !== undefined) cols.name = patch.name;
+    if (patch.description !== undefined) cols.description = patch.description;
+    if (patch.mode !== undefined) cols.mode = patch.mode;
+    if (patch.language !== undefined) cols.language = patch.language;
+    if (patch.pageCount !== undefined) cols.page_count = patch.pageCount;
+    if (patch.qaConfig !== undefined) cols.qa_config_json = jn(patch.qaConfig);
+    if (patch.protectStablePages !== undefined)
+      cols.protect_stable_pages = Boolean(patch.protectStablePages);
+    await this.upd("knowledge_bases", cols, "id = ?", [kbId], {
+      jb: ["qa_config_json"],
+    });
+    return this.getKnowledgeBase(kbId);
   }
   deleteKnowledgeBase(kbId: string) {
     return this.del("knowledge_bases", "id = ?", [kbId]);
@@ -3479,5 +3475,132 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       ),
     ]);
     return M.buildWorkspaceUsageSummary(p, kindRows, kbRows);
+  }
+
+  recordComputationReceiptImmutable(receipt: S.ComputationReceiptRecord) {
+    const serializedResult =
+      receipt.resultValue !== undefined ? js(receipt.resultValue) : undefined;
+    return this.inTx(async (tx) => {
+      const inserted = await tx.one(
+        `INSERT INTO attested_computation_receipts (
+           id, workspace_id, kb_id, runtime, job_id, page_path,
+           computation_digest, contract_digest, executed_artifact,
+           bound_parameters_json, status, receipt_fields_json, result_json,
+           result_hash, executed_at, executor_actor, job_log_url,
+           payload_sha256, created_at
+         ) VALUES (
+           ?, ?, ?, ?, ?, ?,
+           ?, ?, ?,
+           ?::text::jsonb, ?, ?::text::jsonb, ?::text::jsonb,
+           ?, ?, ?, ?,
+           ?, ?
+         )
+         ON CONFLICT (kb_id, runtime, job_id) DO NOTHING
+         RETURNING *, result_json::text AS result_json_text`,
+        [
+          receipt.id,
+          receipt.workspaceId,
+          receipt.kbId,
+          receipt.runtime,
+          receipt.jobId,
+          receipt.pagePath ?? null,
+          receipt.computationDigest ?? null,
+          receipt.contractDigest ?? null,
+          receipt.executedArtifact,
+          js(receipt.boundParameters),
+          receipt.status,
+          js(receipt.receiptFields),
+          serializedResult ?? null,
+          receipt.resultHash ?? null,
+          receipt.executedAt,
+          receipt.executorActor,
+          receipt.jobLogUrl ?? null,
+          receipt.payloadSha256,
+          receipt.createdAt,
+        ],
+      );
+      if (inserted) {
+        return {
+          status: "inserted" as const,
+          receipt: M.mapComputationReceipt(inserted),
+        };
+      }
+      const existing = await tx.one(
+        "SELECT *, result_json::text AS result_json_text FROM attested_computation_receipts WHERE kb_id = ? AND runtime = ? AND job_id = ? LIMIT 1",
+        [receipt.kbId, receipt.runtime, receipt.jobId],
+      );
+      if (!existing) {
+        throw new Error(
+          `Existing computation receipt vanished for (${receipt.kbId}, ${receipt.runtime}, ${receipt.jobId}).`,
+        );
+      }
+      const mapped = M.mapComputationReceipt(existing);
+      return {
+        status:
+          mapped.payloadSha256 === receipt.payloadSha256
+            ? ("deduplicated" as const)
+            : ("conflict" as const),
+        receipt: mapped,
+      };
+    });
+  }
+
+  getComputationReceipt(kbId: string, runtime: string, jobId: string) {
+    return this.one(
+      "SELECT *, result_json::text AS result_json_text FROM attested_computation_receipts WHERE kb_id = ? AND runtime = ? AND job_id = ? LIMIT 1",
+      [kbId, runtime, jobId],
+      M.mapComputationReceipt,
+    );
+  }
+
+  async upsertComputationApproval(approval: S.ComputationApprovalRecord) {
+    const row = await this.queryOne(
+      `INSERT INTO attested_computation_approvals (
+         id, workspace_id, kb_id, page_path, revision_sha,
+         contract_digest, computation_digest, approved_by, approved_at, note
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (kb_id, page_path, contract_digest, computation_digest) DO UPDATE SET
+         revision_sha = excluded.revision_sha,
+         approved_by = excluded.approved_by,
+         approved_at = excluded.approved_at,
+         note = excluded.note
+       RETURNING *`,
+      [
+        approval.id,
+        approval.workspaceId,
+        approval.kbId,
+        approval.pagePath,
+        approval.revisionSha,
+        approval.contractDigest,
+        approval.computationDigest,
+        approval.approvedBy,
+        approval.approvedAt,
+        approval.note ?? null,
+      ],
+    );
+    return row ? M.mapComputationApproval(row) : approval;
+  }
+
+  getComputationApproval(
+    kbId: string,
+    pagePath: string,
+    contractDigest: string,
+    computationDigest: string,
+  ) {
+    return this.by(
+      "attested_computation_approvals",
+      "kb_id = ? AND page_path = ? AND contract_digest = ? AND computation_digest = ?",
+      [kbId, pagePath, contractDigest, computationDigest],
+      M.mapComputationApproval,
+    );
+  }
+
+  listComputationApprovals(kbId: string) {
+    return this.listBy(
+      "attested_computation_approvals",
+      "WHERE kb_id = ? ORDER BY approved_at DESC, id DESC",
+      [kbId],
+      M.mapComputationApproval,
+    );
   }
 }

@@ -1,16 +1,13 @@
 import path from "node:path";
-import { marked } from "marked";
+import { extractInlineComputationFence } from "./computations.js";
 import * as FM from "./frontmatter.js";
-import {
-  maskMarkdownCodeAndComments,
-  parseMarkdownSections,
-  tokenizeOkfBm25,
-} from "./markdown.js";
+import { maskMarkdownCodeAndComments, tokenizeOkfBm25 } from "./markdown.js";
 import {
   normalizeVirtualPath,
   normRel,
   type OkfFileEntry,
   type OkfStorageBackend,
+  validateRawBundlePath,
 } from "./storage.js";
 const px = path.posix;
 const FENCED = /```[\s\S]*?```|~~~[\s\S]*?~~~/gu;
@@ -109,6 +106,7 @@ export type OkfBundleLintReport = {
 export type LintOkfBundleOptions = { rootPath?: string; now?: Date };
 export type LintOkfPageOptions = {
   existingPages?: ReadonlySet<string>;
+  bundleFiles?: ReadonlySet<string>;
   now?: Date;
 };
 export type DuplicateCandidate = {
@@ -729,7 +727,7 @@ function migrateLogToV03(content: string): {
   const next = `${chunks.join(`${nl}${nl}`)}${nl}`;
   return { content: next, changed: next !== content };
 }
-async function collectAllMdFiles(
+async function collectAllFiles(
   b: OkfStorageBackend,
   dir: string,
 ): Promise<string[]> {
@@ -740,13 +738,21 @@ async function collectAllMdFiles(
     const name = px.basename(e.path.replace(/\/$/u, ""));
     if (!name || name.startsWith(".")) continue;
     if (e.isDir) subs.push(e.path);
-    else if (name.toLowerCase().endsWith(".md")) out.push(e.path);
+    else out.push(e.path);
   }
   if (subs.length) {
-    const nested = await Promise.all(subs.map((s) => collectAllMdFiles(b, s)));
+    const nested = await Promise.all(subs.map((s) => collectAllFiles(b, s)));
     out.push(...nested.flat());
   }
   return out.sort(FM.cmp);
+}
+async function collectAllMdFiles(
+  b: OkfStorageBackend,
+  dir: string,
+): Promise<string[]> {
+  return (await collectAllFiles(b, dir)).filter((p) =>
+    p.toLowerCase().endsWith(".md"),
+  );
 }
 export async function migrateBundleToOkfV03(
   storage: OkfStorageBackend,
@@ -886,6 +892,7 @@ function lintPageInternal(
   existing?: ReadonlySet<string>,
   onEx?: (t: string) => void,
   onMiss?: (t: string) => void,
+  bundleFiles?: ReadonlySet<string>,
 ): OkfLintWarning[] {
   const out: OkfLintWarning[] = [];
   const { block, body } = FM.splitFrontmatter(md);
@@ -945,31 +952,43 @@ function lintPageInternal(
   if (
     f &&
     typeof f.type === "string" &&
-    f.type.trim() === "Attested Computation"
+    f.type.trim().toLowerCase() === "attested computation"
   ) {
-    const present = (v: unknown) =>
-      FM.isNonEmpty(v) || (FM.isRecord(v) && Object.keys(v).length > 0);
-    const section = parseMarkdownSections(md).find(
-      (s) => s.heading.trim().toLowerCase() === "computation",
-    );
-    const inline = section
-      ? marked
-          .lexer(section.raw)
-          .filter(
-            (tok) =>
-              tok.type === "code" &&
-              FENCE_OPEN.test(tok.raw.split("\n", 1)[0]!),
-          ).length
-      : 0;
-    const problems = [];
-    if (!present(f.runtime)) problems.push("missing runtime");
-    if (!present(f.computation) && inline === 0)
-      problems.push(
-        "missing computation file or fenced code under Computation",
-      );
-    if (present(f.computation) && inline > 0)
-      problems.push("both file and inline computation declared");
-    if (inline > 1) problems.push("multiple computation blocks");
+    const problems: string[] = [];
+    if (!FM.isNonEmpty(f.runtime)) problems.push("missing runtime");
+    if (
+      FM.has(f, "computation") &&
+      f.computation !== undefined &&
+      f.computation !== null
+    ) {
+      if (!FM.isNonEmpty(f.computation)) {
+        problems.push("invalid computation file path");
+      } else {
+        const rawRes = FM.resolveOkfPath(f.computation, page, true);
+        let resolved: string | null = null;
+        if (rawRes !== null) {
+          try {
+            resolved = validateRawBundlePath(rawRes);
+          } catch {
+            resolved = null;
+          }
+        }
+        if (resolved === null) {
+          problems.push("invalid computation file path");
+        } else if (bundleFiles && !bundleFiles.has(resolved)) {
+          problems.push(`missing computation file "${resolved}"`);
+        }
+      }
+    } else {
+      const inline = extractInlineComputationFence(body);
+      if (!inline.found) {
+        problems.push(
+          "missing computation file or fenced code under Computation",
+        );
+      } else if (inline.fenceCount > 1) {
+        problems.push("multiple computation blocks");
+      }
+    }
     if (problems.length) {
       out.push({
         code: "invalid_attested_computation",
@@ -1026,6 +1045,9 @@ export const lintOkfPage = (
     md,
     (o.now ?? new Date()).getTime(),
     o.existingPages,
+    undefined,
+    undefined,
+    o.bundleFiles,
   );
 export async function lintOkfBundle(
   b: OkfStorageBackend,
@@ -1033,12 +1055,16 @@ export async function lintOkfBundle(
 ): Promise<OkfBundleLintReport> {
   const root = normalizeVirtualPath(o.rootPath ?? "/");
   const nowMs = (o.now ?? new Date()).getTime();
-  const [paths, allMd] = await Promise.all([
+  const [paths, allFiles] = await Promise.all([
     FM.listWikiConceptPaths(b, root),
-    collectAllMdFiles(b, root),
+    collectAllFiles(b, root),
   ]);
+  const allMd = allFiles.filter((p) => p.toLowerCase().endsWith(".md"));
   const pages = paths.map((p) => px.relative(root, p).replace(/^\/+/u, ""));
   const existing = new Set(allMd.map((p) => px.relative(root, p)));
+  const bundleFiles = new Set(
+    allFiles.map((p) => px.relative(root, p).replace(/^\/+/u, "")),
+  );
   const contents = await Promise.all(paths.map((p) => b.read(p)));
   const inbound = new Map<string, number>(pages.map((p) => [p, 0]));
   const wanted = new Map<string, Set<string>>();
@@ -1056,6 +1082,7 @@ export async function lintOkfBundle(
           (wanted.get(miss) ?? wanted.set(miss, new Set()).get(miss)!).add(
             page,
           ),
+        bundleFiles,
       ),
     );
     for (const t of linked) inbound.set(t, (inbound.get(t) ?? 0) + 1);

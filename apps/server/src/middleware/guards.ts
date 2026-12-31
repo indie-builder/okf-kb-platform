@@ -12,6 +12,8 @@ export interface RequestTimeoutOptions {
 }
 
 const STREAM_EXEMPT = new Set(["/api/v1/ask", "/api/v1/chat", "/mcp"]);
+const BUNDLE_TRANSFER_PATH_RE =
+  /^\/api\/v1\/kbs\/[^/]+\/(?:import\/okf|bundle\/push)$/u;
 
 export function createBodySizeLimitMiddleware(
   options: BodySizeGuardOptions,
@@ -19,11 +21,13 @@ export function createBodySizeLimitMiddleware(
   return async (c, next) => {
     const m = c.req.method.toUpperCase();
     if (m === "GET" || m === "HEAD" || m === "OPTIONS") return next();
-    const limit = (c.req.header("content-type") ?? "")
+    const isMultipart = (c.req.header("content-type") ?? "")
       .toLowerCase()
-      .includes("multipart/form-data")
-      ? options.maxUploadBytes
-      : options.maxJsonBodyBytes;
+      .includes("multipart/form-data");
+    const limit =
+      isMultipart || (m === "POST" && BUNDLE_TRANSFER_PATH_RE.test(c.req.path))
+        ? options.maxUploadBytes
+        : options.maxJsonBodyBytes;
     const fail = () =>
       payloadTooLarge(
         `Request body exceeds maximum allowed size (${limit} bytes).`,

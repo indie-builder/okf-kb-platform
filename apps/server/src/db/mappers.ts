@@ -738,6 +738,37 @@ export const mapKbFaq = (r: DbRow): S.KbFaq =>
     },
   );
 
+export const mapComputationReceipt = (r: DbRow): S.ComputationReceiptRecord => {
+  const hasResultText = "result_json_text" in r;
+  const hasResult = hasResultText
+    ? typeof r.result_json_text === "string"
+    : r.result_json !== null && r.result_json !== undefined;
+  const resultValue = hasResultText
+    ? typeof r.result_json_text === "string"
+      ? (JSON.parse(r.result_json_text) as unknown)
+      : undefined
+    : r.result_json;
+  return readRow(
+    r,
+    {
+      str: "id workspaceId kbId runtime jobId executedArtifact executedAt executorActor payloadSha256 createdAt",
+      nulStr: "pagePath computationDigest contractDigest resultHash jobLogUrl",
+    },
+    {
+      boundParameters: asRecord(r.bound_parameters_json),
+      status: s(r, "status") === "failed" ? "failed" : "succeeded",
+      receiptFields: asRecord(r.receipt_fields_json),
+      ...(hasResult ? { resultValue } : {}),
+    },
+  );
+};
+
+export const mapComputationApproval = (r: DbRow): S.ComputationApprovalRecord =>
+  readRow(r, {
+    str: "id workspaceId kbId pagePath revisionSha contractDigest computationDigest approvedBy approvedAt",
+    nulStr: "note",
+  });
+
 export const mapSectionHit = (
   r: DbRow,
   scoreOverride?: number,

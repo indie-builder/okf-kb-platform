@@ -3,6 +3,7 @@ import { errMsg } from "@okf-kb/okf-core";
 import * as A from "./args.js";
 import { setDefaultRequestTimeoutMs } from "./client.js";
 import { askCommand as ask } from "./commands/ask.js";
+import { attestCommand as attest } from "./commands/attest.js";
 import { auditCommand as audit } from "./commands/audit.js";
 import {
   loginCommand as login,
@@ -10,6 +11,7 @@ import {
   statusCommand as status,
   whoamiCommand as whoami,
 } from "./commands/auth.js";
+import { bundleCommand as bundle } from "./commands/bundle.js";
 import { compileCommand as compile } from "./commands/compile.js";
 import { contextCommand as context } from "./commands/context.js";
 import { scenarioCommand } from "./commands/scenario.js";
@@ -64,6 +66,8 @@ Commands:
   context    [query] [--scenarios | --scenario <path>] [--local <dir>] [--kb <kbId>] [--trust all|current|reviewed] [--files <csv>] [--diff [range]] [--max-tokens <n>] [--format markdown|json] [--json]
   ask        [<question>] [--stdin] [--kb <kbId>] [--max-turns <n>] [--no-stream]
   pull       <outDir> [--kb <kbId>] [--format okf]
+  bundle     pull <dir> [--kb <kbId>] [--dry-run] | push <dir> [--kb <kbId>] [--message <msg>] [--dry-run] | viz [dirOrOut] [--kb <kbId>] [--out <file>]
+  attest     list | check <pagePath> --job-id <id> [--param k=v] [--params-json <json>] | approve <pagePath> | record-receipt --runtime <rt> --job-id <id> --artifact <strOr@file>
   sync       plugins | provision <type> | operations | list | add <type> | update <connId> | pause | resume | browse | test | run | logs | delete
   mcp        install <claude|cursor|codex|antigravity|opencode> [--kb <kbId>] [--workspace <wsId>] [--profile <agent|read|full>] [--dry-run] [--project <path>] | serve
   init       [--kb <kbId>] [--workspace <wsId>] [--targets <csv>] [--profile <agent|read|full>] [--ci <github|gitlab>] [--hook <pre-push>] [--dir <path>] [--no-mcp] [--dry-run] [--json]
@@ -98,6 +102,8 @@ const CMDS: Record<string, (argv: readonly string[]) => Promise<void>> = {
   "eval-scenarios": evaluateScenarioCommand,
   ask,
   pull,
+  bundle,
+  attest,
   sync,
   mcp,
   init,

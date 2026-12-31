@@ -255,8 +255,25 @@ export function createKbRoutes(s: KbService) {
   oj("/migrate-v03", S.MigrateOkfV03InputSchema, s.migrateOkfV03.bind(s));
   pj("/patterns/share", S.SharePatternInputSchema, s.sharePattern.bind(s));
   pj("/patterns/pull", S.PullPatternsInputSchema, s.pullPatterns.bind(s));
-  cached("/export/okf", "export", s.exportOkfBundleForKb.bind(s));
+  g("/export/okf", async (a, id, _, c) => {
+    const { kb } = await s.requireKbPermission(a, id, "kb:read");
+    const res = await s.exportOkfBundleForKb(kb);
+    const etag = `"okf-${res.headSha}"`;
+    const hit = H.checkEtag(c, etag);
+    if (hit) return hit;
+    return res;
+  });
+  g("/export/viz", async (a, id, _, c) => {
+    const { html, cspHeader, filename } = await s.exportOkfViz(a, id);
+    c.header("Content-Type", "text/html; charset=utf-8");
+    c.header("Content-Disposition", `attachment; filename="${filename}"`);
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Content-Security-Policy", cspHeader);
+    c.header("Cache-Control", "private, no-store");
+    return c.body(html, 200);
+  });
   pj("/import/okf", S.ImportOkfBundleInputSchema, s.importOkfBundle.bind(s));
+  pj("/bundle/push", S.PushOkfBundleInputSchema, s.pushOkfBundle.bind(s));
   g("/claims", async (a, id, _, c) => {
     const data = await s.getClaims(a, id);
     return c.req.query("view") === "issues" ? { issues: data.issues } : data;

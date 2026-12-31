@@ -7,6 +7,7 @@ import {
   WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
 import {
+  AttestComputationInputSchema,
   BatchReadItemInputSchema,
   BatchReadRequestSchema,
   BenchmarkArmSchema,
@@ -270,6 +271,8 @@ const TOOL_SCHEMAS = {
   kb_eval_suites: kbObj({ suiteId: s1.optional(), ...pageArgs }),
   kb_eval_generate: GenerateEvalSuiteInputSchema.safeExtend({ kbId: s1 }),
   kb_eval_run: RunEvalSuiteInputSchema.safeExtend({ kbId: s1, suiteId: s1 }),
+  kb_list_computations: kbObj({}),
+  kb_attest_computation: AttestComputationInputSchema.safeExtend({ kbId: s1 }),
   kb_sync_provision: ProvisionExternalKbInputSchema.extend({
     workspaceId: s1.optional(),
   }),
@@ -331,6 +334,8 @@ const TOOL_DESC: Record<string, string> = Object.fromEntries(
     "kb_eval_suites: List saved standardized evaluation suite summaries (without ground truth), or provide suiteId (requires 'full' MCP profile and page:write) to inspect the full immutable suite including cases, benchmark tasks, and leakage report.",
     "kb_eval_generate: Generate a standardized leakage-checked evaluation suite (routing cases with verified abstention negatives and/or arm-neutral context-and-planning benchmark tasks) from ready business scenarios, optionally saving and running immediately.",
     "kb_eval_run: Run a saved standardized evaluation suite against the current knowledge base revision with pre-execution leakage checks, revision drift guards, and atomic persistence.",
+    "kb_list_computations: List OKF v0.3 Attested Computation contracts from the pinned committed HEAD of a knowledge base, including runtime, parameters, digests, freshness, and platform definition approval status.",
+    "kb_attest_computation: Attest an execution jobId against a committed OKF v0.3 Attested Computation contract and authoritative execution receipt, returning an attestation verdict and 4-row gateDecision (allow, warn_stale, or deny).",
     "kb_sync_provision: Auto-provision or incrementally re-sync an OKF knowledge base from an external source (GitHub, GitLab, Feishu/Lark), triggering compilation and grounded scenario draft generation.",
     "kb_sync_provision_status: Inspect a specific external auto-provisioning operation by operationId, or list recent provisioning operations in a workspace filtered by kbId or connectionId.",
   ].map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)]),
@@ -382,10 +387,10 @@ export { MCP_PROFILES, type McpProfile } from "@okf-kb/shared";
 const pSet = (s: string) => new Set(s.split(" "));
 const MCP_PROFILE_TOOLS: Record<McpProfile, ReadonlySet<string> | null> = {
   agent: pSet(
-    "kb_list_scenarios kb_read_evidence kb_compile_scenario kb_context kb_search kb_read_batch kb_check_diff kb_check_duplicate kb_propose_page kb_request_knowledge kb_list_requests kb_ledger_open kb_ledger_record kb_ledger_get kb_business_graph kb_impact_analysis kb_scenario_audit kb_benchmark_runs kb_eval_suites kb_sync_provision_status",
+    "kb_list_scenarios kb_read_evidence kb_compile_scenario kb_context kb_search kb_read_batch kb_check_diff kb_check_duplicate kb_propose_page kb_request_knowledge kb_list_requests kb_ledger_open kb_ledger_record kb_ledger_get kb_business_graph kb_impact_analysis kb_scenario_audit kb_benchmark_runs kb_eval_suites kb_list_computations kb_attest_computation kb_sync_provision_status",
   ),
   read: pSet(
-    "kb_context kb_search kb_read kb_read_batch kb_list_scenarios kb_read_evidence kb_ledger_get kb_business_graph kb_impact_analysis kb_benchmark_runs kb_eval_suites kb_sync_provision_status",
+    "kb_context kb_search kb_read kb_read_batch kb_list_scenarios kb_read_evidence kb_ledger_get kb_business_graph kb_impact_analysis kb_benchmark_runs kb_eval_suites kb_list_computations kb_attest_computation kb_sync_provision_status",
   ),
   full: null,
 };
@@ -653,6 +658,12 @@ export function createScopedMcpServer(
     "kb_eval_run",
     (k, { suiteId, ...rest }) => s.runEvalSuite(auth, k, suiteId, rest),
     RunEvalSuiteInputSchema.safeExtend({ ...optKb, suiteId: s1 }),
+  );
+  skb("kb_list_computations", (k) => s.listAttestedComputations(auth, k));
+  skb(
+    "kb_attest_computation",
+    (k, i) => s.attestComputation(auth, k, i),
+    AttestComputationInputSchema.safeExtend(optKb),
   );
   if (syncService) {
     const provisionActor = kb0 ? auth : (mcpOpts?.rawActor ?? auth);

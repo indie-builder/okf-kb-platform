@@ -47,6 +47,185 @@ async function reconcileClaims(
   }
 }
 
+const isManagedPageFrontmatter = (f: Record<string, unknown>) =>
+  okf.readScenario(f) !== undefined ||
+  okf.isBusinessDomain({
+    type: String(f.type),
+    tags: okf.readTags(f.tags, true),
+  });
+
+async function createScopedBatchView(
+  baseFs: okf.OkfStorageBackend,
+  committedByVp: ReadonlyMap<string, okf.CommittedTreeFile>,
+  normalizedExtraPaths: ReadonlySet<string>,
+): Promise<okf.OkfStorageBackend> {
+  const parentDirs = new Set<string>();
+  for (const vp of normalizedExtraPaths) {
+    parentDirs.add(path.posix.dirname(vp));
+  }
+  const existingWorktreeFiles = new Set<string>();
+  for (const dir of parentDirs) {
+    for (const entry of await baseFs.list(dir)) {
+      if (!entry.isDir) existingWorktreeFiles.add(entry.path);
+    }
+  }
+  const activeFiles = new Set<string>();
+  for (const vp of committedByVp.keys()) {
+    if (!normalizedExtraPaths.has(vp) || existingWorktreeFiles.has(vp)) {
+      activeFiles.add(vp);
+    }
+  }
+  for (const vp of normalizedExtraPaths) {
+    if (existingWorktreeFiles.has(vp)) activeFiles.add(vp);
+  }
+  const writtenInBatch = new Set<string>();
+  const deletedInBatch = new Set<string>();
+  const isVisibleFile = (vp: string) =>
+    !deletedInBatch.has(vp) && (writtenInBatch.has(vp) || activeFiles.has(vp));
+  const usesWorktree = (vp: string) =>
+    normalizedExtraPaths.has(vp) || writtenInBatch.has(vp);
+  const missingErr = (filePath: string) =>
+    Object.assign(new Error(`ENOENT: no such file, open '${filePath}'`), {
+      code: "ENOENT",
+    });
+  return {
+    async read(filePath: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      if (!isVisibleFile(vp)) throw missingErr(filePath);
+      if (usesWorktree(vp)) return baseFs.read(vp);
+      const file = committedByVp.get(vp);
+      if (!file) throw missingErr(filePath);
+      return file.text ?? Buffer.from(file.bytes).toString("utf8");
+    },
+    async readBytes(filePath: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      if (!isVisibleFile(vp)) throw missingErr(filePath);
+      if (usesWorktree(vp)) {
+        return baseFs.readBytes
+          ? baseFs.readBytes(vp)
+          : new Uint8Array(Buffer.from(await baseFs.read(vp), "utf8"));
+      }
+      const file = committedByVp.get(vp);
+      if (!file) throw missingErr(filePath);
+      return new Uint8Array(file.bytes);
+    },
+    async write(filePath: string, content: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      await baseFs.write(vp, content);
+      deletedInBatch.delete(vp);
+      writtenInBatch.add(vp);
+      activeFiles.add(vp);
+    },
+    async writeBytes(filePath: string, data: Uint8Array) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      if (baseFs.writeBytes) await baseFs.writeBytes(vp, data);
+      else await baseFs.write(vp, Buffer.from(data).toString("utf8"));
+      deletedInBatch.delete(vp);
+      writtenInBatch.add(vp);
+      activeFiles.add(vp);
+    },
+    async delete(filePath: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      await baseFs.delete(vp);
+      writtenInBatch.delete(vp);
+      activeFiles.delete(vp);
+      deletedInBatch.add(vp);
+    },
+    async list(dirPath = "/") {
+      const dir = okf.normalizeVirtualPath(dirPath);
+      const prefix = dir === "/" ? "/" : `${dir}/`;
+      const entries = new Map<string, okf.OkfFileEntry>();
+      for (const fp of activeFiles) {
+        if (!fp.startsWith(prefix)) continue;
+        const rest = fp.slice(prefix.length);
+        if (!rest) continue;
+        const slash = rest.indexOf("/");
+        if (slash === -1) {
+          entries.set(fp, { path: fp, isDir: false });
+        } else {
+          const subDir = `${prefix}${rest.slice(0, slash)}`;
+          entries.set(subDir, { path: subDir, isDir: true });
+        }
+      }
+      return [...entries.values()].sort((a, b) => a.path.localeCompare(b.path));
+    },
+    async listAllFiles(dirPath = "/") {
+      const dir = okf.normalizeVirtualPath(dirPath);
+      const prefix = dir === "/" ? "/" : `${dir}/`;
+      return [...activeFiles]
+        .filter((fp) => fp.startsWith(prefix))
+        .map((fp) => fp.slice(1))
+        .sort((a, b) => a.localeCompare(b));
+    },
+    async exists(filePath: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      if (vp === "/") return true;
+      if (isVisibleFile(vp)) return true;
+      const dirPrefix = `${vp}/`;
+      for (const fp of activeFiles) {
+        if (fp.startsWith(dirPrefix)) return true;
+      }
+      return false;
+    },
+  };
+}
+
+function createRestrictedSyncView(
+  scopedFs: okf.OkfStorageBackend,
+  allowedFiles: ReadonlySet<string>,
+): okf.OkfStorageBackend {
+  const allowedDirs = new Set<string>(["/"]);
+  for (const fp of allowedFiles) {
+    let dir = path.posix.dirname(fp);
+    while (dir && dir !== "/" && !allowedDirs.has(dir)) {
+      allowedDirs.add(dir);
+      dir = path.posix.dirname(dir);
+    }
+  }
+  return {
+    read: (filePath) => scopedFs.read(filePath),
+    ...(scopedFs.readBytes
+      ? { readBytes: (filePath: string) => scopedFs.readBytes!(filePath) }
+      : {}),
+    async write(filePath: string, content: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      if (!allowedFiles.has(vp)) return;
+      await scopedFs.write(vp, content);
+    },
+    async writeBytes(filePath: string, data: Uint8Array) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      if (!allowedFiles.has(vp)) return;
+      if (scopedFs.writeBytes) await scopedFs.writeBytes(vp, data);
+      else await scopedFs.write(vp, Buffer.from(data).toString("utf8"));
+    },
+    async delete(filePath: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      if (!allowedFiles.has(vp)) return;
+      await scopedFs.delete(vp);
+    },
+    async list(dirPath = "/") {
+      const dir = okf.normalizeVirtualPath(dirPath);
+      if (!allowedDirs.has(dir)) return [];
+      const entries = await scopedFs.list(dir);
+      return entries.filter((e) =>
+        e.isDir ? allowedDirs.has(e.path) : allowedFiles.has(e.path),
+      );
+    },
+    async listAllFiles(dirPath = "/") {
+      const dir = okf.normalizeVirtualPath(dirPath);
+      const prefix = dir === "/" ? "/" : `${dir}/`;
+      return [...allowedFiles]
+        .filter((fp) => fp.startsWith(prefix))
+        .map((fp) => fp.slice(1))
+        .sort((a, b) => a.localeCompare(b));
+    },
+    async exists(filePath: string) {
+      const vp = okf.normalizeVirtualPath(filePath);
+      return allowedFiles.has(vp) || allowedDirs.has(vp);
+    },
+  };
+}
+
 export async function finalizeKbBundle(
   s: KbService,
   kb: S.KnowledgeBase,
@@ -59,91 +238,249 @@ export async function finalizeKbBundle(
     commitMessage: string;
     logAction?: string;
     logSummary?: string;
+    extraPaths?: readonly string[];
+    enforceProtectedPages?: boolean;
+    protectHumanVerified?: boolean;
+    force?: boolean;
   },
 ) {
-  const { db, claimsService: cs, storageManager: sm, indexer } = s;
-  const st = await sm.initializeKbStorage(kb.id);
-  const [resByPage, allClaims, { pages, issues }] = await Promise.all([
-    cs.collectSourceResourcesByPage(kb.id),
-    db.listKbPageClaims(kb.id),
-    cs.inspectKbClaims(kb.id),
-  ]);
-  const now = new Date().toISOString();
-  const issuePages = new Set(issues.map((i) => i.page));
-  const verByPage = new Map<string, okf.ClaimsVerificationEvent>();
-  for (const { page } of pages) {
-    const record = allClaims.get(page);
-    if (!record?.claims.length || issuePages.has(page)) continue;
-    const path = `/${page}`;
-    const bodyHash = okf.hashConceptBody(await st.read(path));
-    if (bodyHash !== record.pageVersion) continue;
-    const prior = o.initialProvenance.get(path);
-    const generatedAt =
-      prior?.bodyHash === bodyHash ? prior.generated?.at : now;
-    const verification = {
-      by: record.verification?.by ?? o.producerActor,
-      at: record.verification?.at ?? now,
-    };
-    if (
-      verification.by.startsWith("okf-kb/") &&
-      (okf.parseOkfTimestampMs(verification.at) ?? 0) <
-        (okf.parseOkfTimestampMs(generatedAt) ?? 0)
-    ) {
-      const checked = { by: o.producerActor, at: now };
-      await db.upsertPageClaims(kb.id, page, {
-        ...record,
-        verification: checked,
-      });
-      verByPage.set(path, checked);
-    } else {
-      verByPage.set(path, verification);
+  return s.withKbWriteLock(kb.id, async () => {
+    const { db, claimsService: cs, storageManager: sm, indexer } = s;
+    const liveKb = (await db.getKnowledgeBase(kb.id)) ?? kb;
+    const st = await sm.initializeKbStorage(kb.id);
+    const now = new Date().toISOString();
+    const enforceProtected = o.enforceProtectedPages !== false;
+    const protectHumanVerified = o.protectHumanVerified !== false;
+    const hasScopedExtraPaths = o.extraPaths !== undefined;
+    const normalizedExtraPaths = new Set(
+      (o.extraPaths ?? [])
+        .map((p) => okf.normalizeVirtualPath(p))
+        .filter((vp) => vp !== "/"),
+    );
+    const headSha = (await st.getHeadSha().catch(() => null))?.trim() ?? "";
+    const committedHeadFiles = headSha
+      ? (await st.listCommittedTreeFiles(headSha)).files
+      : [];
+    const committedByVp = new Map(
+      committedHeadFiles.map((f) => [okf.normalizeVirtualPath(f.path), f]),
+    );
+    const committedByLower = new Map<string, okf.CommittedTreeFile[]>();
+    for (const file of committedHeadFiles) {
+      const key = file.path.toLowerCase();
+      const list = committedByLower.get(key);
+      if (list) list.push(file);
+      else committedByLower.set(key, [file]);
     }
-  }
-  let lintWarnings: okf.OkfLintWarning[] = [];
-  const { revision } = await st.runBatch(
-    o.commitMessage,
-    async (fs) => {
-      await okf.synchronizeClaimSources(fs, resByPage, "/");
-      await okf.synchronizeClaimsVerification(
-        okf.createStorageVerificationPageStore(fs, "/"),
-        verByPage,
-      );
-      await okf.finalizeGeneratedProvenance(
-        fs,
-        o.initialProvenance,
-        now,
-        o.producerActor,
-        { rootPath: "/" },
-      );
-      await okf.synchronizeWikiIndexes(fs, {
-        rootPath: "/",
-        labels: okf.resolveIndexLabels(o.language),
-        conceptType: okf.resolveConceptTypeLabel(o.language),
-      });
-      const rep = await okf.lintOkfBundle(fs, { rootPath: "/" });
-      lintWarnings = rep.warnings;
-      const summary = `${o.logSummary ?? o.commitMessage} — ${rep.pageCount} total page(s), ${lintWarnings.length} lint warning(s)`;
-      await u.prependKbLogEntry(fs, {
-        at: now,
-        action: o.logAction ?? "finalize",
-        summary,
-      });
-    },
-    { authorName: "OKF KB Compiler" },
-  );
-  const revisionSha = revision?.sha ?? (await st.getHeadSha());
-  if (revisionSha) sm.setHeadSha(kb.id, revisionSha);
-  const { pageCount, sectionCount } = await indexer.reindexKnowledgeBase(
-    kb,
-    st,
-  );
-  await db.updateKnowledgeBase(kb.id, {
-    pageCount,
-    updatedAt: new Date().toISOString(),
+    const isProtectedCommittedPath = (vp: string): boolean => {
+      const rel = vp.slice(1).toLowerCase();
+      for (const file of committedByLower.get(rel) ?? []) {
+        if (
+          file.encoding !== "utf8" ||
+          !file.path.toLowerCase().endsWith(".md")
+        )
+          continue;
+        const md = file.text ?? Buffer.from(file.bytes).toString("utf8");
+        const fields = okf.parseFrontmatterFields(md) ?? {};
+        if (isManagedPageFrontmatter(fields)) return true;
+        if (o.force) continue;
+        if (
+          enforceProtected &&
+          ((protectHumanVerified &&
+            u.hasHumanVerification(u.extractActorEvents(fields.verified))) ||
+            (liveKb.protectStablePages === true &&
+              u.isProtectedOkfPage(u.buildOkfPage(file.path, md))))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const allowedExtraPaths = new Set(
+      [...normalizedExtraPaths].filter((vp) => !isProtectedCommittedPath(vp)),
+    );
+    const commitExtraPaths = o.extraPaths
+      ? [...allowedExtraPaths].map((vp) => vp.slice(1))
+      : undefined;
+    const preView = await createScopedBatchView(
+      st,
+      committedByVp,
+      allowedExtraPaths,
+    );
+    const scopedConceptPaths = await okf.listWikiConceptPaths(preView, "/");
+    const mutableSyncPaths = new Set<string>();
+    const effectiveProvenance = new Map(o.initialProvenance);
+    for (const vp of scopedConceptPaths) {
+      const liveMd = await preView.read(vp).catch(() => null);
+      if (liveMd === null) continue;
+      const f = okf.parseFrontmatterFields(liveMd) ?? {};
+      const inOwnedBatch = hasScopedExtraPaths
+        ? allowedExtraPaths.has(vp)
+        : true;
+      let dirtyUnownedTracked = false;
+      if (!hasScopedExtraPaths && !allowedExtraPaths.has(vp)) {
+        const committed = committedByVp.get(vp);
+        if (committed) {
+          const worktreeBytes = await st.readBytes(vp).catch(() => null);
+          dirtyUnownedTracked =
+            worktreeBytes === null ||
+            Buffer.compare(worktreeBytes, committed.bytes) !== 0;
+        }
+      }
+      const liveProtected =
+        isProtectedCommittedPath(vp) ||
+        isManagedPageFrontmatter(f) ||
+        (!o.force &&
+          !allowedExtraPaths.has(vp) &&
+          (u.hasHumanVerification(u.extractActorEvents(f.verified)) ||
+            (enforceProtected &&
+              liveKb.protectStablePages === true &&
+              u.isProtectedOkfPage(u.buildOkfPage(vp.slice(1), liveMd)))));
+      const canMutate = inOwnedBatch && !dirtyUnownedTracked && !liveProtected;
+      if (canMutate) {
+        mutableSyncPaths.add(vp);
+      }
+      if (
+        !canMutate ||
+        (!o.force && u.hasHumanVerification(u.extractActorEvents(f.verified)))
+      ) {
+        const gen = u.extractSingleActorEvent(f.generated);
+        effectiveProvenance.set(vp, {
+          bodyHash: okf.hashConceptBody(liveMd),
+          ...(gen
+            ? { generated: { by: gen.by, ...(gen.at ? { at: gen.at } : {}) } }
+            : {}),
+        });
+      }
+    }
+    const [resByPage, allClaims, { pages, issues }] = mutableSyncPaths.size
+      ? await Promise.all([
+          cs.collectSourceResourcesByPage(kb.id),
+          db.listKbPageClaims(kb.id),
+          cs.inspectKbClaims(kb.id, [...mutableSyncPaths]),
+        ])
+      : [
+          new Map<string, string[]>(),
+          new Map<string, S.PageClaims>(),
+          { pages: [], issues: [] },
+        ];
+    const scopedResByPage = new Map(
+      [...resByPage].filter(([vp]) => mutableSyncPaths.has(vp)),
+    );
+    const issuePages = new Set(issues.map((i) => i.page));
+    const verByPage = new Map<string, okf.ClaimsVerificationEvent>();
+    for (const { page } of pages) {
+      const pagePath = `/${page}`;
+      if (!mutableSyncPaths.has(pagePath)) continue;
+      const record = allClaims.get(page);
+      if (!record?.claims.length || issuePages.has(page)) continue;
+      if (!(await preView.exists(pagePath))) continue;
+      const bodyHash = okf.hashConceptBody(await preView.read(pagePath));
+      if (bodyHash !== record.pageVersion) continue;
+      const prior = effectiveProvenance.get(pagePath);
+      const generatedAt =
+        prior?.bodyHash === bodyHash ? prior.generated?.at : now;
+      const verification = {
+        by: record.verification?.by ?? o.producerActor,
+        at: record.verification?.at ?? now,
+      };
+      if (
+        verification.by.startsWith("okf-kb/") &&
+        (okf.parseOkfTimestampMs(verification.at) ?? 0) <
+          (okf.parseOkfTimestampMs(generatedAt) ?? 0)
+      ) {
+        const checked = { by: o.producerActor, at: now };
+        await db.upsertPageClaims(kb.id, page, {
+          ...record,
+          verification: checked,
+        });
+        verByPage.set(pagePath, checked);
+      } else {
+        verByPage.set(pagePath, verification);
+      }
+    }
+    let lintWarnings: okf.OkfLintWarning[] = [];
+    const { revision } = await st.runBatch(
+      o.commitMessage,
+      async (fs) => {
+        const scopedFs = await createScopedBatchView(
+          fs,
+          committedByVp,
+          allowedExtraPaths,
+        );
+        if (mutableSyncPaths.size) {
+          const syncFs = createRestrictedSyncView(scopedFs, mutableSyncPaths);
+          await okf.synchronizeClaimSources(syncFs, scopedResByPage, "/");
+          await okf.synchronizeClaimsVerification(
+            okf.createStorageVerificationPageStore(syncFs, "/"),
+            verByPage,
+          );
+          await okf.finalizeGeneratedProvenance(
+            syncFs,
+            effectiveProvenance,
+            now,
+            o.producerActor,
+            { rootPath: "/" },
+          );
+        }
+        const canIndexWrite = (filePath: string) => {
+          const vp = okf.normalizeVirtualPath(filePath);
+          const rel = vp.slice(1);
+          return (
+            rel === "index.md" ||
+            rel.endsWith("/index.md") ||
+            mutableSyncPaths.has(vp)
+          );
+        };
+        const indexFs: okf.OkfStorageBackend = {
+          ...scopedFs,
+          async write(filePath, content) {
+            if (!canIndexWrite(filePath)) return;
+            await scopedFs.write(filePath, content);
+          },
+          async writeBytes(filePath, data) {
+            if (!canIndexWrite(filePath)) return;
+            if (scopedFs.writeBytes) await scopedFs.writeBytes(filePath, data);
+            else
+              await scopedFs.write(
+                filePath,
+                Buffer.from(data).toString("utf8"),
+              );
+          },
+          async delete(filePath) {
+            if (!canIndexWrite(filePath)) return;
+            await scopedFs.delete(filePath);
+          },
+        };
+        await okf.synchronizeWikiIndexes(indexFs, {
+          rootPath: "/",
+          labels: okf.resolveIndexLabels(o.language),
+          conceptType: okf.resolveConceptTypeLabel(o.language),
+        });
+        const rep = await okf.lintOkfBundle(scopedFs, { rootPath: "/" });
+        lintWarnings = rep.warnings;
+        const summary = `${o.logSummary ?? o.commitMessage} — ${rep.pageCount} total page(s), ${lintWarnings.length} lint warning(s)`;
+        await u.prependKbLogEntry(scopedFs, {
+          at: now,
+          action: o.logAction ?? "finalize",
+          summary,
+        });
+      },
+      { authorName: "OKF KB Compiler", extraPaths: commitExtraPaths },
+    );
+    const revisionSha = revision?.sha ?? (await st.getHeadSha());
+    if (revisionSha) sm.setHeadSha(kb.id, revisionSha);
+    const { pageCount, sectionCount } = await indexer.reindexKnowledgeBase(
+      liveKb,
+      st,
+    );
+    await db.updateKnowledgeBase(kb.id, {
+      pageCount,
+      updatedAt: u.nextUpdatedAt(liveKb.updatedAt),
+    });
+    await s._invalidateKbMeta(kb.id, kb.workspaceId);
+    await s._invalidatePageClaims(kb.id);
+    return { revisionSha, pageCount, sectionCount, lintWarnings };
   });
-  await s._invalidateKbMeta(kb.id, kb.workspaceId);
-  await s._invalidatePageClaims(kb.id);
-  return { revisionSha, pageCount, sectionCount, lintWarnings };
 }
 
 async function buildRepoExplorer(
@@ -422,27 +759,15 @@ export async function executeCompileJobInner(
   let scenarioStartAt: string | null = null;
   let scenarioCompileDetail: string | null = null;
   try {
-    const st = await s.storageManager.initializeKbStorage(kb.id);
-    const fs = new okf.FsOkfStorage(st.rootDir);
     const lang = params.language ?? kb.language ?? "en";
     const compileMode: "full" | "incremental" =
       params.mode === "incremental" || params.mode === "update"
         ? "incremental"
         : "full";
-    const [initialProvenance, sources, jobs, conceptPaths] = await Promise.all([
-      okf.snapshotGeneratedProvenance(fs, "/"),
+    const [sources, jobs] = await Promise.all([
       db.listDataSources(kb.id),
       db.listCompileJobs(kb.id),
-      okf.listWikiConceptPaths(fs, "/"),
     ]);
-    const existingPages = conceptPaths.map((p) => p.replace(/^\/+/u, ""));
-    const kbInstr = (await fs.exists("/INSTRUCTIONS.md"))
-      ? (await fs.read("/INSTRUCTIONS.md")).trim()
-      : "";
-    const instructions =
-      [kbInstr, params.instructions?.trim()].filter(Boolean).join("\n\n") ||
-      undefined;
-
     const managedPages = new Set<string>();
     const protectedVerifiedPages: string[] = [];
     const existingPageTitles: Record<string, string> = {};
@@ -452,35 +777,86 @@ export async function executeCompileJobInner(
       const id = /^doc:\/\/([^/#]+)/u.exec(r)?.[1];
       if (id) refIds.add(decodeURIComponent(id));
     };
-    for (const rel of existingPages) {
-      const f = okf.parseFrontmatterFields(await fs.read(rel)) ?? {};
-      if (typeof f.title === "string" && f.title.trim())
-        existingPageTitles[rel] = f.title.trim();
-      if (
-        okf.readScenario(f) !== undefined ||
-        okf.isBusinessDomain({
-          type: String(f.type),
-          tags: okf.readTags(f.tags, true),
-        })
-      )
-        managedPages.add(rel);
-      if (u.hasHumanVerification(u.extractActorEvents(f.verified)))
-        protectedVerifiedPages.push(rel);
-      const refs = u.extractOkfSources(f.sources);
-      for (const src of refs) addRef(src.resource);
-      if (
-        rel !== "quickstart.md" &&
-        rel !== "wiki/quickstart.md" &&
-        refs[0] &&
-        u.extractSingleActorEvent(f.generated)?.by ===
-          "okf-kb/template-fallback"
-      )
-        existingTemplatePaths[refs[0].resource.replace(/#.*$/u, "")] ??= rel;
-    }
+    const { st, fs, initialProvenance, existingPages, kbInstr } =
+      await s.withKbWriteLock(kb.id, async () => {
+        const storage = await s.storageManager.initializeKbStorage(kb.id);
+        const liveFs = new okf.FsOkfStorage(storage.rootDir);
+        const liveKb = (await db.getKnowledgeBase(kb.id)) ?? kb;
+        const [provenance, conceptPaths] = await Promise.all([
+          okf.snapshotGeneratedProvenance(liveFs, "/"),
+          okf.listWikiConceptPaths(liveFs, "/"),
+        ]);
+        const pages = conceptPaths.map((p) => p.replace(/^\/+/u, ""));
+        const instr = (await liveFs.exists("/INSTRUCTIONS.md"))
+          ? (await liveFs.read("/INSTRUCTIONS.md")).trim()
+          : "";
+        for (const rel of pages) {
+          const relMd = await liveFs.read(rel);
+          const f = okf.parseFrontmatterFields(relMd) ?? {};
+          if (typeof f.title === "string" && f.title.trim())
+            existingPageTitles[rel] = f.title.trim();
+          if (isManagedPageFrontmatter(f)) managedPages.add(rel);
+          if (
+            u.hasHumanVerification(u.extractActorEvents(f.verified)) ||
+            (liveKb.protectStablePages === true &&
+              u.isProtectedOkfPage(u.buildOkfPage(rel, relMd)))
+          )
+            protectedVerifiedPages.push(rel);
+          const refs = u.extractOkfSources(f.sources);
+          for (const src of refs) addRef(src.resource);
+          if (
+            rel !== "quickstart.md" &&
+            rel !== "wiki/quickstart.md" &&
+            refs[0] &&
+            u.extractSingleActorEvent(f.generated)?.by ===
+              "okf-kb/template-fallback"
+          )
+            existingTemplatePaths[refs[0].resource.replace(/#.*$/u, "")] ??=
+              rel;
+        }
+        return {
+          st: storage,
+          fs: liveFs,
+          initialProvenance: provenance,
+          existingPages: pages,
+          kbInstr: instr,
+        };
+      });
+    const instructions =
+      [kbInstr, params.instructions?.trim()].filter(Boolean).join("\n\n") ||
+      undefined;
     const protSet = params.force
       ? new Set<string>()
       : new Set(protectedVerifiedPages);
     for (const page of managedPages) protSet.add(page);
+    const inspectLivePageProtection = async (
+      relPath: string,
+      force: boolean,
+      protectStablePages: boolean,
+    ) => {
+      const lower = relPath.toLowerCase();
+      const candidates = new Set<string>([relPath]);
+      for (const rel of await fs.listAllFiles("/")) {
+        if (rel.toLowerCase() === lower) candidates.add(rel);
+      }
+      for (const candidate of candidates) {
+        if (!(await fs.exists(candidate))) continue;
+        const candidateMd = await fs.read(candidate);
+        const f = okf.parseFrontmatterFields(candidateMd) ?? {};
+        if (isManagedPageFrontmatter(f)) {
+          return { managed: true, protected: true };
+        }
+        if (
+          !force &&
+          (u.hasHumanVerification(u.extractActorEvents(f.verified)) ||
+            (protectStablePages &&
+              u.isProtectedOkfPage(u.buildOkfPage(candidate, candidateMd))))
+        ) {
+          return { managed: false, protected: true };
+        }
+      }
+      return { managed: false, protected: false };
+    };
     const { issues: driftIssues } = existingPages.length
       ? await cs.inspectKbClaims(kb.id, existingPages)
       : { issues: [] };
@@ -561,6 +937,7 @@ export async function executeCompileJobInner(
       ? cpPlan.pages.map((p) => u.normalizePagePath(p.path))
       : [];
     const donePaths = new Set(cpDone);
+    const touchedPaths = new Set<string>(cpDone);
     let [inTok, outTok] = [0, 0];
 
     const ports: WikiCompilerPorts = {
@@ -583,14 +960,29 @@ export async function executeCompileJobInner(
       },
       writePage: async (p, md) => {
         const c = u.normalizePagePath(p);
-        if (protSet.has(c)) return;
         const rep = okf.repairOkfFrontmatter(
           md,
           c,
           okf.resolveConceptTypeLabel(lang),
         ).content;
+        const wrote = await s.withKbWriteLock(kb.id, async () => {
+          const liveKb = (await db.getKnowledgeBase(kb.id)) ?? kb;
+          const live = await inspectLivePageProtection(
+            c,
+            Boolean(params.force),
+            liveKb.protectStablePages === true,
+          );
+          if (live.protected) {
+            protSet.add(c);
+            if (live.managed) managedPages.add(c);
+            return false;
+          }
+          await fs.write(c, rep);
+          return true;
+        });
+        if (!wrote) return;
+        touchedPaths.add(c);
         outTok += u.estimateTokens(rep);
-        await fs.write(c, rep);
       },
       lintPage: async (p, md) => {
         const c = u.normalizePagePath(p);
@@ -628,57 +1020,77 @@ export async function executeCompileJobInner(
       },
       submitPage: async (i) => {
         const c = u.normalizePagePath(i.path);
-        if (managedPages.has(c))
-          throw badRequest("业务域与场景请通过场景修订流程更新：" + c);
-        donePaths.add(c);
-        const content = (await fs.exists(c)) ? await fs.read(c) : "";
-        const byStmt = new Map(
-          ((await db.getPageClaims(kb.id, c))?.claims ?? []).map((cl) => [
-            cl.statement.trim(),
-            cl.id,
-          ]),
-        );
-        const seen = new Set<string>();
-        const ops: S.ClaimOperation[] = [];
-        const addId = (op: "retract" | "confirm", ids?: readonly string[]) => {
-          for (const id of ids ?? [])
-            if (!seen.has(id)) {
-              seen.add(id);
-              ops.push({ op, id });
-            }
-        };
-        addId("retract", i.retractedClaimIds);
-        addId("confirm", i.confirmedClaimIds);
-        for (const prop of i.claims ?? []) {
-          if (!prop.evidence.length) continue;
-          const ev = prop.evidence.map((e) => ({
-            resource: mapEv(e.resource),
-          }));
-          const dup =
-            byStmt.get(prop.statement.trim()) ??
-            (prop.id && Array.from(byStmt.values()).includes(prop.id)
-              ? prop.id
-              : undefined);
-          if (dup && !seen.has(dup)) {
-            seen.add(dup);
-            ops.push({
-              op: "update",
-              id: dup,
-              statement: prop.statement,
-              evidence: ev,
-            });
-          } else if (!dup)
-            ops.push({ op: "add", statement: prop.statement, evidence: ev });
-        }
-        if (ops.length)
-          await reconcileClaims(
-            s,
-            kb.id,
+        await s.withKbWriteLock(kb.id, async () => {
+          const liveKb = (await db.getKnowledgeBase(kb.id)) ?? kb;
+          const live = await inspectLivePageProtection(
             c,
-            ops,
-            okf.hashConceptBody(content),
-            "okf-kb/compiler",
+            Boolean(params.force),
+            liveKb.protectStablePages === true,
           );
+          if (live.managed) {
+            managedPages.add(c);
+            protSet.add(c);
+            throw badRequest("业务域与场景请通过场景修订流程更新：" + c);
+          }
+          if (live.protected) {
+            protSet.add(c);
+            return;
+          }
+          const content = (await fs.exists(c)) ? await fs.read(c) : "";
+          const byStmt = new Map(
+            ((await db.getPageClaims(kb.id, c))?.claims ?? []).map((cl) => [
+              cl.statement.trim(),
+              cl.id,
+            ]),
+          );
+          const seen = new Set<string>();
+          const ops: S.ClaimOperation[] = [];
+          const addId = (
+            op: "retract" | "confirm",
+            ids?: readonly string[],
+          ) => {
+            for (const id of ids ?? [])
+              if (!seen.has(id)) {
+                seen.add(id);
+                ops.push({ op, id });
+              }
+          };
+          addId("retract", i.retractedClaimIds);
+          addId("confirm", i.confirmedClaimIds);
+          for (const prop of i.claims ?? []) {
+            if (!prop.evidence.length) continue;
+            const ev = prop.evidence.map((e) => ({
+              resource: mapEv(e.resource),
+            }));
+            const dup =
+              byStmt.get(prop.statement.trim()) ??
+              (prop.id && Array.from(byStmt.values()).includes(prop.id)
+                ? prop.id
+                : undefined);
+            if (dup && !seen.has(dup)) {
+              seen.add(dup);
+              ops.push({
+                op: "update",
+                id: dup,
+                statement: prop.statement,
+                evidence: ev,
+              });
+            } else if (!dup)
+              ops.push({ op: "add", statement: prop.statement, evidence: ev });
+          }
+          if (ops.length) {
+            await reconcileClaims(
+              s,
+              kb.id,
+              c,
+              ops,
+              okf.hashConceptBody(content),
+              "okf-kb/compiler",
+            );
+            touchedPaths.add(c);
+          }
+        });
+        donePaths.add(c);
         return {
           completed: true,
           remaining: Math.max(0, planned.length - donePaths.size),
@@ -769,6 +1181,9 @@ export async function executeCompileJobInner(
       commitMessage: `Compile OKF wiki (${compileMode}, ${res.completedCount} pages, ${res.mode})`,
       logAction: "compile",
       logSummary: `Compiled (${compileMode}, ${res.mode}): ${res.completedCount} page(s) updated`,
+      extraPaths: Array.from(touchedPaths),
+      enforceProtectedPages: true,
+      force: Boolean(params.force),
     });
     const review = managedPages.size
       ? await s.reviewMonitoredScenarios(kb)
@@ -818,16 +1233,21 @@ export async function executeCompileJobInner(
         );
       }
       scenarioStageStarted = true;
-      scenarioRes = await autoGenerateScenariosForKb(
-        s,
-        workspaceSystemPrincipal(kb.workspaceId, "okf-kb/auto-provision"),
-        kb,
-        fin.revisionSha ?? "HEAD",
+      scenarioRes = await s.withKbWriteLock(kb.id, () =>
+        autoGenerateScenariosForKb(
+          s,
+          workspaceSystemPrincipal(kb.workspaceId, "okf-kb/auto-provision"),
+          kb,
+          fin.revisionSha ?? "HEAD",
+        ),
       );
       scenDoneAt = new Date().toISOString();
     }
-    const finalHeadSha = (await st.getHeadSha())?.trim() ?? "";
-    if (finalHeadSha) s.storageManager.setHeadSha(kb.id, finalHeadSha);
+    const finalHeadSha = await s.withKbWriteLock(kb.id, async () => {
+      const head = (await st.getHeadSha())?.trim() ?? "";
+      if (head) s.storageManager.setHeadSha(kb.id, head);
+      return head;
+    });
     let evalStage: S.ProvisionStage | undefined;
     let evalEvaluationRunId: string | null = null;
     let evalBenchmarkRunId: string | null = null;

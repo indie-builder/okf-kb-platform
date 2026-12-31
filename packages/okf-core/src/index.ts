@@ -14,5 +14,7 @@ export * from "./markdown.js";
 export * from "./scenarios.js";
 export * from "./scenario-compiler.js";
 export * from "./business-graph.js";
+export * from "./computations.js";
 export * from "./linter.js";
 export * from "./sanitize.js";
+export * from "./viz.js";

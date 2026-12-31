@@ -9,6 +9,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  unique,
   uniqueIndex as uix,
 } from "drizzle-orm/pg-core";
 
@@ -671,6 +672,63 @@ export const usageEvents = pgTable(
   ],
 );
 
+export const attestedComputationReceipts = pgTable(
+  "attested_computation_receipts",
+  {
+    id: pk(),
+    workspaceId: wsFk(),
+    kbId: kbFk(),
+    runtime: req("runtime"),
+    jobId: req("job_id"),
+    pagePath: text("page_path"),
+    computationDigest: text("computation_digest"),
+    contractDigest: text("contract_digest"),
+    executedArtifact: req("executed_artifact"),
+    boundParametersJson: jsonb("bound_parameters_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    status: req("status"),
+    receiptFieldsJson: jsonb("receipt_fields_json")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    resultJson: jsonb("result_json").$type<unknown>(),
+    resultHash: text("result_hash"),
+    executedAt: req("executed_at"),
+    executorActor: req("executor_actor"),
+    jobLogUrl: text("job_log_url"),
+    payloadSha256: req("payload_sha256"),
+    createdAt: req("created_at"),
+  },
+  (t) => [
+    unique().on(t.kbId, t.runtime, t.jobId),
+    ix("idx_attested_receipts_kb_created").on(t.kbId, t.createdAt.desc()),
+  ],
+);
+
+export const attestedComputationApprovals = pgTable(
+  "attested_computation_approvals",
+  {
+    id: pk(),
+    workspaceId: wsFk(),
+    kbId: kbFk(),
+    pagePath: req("page_path"),
+    revisionSha: req("revision_sha"),
+    contractDigest: req("contract_digest"),
+    computationDigest: req("computation_digest"),
+    approvedBy: req("approved_by"),
+    approvedAt: req("approved_at"),
+    note: text("note"),
+  },
+  (t) => [
+    unique().on(t.kbId, t.pagePath, t.contractDigest, t.computationDigest),
+    ix("idx_attested_approvals_kb_page").on(
+      t.kbId,
+      t.pagePath,
+      t.approvedAt.desc(),
+    ),
+  ],
+);
+
 export const postgresSchema = {
   workspaces,
   users,
@@ -694,6 +752,7 @@ export const postgresSchema = {
   chatMessages,
   chatFeedback,
   kbProposals,
+  scenarioEvaluations,
   verificationLedgers,
   scenarioAudits,
   evalSuites,
@@ -701,4 +760,6 @@ export const postgresSchema = {
   kbRequests,
   kbFaqs,
   usageEvents,
+  attestedComputationReceipts,
+  attestedComputationApprovals,
 };

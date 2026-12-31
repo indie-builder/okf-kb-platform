@@ -1,5 +1,6 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import * as C from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import { z } from "zod";
 import * as A from "../args.js";
@@ -11,29 +12,67 @@ import {
   type ImportOkfFile,
 } from "../client.js";
 import { readStoredConfig, updateConfig } from "../config.js";
+const UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
 const IMPORT_SC = z.looseObject({
-  files: z.array(z.object({ path: z.string().min(1), content: z.string() })),
+  files: z.array(
+    z.object({
+      path: z.string().min(1),
+      content: z.string(),
+      encoding: S.BundleFileEncodingSchema.optional(),
+    }),
+  ),
 });
 const LINT_ORDER =
   "dlp_leak stale_verification invalid_mermaid broken_link orphan_page expired_stale_after table_escaped_pipe dangling_footnote invalid_attested_computation reserved_file_frontmatter".split(
     " ",
   );
-async function collectMd(
-  root: string,
+const insideDir = (root: string, cand: string) => {
+  const rel = path.relative(root, cand);
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
+};
+async function collectBundleFiles(
+  realRoot: string,
   cur: string,
+  relPrefix: string,
   res: ImportOkfFile[],
 ): Promise<void> {
-  for (const e of (await readdir(cur, { withFileTypes: true })).sort((a, b) =>
+  const entries = (await readdir(cur, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name),
-  )) {
+  );
+  for (const e of entries) {
     if (e.name.startsWith(".") || e.name === "node_modules") continue;
     const fp = path.join(cur, e.name);
-    if (e.isDirectory()) await collectMd(root, fp, res);
-    else if (e.isFile() && e.name.toLowerCase().endsWith(".md"))
-      res.push({
-        path: path.relative(root, fp).split(path.sep).join("/"),
-        content: await readFile(fp, "utf8"),
-      });
+    const childRel = relPrefix ? `${relPrefix}/${e.name}` : e.name;
+    const st = await lstat(fp);
+    if (st.isSymbolicLink())
+      throw new A.CliError(`Symbolic links are not allowed: ${childRel}`);
+    const realChild = await realpath(fp);
+    if (!insideDir(realRoot, realChild))
+      throw new A.CliError(`Path escapes bundle directory: ${childRel}`);
+    if (st.isDirectory())
+      await collectBundleFiles(realRoot, realChild, childRel, res);
+    else if (st.isFile()) {
+      const validPath = C.validateRawBundlePath(childRel);
+      const bytes = new Uint8Array(await readFile(realChild));
+      if (C.isLosslessUtf8(bytes))
+        res.push({
+          path: validPath,
+          content: UTF8_DECODER.decode(bytes),
+          encoding: "utf8",
+        });
+      else
+        res.push({
+          path: validPath,
+          content: Buffer.from(bytes).toString("base64"),
+          encoding: "base64",
+        });
+    }
   }
 }
 const USAGE = `Usage: okfkb kb <subcommand> [options]
@@ -44,7 +83,7 @@ Subcommands:
   delete [kbId] [--kb <kbId>] [--json]  |  use <kbId> [--workspace <wsId>] [--json]
   pages [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--all] [--json]
   claims | graph | lint | reindex [--kb <kbId>] [--json]
-  import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--message <msg>] [--json]
+  import <bundleJsonOrDir> [--kb <kbId>] [--mode merge|replace] [--portable] [--message <msg>] [--json]
   verify <kbId> <page> [--publish] [--stale-after <YYYY-MM-DD>] [--expected-version <hash>] [--human-id <id>] [--note <note>] [--message <msg>] [--json]
   migrate-v03 <kbId> [--dry-run] [--portable-links] [--message <msg>] [--json]
   share-pattern <kbId> <page> [--target-kb <id>] [--target-path <path>] [--dry-run] [--json]
@@ -64,7 +103,7 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
     graph: A.KB_OPT_SPEC,
     lint: A.KB_OPT_SPEC,
     reindex: A.KB_OPT_SPEC,
-    import: "kb:s mode:s:m message:s json:b help:b:h",
+    import: "kb:s mode:s:m portable:b message:s json:b help:b:h",
     verify:
       "kb:s publish:b stale-after:s expected-version:s human-id:s note:s message:s:m json:b help:b:h",
     "migrate-v03":
@@ -427,12 +466,17 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
   );
   const mode = A.parseOptEnum(s.mode, ["merge", "replace"] as const, "--mode");
   const resolved = path.resolve(target);
-  const st = await stat(resolved).catch(() => {
+  const st = await lstat(resolved).catch(() => {
     throw new A.CliError(`Path not found: ${resolved}`);
   });
+  if (st.isSymbolicLink())
+    throw new A.CliError(`Symbolic links are not allowed: ${resolved}`);
   let files: ImportOkfFile[] = [];
-  if (st.isDirectory()) await collectMd(resolved, resolved, files);
-  else if (st.isFile()) {
+  let jsonPortable: boolean | undefined;
+  if (st.isDirectory()) {
+    const realRoot = await realpath(resolved);
+    await collectBundleFiles(realRoot, realRoot, "", files);
+  } else if (st.isFile()) {
     const val = IMPORT_SC.safeParse(
       A.parseJson(
         await readFile(resolved, "utf8"),
@@ -443,22 +487,44 @@ export async function kbCommand(argv: readonly string[]): Promise<void> {
       throw new A.CliError(
         `Invalid OKF bundle JSON "${resolved}": expected { files: [{ path, content }] }.`,
       );
+    if (typeof val.data.portable === "boolean")
+      jsonPortable = val.data.portable;
     files = val.data.files.map((f) => ({
       path: f.path.replace(/\\/gu, "/").replace(/^\/+/u, ""),
       content: f.content,
+      ...(f.encoding ? { encoding: f.encoding } : {}),
     }));
   } else
     throw new A.CliError(
       `Target must be a JSON bundle file or directory: ${resolved}`,
     );
   if (!files.length)
-    throw new A.CliError(
-      `No importable Markdown files found in "${resolved}".`,
-    );
+    throw new A.CliError(`No importable bundle files found in "${resolved}".`);
+  const hasPortableFiles = files.some((f) => {
+    const norm = f.path
+      .trim()
+      .replace(/\\/gu, "/")
+      .replace(/^\/+/u, "")
+      .toLowerCase();
+    return !norm.endsWith(".md") || /^(?:raw|bundle|logs)\//u.test(norm);
+  });
+  const portable =
+    b.portable !== undefined
+      ? b.portable
+      : jsonPortable !== undefined
+        ? jsonPortable
+        : hasPortableFiles
+          ? true
+          : undefined;
   const res = await client.p(
     K(kbId, "/import/okf"),
     S.ImportOkfBundleResponseSchema,
-    { files, mode, commitMessage: s.message?.trim() || undefined },
+    {
+      files,
+      mode,
+      ...(portable !== undefined ? { portable } : {}),
+      commitMessage: s.message?.trim() || undefined,
+    },
   );
   return done(
     res,

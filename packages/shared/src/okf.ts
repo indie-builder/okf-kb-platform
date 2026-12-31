@@ -378,19 +378,48 @@ export const RollbackPageInputSchema = o(
   "targetSha:s1 message:msg? authorName:n120? authorEmail:email?",
 );
 export type RollbackPageInput = I<typeof RollbackPageInputSchema>;
-export const ImportOkfFileSchema = o("path:page content:s");
+export const [BUNDLE_FILE_ENCODINGS, BundleFileEncodingSchema] =
+  E("utf8 base64");
+export type BundleFileEncoding = I<typeof BundleFileEncodingSchema>;
+export const OkfBundleFileSchema = o(
+  "path:t1024 content:s sha256:s1? sizeBytes:nni?",
+  { encoding: BundleFileEncodingSchema.optional() },
+);
+export type OkfBundleFile = I<typeof OkfBundleFileSchema>;
+export const ExportOkfBundleResponseSchema = o(
+  "okfVersion:s1 kbId:s1 headSha:s1",
+  { files: a(OkfBundleFileSchema) },
+);
+export type ExportOkfBundleResponse = I<typeof ExportOkfBundleResponseSchema>;
+export const ImportOkfFileSchema = o("path:page content:s", {
+  encoding: BundleFileEncodingSchema.optional(),
+});
 export type ImportOkfFile = I<typeof ImportOkfFileSchema>;
 const importMode = ew("merge replace");
-export const ImportOkfBundleInputSchema = o("commitMessage:msg?", {
-  files: a(ImportOkfFileSchema).min(1).max(2000),
-  mode: importMode.optional(),
-});
+export const ImportOkfBundleInputSchema = o(
+  "commitMessage:msg? portable:b? dryRun:b?",
+  {
+    files: a(ImportOkfFileSchema).min(1).max(2000),
+    mode: importMode.default("merge"),
+  },
+);
 export type ImportOkfBundleInput = I<typeof ImportOkfBundleInputSchema>;
 export const ImportOkfBundleResponseSchema = o(
-  "kbId:s1 importedFiles:nni removedFiles:nni pageCount:nni sectionCount:nni commitSha:s~",
+  "kbId:s1 importedFiles:nni removedFiles:nni pageCount:nni sectionCount:nni commitSha:s~ dryRun:b?",
   { mode: importMode },
 );
 export type ImportOkfBundleResponse = I<typeof ImportOkfBundleResponseSchema>;
+export const PushOkfBundleInputSchema = o("commitMessage:t500?", {
+  expectedHeadSha: s.trim().min(7).max(64),
+  upserts: a(OkfBundleFileSchema).max(2000).default([]),
+  deletes: a(trim(1024)).max(2000).default([]),
+  dryRun: z.boolean().default(false),
+});
+export type PushOkfBundleInput = I<typeof PushOkfBundleInputSchema>;
+export const PushOkfBundleResponseSchema = o(
+  "kbId:s1 headSha:s1 previousHeadSha:s1 upsertedCount:nni deletedCount:nni pageCount:nni sectionCount:nni dryRun:b",
+);
+export type PushOkfBundleResponse = I<typeof PushOkfBundleResponseSchema>;
 export const MoveOkfPageInputSchema = o(
   "fromPath:page toPath:page rewriteLinks:b? commitMessage:msg?",
 );
@@ -536,3 +565,105 @@ export const TriggerCompileJobInputSchema = o(
   },
 );
 export type TriggerCompileJobInput = I<typeof TriggerCompileJobInputSchema>;
+
+export const [ATTESTATION_VERDICTS, AttestationVerdictSchema] =
+  E("attested failed");
+export type AttestationVerdict = I<typeof AttestationVerdictSchema>;
+export const [ATTESTATION_FRESHNESS, AttestationFreshnessSchema] =
+  E("fresh stale");
+export type AttestationFreshness = I<typeof AttestationFreshnessSchema>;
+export const [ATTESTATION_GATE_DECISIONS, AttestationGateDecisionSchema] = E(
+  "allow warn_stale deny",
+);
+export type AttestationGateDecision = I<typeof AttestationGateDecisionSchema>;
+export const [COMPUTATION_SOURCES, ComputationSourceSchema] = E(
+  "file inline missing",
+);
+export type ComputationSource = I<typeof ComputationSourceSchema>;
+export const ComputationParameterSchema = lo(
+  "name:t200 type:t100 description:d1000?",
+  {
+    required: z.boolean().default(false),
+    default: z.unknown().optional(),
+  },
+);
+export type ComputationParameter = I<typeof ComputationParameterSchema>;
+export const AttestedComputationContractSchema = o(
+  "pagePath:s1 title:s1 description:s? runtime:s computationPath:s1? computationDigest:s1? contractDigest:s1 executorResource:s1? executorReceiptFields:sA attesterResource:s1? staleAfter:s1? definitionApproved:b approvalRevisionSha:s1~? approvedBy:s1~? approvedAt:s1~? issues:sA",
+  {
+    parameters: a(ComputationParameterSchema),
+    computationSource: ComputationSourceSchema,
+    status: uni([OkfStatusSchema, s1]).optional(),
+    trustTier: OkfTrustTierSchema,
+    freshness: AttestationFreshnessSchema,
+  },
+);
+export type AttestedComputationContract = I<
+  typeof AttestedComputationContractSchema
+>;
+export const AttestedComputationListResponseSchema = o(
+  "kbId:s1 revisionSha:s1",
+  {
+    items: a(AttestedComputationContractSchema),
+  },
+);
+export type AttestedComputationListResponse = I<
+  typeof AttestedComputationListResponseSchema
+>;
+const receiptStatus = ew("succeeded failed");
+export const RecordComputationReceiptInputSchema = o(
+  "runtime:t100 jobId:t256 pagePath:t1024 computationDigest:t128 contractDigest:t128 executedArtifact:s resultHash:t128? executedAt:t100? jobLogUrl:url?",
+  {
+    boundParameters: z.record(s, z.unknown()).default({}),
+    status: receiptStatus.default("succeeded"),
+    receiptFields: z.record(s, z.unknown()).default({}),
+    resultValue: z.unknown().optional(),
+  },
+);
+export type RecordComputationReceiptInput = I<
+  typeof RecordComputationReceiptInputSchema
+>;
+export const ComputationReceiptRecordSchema = o(
+  "id:s1 workspaceId:s1 kbId:s1 runtime:s1 jobId:s1 pagePath:s~? computationDigest:s~? contractDigest:s~? executedArtifact:s boundParameters:rec receiptFields:rec resultHash:s~? executedAt:s1 executorActor:s1 jobLogUrl:s~? payloadSha256:s1 createdAt:s1",
+  {
+    status: receiptStatus,
+    resultValue: z.unknown().optional(),
+  },
+);
+export type ComputationReceiptRecord = I<typeof ComputationReceiptRecordSchema>;
+export const RecordComputationReceiptResponseSchema = o("deduplicated:b", {
+  receipt: ComputationReceiptRecordSchema,
+});
+export type RecordComputationReceiptResponse = I<
+  typeof RecordComputationReceiptResponseSchema
+>;
+export const ApproveComputationDefinitionInputSchema = o("pagePath:t1024", {
+  expectedHeadSha: s.trim().min(7).max(64).optional(),
+  note: s.trim().max(500).optional(),
+});
+export type ApproveComputationDefinitionInput = I<
+  typeof ApproveComputationDefinitionInputSchema
+>;
+export const ComputationApprovalRecordSchema = o(
+  "id:s1 workspaceId:s1 kbId:s1 pagePath:s1 revisionSha:s1 contractDigest:s1 computationDigest:s1 approvedBy:s1 approvedAt:s1 note:s~?",
+);
+export type ComputationApprovalRecord = I<
+  typeof ComputationApprovalRecordSchema
+>;
+export const AttestComputationInputSchema = o("pagePath:t1024 jobId:t256", {
+  parameters: z.record(s, z.unknown()).default({}),
+  claimedResult: z.unknown().optional(),
+  expectedHeadSha: s.trim().min(7).max(64).optional(),
+});
+export type AttestComputationInput = I<typeof AttestComputationInputSchema>;
+export const AttestComputationVerdictSchema = o(
+  "kbId:s1 pagePath:s1 runtime:s jobId:s1 revisionSha:s1 contractDigest:s1 computationDigest:s~? definitionApproved:b reasons:sA receiptHash:s~? jobLogUrl:s~?",
+  {
+    attestation: AttestationVerdictSchema,
+    trustTier: OkfTrustTierSchema,
+    freshness: AttestationFreshnessSchema,
+    gateDecision: AttestationGateDecisionSchema,
+    resultValue: z.unknown().optional(),
+  },
+);
+export type AttestComputationVerdict = I<typeof AttestComputationVerdictSchema>;

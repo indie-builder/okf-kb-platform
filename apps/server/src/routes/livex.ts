@@ -107,5 +107,22 @@ export function createLiveXRoutes(s: KbService) {
     (a, id, body, suiteId) => s.runEvalSuite(a, id, suiteId, body),
   );
 
+  g("/computations", s.listAttestedComputations.bind(s));
+  pj(
+    "/computations/approve",
+    S.ApproveComputationDefinitionInputSchema,
+    s.approveComputationDefinition.bind(s),
+  );
+  pj(
+    "/computations/receipts",
+    S.RecordComputationReceiptInputSchema,
+    s.recordComputationReceipt.bind(s),
+  );
+  pj(
+    "/computations/attest",
+    S.AttestComputationInputSchema,
+    s.attestComputation.bind(s),
+  );
+
   return r;
 }

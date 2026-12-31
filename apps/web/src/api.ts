@@ -696,10 +696,15 @@ export const getClaimIssues = kbGet<{ issues: T.GroundingIssue[] }>(
 );
 export const getGraph = kbGet<T.WikiGraph>("/graph");
 export const getClaims = kbGet<T.KbClaimsResponse>("/claims");
-export const exportOkf = kbGet<T.OkfExportResponse>("/export/okf");
+export const exportOkf = kbGet<T.ExportOkfBundleResponse>("/export/okf");
+export const exportOkfBundle = exportOkf;
+export const exportOkfViz = kbGet<string>("/export/viz");
 export const importOkfBundle = kbPost<
   T.ImportOkfBundleResponse,
-  T.ImportOkfBundleInput
+  Omit<T.ImportOkfBundleInput, "files"> & {
+    files: Array<T.ImportOkfFile & { encoding?: T.BundleFileEncoding }>;
+    portable?: boolean;
+  }
 >("/import/okf", true);
 export const moveOkfPage = kbPost<T.MoveOkfPageResponse, T.MoveOkfPageInput>(
   "/pages/move",

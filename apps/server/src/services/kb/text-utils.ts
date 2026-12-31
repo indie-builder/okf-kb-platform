@@ -12,7 +12,7 @@ import type {
 import * as okf from "@okf-kb/okf-core";
 import { publicationState } from "@okf-kb/shared";
 import type * as S from "@okf-kb/shared";
-import { badRequest } from "../errors.js";
+import { badRequest, conflict, payloadTooLarge } from "../errors.js";
 
 const EXT_RE = /^[a-z][a-z0-9+.-]*:/iu;
 const FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})/u;
@@ -87,15 +87,16 @@ export const isPreparedDuplicateEntryList = (
 
 export class InMemorySnapshotBackend implements okf.OkfStorageBackend {
   private readonly files: Map<string, string>;
+  private readonly assetPaths = new Set<string>();
   private readonly dirs = new Map<string, okf.OkfFileEntry[]>();
 
-  constructor(files: Map<string, string>) {
+  constructor(files: Map<string, string>, extraFiles: Iterable<string> = []) {
     this.files = files;
     const map = new Map<string, Map<string, okf.OkfFileEntry>>([
       ["/", new Map()],
     ]);
     const dirOf = (d: string) => map.get(d) ?? map.set(d, new Map()).get(d)!;
-    for (const [vp, content] of files) {
+    const addEntry = (vp: string, size?: number) => {
       const norm = okf.normalizeVirtualPath(vp);
       const parts = norm.slice(1).split("/");
       let dir = "/";
@@ -108,8 +109,16 @@ export class InMemorySnapshotBackend implements okf.OkfStorageBackend {
       dirOf(dir).set(norm, {
         path: norm,
         isDir: false,
-        size: Buffer.byteLength(content, "utf8"),
+        ...(size !== undefined ? { size } : {}),
       });
+    };
+    for (const [vp, content] of files)
+      addEntry(vp, Buffer.byteLength(content, "utf8"));
+    for (const vp of extraFiles) {
+      const norm = okf.normalizeVirtualPath(vp);
+      if (this.files.has(norm)) continue;
+      this.assetPaths.add(norm);
+      addEntry(norm);
     }
     for (const [d, m] of map)
       this.dirs.set(
@@ -134,10 +143,16 @@ export class InMemorySnapshotBackend implements okf.OkfStorageBackend {
   }
   async exists(p: string) {
     const n = okf.normalizeVirtualPath(p);
-    return this.files.has(n) || this.dirs.has(n);
+    return this.files.has(n) || this.assetPaths.has(n) || this.dirs.has(n);
   }
   getFile(p: string) {
     return this.files.get(okf.normalizeVirtualPath(p));
+  }
+  getBundleFiles() {
+    const out = new Set<string>();
+    for (const vp of this.files.keys()) out.add(vp.replace(/^\/+/u, ""));
+    for (const vp of this.assetPaths) out.add(vp.replace(/^\/+/u, ""));
+    return out;
   }
   getMarkdownFiles() {
     const out: Array<{ path: string; content: string }> = [];
@@ -280,15 +295,213 @@ export function scoreFaqMatch(
   return Math.round(best * 1000) / 1000;
 }
 
+const hasControlChar = (s: string) =>
+  Array.from(s).some((ch) => {
+    const c = ch.codePointAt(0) ?? 0;
+    return c <= 0x1f || (c >= 0x7f && c <= 0x9f);
+  });
+
 export function normalizePagePath(raw: string) {
-  const n = okf.normalizeVirtualPath(raw).replace(/^\/+/u, "");
-  if (!n || !n.toLowerCase().endsWith(".md"))
+  if (
+    typeof raw !== "string" ||
+    !raw ||
+    raw.trim() !== raw ||
+    raw.includes("\\") ||
+    hasControlChar(raw)
+  ) {
+    throw badRequest(`Invalid OKF page path: ${String(raw)}`);
+  }
+  const stripped = raw.startsWith("./")
+    ? raw.slice(2)
+    : raw.startsWith("/")
+      ? raw.slice(1)
+      : raw;
+  if (
+    !stripped ||
+    stripped.trim() !== stripped ||
+    /^[A-Za-z]:\//u.test(stripped)
+  ) {
+    throw badRequest(`Invalid OKF page path: ${raw}`);
+  }
+  const segs = stripped.split("/");
+  if (
+    segs.some(
+      (seg) =>
+        !seg ||
+        seg.trim() !== seg ||
+        seg === "." ||
+        seg === ".." ||
+        seg.startsWith("."),
+    )
+  ) {
+    throw badRequest(`Invalid OKF page path: ${raw}`);
+  }
+  if (!stripped.toLowerCase().endsWith(".md")) {
     throw badRequest(`OKF page path must be a .md file path: ${raw}`);
-  return n;
+  }
+  const canonical = okf.normalizeVirtualPath(stripped).replace(/^\/+/u, "");
+  if (canonical !== stripped) {
+    throw badRequest(`Invalid OKF page path: ${raw}`);
+  }
+  return canonical;
 }
 
 const badDot = (p: string) =>
   p.split("/").some((s) => !s || s === "." || s === ".." || s.startsWith("."));
+
+export const MAX_BUNDLE_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_BUNDLE_TOTAL_BYTES = 16 * 1024 * 1024;
+
+const UTF8_BUNDLE_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
+
+export function normalizeBundleFilePath(raw: string): string {
+  try {
+    return okf.validateRawBundlePath(raw);
+  } catch (err) {
+    throw badRequest(
+      err instanceof Error ? err.message : `Invalid OKF bundle path: "${raw}"`,
+    );
+  }
+}
+
+export function assertNoCaseInsensitivePathCollisions(
+  incomingPaths: Iterable<string>,
+  existingPaths: Iterable<string> = [],
+): void {
+  const incomingLower = new Map<string, string>();
+  for (const p of incomingPaths) {
+    const lower = p.toLowerCase();
+    const prev = incomingLower.get(lower);
+    if (prev !== undefined) {
+      throw badRequest(
+        prev === p
+          ? `Duplicate bundle file path: "${p}"`
+          : `Case-insensitive duplicate bundle file path: "${prev}" and "${p}"`,
+      );
+    }
+    incomingLower.set(lower, p);
+  }
+  const existingLower = new Map<string, string[]>();
+  for (const existing of existingPaths) {
+    const lower = existing.toLowerCase();
+    const list = existingLower.get(lower);
+    if (list) list.push(existing);
+    else existingLower.set(lower, [existing]);
+  }
+  for (const [lower, incoming] of incomingLower) {
+    for (const existing of existingLower.get(lower) ?? []) {
+      if (existing !== incoming) {
+        throw conflict(
+          `Case-insensitive path collision between "${incoming}" and existing path "${existing}".`,
+          { path: incoming, existingPath: existing },
+        );
+      }
+    }
+  }
+}
+
+export function assertNoBundlePathCollisions(paths: Iterable<string>): void {
+  const seen = new Set<string>();
+  const dirs = new Map<string, string>();
+  for (const p of paths) {
+    if (seen.has(p)) {
+      throw badRequest(`Duplicate bundle file path: "${p}"`);
+    }
+    seen.add(p);
+    const parts = p.split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      const dir = parts.slice(0, i).join("/");
+      const dirLower = dir.toLowerCase();
+      if (!dirs.has(dirLower)) dirs.set(dirLower, dir);
+    }
+  }
+  for (const p of seen) {
+    const dir = dirs.get(p.toLowerCase());
+    if (dir !== undefined) {
+      throw badRequest(
+        `Bundle path collision between file "${p}" and directory "${dir}/".`,
+      );
+    }
+  }
+}
+
+export function decodeBundleFileBytes(file: {
+  path: string;
+  content: string;
+  encoding?: "utf8" | "base64";
+}): Uint8Array {
+  let bytes: Uint8Array;
+  if (file.encoding === "base64") {
+    try {
+      bytes = okf.decodeStrictBase64(file.content);
+    } catch (err) {
+      throw badRequest(
+        `Invalid base64 content for "${file.path}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  } else {
+    bytes = new Uint8Array(Buffer.from(file.content, "utf8"));
+  }
+  if (bytes.byteLength > MAX_BUNDLE_FILE_BYTES) {
+    throw payloadTooLarge(
+      `Bundle file "${file.path}" exceeds maximum allowed size (${MAX_BUNDLE_FILE_BYTES} bytes).`,
+    );
+  }
+  return bytes;
+}
+
+export function assertBundleTotalBytes(totalBytes: number): void {
+  if (totalBytes > MAX_BUNDLE_TOTAL_BYTES) {
+    throw payloadTooLarge(
+      `Total bundle size exceeds maximum allowed size (${MAX_BUNDLE_TOTAL_BYTES} bytes).`,
+    );
+  }
+}
+
+export function prepareIncomingBundleFiles(
+  files: ReadonlyArray<{
+    path: string;
+    content: string;
+    encoding?: "utf8" | "base64";
+  }>,
+): Map<string, { bytes: Uint8Array; text?: string }> {
+  const incoming = new Map<string, { bytes: Uint8Array; text?: string }>();
+  const seenLower = new Map<string, string>();
+  let totalBytes = 0;
+  for (const f of files) {
+    const p = normalizeBundleFilePath(f.path);
+    if (incoming.has(p)) {
+      throw badRequest(`Duplicate bundle file path: "${p}"`);
+    }
+    const lower = p.toLowerCase();
+    const prev = seenLower.get(lower);
+    if (prev !== undefined) {
+      throw badRequest(
+        `Case-insensitive duplicate bundle file path: "${prev}" and "${p}"`,
+      );
+    }
+    seenLower.set(lower, p);
+    const bytes = decodeBundleFileBytes({ ...f, path: p });
+    totalBytes += bytes.byteLength;
+    assertBundleTotalBytes(totalBytes);
+    const isMd = p.toLowerCase().endsWith(".md");
+    const text = isMd
+      ? f.encoding === "base64"
+        ? okf.isLosslessUtf8(bytes)
+          ? UTF8_BUNDLE_DECODER.decode(bytes)
+          : undefined
+        : f.content.includes("\0")
+          ? undefined
+          : f.content
+      : undefined;
+    incoming.set(p, { bytes, text });
+  }
+  assertNoBundlePathCollisions(incoming.keys());
+  return incoming;
+}
 
 export function normalizeImportFilePath(raw: string) {
   const t = raw.trim();
@@ -554,6 +767,13 @@ export function buildOkfPage(rawPath: string, markdown: string): S.OkfPage {
     versionHash: sha256Hex(markdown),
   });
 }
+
+export const isStableStatus = (status: unknown): boolean =>
+  typeof status === "string" && status.trim().toLowerCase() === "stable";
+
+export const isProtectedOkfPage = (
+  page: Pick<S.OkfPage, "status" | "verified">,
+): boolean => isStableStatus(page.status) || page.verified.length > 0;
 
 export const hasHumanVerification = (ev: readonly S.OkfActorEvent[]) =>
   ev.some((e) => !MGD_RE.test(e.by));

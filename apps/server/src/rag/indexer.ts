@@ -2,8 +2,10 @@ import {
   extractQueryTerms,
   extractRelevantExcerpt,
   formatUntrustedSnippet,
+  GitOkfStorage,
+  isOkfConceptDocument,
   isRawPath,
-  listWikiConceptPaths,
+  isWikiConceptPath,
   normalizeSearchText,
   type OkfStorageBackend,
   RAW_NOTE_WEIGHT,
@@ -80,6 +82,40 @@ export function computePathBoost(
 export const hashSourceChunkContent = (sourceName: string, content: string) =>
   sha256(`${sourceName}\0${content}`);
 
+const UTF8_STRICT_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
+
+function decodeStrictUtf8Markdown(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  try {
+    const text = UTF8_STRICT_DECODER.decode(bytes);
+    return text.includes("\0") ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+async function listStorageFiles(storage: OkfStorageBackend): Promise<string[]> {
+  if (storage.listAllFiles) return storage.listAllFiles("/");
+  const out: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await storage.list(dir)) {
+      const rel = entry.path.replace(/^\/+|\/+$/gu, "");
+      const name = rel.slice(rel.lastIndexOf("/") + 1);
+      if (!name || name.startsWith(".")) continue;
+      if (entry.isDir) {
+        await walk(`/${rel}`);
+      } else {
+        out.push(rel);
+      }
+    }
+  };
+  await walk("/");
+  return out.sort((a, b) => a.localeCompare(b));
+}
+
 export class SectionIndexer {
   readonly logger?: Logger;
 
@@ -90,28 +126,90 @@ export class SectionIndexer {
     this.logger = options.logger;
   }
 
-  async indexPage(kb: KnowledgeBase, pagePath: string, markdown: string) {
+  async indexPage(
+    kb: KnowledgeBase,
+    pagePath: string,
+    input: string | Uint8Array,
+  ) {
     const page = pagePath.replace(/^\/+/u, "");
+    const markdown =
+      input instanceof Uint8Array
+        ? decodeStrictUtf8Markdown(input)
+        : input.includes("\0")
+          ? null
+          : input;
+    if (markdown === null) {
+      await this.db.deletePageSections(kb.id, page);
+      return 0;
+    }
     const entries = this.buildEntriesForPage(kb, page, markdown);
     await this.db.replacePageSections(kb.id, page, entries);
     return entries.length;
   }
 
   async reindexKnowledgeBase(kb: KnowledgeBase, storage: OkfStorageBackend) {
-    const paths = await listWikiConceptPaths(storage, "/", true);
+    if (storage instanceof GitOkfStorage) {
+      const head = await storage.getHeadSha();
+      if (!head) {
+        await this.db.replaceKbSectionsBatch(kb.id, []);
+        return { pageCount: 0, sectionCount: 0 };
+      }
+      const { files } = await storage.listCommittedTreeFiles(head);
+      const entries: SectionIndexEntry[] = [];
+      let pageCount = 0;
+      for (const file of files) {
+        if (!file.path.toLowerCase().endsWith(".md")) continue;
+        if (file.encoding === "base64") continue;
+        const markdown =
+          file.text !== undefined
+            ? file.text.includes("\0")
+              ? null
+              : file.text
+            : decodeStrictUtf8Markdown(file.bytes);
+        if (markdown === null) continue;
+        const raw = isRawPath(file.path);
+        if (
+          !raw &&
+          (!isWikiConceptPath(file.path) ||
+            !isOkfConceptDocument(file.path, markdown))
+        ) {
+          continue;
+        }
+        if (!raw) pageCount += 1;
+        entries.push(...this.buildEntriesForPage(kb, file.path, markdown));
+      }
+      await this.db.replaceKbSectionsBatch(kb.id, entries);
+      return { pageCount, sectionCount: entries.length };
+    }
+    const paths = await listStorageFiles(storage);
     const entries: SectionIndexEntry[] = [];
-    for (const p of paths) {
-      entries.push(
-        ...this.buildEntriesForPage(
-          kb,
-          p.replace(/^\/+/u, ""),
-          await storage.read(p),
-        ),
-      );
+    let pageCount = 0;
+    for (const rawPath of paths) {
+      const rel = rawPath.replace(/^\/+/u, "");
+      if (
+        !rel.toLowerCase().endsWith(".md") ||
+        rel.split("/").some((seg) => !seg || seg.startsWith("."))
+      ) {
+        continue;
+      }
+      const vp = `/${rel}`;
+      const markdown = storage.readBytes
+        ? decodeStrictUtf8Markdown(await storage.readBytes(vp))
+        : await storage.read(vp).then((t) => (t.includes("\0") ? null : t));
+      if (markdown === null) continue;
+      const raw = isRawPath(rel);
+      if (
+        !raw &&
+        (!isWikiConceptPath(rel) || !isOkfConceptDocument(rel, markdown))
+      ) {
+        continue;
+      }
+      if (!raw) pageCount += 1;
+      entries.push(...this.buildEntriesForPage(kb, rel, markdown));
     }
     await this.db.replaceKbSectionsBatch(kb.id, entries);
     return {
-      pageCount: paths.filter((p) => !isRawPath(p)).length,
+      pageCount,
       sectionCount: entries.length,
     };
   }
