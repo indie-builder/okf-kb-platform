@@ -1429,6 +1429,11 @@ export class KbService {
     wsId: string,
     input: S.CreateKnowledgeBaseInput,
   ): Promise<{ kb: S.KnowledgeBase; resolved: ResolvedWorkspacePermissions }> {
+    if (toPrincipal(auth).allowedKbIds != null) {
+      throw forbidden(
+        "API keys restricted to specific knowledge bases cannot create new knowledge bases.",
+      );
+    }
     const { resolved } = await this.wsPerm(auth, wsId, "kb:create");
     const existing = await this.db.listKnowledgeBases(wsId);
     const base = input.slug ?? u.slugify(input.name, "kb");

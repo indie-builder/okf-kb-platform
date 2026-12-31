@@ -3,6 +3,7 @@ import { feishuConnectorPlugin, larkConnectorPlugin } from "./feishu.js";
 import { githubConnectorPlugin } from "./github.js";
 import { gitlabConnectorPlugin } from "./gitlab.js";
 import { ConnectorPluginRegistry } from "./plugin.js";
+import { webCrawlConnectorPlugin } from "./web-crawl.js";
 
 export * from "./plugin.js";
 export { githubConnectorPlugin } from "./github.js";
@@ -12,6 +13,7 @@ export {
   feishuConnectorPlugin,
   larkConnectorPlugin,
 } from "./feishu.js";
+export { webCrawlConnectorPlugin } from "./web-crawl.js";
 
 export async function createConnectorPluginRegistry(
   extraModules: readonly string[] = [],
@@ -22,6 +24,7 @@ export async function createConnectorPluginRegistry(
   r.register(gitlabConnectorPlugin);
   r.register(feishuConnectorPlugin);
   r.register(larkConnectorPlugin);
+  r.register(webCrawlConnectorPlugin);
   if (extraModules.length)
     await r.loadExternalPluginModules(extraModules, logger);
   return r;

@@ -1,4 +1,4 @@
-import { ChevronRight, FilePlus2 } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { lintKnowledgeBase } from "@/api";
 import type {
@@ -38,11 +38,9 @@ const SUB_ROW =
 interface KbLintHealthProps {
   config: ApiConfig;
   kbId: string;
-  canWritePages: boolean;
   refreshSignal: number;
   pageTitleMap: Map<string, string>;
   onNavigateWiki: (pagePath: string) => void;
-  onCreatePage?: (targetPath: string) => void;
   onIssueCountChange?: (count: number) => void;
   onNotify: Q.NotifyFn;
 }
@@ -152,9 +150,7 @@ export function KbLintHealth(p: KbLintHealthProps) {
               )}
             </div>
           ),
-          p.canWritePages &&
-            p.onCreatePage &&
-            Q.btn("去创建", () => p.onCreatePage?.(it.target), FilePlus2),
+          null,
         );
       }),
     ]);

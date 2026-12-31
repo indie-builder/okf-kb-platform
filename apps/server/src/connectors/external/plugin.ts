@@ -1,5 +1,7 @@
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import http from "node:http";
+import https from "node:https";
+import { type LookupFunction, isIP } from "node:net";
 import path from "node:path";
 import type * as S from "@okf-kb/shared";
 import { ConnectorPluginManifestSchema } from "@okf-kb/shared";
@@ -35,6 +37,7 @@ export interface ExternalFetchResult {
   skipped: number;
   nextCursor: Obj | null;
   truncated?: boolean;
+  truncationReason?: "page_budget" | "transient_failure";
   totalDiscovered?: number;
 }
 export type SyncBatchWriter = (
@@ -243,6 +246,48 @@ export function buildCanonicalIdentityKey(
 }
 const SECRET_KEY_RE =
   /^(?:has(?:token|appsecret|webhooksecret|secret|password|apikey|credential)|token|(?:access|refresh|auth|bearer|api|bot|private|session|id|csrf|webhook)[_-]?token|user[_-]?password|passwd|pwd)$|(?:secret|password|passwd|api[_-]?key|private[_-]?key|authorization|cookie|credential)/iu;
+const SENSITIVE_QUERY_PARAM_RE =
+  /^(?:x[-_]amz[-_]|x[-_]goog[-_]|xamz[a-z0-9]+|xgoog[a-z0-9]+)|(?:^|[_-])(?:[a-z0-9]*token(?:id)?|[a-z0-9]*jwt|[a-z0-9]*sess(?:ion)?(?:id|key|token)?|key|secret|password|passwd|passphrase|(?:user|admin|db|api|auth|login|app|client|proxy|smtp|ftp|ssh)?pwd|(?:auth|api|hmac|sas|url|req(?:uest)?|token|oauth|webhook|aws|gcp|azure|cloud|cdn|cf|policy)?sig(?:nature)?|(?:basic|o)?auth(?:orization|header|pass|user|verifier)?|(?:auth|pass|access|security|secret|oauth|login|signin|verify|verification|invite|otp|pin|mfa|2fa)code|bearer|cookie|credentials?|sas)(?:$|[_-])|(?:access|auth|secret|session|api|app|private|client|sign(?:ing)?|master|admin|service|svc|webhook|pass|hmac|shared|consumer|sub(?:scription)?|licen[cs]e|enc(?:ryption)?|bearer|oauth|sas|token|cred(?:ential)?)key(?:id)?(?:$|[_-])/iu;
+const isSensitiveQueryParam = (name: string) => {
+  const trimmed = name.trim();
+  const decamelled = trimmed
+    .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1_$2");
+  return (
+    SECRET_KEY_RE.test(trimmed) ||
+    SECRET_KEY_RE.test(decamelled) ||
+    SENSITIVE_QUERY_PARAM_RE.test(trimmed) ||
+    SENSITIVE_QUERY_PARAM_RE.test(decamelled)
+  );
+};
+export function sanitizePublishedUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  const parsed = tryOr(() => new URL(trimmed), null);
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !parsed.hostname
+  ) {
+    return redactUrlSecrets(trimmed);
+  }
+  parsed.username = "";
+  parsed.password = "";
+  parsed.hash = "";
+  if (!parsed.search) return parsed.toString();
+  const kept = new URLSearchParams();
+  const redacted: Array<[string, string]> = [];
+  for (const [k, v] of parsed.searchParams.entries()) {
+    if (isSensitiveQueryParam(k)) redacted.push([k, v]);
+    else kept.append(k, v);
+  }
+  if (!redacted.length) return parsed.toString();
+  redacted.sort(([ka, va], [kb, vb]) =>
+    ka < kb ? -1 : ka > kb ? 1 : va < vb ? -1 : va > vb ? 1 : 0,
+  );
+  kept.set("_redacted", hashContent(JSON.stringify(redacted)).slice(0, 12));
+  parsed.search = kept.toString();
+  return parsed.toString();
+}
 const canonicalizeIdentityValue = (v: unknown): unknown => {
   if (typeof v === "string") {
     const s = redactUrlSecrets(v.trim());
@@ -339,40 +384,352 @@ const isBlockedIp = (ip: string) => {
   return v === 4 ? isBlockedIpv4(ip) : v === 6 ? isBlockedIpv6(ip) : true;
 };
 
-export async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
-  const parsed = tryOr(() => new URL(rawUrl), null);
-  if (!parsed) deny(`Invalid outbound URL: ${redactUrlSecrets(rawUrl)}`);
+export interface ResolvedOutboundTarget {
+  url: URL;
+  address?: string;
+  family?: 4 | 6;
+}
+export interface SafeFetchWithPolicyOptions {
+  method?: string;
+  headers?: Hdrs;
+  timeoutMs?: number;
+  maxBytes?: number;
+  maxRedirects?: number;
+  signal?: AbortSignal;
+  policy?: (url: URL) => void | Promise<void>;
+}
+export interface SafeFetchWithPolicyResult {
+  status: number;
+  finalUrl: string;
+  headers: Headers;
+  body: Uint8Array;
+}
+
+const SENSITIVE_REDIRECT_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "private-token",
+]);
+
+function abortErrorOf(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const err = new Error(
+    typeof signal.reason === "string" && signal.reason
+      ? signal.reason
+      : "Outbound request timed out or aborted.",
+  );
+  err.name = "AbortError";
+  return err;
+}
+
+function parseOutboundUrl(
+  rawUrl: string | URL,
+  allowCredentials: boolean,
+): URL {
+  const rawStr = typeof rawUrl === "string" ? rawUrl : rawUrl.toString();
+  const parsed =
+    rawUrl instanceof URL
+      ? new URL(rawUrl.toString())
+      : tryOr(() => new URL(rawUrl), null);
+  if (!parsed) deny(`Invalid outbound URL: ${redactUrlSecrets(rawStr)}`);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
     deny(`Unsupported protocol "${parsed.protocol}" for outbound request.`);
-  const env = (k: string) => process.env[k]?.trim().toLowerCase() ?? "";
-  const pv = env("ALLOW_PRIVATE_NETWORK_FETCH");
-  if (
-    /^(?:true|1)$/u.test(pv) ||
-    (!/^(?:false|0)$/u.test(pv) && env("NODE_ENV") === "test")
-  )
-    return parsed;
-  const blk = (w: string) => deny(`Blocked outbound request to ${w}.`);
+  if (!allowCredentials && (parsed.username || parsed.password))
+    deny(
+      `Blocked outbound request with embedded credentials: ${redactUrlSecrets(rawStr)}`,
+    );
+  return parsed;
+}
+
+async function lookupHostWithSignal(host: string, signal?: AbortSignal) {
+  if (signal?.aborted) throw abortErrorOf(signal);
+  const dnsPromise = lookup(host, { all: true, verbatim: true });
+  if (!signal) return dnsPromise;
+  dnsPromise.catch(() => undefined);
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbort = () => reject(abortErrorOf(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([dnsPromise, abortPromise]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function resolveOutboundTargetInternal(
+  rawUrl: string | URL,
+  allowCredentials: boolean,
+  signal?: AbortSignal,
+): Promise<ResolvedOutboundTarget> {
+  if (signal?.aborted) throw abortErrorOf(signal);
+  const parsed = parseOutboundUrl(rawUrl, allowCredentials);
   const host = parsed.hostname.replace(/^\[|\]$/gu, "").toLowerCase();
   if (!host)
-    deny(`Outbound URL is missing a hostname: ${redactUrlSecrets(rawUrl)}`);
+    deny(
+      `Outbound URL is missing a hostname: ${redactUrlSecrets(typeof rawUrl === "string" ? rawUrl : rawUrl.toString())}`,
+    );
+  const env = (k: string) => process.env[k]?.trim().toLowerCase() ?? "";
+  const pv = env("ALLOW_PRIVATE_NETWORK_FETCH");
+  const allowPrivate =
+    /^(?:true|1)$/u.test(pv) ||
+    (!/^(?:false|0)$/u.test(pv) && env("NODE_ENV") === "test");
+  const ipVer = isIP(host);
+  if (allowPrivate) {
+    if (ipVer === 4 || ipVer === 6)
+      return { url: parsed, address: host, family: ipVer };
+    return { url: parsed };
+  }
+  const blk = (w: string) => deny(`Blocked outbound request to ${w}.`);
   if (/^(?:localhost|.*\.localhost|.*\.local)$/u.test(host))
     blk(`private/local hostname "${host}"`);
-  if (isIP(host) !== 0) {
+  if (ipVer !== 0) {
     if (isBlockedIp(host)) blk(`private or restricted IP "${host}"`);
-    return parsed;
+    return { url: parsed, address: host, family: ipVer as 4 | 6 };
   }
-  const addrs = await lookup(host, { all: true, verbatim: true }).catch((e) =>
+  const addrs = await lookupHostWithSignal(host, signal).catch((e) => {
+    if (signal?.aborted) throw e;
     deny(
       `Failed to resolve hostname "${host}": ${e instanceof Error ? e.message : String(e)}`,
       e,
-    ),
-  );
+    );
+  });
   if (!addrs.length)
     deny(`Hostname "${host}" did not resolve to any IP address.`);
   for (const { address } of addrs)
     if (isBlockedIp(address))
       blk(`"${host}" resolving to private or restricted IP "${address}"`);
-  return parsed;
+  const primary = addrs.find((a) => isIP(a.address) === 4) ?? addrs[0]!;
+  const family = isIP(primary.address);
+  if (family !== 4 && family !== 6)
+    deny(
+      `Hostname "${host}" resolved to invalid IP address "${primary.address}".`,
+    );
+  return { url: parsed, address: primary.address, family };
+}
+
+export async function resolveSafeOutboundTarget(
+  rawUrl: string | URL,
+  signal?: AbortSignal,
+): Promise<ResolvedOutboundTarget> {
+  return resolveOutboundTargetInternal(rawUrl, false, signal);
+}
+
+export async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
+  return (await resolveOutboundTargetInternal(rawUrl, true)).url;
+}
+
+type PinnedHopResult =
+  | { kind: "redirect"; status: number; location: string; headers: Headers }
+  | { kind: "response"; status: number; headers: Headers; body: Uint8Array };
+
+function toWebHeaders(raw: http.IncomingHttpHeaders): Headers {
+  const out = new Headers();
+  for (const [k, v] of Object.entries(raw)) {
+    if (Array.isArray(v)) {
+      for (const item of v) out.append(k, item);
+    } else if (v !== undefined) {
+      out.set(k, v);
+    }
+  }
+  return out;
+}
+
+function requestPinnedHop(
+  target: ResolvedOutboundTarget,
+  method: string,
+  headers: Hdrs,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<PinnedHopResult> {
+  if (signal.aborted) return Promise.reject(abortErrorOf(signal));
+  const isHttps = target.url.protocol === "https:";
+  const hostname = target.url.hostname.replace(/^\[|\]$/gu, "");
+  const port = target.url.port ? Number(target.url.port) : isHttps ? 443 : 80;
+  const reqPath = `${target.url.pathname}${target.url.search}`;
+  const pinnedLookup: LookupFunction | undefined =
+    target.address && target.family
+      ? (_host, opts, cb) => {
+          const address = target.address!;
+          const family = target.family!;
+          if (opts?.all) {
+            cb(null, [{ address, family }]);
+            return;
+          }
+          cb(null, address, family);
+        }
+      : undefined;
+  const reqHeaders: Hdrs = { ...headers, host: target.url.host };
+  return new Promise<PinnedHopResult>((resolve, reject) => {
+    let settled = false;
+    let activeRes: http.IncomingMessage | undefined;
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    const ok = (val: PinnedHopResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const baseOpts: http.RequestOptions = {
+      hostname,
+      port,
+      path: reqPath,
+      method,
+      headers: reqHeaders,
+      agent: false,
+      signal,
+      ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
+    };
+    const onResponse = (res: http.IncomingMessage) => {
+      activeRes = res;
+      res.on("error", fail);
+      const status = res.statusCode ?? 0;
+      const resHeaders = toWebHeaders(res.headers);
+      const loc = REDIRECTS.has(status) ? resHeaders.get("location") : null;
+      if (loc) {
+        ok({ kind: "redirect", status, location: loc, headers: resHeaders });
+        res.destroy();
+        req.destroy();
+        return;
+      }
+      const rawLen = resHeaders.get("content-length")?.trim();
+      if (rawLen && /^\d+$/u.test(rawLen) && Number(rawLen) > maxBytes) {
+        fail(
+          new Error(
+            `Response Content-Length (${rawLen} bytes) exceeds limit of ${maxBytes} bytes.`,
+          ),
+        );
+        res.destroy();
+        req.destroy();
+        return;
+      }
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      res.on("data", (chunk: Buffer | Uint8Array | string) => {
+        if (settled) return;
+        const buf =
+          typeof chunk === "string"
+            ? new TextEncoder().encode(chunk)
+            : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        received += buf.byteLength;
+        if (received > maxBytes) {
+          fail(new Error(`Response body exceeded limit of ${maxBytes} bytes.`));
+          res.destroy();
+          req.destroy();
+          return;
+        }
+        chunks.push(buf);
+      });
+      res.on("aborted", () =>
+        fail(new Error("Response stream aborted prematurely.")),
+      );
+      res.on("end", () => {
+        if (settled) return;
+        if (!res.complete) {
+          fail(new Error("Response stream ended prematurely."));
+          return;
+        }
+        const body = new Uint8Array(received);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        ok({ kind: "response", status, headers: resHeaders, body });
+      });
+      res.on("close", () => {
+        if (!settled)
+          fail(new Error("Response connection closed before body completed."));
+      });
+    };
+    const req = isHttps
+      ? https.request(
+          {
+            ...baseOpts,
+            ...(isIP(hostname) === 0 ? { servername: hostname } : {}),
+          },
+          onResponse,
+        )
+      : http.request(baseOpts, onResponse);
+    const onAbort = () => {
+      const err = abortErrorOf(signal);
+      fail(err);
+      activeRes?.destroy();
+      req.destroy();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.on("error", fail);
+    req.end();
+  });
+}
+
+export async function safeFetchWithPolicy(
+  url: string,
+  options: SafeFetchWithPolicyOptions = {},
+): Promise<SafeFetchWithPolicyResult> {
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const maxBytes = options.maxBytes ?? 2 * 1024 * 1024;
+  const maxRedirects = options.maxRedirects ?? 5;
+  let method = (options.method ?? "GET").toUpperCase();
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeoutSignal])
+    : timeoutSignal;
+  const hopHeaders: Hdrs = {};
+  let hasAcceptEncoding = false;
+  for (const [k, v] of Object.entries(options.headers ?? {})) {
+    const lk = k.toLowerCase();
+    if (lk === "host") continue;
+    if (lk === "accept-encoding") hasAcceptEncoding = true;
+    hopHeaders[k] = v;
+  }
+  if (!hasAcceptEncoding) hopHeaders["Accept-Encoding"] = "identity";
+  let cur: string | URL = url;
+  for (let hop = 0; ; hop += 1) {
+    if (signal.aborted) throw abortErrorOf(signal);
+    const parsedHop = parseOutboundUrl(cur, false);
+    if (options.policy) await options.policy(new URL(parsedHop.toString()));
+    const target = await resolveSafeOutboundTarget(parsedHop, signal);
+    const res = await requestPinnedHop(
+      target,
+      method,
+      hopHeaders,
+      maxBytes,
+      signal,
+    );
+    if (res.kind === "response") {
+      return {
+        status: res.status,
+        finalUrl: target.url.toString(),
+        headers: res.headers,
+        body: res.body,
+      };
+    }
+    if (hop >= maxRedirects)
+      deny(`Too many redirects fetching ${redactUrlSecrets(url)}`);
+    const nextUrl = tryOr(() => new URL(res.location, target.url), null);
+    if (!nextUrl)
+      deny(
+        `Invalid redirect Location header from ${redactUrlSecrets(target.url.toString())}.`,
+      );
+    for (const key of Object.keys(hopHeaders)) {
+      if (SENSITIVE_REDIRECT_HEADERS.has(key.toLowerCase()))
+        delete hopHeaders[key];
+    }
+    if (res.status === 303 && method !== "GET" && method !== "HEAD")
+      method = "GET";
+    cur = nextUrl;
+  }
 }
 
 export async function safeFetch(

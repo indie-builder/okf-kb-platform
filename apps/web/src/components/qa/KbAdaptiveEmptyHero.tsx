@@ -1,23 +1,24 @@
 import {
   ArrowUpRight,
   BookOpen,
+  Check,
   ChevronDown,
+  Copy,
   CornerDownLeft,
-  FolderPlus,
+  Terminal,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type * as T from "@/types";
 import { KbModeIcon } from "./OkfInlineCitationTag";
 
 export function KbAdaptiveEmptyHero(p: {
+  workspaceId?: string;
   kbs: T.KnowledgeBase[];
   singleKb?: T.KnowledgeBase | null;
   profile: T.KbQaProfileResponse | null;
   faqs: T.KbFaq[];
-  canCreateKb: boolean;
   onSelectPrompt: (prompt: string) => void;
-  onOpenCreateKb?: () => void;
   onClearScope?: () => void;
   onOpenKbJobs?: (kbId: string) => void;
   onOpenKbSources?: (kbId: string) => void;
@@ -25,6 +26,30 @@ export function KbAdaptiveEmptyHero(p: {
   onFocusKb: (id: string) => void;
   children: ReactNode;
 }) {
+  const wsTarget = p.workspaceId || "<workspace-id>";
+  const provisionCmd = `okfkb sync provision github --workspace ${wsTarget} --repo-url <repo> --wait`;
+  const webCrawlCmd = `okfkb sync provision web-crawl --workspace ${wsTarget} --seed-url <url> --wait`;
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+  const onCopyCmd = async () => {
+    const ok = await navigator.clipboard.writeText(provisionCmd).then(
+      () => true,
+      () => false,
+    );
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => {
+      setCopied(false);
+      copyTimer.current = null;
+    }, 1800);
+  };
   const kb = p.singleKb;
   const profile = p.profile;
   const empty = profile && !profile.readiness.pageCount && !p.faqs.length;
@@ -51,20 +76,50 @@ export function KbAdaptiveEmptyHero(p: {
           </h2>
           <p className="m-0 text-[13.5px] leading-relaxed text-[#5C626E]">
             {!p.kbs.length
-              ? p.canCreateKb
-                ? "先创建知识库，再添加要查阅的文档。"
-                : "加入有文档的工作区后即可提问。"
+              ? "通过 CLI 或 MCP（kb_sync_provision）接入外部仓库、飞书或网页文档，系统会自动建库并编译知识。"
               : empty
                 ? hasSources
-                  ? "资料还没有编译成知识文档。"
-                  : "库中暂时没有可供引用的文档。"
+                  ? "资料还没有编译成知识文档，可前往流水线遥测查看编译进度。"
+                  : "库中暂时没有可供引用的文档，可查看原始资料与流水线状态。"
                 : detail}
           </p>
-          {!p.kbs.length && p.canCreateKb && p.onOpenCreateKb && (
-            <Button size="sm" onClick={p.onOpenCreateKb}>
-              <FolderPlus size={14} aria-hidden />
-              新建知识库
-            </Button>
+          {!p.kbs.length && (
+            <div className="mt-2 flex flex-col gap-1.5 rounded-[9px] border border-[#E4E6EB] bg-[#FAFBFD] p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Terminal
+                  size={14}
+                  className="shrink-0 text-[#5C626E]"
+                  aria-hidden
+                />
+                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12.5px] text-[#0F0F10] select-all">
+                  {provisionCmd}
+                </code>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1.5 bg-white px-2.5 text-[12px]"
+                  onClick={() => void onCopyCmd()}
+                >
+                  {copied ? (
+                    <Check size={12} className="text-[#007A33]" aria-hidden />
+                  ) : (
+                    <Copy size={12} className="text-[#5C626E]" aria-hidden />
+                  )}
+                  {copied ? "已复制" : "复制命令"}
+                </Button>
+              </div>
+              <p className="m-0 text-[12px] leading-relaxed text-[#5C626E]">
+                也支持{" "}
+                <code className="rounded-[4px] border border-[#E4E6EB] bg-white px-1 py-0.5 font-mono text-[11.5px] text-[#0F0F10]">
+                  {webCrawlCmd}
+                </code>{" "}
+                或 MCP 工具{" "}
+                <code className="rounded-[4px] border border-[#E4E6EB] bg-white px-1 py-0.5 font-mono text-[11.5px] text-[#0F0F10]">
+                  kb_sync_provision
+                </code>
+                。
+              </p>
+            </div>
           )}
           {empty && p.onClearScope && (
             <Button
@@ -79,13 +134,14 @@ export function KbAdaptiveEmptyHero(p: {
           {empty && (hasSources ? p.onOpenKbJobs : p.onOpenKbSources) && (
             <Button
               size="sm"
+              variant="outline"
               onClick={() =>
                 (hasSources ? p.onOpenKbJobs : p.onOpenKbSources)?.(
                   profile.kbId,
                 )
               }
             >
-              {hasSources ? "查看编译任务" : "接入资料"}
+              {hasSources ? "查看编译任务" : "查看流水线与资料"}
               <ArrowUpRight size={14} aria-hidden />
             </Button>
           )}

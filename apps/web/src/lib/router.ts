@@ -57,7 +57,6 @@ export type AppRoute =
       page?: string;
       pageSection?: string;
       scenarioReview?: boolean;
-      scenarioEdit?: "new" | "edit";
       openProvenance?: boolean;
       connectionId?: string;
       jobId?: string;
@@ -196,19 +195,11 @@ export function parseAppRoute(
         };
       }
       if (kbView === "scenarios") {
-        const rawEdit = params.get("edit");
-        const scenarioEdit =
-          rawEdit === "new"
-            ? "new"
-            : rawEdit === "1" || rawEdit === "edit"
-              ? "edit"
-              : undefined;
         return {
           ...base,
           page: params.get("page") || undefined,
           searchQuery: params.get("q") || undefined,
           scenarioReview: params.get("state") === "review",
-          scenarioEdit,
         };
       }
       if (kbView === "wiki") {
@@ -382,8 +373,6 @@ export function buildAppUrl(route: AppRoute): string {
     if (route.page) params.set("page", route.page);
     if (route.searchQuery) params.set("q", route.searchQuery);
     if (route.scenarioReview) params.set("state", "review");
-    if (route.scenarioEdit === "new") params.set("edit", "new");
-    else if (route.scenarioEdit === "edit") params.set("edit", "1");
   } else if (route.kbView === "search" && route.searchQuery) {
     params.set("q", route.searchQuery);
     const opts = route.searchOptions;

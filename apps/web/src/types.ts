@@ -1,110 +1,6 @@
 import type * as S from "@okf-kb/shared";
 
 export type * from "@okf-kb/shared";
-export type {
-  BenchmarkArm,
-  BenchmarkArmResult,
-  BenchmarkArmSummary,
-  BenchmarkDimensions,
-  BenchmarkExecutionMode,
-  BenchmarkFirstDivergence,
-  BenchmarkHistory,
-  BenchmarkResolvedExecutionMode,
-  BenchmarkRun,
-  BenchmarkRunSummary,
-  BenchmarkStage,
-  BenchmarkTaskResult,
-  BenchmarkTaskSpec,
-  BenchmarkTraceEvent,
-  BusinessEdgeType,
-  BusinessGraphEdge,
-  BusinessGraphNode,
-  BusinessGraphQuery,
-  BusinessGraphResponse,
-  BusinessGraphScope,
-  BusinessNodeKind,
-  CaseLevelPass,
-  ContextPackActiveChain,
-  ContextPackActiveControl,
-  ContextPackExcludedChain,
-  ContextPackRequest,
-  ContextPackResponse,
-  ContextPackSharedDependency,
-  EvalSuite,
-  EvalSuiteGenerationMode,
-  EvalSuiteKind,
-  EvalSuiteLeakageFinding,
-  EvalSuiteLeakageReport,
-  EvalSuiteListResponse,
-  EvalSuiteProvenance,
-  EvalSuiteRunResponse,
-  EvalSuiteSummary,
-  ExcludedPath,
-  FirstDivergenceKind,
-  GenerateEvalSuiteInput,
-  GenerateEvalSuiteResponse,
-  GraphDirection,
-  ImpactAnalysisQuery,
-  ImpactAnalysisResponse,
-  ImpactTargetKind,
-  ImpactTraversalPath,
-  ImpactTraversalStep,
-  ImpactedConsumer,
-  ImpactedDomain,
-  ImpactedRepo,
-  ImpactedScenario,
-  ImpactedSharedCapability,
-  LedgerContradiction,
-  LedgerContradictionStatus,
-  LedgerEventResponse,
-  LedgerListResponse,
-  OpenLedgerInput,
-  RebaseProposalResult,
-  RecordLedgerEventInput,
-  RerunBenchmarkInput,
-  RoutingLevelScore,
-  RoutingLevels,
-  RunBenchmarkInput,
-  RunEvalSuiteInput,
-  ScenarioAuditFinding,
-  ScenarioAuditFindingKind,
-  ScenarioAuditHistory,
-  ScenarioAuditMode,
-  ScenarioAuditRequest,
-  ScenarioAuditRun,
-  ScenarioAuditStatus,
-  ScenarioAuditSummary,
-  ScenarioAuditTrigger,
-  ScenarioBranch,
-  ScenarioCallChain,
-  ScenarioChain,
-  ScenarioChainKind,
-  ScenarioClaimBinding,
-  ScenarioClaimBindingReport,
-  ScenarioCompensation,
-  ScenarioCompileMode,
-  ScenarioControlKind,
-  ScenarioEscalationCandidate,
-  ScenarioHydrationState,
-  ScenarioMqConsumer,
-  ScenarioRegistration,
-  ScenarioRepoBaseline,
-  ScenarioReportChain,
-  ScenarioReverseCaller,
-  ScenarioRuntimeControl,
-  ScenarioSharedRef,
-  ScenarioSharedRefKind,
-  ScenarioSharedRefReport,
-  ScenarioStepInput,
-  ScenarioSynthesisMode,
-  StepDirection,
-  StepRefKind,
-  VerificationFact,
-  VerificationFactStatus,
-  VerificationLedger,
-  VerificationLedgerStatus,
-  VerificationProtocol,
-} from "@okf-kb/shared";
 
 export type ListLedgersQuery = S.PaginationQuery & {
   taskKey?: string;
@@ -123,19 +19,9 @@ export interface PaginationMeta {
   nextCursor: string | null;
 }
 
-export interface ChatSessionListResponse {
-  sessions: S.ChatSession[];
-  pagination?: PaginationMeta;
-}
-
 export interface ChatSessionDetailResponse {
   session: S.ChatSession;
   messages: S.ChatMessage[];
-}
-
-export interface KbFeedbackListResponse {
-  feedback: S.ChatFeedback[];
-  pagination?: PaginationMeta;
 }
 
 export interface CreateKbFaqFromFeedbackInput {
@@ -152,11 +38,6 @@ export interface KbProposalListResponse {
   items: S.KbProposal[];
   pagination?: PaginationMeta;
   openCount?: number;
-}
-
-export interface TriggerSyncRunResponse {
-  syncRun: S.SyncRunLog;
-  compileJob?: S.CompileJob | null;
 }
 
 export interface WikiNode {
@@ -206,31 +87,6 @@ export interface PageContentResponse {
   validation?: OkfValidationResult;
 }
 
-export interface UpsertPageResponse {
-  page: S.OkfPage;
-  validation?: OkfValidationResult;
-  repaired?: boolean;
-}
-
-export type SearchMode = S.KbSearchMode;
-
-export interface ReconcilePageClaimsResponse {
-  page?: S.OkfPage;
-  claims?: S.PageClaims | S.InspectedClaim[];
-  issues?: S.GroundingIssue[];
-}
-
-export interface TriggerCompileOptions {
-  resumeJobId?: string;
-  mode: "full" | "incremental";
-  language?: string;
-  compilerMode?: "auto" | "claude-agent-sdk" | "fallback";
-  instructions?: string;
-  maxPages?: number;
-  force?: boolean;
-  sourceIds?: string[];
-}
-
 export interface KbClaimsPageEntry {
   page: string;
   pageVersion?: string;
@@ -278,50 +134,6 @@ export interface KbClaimsResponse {
   issues: S.GroundingIssue[];
 }
 
-export interface ImportOkfFile {
-  path: string;
-  content: string;
-}
-
-export interface OkfExportResponse {
-  okfVersion: string;
-  kbId: string;
-  files: ImportOkfFile[];
-}
-
-export type ImportOkfBundleMode = "merge" | "replace";
-
-export interface ImportOkfBundleInput {
-  files: ImportOkfFile[];
-  mode?: ImportOkfBundleMode;
-  commitMessage?: string;
-}
-
-export interface ImportOkfBundleResponse {
-  kbId: string;
-  mode: ImportOkfBundleMode;
-  importedFiles: number;
-  removedFiles: number;
-  pageCount: number;
-  sectionCount: number;
-  commitSha: string | null;
-}
-
-export interface MoveOkfPageInput {
-  fromPath: string;
-  toPath: string;
-  rewriteLinks?: boolean;
-  commitMessage?: string;
-}
-
-export interface MoveOkfPageResponse {
-  kbId: string;
-  fromPath: string;
-  toPath: string;
-  rewrittenPages: string[];
-  commitSha: string | null;
-}
-
 export interface OkfWantedPage {
   target: string;
   count: number;
@@ -332,30 +144,6 @@ export interface OkfLintReportResponse {
   pageCount: number;
   warnings: S.OkfLintWarningDto[];
   wantedPages: OkfWantedPage[];
-}
-
-export interface CheckDuplicatePagesInput {
-  path?: string;
-  title: string;
-  markdown: string;
-  threshold?: number;
-  limit?: number;
-}
-
-export interface DuplicatePageCandidate {
-  path: string;
-  title: string;
-  score: number;
-  reasons: string[];
-}
-
-export type DuplicateCreateSafety = "exists" | "probable" | "unknown";
-
-export interface CheckDuplicatePagesResponse {
-  kbId: string;
-  hasDuplicates: boolean;
-  createSafety?: DuplicateCreateSafety;
-  candidates: DuplicatePageCandidate[];
 }
 
 export interface FactSweepInput {
@@ -460,11 +248,6 @@ export interface AuditLog {
   createdAt: string;
 }
 
-export interface AuditLogListResponse {
-  logs: AuditLog[];
-  pagination?: PaginationMeta;
-}
-
 export interface SetupResponse {
   user: S.User;
   workspace: S.Workspace;
@@ -503,12 +286,4 @@ export interface CreateInvitationResponse {
 export interface ApiConfig {
   apiKey: string;
   serverUrl: string;
-}
-
-export type ViewTab = "wiki" | "graph" | "search" | "sources" | "settings";
-
-export interface PageNavigationTarget {
-  kbId?: string;
-  page: string;
-  section?: string;
 }

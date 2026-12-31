@@ -57,6 +57,7 @@ interface KbIntegrationsViewProps {
 
 type TabId = "mcp" | "cli" | "rest";
 type CliPreset =
+  | "provision"
   | "init"
   | "login"
   | "account"
@@ -74,26 +75,69 @@ type Probe =
 
 const TOOLS: Record<Profile, string[]> = {
   agent: [
-    "业务场景|kb_list_scenarios kb_read_evidence kb_compile_scenario|按域定位场景，查阅来源并预览编纂结果",
-    "知识需求|kb_request_knowledge kb_list_requests|向本库维护者提交问题，查看当前身份收到的回复",
     "检索与上下文|kb_context kb_search kb_read_batch|获取知识包上下文、按章节检索并批量读取原文",
+    "业务场景与图谱|kb_list_scenarios kb_read_evidence kb_compile_scenario kb_business_graph kb_impact_analysis kb_scenario_audit|按域定位场景、查阅来源、预览编纂、图谱影响分析与漂移自查",
+    "核验台账与鉴证|kb_ledger_open kb_ledger_record kb_ledger_get kb_list_computations kb_attest_computation|维护任务核验台账与缺口上报，查询并校验鉴证计算",
     "治理与提案|kb_check_diff kb_check_duplicate kb_propose_page|检测变更漂移、写前查重并提交修订提案",
+    "需求、评测与状态|kb_request_knowledge kb_list_requests kb_benchmark_runs kb_eval_suites kb_sync_provision_status|提交/查询知识需求、查看评测摘要与同步接入进度",
   ],
   read: [
-    "业务场景|kb_list_scenarios kb_read_evidence|浏览业务域、场景的核验步骤和原始依据",
-    "只读检索|kb_context kb_search kb_read kb_read_batch|只读获取知识上下文、检索章节与读取文档正文",
+    "检索与阅读|kb_context kb_search kb_read kb_read_batch|只读获取知识上下文、检索章节与批量读取文档正文",
+    "业务场景与图谱|kb_list_scenarios kb_read_evidence kb_business_graph kb_impact_analysis|浏览业务域、场景核验步骤、原始依据与业务知识图谱影响分析",
+    "台账与鉴证|kb_ledger_get kb_list_computations kb_attest_computation|查询任务核验台账、鉴证计算契约与执行校验",
+    "评测与同步状态|kb_benchmark_runs kb_eval_suites kb_sync_provision_status|查看基准与评测摘要及外围自动同步接入状态",
   ],
   full: [
-    "业务场景|kb_list_scenarios kb_read_evidence kb_compile_scenario kb_save_domain kb_save_scenario|查阅与编纂业务知识，维护场景和业务域",
-    "复核与评测|kb_review_proposal kb_evaluate_scenarios kb_scenario_runs|审核修订、运行任务集和复查历次结果",
     "检索与问答|kb_context kb_search kb_read kb_read_batch kb_ask kb_list_faqs|上下文打包、章节检索、批量读取、知识问答与 FAQ 查询",
+    "业务场景与图谱|kb_list_scenarios kb_read_evidence kb_compile_scenario kb_save_domain kb_save_scenario kb_business_graph kb_impact_analysis kb_scenario_audit|查阅与编纂业务知识，维护场景和业务域，图谱影响分析与漂移自查",
+    "核验台账与鉴证|kb_ledger_open kb_ledger_record kb_ledger_get kb_list_computations kb_attest_computation|维护任务核验台账与缺口上报，查询并校验鉴证计算",
+    "评测与基准|kb_evaluate_scenarios kb_scenario_runs kb_benchmark_run kb_benchmark_runs kb_eval_suites kb_eval_generate kb_eval_run|运行场景路由评测、3-Arm 基准对照与标准化评测集管理",
+    "提案与治理|kb_propose_page kb_list_proposals kb_review_proposal kb_proposal_rebase kb_check_diff kb_check_duplicate kb_fact_sweep|提交、审核与变基修订提案，执行漂移巡检、查重与事实纠偏",
     "知识需求|kb_request_knowledge kb_list_requests|向本库维护者提交问题，查看当前身份收到的回复",
-    "治理与提案|kb_propose_page kb_list_proposals kb_check_diff kb_check_duplicate kb_fact_sweep|提交/列出修订提案、变更漂移巡检、写前查重与事实纠偏",
-    "资料与编译|kb_list_workspaces kb_list_kbs kb_ingest_source kb_compile_status|查询工作区与知识库、接入资料与跟踪编译进度",
-    "编辑与校验|kb_begin kb_submit_plan kb_next_page kb_inspect_page_claims kb_submit_page kb_finish|按编排计划读写文档、检查引用依据并完成校验提交",
-    "核验与共享|kb_verify_page kb_migrate_v03 kb_share_pattern kb_pull_patterns|人工核验、迁移 OKF v0.3、脱敏共享与跨库拉取",
+    "外围自动同步|kb_list_connector_plugins kb_sync_provision kb_sync_provision_status kb_sync_list kb_sync_upsert kb_sync_test kb_sync_browse kb_sync_run kb_sync_logs kb_sync_delete|发现连接器插件（含 web-crawl），自动建库接入并管理同步连接、触发与日志",
+    "知识库与编译|kb_list_workspaces kb_list_kbs kb_create kb_ingest_source kb_compile kb_compile_status|查询与创建工作区知识库、接入原始资料、触发编译并跟踪进度",
+    "协同编辑与校验|kb_begin kb_submit_plan kb_next_page kb_inspect_page_claims kb_submit_page kb_finish|按编排计划读写文档、检查引用依据并完成校验提交",
+    "核验、迁移与共享|kb_verify_page kb_migrate_v03 kb_share_pattern kb_pull_patterns|人工核验、迁移 OKF v0.3、脱敏共享与跨库拉取",
   ],
 };
+
+const FULL_OPS_SCOPE_HINTS = [
+  [
+    "kb_list_connector_plugins",
+    "已认证（无额外写权限）",
+    "列出内置与已注册连接器（含 github / gitlab / feishu / lark / web-crawl）",
+  ],
+  [
+    "kb_sync_list · kb_sync_logs · kb_sync_provision_status",
+    "sync:read（kb:read 或 sync:manage）",
+    "只读查看同步连接、执行日志与自动接入进度",
+  ],
+  [
+    "kb_sync_provision",
+    "sync:manage；默认 autoCompile 需 compile:run，默认 autoGenerateScenarios: true（含已有库）需 page:write，配置 autoEvalSuiteId 须同时具备 page:write + kb:read；自动建库另需 kb:create（全部知识库且非单库端点）。使用「同步与编译」预设接入已有库请传 --no-auto-scenarios（或 autoGenerateScenarios: false），或补充 kb:write",
+    "一键完成外围接入、编译、业务场景草稿生成与可选自动评测",
+  ],
+  [
+    "kb_sync_upsert · kb_sync_run",
+    "sync:manage（启用 autoCompile 叠加 compile:run；启用 autoGenerateScenarios 叠加 page:write；配置 autoEvalSuiteId 须同时叠加 page:write + kb:read）",
+    "创建/更新同步连接并手动触发同步",
+  ],
+  [
+    "kb_sync_test · kb_sync_browse · kb_sync_delete",
+    "sync:manage",
+    "连通性测试、浏览远端资源与删除同步连接",
+  ],
+  [
+    "kb_create",
+    "kb:create（kb:write）+ 非单库端点且不限 allowedKbIds",
+    "在工作区创建新知识库",
+  ],
+  [
+    "kb_compile",
+    "compile:run（kb:compile）",
+    "触发知识库 compile / sync / verify 任务",
+  ],
+] as const;
 
 const countTools = (profile: Profile) =>
   TOOLS[profile].reduce(
@@ -129,7 +173,7 @@ const OPTS = {
   ),
   client: MCP_INSTALL_TARGETS.map((key) => [key, MCP_CLIENTS[key][0]] as const),
   cli: parseOpts<CliPreset>(
-    "account:个人账号登录|login:API 密钥登录|search:检索与上下文|scenarios:业务场景|request:知识需求|sources:查看资料和同步连接|pull:导出 OKF 文档|mcp:安装 MCP|init:初始化智能体配置|push:推送资料并编译",
+    "provision:外围自动同步接入|account:个人账号登录|login:API 密钥登录|search:检索与上下文|scenarios:业务场景|request:知识需求|sources:查看资料和同步连接|pull:导出 OKF 文档|mcp:安装 MCP|init:初始化智能体配置|push:推送资料并编译",
   ),
   tabs: parseOpts<TabId>("mcp:MCP 接入|cli:CLI 命令行|rest:REST API"),
 };
@@ -743,7 +787,13 @@ export function KbIntegrationsView({
     "\nokfkb kb list" + (single ? "\nokfkb kb use " + kbId : "");
   const query = shellArg(st.page?.title || "查询关键词");
   const trustFlag = st.trust === "all" ? "" : ` --trust ${st.trust}`;
+  const provisionWs = workspace?.id || "<workspace-id>";
   const cliMap: Record<CliPreset, string> = {
+    provision: [
+      `okfkb sync provision web-crawl --workspace ${provisionWs} --seed-url <url>${single ? ` --kb ${kbId}` : ""} --wait`,
+      `okfkb sync provision github --workspace ${provisionWs} --repo-url <repo>${single ? ` --kb ${kbId}` : ""} --wait`,
+      `okfkb sync operations --workspace ${provisionWs}${single ? ` --kb ${kbId}` : ""}`,
+    ].join("\n"),
     init: initCmd,
     account: login + selectLibrary,
     login: login + " --api-key " + displayKey + selectLibrary,
@@ -762,6 +812,25 @@ export function KbIntegrationsView({
     pull: "okfkb pull ./okf-export --kb " + kbId + " --format okf",
     mcp: installCmd,
   };
+  const mcpProvisionExample = JSON.stringify(
+    {
+      tool: "kb_sync_provision",
+      arguments: {
+        workspaceId: wsId,
+        ...(single ? { kbId } : {}),
+        type: "web-crawl",
+        config: {
+          seedUrls: ["https://docs.example.com/"],
+          maxDepth: 2,
+          maxPages: 30,
+        },
+        autoCompile: true,
+        autoGenerateScenarios: true,
+      },
+    },
+    null,
+    2,
+  );
   const cliOpts = OPTS.cli.filter(
     ([key]) =>
       (single || !["sources", "pull", "push", "request"].includes(key)) &&
@@ -986,10 +1055,10 @@ export function KbIntegrationsView({
               </div>
               <p className="-mt-3 text-[13px] leading-relaxed text-[#474B54]">
                 {st.profile === "read"
-                  ? "只开放检索与阅读工具。"
+                  ? "开放 14 个只读工具，涵盖检索阅读、场景图谱、台账鉴证、评测摘要与同步状态。"
                   : st.profile === "agent"
-                    ? "可读取上下文、检查重复内容并提交修订提案。"
-                    : "展示所有工具，包括内容维护、编译和核验。"}{" "}
+                    ? "开放 22 个智能体工具，支持读取上下文、核验台账、漂移自查与提交修订提案。"
+                    : "开放全部 61 个工具，涵盖外围自动同步（kb_sync_provision / web-crawl）、同步连接管理、建库与编译触发。"}{" "}
                 实际权限由登录身份和密钥范围决定。
               </p>
               <div
@@ -1104,6 +1173,73 @@ export function KbIntegrationsView({
                   </div>
                 </Col.CollapsiblePanel>
               </Col.Collapsible>
+              <section className="flex flex-col gap-3 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="m-0 text-[13.5px] font-semibold text-[#0F0F10]">
+                      全量运维与自动同步示例（full 工具集）
+                    </h3>
+                    <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-[#5C626E]">
+                      通过{" "}
+                      <code className="font-mono text-[#0F0F10]">
+                        kb_sync_provision
+                      </code>{" "}
+                      接入 GitHub、GitLab、飞书或{" "}
+                      <code className="font-mono text-[#0F0F10]">
+                        web-crawl
+                      </code>
+                      ，并结合{" "}
+                      <code className="font-mono text-[#0F0F10]">
+                        kb_sync_*
+                      </code>
+                      、
+                      <code className="font-mono text-[#0F0F10]">
+                        kb_create
+                      </code>{" "}
+                      与{" "}
+                      <code className="font-mono text-[#0F0F10]">
+                        kb_compile
+                      </code>{" "}
+                      完成全生命周期自动化。
+                    </p>
+                  </div>
+                  {st.profile !== "full" && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="bg-white"
+                      onClick={() => set({ profile: "full" })}
+                    >
+                      切换到全量 · 61
+                    </Button>
+                  )}
+                </div>
+                <Snippet
+                  code={mcpProvisionExample}
+                  lang="json"
+                  file="MCP · kb_sync_provision (web-crawl)"
+                  target="MCP 自动同步示例"
+                  onCopy={onCopySnippet}
+                />
+                <div className="divide-y divide-[#ECEEF2] rounded-[8px] border border-[#E4E6EB] bg-white">
+                  {FULL_OPS_SCOPE_HINTS.map(([tool, scope, note]) => (
+                    <div
+                      key={tool}
+                      className="flex flex-col gap-1 px-3 py-2 text-[12px]"
+                    >
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <code className="font-mono font-medium text-[#1D63DF]">
+                          {tool}
+                        </code>
+                        <span className="font-mono text-[11.5px] text-[#474B54]">
+                          {scope}
+                        </span>
+                      </div>
+                      <span className="text-[#5C626E]">{note}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
             </div>
             <McpCheck
               key={mcpUrl}
@@ -1133,19 +1269,21 @@ export function KbIntegrationsView({
             </div>
             {credentialHint}
             <p className="m-0 text-[13px] leading-relaxed text-[#474B54]">
-              {st.cli === "account"
-                ? "在终端运行登录命令，按提示输入邮箱和密码。会话过期后需重新登录。"
-                : st.cli === "login"
-                  ? "使用工作区签发的密钥登录。密钥的角色和知识库范围决定可执行的操作。"
-                  : st.cli === "scenarios"
-                    ? single
-                      ? "先查目录，再按任务定位场景，最后读取核验步骤与可用原文。"
-                      : "查看当前工作区各知识库中可用的场景。切换到单个知识库，可生成场景和原文读取命令。"
-                    : st.cli === "search" && !st.page
-                      ? "将查询关键词换成要查找的内容。"
-                      : st.cli === "mcp" || st.cli === "init"
-                        ? "请先登录 CLI。配置会使用当前凭据，请勿提交到代码仓库。"
-                        : "在已登录的终端中运行以下命令。"}
+              {st.cli === "provision"
+                ? "使用 okfkb sync provision 接入网页抓取（web-crawl）、GitHub、GitLab 或飞书，自动完成同步、编译与业务场景生成。自动新建库需 kb:create + sync:manage + compile:run + page:write（自定义密钥勾选 kb:read、kb:write、sync:manage、kb:compile，范围选「全部知识库」）；接入已有库默认开启 autoGenerateScenarios: true（需 page:write），配置 autoEvalSuiteId 须同时具备 page:write + kb:read。使用「同步与编译」预设接入已有库时请加 --no-auto-scenarios，或补充 kb:write。"
+                : st.cli === "account"
+                  ? "在终端运行登录命令，按提示输入邮箱和密码。会话过期后需重新登录。"
+                  : st.cli === "login"
+                    ? "使用工作区签发的密钥登录。密钥的角色和知识库范围决定可执行的操作。"
+                    : st.cli === "scenarios"
+                      ? single
+                        ? "先查目录，再按任务定位场景，最后读取核验步骤与可用原文。"
+                        : "查看当前工作区各知识库中可用的场景。切换到单个知识库，可生成场景和原文读取命令。"
+                      : st.cli === "search" && !st.page
+                        ? "将查询关键词换成要查找的内容。"
+                        : st.cli === "mcp" || st.cli === "init"
+                          ? "请先登录 CLI。配置会使用当前凭据，请勿提交到代码仓库。"
+                          : "在已登录的终端中运行以下命令。"}
             </p>
             {st.cli === "search" && (
               <div className="flex items-center gap-3 text-[13px] text-[#474B54]">

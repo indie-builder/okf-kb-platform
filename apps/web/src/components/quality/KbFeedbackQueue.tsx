@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   ExternalLink,
   Flag,
-  Play,
   RotateCcw,
 } from "lucide-react";
 import { useState } from "react";
@@ -57,12 +56,9 @@ interface KbFeedbackQueueProps {
   config: ApiConfig;
   kbId: string;
   canGovern: boolean;
-  canCompile: boolean;
-  compileBusy: boolean;
   refreshSignal: number;
   pageTitleMap: Map<string, string>;
   highlightFeedbackId?: string | null;
-  onTriggerCompile: () => void;
   onNavigateWiki: (pagePath: string, openProvenance?: boolean) => void;
   onFeedbackUpdated?: () => void;
   onFaqCreated?: () => void;
@@ -191,9 +187,6 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
           busy,
         )}
         {doc && b("核对文档", navDoc, ExternalLink)}
-        {p.canCompile &&
-          !res &&
-          b("增量重编", p.onTriggerCompile, Play, p.compileBusy)}
         {item.governanceStatus === "open" &&
           b("开始处理", st("triaged"), Flag, busy)}
         {!res &&

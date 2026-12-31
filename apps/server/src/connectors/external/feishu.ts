@@ -1,6 +1,6 @@
 import type * as S from "@okf-kb/shared";
 import { FeishuSyncConfigSchema } from "@okf-kb/shared";
-import { badGateway, badRequest } from "../../services/errors.js";
+import { AppError, badGateway, badRequest } from "../../services/errors.js";
 import * as P from "./plugin.js";
 
 type Style = Partial<
@@ -72,6 +72,89 @@ const docxUrl = (id: string, tail = "") =>
   `/open-apis/docx/v1/documents/${enc(id)}${tail}`;
 function fail(m: string): never {
   throw new Error(m);
+}
+const BEARER_TOKEN_RE =
+  /\bBearer\s+(?!\[REDACTED\](?:$|[\s"'`,;)\]}]))[^\s"'`,;)\]}]+/giu;
+function redactFeishuText(raw: string, secrets: readonly string[]): string {
+  let out = P.redactUrlSecrets(raw);
+  for (const sec of secrets) {
+    if (out.includes(sec)) out = out.replaceAll(sec, "[REDACTED]");
+  }
+  return out.replace(BEARER_TOKEN_RE, "Bearer [REDACTED]");
+}
+function redactFeishuValue(
+  value: unknown,
+  secrets: readonly string[],
+): unknown {
+  if (typeof value === "string") return redactFeishuText(value, secrets);
+  if (Array.isArray(value))
+    return value.map((v) => redactFeishuValue(v, secrets));
+  if (P.isRecord(value))
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, redactFeishuValue(v, secrets)]),
+    );
+  return value;
+}
+function sanitizeFeishuError(
+  err: unknown,
+  secrets: readonly string[],
+  seen = new Set<unknown>(),
+): Error {
+  seen.add(err);
+  if (err instanceof AppError) {
+    const msg = redactFeishuText(err.message, secrets);
+    const details =
+      err.details !== undefined
+        ? redactFeishuValue(err.details, secrets)
+        : undefined;
+    const cause =
+      err.cause !== undefined && !seen.has(err.cause)
+        ? sanitizeFeishuError(err.cause, secrets, seen)
+        : undefined;
+    return new AppError(err.status, err.code, msg, {
+      details,
+      isOperational: err.isOperational,
+      ...(cause !== undefined ? { cause } : {}),
+    });
+  }
+  if (err instanceof Error) {
+    const msg = redactFeishuText(err.message, secrets);
+    const cause =
+      err.cause !== undefined && !seen.has(err.cause)
+        ? sanitizeFeishuError(err.cause, secrets, seen)
+        : undefined;
+    const clean = new Error(msg, cause !== undefined ? { cause } : undefined);
+    clean.name = err.name;
+    return clean;
+  }
+  return new Error(redactFeishuText(String(err), secrets));
+}
+type FeishuRedactor = {
+  add: (value?: string) => void;
+  text: (raw: string) => string;
+  value: <T>(v: T) => T;
+  error: (err: unknown) => Error;
+};
+function createFeishuRedactor(
+  c: Pick<S.FeishuSyncConfig, "accessToken" | "appSecret">,
+): FeishuRedactor {
+  const raw = new Set<string>();
+  const add = (value?: string) => {
+    const trimmed = value?.trim();
+    if (!trimmed || trimmed.length < 4) return;
+    raw.add(trimmed);
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) raw.add(encoded);
+  };
+  add(c.accessToken);
+  add(c.appSecret);
+  const list = () => [...raw].sort((a, b) => b.length - a.length);
+  return {
+    add,
+    text: (s) => redactFeishuText(s, list()),
+    value: <T>(v: T) => redactFeishuValue(v, list()) as T,
+    error: (e) => sanitizeFeishuError(e, list()),
+  };
 }
 
 function renderEls(els?: readonly TextEl[]) {
@@ -192,14 +275,17 @@ export function convertFeishuBlocksToMarkdown(
   return md ? `${md}\n` : "";
 }
 
-export async function createFeishuClient(
+async function createFeishuClientInternal(
   base: string,
   c: Pick<S.FeishuSyncConfig, "accessToken" | "appId" | "appSecret">,
+  redactor: FeishuRedactor,
 ): Promise<FeishuGet> {
   const chk = (d: ApiRes, ctx: string, bad = false) => {
     if ((d.code ?? 0) !== 0 || bad)
       fail(
-        `Feishu ${ctx} failed (code=${String(d.code ?? -1)}): ${d.msg ?? "unknown error"}`,
+        redactor.text(
+          `Feishu ${ctx} failed (code=${String(d.code ?? -1)}): ${d.msg ?? "unknown error"}`,
+        ),
       );
   };
   let token = c.accessToken?.trim();
@@ -213,23 +299,43 @@ export async function createFeishuClient(
     const body = JSON.stringify({ app_id: id, app_secret: sec });
     const h = { "Content-Type": "application/json" };
     const u = `${base}/open-apis/auth/v3/tenant_access_token/internal`;
-    const { data } = await P.fetchJson<ApiRes>(u, {
-      method: "POST",
-      headers: h,
-      body,
-    });
-    chk(data, "auth", !data.tenant_access_token);
-    token = data.tenant_access_token!;
+    let data: ApiRes;
+    try {
+      ({ data } = await P.fetchJson<ApiRes>(u, {
+        method: "POST",
+        headers: h,
+        body,
+      }));
+    } catch (err) {
+      throw redactor.error(err);
+    }
+    const exchanged = data.tenant_access_token?.trim();
+    if (exchanged) redactor.add(exchanged);
+    chk(data, "auth", !exchanged);
+    token = exchanged!;
   }
+  redactor.add(token);
   const h = { Authorization: `Bearer ${token}`, Accept: "application/json" };
   return async <T>(ep: string) => {
-    const { data } = await P.fetchJson<ApiRes<T>>(`${base}${ep}`, {
-      headers: h,
-    });
-    chk(data, `API ${ep}`);
-    if (data.data === undefined) fail(`Feishu API ${ep} returned empty data.`);
-    return data.data;
+    try {
+      const { data } = await P.fetchJson<ApiRes<T>>(`${base}${ep}`, {
+        headers: h,
+      });
+      chk(data, `API ${ep}`);
+      if (data.data === undefined)
+        fail(redactor.text(`Feishu API ${ep} returned empty data.`));
+      return data.data;
+    } catch (err) {
+      throw redactor.error(err);
+    }
   };
+}
+
+export async function createFeishuClient(
+  base: string,
+  c: Pick<S.FeishuSyncConfig, "accessToken" | "appId" | "appSecret">,
+): Promise<FeishuGet> {
+  return createFeishuClientInternal(base, c, createFeishuRedactor(c));
 }
 
 async function* paged<T>(
@@ -262,149 +368,161 @@ async function runFeishuSync(
   mode: S.SyncMode,
   write?: P.SyncBatchWriter,
 ): Promise<P.ExternalFetchResult> {
-  const spaceId = c.spaceId?.trim() || undefined;
-  const folderToken = c.folderToken?.trim() || undefined;
-  const ids = normalizeTokenList(c.documentIds) ?? [];
-  if (!spaceId && !folderToken && !ids.length)
-    throw badRequest(
-      "Feishu/Lark sync requires at least one scope: spaceId, folderToken, or documentIds.",
-    );
-  const get = await createFeishuClient(
-    P.assertHttpBaseUrl(c.baseUrl, defBase),
-    c,
-  );
-  type Cand = [string, string, string, string, P.Obj];
-  const cands: Cand[] = [];
-  const seen = new Set<string>();
-  const selected = new Set(normalizeTokenList(c.wikiNodeTokens));
-  const walkWiki = async (
-    sid: string,
-    parent?: string,
-    includeAll = !selected.size,
-  ) => {
-    const u = (pt: string) =>
-      wikiUrl(
-        sid,
-        P.qs({ page_size: "50", parent_node_token: parent, page_token: pt }),
+  const redactor = createFeishuRedactor(c);
+  try {
+    const spaceId = c.spaceId?.trim() || undefined;
+    const folderToken = c.folderToken?.trim() || undefined;
+    const ids = normalizeTokenList(c.documentIds) ?? [];
+    if (!spaceId && !folderToken && !ids.length)
+      throw badRequest(
+        "Feishu/Lark sync requires at least one scope: spaceId, folderToken, or documentIds.",
       );
-    for await (const n of paged<WikiNode>(get, u)) {
-      const nt = n.node_token ?? "";
-      if (!nt) throw badGateway("飞书清单缺少节点标识，已停止同步。");
-      if (seen.has(`w:${nt}`)) continue;
-      seen.add(`w:${nt}`);
-      const ot = (n.obj_type ?? "docx").toLowerCase();
-      const tok = n.obj_token;
-      const included = includeAll || selected.has(nt);
-      if (included && isDoc(ot)) {
-        if (!tok) throw badGateway("飞书清单缺少文档标识，已停止同步。");
-        const sp = n.space_id ?? sid;
-        const et = n.obj_edit_time ?? n.node_edit_time ?? "";
-        const ttl = n.title?.trim() || nt;
-        const m = {
-          provider: v,
-          spaceId: sp,
-          nodeToken: nt,
-          objToken: tok,
-          objType: ot,
-        };
-        cands.push([`${v}://${sp}/${nt}`, tok, ttl, et, m]);
-      }
-      if (n.has_child) await walkWiki(sid, nt, included);
-    }
-  };
-  const walkDrive = async (root: string, folder: string) => {
-    if (seen.has(`d:${folder}`)) return;
-    seen.add(`d:${folder}`);
-    const u = (pt: string) =>
-      driveUrl(P.qs({ folder_token: folder, page_size: "50", page_token: pt }));
-    for await (const f of paged<P.Dict>(get, u, true)) {
-      const tok = f.token;
-      if (!tok) throw badGateway("飞书清单缺少文件标识，已停止同步。");
-      if (f.type === "folder") {
-        await walkDrive(root, tok);
-        continue;
-      }
-      const ft = (f.type ?? "docx").toLowerCase();
-      if (isDoc(ft)) {
-        const ttl = f.name?.trim() || tok;
-        const et = f.modified_time ?? "";
-        const m = {
-          provider: v,
-          folderToken: root,
-          fileToken: tok,
-          fileType: ft,
-          ...P.omitEmpty({ url: f.url }),
-        };
-        cands.push([`${v}://drive/${tok}`, tok, ttl, et, m]);
-      }
-    }
-  };
-  const fetchMd = async (id: string, fb: string) => {
-    const all: FeishuDocxBlock[] = [];
-    const u = (pt: string) =>
-      docxUrl(id, `/blocks?${P.qs({ page_size: "500", page_token: pt })}`);
-    try {
-      for await (const b of paged<FeishuDocxBlock>(get, u, false, 30))
-        all.push(b);
-    } catch {
-      all.length = 0;
-    }
-    const md = all.length ? convertFeishuBlocksToMarkdown(all, fb) : "";
-    if (md.trim()) return md;
-    const raw = (
-      (await get<P.Dict>(docxUrl(id, "/raw_content"))).content ?? ""
-    ).trim();
-    return raw ? `${raw}\n` : `# ${fb}\n`;
-  };
-  if (spaceId) await walkWiki(spaceId);
-  if (folderToken) await walkDrive(folderToken, folderToken);
-  const loadId = async (docId: string): Promise<Cand> => {
-    const res = await get<{ document?: P.Obj }>(docxUrl(docId)).catch(
-      () => null,
+    const get = await createFeishuClientInternal(
+      P.assertHttpBaseUrl(c.baseUrl, defBase),
+      c,
+      redactor,
     );
-    const d = res?.document;
-    const et = d?.revision_id !== undefined ? String(d.revision_id) : "";
-    const ttl = P.str(d?.title) || docId;
-    return [`${v}://doc/${docId}`, docId, ttl, et, { provider: v, docId }];
-  };
-  cands.push(
-    ...(await P.mapWithConcurrency(ids, P.DEFAULT_FETCH_CONCURRENCY, loadId)),
-  );
-  type Prev = { editTime: string; contentHash?: string };
-  const prevMap: Record<string, Prev> = {};
-  if (P.isRecord(cur?.items))
-    for (const [uri, e] of Object.entries(cur.items))
-      if (P.isRecord(e) && typeof e.editTime === "string")
-        prevMap[uri] = {
-          editTime: e.editTime,
-          ...P.omitEmpty({ contentHash: P.str(e.contentHash) }),
-        };
-  const inc = mode === "incremental";
-  const load = async ([key, docId, title, et, metadata]: Cand, prev?: Prev) => {
-    const content = await fetchMd(docId, title);
-    const contentHash = P.hashContent(content);
-    const val: Prev = { editTime: et, contentHash };
-    if (inc && prev?.contentHash === contentHash) return { val };
-    const s = title.replace(/[\\/]+/gu, "-");
-    const filename = /\.md$/iu.test(s) ? s : `${s}.md`;
-    const item = {
-      externalUri: key,
-      filename,
-      title,
-      content,
-      contentHash,
-      ...(et ? { sourceVersion: et } : {}),
-      mimeType: "text/markdown",
-      metadata,
+    type Cand = [string, string, string, string, P.Obj];
+    const cands: Cand[] = [];
+    const seen = new Set<string>();
+    const selected = new Set(normalizeTokenList(c.wikiNodeTokens));
+    const walkWiki = async (
+      sid: string,
+      parent?: string,
+      includeAll = !selected.size,
+    ) => {
+      const u = (pt: string) =>
+        wikiUrl(
+          sid,
+          P.qs({ page_size: "50", parent_node_token: parent, page_token: pt }),
+        );
+      for await (const n of paged<WikiNode>(get, u)) {
+        const nt = n.node_token ?? "";
+        if (!nt) throw badGateway("飞书清单缺少节点标识，已停止同步。");
+        if (seen.has(`w:${nt}`)) continue;
+        seen.add(`w:${nt}`);
+        const ot = (n.obj_type ?? "docx").toLowerCase();
+        const tok = n.obj_token;
+        const included = includeAll || selected.has(nt);
+        if (included && isDoc(ot)) {
+          if (!tok) throw badGateway("飞书清单缺少文档标识，已停止同步。");
+          const sp = n.space_id ?? sid;
+          const et = n.obj_edit_time ?? n.node_edit_time ?? "";
+          const ttl = n.title?.trim() || nt;
+          const m = {
+            provider: v,
+            spaceId: sp,
+            nodeToken: nt,
+            objToken: tok,
+            objType: ot,
+          };
+          cands.push([`${v}://${sp}/${nt}`, tok, ttl, et, m]);
+        }
+        if (n.has_child) await walkWiki(sid, nt, included);
+      }
     };
-    return { val, item };
-  };
-  const skip = (cnd: Cand, p: Prev) => inc && !!cnd[3] && p.editTime === cnd[3];
-  return P.diffSync(cands, prevMap, skip, load, {
-    cur: (items) => ({ items }),
-    present: true,
-    write,
-  });
+    const walkDrive = async (root: string, folder: string) => {
+      if (seen.has(`d:${folder}`)) return;
+      seen.add(`d:${folder}`);
+      const u = (pt: string) =>
+        driveUrl(
+          P.qs({ folder_token: folder, page_size: "50", page_token: pt }),
+        );
+      for await (const f of paged<P.Dict>(get, u, true)) {
+        const tok = f.token;
+        if (!tok) throw badGateway("飞书清单缺少文件标识，已停止同步。");
+        if (f.type === "folder") {
+          await walkDrive(root, tok);
+          continue;
+        }
+        const ft = (f.type ?? "docx").toLowerCase();
+        if (isDoc(ft)) {
+          const ttl = f.name?.trim() || tok;
+          const et = f.modified_time ?? "";
+          const m = {
+            provider: v,
+            folderToken: root,
+            fileToken: tok,
+            fileType: ft,
+            ...P.omitEmpty({ url: f.url }),
+          };
+          cands.push([`${v}://drive/${tok}`, tok, ttl, et, m]);
+        }
+      }
+    };
+    const fetchMd = async (id: string, fb: string) => {
+      const all: FeishuDocxBlock[] = [];
+      const u = (pt: string) =>
+        docxUrl(id, `/blocks?${P.qs({ page_size: "500", page_token: pt })}`);
+      try {
+        for await (const b of paged<FeishuDocxBlock>(get, u, false, 30))
+          all.push(b);
+      } catch {
+        all.length = 0;
+      }
+      const md = all.length ? convertFeishuBlocksToMarkdown(all, fb) : "";
+      if (md.trim()) return md;
+      const raw = (
+        (await get<P.Dict>(docxUrl(id, "/raw_content"))).content ?? ""
+      ).trim();
+      return raw ? `${raw}\n` : `# ${fb}\n`;
+    };
+    if (spaceId) await walkWiki(spaceId);
+    if (folderToken) await walkDrive(folderToken, folderToken);
+    const loadId = async (docId: string): Promise<Cand> => {
+      const res = await get<{ document?: P.Obj }>(docxUrl(docId)).catch(
+        () => null,
+      );
+      const d = res?.document;
+      const et = d?.revision_id !== undefined ? String(d.revision_id) : "";
+      const ttl = P.str(d?.title) || docId;
+      return [`${v}://doc/${docId}`, docId, ttl, et, { provider: v, docId }];
+    };
+    cands.push(
+      ...(await P.mapWithConcurrency(ids, P.DEFAULT_FETCH_CONCURRENCY, loadId)),
+    );
+    type Prev = { editTime: string; contentHash?: string };
+    const prevMap: Record<string, Prev> = {};
+    if (P.isRecord(cur?.items))
+      for (const [uri, e] of Object.entries(cur.items))
+        if (P.isRecord(e) && typeof e.editTime === "string")
+          prevMap[uri] = {
+            editTime: e.editTime,
+            ...P.omitEmpty({ contentHash: P.str(e.contentHash) }),
+          };
+    const inc = mode === "incremental";
+    const load = async (
+      [key, docId, title, et, metadata]: Cand,
+      prev?: Prev,
+    ) => {
+      const content = await fetchMd(docId, title);
+      const contentHash = P.hashContent(content);
+      const val: Prev = { editTime: et, contentHash };
+      if (inc && prev?.contentHash === contentHash) return { val };
+      const s = title.replace(/[\\/]+/gu, "-");
+      const filename = /\.md$/iu.test(s) ? s : `${s}.md`;
+      const item = {
+        externalUri: key,
+        filename,
+        title,
+        content,
+        contentHash,
+        ...(et ? { sourceVersion: et } : {}),
+        mimeType: "text/markdown",
+        metadata,
+      };
+      return { val, item };
+    };
+    const skip = (cnd: Cand, p: Prev) =>
+      inc && !!cnd[3] && p.editTime === cnd[3];
+    return await P.diffSync(cands, prevMap, skip, load, {
+      cur: (items) => ({ items }),
+      present: true,
+      write,
+    });
+  } catch (err) {
+    throw redactor.error(err);
+  }
 }
 
 const listSpaces = async (get: FeishuGet) =>
@@ -417,8 +535,6 @@ function createFeishuPlugin(
   const lark = v === "lark";
   const def = lark ? "https://open.larksuite.com" : "https://open.feishu.cn";
   const name = lark ? "Lark" : "Feishu (飞书)";
-  const client = (c: S.FeishuSyncConfig) =>
-    createFeishuClient(P.assertHttpBaseUrl(c.baseUrl, def), c);
   const ok = (m: string, d: P.Obj) => ({ ok: true, message: m, details: d });
   const parseScope = (raw: P.Obj): S.FeishuSyncConfig => {
     const cleaned: P.Obj = { ...raw };
@@ -534,65 +650,92 @@ baseUrl|Open API Base URL|url|advanced|${def}||${def}|`),
       return scope ? toIdentity(scope) : null;
     },
     async testConnection(c) {
-      const get = await client(c);
-      if (c.spaceId) {
-        const d = await get<{ items?: WikiNode[] }>(
-          wikiUrl(c.spaceId, "page_size=5"),
+      const redactor = createFeishuRedactor(c);
+      try {
+        const get = await createFeishuClientInternal(
+          P.assertHttpBaseUrl(c.baseUrl, def),
+          c,
+          redactor,
         );
-        return ok(`Connected to ${name} Wiki space ${c.spaceId}`, {
-          sampleNodeCount: (d.items ?? []).length,
-        });
-      }
-      if (c.folderToken) {
-        const d = await get<{ files?: P.Dict[] }>(
-          driveUrl(P.qs({ folder_token: c.folderToken, page_size: "5" })),
+        if (c.spaceId) {
+          const d = await get<{ items?: WikiNode[] }>(
+            wikiUrl(c.spaceId, "page_size=5"),
+          );
+          return redactor.value(
+            ok(`Connected to ${name} Wiki space ${c.spaceId}`, {
+              sampleNodeCount: (d.items ?? []).length,
+            }),
+          );
+        }
+        if (c.folderToken) {
+          const d = await get<{ files?: P.Dict[] }>(
+            driveUrl(P.qs({ folder_token: c.folderToken, page_size: "5" })),
+          );
+          return redactor.value(
+            ok(`Connected to ${name} Drive folder ${c.folderToken}`, {
+              sampleFileCount: (d.files ?? []).length,
+            }),
+          );
+        }
+        const items = await listSpaces(get);
+        const spaces = items.flatMap((s) =>
+          s.space_id ? [{ id: s.space_id, name: s.name ?? s.space_id }] : [],
         );
-        return ok(`Connected to ${name} Drive folder ${c.folderToken}`, {
-          sampleFileCount: (d.files ?? []).length,
-        });
+        return redactor.value(
+          ok(`Authenticated with ${name} Open API`, {
+            visibleSpaces: items.length,
+            spaces,
+          }),
+        );
+      } catch (err) {
+        throw redactor.error(err);
       }
-      const items = await listSpaces(get);
-      const spaces = items.flatMap((s) =>
-        s.space_id ? [{ id: s.space_id, name: s.name ?? s.space_id }] : [],
-      );
-      return ok(`Authenticated with ${name} Open API`, {
-        visibleSpaces: items.length,
-        spaces,
-      });
     },
     async listResources(c, pid) {
-      const get = await client(c);
-      if (c.folderToken && !c.spaceId) {
-        const q = P.qs({ folder_token: pid ?? c.folderToken, page_size: "50" });
-        const { files } = await get<{ files?: P.Dict[] }>(driveUrl(q));
-        return P.mapRes(files, (f) => {
-          const id = f.token;
-          const k =
-            f.type === "folder" ? "folder" : isDoc(f.type) ? "doc" : "file";
-          return id
-            ? [id, f.name ?? id, f.name ?? id, k, f.url, f.modified_time]
-            : null;
-        });
-      }
-      if (c.spaceId) {
-        const q = P.qs({ page_size: "50", parent_node_token: pid });
-        const { items } = await get<{ items?: WikiNode[] }>(
-          wikiUrl(c.spaceId, q),
+      const redactor = createFeishuRedactor(c);
+      try {
+        const get = await createFeishuClientInternal(
+          P.assertHttpBaseUrl(c.baseUrl, def),
+          c,
+          redactor,
         );
-        return P.mapRes(items, (n) => {
-          const id = n.node_token;
-          const p = `${c.spaceId}/${id}`;
-          const k = n.has_child ? "folder" : "doc";
-          return id
-            ? [id, n.title ?? id, p, k, undefined, n.obj_edit_time]
-            : null;
-        });
+        if (c.folderToken && !c.spaceId) {
+          const q = P.qs({
+            folder_token: pid ?? c.folderToken,
+            page_size: "50",
+          });
+          const { files } = await get<{ files?: P.Dict[] }>(driveUrl(q));
+          return P.mapRes(files, (f) => {
+            const id = f.token;
+            const k =
+              f.type === "folder" ? "folder" : isDoc(f.type) ? "doc" : "file";
+            return id
+              ? [id, f.name ?? id, f.name ?? id, k, f.url, f.modified_time]
+              : null;
+          });
+        }
+        if (c.spaceId) {
+          const q = P.qs({ page_size: "50", parent_node_token: pid });
+          const { items } = await get<{ items?: WikiNode[] }>(
+            wikiUrl(c.spaceId, q),
+          );
+          return P.mapRes(items, (n) => {
+            const id = n.node_token;
+            const p = `${c.spaceId}/${id}`;
+            const k = n.has_child ? "folder" : "doc";
+            return id
+              ? [id, n.title ?? id, p, k, undefined, n.obj_edit_time]
+              : null;
+          });
+        }
+        return P.mapRes(await listSpaces(get), (s) =>
+          s.space_id
+            ? [s.space_id, s.name ?? s.space_id, s.space_id, "space"]
+            : null,
+        );
+      } catch (err) {
+        throw redactor.error(err);
       }
-      return P.mapRes(await listSpaces(get), (s) =>
-        s.space_id
-          ? [s.space_id, s.name ?? s.space_id, s.space_id, "space"]
-          : null,
-      );
     },
     fetchChanges: (c, cur, mode, write) =>
       runFeishuSync(v, def, c, cur, mode, write),

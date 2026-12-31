@@ -64,14 +64,13 @@ interface CrossKbChatViewProps {
   onJumpToCitation: (kbId: string, page: string, section?: string) => void;
   onJumpToKbJobs?: (kbId: string, feedbackId?: string) => void;
   onJumpToKbSources?: (kbId: string) => void;
-  onOpenCreateKb?: () => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
 type InnerProps = Omit<
   CrossKbChatViewProps,
   "workspace" | "shareToken" | "onExitSharedView"
-> & { wsId: string; canShare: boolean; canCreateKb: boolean };
+> & { wsId: string; workspaceId?: string; canShare: boolean };
 type ViewportMode = "desktop" | "tablet" | "mobile";
 
 const S = {
@@ -235,15 +234,15 @@ export function CrossKbChatView({
     <QaWorkbenchInner
       {...rest}
       wsId={wsId}
+      workspaceId={workspace?.id}
       requestedKbId={rest.lockedKbId ?? rest.requestedKbId}
       onJumpToKbJobs={
-        hasPermission("compile:run") ? rest.onJumpToKbJobs : undefined
+        hasPermission("kb:read") ? rest.onJumpToKbJobs : undefined
       }
       onJumpToKbSources={
-        hasPermission("source:write") ? rest.onJumpToKbSources : undefined
+        hasPermission("kb:read") ? rest.onJumpToKbSources : undefined
       }
       canShare={hasPermission("page:write")}
-      canCreateKb={hasPermission("kb:create")}
     />
   );
 }
@@ -716,7 +715,10 @@ function QaWorkbenchInner(p: InnerProps) {
     const text = raw.trim();
     if (!text || isBusy) return;
     if (!branchFromParent && !kbs.length) {
-      onNotify("当前工作区暂无知识库，请先创建并编译知识库", "error");
+      onNotify(
+        "当前工作区暂无知识库，请先通过 CLI 或 MCP 自动同步接入",
+        "error",
+      );
       return;
     }
     if (branchFromParent) {
@@ -1265,11 +1267,11 @@ function QaWorkbenchInner(p: InnerProps) {
         </PageState>
       ) : !messages.length ? (
         <KbAdaptiveEmptyHero
+          workspaceId={p.workspaceId}
           kbs={selectedKbs}
           singleKb={singleKb}
           profile={kbCtx.profile}
           faqs={kbCtx.faqs}
-          canCreateKb={p.canCreateKb}
           onClearScope={
             !lockedKbId && !effectiveAll
               ? () => {
@@ -1282,7 +1284,6 @@ function QaWorkbenchInner(p: InnerProps) {
             patchUi({ input });
             textareaRef.current?.focus();
           }}
-          onOpenCreateKb={p.onOpenCreateKb}
           onOpenPage={p.onJumpToCitation}
           onOpenKbSources={p.onJumpToKbSources}
           onOpenKbJobs={p.onJumpToKbJobs}

@@ -1,8 +1,10 @@
+import { z } from "zod";
 import {
   E,
   arr as a,
   ew,
   lo,
+  n,
   o,
   obj,
   pi,
@@ -19,7 +21,7 @@ import { CompileJobSchema } from "./okf.js";
 import { KnowledgeBaseSchema } from "./tenant.js";
 
 export const [BUILTIN_CONNECTOR_TYPES, BuiltinConnectorTypeSchema] = E(
-  "github gitlab feishu lark",
+  "github gitlab feishu lark web-crawl",
 );
 export type BuiltinConnectorType = I<typeof BuiltinConnectorTypeSchema>;
 export const ExternalConnectorTypeSchema = trim(64).regex(
@@ -90,6 +92,29 @@ export const FeishuSyncConfigSchema = lo(
   "baseUrl:s1? spaceId:s1? wikiNodeTokens:s1A? folderToken:s1? documentIds:s1A? appId:s1? appSecret:s? accessToken:s?",
 );
 export type FeishuSyncConfig = I<typeof FeishuSyncConfigSchema>;
+const webCrawlSeedUrl = s
+  .trim()
+  .min(1)
+  .max(2048)
+  .pipe(z.url({ protocol: /^https?$/u }))
+  .refine((val) => /^https?:\/\/[^/\s\\]/iu.test(val), {
+    message: "Only http(s) URLs with a hostname are allowed.",
+  })
+  .refine((val) => !/^https?:\/\/[^/?#\\]*@/iu.test(val), {
+    message: "URLs with embedded credentials are not allowed.",
+  });
+const webCrawlNonEmpty = s.trim().min(1);
+export const WebCrawlSyncConfigSchema = obj({
+  seedUrls: a(webCrawlSeedUrl).min(1).max(20),
+  allowedHosts: a(webCrawlNonEmpty).optional(),
+  allowedPathPrefixes: a(webCrawlNonEmpty).optional(),
+  deniedPathSubstrings: a(webCrawlNonEmpty).optional(),
+  maxDepth: n.int().min(0).max(5).default(2),
+  maxPages: n.int().min(1).max(200).default(30),
+  maxPageBytes: n.int().min(4096).max(2097152).default(524288),
+  timeoutMs: n.int().min(1000).max(30000).default(10000),
+}).strict();
+export type WebCrawlSyncConfig = I<typeof WebCrawlSyncConfigSchema>;
 export const ExternalSyncConfigInputSchema = rec;
 export type ExternalSyncConfigInput = I<typeof ExternalSyncConfigInputSchema>;
 const autoEvalSuiteId = s.trim().min(1).nullable().optional();

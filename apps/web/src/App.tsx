@@ -35,7 +35,6 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import * as P from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import * as Sel from "@/components/ui/select";
 import * as Sh from "@/components/ui/sheet";
 import { notifyToast, Toaster } from "@/components/ui/toast";
 import * as Tip from "@/components/ui/tooltip";
@@ -45,6 +44,11 @@ import { UnsavedContext } from "@/lib/unsaved";
 import { cn, formatInitials } from "@/lib/utils";
 import type * as T from "@/types";
 import * as Auth from "@/views/AuthViews";
+import {
+  countWorkspaceTasks,
+  KnowledgeBaseListView,
+  type WorkspaceTaskPermissions,
+} from "@/views/KnowledgeBaseListView";
 
 const AccountView = lazy(() =>
   import("@/views/AccountView").then((m) => ({ default: m.AccountView })),
@@ -62,11 +66,6 @@ const KnowledgeBaseDetailView = lazy(() =>
 const KbIntegrationsView = lazy(() =>
   import("@/views/KbIntegrationsView").then((m) => ({
     default: m.KbIntegrationsView,
-  })),
-);
-const KnowledgeBaseListView = lazy(() =>
-  import("@/views/KnowledgeBaseListView").then((m) => ({
-    default: m.KnowledgeBaseListView,
   })),
 );
 const ProjectGovernanceView = lazy(() =>
@@ -95,24 +94,6 @@ const MODES = [
   { value: "docs", label: "文档库" },
   { value: "code", label: "代码库" },
 ];
-const LANGS = [
-  { value: "zh-CN", label: "简体中文" },
-  { value: "zh-TW", label: "繁體中文" },
-  { value: "en", label: "English" },
-  { value: "ja", label: "日本語" },
-  { value: "ko", label: "한국어" },
-];
-const CONTENT_START = [
-  ["sync", L.Plug, "连接远端知识库", "从飞书、GitLab 等平台同步"],
-  ["sources", L.Upload, "添加原始资料", "上传文件、抓取网页或粘贴 Markdown"],
-  [
-    "exchange",
-    L.FolderOpen,
-    "导入已有知识包",
-    "从 Markdown 目录或 OKF 备份开始",
-  ],
-  ["wiki", L.FilePenLine, "手写文档", "在空库中创建第一篇文档"],
-] as const;
 const ACTIVE_JOBS = new Set<T.CompileJobStatus>([
   "pending",
   "planning",
@@ -149,12 +130,9 @@ type NavItem = {
   onClick: () => void;
 };
 type Modal = {
-  kind: "project" | "kb" | null;
+  open: boolean;
   name: string;
   desc: string;
-  start: (typeof CONTENT_START)[number][0];
-  mode: T.KnowledgeBaseMode;
-  lang: string;
   busy: boolean;
   error?: string;
 };
@@ -167,12 +145,9 @@ const EMPTY_META: T.KbActivity = {
   activeJobId: null,
 };
 const INIT_MODAL: Modal = {
-  kind: null,
+  open: false,
   name: "",
   desc: "",
-  start: "sync",
-  mode: "hybrid",
-  lang: "zh-CN",
   busy: false,
 };
 
@@ -438,13 +413,21 @@ function AppContent(p: {
     auth.principal?.kind === "dev_fallback" ||
     auth.principal?.systemRole === "platform_admin",
   );
-  const canCreateKb = hasP("kb:create");
-  const canCompile = hasP("compile:run");
-  const canSyncManage = hasP("sync:manage");
+  const canWsRead = hasP("workspace:read");
+  const canKbRead = hasP("kb:read");
+  const canSyncRead = hasP("sync:read");
   const canQual = hasAny(["page:write", "compile:run"]);
   const canFb = hasP("page:write");
-  const canMaintain = canCompile || hasAny(["source:write", "sync:manage"]);
-  const canTasks = canMaintain || canQual;
+  const canTasks = canWsRead && (canKbRead || canSyncRead || canQual || canFb);
+  const taskPerms = useMemo<WorkspaceTaskPermissions>(
+    () => ({
+      canSyncRead,
+      canKbRead,
+      canQuality: canQual,
+      canReview: canFb,
+    }),
+    [canSyncRead, canKbRead, canQual, canFb],
+  );
 
   const [hp, setHp] = useState<{
     data: T.HealthReadyResponse | null;
@@ -503,10 +486,35 @@ function AppContent(p: {
     !auth.status?.setupRequired &&
     (!auth.status?.authRequired || auth.authenticated);
   const activeWs = workspaces.find((w) => w.id === wsId) ?? null;
-  const activeKb =
+  const listedKb =
     route.section === "kb"
       ? (kbs.find((k) => k.id === route.kbId) ?? null)
       : null;
+  const syncFallbackKbId =
+    route.section === "kb" &&
+    route.kbView === "sync" &&
+    canSyncRead &&
+    !canKbRead &&
+    !listedKb
+      ? route.kbId
+      : null;
+  const syncPlaceholderKb = useMemo<T.KnowledgeBase | null>(
+    () =>
+      syncFallbackKbId
+        ? {
+            id: syncFallbackKbId,
+            workspaceId: wsId,
+            slug: syncFallbackKbId,
+            name: syncFallbackKbId,
+            mode: "hybrid",
+            language: "zh-CN",
+            createdAt: "",
+            updatedAt: "",
+          }
+        : null,
+    [syncFallbackKbId, wsId],
+  );
+  const activeKb = listedKb ?? syncPlaceholderKb;
   const activeKbId = activeKb?.id;
   const adminActive =
     route.section === "governance" &&
@@ -518,16 +526,14 @@ function AppContent(p: {
   const intakeActive =
     route.section === "kb" &&
     activeKb !== null &&
-    ((route.kbView === "sync" && canSyncManage) ||
-      route.kbView === "sources" ||
-      (route.kbView === "jobs" && canCompile) ||
+    ((route.kbView === "sync" && canSyncRead) ||
+      ((route.kbView === "sources" || route.kbView === "jobs") && canKbRead) ||
       (route.kbView === "exchange" && (canFb || hasP("kb:update"))));
   const kbGovActive =
     route.section === "kb" &&
     activeKb !== null &&
     ((route.kbView === "review" && canFb) ||
-      ((route.kbView === "audits" || route.kbView === "evals") &&
-        (canFb || canQual)) ||
+      ((route.kbView === "audits" || route.kbView === "evals") && canKbRead) ||
       route.kbView === "ledgers" ||
       route.kbView === "requests" ||
       (route.kbView === "feedback" && canFb) ||
@@ -737,8 +743,9 @@ function AppContent(p: {
   }, [ready, config, inWorkspace, wsId, navigate]);
 
   const reloadKbs = useCallback(async () => {
-    if (!ready || !wsId) {
+    if (!ready || !wsId || !canKbRead) {
       setKbs([]);
+      setKbFailure(null);
       setLoadingKbs(false);
       return;
     }
@@ -755,39 +762,28 @@ function AppContent(p: {
     } finally {
       if (request === kbRequest.current) setLoadingKbs(false);
     }
-  }, [ready, config, wsId]);
+  }, [ready, config, wsId, canKbRead]);
+
+  const activeWorkspaceIdRef = useRef(wsId);
+  activeWorkspaceIdRef.current = wsId;
+  const handleOverviewLoaded = useCallback(
+    (data: T.WorkspaceOverview) => {
+      if (activeWorkspaceIdRef.current !== wsId || data.workspace.id !== wsId)
+        return;
+      setWsPendingCount(countWorkspaceTasks(data.kbs, taskPerms));
+    },
+    [wsId, taskPerms],
+  );
 
   useEffect(() => {
-    if (!ready || !activeWs || !canTasks) {
+    if (!ready || !activeWs || !canWsRead || !canTasks) {
       setWsPendingCount(0);
       return;
     }
     let off = false;
     void api.getWorkspaceOverview(config, wsId).then(
       (data) => {
-        if (off) return;
-        const pending = data.kbs.reduce((total, kb) => {
-          const s = kb.stats;
-          return (
-            total +
-            (canSyncManage
-              ? (s.failedConnectionCount ?? 0) + (s.partialConnectionCount ?? 0)
-              : 0) +
-            (canMaintain ? s.errorSourceCount + s.pendingSourceCount : 0) +
-            (canQual
-              ? s.claimIssueCount +
-                (s.expiredPageCount ?? 0) +
-                (s.draftPageCount ?? 0)
-              : 0) +
-            (canFb
-              ? (s.scenarioReviewCount ?? 0) +
-                (s.openProposalCount ?? 0) +
-                (s.openRequestCount ?? 0) +
-                (s.openFeedbackCount ?? 0)
-              : 0)
-          );
-        }, 0);
-        setWsPendingCount(pending);
+        if (!off) setWsPendingCount(countWorkspaceTasks(data.kbs, taskPerms));
       },
       () => {
         if (!off) setWsPendingCount(0);
@@ -803,31 +799,52 @@ function AppContent(p: {
     config,
     overviewTick,
     badgeTick,
+    canWsRead,
     canTasks,
-    canSyncManage,
-    canMaintain,
-    canQual,
-    canFb,
+    taskPerms,
   ]);
 
   useEffect(() => {
-    if (!ready || !activeKbId || !canTasks) {
+    if (!ready || !activeKbId || !canKbRead) {
       setKbMeta(EMPTY_META);
       return;
     }
     let off = false;
-    void api.getKbActivity(config, activeKbId).then(
-      (data) => {
-        if (!off) setKbMeta(data);
-      },
-      () => {
-        if (!off) setKbMeta(EMPTY_META);
-      },
-    );
+    let inFlight = false;
+    let lastWakeAt = 0;
+    const load = (resetOnError: boolean) => {
+      if (off || inFlight) return;
+      inFlight = true;
+      void api
+        .getKbActivity(config, activeKbId)
+        .then(
+          (data) => {
+            if (!off) setKbMeta(data);
+          },
+          () => {
+            if (!off && resetOnError) setKbMeta(EMPTY_META);
+          },
+        )
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    load(true);
+    const onWake = () => {
+      if (document.visibilityState !== "visible" || inFlight) return;
+      const now = Date.now();
+      if (now - lastWakeAt < 250) return;
+      lastWakeAt = now;
+      load(false);
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
     return () => {
       off = true;
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
     };
-  }, [ready, activeKbId, config, badgeTick, canTasks]);
+  }, [ready, activeKbId, config, badgeTick, canKbRead]);
 
   useEffect(() => {
     const jobId = kbMeta.activeJobId;
@@ -851,12 +868,14 @@ function AppContent(p: {
     };
     const t = window.setInterval(() => void poll(), 3000);
     const onVis = () => {
-      if (!document.hidden) void poll();
+      if (document.visibilityState === "visible") void poll();
     };
+    window.addEventListener("focus", onVis);
     document.addEventListener("visibilitychange", onVis);
     return () => {
       off = true;
       window.clearInterval(t);
+      window.removeEventListener("focus", onVis);
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [ready, activeKbId, kbMeta.activeJobId, config]);
@@ -905,8 +924,14 @@ function AppContent(p: {
     navigate({ section: "kb", wsId, kbId, kbView, ...extra }, rep, onProceed);
     if (!sameKbView) closeSheet();
   };
-  const goJobs = (kbId: string, feedbackId?: string) =>
-    goKb(kbId, feedbackId ? "feedback" : "jobs", { feedbackId });
+  const goJobs = (kbId: string, feedbackId?: string) => {
+    if (feedbackId) {
+      if (canFb) goKb(kbId, "feedback", { feedbackId });
+      else notify("当前角色没有访问用户反馈治理的权限", "error");
+      return;
+    }
+    if (canKbRead) goKb(kbId, "jobs");
+  };
   const goAccess = (id?: string) => {
     if (id) return goKb(id, "integrations");
     navigate({ section: "integrations", wsId });
@@ -920,14 +945,10 @@ function AppContent(p: {
     navigate({ section: "system", wsId });
     closeSheet();
   };
-  const openModal = (kind: "project" | "kb") => {
+  const openWorkspaceModal = () => {
     closeSheet();
-    setModal({ ...INIT_MODAL, kind });
+    setModal({ ...INIT_MODAL, open: true });
   };
-  const openKbModal = () =>
-    canCreateKb
-      ? openModal("kb")
-      : notify("当前角色没有创建知识库的权限", "error");
 
   const onAuthOk = async (target?: string) => {
     const me = await auth.refreshAuth();
@@ -958,38 +979,19 @@ function AppContent(p: {
 
   const submitModal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (
-      modal.busy ||
-      !modal.kind ||
-      !modal.name.trim() ||
-      (modal.kind === "kb" && !activeWs)
-    )
-      return;
+    if (modal.busy || !modal.open || !modal.name.trim()) return;
     setModal((s) => ({ ...s, busy: true, error: undefined }));
     try {
       const desc = modal.desc.trim() || undefined;
-      if (modal.kind === "project") {
-        const ws = await api.createWorkspace(config, {
-          name: modal.name.trim(),
-          description: desc,
-        });
-        setModal(INIT_MODAL);
-        await auth.refreshAuth();
-        await reloadWs();
-        navigate({ section: "kbs", wsId: ws.id });
-        notify(`已新建工作区「${ws.name}」`, "success");
-      } else if (activeWs) {
-        const kb = await api.createKb(config, activeWs.id, {
-          name: modal.name.trim(),
-          mode: modal.mode,
-          language: modal.lang.trim() || "zh-CN",
-          description: desc,
-        });
-        setModal(INIT_MODAL);
-        await reloadKbs();
-        goKb(kb.id, modal.start);
-        notify(`已创建知识库「${kb.name}」`, "success");
-      }
+      const ws = await api.createWorkspace(config, {
+        name: modal.name.trim(),
+        description: desc,
+      });
+      setModal(INIT_MODAL);
+      await auth.refreshAuth();
+      await reloadWs();
+      navigate({ section: "kbs", wsId: ws.id });
+      notify(`已新建工作区「${ws.name}」`, "success");
     } catch (err) {
       const error =
         err instanceof api.ApiClientError && err.status === 409
@@ -1228,9 +1230,9 @@ function AppContent(p: {
     </span>
   ) : undefined;
   const intakeItems = allowed(
-    canSyncManage && kbI("sync", L.Cable),
-    kbI("sources", L.Database),
-    canCompile &&
+    canSyncRead && kbI("sync", L.Cable),
+    canKbRead && kbI("sources", L.Database),
+    canKbRead &&
       kbI("jobs", L.Hammer, {
         badge: compileBadge,
         dot: intakeBusy ? "blue" : undefined,
@@ -1240,8 +1242,8 @@ function AppContent(p: {
   const kbGovItems = allowed(
     canFb &&
       kbI("review", L.GitPullRequest, { pending: kbMeta.openProposalCount }),
-    (canFb || canQual) && kbI("audits", L.ShieldAlert),
-    (canFb || canQual) && kbI("evals", L.FlaskConical),
+    canKbRead && kbI("audits", L.ShieldAlert),
+    canKbRead && kbI("evals", L.FlaskConical),
     kbI("ledgers", L.ClipboardCheck),
     kbI("requests", L.MessageCircleQuestion, {
       pending: canFb ? kbMeta.openRequestCount : undefined,
@@ -1275,8 +1277,18 @@ function AppContent(p: {
         : hasP("workspace:update") || hasP("workspace:delete")
           ? "settings"
           : undefined;
-  const intakeLanding: R.KbSubView = canSyncManage ? "sync" : "sources";
-  const kbGovLanding: R.KbSubView = canFb ? "review" : "requests";
+  const intakeLanding: R.KbSubView | undefined = canSyncRead
+    ? "sync"
+    : canKbRead
+      ? "sources"
+      : canFb || hasP("kb:update")
+        ? "exchange"
+        : undefined;
+  const kbGovLanding: R.KbSubView = canFb
+    ? "review"
+    : canKbRead
+      ? "audits"
+      : "requests";
   const workspacePrimaryItems = allowed(
     {
       key: "kbs",
@@ -1342,11 +1354,11 @@ function AppContent(p: {
   );
   const kbPrimaryItems: NavItem[] =
     route.section === "kb"
-      ? [
+      ? allowed(
           kbI("scenarios", L.Route, { label: "业务场景" }),
           kbI("wiki", L.BookOpen, { label: "Wiki" }),
           kbI("graph", L.Network, { label: "图谱" }),
-          {
+          intakeLanding !== undefined && {
             key: "intake",
             label: "接入与编译",
             Icon: L.Database,
@@ -1372,7 +1384,7 @@ function AppContent(p: {
               else navKb(kbGovLanding, undefined, focusDesktopPanel);
             },
           },
-        ]
+        )
       : [];
   const kbUtilityItems: NavItem[] =
     route.section === "kb"
@@ -1534,7 +1546,6 @@ function AppContent(p: {
           role: ws.role,
           onSelect: () => goKbs(ws.id),
         }));
-    const canNew = isKb ? canCreateKb : canCreateWorkspace;
     return (
       <ScopePicker
         compact={compact}
@@ -1544,7 +1555,7 @@ function AppContent(p: {
         heading={
           isKb ? (activeWs?.name ?? "当前工作区") + " · 知识库" : "切换工作区"
         }
-        onCreate={canNew ? () => openModal(isKb ? "kb" : "project") : undefined}
+        onCreate={!isKb && canCreateWorkspace ? openWorkspaceModal : undefined}
       />
     );
   };
@@ -1964,7 +1975,7 @@ function AppContent(p: {
           }
         >
           {canCreateWorkspace && (
-            <Button size="sm" onClick={() => openModal("project")}>
+            <Button size="sm" onClick={openWorkspaceModal}>
               新建工作区
             </Button>
           )}
@@ -1973,7 +1984,7 @@ function AppContent(p: {
           </Button>
         </PageState>
       );
-    if (kbFailure === wsId && route.section !== "system")
+    if (canKbRead && kbFailure === wsId && route.section !== "system")
       return (
         <PageState
           title="无法加载知识库"
@@ -2028,7 +2039,6 @@ function AppContent(p: {
             goKb(kbId, "requests", { myRequests: true })
           }
           onOpenLibrary={() => goKbs()}
-          onOpenCreateKb={openKbModal}
           onEnterKb={(id, v) =>
             goKb(
               id,
@@ -2056,6 +2066,7 @@ function AppContent(p: {
           }
           onOpenMembers={() => goGov("members")}
           onOpenAccess={() => goAccess()}
+          onOverviewLoaded={handleOverviewLoaded}
           onKbsChanged={reloadKbs}
           onNotify={notify}
         />
@@ -2114,7 +2125,6 @@ function AppContent(p: {
           searchOptions={route.searchOptions}
           requestedPage={route.page}
           scenarioReview={route.scenarioReview}
-          scenarioEdit={route.scenarioEdit}
           onScenarioChange={(page, searchQuery, scenarioReview, replace) =>
             goKb(
               id,
@@ -2122,9 +2132,6 @@ function AppContent(p: {
               { page, searchQuery, scenarioReview },
               replace,
             )
-          }
-          onSyncScenarioEdit={(scenarioEdit, page, replace) =>
-            goKb(id, "scenarios", { page, scenarioEdit }, replace)
           }
           requestedSection={route.pageSection}
           openProvenance={route.openProvenance}
@@ -2290,7 +2297,6 @@ function AppContent(p: {
           }
           onJumpToKbJobs={goJobs}
           onJumpToKbSources={(kbId) => goKb(kbId, "sources")}
-          onOpenCreateKb={openKbModal}
           onNotify={notify}
         />
       );
@@ -2344,7 +2350,6 @@ function AppContent(p: {
     );
   };
 
-  const isKbM = modal.kind === "kb";
   const showScope =
     !isImmersive &&
     (route.section === "kb" ||
@@ -2583,7 +2588,7 @@ function AppContent(p: {
         />
       )}
       <D.Dialog
-        open={modal.kind !== null}
+        open={modal.open}
         onOpenChange={(o) => {
           if (!o && !modal.busy) setModal(INIT_MODAL);
         }}
@@ -2592,17 +2597,13 @@ function AppContent(p: {
         <D.DialogContent>
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <D.DialogTitle>
-                {isKbM ? "新建知识库" : "新建工作区"}
-              </D.DialogTitle>
+              <D.DialogTitle>新建工作区</D.DialogTitle>
               <D.DialogDescription>
-                {isKbM
-                  ? `在工作区「${activeWs?.name ?? "默认工作区"}」下新建知识库。`
-                  : "按工作区隔离知识库、成员权限与 API 密钥。"}
+                按工作区隔离知识库、成员权限与 API 密钥。
               </D.DialogDescription>
             </div>
             <D.DialogClose
-              aria-label={isKbM ? "关闭新建知识库弹窗" : "关闭新建工作区弹窗"}
+              aria-label="关闭新建工作区弹窗"
               className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
             >
               {ico(L.X, 15)}
@@ -2613,8 +2614,8 @@ function AppContent(p: {
             onSubmit={submitModal}
             aria-busy={modal.busy}
           >
-            <Field name={isKbM ? "modalKbName" : "newProjectName"}>
-              <FieldLabel>{isKbM ? "知识库名称" : "工作区名称"}</FieldLabel>
+            <Field name="newProjectName">
+              <FieldLabel>工作区名称</FieldLabel>
               <Input
                 autoFocus
                 maxLength={120}
@@ -2622,111 +2623,19 @@ function AppContent(p: {
                 onValueChange={(name) =>
                   setModal((s) => ({ ...s, name, error: undefined }))
                 }
-                placeholder={
-                  isKbM
-                    ? "例如：支付网关架构与接口规范"
-                    : "输入团队或工作区名称"
-                }
+                placeholder="输入团队或工作区名称"
                 required
               />
             </Field>
-            {isKbM && (
-              <div className="grid grid-cols-2 gap-2.5">
-                {(
-                  [
-                    [
-                      "modalKbMode",
-                      "知识库类型",
-                      MODES,
-                      modal.mode,
-                      (v: unknown) => {
-                        if (v === "hybrid" || v === "docs" || v === "code")
-                          setModal((s) => ({ ...s, mode: v }));
-                      },
-                    ],
-                    [
-                      "modalKbLang",
-                      "知识库语言",
-                      LANGS,
-                      modal.lang,
-                      (v: unknown) => {
-                        if (typeof v === "string" && v)
-                          setModal((s) => ({ ...s, lang: v }));
-                      },
-                    ],
-                  ] as const
-                ).map(([name, label, items, value, onValueChange]) => (
-                  <Field key={name} name={name}>
-                    <FieldLabel>{label}</FieldLabel>
-                    <Sel.Select
-                      items={items}
-                      value={value}
-                      onValueChange={onValueChange}
-                    >
-                      <Sel.SelectTrigger>
-                        <Sel.SelectValue />
-                      </Sel.SelectTrigger>
-                      <Sel.SelectContent>
-                        {items.map((i) => (
-                          <Sel.SelectItem key={i.value} value={i.value}>
-                            {i.label}
-                          </Sel.SelectItem>
-                        ))}
-                      </Sel.SelectContent>
-                    </Sel.Select>
-                  </Field>
-                ))}
-              </div>
-            )}
-            <Field name={isKbM ? "modalKbDesc" : "newProjectDesc"}>
+            <Field name="newProjectDesc">
               <FieldLabel>简介（可选）</FieldLabel>
               <Input
                 maxLength={1000}
                 value={modal.desc}
                 onValueChange={(desc) => setModal((s) => ({ ...s, desc }))}
-                placeholder={
-                  isKbM ? "这个库有哪些内容，适合谁查阅？" : "说明工作区的用途"
-                }
+                placeholder="说明工作区的用途"
               />
             </Field>
-            {isKbM && (
-              <fieldset className="flex flex-col gap-1.5">
-                <legend className="mb-2 text-[13px] font-medium">
-                  从哪里开始
-                </legend>
-                {CONTENT_START.map(([value, Icon, label, hint]) => (
-                  <label
-                    key={value}
-                    className={cn(
-                      "flex cursor-pointer items-center gap-3 rounded-[8px] border border-[#E4E6EB] px-3 py-2.5 hover:bg-[#FAFBFD]",
-                      modal.start === value && "border-[#3782FF] bg-[#EEF4FF]",
-                    )}
-                  >
-                    <Icon
-                      size={17}
-                      className="shrink-0 text-[#474B54]"
-                      aria-hidden
-                    />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="text-[13px] font-medium text-[#0F0F10]">
-                        {label}
-                      </span>
-                      <span className="text-xs leading-relaxed text-[#5C626E]">
-                        {hint}
-                      </span>
-                    </span>
-                    <input
-                      type="radio"
-                      name="start"
-                      value={value}
-                      checked={modal.start === value}
-                      className="size-4 shrink-0 accent-[#256FE8]"
-                      onChange={() => setModal((s) => ({ ...s, start: value }))}
-                    />
-                  </label>
-                ))}
-              </fieldset>
-            )}
             <div className="min-h-5 text-[13px] leading-5 text-[#B42318]">
               {modal.error && (
                 <p role="alert" className="m-0">
@@ -2749,7 +2658,7 @@ function AppContent(p: {
                 {modal.busy
                   ? ico(L.Loader2, 14, "animate-spin")
                   : ico(L.Plus, 14)}
-                {modal.busy ? "创建中..." : isKbM ? "立即创建" : "创建工作区"}
+                {modal.busy ? "创建中..." : "创建工作区"}
               </Button>
             </div>
           </form>

@@ -131,7 +131,7 @@ const KEY_PRESETS = [
     label: "同步与编译",
     role: "editor",
     scopes: ["kb:read", "sync:manage", "kb:compile"],
-    desc: "可读取资料、配置连接、执行同步与编译，不能直接编辑文档。",
+    desc: "可读取资料、配置连接、执行既有知识库的同步与编译，不能新建知识库或直接编辑文档。",
   },
 ] as const;
 const DEFAULT_KEY = {
@@ -744,11 +744,96 @@ function KeyFields(p: {
                 {s.keyScopes.join(" · ")}
               </span>
             </p>
-            {preset.desc}
+            <p className="m-0">{preset.desc}</p>
+            {preset.label === "同步与编译" && (
+              <p className="m-0 mt-1.5 text-xs leading-relaxed text-[#5C626E]">
+                该预设不含{" "}
+                <code className="font-mono text-[#0F0F10]">kb:write</code>（
+                <code className="font-mono text-[#0F0F10]">page:write</code>
+                ）：对已有知识库执行{" "}
+                <code className="font-mono text-[#0F0F10]">
+                  okfkb sync provision
+                </code>{" "}
+                /{" "}
+                <code className="font-mono text-[#0F0F10]">
+                  kb_sync_provision
+                </code>{" "}
+                时，因默认{" "}
+                <code className="font-mono text-[#0F0F10]">
+                  autoGenerateScenarios: true
+                </code>{" "}
+                需要{" "}
+                <code className="font-mono text-[#0F0F10]">page:write</code>
+                ，请传{" "}
+                <code className="font-mono text-[#0F0F10]">
+                  --no-auto-scenarios
+                </code>
+                （或{" "}
+                <code className="font-mono text-[#0F0F10]">
+                  autoGenerateScenarios: false
+                </code>
+                ），或切换「自定义」补充{" "}
+                <code className="font-mono text-[#0F0F10]">kb:write</code>
+                ；配置{" "}
+                <code className="font-mono text-[#0F0F10]">
+                  autoEvalSuiteId
+                </code>{" "}
+                须同时具备{" "}
+                <code className="font-mono text-[#0F0F10]">page:write</code> 与{" "}
+                <code className="font-mono text-[#0F0F10]">kb:read</code>
+                。如需自动新建知识库，还须保持知识库范围为「全部知识库」。
+              </p>
+            )}
           </div>
         )}
         {s.keyCustom && (
           <>
+            <p className="m-0 rounded-[8px] border border-[#E4E6EB] bg-[#FAFBFD] px-3 py-2 text-xs leading-relaxed text-[#474B54]">
+              <strong className="font-medium text-[#0F0F10]">
+                自动接入最小权限提示：
+              </strong>
+              调用{" "}
+              <code className="font-mono text-[#0F0F10]">
+                kb_sync_provision
+              </code>{" "}
+              自动新建知识库并生成业务场景草稿，需要{" "}
+              <code className="font-mono text-[#0F0F10]">kb:create</code> +{" "}
+              <code className="font-mono text-[#0F0F10]">sync:manage</code> +{" "}
+              <code className="font-mono text-[#0F0F10]">compile:run</code> +{" "}
+              <code className="font-mono text-[#0F0F10]">page:write</code>
+              （勾选 <code className="font-mono text-[#0F0F10]">kb:read</code>、
+              <code className="font-mono text-[#0F0F10]">kb:write</code>、
+              <code className="font-mono text-[#0F0F10]">sync:manage</code>、
+              <code className="font-mono text-[#0F0F10]">kb:compile</code>
+              ，并保持知识库范围为「全部知识库」）。对已有知识库调用{" "}
+              <code className="font-mono text-[#0F0F10]">
+                kb_sync_provision
+              </code>{" "}
+              默认开启{" "}
+              <code className="font-mono text-[#0F0F10]">
+                autoGenerateScenarios: true
+              </code>
+              （需 <code className="font-mono text-[#0F0F10]">page:write</code>
+              ），配置{" "}
+              <code className="font-mono text-[#0F0F10]">
+                autoEvalSuiteId
+              </code>{" "}
+              须同时具备{" "}
+              <code className="font-mono text-[#0F0F10]">page:write</code> 与{" "}
+              <code className="font-mono text-[#0F0F10]">kb:read</code>
+              ；若使用「同步与编译」等不含{" "}
+              <code className="font-mono text-[#0F0F10]">kb:write</code>{" "}
+              的密钥接入已有知识库，须传{" "}
+              <code className="font-mono text-[#0F0F10]">
+                --no-auto-scenarios
+              </code>
+              （或{" "}
+              <code className="font-mono text-[#0F0F10]">
+                autoGenerateScenarios: false
+              </code>
+              ），或补充{" "}
+              <code className="font-mono text-[#0F0F10]">kb:write</code>。
+            </p>
             {fld(
               "dialogKeyRole",
               "权限角色",

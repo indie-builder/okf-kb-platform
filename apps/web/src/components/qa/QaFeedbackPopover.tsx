@@ -127,9 +127,10 @@ export function QaFeedbackPopover(p: {
       ? "bg-[#FEF3F2] text-[#B42318] hover:bg-[#FEE4E2]"
       : "text-[#5C626E] hover:bg-[#ECEEF2] hover:text-[#0F0F10]";
   const govActs = [
-    p.onOpenKbJobs &&
+    p.canGovern &&
+      p.onOpenKbJobs &&
       kbId && [
-        I.Wrench,
+        I.MessagesSquare,
         "查看反馈",
         () => {
           close();
@@ -140,7 +141,7 @@ export function QaFeedbackPopover(p: {
       kbId &&
       page?.toLowerCase().endsWith(".md") && [
         I.ArrowUpRight,
-        "修订文档",
+        "查看文档",
         () => {
           close();
           p.onOpenWikiPage?.(kbId, page);
@@ -162,7 +163,7 @@ export function QaFeedbackPopover(p: {
         <P.PopoverTrigger
           render={msgAct(
             "反馈问题",
-            "反馈问题与知识修订",
+            "反馈回答问题",
             <I.ThumbsDown size={13} aria-hidden />,
             dnCls,
             undefined,
@@ -229,10 +230,10 @@ export function QaFeedbackPopover(p: {
               onValueChange={setComment}
               placeholder="可选：补充期望的正确答案或过期段落..."
             />
-            {downOk && p.canGovern && kbId && govTag && (
+            {downOk && p.canGovern && kbId && govTag && govActs.length > 0 && (
               <div className="flex flex-col gap-2 rounded-lg border border-[#FCD99B] bg-[#FFF7E6] p-2.5">
                 <div className="text-xs font-medium text-[#9A4A00]">
-                  已记录治理项，可立即修订对应知识库：
+                  已记录治理项，可查看反馈队列或核对对应文档：
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {govActs.map(([Ic, lbl, fn]) => (

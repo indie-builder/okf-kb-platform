@@ -547,7 +547,36 @@ function splitExternalGitUri(value: string) {
   return EXT_GIT_SPLIT_RE.exec(trimmed);
 }
 
+const isWebCrawlSource = (src: S.DataSource) => {
+  const provider =
+    typeof src.metadata.provider === "string"
+      ? src.metadata.provider.trim().toLowerCase()
+      : "";
+  const connectorType =
+    typeof src.metadata.connectorType === "string"
+      ? src.metadata.connectorType.trim().toLowerCase()
+      : "";
+  const configConnectorType =
+    typeof src.config.connectorType === "string"
+      ? src.config.connectorType.trim().toLowerCase()
+      : "";
+  return (
+    provider === "web-crawl" ||
+    connectorType === "web-crawl" ||
+    configConnectorType === "web-crawl"
+  );
+};
+
 function parseExternalGitUri(src: S.DataSource, rawUri: string) {
+  if (isWebCrawlSource(src)) {
+    return {
+      matched: false,
+      repo: undefined,
+      branch: undefined,
+      rel: undefined,
+      uriRel: undefined,
+    };
+  }
   const trimmed = rawUri.trim();
   const split = splitExternalGitUri(trimmed);
   const repoPart = split?.[1]?.trim();
@@ -602,6 +631,7 @@ function extractGitRepoBaselineInfo(
   src: S.DataSource,
   revisionSha: string,
 ): BaselineCandidate | null {
+  if (isWebCrawlSource(src)) return null;
   const extUri =
     typeof src.metadata.externalUri === "string"
       ? src.metadata.externalUri.trim()
@@ -776,6 +806,7 @@ function matchExplicitGitRef(
   rawKey: string,
   canonicalKey: string,
 ): ExplicitGitRefMatch | null {
+  if (isWebCrawlSource(item.src)) return null;
   if (item.extKey !== undefined) {
     if (item.extKey !== rawKey && item.extKey !== canonicalKey) return null;
     const parsed = parseExternalGitUri(item.src, item.extKey);

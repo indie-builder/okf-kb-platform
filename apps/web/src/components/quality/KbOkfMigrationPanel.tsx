@@ -1,70 +1,71 @@
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   Loader2,
-  Play,
+  Terminal,
 } from "lucide-react";
 import { useState } from "react";
 import { migrateOkfV03 } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import type { ApiConfig, MigrateOkfV03Response } from "@/types";
 import * as Q from "./QualitySectionShell";
 
 interface KbOkfMigrationPanelProps {
   config: ApiConfig;
   kbId: string;
-  canWritePages: boolean;
+  canPreview: boolean;
   onNavigateWiki: (pagePath: string) => void;
-  onMigrated: () => void;
   onNotify: Q.NotifyFn;
 }
 
 export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
   const [expanded, setExpanded] = useState(false);
   const [portableLinks, setPortableLinks] = useState(true);
-  const [commitMessage, setCommitMessage] = useState("");
   const [result, setResult] = useState<MigrateOkfV03Response | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [busyId, runBusy] = Q.useBusy(p.onNotify);
   const busy = busyId !== null;
 
-  const execute = (dryRun: boolean) =>
+  const cliCmd = `okfkb kb migrate-v03 ${p.kbId}${portableLinks ? " --portable-links" : ""}`;
+
+  const preview = () => {
+    if (!p.canPreview) return;
     void runBusy(
-      dryRun ? "preview" : "apply",
+      "preview",
       async () => {
         const res = await migrateOkfV03(p.config, p.kbId, {
-          dryRun,
+          dryRun: true,
           portableLinks,
-          ...(!dryRun && commitMessage.trim()
-            ? { commitMessage: commitMessage.trim() }
-            : {}),
         });
         setResult(res);
-        if (dryRun) {
-          p.onNotify(
-            `预览完成：预计迁移 ${res.migratedPages.length} 篇文档，转换 ${res.portableLinksConverted} 处便携链接`,
-            "info",
-          );
-          return;
-        }
         p.onNotify(
-          `OKF v0.3 迁移完成：已更新 ${res.migratedPages.length} 篇文档、转换 ${res.portableLinksConverted} 处便携链接`,
-          "success",
+          `预览完成：预计迁移 ${res.migratedPages.length} 篇文档，转换 ${res.portableLinksConverted} 处便携链接`,
+          "info",
         );
-        setCommitMessage("");
-        p.onMigrated();
       },
-      dryRun ? "预览 OKF v0.3 迁移失败" : "执行 OKF v0.3 迁移失败",
+      "预览 OKF v0.3 迁移失败",
     );
+  };
+
+  const copyCli = () =>
+    void navigator.clipboard
+      .writeText(cliCmd)
+      .then(() => {
+        setCopiedCmd(true);
+        p.onNotify("已复制迁移命令", "success");
+        window.setTimeout(() => setCopiedCmd(false), 1800);
+      })
+      .catch(() => p.onNotify("复制失败，请检查剪贴板权限", "error"));
 
   const summary = result
-    ? `${result.dryRun ? "上次预览" : "上次执行"}：${result.migratedPages.length} 篇文档 · ${result.portableLinksConverted} 处链接`
-    : "更新文档元数据，可将双链转换为相对路径";
+    ? `上次预览：${result.migratedPages.length} 篇文档 · ${result.portableLinksConverted} 处链接`
+    : "只读预览迁移范围，实际写入请使用 CLI 或 MCP";
 
   return (
     <Q.QualitySectionShell
@@ -82,41 +83,28 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
     >
       {expanded && (
         <div className="flex flex-col gap-4 border-t border-[#E4E6EB] bg-white px-4 py-4 md:px-6">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="flex min-w-[240px] flex-1 flex-col gap-3">
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-[#474B54]">
-                <Checkbox
-                  checked={portableLinks}
-                  disabled={busy}
-                  onCheckedChange={(checked) => {
-                    setPortableLinks(Boolean(checked));
-                    setResult(null);
-                  }}
-                />
-                <span>
-                  同时将 [[Wikilink]] 转换为 RFC-3986
-                  相对路径便携链接（portableLinks）
-                </span>
-              </label>
-              {p.canWritePages && (
-                <Field name="migrateV03CommitMessage" className="max-w-md">
-                  <FieldLabel>提交说明（可选）</FieldLabel>
-                  <Input
-                    value={commitMessage}
-                    disabled={busy}
-                    onValueChange={setCommitMessage}
-                    placeholder="留空默认记录 OKF v0.3 迁移变更"
-                  />
-                </Field>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-[#474B54]">
+              <Checkbox
+                checked={portableLinks}
+                disabled={busy}
+                onCheckedChange={(checked) => {
+                  setPortableLinks(Boolean(checked));
+                  setResult(null);
+                }}
+              />
+              <span>
+                同时将 [[Wikilink]] 转换为 RFC-3986
+                相对路径便携链接（portableLinks）
+              </span>
+            </label>
+            {p.canPreview ? (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => execute(true)}
+                onClick={preview}
               >
                 {busyId === "preview" ? (
                   <Loader2 size={12} className="animate-spin" aria-hidden />
@@ -125,45 +113,57 @@ export function KbOkfMigrationPanel(p: KbOkfMigrationPanelProps) {
                 )}
                 {busyId === "preview" ? "预览中..." : "预览变更"}
               </Button>
-              {p.canWritePages && (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => execute(false)}
-                >
-                  {busyId === "apply" ? (
-                    <Loader2 size={12} className="animate-spin" aria-hidden />
-                  ) : (
-                    <Play size={12} aria-hidden />
-                  )}
-                  {busyId === "apply" ? "迁移中..." : "执行迁移"}
-                </Button>
-              )}
+            ) : (
+              <span className="text-xs text-[#5C626E]">
+                需具备 kb:update 权限方可在 Web 预览迁移结果
+              </span>
+            )}
+          </div>
+
+          <div
+            className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs ${Q.CLS.box}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[#474B54]">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#0F0F10]">
+                <Terminal size={12} className="text-[#5C626E]" aria-hidden />
+                实际执行请使用 CLI 或 MCP（
+                <code className="font-mono text-[#0F0F10]">kb_migrate_v03</code>
+                ）
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="h-6 bg-white"
+                onClick={copyCli}
+              >
+                {copiedCmd ? (
+                  <Check size={11} className="text-[#007A33]" aria-hidden />
+                ) : (
+                  <Copy size={11} aria-hidden />
+                )}
+                {copiedCmd ? "已复制" : "复制命令"}
+              </Button>
             </div>
+            <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-[#E4E6EB] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F0F10] select-all">
+              {cliCmd}
+            </code>
           </div>
 
           {result && (
             <div className={`flex flex-col gap-3 p-3.5 text-xs ${Q.CLS.box}`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={result.dryRun ? "accent" : "success"}>
-                    <CheckCircle2 size={11} aria-hidden />
-                    {result.dryRun ? "预览变更结果" : "迁移已提交"}
-                  </Badge>
-                  <span className="font-mono tabular-nums text-[#474B54]">
-                    迁移文档 {result.migratedPages.length} 篇
-                  </span>
-                  <span className="text-[#C8CDD8]">·</span>
-                  <span className="font-mono tabular-nums text-[#474B54]">
-                    转换便携链接 {result.portableLinksConverted} 处
-                  </span>
-                </div>
-                {result.commitSha && (
-                  <code className="font-mono text-xs tabular-nums text-[#5C626E]">
-                    commit {result.commitSha.slice(0, 8)}
-                  </code>
-                )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="accent">
+                  <CheckCircle2 size={11} aria-hidden />
+                  预览变更结果
+                </Badge>
+                <span className="font-mono tabular-nums text-[#474B54]">
+                  迁移文档 {result.migratedPages.length} 篇
+                </span>
+                <span className="text-[#C8CDD8]">·</span>
+                <span className="font-mono tabular-nums text-[#474B54]">
+                  转换便携链接 {result.portableLinksConverted} 处
+                </span>
               </div>
 
               {result.migratedPages.length > 0 ? (

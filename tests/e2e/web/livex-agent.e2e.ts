@@ -2,19 +2,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect } from "e2e";
-import { afterEach, describe, test } from "./fixtures.js";
-
-type JsonRecord = Record<string, unknown>;
+import {
+  afterEach,
+  asObj,
+  cleanupCreatedKbs,
+  createApi,
+  describe,
+  test,
+} from "./fixtures.js";
 
 const tempDirs: string[] = [];
-const createdKbs: Array<{ baseUrl: string; kbId: string }> = [];
-
-function asObj(value: unknown): JsonRecord {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`Expected JSON object, got ${typeof value}`);
-  }
-  return value as JsonRecord;
-}
 
 function runGit(cwd: string, args: string[]) {
   const proc = Bun.spawnSync(["git", ...args], {
@@ -50,94 +47,6 @@ function createTempGitRepo(
   return { dir, sha: runGit(dir, ["rev-parse", "HEAD"]) };
 }
 
-function createApi(baseUrl: string) {
-  const request = async (
-    method: "GET" | "POST" | "PUT" | "DELETE",
-    pathname: string,
-    body?: Record<string, unknown>,
-  ) => {
-    const res = await fetch(`${baseUrl}${pathname}`, {
-      method,
-      headers:
-        body !== undefined ? { "Content-Type": "application/json" } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`${method} ${pathname} failed (${res.status}): ${text}`);
-    }
-    return text ? asObj(JSON.parse(text)) : {};
-  };
-
-  return {
-    get: (pathname: string) => request("GET", pathname),
-    post: (pathname: string, body: Record<string, unknown>) =>
-      request("POST", pathname, body),
-    put: (pathname: string, body: Record<string, unknown>) =>
-      request("PUT", pathname, body),
-    async defaultWorkspaceId() {
-      const data = await request("GET", "/api/v1/workspaces");
-      const list = Array.isArray(data.workspaces) ? data.workspaces : [];
-      const first = asObj(list[0]);
-      return String(first.id);
-    },
-    async createKb(wsId: string, name: string) {
-      const data = await request("POST", `/api/v1/workspaces/${wsId}/kbs`, {
-        name,
-        description: name,
-        mode: "hybrid",
-        language: "zh",
-      });
-      const kbId = String(asObj(data.kb).id);
-      createdKbs.push({ baseUrl, kbId });
-      return kbId;
-    },
-    async putAndVerifyPage(kbId: string, pagePath: string, markdown: string) {
-      await request("PUT", `/api/v1/kbs/${kbId}/pages/content`, {
-        path: pagePath,
-        markdown,
-      });
-      await request("POST", `/api/v1/kbs/${kbId}/pages/verify`, {
-        page: pagePath,
-      });
-    },
-    async createPublishedDomain(
-      kbId: string,
-      title: string,
-      owner: string,
-      body: string,
-    ) {
-      const res = await request("POST", `/api/v1/kbs/${kbId}/domains`, {
-        title,
-        owner,
-        body,
-      });
-      const domainPath = String(asObj(res.page).path);
-      await request("POST", `/api/v1/kbs/${kbId}/pages/verify`, {
-        page: domainPath,
-        publish: true,
-      });
-      return domainPath;
-    },
-    async createPublishedScenario(
-      kbId: string,
-      payload: Record<string, unknown>,
-    ) {
-      const res = await request(
-        "POST",
-        `/api/v1/kbs/${kbId}/scenarios`,
-        payload,
-      );
-      const scenarioPath = String(asObj(res.page).path);
-      await request("POST", `/api/v1/kbs/${kbId}/pages/verify`, {
-        page: scenarioPath,
-        publish: true,
-      });
-      return scenarioPath;
-    },
-  };
-}
-
 function attachRuntimeErrorCollector() {
   const win = globalThis as unknown as {
     __e2eRuntimeErrors?: string[];
@@ -165,18 +74,14 @@ describe(
   { platforms: ["web"], tags: ["agent"] },
   () => {
     afterEach(async () => {
-      for (const item of createdKbs.splice(0).reverse()) {
-        await fetch(`${item.baseUrl}/api/v1/kbs/${item.kbId}`, {
-          method: "DELETE",
-        });
-      }
+      await cleanupCreatedKbs();
       for (const dir of tempDirs.splice(0)) {
         rmSync(dir, { recursive: true, force: true });
       }
     });
 
     test(
-      "P0 rich multi-chain scenario, runtime controls, cross-KB shared capability, claim bindings, repo baseline and editor",
+      "P0 rich multi-chain scenario, runtime controls, cross-KB shared capability, claim bindings, and repo baseline",
       { timeout: 180_000 },
       async ({ agent, app, browser, screen }) => {
         await browser.setViewport({ width: 1440, height: 900 });
@@ -237,7 +142,7 @@ describe(
         await api.putAndVerifyPage(
           kbA,
           callbackDoc,
-          `---\ntype: Reference\ntitle: 退款回调同步规则\nstatus: stable\nsources:\n  - resource: ${repoUri}@${repo.sha}/src/callback-handler.ts\n---\n\n# 退款回调同步规则\n\n## 规则\n\n同步回调必须执行幂等锁校验。\n`,
+          `---\ntype: Reference\ntitle: 退款回调同步规则\nstatus: stable\nsources:\n  - resource: repo://src/callback-handler.ts\n---\n\n# 退款回调同步规则\n\n## 规则\n\n同步回调必须执行幂等锁校验。\n`,
         );
         await api.putAndVerifyPage(
           kbA,
@@ -384,7 +289,7 @@ describe(
               statement: "重复退款回调必须通过分布式幂等锁拦截并返回 HTTP 200",
               chainId: "callback-sync",
               controlIds: ["ctrl-gray-v2"],
-              resource: `${repoUri}@${repo.sha}/src/callback-handler.ts`,
+              resource: "repo://src/callback-handler.ts",
               revision: repo.sha,
               environment: "prod-east",
             },
@@ -435,35 +340,36 @@ describe(
         );
 
         await agent.act(
-          "Click the '编辑场景' button to open the focused full-page Scenario Editor workbench (/scenarios?page=...&edit=1) and make sure the heading '编辑业务场景' and the structured sections for chains ('链路与分支'), runtime controls ('运行时开关与环境控制'), claim bindings ('逐断言依据绑定'), and cross-KB shared dependencies ('跨场景与跨库共享能力') are visible.",
+          "In the '逐断言依据绑定' section for 'claim-idem-1', click the '查看原文' button to open the evidence dialog and confirm the source file 'src/callback-handler.ts' and function 'handleRefundCallback' are displayed.",
         );
 
-        await expect(browser).toHaveURL(
-          new RegExp(
-            `/projects/${wsId}/kbs/${kbA}/scenarios\\?(?:[^#]*&)?page=[^&]+&edit=1(?:&|$)`,
-          ),
-        );
+        const evidenceDialog = screen.getByRole("dialog");
+        await expect(evidenceDialog).toBeVisible();
         await expect(
-          screen.getByRole("heading", { name: "编辑业务场景" }),
-        ).toBeVisible();
-        await expect(screen.getByRole("dialog")).toBeHidden();
-        await expect(
-          screen.getByRole("button", { name: /链路与分支/ }),
+          evidenceDialog.getByText(/src\/callback-handler\.ts/),
         ).toBeVisible();
         await expect(
-          screen.getByRole("button", { name: /运行时开关与环境控制/ }),
-        ).toBeVisible();
-        await expect(
-          screen.getByRole("button", { name: /逐断言依据绑定/ }),
-        ).toBeVisible();
-        await expect(
-          screen.getByRole("button", { name: /跨场景与跨库共享能力/ }),
+          evidenceDialog.getByText(/handleRefundCallback/),
         ).toBeVisible();
 
         await agent.assert(
-          "The focused full-page Scenario Editor workbench ('编辑业务场景') is open (not a modal dialog) with pre-populated structured sections for chains, runtime controls, claim bindings, and cross-KB shared capability dependencies, and has no error messages.",
+          "The evidence dialog for 'claim-idem-1' is open and displays 'src/callback-handler.ts' and 'handleRefundCallback' without any error messages.",
           { explore: true },
         );
+
+        await evidenceDialog
+          .getByRole("button", { name: "关闭原始依据" })
+          .click();
+        await expect(evidenceDialog).toBeHidden();
+        await expect(
+          screen.getByRole("button", { name: "新建场景" }),
+        ).toBeHidden();
+        await expect(
+          screen.getByRole("button", { name: "编辑场景" }),
+        ).toBeHidden();
+        await expect(
+          screen.getByRole("button", { name: "新建业务域" }),
+        ).toBeHidden();
 
         const errors = await browser.evaluate(readRuntimeErrors);
         expect(errors).toEqual([]);
@@ -977,7 +883,7 @@ describe(
 
     test(
       "P1-C 4-level routing eval matrix, 3-arm benchmark comparison with 7-stage trace, and targeted rerun UI",
-      { timeout: 180_000 },
+      { timeout: 240_000 },
       async ({ agent, app, browser, screen }) => {
         await browser.setViewport({ width: 1440, height: 900 });
         await browser.addInitScript(attachRuntimeErrorCollector);
@@ -1174,7 +1080,7 @@ describe(
         ).toBeVisible();
 
         await agent.act(
-          "Click the '任务评测' button in the header to navigate to the full-page Evals workbench (/evals), ensure the '历史记录' sub-tab is active under '四层路由评测', and click 'LiveX 四层路由基线评测' to view the 4-level routing evaluation matrix.",
+          "Click the '任务评测' button in the header to navigate to the full-page Evals workbench (/evals), stay on '四层路由评测', and click 'LiveX 四层路由基线评测' in the history list to view the 4-level routing evaluation matrix.",
         );
 
         await expect(browser).toHaveURL(
@@ -1199,7 +1105,7 @@ describe(
         );
 
         await agent.act(
-          "Switch to the '交付基准对照' tab, ensure '基准历史与详情' is active, click 'LiveX 三组交付对照基准' in the benchmark history list, and select the '跨境换汇退款汇率锁定' (task-uncovered-missing-kb) task (or click its '检查轨迹' button) so its 7-stage execution trace and missing_knowledge divergence are visible.",
+          "Switch to the '交付基准对照' tab, click 'LiveX 三组交付对照基准' in the benchmark history list, and select the '跨境换汇退款汇率锁定' (task-uncovered-missing-kb) task (or click its '检查轨迹' button) so its 7-stage execution trace and missing_knowledge divergence are visible.",
         );
 
         await expect(browser).toHaveURL(

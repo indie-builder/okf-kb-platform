@@ -38,11 +38,8 @@ interface SourceChunkDrawerProps {
   sourceId: string | null;
   initialSource?: T.DataSource | null;
   highlightLines?: SourceChunkHighlight | null;
-  reloadTick?: number;
-  syncing?: boolean;
   relatedPages?: T.OkfPageSummary[];
   onOpenPage?: (path: string) => void;
-  onSyncSource?: (source: T.DataSource) => void;
   onClose: () => void;
 }
 
@@ -209,8 +206,6 @@ const CP_BTN = "size-6 text-[#5C626E] hover:text-[#0F0F10]";
 
 export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
   const { config, kbId, sourceId, initialSource, highlightLines, onClose } = p;
-  const reloadTick = p.reloadTick ?? 0;
-  const syncing = p.syncing ?? false;
 
   const [st, setSt] = useState(() => ({
     ...EMPTY,
@@ -289,7 +284,7 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
     return () => {
       reqSeq.current += 1;
     };
-  }, [sourceId, reloadTick, load]);
+  }, [sourceId, load]);
 
   useEffect(() => {
     if (highlightLines && st.markdown)
@@ -533,17 +528,6 @@ export function SourceChunkDrawer(p: SourceChunkDrawerProps) {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {source && p.onSyncSource && (
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={syncing}
-                onClick={() => p.onSyncSource?.(source)}
-              >
-                {ic(L.RefreshCw, 12, syncing ? "animate-spin" : "")}
-                {source.config.externalConnectionId ? "到连接同步" : "重新同步"}
-              </Button>
-            )}
             <Dr.DrawerClose
               render={
                 <Button

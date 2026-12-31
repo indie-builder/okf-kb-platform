@@ -8,7 +8,7 @@ import {
 } from "../services/kb-service.js";
 import * as H from "./helpers.js";
 
-const { s1, ob, os, str, ostr, tstr, intMax, mode } = H.Z;
+const { s1, ob, os, str, ostr, tstr, intMax } = H.Z;
 const UpsertBody = S.UpsertOkfPageInputSchema.extend({ force: ob });
 const RollbackBody = z
   .object({
@@ -34,17 +34,6 @@ const SourceBody = z.object({
   contentBase64: os,
   mimeType: s1.optional(),
   config: z.record(z.string(), z.unknown()).optional(),
-});
-const CompileBody = z.object({
-  type: S.CompileJobTypeSchema.optional(),
-  mode: z.enum(["full", "incremental", "init", "update"]).optional(),
-  force: ob,
-  language: ostr(32),
-  compilerMode: mode,
-  instructions: z.string().max(4000).optional(),
-  maxPages: intMax(100),
-  sourceIds: z.array(s1).max(200).optional(),
-  resumeJobId: s1.optional(),
 });
 const VerifyBody = S.VerifyPageInputSchema.extend({
   page: ostr(1000),
@@ -345,7 +334,10 @@ export function createKbRoutes(s: KbService) {
   });
   p("/sources/:sourceId/sync", s.syncSource.bind(s));
   del("/sources/:sourceId", s.deleteSource.bind(s));
-  oj("/compile", CompileBody, s.triggerCompile.bind(s), [202, "job"]);
+  oj("/compile", S.TriggerCompileJobInputSchema, s.triggerCompile.bind(s), [
+    202,
+    "job",
+  ]);
   p("/reindex", s.reindexKnowledgeBase.bind(s));
   g("/jobs", (a, id, _, c) =>
     s.listCompileJobsPaginated(a, id, pq(c, { sortBy: "createdAt" })),

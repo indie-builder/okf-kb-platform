@@ -1,10 +1,7 @@
 import {
-  BENCHMARK_ARMS,
   BENCHMARK_STAGES,
   FIRST_DIVERGENCE_KINDS,
   RerunBenchmarkInputSchema,
-  RunBenchmarkInputSchema,
-  ScenarioCasesSchema,
   evaluationTasks,
 } from "@okf-kb/shared";
 import * as I from "lucide-react";
@@ -24,14 +21,6 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -41,7 +30,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import { cn, formatTokenCount, middleTruncate } from "@/lib/utils";
 import type * as T from "@/types";
 import { formatRelativeTime, normalizeWikiPath } from "@/utils/markdown";
@@ -76,35 +64,8 @@ export interface EvalsViewProps {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
-type RoutingSubMode = "history" | "run";
-type BenchmarkSubMode = "history" | "new";
 type MobilePane = "list" | "detail";
-type TriBool = "" | "pass" | "fail";
 type TaskMatrixFilter = "all" | "failed" | "rerun";
-
-interface RoutingCaseDraft {
-  uid: string;
-  query: string;
-  expected: string[];
-  expectedDomains?: string[];
-  expectedRepos?: string[];
-  expectedChains?: string[];
-  requiredPages?: string[];
-  requiredFacts?: string[];
-  repository?: string;
-  activeFiles?: string[];
-  strictLevels?: boolean;
-  requireSteps: boolean;
-  correct: TriBool;
-  baseline: TriBool;
-  assisted: TriBool;
-  reference: string;
-}
-
-interface BenchmarkTaskDraft {
-  uid: string;
-  spec: T.BenchmarkTaskSpec;
-}
 
 const OUTCOME_META = {
   pass: { label: "符合预期", variant: "success" as const },
@@ -140,15 +101,6 @@ const EVAL_SUITES_PAGE_SIZE = 20;
 const BENCH_HISTORY_PAGE_SIZE = 10;
 const BENCH_SUMMARY_SCAN_PAGE_SIZE = 100;
 const BENCH_SUMMARY_SCAN_MAX_PAGES = 20;
-
-const EXEC_MODE_OPTIONS: Array<{
-  value: T.BenchmarkExecutionMode;
-  label: string;
-}> = [
-  { value: "auto", label: "自动 (auto)" },
-  { value: "deterministic-sim", label: "确定性仿真 (deterministic-sim)" },
-  { value: "llm", label: "LLM 代理 (llm)" },
-];
 
 const RESOLVED_EXEC_MODE_LABELS: Record<
   T.BenchmarkResolvedExecutionMode,
@@ -193,47 +145,6 @@ const DIVERGENCE_META: Record<
     hint: "检查代码实现规范、兼容约束及测试用例覆盖。",
   },
 };
-
-const ROUTING_LEVEL_FIELDS = [
-  ["expectedDomains", "预期业务域", "如 domains/refund.md"],
-  ["expectedRepos", "预期仓库", "如 org/payments"],
-  ["expectedChains", "预期核心链路", "如 callback-sync"],
-] as const;
-
-const TASK_LIST_FIELDS = [
-  ["expectedDomains", "预期业务域（逗号分隔）", "domains/refund.md"],
-  ["expectedScenarios", "预期场景（逗号分隔）", "scenarios/refund-callback.md"],
-  ["expectedRepos", "预期仓库（逗号分隔）", "org/payments-repo"],
-  ["expectedChains", "预期核心链路（逗号分隔）", "callback-sync"],
-  ["requiredFacts", "必需事实（逗号分隔）", "退款幂等键必须包含商户单号"],
-  ["requiredPages", "必需页面（逗号分隔）", "specs/refund-api.md"],
-  ["requiredControls", "必需运行时开关（逗号分隔）", "refund.gray.enabled"],
-  [
-    "requiredEvidenceResources",
-    "必需源码证据（逗号分隔）",
-    "repo://payments/src/refund.ts#L10-L35",
-  ],
-  [
-    "compatibilityConstraints",
-    "兼容与安全约束（逗号分隔）",
-    "保持旧版回调签名兼容",
-  ],
-] as const;
-
-const REVIEW_OPTIONS_CORRECT: Array<{ value: TriBool; label: string }> = [
-  { value: "", label: "未记录" },
-  { value: "pass", label: "正确" },
-  { value: "fail", label: "错误" },
-];
-
-const REVIEW_OPTIONS_TASK: Array<{ value: TriBool; label: string }> = [
-  { value: "", label: "未记录" },
-  { value: "pass", label: "任务通过" },
-  { value: "fail", label: "未通过" },
-];
-
-const FIELD_CLS =
-  "flex min-w-0 flex-col gap-1.5 text-[12.5px] font-medium text-[#474B54]";
 
 const MD_PATH_RE = /(?:[a-zA-Z0-9_-]+:)?[a-zA-Z0-9_./-]+\.md\b/gu;
 
@@ -290,27 +201,6 @@ const pct = (n: number | null) =>
 const formatMs = (ms: number) =>
   ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
 
-const splitList = (value: string) =>
-  value
-    .split(/[，,\n]/u)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-const joinList = (items?: readonly string[]) => (items ?? []).join(", ");
-
-const optText = (value?: string) => {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
-};
-
-const cleanList = (items?: readonly string[]) => {
-  const cleaned = (items ?? []).map((s) => s.trim()).filter(Boolean);
-  return cleaned.length ? cleaned : undefined;
-};
-
-const cleanOptionalList = (items?: readonly string[]) =>
-  items === undefined ? undefined : items.map((s) => s.trim()).filter(Boolean);
-
 const uniqueStrings = (values: ReadonlyArray<string | undefined | null>) => {
   const seen = new Set<string>();
   return values.flatMap((raw) => {
@@ -319,13 +209,6 @@ const uniqueStrings = (values: ReadonlyArray<string | undefined | null>) => {
     seen.add(trimmed);
     return [trimmed];
   });
-};
-
-const bumpVersion = (version: string) => {
-  const match = /^(.*?)(\d+)$/u.exec(version.trim());
-  return match
-    ? `${match[1]}${Number(match[2]) + 1}`
-    : `${version.trim() || "sut"}-rerun`;
 };
 
 const deltaTone = (delta: number) =>
@@ -341,23 +224,8 @@ const formatScoreDelta = (delta: number) =>
 const formatPctDelta = (delta: number) =>
   `${delta > 0 ? "+" : ""}${(delta * 100).toFixed(1)}%`;
 
-const toTriBool = (v?: boolean): TriBool =>
-  v === undefined ? "" : v ? "pass" : "fail";
-
-const fromTriBool = (v: TriBool) => (v ? v === "pass" : undefined);
-
 const yesNoLabel = (v?: boolean) =>
   v === undefined ? "未记录" : v ? "通过" : "未通过";
-
-function parseJsonSafe(
-  raw: string,
-): { ok: true; value: unknown } | { ok: false } {
-  try {
-    return { ok: true, value: JSON.parse(raw) };
-  } catch {
-    return { ok: false };
-  }
-}
 
 const parseCrossKbPath = (raw: string) => {
   const trimmed = raw.trim();
@@ -375,268 +243,6 @@ const extractMdPaths = (text?: string) => {
   const found = text.match(MD_PATH_RE) ?? [];
   return found.filter((p) => !p.includes("://"));
 };
-
-const makeDraftUid = () =>
-  `case-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-
-function createEmptyRoutingDraft(scenarioPath?: string): RoutingCaseDraft {
-  return {
-    uid: makeDraftUid(),
-    query: "",
-    expected: scenarioPath ? [scenarioPath] : [],
-    requireSteps: false,
-    correct: "",
-    baseline: "",
-    assisted: "",
-    reference: "",
-  };
-}
-
-function draftsToScenarioCases(
-  drafts: readonly RoutingCaseDraft[],
-  catalogByPath: ReadonlyMap<string, T.ScenarioReport>,
-): T.ScenarioCases {
-  return drafts.map((d) => {
-    const primary = d.expected[0]
-      ? catalogByPath.get(d.expected[0])
-      : undefined;
-    const stepPages =
-      d.requireSteps && primary ? primary.steps.map((s) => s.page) : [];
-    const requiredPages = cleanList([...(d.requiredPages ?? []), ...stepPages]);
-    const hasObservation = Boolean(d.correct || d.baseline || d.assisted);
-    const expectedDomains = cleanOptionalList(d.expectedDomains);
-    const expectedRepos = cleanOptionalList(d.expectedRepos);
-    const expectedChains = cleanOptionalList(d.expectedChains);
-    return {
-      query: d.query.trim(),
-      expected: cleanList(d.expected) ?? [],
-      ...(expectedDomains !== undefined ? { expectedDomains } : {}),
-      ...(expectedRepos !== undefined ? { expectedRepos } : {}),
-      ...(expectedChains !== undefined ? { expectedChains } : {}),
-      ...(requiredPages ? { requiredPages } : {}),
-      ...(cleanList(d.requiredFacts)
-        ? { requiredFacts: cleanList(d.requiredFacts) }
-        : {}),
-      ...(optText(d.repository) ? { repository: optText(d.repository) } : {}),
-      ...(cleanList(d.activeFiles)
-        ? { activeFiles: cleanList(d.activeFiles) }
-        : {}),
-      ...(d.strictLevels !== undefined ? { strictLevels: d.strictLevels } : {}),
-      ...(hasObservation
-        ? {
-            observation: {
-              correct: fromTriBool(d.correct),
-              baseline: fromTriBool(d.baseline),
-              assisted: fromTriBool(d.assisted),
-              reference: d.reference.trim(),
-            },
-          }
-        : {}),
-    };
-  });
-}
-
-function scenarioCasesToDrafts(cases: T.ScenarioCases): RoutingCaseDraft[] {
-  return cases.map((c) => ({
-    uid: makeDraftUid(),
-    query: c.query,
-    expected: [...c.expected],
-    expectedDomains:
-      c.expectedDomains !== undefined ? [...c.expectedDomains] : undefined,
-    expectedRepos:
-      c.expectedRepos !== undefined ? [...c.expectedRepos] : undefined,
-    expectedChains:
-      c.expectedChains !== undefined ? [...c.expectedChains] : undefined,
-    requiredPages: c.requiredPages ? [...c.requiredPages] : undefined,
-    requiredFacts: c.requiredFacts ? [...c.requiredFacts] : undefined,
-    repository: c.repository,
-    activeFiles: c.activeFiles ? [...c.activeFiles] : undefined,
-    strictLevels: c.strictLevels,
-    requireSteps: false,
-    correct: toTriBool(c.observation?.correct),
-    baseline: toTriBool(c.observation?.baseline),
-    assisted: toTriBool(c.observation?.assisted),
-    reference: c.observation?.reference ?? "",
-  }));
-}
-
-function buildRoutingSampleCases(
-  catalog: readonly T.ScenarioReport[],
-): T.ScenarioCases {
-  const sample = catalog[0];
-  if (!sample)
-    return [
-      {
-        query: "示例业务问题：退款回调幂等校验在哪里实现？",
-        expected: [],
-        requiredFacts: [],
-      },
-    ];
-  const repos = (sample.repoBaselines ?? [])
-    .map((b) => b.repository.trim())
-    .filter(Boolean);
-  const chains = (sample.chains ?? []).map((c) => c.id);
-  return [
-    {
-      query: sample.aliases[0] ?? sample.title,
-      expected: [sample.path],
-      expectedDomains: [sample.domainPath],
-      ...(repos.length ? { expectedRepos: repos } : {}),
-      ...(chains.length ? { expectedChains: chains } : {}),
-      ...(sample.steps.length
-        ? { requiredPages: sample.steps.map((s) => s.page) }
-        : {}),
-      requiredFacts: [],
-    },
-  ];
-}
-
-function buildTaskFromScenario(
-  sample: T.ScenarioReport,
-  index: number,
-): T.BenchmarkTaskSpec {
-  const repos = (sample.repoBaselines ?? [])
-    .map((b) => b.repository.trim())
-    .filter(Boolean);
-  const firstChain = sample.chains?.[0]?.id;
-  const controls = (sample.controls ?? [])
-    .map((c) => c.key.trim())
-    .filter(Boolean);
-  const pages = sample.steps.map((s) => s.page).filter(Boolean);
-  return {
-    id: `task-${index}`,
-    title: sample.title,
-    query: sample.aliases[0] ?? sample.title,
-    scenario: sample.path,
-    ...(firstChain ? { chain: firstChain } : {}),
-    ...(repos[0] ? { repository: repos[0] } : {}),
-    expectedDomains: [sample.domainPath],
-    expectedScenarios: [sample.path],
-    ...(repos.length ? { expectedRepos: repos } : {}),
-    ...(firstChain ? { expectedChains: [firstChain] } : {}),
-    ...(pages.length ? { requiredPages: pages } : {}),
-    ...(controls.length ? { requiredControls: controls } : {}),
-    requiredFacts: [],
-  };
-}
-
-function buildInitialBenchmarkTasks(
-  catalog: readonly T.ScenarioReport[],
-): T.BenchmarkTaskSpec[] {
-  const sample = catalog[0];
-  if (sample) return [buildTaskFromScenario(sample, 1)];
-  return [
-    {
-      id: "task-1",
-      title: "核心交付任务 1",
-      query: "",
-      expectedScenarios: [],
-      requiredFacts: [],
-    },
-  ];
-}
-
-function buildInitialBenchmarkTaskDrafts(
-  catalog: readonly T.ScenarioReport[],
-): BenchmarkTaskDraft[] {
-  return buildInitialBenchmarkTasks(catalog).map((spec) => ({
-    uid: makeDraftUid(),
-    spec,
-  }));
-}
-
-function toBenchmarkTaskDrafts(
-  tasks: readonly T.BenchmarkTaskSpec[],
-): BenchmarkTaskDraft[] {
-  return tasks.map((spec) => ({ uid: makeDraftUid(), spec }));
-}
-
-function sanitizeBenchmarkTask(task: T.BenchmarkTaskSpec): T.BenchmarkTaskSpec {
-  const scenario = optText(task.scenario);
-  const prompt = optText(task.prompt);
-  const chain = optText(task.chain);
-  const environment = optText(task.environment);
-  const repository = optText(task.repository);
-  const checkCommand = optText(task.checkCommand);
-  return {
-    id: task.id.trim(),
-    title: task.title.trim(),
-    query: task.query.trim(),
-    ...(prompt ? { prompt } : {}),
-    ...(scenario ? { scenario } : {}),
-    ...(chain ? { chain } : {}),
-    ...(environment ? { environment } : {}),
-    ...(repository ? { repository } : {}),
-    ...(checkCommand ? { checkCommand } : {}),
-    ...(cleanList(task.activeFiles)
-      ? { activeFiles: cleanList(task.activeFiles) }
-      : {}),
-    ...(cleanList(task.expectedDomains)
-      ? { expectedDomains: cleanList(task.expectedDomains) }
-      : {}),
-    ...(cleanList(task.expectedScenarios)
-      ? { expectedScenarios: cleanList(task.expectedScenarios) }
-      : {}),
-    ...(cleanList(task.expectedRepos)
-      ? { expectedRepos: cleanList(task.expectedRepos) }
-      : {}),
-    ...(cleanList(task.expectedChains)
-      ? { expectedChains: cleanList(task.expectedChains) }
-      : {}),
-    ...(cleanList(task.requiredPages)
-      ? { requiredPages: cleanList(task.requiredPages) }
-      : {}),
-    ...(cleanList(task.requiredFacts)
-      ? { requiredFacts: cleanList(task.requiredFacts) }
-      : {}),
-    ...(cleanList(task.requiredControls)
-      ? { requiredControls: cleanList(task.requiredControls) }
-      : {}),
-    ...(cleanList(task.requiredEvidenceResources)
-      ? {
-          requiredEvidenceResources: cleanList(task.requiredEvidenceResources),
-        }
-      : {}),
-    ...(cleanList(task.compatibilityConstraints)
-      ? {
-          compatibilityConstraints: cleanList(task.compatibilityConstraints),
-        }
-      : {}),
-    ...(cleanList(task.tags) ? { tags: cleanList(task.tags) } : {}),
-  };
-}
-
-function parseBenchmarkTasksJson(
-  raw: string,
-): { ok: true; tasks: T.BenchmarkTaskSpec[] } | { ok: false; error: string } {
-  const parsed = parseJsonSafe(raw);
-  if (!parsed.ok)
-    return { ok: false, error: "任务列表 JSON 格式无效，请检查语法。" };
-  const checked = RunBenchmarkInputSchema.shape.tasks.safeParse(parsed.value);
-  if (!checked.success)
-    return {
-      ok: false,
-      error:
-        "任务列表结构有误，每条任务需包含非空的 id、title 和 query，且至少包含 1 条任务。",
-    };
-  return { ok: true, tasks: checked.data };
-}
-
-function parseRoutingCasesJson(
-  raw: string,
-): { ok: true; cases: T.ScenarioCases } | { ok: false; error: string } {
-  const parsed = parseJsonSafe(raw);
-  if (!parsed.ok)
-    return { ok: false, error: "用例列表 JSON 格式无效，请检查语法。" };
-  const checked = ScenarioCasesSchema.safeParse(parsed.value);
-  if (!checked.success)
-    return {
-      ok: false,
-      error:
-        "任务格式有误，每条用例需包含非空 query 与 expected 字符串数组，且至少包含 1 条用例。",
-    };
-  return { ok: true, cases: checked.data };
-}
 
 function primaryArmsForTask(
   task: T.BenchmarkTaskResult,
@@ -671,47 +277,6 @@ function JsonDownloadButton(p: {
       <I.FileDown size={13} aria-hidden />
       <span>{p.label}</span>
     </Button>
-  );
-}
-
-function CsvInput(p: {
-  value?: readonly string[];
-  placeholder?: string;
-  disabled?: boolean;
-  ariaLabel?: string;
-  preserveEmpty?: boolean;
-  onChange: (next: string[] | undefined) => void;
-}) {
-  const joined = joinList(p.value);
-  const [text, setText] = useState(joined);
-  const syncedRef = useRef(joined);
-
-  useEffect(() => {
-    if (syncedRef.current !== joined) {
-      syncedRef.current = joined;
-      setText(joined);
-    }
-  }, [joined]);
-
-  return (
-    <Input
-      aria-label={p.ariaLabel}
-      disabled={p.disabled}
-      placeholder={p.placeholder}
-      value={text}
-      onBlur={() => setText(joined)}
-      onValueChange={(v) => {
-        setText(v);
-        const list = splitList(v);
-        const parsed = list.length
-          ? list
-          : p.preserveEmpty && p.value?.length === 0
-            ? []
-            : undefined;
-        syncedRef.current = joinList(parsed);
-        p.onChange(parsed);
-      }}
-    />
   );
 }
 
@@ -886,7 +451,7 @@ function RoutingRunDetail(p: {
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="m-0 text-[16px] font-semibold tracking-[-0.015em] text-[#0F0F10] wrap-anywhere">
-              {run.id ? run.name : "临时四层路由评测"}
+              {run.name}
             </h2>
             <Badge
               variant={scores.passed === scores.total ? "success" : "warning"}
@@ -895,7 +460,6 @@ function RoutingRunDetail(p: {
               {scores.passed}/{scores.total} 通过
             </Badge>
             {run.replay && <Badge variant="accent">重放记录</Badge>}
-            {!run.id && <Badge variant="secondary">未保存</Badge>}
             <RunSuiteRevisionBadges
               suiteId={run.suiteId}
               evaluatedRevisionSha={run.evaluatedRevisionSha}
@@ -945,12 +509,12 @@ function RoutingRunDetail(p: {
           )}
           <JsonDownloadButton
             data={exportTasks}
-            filename={`routing-tasks-${(run.id ?? "draft").slice(0, 8)}`}
+            filename={`routing-tasks-${(run.id ?? "run").slice(0, 8)}`}
             label="导出任务"
           />
           <JsonDownloadButton
             data={run}
-            filename={`routing-eval-${(run.id ?? "draft").slice(0, 8)}`}
+            filename={`routing-eval-${(run.id ?? "run").slice(0, 8)}`}
             label="导出结果"
           />
         </div>
@@ -1331,408 +895,6 @@ function RoutingRunDetail(p: {
   );
 }
 
-function BenchmarkTaskEditor(p: {
-  catalog: readonly T.ScenarioReport[];
-  tasks: BenchmarkTaskDraft[];
-  jsonMode: boolean;
-  jsonText: string;
-  busy: boolean;
-  onTasksChange: (tasks: BenchmarkTaskDraft[]) => void;
-  onJsonTextChange: (value: string) => void;
-  onToggleMode: (toJson: boolean) => void;
-  onImportFile: (file: File) => void;
-  onAppendScenarioTask: () => void;
-}) {
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const updateTask = (uid: string, patch: Partial<T.BenchmarkTaskSpec>) => {
-    p.onTasksChange(
-      p.tasks.map((item) =>
-        item.uid === uid ? { ...item, spec: { ...item.spec, ...patch } } : item,
-      ),
-    );
-  };
-
-  const fillFromScenario = (uid: string, idx: number, path: string) => {
-    const sc = p.catalog.find((c) => c.path === path);
-    if (!sc) return;
-    const base = buildTaskFromScenario(sc, idx + 1);
-    const cur = p.tasks.find((item) => item.uid === uid)?.spec;
-    if (!cur) return;
-    updateTask(uid, {
-      scenario: sc.path,
-      title: cur.title.trim() ? cur.title : base.title,
-      query: cur.query.trim() ? cur.query : base.query,
-      chain: base.chain,
-      repository: base.repository,
-      expectedDomains: base.expectedDomains,
-      expectedScenarios: base.expectedScenarios,
-      expectedRepos: base.expectedRepos,
-      expectedChains: base.expectedChains,
-      requiredPages: base.requiredPages,
-      requiredControls: base.requiredControls,
-    });
-  };
-
-  const scenarioOptions = useMemo(
-    () => [
-      { value: "", label: "不指定场景" },
-      ...p.catalog.map((c) => ({
-        value: c.path,
-        label: `${c.domain} / ${c.title}`,
-      })),
-    ],
-    [p.catalog],
-  );
-
-  const sanitizedForDownload = useMemo(
-    () => p.tasks.map((item) => sanitizeBenchmarkTask(item.spec)),
-    [p.tasks],
-  );
-
-  return (
-    <div className="flex flex-col gap-3 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[13px] font-semibold text-[#0F0F10]">
-          对照任务集
-        </span>
-        <div className="inline-flex rounded-[7px] border border-[#E4E6EB] bg-white p-0.5">
-          <Button
-            type="button"
-            variant={!p.jsonMode ? "secondary" : "ghost"}
-            size="xs"
-            disabled={p.busy}
-            onClick={() => p.onToggleMode(false)}
-          >
-            结构化编辑 ({p.tasks.length})
-          </Button>
-          <Button
-            type="button"
-            variant={p.jsonMode ? "secondary" : "ghost"}
-            size="xs"
-            disabled={p.busy}
-            onClick={() => p.onToggleMode(true)}
-          >
-            JSON 编辑
-          </Button>
-        </div>
-
-        <input
-          ref={fileRef}
-          type="file"
-          aria-label="导入基准任务 JSON 文件"
-          className="hidden"
-          disabled={p.busy}
-          accept=".json,application/json"
-          onChange={(e) => {
-            const chosen = e.target.files?.[0];
-            if (chosen) p.onImportFile(chosen);
-            e.target.value = "";
-          }}
-        />
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="ml-auto"
-          disabled={p.busy}
-          onClick={() => fileRef.current?.click()}
-        >
-          <I.FileUp size={13} aria-hidden />
-          <span>导入 JSON</span>
-        </Button>
-        <JsonDownloadButton
-          data={sanitizedForDownload}
-          filename="benchmark-tasks"
-          label="下载样例"
-        />
-      </div>
-
-      {p.jsonMode ? (
-        <div className="flex flex-col gap-1.5">
-          <Textarea
-            aria-label="基准任务 JSON"
-            rows={11}
-            className="font-mono text-xs leading-5"
-            disabled={p.busy}
-            value={p.jsonText}
-            onValueChange={p.onJsonTextChange}
-            placeholder='[{"id":"task-1","title":"退款回调","query":"...","expectedScenarios":["..."]}]'
-          />
-          <p className="m-0 text-xs text-[#5C626E]">
-            提交 BenchmarkTaskSpec[] JSON 数组；支持 expectedDomains /
-            expectedScenarios / expectedRepos / expectedChains / requiredFacts /
-            requiredControls / requiredEvidenceResources /
-            compatibilityConstraints。
-          </p>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {p.tasks.map((item, idx) => {
-            const task = item.spec;
-            const matchedScenario = p.catalog.find(
-              (c) => c.path === task.scenario,
-            );
-            const chainHint = matchedScenario?.chains?.length
-              ? `如 ${matchedScenario.chains.map((c) => c.id).join(" / ")}`
-              : "如 callback-sync";
-            const advancedCount = [
-              task.expectedDomains?.length,
-              task.expectedScenarios?.length,
-              task.expectedRepos?.length,
-              task.expectedChains?.length,
-              task.requiredPages?.length,
-              task.requiredFacts?.length,
-              task.requiredControls?.length,
-              task.requiredEvidenceResources?.length,
-              task.compatibilityConstraints?.length,
-              task.prompt?.trim(),
-              task.checkCommand?.trim(),
-            ].filter(Boolean).length;
-
-            return (
-              <div
-                key={item.uid}
-                className="flex flex-col gap-3 rounded-[8px] border border-[#E4E6EB] bg-white p-3.5"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="secondary" className="tabular-nums">
-                    任务 {idx + 1}
-                  </Badge>
-                  {matchedScenario && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={p.busy}
-                      onClick={() =>
-                        fillFromScenario(item.uid, idx, matchedScenario.path)
-                      }
-                    >
-                      从所选场景填充真值
-                    </Button>
-                  )}
-                  {p.tasks.length > 1 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="ml-auto text-[#5C626E] hover:text-[#B42318]"
-                      disabled={p.busy}
-                      aria-label={`删除任务 ${idx + 1}`}
-                      onClick={() =>
-                        p.onTasksChange(
-                          p.tasks.filter((row) => row.uid !== item.uid),
-                        )
-                      }
-                    >
-                      <I.Trash2 size={13} aria-hidden />
-                      <span>删除</span>
-                    </Button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[0.7fr_1.1fr_1.6fr]">
-                  <label className={FIELD_CLS}>
-                    任务 ID
-                    <Input
-                      aria-label={`任务 ${idx + 1} ID`}
-                      disabled={p.busy}
-                      value={task.id}
-                      placeholder="task-1"
-                      onValueChange={(v) => updateTask(item.uid, { id: v })}
-                    />
-                  </label>
-                  <label className={FIELD_CLS}>
-                    任务标题
-                    <Input
-                      aria-label={`任务 ${idx + 1} 标题`}
-                      disabled={p.busy}
-                      value={task.title}
-                      placeholder="输入任务简称"
-                      onValueChange={(v) => updateTask(item.uid, { title: v })}
-                    />
-                  </label>
-                  <label className={FIELD_CLS}>
-                    任务查询 (query)
-                    <Input
-                      aria-label={`任务 ${idx + 1} 查询`}
-                      disabled={p.busy}
-                      value={task.query}
-                      placeholder="描述工程交付需求或问题"
-                      onValueChange={(v) => updateTask(item.uid, { query: v })}
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className={FIELD_CLS}>
-                    <span>关联场景</span>
-                    <Select<string>
-                      items={scenarioOptions}
-                      value={task.scenario ?? ""}
-                      disabled={p.busy}
-                      onValueChange={(v) => {
-                        if (v !== null)
-                          updateTask(item.uid, { scenario: v || undefined });
-                      }}
-                    >
-                      <SelectTrigger
-                        aria-label={`任务 ${idx + 1} 关联场景`}
-                        className="h-8 w-full bg-white text-xs"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {scenarioOptions.map((o) => (
-                          <SelectItem key={o.value} value={o.value}>
-                            {o.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <label className={FIELD_CLS}>
-                    目标链路 (chain)
-                    <Input
-                      aria-label={`任务 ${idx + 1} 目标链路`}
-                      disabled={p.busy}
-                      value={task.chain ?? ""}
-                      placeholder={chainHint}
-                      onValueChange={(v) =>
-                        updateTask(item.uid, { chain: v || undefined })
-                      }
-                    />
-                  </label>
-                  <label className={FIELD_CLS}>
-                    生效环境
-                    <Input
-                      aria-label={`任务 ${idx + 1} 生效环境`}
-                      disabled={p.busy}
-                      value={task.environment ?? ""}
-                      placeholder="如 prod-east"
-                      onValueChange={(v) =>
-                        updateTask(item.uid, { environment: v || undefined })
-                      }
-                    />
-                  </label>
-                  <label className={FIELD_CLS}>
-                    目标仓库
-                    <Input
-                      aria-label={`任务 ${idx + 1} 目标仓库`}
-                      disabled={p.busy}
-                      value={task.repository ?? ""}
-                      placeholder="如 org/service"
-                      onValueChange={(v) =>
-                        updateTask(item.uid, { repository: v || undefined })
-                      }
-                    />
-                  </label>
-                </div>
-
-                <Collapsible>
-                  <CollapsibleTrigger>
-                    <I.SlidersHorizontal size={12} aria-hidden />
-                    <span>
-                      任务 {idx + 1} 预期定位与核验约束（选填
-                      {advancedCount ? ` · 已填 ${advancedCount} 项` : ""}）
-                    </span>
-                  </CollapsibleTrigger>
-                  <CollapsiblePanel>
-                    <div className="flex flex-col gap-3 py-1">
-                      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                        {TASK_LIST_FIELDS.map(([key, label, placeholder]) => (
-                          <label key={key} className={FIELD_CLS}>
-                            {label}
-                            <CsvInput
-                              ariaLabel={`任务 ${idx + 1} ${label}`}
-                              disabled={p.busy}
-                              value={task[key]}
-                              placeholder={placeholder}
-                              onChange={(next) =>
-                                updateTask(item.uid, { [key]: next })
-                              }
-                            />
-                          </label>
-                        ))}
-                        <label className={FIELD_CLS}>
-                          校验命令 (checkCommand)
-                          <Input
-                            aria-label={`任务 ${idx + 1} 校验命令`}
-                            disabled={p.busy}
-                            value={task.checkCommand ?? ""}
-                            placeholder="bun test tests/refund.test.ts"
-                            onValueChange={(v) =>
-                              updateTask(item.uid, {
-                                checkCommand: v || undefined,
-                              })
-                            }
-                          />
-                        </label>
-                      </div>
-                      <label className={FIELD_CLS}>
-                        补充执行指令 (prompt)
-                        <Textarea
-                          aria-label={`任务 ${idx + 1} 补充执行指令`}
-                          rows={2}
-                          disabled={p.busy}
-                          value={task.prompt ?? ""}
-                          placeholder="选填：提供额外验收标准或上下文说明"
-                          onValueChange={(v) =>
-                            updateTask(item.uid, { prompt: v || undefined })
-                          }
-                        />
-                      </label>
-                    </div>
-                  </CollapsiblePanel>
-                </Collapsible>
-              </div>
-            );
-          })}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={p.busy}
-              onClick={() =>
-                p.onTasksChange([
-                  ...p.tasks,
-                  {
-                    uid: makeDraftUid(),
-                    spec: {
-                      id: `task-${p.tasks.length + 1}`,
-                      title: `交付任务 ${p.tasks.length + 1}`,
-                      query: "",
-                      expectedScenarios: [],
-                      requiredFacts: [],
-                    },
-                  },
-                ])
-              }
-            >
-              <I.Plus size={13} aria-hidden />
-              <span>添加任务</span>
-            </Button>
-            {p.catalog.length > 0 && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={p.busy}
-                onClick={p.onAppendScenarioTask}
-              >
-                从场景目录追加样例
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function BenchmarkArmTraceCard(p: {
   armResult: T.BenchmarkArmResult;
   parentArmResult?: T.BenchmarkArmResult;
@@ -1989,7 +1151,6 @@ function BenchmarkArmTraceCard(p: {
 
 function BenchmarkDetailSection(p: {
   run: T.BenchmarkRun;
-  saved: boolean;
   canWrite: boolean;
   parentRun?: T.BenchmarkRun;
   selectedTaskId?: string;
@@ -2015,23 +1176,15 @@ function BenchmarkDetailSection(p: {
     T.FirstDivergenceKind[]
   >([]);
   const [rerunTaskIds, setRerunTaskIds] = useState<string[]>([]);
-  const [rerunSutVersion, setRerunSutVersion] = useState(() =>
-    bumpVersion(run.sutVersion),
-  );
-  const [rerunEvalVersion, setRerunEvalVersion] = useState(
-    run.evaluatorVersion,
-  );
-  const [rerunName, setRerunName] = useState("");
-  const [rerunArms, setRerunArms] = useState<T.BenchmarkArm[]>(run.arms);
   const [rerunError, setRerunError] = useState("");
   const [matrixFilter, setMatrixFilter] = useState<TaskMatrixFilter>("all");
 
   const failedTasks = useMemo(
     () =>
       run.tasks.filter((t) =>
-        primaryArmsForTask(t, rerunArms).some((a) => !a.passed),
+        primaryArmsForTask(t, run.arms).some((a) => !a.passed),
       ),
-    [run.tasks, rerunArms],
+    [run.tasks, run.arms],
   );
 
   const divergenceTaskCounts = useMemo(
@@ -2040,13 +1193,13 @@ function BenchmarkDetailSection(p: {
         FIRST_DIVERGENCE_KINDS.map((kind) => [
           kind,
           run.tasks.filter((t) =>
-            primaryArmsForTask(t, rerunArms).some(
+            primaryArmsForTask(t, run.arms).some(
               (a) => a.firstDivergence?.rootCause === kind,
             ),
           ).length,
         ]),
       ) as Record<T.FirstDivergenceKind, number>,
-    [run.tasks, rerunArms],
+    [run.tasks, run.arms],
   );
 
   const hasExplicitRerunFilter =
@@ -2054,16 +1207,12 @@ function BenchmarkDetailSection(p: {
 
   const previewAffectedCount = useMemo(() => {
     return run.tasks.filter((t) => {
-      const byMissingArm = rerunArms.some(
-        (arm) => !t.arms.some((a) => a.arm === arm),
-      );
-      if (byMissingArm) return true;
       if (!hasExplicitRerunFilter)
-        return primaryArmsForTask(t, rerunArms).some((a) => !a.passed);
+        return primaryArmsForTask(t, run.arms).some((a) => !a.passed);
       if (rerunTaskIds.includes(t.taskId)) return true;
       return (
         rerunRootCauses.length > 0 &&
-        primaryArmsForTask(t, rerunArms).some(
+        primaryArmsForTask(t, run.arms).some(
           (a) =>
             a.firstDivergence !== undefined &&
             rerunRootCauses.includes(a.firstDivergence.rootCause),
@@ -2072,7 +1221,7 @@ function BenchmarkDetailSection(p: {
     }).length;
   }, [
     run.tasks,
-    rerunArms,
+    run.arms,
     rerunRootCauses,
     rerunTaskIds,
     hasExplicitRerunFilter,
@@ -2183,12 +1332,6 @@ function BenchmarkDetailSection(p: {
         : prev.filter((id) => id !== taskId),
     );
 
-  const toggleRerunArm = (arm: T.BenchmarkArm, checked: boolean) =>
-    setRerunArms((prev) => {
-      if (checked) return [...new Set([...prev, arm])];
-      return prev.length > 1 ? prev.filter((a) => a !== arm) : prev;
-    });
-
   return (
     <section aria-label="交付基准详情" className="flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#ECEEF2] pb-4">
@@ -2201,7 +1344,6 @@ function BenchmarkDetailSection(p: {
               {RESOLVED_EXEC_MODE_LABELS[run.executionMode]}
             </Badge>
             {run.parentRunId && <Badge variant="accent">复跑记录</Badge>}
-            {!p.saved && <Badge variant="secondary">未保存</Badge>}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[#5C626E]">
             <time dateTime={run.createdAt}>
@@ -2228,8 +1370,7 @@ function BenchmarkDetailSection(p: {
               type="button"
               size="sm"
               variant={rerunOpen ? "secondary" : "outline"}
-              disabled={p.busy || !p.saved}
-              title={p.saved ? undefined : "仅已保存的基准运行支持针对性复跑"}
+              disabled={p.busy}
               onClick={() => {
                 setRerunError("");
                 setRerunOpen((v) => !v);
@@ -2299,13 +1440,22 @@ function BenchmarkDetailSection(p: {
             >
               {middleTruncate(run.parentRunId, 32)}
             </Button>
-            {matchedParent && (
-              <span className="inline-flex items-center gap-1 text-[#0F0F10]">
-                被测系统 {matchedParent.sutVersion}
-                <I.ArrowRight size={12} aria-hidden />
-                {run.sutVersion}
-              </span>
-            )}
+            {matchedParent &&
+              (matchedParent.sutVersion !== run.sutVersion ? (
+                <span className="inline-flex items-center gap-1 text-[#0F0F10]">
+                  被测系统 {matchedParent.sutVersion}
+                  <I.ArrowRight size={12} aria-hidden />
+                  {run.sutVersion}
+                </span>
+              ) : matchedParent.revision &&
+                run.revision &&
+                matchedParent.revision !== run.revision ? (
+                <span className="inline-flex items-center gap-1 font-mono text-[#0F0F10]">
+                  知识库版本 {matchedParent.revision.slice(0, 8)}
+                  <I.ArrowRight size={12} aria-hidden />
+                  {run.revision.slice(0, 8)}
+                </span>
+              ) : null)}
             {run.rerunTaskCount !== undefined && (
               <span className="tabular-nums text-[#474B54]">
                 复跑 {run.rerunTaskCount} / {run.totalTasks} 任务
@@ -2354,19 +1504,14 @@ function BenchmarkDetailSection(p: {
             setRerunError("");
             const checked = RerunBenchmarkInputSchema.safeParse({
               parentRunId: run.id,
-              taskIds: rerunTaskIds.length ? rerunTaskIds : undefined,
-              rootCauses: rerunRootCauses.length ? rerunRootCauses : undefined,
-              arms: rerunArms.length ? rerunArms : undefined,
-              sutVersion: optText(rerunSutVersion),
-              evaluatorVersion:
-                optText(rerunEvalVersion) !== run.evaluatorVersion
-                  ? optText(rerunEvalVersion)
-                  : undefined,
-              name: optText(rerunName),
+              ...(rerunRootCauses.length
+                ? { rootCauses: rerunRootCauses }
+                : {}),
+              ...(rerunTaskIds.length ? { taskIds: rerunTaskIds } : {}),
               save: true,
             });
             if (!checked.success) {
-              setRerunError("复跑参数有误，请检查版本号长度与对照组选择。");
+              setRerunError("复跑参数有误，请检查筛选条件后重试。");
               return;
             }
             p.onRerun(checked.data);
@@ -2378,41 +1523,9 @@ function BenchmarkDetailSection(p: {
               复跑受影响任务（基于 {run.name}）
             </h3>
             <span className="text-xs text-[#5C626E]">
-              仅重跑命中筛选的任务，其余任务沿用父运行结果并保持数据集版本{" "}
-              {run.datasetVersion}
+              沿用父运行的对照组与版本配置（{run.datasetVersion} /{" "}
+              {run.sutVersion}），仅重跑命中筛选或受知识变更影响的任务
             </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <label className={FIELD_CLS}>
-              新被测系统版本
-              <Input
-                aria-label="复跑被测系统版本"
-                disabled={p.busy}
-                value={rerunSutVersion}
-                placeholder={bumpVersion(run.sutVersion)}
-                onValueChange={setRerunSutVersion}
-              />
-            </label>
-            <label className={FIELD_CLS}>
-              测评器版本
-              <Input
-                aria-label="复跑测评器版本"
-                disabled={p.busy}
-                value={rerunEvalVersion}
-                onValueChange={setRerunEvalVersion}
-              />
-            </label>
-            <label className={FIELD_CLS}>
-              复跑名称（选填）
-              <Input
-                aria-label="复跑名称"
-                disabled={p.busy}
-                value={rerunName}
-                placeholder={`${run.name} (复跑)`}
-                onValueChange={setRerunName}
-              />
-            </label>
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -2515,24 +1628,6 @@ function BenchmarkDetailSection(p: {
                 );
               })}
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs font-medium text-[#474B54]">对照组</span>
-            {BENCHMARK_ARMS.map((arm) => (
-              <label
-                key={arm}
-                className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-[#0F0F10]"
-              >
-                <Checkbox
-                  aria-label={`复跑对照组 ${ARM_LABELS[arm]}`}
-                  checked={rerunArms.includes(arm)}
-                  disabled={p.busy}
-                  onCheckedChange={(v) => toggleRerunArm(arm, Boolean(v))}
-                />
-                <span>{ARM_LABELS[arm]}</span>
-              </label>
-            ))}
           </div>
 
           {rerunError && (
@@ -3483,14 +2578,6 @@ export function EvalsView({
   const [activeTab, setActiveTab] = useState<EvalTabKey>(
     initialTab ?? "routing",
   );
-  const [routingSubMode, setRoutingSubMode] = useState<RoutingSubMode>(() =>
-    initialTab !== "benchmark" && selectedRunId
-      ? "history"
-      : canWrite
-        ? "history"
-        : "run",
-  );
-  const [benchSubMode, setBenchSubMode] = useState<BenchmarkSubMode>("history");
   const [routingMobilePane, setRoutingMobilePane] = useState<MobilePane>(
     initialTab !== "benchmark" && selectedRunId ? "detail" : "list",
   );
@@ -3539,21 +2626,7 @@ export function EvalsView({
   const [routingDetailRetryNonce, setRoutingDetailRetryNonce] = useState(0);
   const [previousRoutingRun, setPreviousRoutingRun] =
     useState<T.EvaluationRun>();
-  const [ephemeralRoutingRun, setEphemeralRoutingRun] =
-    useState<T.EvaluationRun>();
-
-  const [routingDrafts, setRoutingDrafts] = useState<RoutingCaseDraft[]>(() => [
-    createEmptyRoutingDraft(),
-  ]);
-  const [routingJsonMode, setRoutingJsonMode] = useState(false);
-  const [routingJsonText, setRoutingJsonText] = useState("[]");
-  const [routingSave, setRoutingSave] = useState(false);
-  const [routingRunName, setRoutingRunName] = useState("");
-  const [routingMaxTokens, setRoutingMaxTokens] = useState("");
-  const [routingBusy, setRoutingBusy] = useState<
-    null | "evaluate" | "replay" | "import"
-  >(null);
-  const [routingFormError, setRoutingFormError] = useState("");
+  const [routingReplaying, setRoutingReplaying] = useState(false);
 
   const [benchPage, setBenchPage] = useState(1);
   const [benchHistory, setBenchHistory] = useState<T.BenchmarkHistory | null>(
@@ -3581,7 +2654,6 @@ export function EvalsView({
   const [cachedBenchSummary, setCachedBenchSummary] =
     useState<T.BenchmarkRunSummary | null>(null);
   const [benchParentRun, setBenchParentRun] = useState<T.BenchmarkRun>();
-  const [benchRunSaved, setBenchRunSaved] = useState(true);
   const [benchDetailLoading, setBenchDetailLoading] = useState(false);
   const [benchDetailError, setBenchDetailError] = useState("");
   const [benchDetailRestricted, setBenchDetailRestricted] = useState<
@@ -3590,35 +2662,7 @@ export function EvalsView({
     | null
   >(null);
   const [benchDetailRetryNonce, setBenchDetailRetryNonce] = useState(0);
-
-  const [benchName, setBenchName] = useState("");
-  const [datasetVersion, setDatasetVersion] = useState("dataset-v1");
-  const [sutVersion, setSutVersion] = useState("sut-v1");
-  const [evaluatorVersion, setEvaluatorVersion] = useState("eval-v1");
-  const [benchArms, setBenchArms] = useState<T.BenchmarkArm[]>([
-    ...BENCHMARK_ARMS,
-  ]);
-  const [execMode, setExecMode] = useState<T.BenchmarkExecutionMode>("auto");
-  const [benchMaxTokens, setBenchMaxTokens] = useState("");
-  const [benchSave, setBenchSave] = useState(true);
-  const [benchTasks, setBenchTasks] = useState<BenchmarkTaskDraft[]>(() =>
-    buildInitialBenchmarkTaskDrafts([]),
-  );
-  const benchTasksTouchedRef = useRef(false);
-  const [benchJsonMode, setBenchJsonMode] = useState(false);
-  const [benchJson, setBenchJson] = useState(() =>
-    JSON.stringify(
-      buildInitialBenchmarkTasks([]).map(sanitizeBenchmarkTask),
-      null,
-      2,
-    ),
-  );
-  const [benchBusy, setBenchBusy] = useState<null | "run" | "rerun" | "import">(
-    null,
-  );
-  const [benchFormError, setBenchFormError] = useState("");
-
-  const routingFileRef = useRef<HTMLInputElement>(null);
+  const [benchRerunning, setBenchRerunning] = useState(false);
 
   const initSeqRef = useRef(0);
   const evalSuitesSeqRef = useRef(0);
@@ -3712,19 +2756,7 @@ export function EvalsView({
     setRoutingDetailLoading(false);
     setRoutingDetailError("");
     setPreviousRoutingRun(undefined);
-    setEphemeralRoutingRun(undefined);
-    setRoutingDrafts([createEmptyRoutingDraft()]);
-    setRoutingJsonMode(false);
-    setRoutingJsonText("[]");
-    setRoutingFormError("");
-    setRoutingBusy(null);
-    setRoutingSubMode(
-      nextTab === "routing" && selectedRunId
-        ? "history"
-        : canWrite
-          ? "history"
-          : "run",
-    );
+    setRoutingReplaying(false);
     setRoutingMobilePane(
       nextTab === "routing" && selectedRunId ? "detail" : "list",
     );
@@ -3743,23 +2775,10 @@ export function EvalsView({
     setBenchDetailRun(null);
     setCachedBenchSummary(null);
     setBenchParentRun(undefined);
-    setBenchRunSaved(true);
     setBenchDetailLoading(false);
     setBenchDetailError("");
     setBenchDetailRestricted(null);
-    setBenchTasks(buildInitialBenchmarkTaskDrafts([]));
-    benchTasksTouchedRef.current = false;
-    setBenchJsonMode(false);
-    setBenchJson(
-      JSON.stringify(
-        buildInitialBenchmarkTasks([]).map(sanitizeBenchmarkTask),
-        null,
-        2,
-      ),
-    );
-    setBenchFormError("");
-    setBenchBusy(null);
-    setBenchSubMode("history");
+    setBenchRerunning(false);
     setBenchMobilePane(
       nextTab === "benchmark" && selectedRunId ? "detail" : "list",
     );
@@ -3781,21 +2800,15 @@ export function EvalsView({
     if (nextTab === "routing") {
       if (runChanged || tabChanged) {
         setLocalRoutingRunId(selectedRunId);
-        if (selectedRunId) {
-          setRoutingSubMode("history");
-          setRoutingMobilePane("detail");
-        }
+        setRoutingDetailError("");
+        if (selectedRunId) setRoutingMobilePane("detail");
       }
     } else {
       if (runChanged || tabChanged) {
         setLocalBenchRunId(selectedRunId);
         setBenchDetailError("");
         setBenchDetailRestricted(null);
-        setBenchRunSaved(true);
-        if (selectedRunId) {
-          setBenchSubMode("history");
-          setBenchMobilePane("detail");
-        }
+        if (selectedRunId) setBenchMobilePane("detail");
       }
       if (taskChanged || tabChanged) setLocalBenchTaskId(selectedTaskId);
       if (armChanged || tabChanged) setLocalBenchArm(normalizeArm(selectedArm));
@@ -3867,19 +2880,7 @@ export function EvalsView({
       }
 
       if (scenarioRes.status === "fulfilled") {
-        const list = scenarioRes.value.items;
-        setCatalog(list);
-        if (list.length > 0 && !benchTasksTouchedRef.current) {
-          const seeded = buildInitialBenchmarkTaskDrafts(list);
-          setBenchTasks(seeded);
-          setBenchJson(
-            JSON.stringify(
-              seeded.map((item) => sanitizeBenchmarkTask(item.spec)),
-              null,
-              2,
-            ),
-          );
-        }
+        setCatalog(scenarioRes.value.items);
       }
 
       if (evalSuitesSeqRef.current === sSeq) {
@@ -4061,14 +3062,13 @@ export function EvalsView({
   const benchItems = useMemo(() => {
     const base = benchHistory?.items ?? [];
     if (
-      benchRunSaved &&
       benchDetailRun &&
       benchDetailRun.kbId === kb.id &&
       !base.some((item) => item.id === benchDetailRun.id)
     )
       return [benchDetailRun, ...base];
     return base;
-  }, [benchHistory, benchRunSaved, benchDetailRun, kb.id]);
+  }, [benchHistory, benchDetailRun, kb.id]);
 
   const benchItemsRef = useRef(benchItems);
   benchItemsRef.current = benchItems;
@@ -4083,11 +3083,10 @@ export function EvalsView({
     : (benchItems.find((item) => !isSuiteBackedBenchmark(item))?.id ??
       benchItems[0]?.id);
 
-  const effectiveBenchRunId = benchRunSaved
-    ? (localBenchRunId ??
-      (activeTab === "benchmark" ? selectedRunId : undefined) ??
-      defaultBenchRunId)
-    : undefined;
+  const effectiveBenchRunId =
+    localBenchRunId ??
+    (activeTab === "benchmark" ? selectedRunId : undefined) ??
+    defaultBenchRunId;
 
   const liveBenchSummary = useMemo(
     () =>
@@ -4111,17 +3110,17 @@ export function EvalsView({
 
   const displayedSuiteBackedSummary =
     !canWrite &&
-    benchRunSaved &&
     selectedBenchSummary &&
     isSuiteBackedBenchmark(selectedBenchSummary)
       ? selectedBenchSummary
       : null;
 
-  const isSelectedBenchSuiteBacked = Boolean(displayedSuiteBackedSummary);
-  const hasSelectedBenchSummary = Boolean(selectedBenchSummary);
+  const viewerSuiteBacked = Boolean(displayedSuiteBackedSummary);
+  const viewerNeedsSummaryWait =
+    !canWrite && !selectedBenchSummary && !benchHistLoaded;
+  const viewerScanNeeded = !canWrite && !selectedBenchSummary;
   const benchDetailRestriction =
     !canWrite &&
-    benchRunSaved &&
     !displayedSuiteBackedSummary &&
     effectiveBenchRunId &&
     benchDetailRestricted?.runId === effectiveBenchRunId
@@ -4168,11 +3167,7 @@ export function EvalsView({
       routingDetailSeqRef.current += 1;
       setRoutingDetailRun(null);
       setRoutingDetailLoading(false);
-      setRoutingDetailError(
-        effectiveRoutingRunId
-          ? "查看已保存的四层路由评测记录需要文档编辑权限（page:write）"
-          : "",
-      );
+      setRoutingDetailError("");
       return;
     }
     if (!effectiveRoutingRunId) {
@@ -4216,7 +3211,6 @@ export function EvalsView({
   useEffect(() => {
     const isRetry = benchDetailRetryNonce !== prevBenchRetryNonceRef.current;
     prevBenchRetryNonceRef.current = benchDetailRetryNonce;
-    if (!benchRunSaved) return;
     if (!effectiveBenchRunId) {
       benchDetailSeqRef.current += 1;
       setBenchDetailRun(null);
@@ -4226,7 +3220,7 @@ export function EvalsView({
       setBenchDetailLoading(false);
       return;
     }
-    if (!canWrite && isSelectedBenchSuiteBacked) {
+    if (viewerSuiteBacked) {
       benchDetailSeqRef.current += 1;
       setBenchDetailRun(null);
       setBenchParentRun(undefined);
@@ -4235,7 +3229,7 @@ export function EvalsView({
       setBenchDetailLoading(false);
       return;
     }
-    if (!canWrite && !hasSelectedBenchSummary && !benchHistLoaded) {
+    if (viewerNeedsSummaryWait) {
       benchDetailSeqRef.current += 1;
       setBenchDetailLoading(false);
       return;
@@ -4261,7 +3255,6 @@ export function EvalsView({
         (loaded) => {
           if (!isCurrent()) return;
           setBenchDetailRun(loaded);
-          setBenchRunSaved(true);
           setBenchDetailError("");
           setBenchDetailRestricted(null);
           setBenchDetailLoading(false);
@@ -4346,7 +3339,7 @@ export function EvalsView({
     setBenchDetailRestricted(null);
     setBenchDetailLoading(true);
 
-    if (!canWrite && !hasSelectedBenchSummary) {
+    if (viewerScanNeeded) {
       void scanBenchmarkSummary(
         config,
         kb.id,
@@ -4418,10 +3411,9 @@ export function EvalsView({
     kb.id,
     canWrite,
     effectiveBenchRunId,
-    benchRunSaved,
-    isSelectedBenchSuiteBacked,
-    hasSelectedBenchSummary,
-    benchHistLoaded,
+    viewerSuiteBacked,
+    viewerNeedsSummaryWait,
+    viewerScanNeeded,
     benchDetailRetryNonce,
   ]);
 
@@ -4458,14 +3450,14 @@ export function EvalsView({
     if (next === "routing") {
       onSyncRoute?.({
         evalTab: "routing",
-        runId: routingSubMode === "history" ? effectiveRoutingRunId : undefined,
+        runId: effectiveRoutingRunId,
       });
     } else {
       onSyncRoute?.({
         evalTab: "benchmark",
-        runId: benchSubMode === "history" ? effectiveBenchRunId : undefined,
-        taskId: benchSubMode === "history" ? localBenchTaskId : undefined,
-        arm: benchSubMode === "history" ? localBenchArm : undefined,
+        runId: effectiveBenchRunId,
+        taskId: localBenchTaskId,
+        arm: localBenchArm,
       });
     }
   };
@@ -4474,7 +3466,6 @@ export function EvalsView({
     setLocalRoutingRunId(runId);
     setRoutingDetailError("");
     setPreviousRoutingRun(undefined);
-    setRoutingSubMode("history");
     setRoutingMobilePane(runId ? "detail" : "list");
     onSyncRoute?.({ evalTab: "routing", runId }, replace);
   };
@@ -4489,8 +3480,6 @@ export function EvalsView({
     setLocalBenchArm(undefined);
     setBenchDetailError("");
     setBenchDetailRestricted(null);
-    setBenchRunSaved(true);
-    setBenchSubMode("history");
     setBenchMobilePane(runId ? "detail" : "list");
     onSyncRoute?.(
       {
@@ -4508,9 +3497,7 @@ export function EvalsView({
     setLocalBenchArm(taskId ? arm : undefined);
     onSyncRoute?.({
       evalTab: "benchmark",
-      runId: benchRunSaved
-        ? (displayedBenchRun?.id ?? effectiveBenchRunId)
-        : undefined,
+      runId: displayedBenchRun?.id ?? effectiveBenchRunId,
       taskId,
       arm: taskId ? arm : undefined,
     });
@@ -4521,9 +3508,7 @@ export function EvalsView({
     onSyncRoute?.(
       {
         evalTab: "benchmark",
-        runId: benchRunSaved
-          ? (displayedBenchRun?.id ?? effectiveBenchRunId)
-          : undefined,
+        runId: displayedBenchRun?.id ?? effectiveBenchRunId,
         taskId: localBenchTaskId,
         arm,
       },
@@ -4531,143 +3516,18 @@ export function EvalsView({
     );
   };
 
-  const handleToggleRoutingJson = (toJson: boolean) => {
-    setRoutingFormError("");
-    if (toJson === routingJsonMode) return;
-    if (toJson) {
-      const cases = draftsToScenarioCases(routingDrafts, catalogByPath);
-      setRoutingJsonText(JSON.stringify(cases, null, 2));
-      setRoutingJsonMode(true);
-      return;
-    }
-    const parsed = parseRoutingCasesJson(routingJsonText);
-    if (!parsed.ok) {
-      setRoutingFormError(parsed.error);
-      return;
-    }
-    setRoutingDrafts(scenarioCasesToDrafts(parsed.cases));
-    setRoutingJsonMode(false);
-  };
-
-  const handleImportRoutingFile = (file: File) => {
-    const seq = ++routingRunSeqRef.current;
-    setRoutingFormError("");
-    setRoutingBusy("import");
-    void file.text().then(
-      (text) => {
-        if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
-        const parsed = parseRoutingCasesJson(text);
-        if (!parsed.ok) {
-          setRoutingFormError(parsed.error);
-          setRoutingBusy(null);
-          return;
-        }
-        setRoutingDrafts(scenarioCasesToDrafts(parsed.cases));
-        setRoutingJsonText(JSON.stringify(parsed.cases, null, 2));
-        setRoutingBusy(null);
-        onNotify(`已导入 ${parsed.cases.length} 条路由评测用例`, "success");
-      },
-      (err: unknown) => {
-        if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
-        setRoutingFormError(errMsg(err, "读取任务集 JSON 文件失败"));
-        setRoutingBusy(null);
-      },
-    );
-  };
-
-  const handleRunRoutingEval = () => {
-    if (routingBusy) return;
-    setRoutingFormError("");
-    const candidateCases = routingJsonMode
-      ? (() => {
-          const parsed = parseRoutingCasesJson(routingJsonText);
-          if (!parsed.ok) {
-            setRoutingFormError(parsed.error);
-            return null;
-          }
-          return parsed.cases;
-        })()
-      : (() => {
-          const raw = draftsToScenarioCases(routingDrafts, catalogByPath);
-          const checked = ScenarioCasesSchema.safeParse(raw);
-          if (!checked.success) {
-            setRoutingFormError(
-              "用例配置不完整，请确保每条用例的业务任务（query）非空；若勾选人工判定请填写验收依据。",
-            );
-            return null;
-          }
-          return checked.data;
-        })();
-    if (!candidateCases) return;
-
-    const maxTokensVal = routingMaxTokens.trim()
-      ? Number(routingMaxTokens.trim())
-      : undefined;
-    const willSave = canWrite && routingSave;
-    const seq = ++routingRunSeqRef.current;
-    setRoutingBusy("evaluate");
-
-    void api
-      .evaluateScenarios(config, kb.id, {
-        cases: candidateCases,
-        save: willSave,
-        name: willSave
-          ? routingRunName.trim() ||
-            candidateCases[0]?.query.slice(0, 200) ||
-            "四层路由评测"
-          : undefined,
-        ...(maxTokensVal !== undefined && Number.isFinite(maxTokensVal)
-          ? { maxTokens: Math.trunc(maxTokensVal) }
-          : {}),
-      })
-      .then(
-        (assessment) => {
-          if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
-          setRoutingBusy(null);
-          if (assessment.id) {
-            routingDetailSeqRef.current += 1;
-            setRoutingDetailRun(assessment);
-            setRoutingDetailError("");
-            setRoutingDetailLoading(false);
-            setPreviousRoutingRun(undefined);
-            setLocalRoutingRunId(assessment.id);
-            setRoutingSubMode("history");
-            setRoutingMobilePane("detail");
-            setRoutingPage(1);
-            onSyncRoute?.({ evalTab: "routing", runId: assessment.id });
-            fetchRoutingHistory(1, true);
-          } else {
-            setEphemeralRoutingRun(assessment);
-          }
-          onNotify(
-            `路由评测完成：${assessment.scores.passed}/${assessment.scores.total} 通过`,
-            assessment.scores.passed === assessment.scores.total
-              ? "success"
-              : "info",
-          );
-        },
-        (err: unknown) => {
-          if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
-          const msg = errMsg(err, "评测失败，请检查任务集并重试");
-          setRoutingFormError(msg);
-          setRoutingBusy(null);
-          onNotify(msg, "error");
-        },
-      );
-  };
-
   const handleReplayRoutingEval = (sourceRun: T.EvaluationRun) => {
     if (
       !canWrite ||
       !sourceRun.id ||
-      routingBusy ||
+      routingReplaying ||
       !displayedRoutingRun ||
       displayedRoutingRun.id !== sourceRun.id ||
       (effectiveRoutingRunId && sourceRun.id !== effectiveRoutingRunId)
     )
       return;
     const seq = ++routingRunSeqRef.current;
-    setRoutingBusy("replay");
+    setRoutingReplaying(true);
     void api
       .evaluateScenarios(config, kb.id, {
         replay: sourceRun.id,
@@ -4676,7 +3536,7 @@ export function EvalsView({
       .then(
         (next) => {
           if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
-          setRoutingBusy(null);
+          setRoutingReplaying(false);
           routingDetailSeqRef.current += 1;
           setPreviousRoutingRun(sourceRun);
           setRoutingDetailRun(next);
@@ -4694,150 +3554,10 @@ export function EvalsView({
         (err: unknown) => {
           if (routingRunSeqRef.current !== seq || !mountedRef.current) return;
           const msg = errMsg(err, "重放评测失败，请重试");
-          setRoutingBusy(null);
+          setRoutingReplaying(false);
           onNotify(msg, "error");
         },
       );
-  };
-
-  const toggleBenchArm = (arm: T.BenchmarkArm, checked: boolean) =>
-    setBenchArms((prev) => {
-      if (checked) return [...new Set([...prev, arm])];
-      return prev.length > 1 ? prev.filter((a) => a !== arm) : prev;
-    });
-
-  const handleToggleBenchJson = (toJson: boolean) => {
-    setBenchFormError("");
-    if (toJson === benchJsonMode) return;
-    if (toJson) {
-      setBenchJson(
-        JSON.stringify(
-          benchTasks.map((item) => sanitizeBenchmarkTask(item.spec)),
-          null,
-          2,
-        ),
-      );
-      setBenchJsonMode(true);
-      return;
-    }
-    const parsed = parseBenchmarkTasksJson(benchJson);
-    if (!parsed.ok) {
-      setBenchFormError(parsed.error);
-      return;
-    }
-    setBenchTasks(toBenchmarkTaskDrafts(parsed.tasks));
-    benchTasksTouchedRef.current = true;
-    setBenchJsonMode(false);
-  };
-
-  const handleImportBenchFile = (file: File) => {
-    const seq = ++benchRunSeqRef.current;
-    setBenchFormError("");
-    setBenchBusy("import");
-    void file.text().then(
-      (text) => {
-        if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
-        const parsed = parseBenchmarkTasksJson(text);
-        if (!parsed.ok) {
-          setBenchFormError(parsed.error);
-          setBenchBusy(null);
-          return;
-        }
-        setBenchTasks(toBenchmarkTaskDrafts(parsed.tasks));
-        benchTasksTouchedRef.current = true;
-        setBenchJson(JSON.stringify(parsed.tasks, null, 2));
-        setBenchBusy(null);
-        onNotify(`已导入 ${parsed.tasks.length} 条基准对照任务`, "success");
-      },
-      (err: unknown) => {
-        if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
-        setBenchFormError(errMsg(err, "读取基准任务 JSON 文件失败"));
-        setBenchBusy(null);
-      },
-    );
-  };
-
-  const handleRunBenchmark = () => {
-    if (!canWrite || benchBusy) return;
-    setBenchFormError("");
-    let rawTasks: unknown;
-    if (benchJsonMode) {
-      const parsed = parseBenchmarkTasksJson(benchJson);
-      if (!parsed.ok) {
-        setBenchFormError(parsed.error);
-        return;
-      }
-      rawTasks = parsed.tasks;
-    } else {
-      rawTasks = benchTasks.map((item) => sanitizeBenchmarkTask(item.spec));
-    }
-    const maxTokensVal = benchMaxTokens.trim()
-      ? Number(benchMaxTokens.trim())
-      : undefined;
-    const checked = RunBenchmarkInputSchema.safeParse({
-      name: optText(benchName),
-      datasetVersion: datasetVersion.trim(),
-      sutVersion: sutVersion.trim(),
-      evaluatorVersion: evaluatorVersion.trim(),
-      arms: benchArms,
-      executionMode: execMode,
-      maxTokens:
-        maxTokensVal !== undefined && Number.isFinite(maxTokensVal)
-          ? Math.trunc(maxTokensVal)
-          : undefined,
-      save: benchSave,
-      tasks: rawTasks,
-    });
-    if (!checked.success) {
-      setBenchFormError(
-        "基准配置或任务集格式有误，请确认版本号、对照组及每条任务的 id / title / query 均已填写。",
-      );
-      return;
-    }
-
-    const seq = ++benchRunSeqRef.current;
-    setBenchBusy("run");
-    void api.runBenchmark(config, kb.id, checked.data).then(
-      (created) => {
-        if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
-        setBenchBusy(null);
-        benchDetailSeqRef.current += 1;
-        setBenchParentRun(undefined);
-        setBenchDetailRun(created);
-        setBenchRunSaved(benchSave);
-        setBenchDetailError("");
-        setBenchDetailRestricted(null);
-        setBenchDetailLoading(false);
-        setLocalBenchTaskId(undefined);
-        setLocalBenchArm(undefined);
-        setBenchSubMode("history");
-        setBenchMobilePane("detail");
-        if (benchSave) {
-          setLocalBenchRunId(created.id);
-          setBenchPage(1);
-          onSyncRoute?.({
-            evalTab: "benchmark",
-            runId: created.id,
-            taskId: undefined,
-            arm: undefined,
-          });
-          fetchBenchHistory(1, true);
-        } else {
-          setLocalBenchRunId(undefined);
-        }
-        onNotify(
-          `交付基准对照完成：共 ${created.totalTasks} 个任务`,
-          "success",
-        );
-      },
-      (err: unknown) => {
-        if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
-        const msg = errMsg(err, "运行交付基准失败，请检查配置与任务集");
-        setBenchFormError(msg);
-        setBenchBusy(null);
-        onNotify(msg, "error");
-      },
-    );
   };
 
   const applySuiteRunResult = (
@@ -4870,7 +3590,6 @@ export function EvalsView({
       benchDetailSeqRef.current += 1;
       setBenchParentRun(undefined);
       setBenchDetailRun(runRes.benchmarkRun);
-      setBenchRunSaved(true);
       setBenchDetailError("");
       setBenchDetailRestricted(null);
       setBenchDetailLoading(false);
@@ -4885,7 +3604,6 @@ export function EvalsView({
       setLocalBenchArm(undefined);
       setBenchDetailError("");
       setBenchDetailRestricted(null);
-      setBenchRunSaved(true);
       setBenchPage(1);
       fetchBenchHistory(1, true);
     }
@@ -4905,7 +3623,6 @@ export function EvalsView({
 
     setActiveTab(targetTab);
     if (targetTab === "benchmark") {
-      setBenchSubMode("history");
       setBenchMobilePane("detail");
       onSyncRoute?.({
         evalTab: "benchmark",
@@ -4914,7 +3631,6 @@ export function EvalsView({
         arm: undefined,
       });
     } else {
-      setRoutingSubMode("history");
       setRoutingMobilePane("detail");
       onSyncRoute?.({
         evalTab: "routing",
@@ -5064,65 +3780,10 @@ export function EvalsView({
     );
   };
 
-  const handleDeleteEvalSuite = (suite: T.EvalSuiteSummary) => {
-    if (!canWrite || suiteActionBusy) return;
-    const seq = ++suiteActionSeqRef.current;
-    setQuickEvalError("");
-    setSuiteActionBusy(`delete:${suite.id}`);
-    void api.deleteEvalSuite(config, kb.id, suite.id).then(
-      () => {
-        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
-        setSuiteActionBusy(null);
-        const pageSize =
-          evalSuitesPagination?.pageSize ?? EVAL_SUITES_PAGE_SIZE;
-        const currentPage = evalSuitesPagination?.page ?? evalSuitesPage;
-        const nextTotal = Math.max(
-          0,
-          Math.max(evalSuitesTotal, evalSuites.length) - 1,
-        );
-        const remaining = evalSuites.filter((item) => item.id !== suite.id);
-        const maxPage = Math.max(1, Math.ceil(nextTotal / pageSize));
-        const targetPage =
-          remaining.length === 0 && currentPage > 1
-            ? Math.min(currentPage - 1, maxPage)
-            : Math.min(currentPage, maxPage);
-        if (targetPage !== currentPage) {
-          setEvalSuites([]);
-          setEvalSuitesTotal(nextTotal);
-          setEvalSuitesPage(targetPage);
-          setEvalSuitesPagination(null);
-          fetchEvalSuites(targetPage, false);
-        } else {
-          setEvalSuites(remaining);
-          setEvalSuitesTotal(nextTotal);
-          fetchEvalSuites(targetPage, true);
-        }
-        onNotify(`已删除评测集「${suite.name}」`, "success");
-      },
-      (err: unknown) => {
-        if (suiteActionSeqRef.current !== seq || !mountedRef.current) return;
-        setSuiteActionBusy(null);
-        if (err instanceof api.ApiClientError && err.status === 409) {
-          const detail = err.message.trim();
-          const msg = detail
-            ? `无法删除评测集「${suite.name}」：已绑定外部同步连接（${detail}）`
-            : `无法删除评测集「${suite.name}」：该评测集已绑定外部同步连接，请先解除绑定`;
-          setQuickEvalError(msg);
-          onNotify(msg, "error");
-          return;
-        }
-        const msg = errMsg(err, `删除评测集「${suite.name}」失败`);
-        setQuickEvalError(msg);
-        onNotify(msg, "error");
-      },
-    );
-  };
-
   const handleRerunBenchmark = (input: T.RerunBenchmarkInput) => {
     if (
       !canWrite ||
-      !benchRunSaved ||
-      benchBusy ||
+      benchRerunning ||
       !displayedBenchRun ||
       displayedBenchRun.id !== input.parentRunId ||
       (effectiveBenchRunId && input.parentRunId !== effectiveBenchRunId)
@@ -5130,15 +3791,14 @@ export function EvalsView({
       return;
     const seq = ++benchRunSeqRef.current;
     const previousRun = displayedBenchRun;
-    setBenchBusy("rerun");
+    setBenchRerunning(true);
     void api.rerunBenchmark(config, kb.id, input).then(
       (next) => {
         if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
-        setBenchBusy(null);
+        setBenchRerunning(false);
         benchDetailSeqRef.current += 1;
         setBenchParentRun(previousRun);
         setBenchDetailRun(next);
-        setBenchRunSaved(true);
         setBenchDetailError("");
         setBenchDetailRestricted(null);
         setBenchDetailLoading(false);
@@ -5161,7 +3821,7 @@ export function EvalsView({
       (err: unknown) => {
         if (benchRunSeqRef.current !== seq || !mountedRef.current) return;
         const msg = errMsg(err, "复跑受影响任务失败，请重试");
-        setBenchBusy(null);
+        setBenchRerunning(false);
         onNotify(msg, "error");
       },
     );
@@ -5177,21 +3837,6 @@ export function EvalsView({
       : benchHistLoaded
         ? benchTotal
         : undefined;
-
-  const routingSampleCases = useMemo(
-    () => buildRoutingSampleCases(catalog),
-    [catalog],
-  );
-  const scenarioSelectOptions = useMemo(
-    () => [
-      { value: "", label: "不应命中" },
-      ...catalog.map((c) => ({
-        value: c.path,
-        label: `${c.domain} / ${c.title}`,
-      })),
-    ],
-    [catalog],
-  );
 
   const routingInitialLoading =
     canWrite &&
@@ -5229,37 +3874,6 @@ export function EvalsView({
     evalSuites.length > 0 ? evalSuitesRangeStart + evalSuites.length - 1 : 0;
   const showEvalSuitesPagination =
     evalSuitesTotalPages > 1 || evalSuitesDisplayedPage > 1;
-
-  const routingCanSubmit =
-    !routingBusy &&
-    (routingJsonMode
-      ? Boolean(routingJsonText.trim())
-      : routingDrafts.length > 0 &&
-        routingDrafts.every(
-          (d) =>
-            Boolean(d.query.trim()) &&
-            (!(d.correct || d.baseline || d.assisted) ||
-              Boolean(d.reference.trim())),
-        ));
-
-  const benchCanSubmit =
-    canWrite &&
-    !benchBusy &&
-    Boolean(
-      datasetVersion.trim() &&
-      sutVersion.trim() &&
-      evaluatorVersion.trim() &&
-      benchArms.length,
-    ) &&
-    (benchJsonMode
-      ? Boolean(benchJson.trim())
-      : benchTasks.length > 0 &&
-        benchTasks.every(
-          (item) =>
-            Boolean(item.spec.id.trim()) &&
-            Boolean(item.spec.title.trim()) &&
-            Boolean(item.spec.query.trim()),
-        ));
 
   return (
     <PageShell>
@@ -5420,7 +4034,7 @@ export function EvalsView({
             ) : !evalSuites.length ? (
               <div className="px-3.5 py-2 text-xs text-[#5c626e]">
                 {canWrite
-                  ? "尚无已保存评测集；点击上方一键操作可按当前知识库版本自动生成并保存。"
+                  ? "尚无已保存评测集；点击上方一键操作可按当前知识库版本自动生成并保存，或通过 CLI / MCP（okfkb eval / kb_eval_*）管理自定义评测集。"
                   : "当前知识库尚无已保存评测集。"}
               </div>
             ) : (
@@ -5456,8 +4070,6 @@ export function EvalsView({
                         (displayedBenchRun?.suiteId ??
                           displayedSuiteBackedSummary?.suiteId) === suite.id);
                     const runningThis = suiteActionBusy === `run:${suite.id}`;
-                    const deletingThis =
-                      suiteActionBusy === `delete:${suite.id}`;
                     return (
                       <div
                         key={suite.id}
@@ -5528,6 +4140,7 @@ export function EvalsView({
                               disabled={Boolean(suiteActionBusy)}
                               className="h-6 border-[#e5e7eb] bg-white px-2 text-[11.5px] text-[#0d0f14] hover:border-[#5e6ad2]/50 hover:text-[#5e6ad2]"
                               aria-label={`运行评测集 ${suite.name}`}
+                              data-agent-confirm={`运行已保存评测集「${suite.name}」`}
                               onClick={() => handleRunEvalSuite(suite)}
                             >
                               {runningThis ? (
@@ -5540,27 +4153,6 @@ export function EvalsView({
                                 <I.Play size={11} aria-hidden />
                               )}
                               <span>{runningThis ? "运行中…" : "运行"}</span>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              disabled={Boolean(suiteActionBusy)}
-                              className="h-6 px-2 text-[11.5px] text-[#5c626e] hover:bg-[#fef3f2] hover:text-[#b42318]"
-                              aria-label={`删除评测集 ${suite.name}`}
-                              data-agent-confirm={`删除评测集「${suite.name}」`}
-                              onClick={() => handleDeleteEvalSuite(suite)}
-                            >
-                              {deletingThis ? (
-                                <I.Loader2
-                                  size={11}
-                                  className="animate-spin"
-                                  aria-hidden
-                                />
-                              ) : (
-                                <I.Trash2 size={11} aria-hidden />
-                              )}
-                              <span>{deletingThis ? "删除中…" : "删除"}</span>
                             </Button>
                           </div>
                         )}
@@ -5667,970 +4259,354 @@ export function EvalsView({
               )}
             </TabsTab>
           </TabsList>
+          {canWrite ? (
+            <span className="hidden items-center gap-1.5 text-[11.5px] text-[#5C626E] lg:inline-flex">
+              <I.Terminal size={12} aria-hidden />
+              <span>
+                自定义评测集维护请使用{" "}
+                <code className="font-mono text-[11px] text-[#474B54]">
+                  okfkb eval
+                </code>{" "}
+                /{" "}
+                <code className="font-mono text-[11px] text-[#474B54]">
+                  kb_eval_*
+                </code>
+              </span>
+            </span>
+          ) : (
+            <span className="hidden items-center gap-1.5 text-xs text-[#5C626E] sm:inline-flex">
+              <I.Lock size={12} aria-hidden />
+              <span>
+                {activeTab === "routing"
+                  ? "只读模式：查看路由评测历史需要编辑权限"
+                  : "只读模式：可查阅非套件基准完整轨迹及套件评测汇总"}
+              </span>
+            </span>
+          )}
         </div>
 
         <TabsPanel
           value="routing"
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <Tabs
-            value={routingSubMode}
-            onValueChange={(val) => {
-              if (val !== "history" && val !== "run") return;
-              setRoutingSubMode(val);
-              setRoutingFormError("");
-              if (val === "run") {
-                onSyncRoute?.({ evalTab: "routing", runId: undefined });
-              } else {
-                onSyncRoute?.({
-                  evalTab: "routing",
-                  runId: effectiveRoutingRunId,
-                });
-              }
-            }}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
-          >
-            <div className="flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#ECEEF2] bg-[#FAFBFD] px-6 py-1.5 max-[860px]:px-4">
-              <TabsList variant="pill" aria-label="四层路由评测模式">
-                <TabsTab variant="pill" value="history">
-                  <I.History size={13} aria-hidden />
-                  <span>历史记录</span>
-                </TabsTab>
-                <TabsTab variant="pill" value="run">
-                  <I.Play size={13} aria-hidden />
-                  <span>运行评测</span>
-                </TabsTab>
-              </TabsList>
-              {!canWrite && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-[#5C626E]">
-                  <I.Lock size={12} aria-hidden />
-                  <span>
-                    只读模式：可运行临时路由评测，查看与保存历史需要编辑权限
-                  </span>
-                </span>
-              )}
-            </div>
-
-            <TabsPanel
-              value="history"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          {!canWrite ? (
+            <PageState
+              icon={<I.Lock size={20} />}
+              title="查看路由评测历史需要编辑权限"
+              description="当前账号为只读权限（需要 page:write 才能读取四层路由评测历史或发起一键评测）。您可以切换到「交付基准对照」只读查阅基准运行详情。"
             >
-              {!canWrite ? (
-                <PageState
-                  icon={<I.Lock size={20} />}
-                  title="查看路由评测历史需要编辑权限"
-                  description="当前账号为只读权限（需要 page:write 才能读取或保存四层路由评测历史）。您可以直接运行临时四层路由评测，或切换到「交付基准对照」只读查阅基准运行详情。"
-                >
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => handleTopTabChange("benchmark")}
+              >
+                <I.FlaskConical size={14} aria-hidden />
+                <span>查看交付基准对照</span>
+              </Button>
+            </PageState>
+          ) : routingInitialLoading ? (
+            <PageLoading variant="split" label="正在加载路由评测历史" />
+          ) : routingHistError &&
+            !routingItems.length &&
+            !displayedRoutingRun ? (
+            <PageState
+              title="未能加载四层路由评测历史"
+              description={routingHistError}
+              retry={() => setRoutingHistAttempt((n) => n + 1)}
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <aside
+                aria-label="四层路由评测历史列表"
+                className={cn(
+                  "flex min-h-0 w-[280px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 xl:w-[300px]",
+                  routingMobilePane === "detail" &&
+                    (displayedRoutingRun ||
+                      routingDetailError ||
+                      routingDetailPending) &&
+                    "max-md:hidden",
+                )}
+              >
+                <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#ECEEF2] px-3.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[#474B54]">
+                      历史记录
+                    </span>
+                    <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F2F4F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5C626E]">
+                      {routingTotal}
+                    </span>
+                  </div>
                   <Button
                     type="button"
-                    size="sm"
-                    onClick={() => setRoutingSubMode("run")}
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="刷新路由评测历史"
+                    disabled={routingHistLoading || routingHistRefreshing}
+                    onClick={() => fetchRoutingHistory(routingPage, true)}
                   >
-                    <I.Play size={14} aria-hidden />
-                    <span>前往运行临时评测</span>
+                    <I.RefreshCw
+                      size={13}
+                      className={cn(
+                        (routingHistLoading || routingHistRefreshing) &&
+                          "animate-spin",
+                      )}
+                      aria-hidden
+                    />
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleTopTabChange("benchmark")}
-                  >
-                    <I.FlaskConical size={14} aria-hidden />
-                    <span>查看交付基准对照</span>
-                  </Button>
-                </PageState>
-              ) : routingInitialLoading ? (
-                <PageLoading variant="split" label="正在加载路由评测历史" />
-              ) : routingHistError &&
-                !routingItems.length &&
-                !displayedRoutingRun ? (
-                <PageState
-                  title="未能加载四层路由评测历史"
-                  description={routingHistError}
-                  retry={() => setRoutingHistAttempt((n) => n + 1)}
-                />
-              ) : (
-                <div className="flex min-h-0 flex-1 overflow-hidden">
-                  <aside
-                    aria-label="四层路由评测历史列表"
-                    className={cn(
-                      "flex min-h-0 w-[280px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 xl:w-[300px]",
-                      routingMobilePane === "detail" &&
-                        (displayedRoutingRun ||
-                          routingDetailError ||
-                          routingDetailPending) &&
-                        "max-md:hidden",
-                    )}
-                  >
-                    <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#ECEEF2] px-3.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-[#474B54]">
-                          历史记录
-                        </span>
-                        <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F2F4F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5C626E]">
-                          {routingTotal}
-                        </span>
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+                  {!routingItems.length ? (
+                    <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
+                      <div className="flex size-10 items-center justify-center rounded-[10px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]">
+                        <I.Compass size={18} aria-hidden />
                       </div>
+                      <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
+                        尚无已保存的路由评测
+                      </p>
+                      <p className="m-0 text-xs leading-5 text-[#5C626E]">
+                        运行一键路由冒烟评测、选择已保存评测集，或通过 CLI / MCP
+                        沉淀版本回归记录。
+                      </p>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={Boolean(suiteActionBusy)}
+                        data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
+                        onClick={() => handleQuickGenerate("routing")}
+                      >
+                        <I.Zap size={12} aria-hidden />
+                        <span>一键运行路由冒烟评测</span>
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      {routingItems.map((item) => {
+                        const id = item.id ?? item.createdAt;
+                        const isSelected =
+                          Boolean(item.id) && effectiveRoutingRunId === item.id;
+                        return (
+                          <Button
+                            key={id}
+                            type="button"
+                            variant="ghost"
+                            disabled={!item.id}
+                            aria-current={isSelected ? "true" : undefined}
+                            onClick={() => {
+                              if (item.id) selectRoutingRun(item.id);
+                            }}
+                            className={cn(
+                              "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-[6px] border px-3 py-2.5 text-left font-normal active:scale-100 motion-reduce:transition-none",
+                              isSelected
+                                ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]"
+                                : "border-transparent bg-transparent text-[#0F0F10] hover:border-[#ECEEF2] hover:bg-white",
+                            )}
+                          >
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <span
+                                className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0F0F10]"
+                                title={item.name}
+                              >
+                                {item.name}
+                              </span>
+                              <Badge
+                                variant={
+                                  item.scores.passed === item.scores.total
+                                    ? "success"
+                                    : "warning"
+                                }
+                                className="tabular-nums"
+                              >
+                                {item.scores.passed}/{item.scores.total}
+                              </Badge>
+                            </div>
+                            <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-[#5C626E]">
+                              <span>F1 {pct(item.scores.f1)}</span>
+                              {(item.scores.abstentionTotal ?? 0) > 0 && (
+                                <span>
+                                  拒答 {item.scores.abstentionPassed ?? 0}/
+                                  {item.scores.abstentionTotal}
+                                </span>
+                              )}
+                              <span>
+                                {formatTokenCount(item.scores.tokens)} tok
+                              </span>
+                              <time
+                                dateTime={item.createdAt}
+                                title={new Date(item.createdAt).toLocaleString(
+                                  "zh-CN",
+                                )}
+                                className="ml-auto text-[#666B76]"
+                              >
+                                {formatRelativeTime(item.createdAt)}
+                              </time>
+                            </div>
+                            <div className="truncate text-[11px] text-[#666B76]">
+                              {item.actor} · 版本 {item.revision.slice(0, 8)}
+                            </div>
+                            {(item.suiteId || item.evaluatedRevisionSha) && (
+                              <div className="flex w-full flex-wrap items-center gap-1">
+                                <RunSuiteRevisionBadges
+                                  suiteId={item.suiteId}
+                                  evaluatedRevisionSha={
+                                    item.evaluatedRevisionSha
+                                  }
+                                  suiteName={
+                                    item.suiteId
+                                      ? suiteNameById.get(item.suiteId)
+                                      : undefined
+                                  }
+                                  compact
+                                />
+                              </div>
+                            )}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {routingHistory && routingHistory.pagination.totalPages > 1 && (
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#ECEEF2] px-3 py-2 text-xs tabular-nums text-[#5C626E]">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={
+                        routingHistLoading || !routingHistory.pagination.hasPrev
+                      }
+                      onClick={() => {
+                        const nextPage = Math.max(1, routingPage - 1);
+                        setRoutingPage(nextPage);
+                        fetchRoutingHistory(nextPage, false);
+                      }}
+                    >
+                      上一页
+                    </Button>
+                    <span>
+                      {routingHistory.pagination.page} /{" "}
+                      {routingHistory.pagination.totalPages}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={
+                        routingHistLoading || !routingHistory.pagination.hasNext
+                      }
+                      onClick={() => {
+                        const nextPage = routingPage + 1;
+                        setRoutingPage(nextPage);
+                        fetchRoutingHistory(nextPage, false);
+                      }}
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                )}
+              </aside>
+
+              <section
+                aria-label="四层路由评测详情面板"
+                className={cn(
+                  "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-white",
+                  routingMobilePane === "list" &&
+                    routingItems.length > 0 &&
+                    "max-md:hidden",
+                )}
+              >
+                {routingDetailError ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-sm"
-                        aria-label="刷新路由评测历史"
-                        disabled={routingHistLoading || routingHistRefreshing}
-                        onClick={() => fetchRoutingHistory(routingPage, true)}
+                        size="xs"
+                        onClick={() => setRoutingMobilePane("list")}
                       >
-                        <I.RefreshCw
-                          size={13}
-                          className={cn(
-                            (routingHistLoading || routingHistRefreshing) &&
-                              "animate-spin",
-                          )}
-                          aria-hidden
-                        />
+                        <I.ArrowLeft size={13} aria-hidden />
+                        <span>返回历史列表</span>
                       </Button>
                     </div>
-
-                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-                      {!routingItems.length ? (
-                        <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-                          <div className="flex size-10 items-center justify-center rounded-[10px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]">
-                            <I.Compass size={18} aria-hidden />
-                          </div>
-                          <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
-                            尚无已保存的路由评测
-                          </p>
-                          <p className="m-0 text-xs leading-5 text-[#5C626E]">
-                            切换到「运行评测」并勾选保存记录，即可按版本持续回归四层路由精度。
-                          </p>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            onClick={() => setRoutingSubMode("run")}
-                          >
-                            前往运行评测
-                          </Button>
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-1">
-                          {routingItems.map((item) => {
-                            const id = item.id ?? item.createdAt;
-                            const isSelected =
-                              Boolean(item.id) &&
-                              effectiveRoutingRunId === item.id;
-                            return (
-                              <Button
-                                key={id}
-                                type="button"
-                                variant="ghost"
-                                disabled={!item.id}
-                                aria-current={isSelected ? "true" : undefined}
-                                onClick={() => {
-                                  if (item.id) selectRoutingRun(item.id);
-                                }}
-                                className={cn(
-                                  "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-[6px] border px-3 py-2.5 text-left font-normal active:scale-100 motion-reduce:transition-none",
-                                  isSelected
-                                    ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]"
-                                    : "border-transparent bg-transparent text-[#0F0F10] hover:border-[#ECEEF2] hover:bg-white",
-                                )}
-                              >
-                                <div className="flex w-full items-center justify-between gap-2">
-                                  <span
-                                    className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0F0F10]"
-                                    title={item.name}
-                                  >
-                                    {item.name}
-                                  </span>
-                                  <Badge
-                                    variant={
-                                      item.scores.passed === item.scores.total
-                                        ? "success"
-                                        : "warning"
-                                    }
-                                    className="tabular-nums"
-                                  >
-                                    {item.scores.passed}/{item.scores.total}
-                                  </Badge>
-                                </div>
-                                <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-[#5C626E]">
-                                  <span>F1 {pct(item.scores.f1)}</span>
-                                  {(item.scores.abstentionTotal ?? 0) > 0 && (
-                                    <span>
-                                      拒答 {item.scores.abstentionPassed ?? 0}/
-                                      {item.scores.abstentionTotal}
-                                    </span>
-                                  )}
-                                  <span>
-                                    {formatTokenCount(item.scores.tokens)} tok
-                                  </span>
-                                  <time
-                                    dateTime={item.createdAt}
-                                    title={new Date(
-                                      item.createdAt,
-                                    ).toLocaleString("zh-CN")}
-                                    className="ml-auto text-[#666B76]"
-                                  >
-                                    {formatRelativeTime(item.createdAt)}
-                                  </time>
-                                </div>
-                                <div className="truncate text-[11px] text-[#666B76]">
-                                  {item.actor} · 版本{" "}
-                                  {item.revision.slice(0, 8)}
-                                </div>
-                                {(item.suiteId ||
-                                  item.evaluatedRevisionSha) && (
-                                  <div className="flex w-full flex-wrap items-center gap-1">
-                                    <RunSuiteRevisionBadges
-                                      suiteId={item.suiteId}
-                                      evaluatedRevisionSha={
-                                        item.evaluatedRevisionSha
-                                      }
-                                      suiteName={
-                                        item.suiteId
-                                          ? suiteNameById.get(item.suiteId)
-                                          : undefined
-                                      }
-                                      compact
-                                    />
-                                  </div>
-                                )}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {routingHistory &&
-                      routingHistory.pagination.totalPages > 1 && (
-                        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#ECEEF2] px-3 py-2 text-xs tabular-nums text-[#5C626E]">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={
-                              routingHistLoading ||
-                              !routingHistory.pagination.hasPrev
-                            }
-                            onClick={() => {
-                              const nextPage = Math.max(1, routingPage - 1);
-                              setRoutingPage(nextPage);
-                              fetchRoutingHistory(nextPage, false);
-                            }}
-                          >
-                            上一页
-                          </Button>
-                          <span>
-                            {routingHistory.pagination.page} /{" "}
-                            {routingHistory.pagination.totalPages}
-                          </span>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={
-                              routingHistLoading ||
-                              !routingHistory.pagination.hasNext
-                            }
-                            onClick={() => {
-                              const nextPage = routingPage + 1;
-                              setRoutingPage(nextPage);
-                              fetchRoutingHistory(nextPage, false);
-                            }}
-                          >
-                            下一页
-                          </Button>
-                        </div>
-                      )}
-                  </aside>
-
-                  <section
-                    aria-label="四层路由评测详情面板"
-                    className={cn(
-                      "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-white",
-                      routingMobilePane === "list" &&
-                        routingItems.length > 0 &&
-                        "max-md:hidden",
-                    )}
+                    <PageState
+                      icon={<I.AlertTriangle size={20} />}
+                      title="无法打开该路由评测记录"
+                      description={
+                        effectiveRoutingRunId
+                          ? `${routingDetailError}（记录标识：${middleTruncate(effectiveRoutingRunId, 32)}）`
+                          : routingDetailError
+                      }
+                      retry={() => setRoutingDetailRetryNonce((n) => n + 1)}
+                    >
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() =>
+                          selectRoutingRun(routingItems[0]?.id, true)
+                        }
+                      >
+                        {routingItems.length > 0
+                          ? "查看最新评测"
+                          : "返回历史列表"}
+                      </Button>
+                    </PageState>
+                  </div>
+                ) : routingDetailPending ? (
+                  <PageLoading variant="list" label="正在加载路由评测详情" />
+                ) : !displayedRoutingRun ? (
+                  <PageState
+                    icon={<I.Compass size={20} />}
+                    title="尚未产生四层路由评测"
+                    description="使用上方一键路由冒烟评测或已保存评测集，验证业务域、场景、仓库与核心链路四层路由精度与必需事实命中率。"
                   >
-                    {routingDetailError ? (
-                      <div className="flex min-h-0 flex-1 flex-col">
-                        <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => setRoutingMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            <span>返回历史列表</span>
-                          </Button>
-                        </div>
-                        <PageState
-                          icon={<I.AlertTriangle size={20} />}
-                          title="无法打开该路由评测记录"
-                          description={
-                            effectiveRoutingRunId
-                              ? `${routingDetailError}（记录标识：${middleTruncate(effectiveRoutingRunId, 32)}）`
-                              : routingDetailError
-                          }
-                          retry={() => setRoutingDetailRetryNonce((n) => n + 1)}
-                        >
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() =>
-                              selectRoutingRun(routingItems[0]?.id, true)
-                            }
-                          >
-                            {routingItems.length > 0
-                              ? "查看最新评测"
-                              : "返回历史列表"}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setRoutingSubMode("run")}
-                          >
-                            新建路由评测
-                          </Button>
-                        </PageState>
-                      </div>
-                    ) : routingDetailPending ? (
-                      <PageLoading
-                        variant="list"
-                        label="正在加载路由评测详情"
-                      />
-                    ) : !displayedRoutingRun ? (
-                      <PageState
-                        icon={<I.Compass size={20} />}
-                        title="尚未产生四层路由评测"
-                        description="使用真实业务问题检验业务域、场景、仓库与核心链路四层路由精度与必需事实命中率。"
-                      >
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => setRoutingSubMode("run")}
-                        >
-                          <I.Play size={14} aria-hidden />
-                          <span>新建路由评测</span>
-                        </Button>
-                      </PageState>
-                    ) : (
-                      <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
-                        <div className="flex items-center md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="-ml-2"
-                            onClick={() => setRoutingMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            <span>返回历史列表</span>
-                          </Button>
-                        </div>
-                        <RoutingRunDetail
-                          key={
-                            displayedRoutingRun.id ??
-                            displayedRoutingRun.createdAt
-                          }
-                          run={displayedRoutingRun}
-                          previous={previousRoutingRun}
-                          canWrite={canWrite}
-                          replaying={routingBusy === "replay"}
-                          catalogByPath={catalogByPath}
-                          suiteNameById={suiteNameById}
-                          onReplay={handleReplayRoutingEval}
-                          onOpenScenario={openScenarioLink}
-                          onOpenWiki={openWikiLink}
-                        />
-                      </div>
-                    )}
-                  </section>
-                </div>
-              )}
-            </TabsPanel>
-
-            <TabsPanel
-              value="run"
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
-            >
-              <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-6 px-6 py-6 max-[860px]:px-4">
-                <form
-                  aria-label="运行四层路由评测"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleRunRoutingEval();
-                  }}
-                  className="flex flex-col gap-4"
-                >
-                  <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] p-3">
-                    <span className="text-[13px] font-semibold text-[#0F0F10]">
-                      评测用例集
-                    </span>
-                    <div className="inline-flex rounded-[7px] border border-[#E4E6EB] bg-white p-0.5">
-                      <Button
-                        type="button"
-                        variant={!routingJsonMode ? "secondary" : "ghost"}
-                        size="xs"
-                        disabled={Boolean(routingBusy)}
-                        onClick={() => handleToggleRoutingJson(false)}
-                      >
-                        结构化编辑 ({routingDrafts.length})
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={routingJsonMode ? "secondary" : "ghost"}
-                        size="xs"
-                        disabled={Boolean(routingBusy)}
-                        onClick={() => handleToggleRoutingJson(true)}
-                      >
-                        JSON 编辑
-                      </Button>
-                    </div>
-
-                    <input
-                      ref={routingFileRef}
-                      type="file"
-                      aria-label="导入路由评测任务集 JSON"
-                      className="hidden"
-                      disabled={Boolean(routingBusy)}
-                      accept=".json,application/json"
-                      onChange={(e) => {
-                        const chosen = e.target.files?.[0];
-                        if (chosen) handleImportRoutingFile(chosen);
-                        e.target.value = "";
-                      }}
-                    />
                     <Button
                       type="button"
-                      variant="outline"
-                      size="xs"
-                      className="ml-auto"
-                      disabled={Boolean(routingBusy)}
-                      onClick={() => routingFileRef.current?.click()}
-                    >
-                      <I.FileUp size={13} aria-hidden />
-                      <span>导入任务集</span>
-                    </Button>
-                    <JsonDownloadButton
-                      data={routingSampleCases}
-                      filename="routing-eval-sample"
-                      label="下载样例"
-                    />
-                  </div>
-
-                  {routingJsonMode ? (
-                    <div className="flex flex-col gap-1.5">
-                      <Textarea
-                        aria-label="路由评测用例 JSON"
-                        rows={12}
-                        className="font-mono text-xs leading-5"
-                        disabled={Boolean(routingBusy)}
-                        value={routingJsonText}
-                        onValueChange={setRoutingJsonText}
-                        placeholder='[{"query":"退款回调如何幂等处理？","expected":["scenarios/refund.md"],"expectedDomains":["domains/refund.md"]}]'
-                      />
-                      <p className="m-0 text-xs text-[#5C626E]">
-                        提交 ScenarioCases JSON 数组；支持 query / expected /
-                        expectedDomains / expectedRepos / expectedChains /
-                        requiredPages / requiredFacts / strictLevels /
-                        observation。
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-3">
-                      {routingDrafts.map((draft, idx) => {
-                        const primaryPath = draft.expected[0] ?? "";
-                        const primaryScenario = primaryPath
-                          ? catalogByPath.get(primaryPath)
-                          : undefined;
-                        const levelGtCount = [
-                          draft.expectedDomains !== undefined,
-                          draft.expectedRepos !== undefined,
-                          draft.expectedChains !== undefined,
-                          Boolean(draft.repository?.trim()),
-                          Boolean(draft.activeFiles?.length),
-                        ].filter(Boolean).length;
-                        const hasMeasured = Boolean(
-                          draft.correct || draft.baseline || draft.assisted,
-                        );
-                        const updateDraft = (
-                          patch: Partial<RoutingCaseDraft>,
-                        ) =>
-                          setRoutingDrafts((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, ...patch } : item,
-                            ),
-                          );
-                        const sampleRepos = (
-                          primaryScenario?.repoBaselines ?? []
-                        )
-                          .map((b) => b.repository.trim())
-                          .filter(Boolean);
-                        const sampleChains = (
-                          primaryScenario?.chains ?? []
-                        ).map((c) => c.id);
-
-                        return (
-                          <div
-                            key={draft.uid}
-                            className="flex flex-col gap-3 rounded-[10px] border border-[#E4E6EB] bg-white p-4"
-                          >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Badge
-                                variant="secondary"
-                                className="tabular-nums"
-                              >
-                                用例 {idx + 1}
-                              </Badge>
-                              {primaryScenario && (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="xs"
-                                  disabled={Boolean(routingBusy)}
-                                  onClick={() =>
-                                    updateDraft({
-                                      query: draft.query.trim()
-                                        ? draft.query
-                                        : (primaryScenario.aliases[0] ??
-                                          primaryScenario.title),
-                                      expectedDomains: [
-                                        primaryScenario.domainPath,
-                                      ],
-                                      expectedRepos: sampleRepos.length
-                                        ? sampleRepos
-                                        : undefined,
-                                      expectedChains: sampleChains.length
-                                        ? sampleChains
-                                        : undefined,
-                                    })
-                                  }
-                                >
-                                  从预期场景填充四层真值
-                                </Button>
-                              )}
-                              <label
-                                className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-[#474B54]"
-                                title="开启后，业务域、仓库或核心链路任意一层未匹配即判定该用例未通过"
-                              >
-                                <Checkbox
-                                  aria-label={`用例 ${idx + 1} 严格 4 层匹配`}
-                                  checked={Boolean(draft.strictLevels)}
-                                  disabled={Boolean(routingBusy)}
-                                  onCheckedChange={(v) =>
-                                    updateDraft({
-                                      strictLevels: v ? true : undefined,
-                                    })
-                                  }
-                                />
-                                <span>严格 4 层匹配</span>
-                              </label>
-                              {routingDrafts.length > 1 && (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="xs"
-                                  className="ml-auto text-[#5C626E] hover:text-[#B42318]"
-                                  disabled={Boolean(routingBusy)}
-                                  aria-label={`删除用例 ${idx + 1}`}
-                                  onClick={() =>
-                                    setRoutingDrafts((prev) =>
-                                      prev.filter((_, i) => i !== idx),
-                                    )
-                                  }
-                                >
-                                  <I.Trash2 size={13} aria-hidden />
-                                  <span>删除</span>
-                                </Button>
-                              )}
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-3 md:grid-cols-[1.5fr_1fr]">
-                              <label className={FIELD_CLS}>
-                                业务任务
-                                <Input
-                                  aria-label={`用例 ${idx + 1} 业务任务`}
-                                  disabled={Boolean(routingBusy)}
-                                  placeholder="输入用户或 Agent 实际提出的问题"
-                                  value={draft.query}
-                                  onValueChange={(v) =>
-                                    updateDraft({ query: v })
-                                  }
-                                />
-                              </label>
-                              <div className={FIELD_CLS}>
-                                <span>预期场景</span>
-                                <Select<string>
-                                  items={scenarioSelectOptions}
-                                  value={primaryPath}
-                                  disabled={Boolean(routingBusy)}
-                                  onValueChange={(v) => {
-                                    if (v !== null)
-                                      updateDraft({
-                                        expected: v ? [v] : [],
-                                      });
-                                  }}
-                                >
-                                  <SelectTrigger
-                                    aria-label={`用例 ${idx + 1} 预期场景`}
-                                    className="h-8 w-full bg-white text-xs"
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {scenarioSelectOptions.map((o) => (
-                                      <SelectItem key={o.value} value={o.value}>
-                                        {o.label}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                              </div>
-                            </div>
-
-                            {primaryPath && (
-                              <div className="flex flex-wrap items-center gap-3">
-                                <div className="min-w-0 flex-1 basis-56">
-                                  <CsvInput
-                                    ariaLabel={`用例 ${idx + 1} 必需事实`}
-                                    disabled={Boolean(routingBusy)}
-                                    placeholder="必需事实（选填，逗号分隔）"
-                                    value={draft.requiredFacts}
-                                    onChange={(next) =>
-                                      updateDraft({ requiredFacts: next })
-                                    }
-                                  />
-                                </div>
-                                <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-[#474B54]">
-                                  <Checkbox
-                                    aria-label={`用例 ${idx + 1} 核对全部关联文档`}
-                                    checked={draft.requireSteps}
-                                    disabled={Boolean(routingBusy)}
-                                    onCheckedChange={(v) =>
-                                      updateDraft({ requireSteps: Boolean(v) })
-                                    }
-                                  />
-                                  <span>核对全部关联文档</span>
-                                </label>
-                              </div>
-                            )}
-
-                            <Collapsible>
-                              <CollapsibleTrigger>
-                                <I.Layers size={12} aria-hidden />
-                                <span>
-                                  四层路由真值（业务域 / 仓库 / 核心链路
-                                  {levelGtCount
-                                    ? ` · 已填 ${levelGtCount} 项`
-                                    : "，选填"}
-                                  ）
-                                </span>
-                              </CollapsibleTrigger>
-                              <CollapsiblePanel>
-                                <div className="grid grid-cols-1 gap-2.5 py-1 md:grid-cols-3">
-                                  {ROUTING_LEVEL_FIELDS.map(
-                                    ([key, label, placeholder]) => {
-                                      const value = draft[key];
-                                      const isExplicitEmpty =
-                                        value !== undefined &&
-                                        value.length === 0;
-                                      return (
-                                        <div key={key} className={FIELD_CLS}>
-                                          <div className="flex min-h-[20px] flex-wrap items-center justify-between gap-1.5">
-                                            <span>{label}</span>
-                                            {isExplicitEmpty ? (
-                                              <span className="inline-flex items-center gap-1">
-                                                <Badge
-                                                  variant="accent"
-                                                  className="px-1.5 py-0 font-mono text-[10.5px] leading-[18px]"
-                                                >
-                                                  显式空集 []
-                                                </Badge>
-                                                <button
-                                                  type="button"
-                                                  disabled={Boolean(
-                                                    routingBusy,
-                                                  )}
-                                                  aria-label={`清除用例 ${idx + 1} ${label}为不限制`}
-                                                  title="清除为不限制（省略该字段）"
-                                                  className="cursor-pointer rounded-[4px] px-1 py-0 text-[11px] leading-[18px] font-normal text-[#5C626E] transition-colors hover:bg-[#F2F4F7] hover:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50"
-                                                  onClick={() =>
-                                                    updateDraft({
-                                                      [key]: undefined,
-                                                    })
-                                                  }
-                                                >
-                                                  不限制
-                                                </button>
-                                              </span>
-                                            ) : value === undefined ? (
-                                              <button
-                                                type="button"
-                                                disabled={Boolean(routingBusy)}
-                                                aria-label={`将用例 ${idx + 1} ${label}设为显式空集`}
-                                                title="显式要求该层级返回空集 []"
-                                                className="cursor-pointer rounded-[4px] px-1 py-0 text-[11px] leading-[18px] font-normal text-[#5C626E] transition-colors hover:bg-[#F2F4F7] hover:text-[#0F0F10] disabled:pointer-events-none disabled:opacity-50"
-                                                onClick={() =>
-                                                  updateDraft({ [key]: [] })
-                                                }
-                                              >
-                                                设为空集 []
-                                              </button>
-                                            ) : null}
-                                          </div>
-                                          <CsvInput
-                                            ariaLabel={`用例 ${idx + 1} ${label}`}
-                                            disabled={Boolean(routingBusy)}
-                                            placeholder={
-                                              isExplicitEmpty
-                                                ? "显式空集 []（要求无命中）"
-                                                : placeholder
-                                            }
-                                            preserveEmpty
-                                            value={value}
-                                            onChange={(next) =>
-                                              updateDraft({ [key]: next })
-                                            }
-                                          />
-                                        </div>
-                                      );
-                                    },
-                                  )}
-                                  <label className={FIELD_CLS}>
-                                    上下文仓库（选填）
-                                    <Input
-                                      aria-label={`用例 ${idx + 1} 上下文仓库`}
-                                      disabled={Boolean(routingBusy)}
-                                      placeholder="如 org/payments"
-                                      value={draft.repository ?? ""}
-                                      onValueChange={(v) =>
-                                        updateDraft({
-                                          repository: v || undefined,
-                                        })
-                                      }
-                                    />
-                                  </label>
-                                  <label className={FIELD_CLS}>
-                                    活跃文件（选填）
-                                    <CsvInput
-                                      ariaLabel={`用例 ${idx + 1} 活跃文件`}
-                                      disabled={Boolean(routingBusy)}
-                                      placeholder="如 src/refund/callback.ts"
-                                      value={draft.activeFiles}
-                                      onChange={(next) =>
-                                        updateDraft({ activeFiles: next })
-                                      }
-                                    />
-                                  </label>
-                                  <label className={FIELD_CLS}>
-                                    必需页面（选填）
-                                    <CsvInput
-                                      ariaLabel={`用例 ${idx + 1} 必需页面`}
-                                      disabled={Boolean(routingBusy)}
-                                      placeholder="如 specs/refund-api.md"
-                                      value={draft.requiredPages}
-                                      onChange={(next) =>
-                                        updateDraft({ requiredPages: next })
-                                      }
-                                    />
-                                  </label>
-                                </div>
-                              </CollapsiblePanel>
-                            </Collapsible>
-
-                            <Collapsible>
-                              <CollapsibleTrigger>
-                                <I.ClipboardCheck size={12} aria-hidden />
-                                <span>
-                                  补充人工判定与任务对照
-                                  {hasMeasured ? " · 已填写" : "（选填）"}
-                                </span>
-                              </CollapsibleTrigger>
-                              <CollapsiblePanel>
-                                <div className="flex flex-col gap-2.5 py-1">
-                                  <p className="m-0 text-xs text-[#5C626E]">
-                                    填写同一任务在相同模型、代码版本和验收条件下的结果；未测试的项目保持「未记录」。
-                                  </p>
-                                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                                    {(
-                                      [
-                                        [
-                                          "correct",
-                                          "回答是否正确",
-                                          REVIEW_OPTIONS_CORRECT,
-                                        ],
-                                        [
-                                          "baseline",
-                                          "无知识库",
-                                          REVIEW_OPTIONS_TASK,
-                                        ],
-                                        [
-                                          "assisted",
-                                          "接入知识库",
-                                          REVIEW_OPTIONS_TASK,
-                                        ],
-                                      ] as const
-                                    ).map(([key, label, opts]) => (
-                                      <div key={key} className={FIELD_CLS}>
-                                        <span>{label}</span>
-                                        <Select<TriBool>
-                                          items={[...opts]}
-                                          value={draft[key]}
-                                          disabled={Boolean(routingBusy)}
-                                          onValueChange={(v) => {
-                                            if (v !== null)
-                                              updateDraft({ [key]: v });
-                                          }}
-                                        >
-                                          <SelectTrigger
-                                            aria-label={`用例 ${idx + 1} ${label}`}
-                                            className="h-8 w-full bg-white text-xs"
-                                          >
-                                            <SelectValue />
-                                          </SelectTrigger>
-                                          <SelectContent>
-                                            {opts.map((o) => (
-                                              <SelectItem
-                                                key={o.value}
-                                                value={o.value}
-                                              >
-                                                {o.label}
-                                              </SelectItem>
-                                            ))}
-                                          </SelectContent>
-                                        </Select>
-                                      </div>
-                                    ))}
-                                  </div>
-                                  {hasMeasured && (
-                                    <label className={FIELD_CLS}>
-                                      验收依据
-                                      <Input
-                                        aria-label={`用例 ${idx + 1} 验收依据`}
-                                        disabled={Boolean(routingBusy)}
-                                        placeholder="填写评审结论或记录编号"
-                                        value={draft.reference}
-                                        onValueChange={(v) =>
-                                          updateDraft({ reference: v })
-                                        }
-                                      />
-                                    </label>
-                                  )}
-                                </div>
-                              </CollapsiblePanel>
-                            </Collapsible>
-                          </div>
-                        );
-                      })}
-
-                      <div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          disabled={Boolean(routingBusy)}
-                          onClick={() =>
-                            setRoutingDrafts((prev) => [
-                              ...prev,
-                              createEmptyRoutingDraft(),
-                            ])
-                          }
-                        >
-                          <I.Plus size={13} aria-hidden />
-                          <span>添加用例</span>
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-
-                  {routingFormError && (
-                    <p
-                      role="alert"
-                      className="m-0 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
-                    >
-                      {routingFormError}
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] px-4 py-3">
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-[#474B54]">
-                      <span>Token 预算</span>
-                      <Input
-                        aria-label="路由评测 Token 预算"
-                        className="w-24"
-                        disabled={Boolean(routingBusy)}
-                        placeholder="6000"
-                        value={routingMaxTokens}
-                        onValueChange={setRoutingMaxTokens}
-                      />
-                    </label>
-
-                    {canWrite ? (
-                      <>
-                        <label className="inline-flex cursor-pointer select-none items-center gap-2 text-[13px] text-[#0F0F10]">
-                          <Checkbox
-                            aria-label="保存评测记录"
-                            checked={routingSave}
-                            disabled={Boolean(routingBusy)}
-                            onCheckedChange={(v) => setRoutingSave(Boolean(v))}
-                          />
-                          <span>保存记录</span>
-                        </label>
-                        {routingSave && (
-                          <Input
-                            aria-label="记录名称"
-                            placeholder="记录名称（选填）"
-                            className="w-48"
-                            disabled={Boolean(routingBusy)}
-                            value={routingRunName}
-                            onValueChange={setRoutingRunName}
-                          />
-                        )}
-                      </>
-                    ) : (
-                      <span className="text-xs text-[#5C626E]">
-                        当前为只读权限，将执行临时评测（不保存记录）
-                      </span>
-                    )}
-
-                    <Button
-                      type="submit"
                       size="sm"
-                      className="ml-auto min-w-[116px] justify-center"
-                      disabled={!routingCanSubmit}
-                      data-agent-confirm={
-                        canWrite && routingSave
-                          ? "运行四层路由评测并保存记录"
-                          : undefined
-                      }
+                      disabled={Boolean(suiteActionBusy)}
+                      data-agent-confirm="自动生成路由冒烟评测集并立即执行评测"
+                      onClick={() => handleQuickGenerate("routing")}
                     >
-                      {routingBusy === "evaluate" ? (
+                      {suiteActionBusy === "generate-routing" ? (
                         <I.Loader2
                           size={14}
                           className="animate-spin"
                           aria-hidden
                         />
                       ) : (
-                        <I.Play size={14} aria-hidden />
+                        <I.Zap size={14} aria-hidden />
                       )}
                       <span>
-                        {routingBusy === "evaluate" ? "评测中…" : "运行评测"}
+                        {suiteActionBusy === "generate-routing"
+                          ? "生成并运行路由冒烟中…"
+                          : "一键生成并运行路由冒烟评测"}
                       </span>
                     </Button>
-                  </div>
-                </form>
-
-                {ephemeralRoutingRun && (
-                  <div className="border-t border-[#ECEEF2] pt-5">
+                  </PageState>
+                ) : (
+                  <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
+                    <div className="flex items-center md:hidden">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="-ml-2"
+                        onClick={() => setRoutingMobilePane("list")}
+                      >
+                        <I.ArrowLeft size={13} aria-hidden />
+                        <span>返回历史列表</span>
+                      </Button>
+                    </div>
                     <RoutingRunDetail
-                      run={ephemeralRoutingRun}
+                      key={
+                        displayedRoutingRun.id ?? displayedRoutingRun.createdAt
+                      }
+                      run={displayedRoutingRun}
+                      previous={previousRoutingRun}
                       canWrite={canWrite}
-                      replaying={false}
+                      replaying={routingReplaying}
                       catalogByPath={catalogByPath}
                       suiteNameById={suiteNameById}
                       onReplay={handleReplayRoutingEval}
@@ -6639,706 +4615,431 @@ export function EvalsView({
                     />
                   </div>
                 )}
-              </div>
-            </TabsPanel>
-          </Tabs>
+              </section>
+            </div>
+          )}
         </TabsPanel>
 
         <TabsPanel
           value="benchmark"
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
-          <Tabs
-            value={benchSubMode}
-            onValueChange={(val) => {
-              if (val !== "history" && val !== "new") return;
-              setBenchSubMode(val);
-              setBenchFormError("");
-              if (val === "new") {
-                onSyncRoute?.({
-                  evalTab: "benchmark",
-                  runId: undefined,
-                  taskId: undefined,
-                  arm: undefined,
-                });
-              } else {
-                onSyncRoute?.({
-                  evalTab: "benchmark",
-                  runId: effectiveBenchRunId,
-                  taskId: localBenchTaskId,
-                  arm: localBenchArm,
-                });
-              }
-            }}
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
-          >
-            <div className="flex min-h-[44px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#ECEEF2] bg-[#FAFBFD] px-6 py-1.5 max-[860px]:px-4">
-              <TabsList variant="pill" aria-label="交付基准对照模式">
-                <TabsTab variant="pill" value="history">
-                  <I.History size={13} aria-hidden />
-                  <span>基准历史与详情</span>
-                </TabsTab>
-                <TabsTab variant="pill" value="new">
-                  <I.Plus size={13} aria-hidden />
-                  <span>新建基准对照</span>
-                </TabsTab>
-              </TabsList>
-              {!canWrite && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-[#5C626E]">
-                  <I.Lock size={12} aria-hidden />
-                  <span>
-                    只读模式：可查阅非套件基准的完整 7
-                    阶段轨迹及套件评测运行的汇总指标，发起运行或复跑需要编辑权限
-                  </span>
-                </span>
-              )}
-            </div>
-
-            <TabsPanel
-              value="history"
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
-              {benchInitialLoading ? (
-                <PageLoading variant="split" label="正在加载交付基准历史" />
-              ) : benchHistError &&
-                !benchItems.length &&
-                !displayedBenchRun &&
-                !displayedSuiteBackedSummary &&
-                !benchDetailForbidden ? (
-                <PageState
-                  title="未能加载交付基准历史"
-                  description={benchHistError}
-                  retry={() => setBenchHistAttempt((n) => n + 1)}
-                />
-              ) : (
-                <div className="flex min-h-0 flex-1 overflow-hidden">
-                  <aside
-                    aria-label="交付基准历史列表"
-                    className={cn(
-                      "flex min-h-0 w-[272px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 xl:w-[296px]",
-                      benchMobilePane === "detail" &&
-                        (displayedBenchRun ||
-                          displayedSuiteBackedSummary ||
-                          benchDetailForbidden ||
-                          benchDetailError ||
-                          benchDetailPending) &&
-                        "max-md:hidden",
-                    )}
+          {benchInitialLoading ? (
+            <PageLoading variant="split" label="正在加载交付基准历史" />
+          ) : benchHistError &&
+            !benchItems.length &&
+            !displayedBenchRun &&
+            !displayedSuiteBackedSummary &&
+            !benchDetailForbidden ? (
+            <PageState
+              title="未能加载交付基准历史"
+              description={benchHistError}
+              retry={() => setBenchHistAttempt((n) => n + 1)}
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <aside
+                aria-label="交付基准历史列表"
+                className={cn(
+                  "flex min-h-0 w-[272px] shrink-0 flex-col border-r border-[#E4E6EB] bg-[#FAFBFD] max-md:w-full max-md:border-r-0 xl:w-[296px]",
+                  benchMobilePane === "detail" &&
+                    (displayedBenchRun ||
+                      displayedSuiteBackedSummary ||
+                      benchDetailForbidden ||
+                      benchDetailError ||
+                      benchDetailPending) &&
+                    "max-md:hidden",
+                )}
+              >
+                <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#ECEEF2] px-3.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[#474B54]">
+                      基准历史
+                    </span>
+                    <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F2F4F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5C626E]">
+                      {benchTotal}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="刷新交付基准历史"
+                    disabled={benchHistLoading || benchHistRefreshing}
+                    onClick={() => fetchBenchHistory(benchPage, true)}
                   >
-                    <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#ECEEF2] px-3.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-[#474B54]">
-                          基准历史
-                        </span>
-                        <span className="rounded-[5px] border border-[#E4E6EB] bg-[#F2F4F7] px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#5C626E]">
-                          {benchTotal}
-                        </span>
+                    <I.RefreshCw
+                      size={13}
+                      className={cn(
+                        (benchHistLoading || benchHistRefreshing) &&
+                          "animate-spin",
+                      )}
+                      aria-hidden
+                    />
+                  </Button>
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+                  {!benchItems.length ? (
+                    <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
+                      <div className="flex size-10 items-center justify-center rounded-[10px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]">
+                        <I.FlaskConical size={18} aria-hidden />
                       </div>
+                      <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
+                        尚无交付基准对照记录
+                      </p>
+                      <p className="m-0 text-xs leading-5 text-[#5C626E]">
+                        {canWrite
+                          ? "运行一键上下文与规划基准或已保存评测集，量化三臂交付质量差异与首次分叉根因。"
+                          : "当前知识库尚无已保存的交付基准对照记录。"}
+                      </p>
+                      {canWrite && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={Boolean(suiteActionBusy)}
+                          data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
+                          onClick={() => handleQuickGenerate("benchmark")}
+                        >
+                          <I.FlaskConical size={12} aria-hidden />
+                          <span>按需运行基准评测</span>
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      {benchItems.map((item) => {
+                        const isSelected = effectiveBenchRunId === item.id;
+                        const suiteBacked = isSuiteBackedBenchmark(item);
+                        return (
+                          <Button
+                            key={item.id}
+                            type="button"
+                            variant="ghost"
+                            aria-current={isSelected ? "true" : undefined}
+                            onClick={() => selectBenchmarkRun(item.id)}
+                            className={cn(
+                              "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-[6px] border px-3 py-2.5 text-left font-normal active:scale-100 motion-reduce:transition-none",
+                              isSelected
+                                ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]"
+                                : "border-transparent bg-transparent text-[#0F0F10] hover:border-[#ECEEF2] hover:bg-white",
+                            )}
+                          >
+                            <div className="flex w-full items-center gap-1.5">
+                              <span
+                                className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0F0F10]"
+                                title={item.name}
+                              >
+                                {item.name}
+                              </span>
+                              {item.parentRunId && (
+                                <Badge variant="accent">复跑</Badge>
+                              )}
+                              {!canWrite && suiteBacked && (
+                                <Badge
+                                  variant="outline"
+                                  className="shrink-0 border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0 text-[10.5px] font-normal text-[#5C626E]"
+                                >
+                                  <I.Lock size={10} aria-hidden />
+                                  <span>仅摘要</span>
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="flex w-full flex-wrap items-center gap-1.5 text-[11px] text-[#5C626E]">
+                              <span>{item.datasetVersion}</span>
+                              <span>·</span>
+                              <span>{item.sutVersion}</span>
+                              <time
+                                dateTime={item.createdAt}
+                                title={new Date(item.createdAt).toLocaleString(
+                                  "zh-CN",
+                                )}
+                                className="ml-auto tabular-nums text-[#666B76]"
+                              >
+                                {formatRelativeTime(item.createdAt)}
+                              </time>
+                            </div>
+                            <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-[#5C626E]">
+                              {item.armSummaries.map((s) => (
+                                <span key={s.arm}>
+                                  {ARM_LABELS[s.arm]}{" "}
+                                  <strong className="font-semibold text-[#0F0F10]">
+                                    {s.avgDimensions.overall}
+                                  </strong>
+                                </span>
+                              ))}
+                              {item.scenarioVsRagDelta !== undefined && (
+                                <span
+                                  className={`ml-auto font-semibold ${deltaTone(item.scenarioVsRagDelta)}`}
+                                >
+                                  vs RAG{" "}
+                                  {formatScoreDelta(item.scenarioVsRagDelta)}
+                                </span>
+                              )}
+                            </div>
+                            {(item.suiteId || item.evaluatedRevisionSha) && (
+                              <div className="flex w-full flex-wrap items-center gap-1">
+                                <RunSuiteRevisionBadges
+                                  suiteId={item.suiteId}
+                                  evaluatedRevisionSha={
+                                    item.evaluatedRevisionSha
+                                  }
+                                  suiteName={
+                                    item.suiteId
+                                      ? suiteNameById.get(item.suiteId)
+                                      : undefined
+                                  }
+                                  compact
+                                />
+                              </div>
+                            )}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {benchHistory && benchHistory.pagination.totalPages > 1 && (
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#ECEEF2] px-3 py-2 text-xs tabular-nums text-[#5C626E]">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={
+                        benchHistLoading || !benchHistory.pagination.hasPrev
+                      }
+                      onClick={() => {
+                        const nextPage = Math.max(1, benchPage - 1);
+                        setBenchPage(nextPage);
+                        fetchBenchHistory(nextPage, false);
+                      }}
+                    >
+                      上一页
+                    </Button>
+                    <span>
+                      {benchHistory.pagination.page} /{" "}
+                      {benchHistory.pagination.totalPages}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={
+                        benchHistLoading || !benchHistory.pagination.hasNext
+                      }
+                      onClick={() => {
+                        const nextPage = benchPage + 1;
+                        setBenchPage(nextPage);
+                        fetchBenchHistory(nextPage, false);
+                      }}
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                )}
+              </aside>
+
+              <section
+                aria-label="交付基准详情面板"
+                className={cn(
+                  "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-white",
+                  benchMobilePane === "list" &&
+                    benchItems.length > 0 &&
+                    "max-md:hidden",
+                )}
+              >
+                {benchDetailRestriction ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-sm"
-                        aria-label="刷新交付基准历史"
-                        disabled={benchHistLoading || benchHistRefreshing}
-                        onClick={() => fetchBenchHistory(benchPage, true)}
+                        size="xs"
+                        onClick={() => setBenchMobilePane("list")}
                       >
-                        <I.RefreshCw
-                          size={13}
-                          className={cn(
-                            (benchHistLoading || benchHistRefreshing) &&
-                              "animate-spin",
-                          )}
-                          aria-hidden
-                        />
+                        <I.ArrowLeft size={13} aria-hidden />
+                        <span>返回基准列表</span>
                       </Button>
                     </div>
-
-                    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-                      {!benchItems.length ? (
-                        <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-                          <div className="flex size-10 items-center justify-center rounded-[10px] border border-[#E4E6EB] bg-[#F7F8FA] text-[#5C626E]">
-                            <I.FlaskConical size={18} aria-hidden />
-                          </div>
-                          <p className="m-0 text-[13px] font-medium text-[#0F0F10]">
-                            尚无交付基准对照记录
-                          </p>
-                          <p className="m-0 text-xs leading-5 text-[#5C626E]">
-                            {canWrite
-                              ? "发起无知识库 / RAG / 场景知识库三臂对照，量化工程交付质量提升与首次分叉根因。"
-                              : "当前知识库尚无已保存的交付基准对照记录。"}
-                          </p>
-                          {canWrite && (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              onClick={() => setBenchSubMode("new")}
-                            >
-                              新建基准对照
-                            </Button>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex flex-col gap-1">
-                          {benchItems.map((item) => {
-                            const isSelected =
-                              benchRunSaved && effectiveBenchRunId === item.id;
-                            const suiteBacked = isSuiteBackedBenchmark(item);
-                            return (
-                              <Button
-                                key={item.id}
-                                type="button"
-                                variant="ghost"
-                                aria-current={isSelected ? "true" : undefined}
-                                onClick={() => selectBenchmarkRun(item.id)}
-                                className={cn(
-                                  "flex h-auto w-full flex-col items-stretch justify-start gap-1.5 whitespace-normal rounded-[6px] border px-3 py-2.5 text-left font-normal active:scale-100 motion-reduce:transition-none",
-                                  isSelected
-                                    ? "border-[#C9DDFE] bg-[#EEF4FF] text-[#0F0F10] hover:bg-[#EEF4FF]"
-                                    : "border-transparent bg-transparent text-[#0F0F10] hover:border-[#ECEEF2] hover:bg-white",
-                                )}
-                              >
-                                <div className="flex w-full items-center gap-1.5">
-                                  <span
-                                    className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0F0F10]"
-                                    title={item.name}
-                                  >
-                                    {item.name}
-                                  </span>
-                                  {item.parentRunId && (
-                                    <Badge variant="accent">复跑</Badge>
-                                  )}
-                                  {!canWrite && suiteBacked && (
-                                    <Badge
-                                      variant="outline"
-                                      className="shrink-0 border-[#E4E6EB] bg-[#F7F8FA] px-1.5 py-0 text-[10.5px] font-normal text-[#5C626E]"
-                                    >
-                                      <I.Lock size={10} aria-hidden />
-                                      <span>仅摘要</span>
-                                    </Badge>
-                                  )}
-                                </div>
-                                <div className="flex w-full flex-wrap items-center gap-1.5 text-[11px] text-[#5C626E]">
-                                  <span>{item.datasetVersion}</span>
-                                  <span>·</span>
-                                  <span>{item.sutVersion}</span>
-                                  <time
-                                    dateTime={item.createdAt}
-                                    title={new Date(
-                                      item.createdAt,
-                                    ).toLocaleString("zh-CN")}
-                                    className="ml-auto tabular-nums text-[#666B76]"
-                                  >
-                                    {formatRelativeTime(item.createdAt)}
-                                  </time>
-                                </div>
-                                <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums text-[#5C626E]">
-                                  {item.armSummaries.map((s) => (
-                                    <span key={s.arm}>
-                                      {ARM_LABELS[s.arm]}{" "}
-                                      <strong className="font-semibold text-[#0F0F10]">
-                                        {s.avgDimensions.overall}
-                                      </strong>
-                                    </span>
-                                  ))}
-                                  {item.scenarioVsRagDelta !== undefined && (
-                                    <span
-                                      className={`ml-auto font-semibold ${deltaTone(item.scenarioVsRagDelta)}`}
-                                    >
-                                      vs RAG{" "}
-                                      {formatScoreDelta(
-                                        item.scenarioVsRagDelta,
-                                      )}
-                                    </span>
-                                  )}
-                                </div>
-                                {(item.suiteId ||
-                                  item.evaluatedRevisionSha) && (
-                                  <div className="flex w-full flex-wrap items-center gap-1">
-                                    <RunSuiteRevisionBadges
-                                      suiteId={item.suiteId}
-                                      evaluatedRevisionSha={
-                                        item.evaluatedRevisionSha
-                                      }
-                                      suiteName={
-                                        item.suiteId
-                                          ? suiteNameById.get(item.suiteId)
-                                          : undefined
-                                      }
-                                      compact
-                                    />
-                                  </div>
-                                )}
-                              </Button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {benchHistory && benchHistory.pagination.totalPages > 1 && (
-                      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#ECEEF2] px-3 py-2 text-xs tabular-nums text-[#5C626E]">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={
-                            benchHistLoading || !benchHistory.pagination.hasPrev
-                          }
-                          onClick={() => {
-                            const nextPage = Math.max(1, benchPage - 1);
-                            setBenchPage(nextPage);
-                            fetchBenchHistory(nextPage, false);
-                          }}
-                        >
-                          上一页
-                        </Button>
-                        <span>
-                          {benchHistory.pagination.page} /{" "}
-                          {benchHistory.pagination.totalPages}
-                        </span>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={
-                            benchHistLoading || !benchHistory.pagination.hasNext
-                          }
-                          onClick={() => {
-                            const nextPage = benchPage + 1;
-                            setBenchPage(nextPage);
-                            fetchBenchHistory(nextPage, false);
-                          }}
-                        >
-                          下一页
-                        </Button>
-                      </div>
-                    )}
-                  </aside>
-
-                  <section
-                    aria-label="交付基准详情面板"
-                    className={cn(
-                      "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-white",
-                      benchMobilePane === "list" &&
-                        benchItems.length > 0 &&
-                        "max-md:hidden",
-                    )}
-                  >
-                    {benchDetailRestriction ? (
-                      <div className="flex min-h-0 flex-1 flex-col">
-                        <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => setBenchMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            <span>返回基准列表</span>
-                          </Button>
-                        </div>
-                        <PageState
-                          icon={<I.Lock size={20} />}
-                          title={
-                            benchDetailRestriction.reason === "scan_limit"
-                              ? "超出近期历史摘要范围 · 只读限制"
-                              : "受保护评测套件 · 只读限制"
-                          }
-                          description={`${
-                            benchDetailRestriction.reason === "scan_limit"
-                              ? `该记录超出最近 ${benchDetailRestriction.scannedCount.toLocaleString("zh-CN")} 条历史摘要范围，或仅限具写入权限的维护者（page:write）直接查看，请在左侧历史列表中翻页查找`
-                              : "该评测关联受保护的评测套件，仅具写入权限的维护者可查看原始任务真值与完整轨迹"
-                          }${
-                            effectiveBenchRunId
-                              ? `（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
-                              : ""
-                          }`}
-                        >
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() =>
-                              selectBenchmarkRun(defaultBenchRunId, true)
-                            }
-                          >
-                            {benchItems.length > 0
-                              ? "查看最新基准"
-                              : "返回基准列表"}
-                          </Button>
-                        </PageState>
-                      </div>
-                    ) : benchDetailError ? (
-                      <div className="flex min-h-0 flex-1 flex-col">
-                        <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => setBenchMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            <span>返回基准列表</span>
-                          </Button>
-                        </div>
-                        <PageState
-                          icon={<I.AlertTriangle size={20} />}
-                          title="无法打开该交付基准记录"
-                          description={
-                            effectiveBenchRunId
-                              ? `${benchDetailError}（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
-                              : benchDetailError
-                          }
-                          retry={() => setBenchDetailRetryNonce((n) => n + 1)}
-                        >
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() =>
-                              selectBenchmarkRun(defaultBenchRunId, true)
-                            }
-                          >
-                            {benchItems.length > 0
-                              ? "查看最新基准"
-                              : "返回基准列表"}
-                          </Button>
-                        </PageState>
-                      </div>
-                    ) : benchDetailPending ? (
-                      <PageLoading
-                        variant="list"
-                        label="正在加载交付基准详情"
-                      />
-                    ) : displayedSuiteBackedSummary ? (
-                      <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
-                        <div className="flex items-center md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="-ml-2"
-                            onClick={() => setBenchMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            <span>返回基准列表</span>
-                          </Button>
-                        </div>
-                        <BenchmarkSummaryOnlySection
-                          key={displayedSuiteBackedSummary.id}
-                          summary={displayedSuiteBackedSummary}
-                          suiteName={
-                            displayedSuiteBackedSummary.suiteId
-                              ? suiteNameById.get(
-                                  displayedSuiteBackedSummary.suiteId,
-                                )
-                              : undefined
-                          }
-                          onSelectParent={
-                            displayedSuiteBackedSummary.parentRunId
-                              ? () => {
-                                  if (displayedSuiteBackedSummary.parentRunId)
-                                    selectBenchmarkRun(
-                                      displayedSuiteBackedSummary.parentRunId,
-                                    );
-                                }
-                              : undefined
-                          }
-                        />
-                      </div>
-                    ) : !displayedBenchRun ? (
-                      <PageState
-                        icon={<I.FlaskConical size={20} />}
-                        title="尚未产生交付基准对照"
-                        description={
-                          canWrite
-                            ? "通过无知识库、RAG 与场景知识库三组对照，量化功能正确性、实现完整度、兼容安全与工程质量，并定位 7 阶段首次分叉。"
-                            : "当前知识库尚无历史交付基准对照记录。"
-                        }
-                      >
-                        {canWrite && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => setBenchSubMode("new")}
-                          >
-                            <I.Plus size={14} aria-hidden />
-                            <span>新建基准对照</span>
-                          </Button>
-                        )}
-                      </PageState>
-                    ) : (
-                      <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
-                        <div className="flex items-center md:hidden">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="-ml-2"
-                            onClick={() => setBenchMobilePane("list")}
-                          >
-                            <I.ArrowLeft size={13} aria-hidden />
-                            <span>返回基准列表</span>
-                          </Button>
-                        </div>
-                        <BenchmarkDetailSection
-                          key={displayedBenchRun.id}
-                          run={displayedBenchRun}
-                          saved={benchRunSaved}
-                          canWrite={canWrite}
-                          parentRun={benchParentRun}
-                          selectedTaskId={localBenchTaskId}
-                          selectedArm={localBenchArm}
-                          busy={Boolean(benchBusy)}
-                          catalogByPath={catalogByPath}
-                          suiteNameById={suiteNameById}
-                          onSelectParent={(parentId) =>
-                            selectBenchmarkRun(parentId)
-                          }
-                          onSelectTask={selectBenchmarkTask}
-                          onSelectArm={selectBenchmarkArm}
-                          onRerun={handleRerunBenchmark}
-                          onOpenScenario={openScenarioLink}
-                          onOpenWiki={openWikiLink}
-                        />
-                      </div>
-                    )}
-                  </section>
-                </div>
-              )}
-            </TabsPanel>
-
-            <TabsPanel
-              value="new"
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-white"
-            >
-              {!canWrite ? (
-                <PageState
-                  icon={<I.Lock size={20} />}
-                  title="发起基准对照需要编辑权限"
-                  description="当前账号为只读权限（需要 page:write 才能运行或复跑三臂交付基准对照）。请返回「基准历史与详情」查阅已有对照结果。"
-                >
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => setBenchSubMode("history")}
-                  >
-                    返回基准历史
-                  </Button>
-                </PageState>
-              ) : (
-                <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-5 px-6 py-6 max-[860px]:px-4">
-                  <form
-                    aria-label="新建交付基准对照"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleRunBenchmark();
-                    }}
-                    className="flex flex-col gap-4"
-                  >
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                      <label className={FIELD_CLS}>
-                        基准名称（选填）
-                        <Input
-                          aria-label="基准名称"
-                          disabled={Boolean(benchBusy)}
-                          placeholder="如 退款域 v1 三组对照"
-                          value={benchName}
-                          onValueChange={setBenchName}
-                        />
-                      </label>
-                      <div className={FIELD_CLS}>
-                        <span>执行模式</span>
-                        <Select<T.BenchmarkExecutionMode>
-                          items={EXEC_MODE_OPTIONS}
-                          value={execMode}
-                          disabled={Boolean(benchBusy)}
-                          onValueChange={(v) => {
-                            if (v !== null) setExecMode(v);
-                          }}
-                        >
-                          <SelectTrigger
-                            aria-label="执行模式"
-                            className="h-8 w-full bg-white text-xs"
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {EXEC_MODE_OPTIONS.map((o) => (
-                              <SelectItem key={o.value} value={o.value}>
-                                {o.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <label className={FIELD_CLS}>
-                        单次 Token 预算（选填）
-                        <Input
-                          aria-label="基准 Token 预算"
-                          disabled={Boolean(benchBusy)}
-                          placeholder="默认 6000"
-                          value={benchMaxTokens}
-                          onValueChange={setBenchMaxTokens}
-                        />
-                      </label>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                      <label className={FIELD_CLS}>
-                        数据集版本
-                        <Input
-                          aria-label="数据集版本"
-                          disabled={Boolean(benchBusy)}
-                          placeholder="dataset-v1"
-                          value={datasetVersion}
-                          onValueChange={setDatasetVersion}
-                        />
-                      </label>
-                      <label className={FIELD_CLS}>
-                        被测系统版本
-                        <Input
-                          aria-label="被测系统版本"
-                          disabled={Boolean(benchBusy)}
-                          placeholder="sut-v1"
-                          value={sutVersion}
-                          onValueChange={setSutVersion}
-                        />
-                      </label>
-                      <label className={FIELD_CLS}>
-                        测评器版本
-                        <Input
-                          aria-label="测评器版本"
-                          disabled={Boolean(benchBusy)}
-                          placeholder="eval-v1"
-                          value={evaluatorVersion}
-                          onValueChange={setEvaluatorVersion}
-                        />
-                      </label>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-4 rounded-[10px] border border-[#E4E6EB] bg-white px-4 py-3 text-[13px]">
-                      <span className="font-medium text-[#474B54]">
-                        对照组选择
-                      </span>
-                      {BENCHMARK_ARMS.map((arm) => (
-                        <label
-                          key={arm}
-                          className="inline-flex cursor-pointer select-none items-center gap-1.5 text-[#0F0F10]"
-                        >
-                          <Checkbox
-                            aria-label={`对照组 ${ARM_LABELS[arm]}`}
-                            checked={benchArms.includes(arm)}
-                            disabled={Boolean(benchBusy)}
-                            onCheckedChange={(v) =>
-                              toggleBenchArm(arm, Boolean(v))
-                            }
-                          />
-                          <span>{ARM_LABELS[arm]}</span>
-                          <span className="font-mono text-xs text-[#5C626E]">
-                            ({arm})
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-
-                    <BenchmarkTaskEditor
-                      catalog={catalog}
-                      tasks={benchTasks}
-                      jsonMode={benchJsonMode}
-                      jsonText={benchJson}
-                      busy={Boolean(benchBusy)}
-                      onTasksChange={(next) => {
-                        setBenchTasks(next);
-                        benchTasksTouchedRef.current = true;
-                        setBenchJson(
-                          JSON.stringify(
-                            next.map((item) =>
-                              sanitizeBenchmarkTask(item.spec),
-                            ),
-                            null,
-                            2,
-                          ),
-                        );
-                      }}
-                      onJsonTextChange={setBenchJson}
-                      onToggleMode={handleToggleBenchJson}
-                      onImportFile={handleImportBenchFile}
-                      onAppendScenarioTask={() => {
-                        const sc =
-                          catalog[benchTasks.length % catalog.length] ??
-                          catalog[0];
-                        if (!sc) return;
-                        const next = [
-                          ...benchTasks,
-                          {
-                            uid: makeDraftUid(),
-                            spec: buildTaskFromScenario(
-                              sc,
-                              benchTasks.length + 1,
-                            ),
-                          },
-                        ];
-                        setBenchTasks(next);
-                        benchTasksTouchedRef.current = true;
-                        setBenchJson(
-                          JSON.stringify(
-                            next.map((item) =>
-                              sanitizeBenchmarkTask(item.spec),
-                            ),
-                            null,
-                            2,
-                          ),
-                        );
-                      }}
-                    />
-
-                    {benchFormError && (
-                      <p
-                        role="alert"
-                        className="m-0 rounded-[8px] border border-[#FECDCA] bg-[#FEF3F2] px-3 py-2 text-xs text-[#B42318]"
-                      >
-                        {benchFormError}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#E4E6EB] bg-[#FAFBFD] px-4 py-3">
-                      <label className="inline-flex cursor-pointer select-none items-center gap-2 text-[13px] text-[#0F0F10]">
-                        <Checkbox
-                          aria-label="保存基准记录"
-                          checked={benchSave}
-                          disabled={Boolean(benchBusy)}
-                          onCheckedChange={(v) => setBenchSave(Boolean(v))}
-                        />
-                        <span>保存基准记录（支持后续针对性复跑）</span>
-                      </label>
+                    <PageState
+                      icon={<I.Lock size={20} />}
+                      title={
+                        benchDetailRestriction.reason === "scan_limit"
+                          ? "超出近期历史摘要范围 · 只读限制"
+                          : "受保护评测套件 · 只读限制"
+                      }
+                      description={`${
+                        benchDetailRestriction.reason === "scan_limit"
+                          ? `该记录超出最近 ${benchDetailRestriction.scannedCount.toLocaleString("zh-CN")} 条历史摘要范围，或仅限具写入权限的维护者（page:write）直接查看，请在左侧历史列表中翻页查找`
+                          : "该评测关联受保护的评测套件，仅具写入权限的维护者可查看原始任务真值与完整轨迹"
+                      }${
+                        effectiveBenchRunId
+                          ? `（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
+                          : ""
+                      }`}
+                    >
                       <Button
-                        type="submit"
+                        type="button"
                         size="sm"
-                        className="ml-auto min-w-[136px] justify-center"
-                        disabled={!benchCanSubmit}
-                        data-agent-confirm={
-                          benchSave ? "运行交付基准对照并保存记录" : undefined
+                        onClick={() =>
+                          selectBenchmarkRun(defaultBenchRunId, true)
                         }
                       >
-                        {benchBusy === "run" ? (
+                        {benchItems.length > 0
+                          ? "查看最新基准"
+                          : "返回基准列表"}
+                      </Button>
+                    </PageState>
+                  </div>
+                ) : benchDetailError ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="flex items-center border-b border-[#ECEEF2] px-4 py-2.5 md:hidden">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setBenchMobilePane("list")}
+                      >
+                        <I.ArrowLeft size={13} aria-hidden />
+                        <span>返回基准列表</span>
+                      </Button>
+                    </div>
+                    <PageState
+                      icon={<I.AlertTriangle size={20} />}
+                      title="无法打开该交付基准记录"
+                      description={
+                        effectiveBenchRunId
+                          ? `${benchDetailError}（记录标识：${middleTruncate(effectiveBenchRunId, 32)}）`
+                          : benchDetailError
+                      }
+                      retry={() => setBenchDetailRetryNonce((n) => n + 1)}
+                    >
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() =>
+                          selectBenchmarkRun(defaultBenchRunId, true)
+                        }
+                      >
+                        {benchItems.length > 0
+                          ? "查看最新基准"
+                          : "返回基准列表"}
+                      </Button>
+                    </PageState>
+                  </div>
+                ) : benchDetailPending ? (
+                  <PageLoading variant="list" label="正在加载交付基准详情" />
+                ) : displayedSuiteBackedSummary ? (
+                  <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
+                    <div className="flex items-center md:hidden">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="-ml-2"
+                        onClick={() => setBenchMobilePane("list")}
+                      >
+                        <I.ArrowLeft size={13} aria-hidden />
+                        <span>返回基准列表</span>
+                      </Button>
+                    </div>
+                    <BenchmarkSummaryOnlySection
+                      key={displayedSuiteBackedSummary.id}
+                      summary={displayedSuiteBackedSummary}
+                      suiteName={
+                        displayedSuiteBackedSummary.suiteId
+                          ? suiteNameById.get(
+                              displayedSuiteBackedSummary.suiteId,
+                            )
+                          : undefined
+                      }
+                      onSelectParent={
+                        displayedSuiteBackedSummary.parentRunId
+                          ? () => {
+                              if (displayedSuiteBackedSummary.parentRunId)
+                                selectBenchmarkRun(
+                                  displayedSuiteBackedSummary.parentRunId,
+                                );
+                            }
+                          : undefined
+                      }
+                    />
+                  </div>
+                ) : !displayedBenchRun ? (
+                  <PageState
+                    icon={<I.FlaskConical size={20} />}
+                    title="尚未产生交付基准对照"
+                    description={
+                      canWrite
+                        ? "通过无知识库、RAG 与场景知识库三组对照，量化功能正确性、实现完整度、兼容安全与工程质量，并定位 7 阶段首次分叉。"
+                        : "当前知识库尚无历史交付基准对照记录。"
+                    }
+                  >
+                    {canWrite && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={Boolean(suiteActionBusy)}
+                        data-agent-confirm="自动生成上下文与规划基准评测集并以确定性仿真模式立即运行"
+                        onClick={() => handleQuickGenerate("benchmark")}
+                      >
+                        {suiteActionBusy === "generate-benchmark" ? (
                           <I.Loader2
                             size={14}
                             className="animate-spin"
                             aria-hidden
                           />
                         ) : (
-                          <I.Play size={14} aria-hidden />
+                          <I.FlaskConical size={14} aria-hidden />
                         )}
                         <span>
-                          {benchBusy === "run" ? "运行基准中…" : "运行基准对照"}
+                          {suiteActionBusy === "generate-benchmark"
+                            ? "运行上下文与规划基准中…"
+                            : "按需运行上下文与规划基准评测"}
                         </span>
                       </Button>
+                    )}
+                  </PageState>
+                ) : (
+                  <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 px-6 py-5 max-[860px]:px-4">
+                    <div className="flex items-center md:hidden">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="-ml-2"
+                        onClick={() => setBenchMobilePane("list")}
+                      >
+                        <I.ArrowLeft size={13} aria-hidden />
+                        <span>返回基准列表</span>
+                      </Button>
                     </div>
-                  </form>
-                </div>
-              )}
-            </TabsPanel>
-          </Tabs>
+                    <BenchmarkDetailSection
+                      key={displayedBenchRun.id}
+                      run={displayedBenchRun}
+                      canWrite={canWrite}
+                      parentRun={benchParentRun}
+                      selectedTaskId={localBenchTaskId}
+                      selectedArm={localBenchArm}
+                      busy={benchRerunning}
+                      catalogByPath={catalogByPath}
+                      suiteNameById={suiteNameById}
+                      onSelectParent={(parentId) =>
+                        selectBenchmarkRun(parentId)
+                      }
+                      onSelectTask={selectBenchmarkTask}
+                      onSelectArm={selectBenchmarkArm}
+                      onRerun={handleRerunBenchmark}
+                      onOpenScenario={openScenarioLink}
+                      onOpenWiki={openWikiLink}
+                    />
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
         </TabsPanel>
       </Tabs>
     </PageShell>

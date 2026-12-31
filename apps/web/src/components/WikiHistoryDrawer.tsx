@@ -1,15 +1,7 @@
-import {
-  AlertTriangle,
-  Clock,
-  GitCommitHorizontal,
-  MoreHorizontal,
-  RotateCcw,
-  X,
-} from "lucide-react";
+import { AlertTriangle, Clock, GitCommitHorizontal, X } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import * as Drw from "@/components/ui/drawer";
-import * as Menu from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import * as Sel from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -27,12 +19,9 @@ interface WikiHistoryDrawerProps {
   diff: PageDiff | null;
   diffError?: string | null;
   loadingDiff: boolean;
-  rollingBack: boolean;
-  canWrite?: boolean;
   onOpenChange: (open: boolean) => void;
   onSelectFromSha: (sha: string) => void;
   onSelectToSha: (sha: string) => void;
-  onRequestRollback: (rev: PageRevision) => void;
 }
 
 type DiffKind = "meta" | "hunk" | "add" | "del" | "context";
@@ -50,7 +39,6 @@ const CLS = {
     "inline-flex size-8 cursor-pointer items-center justify-center rounded-[6px] border border-[#E4E6EB] bg-white text-[#5C626E] transition-colors hover:bg-[#ECEEF2] hover:text-[#0F0F10]",
   revBtn:
     "h-auto min-w-0 flex-1 flex-col items-stretch gap-1 p-0 text-left whitespace-normal hover:bg-transparent",
-  menuWrap: "okf-hover-reveal shrink-0 has-[[data-open]]:opacity-100!",
   gutter:
     "w-10 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-[#5C626E]",
   empty: "py-8 text-center text-[13px] text-[#5C626E]",
@@ -80,7 +68,6 @@ function parseDiff(unified: string) {
 }
 
 export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
-  const canWrite = p.canWrite ?? true;
   const options = useMemo(
     () =>
       p.revisions.map((r) => ({
@@ -224,28 +211,6 @@ export function WikiHistoryDrawer(p: WikiHistoryDrawerProps) {
                             {rev.authorName}
                           </div>
                         </Button>
-                        {canWrite && i > 0 && p.pagePath && (
-                          <div className={CLS.menuWrap}>
-                            <Menu.DropdownMenu>
-                              <Menu.DropdownMenuTrigger
-                                disabled={p.rollingBack}
-                                aria-label={`更多版本操作 ${rev.sha.slice(0, 8)}`}
-                              >
-                                <MoreHorizontal size={14} aria-hidden />
-                              </Menu.DropdownMenuTrigger>
-                              <Menu.DropdownMenuContent>
-                                <Menu.DropdownMenuItem
-                                  destructive
-                                  disabled={p.rollingBack}
-                                  onSelect={() => p.onRequestRollback(rev)}
-                                >
-                                  <RotateCcw size={13} aria-hidden />
-                                  回滚到此版本 ({rev.sha.slice(0, 7)})
-                                </Menu.DropdownMenuItem>
-                              </Menu.DropdownMenuContent>
-                            </Menu.DropdownMenu>
-                          </div>
-                        )}
                       </li>
                     );
                   })}

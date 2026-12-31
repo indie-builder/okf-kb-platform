@@ -27,6 +27,7 @@ import {
   GenerateEvalSuiteResponseSchema,
   RunEvalSuiteInputSchema,
   EvalSuiteRunResponseSchema,
+  TriggerCompileJobInputSchema,
 } from "@okf-kb/shared";
 type Schema = Record<string, unknown>;
 type Param = {
@@ -144,9 +145,9 @@ Workspaces | Multi-tenant workspaces, invitations, RBAC, scoped API keys & audit
 Knowledge Bases | OKF v0.3 knowledge bases
 OKF Pages | Git-versioned OKF pages, history, diff, rollback, graph, claims & export
 Sources & Compile | Document/Git/URL/Feishu/Notion ingestion and async agentic compilation
-External Sync | Pluggable external platform connectors (GitHub, GitLab, Feishu, Lark & custom plugins) with incremental sync-to-OKF compilation
+External Sync | Pluggable external platform connectors (GitHub, GitLab, Feishu, Lark, Web Crawl & custom plugins) with incremental sync-to-OKF compilation
 Retrieval & Q&A | Pure OKF v0.3 H2 section multi-field BM25 + 1-hop typed epistemic graph search, exact section read & Claude Agent SDK Q&A
-MCP | Remote Streamable HTTP Model Context Protocol endpoint (35 tools with agent, read, and full profiles, 4 resources, and 5 prompts)
+MCP | Remote Streamable HTTP Model Context Protocol endpoint (61 tools with agent, read, and full profiles, 4 resources, and 5 prompts)
 `
   .trim()
   .split("\n")
@@ -528,12 +529,16 @@ const ROUTE_EXTRAS: Record<string, Param[] | RouteExtra> = {
     qp("pageSize", PAGE_SIZE_20),
     qp("q"),
   ],
-  "POST /api/v1/kbs/{kbId}/compile": body(
-    "type:compile|sync|verify mode:full|incremental|init|update force:bool language compilerMode:auto|claude-agent-sdk|fallback instructions maxPages:$ sourceIds:str[] resumeJobId",
-    undefined,
-    { maxPages: int({ minimum: 1, maximum: 100 }) },
-    false,
-  ),
+  "POST /api/v1/kbs/{kbId}/compile": {
+    body: {
+      required: false,
+      content: {
+        "application/json": {
+          schema: z.toJSONSchema(TriggerCompileJobInputSchema, { io: "input" }),
+        },
+      },
+    },
+  },
   "POST /api/v1/kbs/{kbId}/reindex": {
     responses: {
       "200": jsonResp(

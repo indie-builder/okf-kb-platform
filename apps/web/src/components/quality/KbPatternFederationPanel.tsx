@@ -8,6 +8,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -25,6 +26,7 @@ import type {
   PullPatternsResponse,
   SharePatternResponse,
 } from "@/types";
+import { shellArg } from "@/utils/cli";
 import * as Q from "./QualitySectionShell";
 
 interface KbPatternFederationPanelProps {
@@ -32,9 +34,7 @@ interface KbPatternFederationPanelProps {
   kbId: string;
   pages: OkfPageSummary[];
   kbs: KnowledgeBase[];
-  canWritePages: boolean;
-  onNavigateWiki: (pagePath: string) => void;
-  onPulled: () => void;
+  canPreviewPull: boolean;
   onNotify: Q.NotifyFn;
 }
 
@@ -57,7 +57,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
   const [denylist, setDenylist] = useState("");
   const [allowedDomains, setAllowedDomains] = useState("");
   const [shareRes, setShareRes] = useState<SharePatternResponse | null>(null);
-  const [copiedMd, setCopiedMd] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [sourceKbId, setSourceKbId] = useState("");
   const [prefix, setPrefix] = useState("patterns/");
   const [overwrite, setOverwrite] = useState(false);
@@ -85,38 +85,89 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
     (pg) => [pg.path, pg.title ? `${pg.title} (${pg.path})` : pg.path] as const,
   );
   const targetKbOpts: Array<readonly [string, string]> = [
-    [NONE_TARGET, "仅脱敏预览（不写入目标库）"],
+    [NONE_TARGET, "仅脱敏预览（不指定目标库）"],
     ...peerKbs.map((k) => [k.id, k.name] as const),
   ];
   const sourceKbOpts = peerKbs.map((k) => [k.id, k.name] as const);
 
-  const buildEntityMap = () => {
-    const out: Record<string, string> = {};
-    for (const row of pairs) {
-      const k = row.source.trim();
-      const v = row.replacement.trim();
-      if (k && v) out[k] = v;
-    }
-    return Object.keys(out).length ? out : undefined;
-  };
+  const entityEntries = pairs
+    .map((row) => [row.source.trim(), row.replacement.trim()] as const)
+    .filter(([k, v]) => Boolean(k && v));
+  const entityReplacements = entityEntries.length
+    ? Object.fromEntries(entityEntries)
+    : undefined;
+  const customDenylist = splitList(denylist);
+  const allowedDomainsList = splitList(allowedDomains);
+  const hasCustomRedaction = Boolean(
+    entityReplacements || customDenylist.length || allowedDomainsList.length,
+  );
 
-  const runShare = (dryRun: boolean) => {
+  const effTarget = targetKbId === NONE_TARGET ? undefined : targetKbId;
+  const trimmedTargetPath = targetPath.trim();
+  const shareCliCmd = [
+    `okfkb kb share-pattern ${p.kbId} ${shellArg(sharePage || "<page>")}`,
+    effTarget ? `--target-kb ${effTarget}` : "",
+    trimmedTargetPath ? `--target-path ${shellArg(trimmedTargetPath)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const shareMcpPayload = JSON.stringify(
+    {
+      name: "kb_share_pattern",
+      arguments: {
+        kbId: p.kbId,
+        page: sharePage || "<page>",
+        ...(effTarget ? { targetKbId: effTarget } : {}),
+        ...(trimmedTargetPath ? { targetPath: trimmedTargetPath } : {}),
+        ...(entityReplacements ? { entityReplacements } : {}),
+        ...(customDenylist.length ? { customDenylist } : {}),
+        ...(allowedDomainsList.length
+          ? { allowedDomains: allowedDomainsList }
+          : {}),
+        dryRun: false,
+      },
+    },
+    null,
+    2,
+  );
+  const pullCliCmd = [
+    `okfkb kb pull-patterns ${p.kbId} --from ${sourceKbId || "<sourceKbId>"}`,
+    prefix.trim() && prefix.trim() !== "patterns/"
+      ? `--prefix ${shellArg(prefix.trim())}`
+      : "",
+    overwrite ? "--overwrite" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const copyValue = (key: string, value: string, msg: string) =>
+    void navigator.clipboard
+      .writeText(value)
+      .then(() => {
+        setCopiedKey(key);
+        p.onNotify(msg, "success");
+        window.setTimeout(
+          () => setCopiedKey((cur) => (cur === key ? null : cur)),
+          1800,
+        );
+      })
+      .catch(() => p.onNotify("复制失败，请检查剪贴板权限", "error"));
+
+  const runSharePreview = () => {
     if (!sharePage) return;
-    const effTarget = targetKbId === NONE_TARGET ? undefined : targetKbId;
-    const entityReplacements = buildEntityMap();
-    const customDenylist = splitList(denylist);
-    const domains = splitList(allowedDomains);
     void runBusy(
-      dryRun ? "share-dry" : "share-exec",
+      "share-dry",
       async () => {
         const res = await sharePattern(p.config, p.kbId, {
           page: sharePage,
           ...(effTarget ? { targetKbId: effTarget } : {}),
-          ...(targetPath.trim() ? { targetPath: targetPath.trim() } : {}),
+          ...(trimmedTargetPath ? { targetPath: trimmedTargetPath } : {}),
           ...(entityReplacements ? { entityReplacements } : {}),
           ...(customDenylist.length ? { customDenylist } : {}),
-          ...(domains.length ? { allowedDomains: domains } : {}),
-          dryRun,
+          ...(allowedDomainsList.length
+            ? { allowedDomains: allowedDomainsList }
+            : {}),
+          dryRun: true,
         });
         setShareRes(res);
         if (res.blocked) {
@@ -127,51 +178,33 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
           return;
         }
         p.onNotify(
-          dryRun
-            ? `DLP 脱敏预览通过（应用 ${res.replacementsApplied} 处实体替换）`
-            : `已将脱敏 Pattern 共享至目标库 ${res.targetPath ?? ""}`,
-          dryRun ? "info" : "success",
+          `DLP 脱敏预览通过（应用 ${res.replacementsApplied} 处实体替换）`,
+          "info",
         );
       },
-      dryRun ? "脱敏预览失败" : "共享 Pattern 失败",
+      "脱敏预览失败",
     );
   };
 
-  const runPull = (dryRun: boolean) => {
-    if (!sourceKbId) return;
+  const runPullPreview = () => {
+    if (!sourceKbId || !p.canPreviewPull) return;
     void runBusy(
-      dryRun ? "pull-dry" : "pull-exec",
+      "pull-dry",
       async () => {
         const res = await pullPatterns(p.config, p.kbId, {
           sourceKbId,
           prefix: prefix.trim(),
           overwrite,
-          dryRun,
+          dryRun: true,
         });
         setPullRes(res);
-        if (dryRun) {
-          p.onNotify(
-            `拉取预览：可导入 ${res.pulled.length} 篇、跳过重复 ${res.skippedDuplicates.length} 篇、DLP 拦截 ${res.blocked.length} 篇`,
-            "info",
-          );
-          return;
-        }
         p.onNotify(
-          `已拉取 ${res.pulled.length} 篇脱敏 Pattern 文档`,
-          "success",
+          `拉取预览：可导入 ${res.pulled.length} 篇、跳过重复 ${res.skippedDuplicates.length} 篇、DLP 拦截 ${res.blocked.length} 篇`,
+          "info",
         );
-        p.onPulled();
       },
-      dryRun ? "预览拉取 Pattern 失败" : "拉取 Pattern 失败",
+      "预览拉取 Pattern 失败",
     );
-  };
-
-  const copySanitized = async () => {
-    if (!shareRes?.sanitizedMarkdown) return;
-    await navigator.clipboard.writeText(shareRes.sanitizedMarkdown);
-    setCopiedMd(true);
-    p.onNotify("已复制脱敏后的 Markdown", "success");
-    window.setTimeout(() => setCopiedMd(false), 1800);
   };
 
   const addPair = () => {
@@ -202,10 +235,72 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
     setShareRes(null);
   };
 
+  const cliHintBox = (
+    key: string,
+    mcpTool: string,
+    cmd: string,
+    extraNote?: string,
+    mcpOnly = false,
+  ) => (
+    <div className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs ${Q.CLS.box}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[#474B54]">
+        <span className="inline-flex items-center gap-1.5 font-medium text-[#0F0F10]">
+          <Terminal size={12} className="text-[#5C626E]" aria-hidden />
+          {mcpOnly ? (
+            <>
+              已配置自定义脱敏规则，请使用 MCP（
+              <code className="font-mono text-[#0F0F10]">{mcpTool}</code>
+              ）执行写入
+            </>
+          ) : (
+            <>
+              实际写入请使用 CLI 或 MCP（
+              <code className="font-mono text-[#0F0F10]">{mcpTool}</code>）
+            </>
+          )}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="h-6 bg-white"
+          onClick={() =>
+            copyValue(
+              key,
+              cmd,
+              mcpOnly ? "已复制 MCP JSON 参数" : "已复制 CLI 命令",
+            )
+          }
+        >
+          {copiedKey === key ? (
+            <Check size={11} className="text-[#007A33]" aria-hidden />
+          ) : (
+            <Copy size={11} aria-hidden />
+          )}
+          {copiedKey === key
+            ? "已复制"
+            : mcpOnly
+              ? "复制 MCP JSON"
+              : "复制命令"}
+        </Button>
+      </div>
+      {mcpOnly ? (
+        <pre className="m-0 max-h-[220px] overflow-auto rounded-[6px] border border-[#E4E6EB] bg-white px-2.5 py-2 font-mono text-xs leading-relaxed text-[#0F0F10] select-all">
+          {cmd}
+        </pre>
+      ) : (
+        <code className="overflow-x-auto whitespace-nowrap rounded-[6px] border border-[#E4E6EB] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F0F10] select-all">
+          {cmd}
+        </code>
+      )}
+      {extraNote && <span className="text-[#5C626E]">{extraNote}</span>}
+    </div>
+  );
+
   return (
     <Q.QualitySectionShell
       title="跨库共享与拉取"
-      summary="先预览脱敏结果，再选择要共享的知识库"
+      summary="只读预览 DLP 脱敏与拉取范围，实际写入请使用 CLI 或 MCP"
       toggle={[
         expanded,
         () => setExpanded((v) => !v),
@@ -229,11 +324,11 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
               <Tab.TabsList>
                 <Tab.TabsTab value="share">
                   <Send size={12} aria-hidden />
-                  分享文档
+                  分享预览
                 </Tab.TabsTab>
                 <Tab.TabsTab value="pull">
                   <Download size={12} aria-hidden />
-                  从其他库拉取
+                  拉取预览
                 </Tab.TabsTab>
               </Tab.TabsList>
             </div>
@@ -255,7 +350,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   )}
                 </Field>
                 <Field name="shareTargetKb">
-                  <FieldLabel>目标知识库（可选）</FieldLabel>
+                  <FieldLabel>目标知识库（用于生成命令）</FieldLabel>
                   {Q.filterSelect(
                     targetKbId,
                     (v) => {
@@ -377,7 +472,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   variant="outline"
                   size="sm"
                   disabled={!sharePage || busy}
-                  onClick={() => runShare(true)}
+                  onClick={runSharePreview}
                 >
                   {busyId === "share-dry" ? (
                     <Loader2 size={12} className="animate-spin" aria-hidden />
@@ -386,27 +481,22 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   )}
                   {busyId === "share-dry" ? "脱敏审查中..." : "预览脱敏结果"}
                 </Button>
-                {p.canWritePages && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={
-                      !sharePage ||
-                      targetKbId === NONE_TARGET ||
-                      Boolean(shareRes?.blocked) ||
-                      busy
-                    }
-                    onClick={() => runShare(false)}
-                  >
-                    {busyId === "share-exec" ? (
-                      <Loader2 size={12} className="animate-spin" aria-hidden />
-                    ) : (
-                      <Send size={12} aria-hidden />
-                    )}
-                    {busyId === "share-exec" ? "共享写入中..." : "执行共享"}
-                  </Button>
-                )}
               </div>
+
+              {hasCustomRedaction
+                ? cliHintBox(
+                    "share-mcp",
+                    "kb_share_pattern",
+                    shareMcpPayload,
+                    "CLI 不支持实体匿名化映射、自定义禁用词与允许外链域名参数；请使用上方 MCP JSON 参数以完整保留自定义脱敏规则并执行写入。",
+                    true,
+                  )
+                : cliHintBox(
+                    "share-cli",
+                    "kb_share_pattern",
+                    shareCliCmd,
+                    "如需传入自定义实体映射、禁用词或允许域名并写入目标库，配置上方规则后将自动切换为 MCP kb_share_pattern JSON 参数。",
+                  )}
 
               {shareRes && (
                 <div
@@ -424,9 +514,7 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                         )}
                         {shareRes.blocked
                           ? `DLP 拦截（${shareRes.findings.length} 项命中）`
-                          : shareRes.dryRun
-                            ? "DLP 审查通过（预览）"
-                            : "已安全共享"}
+                          : "DLP 审查通过（预览）"}
                       </Badge>
                       <span className="font-mono tabular-nums text-[#474B54]">
                         实体替换 {shareRes.replacementsApplied} 处
@@ -442,9 +530,15 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       variant="outline"
                       size="xs"
                       className="bg-white"
-                      onClick={() => void copySanitized()}
+                      onClick={() =>
+                        copyValue(
+                          "share-md",
+                          shareRes.sanitizedMarkdown,
+                          "已复制脱敏后的 Markdown",
+                        )
+                      }
                     >
-                      {copiedMd ? (
+                      {copiedKey === "share-md" ? (
                         <Check
                           size={11}
                           className="text-[#007A33]"
@@ -453,7 +547,9 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                       ) : (
                         <Copy size={11} aria-hidden />
                       )}
-                      {copiedMd ? "已复制" : "复制脱敏 Markdown"}
+                      {copiedKey === "share-md"
+                        ? "已复制"
+                        : "复制脱敏 Markdown"}
                     </Button>
                   </div>
 
@@ -529,56 +625,42 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
                   </label>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={!sourceKbId || busy}
-                      onClick={() => runPull(true)}
-                    >
-                      {busyId === "pull-dry" ? (
-                        <Loader2
-                          size={12}
-                          className="animate-spin"
-                          aria-hidden
-                        />
-                      ) : (
-                        <ShieldCheck size={12} aria-hidden />
-                      )}
-                      {busyId === "pull-dry" ? "预览中..." : "预览变更"}
-                    </Button>
-                    {p.canWritePages && (
+                    {p.canPreviewPull ? (
                       <Button
                         type="button"
+                        variant="outline"
                         size="sm"
                         disabled={!sourceKbId || busy}
-                        onClick={() => runPull(false)}
+                        onClick={runPullPreview}
                       >
-                        {busyId === "pull-exec" ? (
+                        {busyId === "pull-dry" ? (
                           <Loader2
                             size={12}
                             className="animate-spin"
                             aria-hidden
                           />
                         ) : (
-                          <Download size={12} aria-hidden />
+                          <ShieldCheck size={12} aria-hidden />
                         )}
-                        {busyId === "pull-exec" ? "拉取中..." : "执行拉取"}
+                        {busyId === "pull-dry" ? "预览中..." : "预览变更"}
                       </Button>
+                    ) : (
+                      <span className="text-xs text-[#5C626E]">
+                        需具备 kb:update 权限方可在 Web 预览拉取结果
+                      </span>
                     )}
                   </div>
+
+                  {cliHintBox("pull-cli", "kb_pull_patterns", pullCliCmd)}
 
                   {pullRes && (
                     <div
                       className={`flex flex-col gap-3 p-3.5 text-xs ${Q.CLS.box}`}
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant={pullRes.dryRun ? "accent" : "success"}>
-                          {pullRes.dryRun ? "预览变更" : "拉取完成"}
-                        </Badge>
+                        <Badge variant="accent">预览变更</Badge>
                         <span className="font-mono tabular-nums text-[#007A33]">
-                          {pullRes.dryRun ? "可导入" : "已导入"}{" "}
-                          {pullRes.pulled.length} 篇
+                          可导入 {pullRes.pulled.length} 篇
                         </span>
                         <span className="text-[#C8CDD8]">·</span>
                         <span className="font-mono tabular-nums text-[#474B54]">
@@ -592,25 +674,14 @@ export function KbPatternFederationPanel(p: KbPatternFederationPanelProps) {
 
                       {pullRes.pulled.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
-                          {pullRes.pulled.map((pg) =>
-                            pullRes.dryRun ? (
-                              <span
-                                key={pg}
-                                className="rounded-[5px] border border-[#E4E6EB] bg-white px-2 py-0.5 font-mono text-xs text-[#474B54]"
-                              >
-                                {pg}
-                              </span>
-                            ) : (
-                              <button
-                                key={pg}
-                                type="button"
-                                onClick={() => p.onNavigateWiki(pg)}
-                                className="cursor-pointer rounded-[5px] border border-[#A7F3C4] bg-[#ECFDF3] px-2 py-0.5 font-mono text-xs text-[#007A33] hover:underline"
-                              >
-                                {pg}
-                              </button>
-                            ),
-                          )}
+                          {pullRes.pulled.map((pg) => (
+                            <span
+                              key={pg}
+                              className="rounded-[5px] border border-[#E4E6EB] bg-white px-2 py-0.5 font-mono text-xs text-[#474B54]"
+                            >
+                              {pg}
+                            </span>
+                          ))}
                         </div>
                       )}
 

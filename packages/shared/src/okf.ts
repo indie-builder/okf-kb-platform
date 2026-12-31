@@ -558,10 +558,13 @@ export const CompileJobSchema = o(
 );
 export type CompileJob = I<typeof CompileJobSchema>;
 export const TriggerCompileJobInputSchema = o(
-  "sourceIds:s1A? language:n32? resumeJobId:s1?",
+  "force:b? language:n32? instructions:d4000? resumeJobId:s1?",
   {
     type: CompileJobTypeSchema.optional(),
-    mode: ew("full incremental").optional(),
+    mode: ew("full incremental init update").optional(),
+    compilerMode: ew("auto claude-agent-sdk fallback").optional(),
+    maxPages: n.int().min(1).max(100).optional(),
+    sourceIds: a(s1).max(200).optional(),
   },
 );
 export type TriggerCompileJobInput = I<typeof TriggerCompileJobInputSchema>;

@@ -103,7 +103,7 @@ export async function getWorkspaceOverviewImpl(
     "workspace:read",
   );
   const canReview = permissions.has("page:write");
-  const canSync = permissions.has("sync:manage");
+  const canReadSync = permissions.has("sync:read");
   const workspace = await db.getWorkspace(wsId);
   if (!workspace) throw notFound(`Workspace "${wsId}" not found.`);
   const allow = toPrincipal(a).allowedKbIds;
@@ -112,7 +112,7 @@ export async function getWorkspaceOverviewImpl(
     db.listKnowledgeBases(wsId),
     db.listWorkspaceMembers(wsId),
     db.listApiKeys(wsId),
-    db.getWorkspaceKbAggregates(wsId, canReview || canSync, requesterId(a)),
+    db.getWorkspaceKbAggregates(wsId, canReview || canReadSync, requesterId(a)),
   ]);
   const kbs = await Promise.all(
     (allowSet ? allKbs.filter((kb) => allowSet.has(kb.id)) : allKbs).map(
@@ -144,7 +144,7 @@ export async function getWorkspaceOverviewImpl(
             myAnsweredCount: agg?.myAnsweredCount ?? 0,
             pendingSourceCount: agg?.pendingSourceCount ?? 0,
             errorSourceCount: agg?.errorSourceCount ?? 0,
-            ...(canSync && {
+            ...(canReadSync && {
               failedConnectionCount: agg?.failedConnectionCount ?? 0,
               partialConnectionCount: agg?.partialConnectionCount ?? 0,
             }),

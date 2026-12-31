@@ -1787,7 +1787,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
   listScheduledSyncConnections() {
     return this.listBy(
       "external_sync_connections",
-      "WHERE (status = 'active' AND sync_schedule IS NOT NULL) OR (status != 'paused' AND pending_resync = TRUE) OR (status != 'paused' AND needs_compile = TRUE AND auto_compile = TRUE) ORDER BY created_at ASC",
+      "WHERE (status = 'active' AND sync_schedule IS NOT NULL) OR (status != 'paused' AND pending_resync = TRUE) OR (status != 'paused' AND needs_compile = TRUE AND auto_compile = TRUE) OR (status != 'paused' AND last_sync_status = 'partial' AND last_sync_summary_json->>'truncationReason' = 'transient_failure') OR (status != 'paused' AND COALESCE(last_sync_summary_json->>'needsRetry', '') = 'true' AND COALESCE(last_sync_summary_json->>'truncationReason', '') != 'page_budget') ORDER BY created_at ASC",
       [],
       M.mapSyncConnection,
     );
@@ -1849,7 +1849,8 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
       );
       if (!row) return null;
       const existing = M.mapSyncConnection(row);
-      const { patch, clearNeedsCompile } = await build(existing);
+      const res = await build(existing);
+      const { patch, clearNeedsCompile } = res;
       const cols: Record<string, SqlParam | undefined> = {};
       if (patch.name !== undefined) cols.name = patch.name;
       if (patch.status !== undefined) cols.status = patch.status;
@@ -1872,13 +1873,24 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         cols.error_message = patch.errorMessage;
       if (patch.updatedAt !== undefined) cols.updated_at = patch.updatedAt;
       if (clearNeedsCompile === true) cols.needs_compile = false;
+      if ("setNeedsReconcile" in res && res.setNeedsReconcile === true) {
+        cols.needs_reconcile = true;
+      }
+      if (
+        "lastSyncSummary" in res &&
+        (res.lastSyncSummary === null ||
+          (typeof res.lastSyncSummary === "object" &&
+            !Array.isArray(res.lastSyncSummary)))
+      ) {
+        cols.last_sync_summary_json = jn(res.lastSyncSummary);
+      }
       if (Object.keys(cols).length === 0) return existing;
       const updated = await this.updRet(
         "external_sync_connections",
         cols,
         "kb_id = ? AND id = ?",
         [kbId, connId],
-        { jb: ["last_sync_cursor_json"], tx },
+        { jb: ["last_sync_cursor_json", "last_sync_summary_json"], tx },
       );
       return updated ? M.mapSyncConnection(updated) : null;
     });
@@ -1916,7 +1928,10 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
              WHEN ?::boolean AND encrypted_config = ? THEN FALSE
              ELSE needs_reconcile
            END,
-           last_sync_summary_json = ?::text::jsonb,
+           last_sync_summary_json = CASE
+             WHEN encrypted_config = ? THEN ?::text::jsonb
+             ELSE last_sync_summary_json
+           END,
            error_message = ?,
            pending_resync = ${pendingClause},
            updated_at = ?
@@ -1931,6 +1946,7 @@ export abstract class BaseDatabaseStore implements T.DatabaseStore {
         patch.expectedEncryptedConfig,
         jn(patch.lastSyncCursor),
         Boolean(patch.clearNeedsReconcile),
+        patch.expectedEncryptedConfig,
         patch.expectedEncryptedConfig,
         js(patch.lastSyncSummary),
         patch.errorMessage,

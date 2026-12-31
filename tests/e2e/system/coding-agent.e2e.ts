@@ -21,7 +21,7 @@ const PROD_SECRET = "e2e-coding-agent-strong-secret-0123456789abcdef";
 const WS = "/api/v1/workspaces/ws-default";
 const kb = (id: string, sub = "") => `/api/v1/kbs/${id}${sub}`;
 const ALL_TOOLS =
-  "kb_ask kb_attest_computation kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_compile_status kb_context kb_eval_generate kb_eval_run kb_eval_suites kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_computations kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_sync_provision kb_sync_provision_status kb_verify_page".split(
+  "kb_ask kb_attest_computation kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile kb_compile_scenario kb_compile_status kb_context kb_create kb_eval_generate kb_eval_run kb_eval_suites kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_computations kb_list_connector_plugins kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_sync_browse kb_sync_delete kb_sync_list kb_sync_logs kb_sync_provision kb_sync_provision_status kb_sync_run kb_sync_test kb_sync_upsert kb_verify_page".split(
     " ",
   );
 const ALL_TPLS =
@@ -182,7 +182,7 @@ describe(
         await owner.createKey({
           name: "KB-A Only Agent Key",
           role: "editor",
-          scopes: ["kb:read", "kb:write"],
+          scopes: ["kb:read", "kb:write", "kb:compile"],
           allowedKbIds: [kbAId],
         })
       ).secretKey;
@@ -342,7 +342,7 @@ describe(
       });
     });
 
-    test("Full MCP protocol over /mcp: 35 tools, 4 resource templates, 5 prompts, and unauthorized KB rejection", async () => {
+    test("Full MCP protocol over /mcp: 61 tools, 4 resource templates, 5 prompts, and unauthorized KB rejection", async () => {
       expect(await kbAOnly.mcpNames("tools/list", "tools", "name")).toEqual(
         ALL_TOOLS,
       );
@@ -729,6 +729,26 @@ describe(
         "?profile=full",
       );
       expect(fNames).toEqual(ALL_TOOLS);
+      expect(fNames).toHaveLength(61);
+      expect(agentTools).toHaveLength(22);
+      expect(readTools).toHaveLength(14);
+      const wave4FullOnlyTools = [
+        "kb_compile",
+        "kb_create",
+        "kb_list_connector_plugins",
+        "kb_sync_browse",
+        "kb_sync_delete",
+        "kb_sync_list",
+        "kb_sync_logs",
+        "kb_sync_run",
+        "kb_sync_test",
+        "kb_sync_upsert",
+      ];
+      for (const tool of wave4FullOnlyTools) {
+        expect(fNames).toContain(tool);
+        expect(agentTools).not.toContain(tool);
+        expect(readTools).not.toContain(tool);
+      }
       expect(fNames).toContain("kb_list_faqs");
       expect(fNames).toContain("kb_verify_page");
       expect(fNames).toContain("kb_migrate_v03");
@@ -2198,5 +2218,757 @@ describe(
         (await cliOk(["page", "--help"], REPO_ROOT, env)).stdout,
       ).toContain("move");
     });
+
+    test(
+      "Wave 4 MCP full parity: kb_list_connector_plugins, kb_create, kb_compile, full external sync lifecycle, and URL secret redaction",
+      { timeout: 45_000 },
+      async () => {
+        const seenAuthHeaders: string[] = [];
+        const docMarkdown =
+          "# MCP Sync Guide\n\n## Clearing Policy\n\nMCP-managed sync connections preserve imported sources when connections are deleted.\n";
+        const up = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch(req) {
+            const authHeader = req.headers.get("authorization");
+            if (authHeader) seenAuthHeaders.push(authHeader);
+            const p = new URL(req.url).pathname;
+            if (p === "/repos/acme/mcp-docs") {
+              return Response.json({
+                id: 501,
+                name: "mcp-docs",
+                full_name: "acme/mcp-docs",
+                default_branch: "main",
+                html_url: "https://github.com/acme/mcp-docs",
+              });
+            }
+            if (p === "/repos/acme/mcp-docs/branches") {
+              return Response.json([{ name: "main" }, { name: "release/v2" }]);
+            }
+            if (p === "/repos/acme/mcp-docs/commits/main") {
+              return Response.json({ sha: "mcpsha001" });
+            }
+            if (p === "/repos/acme/mcp-docs/git/trees/mcpsha001") {
+              return Response.json({
+                sha: "mcpsha001",
+                truncated: false,
+                tree: [
+                  {
+                    path: "docs/mcp-sync.md",
+                    type: "blob",
+                    sha: "mcpblob001",
+                    size: Buffer.byteLength(docMarkdown, "utf8"),
+                  },
+                ],
+              });
+            }
+            if (p === "/repos/acme/mcp-docs/contents/docs/mcp-sync.md") {
+              return Response.json({
+                path: "docs/mcp-sync.md",
+                sha: "mcpblob001",
+                encoding: "base64",
+                content: Buffer.from(docMarkdown, "utf8").toString("base64"),
+              });
+            }
+            return new Response("Not Found", { status: 404 });
+          },
+        });
+        const upOther = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch() {
+            return Response.json({ ok: true });
+          },
+        });
+
+        const prevAllowPrivate = process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+        process.env.ALLOW_PRIVATE_NETWORK_FETCH = "true";
+
+        try {
+          const origin = `http://127.0.0.1:${up.port}`;
+          const otherOrigin = `http://127.0.0.1:${upOther.port}`;
+
+          const fullSyncKey = (
+            await owner.createKey({
+              name: "Wave 4 Full MCP Admin Key",
+              role: "admin",
+            })
+          ).secretKey;
+          const fullSync = createClient(baseUrl, { token: fullSyncKey });
+
+          const emptyAllowedKey = (
+            await owner.createKey({
+              name: "Wave 4 Empty AllowedKbIds Key",
+              role: "admin",
+              scopes: ["kb:read", "kb:write"],
+              allowedKbIds: [],
+            })
+          ).secretKey;
+          const emptyAllowed = createClient(baseUrl, {
+            token: emptyAllowedKey,
+          });
+
+          const callToolExpectError = async (
+            client: ApiClient,
+            name: string,
+            args: Rec,
+            q = "",
+          ) => {
+            const r = await client.mcp(
+              "tools/call",
+              { name, arguments: args },
+              q,
+            );
+            expect(r.status).toBe(200);
+            if (r.json?.error) {
+              return {
+                kind: "rpc" as const,
+                rawText: JSON.stringify(r.json.error),
+                body: asRecord(r.json.error),
+              };
+            }
+            const res = asRecord(r.json?.result);
+            expect(res.isError).toBe(true);
+            const rawText = String(
+              asRecord(asArray(res.content)[0]).text ?? "",
+            );
+            return {
+              kind: "tool" as const,
+              rawText,
+              body: rawText.trim().startsWith("{")
+                ? (JSON.parse(rawText) as Rec)
+                : ({ message: rawText } as Rec),
+            };
+          };
+
+          const pluginsRes = await fullSync.mcpTool(
+            "kb_list_connector_plugins",
+            {},
+          );
+          const pluginIds = recs(pluginsRes.plugins)
+            .map((p) => String(p.id))
+            .sort();
+          expect(pluginIds).toEqual([
+            "feishu",
+            "github",
+            "gitlab",
+            "lark",
+            "web-crawl",
+          ]);
+          await callToolExpectError(fullSync, "kb_list_connector_plugins", {
+            unexpected: true,
+          });
+
+          const createdUnscoped = asRecord(
+            (
+              await fullSync.mcpTool("kb_create", {
+                workspaceId: "ws-default",
+                name: "MCP Unscoped Created KB",
+                mode: "docs",
+                language: "en",
+              })
+            ).kb,
+          );
+          const syncKbId = String(createdUnscoped.id);
+          expect(syncKbId.startsWith("kb_")).toBe(true);
+          expect(createdUnscoped.name).toBe("MCP Unscoped Created KB");
+
+          const createdWsScoped = asRecord(
+            (
+              await fullSync.mcpTool(
+                "kb_create",
+                {
+                  name: "MCP Workspace-Scoped Created KB",
+                  mode: "hybrid",
+                },
+                "?workspaceId=ws-default",
+              )
+            ).kb,
+          );
+          expect(String(createdWsScoped.id).startsWith("kb_")).toBe(true);
+
+          const singleKbCreateErr = await callToolExpectError(
+            fullSync,
+            "kb_create",
+            { workspaceId: "ws-default", name: "Blocked Single KB Create" },
+            `?kbId=${encodeURIComponent(kbAId)}`,
+          );
+          expect(singleKbCreateErr.body.status).toBe(403);
+
+          const restrictedCreateErr = await callToolExpectError(
+            kbAOnly,
+            "kb_create",
+            { workspaceId: "ws-default", name: "Blocked Restricted Create" },
+          );
+          expect(restrictedCreateErr.body.status).toBe(403);
+          await kbAOnly.post(
+            `${WS}/kbs`,
+            { name: "Blocked Restricted REST Create" },
+            403,
+          );
+
+          const emptyCreateErr = await callToolExpectError(
+            emptyAllowed,
+            "kb_create",
+            {
+              workspaceId: "ws-default",
+              name: "Blocked Empty Allowlist Create",
+            },
+          );
+          expect(emptyCreateErr.body.status).toBe(403);
+          await emptyAllowed.post(
+            `${WS}/kbs`,
+            { name: "Blocked Empty Allowlist REST Create" },
+            403,
+          );
+
+          const compileSrcId = await owner.uploadSource(
+            syncKbId,
+            "compile-target.md",
+            "# Compile Target\n\n## Section\n\nSource queued for kb_compile verification.\n",
+          );
+          const compileRes = asRecord(
+            (
+              await fullSync.mcpTool("kb_compile", {
+                kbId: syncKbId,
+                type: "compile",
+                mode: "full",
+                compilerMode: "fallback",
+                maxPages: 10,
+                instructions: "Compile MCP target cleanly",
+                force: false,
+                sourceIds: [compileSrcId],
+              })
+            ).job,
+          );
+          expect(compileRes.kbId).toBe(syncKbId);
+          expect(compileRes.status).toBe("pending");
+          expect(compileRes.type).toBe("compile");
+
+          const allowedCompileJob = asRecord(
+            (
+              await kbAOnly.mcpTool("kb_compile", {
+                kbId: kbAId,
+                mode: "incremental",
+                compilerMode: "fallback",
+              })
+            ).job,
+          );
+          expect(allowedCompileJob.kbId).toBe(kbAId);
+          expect(allowedCompileJob.status).toBe("pending");
+          expect(allowedCompileJob.type).toBe("compile");
+
+          const crossKbCompileErr = await callToolExpectError(
+            kbAOnly,
+            "kb_compile",
+            { kbId: kbBId, mode: "full" },
+          );
+          expect(crossKbCompileErr.body.status).toBe(403);
+          const singleEndpointCrossCompileErr = await callToolExpectError(
+            fullSync,
+            "kb_compile",
+            { kbId: kbBId, mode: "full" },
+            `?kbId=${encodeURIComponent(kbAId)}`,
+          );
+          expect(singleEndpointCrossCompileErr.body.status).toBe(403);
+
+          const adHocTest = await fullSync.mcpTool("kb_sync_test", {
+            kbId: syncKbId,
+            type: "github",
+            config: {
+              baseUrl: origin,
+              owner: "acme",
+              repo: "mcp-docs",
+              branch: "main",
+              token: "ghp_mcp_adhoc_test_secret",
+            },
+          });
+          expect(adHocTest.ok).toBe(true);
+          expect(asRecord(adHocTest.details).repo).toBe("mcp-docs");
+
+          const adHocBrowse = await fullSync.mcpTool("kb_sync_browse", {
+            kbId: syncKbId,
+            type: "github",
+            config: {
+              baseUrl: origin,
+              owner: "acme",
+              repo: "mcp-docs",
+            },
+            parentId: "__branches__",
+          });
+          expect(
+            recs(adHocBrowse.items).some(
+              (item) => item.kind === "branch" && item.name === "main",
+            ),
+          ).toBe(true);
+
+          await callToolExpectError(fullSync, "kb_sync_upsert", {
+            kbId: syncKbId,
+            type: "github",
+            name: "Invalid Status On Create",
+            status: "paused",
+            config: {
+              baseUrl: origin,
+              owner: "acme",
+              repo: "mcp-docs",
+              branch: "main",
+            },
+          });
+
+          const savedSecret = "ghp_mcp_saved_secret_987654";
+          const createdConn = asRecord(
+            (
+              await fullSync.mcpTool("kb_sync_upsert", {
+                kbId: syncKbId,
+                type: "github",
+                name: "Zulu MCP GitHub",
+                syncMode: "incremental",
+                syncSchedule: "0 * * * *",
+                autoCompile: true,
+                autoGenerateScenarios: false,
+                syncDeletions: true,
+                config: {
+                  baseUrl: origin,
+                  owner: "acme",
+                  repo: "mcp-docs",
+                  branch: "main",
+                  pathPrefixes: ["docs"],
+                  token: savedSecret,
+                },
+              })
+            ).connection,
+          );
+          const connId = String(createdConn.id);
+          expect(createdConn.name).toBe("Zulu MCP GitHub");
+          expect(createdConn.autoCompile).toBe(true);
+          expect(createdConn.syncDeletions).toBe(true);
+          expect(createdConn.syncSchedule).toBe("0 * * * *");
+          expect(asRecord(createdConn.configSummary).hasToken).toBe(true);
+          expect(JSON.stringify(createdConn)).not.toContain(savedSecret);
+
+          const savedTest = await fullSync.mcpTool("kb_sync_test", {
+            kbId: syncKbId,
+            connectionId: connId,
+          });
+          expect(savedTest.ok).toBe(true);
+
+          const savedBrowse = await fullSync.mcpTool("kb_sync_browse", {
+            kbId: syncKbId,
+            connectionId: connId,
+            parentId: "__branches__",
+          });
+          expect(
+            recs(savedBrowse.items).some(
+              (item) => item.kind === "branch" && item.name === "release/v2",
+            ),
+          ).toBe(true);
+
+          await callToolExpectError(fullSync, "kb_sync_test", {
+            kbId: syncKbId,
+            connectionId: connId,
+            type: "github",
+            config: { baseUrl: origin, owner: "acme", repo: "mcp-docs" },
+          });
+          await callToolExpectError(fullSync, "kb_sync_browse", {
+            kbId: syncKbId,
+            connectionId: connId,
+            type: "github",
+            config: { baseUrl: origin, owner: "acme", repo: "mcp-docs" },
+          });
+
+          await callToolExpectError(fullSync, "kb_sync_upsert", {
+            kbId: syncKbId,
+            connectionId: connId,
+            type: "github",
+            name: "Should Reject Type On Update",
+          });
+          await callToolExpectError(fullSync, "kb_sync_upsert", {
+            kbId: syncKbId,
+            connectionId: connId,
+          });
+          const syncKbQuery = `?kbId=${encodeURIComponent(syncKbId)}`;
+          const strictCases: Array<[string, Rec, Rec]> = [
+            ["kb_list_connector_plugins", { foo: "bar" }, { foo: "bar" }],
+            [
+              "kb_create",
+              {
+                workspaceId: "ws-default",
+                name: "Strict Reject KB",
+                foo: "bar",
+              },
+              {
+                workspaceId: "ws-default",
+                name: "Strict Reject KB",
+                foo: "bar",
+              },
+            ],
+            [
+              "kb_compile",
+              { kbId: syncKbId, mode: "full", foo: "bar" },
+              { mode: "full", foo: "bar" },
+            ],
+            ["kb_sync_list", { kbId: syncKbId, foo: "bar" }, { foo: "bar" }],
+            [
+              "kb_sync_upsert",
+              {
+                kbId: syncKbId,
+                connectionID: connId,
+                type: "github",
+                name: "Typo Should Not Create",
+                config: {
+                  baseUrl: origin,
+                  owner: "acme",
+                  repo: "mcp-docs",
+                  branch: "main",
+                },
+              },
+              {
+                connectionID: connId,
+                type: "github",
+                name: "Typo Should Not Create Scoped",
+                config: {
+                  baseUrl: origin,
+                  owner: "acme",
+                  repo: "mcp-docs",
+                  branch: "main",
+                },
+              },
+            ],
+            [
+              "kb_sync_upsert",
+              {
+                kbId: syncKbId,
+                connectionId: connId,
+                name: "Extra",
+                foo: "bar",
+              },
+              { connectionId: connId, name: "Extra", foo: "bar" },
+            ],
+            [
+              "kb_sync_test",
+              {
+                kbId: syncKbId,
+                connectionID: connId,
+                type: "github",
+                config: { baseUrl: origin, owner: "acme", repo: "mcp-docs" },
+              },
+              {
+                connectionID: connId,
+                type: "github",
+                config: { baseUrl: origin, owner: "acme", repo: "mcp-docs" },
+              },
+            ],
+            [
+              "kb_sync_test",
+              { kbId: syncKbId, connectionId: connId, foo: "bar" },
+              { connectionId: connId, foo: "bar" },
+            ],
+            [
+              "kb_sync_browse",
+              {
+                kbId: syncKbId,
+                connectionID: connId,
+                type: "github",
+                config: { baseUrl: origin, owner: "acme", repo: "mcp-docs" },
+              },
+              {
+                connectionID: connId,
+                type: "github",
+                config: { baseUrl: origin, owner: "acme", repo: "mcp-docs" },
+              },
+            ],
+            [
+              "kb_sync_browse",
+              { kbId: syncKbId, connectionId: connId, foo: "bar" },
+              { connectionId: connId, foo: "bar" },
+            ],
+            [
+              "kb_sync_run",
+              { kbId: syncKbId, connectionId: connId, foo: "bar" },
+              { connectionId: connId, foo: "bar" },
+            ],
+            [
+              "kb_sync_logs",
+              { kbId: syncKbId, connectionId: connId, foo: "bar" },
+              { connectionId: connId, foo: "bar" },
+            ],
+            [
+              "kb_sync_delete",
+              { kbId: syncKbId, connectionId: connId, foo: "bar" },
+              { connectionId: connId, foo: "bar" },
+            ],
+          ];
+          const connsBeforeStrict = recs(
+            (await fullSync.mcpTool("kb_sync_list", { kbId: syncKbId }))
+              .connections,
+          ).map((c) => String(c.id));
+          for (const [toolName, unscopedArgs, scopedArgs] of strictCases) {
+            const unscopedErr = await callToolExpectError(
+              fullSync,
+              toolName,
+              unscopedArgs,
+            );
+            expect(unscopedErr.rawText).toMatch(
+              /Unrecognized key|Input validation error/iu,
+            );
+            const scopedErr = await callToolExpectError(
+              fullSync,
+              toolName,
+              scopedArgs,
+              syncKbQuery,
+            );
+            expect(scopedErr.rawText).toMatch(
+              /Unrecognized key|Input validation error/iu,
+            );
+          }
+          const missingUnscopedErr = await callToolExpectError(
+            fullSync,
+            "kb_sync_upsert",
+            {
+              kbId: syncKbId,
+              connectionId: "sync_missing_404_unscoped",
+              name: "Should Not Create Replacement",
+            },
+          );
+          expect(missingUnscopedErr.body.status).toBe(404);
+          const missingScopedErr = await callToolExpectError(
+            fullSync,
+            "kb_sync_upsert",
+            {
+              connectionId: "sync_missing_404_scoped",
+              name: "Should Not Create Replacement Scoped",
+            },
+            syncKbQuery,
+          );
+          expect(missingScopedErr.body.status).toBe(404);
+          const connsAfterStrict = recs(
+            (await fullSync.mcpTool("kb_sync_list", { kbId: syncKbId }))
+              .connections,
+          ).map((c) => String(c.id));
+          expect(connsAfterStrict).toEqual(connsBeforeStrict);
+          const destChangeErr = await callToolExpectError(
+            fullSync,
+            "kb_sync_upsert",
+            {
+              kbId: syncKbId,
+              connectionId: connId,
+              config: { baseUrl: otherOrigin },
+            },
+          );
+          expect(destChangeErr.body.status).toBe(400);
+          expect(destChangeErr.rawText).toContain("Explicit credentials");
+
+          const renamedConn = asRecord(
+            (
+              await fullSync.mcpTool("kb_sync_upsert", {
+                kbId: syncKbId,
+                connectionId: connId,
+                name: "Zulu MCP Renamed",
+              })
+            ).connection,
+          );
+          expect(renamedConn.name).toBe("Zulu MCP Renamed");
+          expect(renamedConn.autoCompile).toBe(true);
+          expect(renamedConn.syncDeletions).toBe(true);
+          expect(renamedConn.syncSchedule).toBe("0 * * * *");
+          expect(asRecord(renamedConn.configSummary).hasToken).toBe(true);
+
+          const updatedConn = asRecord(
+            (
+              await fullSync.mcpTool("kb_sync_upsert", {
+                kbId: syncKbId,
+                connectionId: connId,
+                autoCompile: false,
+                autoGenerateScenarios: true,
+                syncDeletions: false,
+                syncSchedule: null,
+                config: { pathPrefixes: ["docs"] },
+              })
+            ).connection,
+          );
+          expect(updatedConn.name).toBe("Zulu MCP Renamed");
+          expect(updatedConn.autoCompile).toBe(false);
+          expect(updatedConn.autoGenerateScenarios).toBe(true);
+          expect(updatedConn.syncDeletions).toBe(false);
+          expect(updatedConn.syncSchedule).toBeNull();
+          expect(asRecord(updatedConn.configSummary).hasToken).toBe(true);
+
+          seenAuthHeaders.length = 0;
+          expect(
+            (
+              await fullSync.mcpTool("kb_sync_test", {
+                kbId: syncKbId,
+                connectionId: connId,
+              })
+            ).ok,
+          ).toBe(true);
+          expect(seenAuthHeaders).toContain(`Bearer ${savedSecret}`);
+
+          const secondConnId = String(
+            asRecord(
+              (
+                await fullSync.mcpTool("kb_sync_upsert", {
+                  kbId: syncKbId,
+                  type: "web-crawl",
+                  name: "Alpha Crawl Connection",
+                  autoCompile: false,
+                  config: {
+                    seedUrls: [`${origin}/docs/index.html`],
+                    maxDepth: 0,
+                    maxPages: 5,
+                  },
+                })
+              ).connection,
+            ).id,
+          );
+
+          const filteredList = await fullSync.mcpTool("kb_sync_list", {
+            kbId: syncKbId,
+            q: "Renamed",
+          });
+          expect(recs(filteredList.connections).map((c) => c.id)).toEqual([
+            connId,
+          ]);
+
+          const listPage1 = await fullSync.mcpTool("kb_sync_list", {
+            kbId: syncKbId,
+            sortBy: "name",
+            sortOrder: "asc",
+            page: 1,
+            pageSize: 1,
+          });
+          expect(recs(listPage1.connections).map((c) => c.id)).toEqual([
+            secondConnId,
+          ]);
+          expect(asRecord(listPage1.pagination).total).toBe(2);
+          expect(asRecord(listPage1.pagination).hasNext).toBe(true);
+
+          const listPage2 = await fullSync.mcpTool("kb_sync_list", {
+            kbId: syncKbId,
+            sortBy: "name",
+            sortOrder: "asc",
+            page: 2,
+            pageSize: 1,
+          });
+          expect(recs(listPage2.connections).map((c) => c.id)).toEqual([
+            connId,
+          ]);
+          expect(asRecord(listPage2.pagination).hasNext).toBe(false);
+
+          const run1 = await fullSync.mcpTool("kb_sync_run", {
+            kbId: syncKbId,
+            connectionId: connId,
+            syncMode: "full",
+          });
+          expect(asRecord(run1.syncRun).status).toBe("success");
+          expect(asRecord(run1.syncRun).itemsAdded).toBe(1);
+          expect(run1.compileJob).toBeNull();
+
+          const run2 = await fullSync.mcpTool("kb_sync_run", {
+            kbId: syncKbId,
+            connectionId: connId,
+            syncMode: "incremental",
+          });
+          expect(asRecord(run2.syncRun).status).toBe("success");
+          expect(asRecord(run2.syncRun).itemsAdded).toBe(0);
+          expect(asRecord(run2.syncRun).itemsSkipped).toBe(1);
+
+          const logsPage1 = await fullSync.mcpTool("kb_sync_logs", {
+            kbId: syncKbId,
+            connectionId: connId,
+            page: 1,
+            pageSize: 1,
+          });
+          expect(recs(logsPage1.logs)).toHaveLength(1);
+          expect(asRecord(logsPage1.pagination).total).toBe(2);
+          expect(asRecord(logsPage1.pagination).hasNext).toBe(true);
+
+          const logsPage2 = await fullSync.mcpTool("kb_sync_logs", {
+            kbId: syncKbId,
+            connectionId: connId,
+            page: 2,
+            pageSize: 1,
+          });
+          expect(recs(logsPage2.logs)).toHaveLength(1);
+          expect(asRecord(logsPage2.pagination).hasNext).toBe(false);
+
+          const opsBeforeDelete = recs(
+            (
+              await fullSync.mcpTool("kb_sync_provision_status", {
+                workspaceId: "ws-default",
+                connectionId: connId,
+              })
+            ).operations,
+          );
+          expect(opsBeforeDelete.length).toBeGreaterThanOrEqual(1);
+
+          const sourcesBeforeDelete = recs(
+            (await fullSync.get(kb(syncKbId, "/sources"))).sources,
+          ).filter((s) => String(s.uri ?? "").includes("docs/mcp-sync.md"));
+          expect(sourcesBeforeDelete).toHaveLength(1);
+
+          const deleted = await fullSync.mcpTool("kb_sync_delete", {
+            kbId: syncKbId,
+            connectionId: connId,
+          });
+          expect(deleted).toEqual({ deleted: true });
+
+          expect(await runtime.db.countSyncRunLogs(connId)).toBe(0);
+          const opsAfterDelete = recs(
+            (
+              await fullSync.mcpTool("kb_sync_provision_status", {
+                workspaceId: "ws-default",
+                connectionId: connId,
+              })
+            ).operations,
+          );
+          expect(opsAfterDelete).toHaveLength(0);
+
+          const sourcesAfterDelete = recs(
+            (await fullSync.get(kb(syncKbId, "/sources"))).sources,
+          ).filter((s) => String(s.uri ?? "").includes("docs/mcp-sync.md"));
+          expect(sourcesAfterDelete).toHaveLength(1);
+
+          const urlSecretPw = "url_secret_password_999111";
+          const urlSecretTok = "url_secret_query_token_888222";
+          const redactedBrowseErr = await callToolExpectError(
+            fullSync,
+            "kb_sync_browse",
+            {
+              kbId: syncKbId,
+              type: "github",
+              config: {
+                baseUrl: `http://alice:${urlSecretPw}@127.0.0.1:1/api?access_token=${urlSecretTok}`,
+                owner: "acme",
+                repo: "mcp-docs",
+              },
+            },
+          );
+          expect(redactedBrowseErr.rawText).not.toContain(urlSecretPw);
+          expect(redactedBrowseErr.rawText).not.toContain(urlSecretTok);
+
+          const redactedTestRes = await fullSync.mcpTool("kb_sync_test", {
+            kbId: syncKbId,
+            type: "web-crawl",
+            config: {
+              seedUrls: [
+                `https://bob:${urlSecretPw}@example.com/docs?api_key=${urlSecretTok}`,
+              ],
+            },
+          });
+          expect(redactedTestRes.ok).toBe(false);
+          expect(JSON.stringify(redactedTestRes)).not.toContain(urlSecretPw);
+          expect(JSON.stringify(redactedTestRes)).not.toContain(urlSecretTok);
+        } finally {
+          if (prevAllowPrivate === undefined) {
+            delete process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+          } else {
+            process.env.ALLOW_PRIVATE_NETWORK_FETCH = prevAllowPrivate;
+          }
+          up.stop(true);
+          upOther.stop(true);
+        }
+      },
+    );
   },
 );

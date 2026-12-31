@@ -3,7 +3,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "e2e";
 import { createHmac } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { feishuConnectorPlugin } from "../../../apps/server/src/connectors/external/feishu.js";
+import {
+  assertSafeOutboundUrl,
+  feishuConnectorPlugin,
+  safeFetchWithPolicy,
+  webCrawlConnectorPlugin,
+} from "../../../apps/server/src/connectors/external/index.js";
 import { workspaceSystemPrincipal } from "../../../apps/server/src/services/auth.js";
 import { AppError } from "../../../apps/server/src/services/errors.js";
 import { autoGenerateScenariosForKb } from "../../../apps/server/src/services/kb/auto-scenario-ops.js";
@@ -46,7 +51,7 @@ const MIGRATIONS =
     " ",
   );
 const MCP_TOOLS =
-  "kb_ask kb_attest_computation kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile_scenario kb_compile_status kb_context kb_eval_generate kb_eval_run kb_eval_suites kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_computations kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_sync_provision kb_sync_provision_status kb_verify_page".split(
+  "kb_ask kb_attest_computation kb_begin kb_benchmark_run kb_benchmark_runs kb_business_graph kb_check_diff kb_check_duplicate kb_compile kb_compile_scenario kb_compile_status kb_context kb_create kb_eval_generate kb_eval_run kb_eval_suites kb_evaluate_scenarios kb_fact_sweep kb_finish kb_impact_analysis kb_ingest_source kb_inspect_page_claims kb_ledger_get kb_ledger_open kb_ledger_record kb_list_computations kb_list_connector_plugins kb_list_faqs kb_list_kbs kb_list_proposals kb_list_requests kb_list_scenarios kb_list_workspaces kb_migrate_v03 kb_next_page kb_proposal_rebase kb_propose_page kb_pull_patterns kb_read kb_read_batch kb_read_evidence kb_request_knowledge kb_review_proposal kb_save_domain kb_save_scenario kb_scenario_audit kb_scenario_runs kb_search kb_share_pattern kb_submit_page kb_submit_plan kb_sync_browse kb_sync_delete kb_sync_list kb_sync_logs kb_sync_provision kb_sync_provision_status kb_sync_run kb_sync_test kb_sync_upsert kb_verify_page".split(
     " ",
   );
 
@@ -1313,6 +1318,7 @@ describe(
             "github",
             "gitlab",
             "lark",
+            "web-crawl",
           ]);
           const ghGroups = new Set(
             recs(pList.find((p) => p.id === "github")?.configFields).map((f) =>
@@ -1325,7 +1331,7 @@ describe(
             asArray(
               (await cliAsyncJson(["sync", "plugins", "--json"])).json.plugins,
             ),
-          ).toHaveLength(4);
+          ).toHaveLength(5);
 
           const syncKbId = await api.createKb({
             name: "External Sync KB",
@@ -11201,6 +11207,2038 @@ describe(
           expect(qs).toContain(
             `Unresolved explicit source reference: ${r15EmptyPathExplicitUri}`,
           );
+        }
+      },
+    );
+
+    test(
+      "Wave 4 web-crawl: SSRF guard, redirect/scope denial, depth-0, BFS order, incremental sync, maxPageBytes, page_budget non-retry, and deletion reconciliation",
+      { timeout: 90_000 },
+      async () => {
+        let guideRevision = 1;
+        let removableExists = true;
+        let includeOversizedLink = false;
+        let includeChunkedOversizedLink = false;
+        let includeBadRedirects = false;
+        let flakySeedMode:
+          | "html"
+          | "json"
+          | "empty"
+          | "blank-heading"
+          | "title-only-spa"
+          | "hidden-loading" = "html";
+        let retryChildFail = false;
+        let slowRedirectMaxHop = 0;
+        const seenTokenQueries: string[] = [];
+
+        const disallowedUp = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch() {
+            return new Response(
+              "<!doctype html><html><head><title>Outside Host</title></head><body><h1>Outside</h1><p>Should never be crawled.</p></body></html>",
+              { headers: { "Content-Type": "text/html; charset=utf-8" } },
+            );
+          },
+        });
+        const site = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(req) {
+            const urlObj = new URL(req.url);
+            const p = urlObj.pathname;
+            const html = (title: string, body: string) =>
+              new Response(
+                `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`,
+                { headers: { "Content-Type": "text/html; charset=utf-8" } },
+              );
+            if (p === "/docs/start.html") {
+              const extra = [
+                includeOversizedLink
+                  ? '<a href="/docs/oversized.html">Oversized</a>'
+                  : "",
+                includeChunkedOversizedLink
+                  ? '<a href="/docs/chunked-oversized.html">Chunked Oversized</a>'
+                  : "",
+                includeBadRedirects
+                  ? '<a href="/docs/redirect-bad-host">Bad Host</a><a href="/docs/redirect-bad-path">Bad Path</a>'
+                  : "",
+              ].join("");
+              return html(
+                "Docs Start",
+                `<h1>Docs Start</h1><p>Root documentation hub.</p><nav><a href="/docs/zeta.html">Zeta</a><a href="/docs/alpha.html">Alpha</a><a href="/docs/guide.html">Guide</a><a href="/docs/redirect-allowed">Redirect Allowed</a><a href="/docs/asset.json">Asset</a><a href="/docs/removable.html">Removable</a>${extra}</nav>`,
+              );
+            }
+            if (p === "/docs/alpha.html") {
+              return html(
+                "Alpha Reference",
+                '<h1>Alpha Reference</h1><p>Alpha details linking to deep leaf.</p><a href="/docs/deep/leaf.html">Deep Leaf</a>',
+              );
+            }
+            if (p === "/docs/guide.html") {
+              return html(
+                "Operations Guide",
+                `<h1>Operations Guide</h1><h2>Revision Policy</h2><p>Guide revision ${guideRevision} enforces deterministic crawl checkpoints.</p>`,
+              );
+            }
+            if (p === "/docs/zeta.html") {
+              return html(
+                "Zeta Appendix",
+                "<h1>Zeta Appendix</h1><p>Appendix page ordered after guide.</p>",
+              );
+            }
+            if (p === "/docs/empty.html") {
+              return new Response(
+                '<!doctype html><html><head><script>console.log("spa")</script><style>body{}</style></head><body><div id="root"></div></body></html>',
+                { headers: { "Content-Type": "text/html; charset=utf-8" } },
+              );
+            }
+            if (p === "/docs/blank-heading.html") {
+              return new Response("<h1>   </h1>", {
+                headers: { "Content-Type": "text/html; charset=utf-8" },
+              });
+            }
+            if (p === "/docs/title-only-spa.html") {
+              return new Response(
+                '<html><head><title>Docs</title></head><body><div id="root"></div></body></html>',
+                { headers: { "Content-Type": "text/html; charset=utf-8" } },
+              );
+            }
+            if (p === "/docs/hidden-loading.html") {
+              return new Response("<div hidden>Loading...</div>", {
+                headers: { "Content-Type": "text/html; charset=utf-8" },
+              });
+            }
+            if (p === "/docs/omitted-head-end.html") {
+              return new Response(
+                "<head><title>Docs</title><h1>Getting started</h1>",
+                {
+                  headers: { "Content-Type": "text/html; charset=utf-8" },
+                },
+              );
+            }
+            if (p === "/docs/hidden-p-optional-end.html") {
+              return new Response(
+                "<body><p hidden>Loading...<h1>Getting started</h1></body>",
+                {
+                  headers: { "Content-Type": "text/html; charset=utf-8" },
+                },
+              );
+            }
+            if (p === "/docs/hidden-li-optional-end.html") {
+              return new Response("<ul><li hidden>One<li>Two</ul>", {
+                headers: { "Content-Type": "text/html; charset=utf-8" },
+              });
+            }
+            if (p === "/docs/flaky-seed.html") {
+              if (flakySeedMode === "json") {
+                return Response.json({ kind: "unexpected-non-html-seed" });
+              }
+              if (flakySeedMode === "empty") {
+                return new Response(
+                  '<!doctype html><html><head><script>void 0</script></head><body><div id="app"></div></body></html>',
+                  { headers: { "Content-Type": "text/html; charset=utf-8" } },
+                );
+              }
+              if (flakySeedMode === "blank-heading") {
+                return new Response("<h1>   </h1>", {
+                  headers: { "Content-Type": "text/html; charset=utf-8" },
+                });
+              }
+              if (flakySeedMode === "title-only-spa") {
+                return new Response(
+                  '<html><head><title>Docs</title></head><body><div id="root"></div></body></html>',
+                  { headers: { "Content-Type": "text/html; charset=utf-8" } },
+                );
+              }
+              if (flakySeedMode === "hidden-loading") {
+                return new Response("<div hidden>Loading...</div>", {
+                  headers: { "Content-Type": "text/html; charset=utf-8" },
+                });
+              }
+              return html(
+                "Flaky Seed",
+                "<h1>Flaky Seed</h1><p>Healthy HTML seed preserved when later syncs degrade.</p>",
+              );
+            }
+            if (p === "/docs/token-guide.html") {
+              seenTokenQueries.push(urlObj.search);
+              return html(
+                "Token Guide",
+                "<h1>Token Guide</h1><p>Authenticated documentation fetched with query credentials.</p>",
+              );
+            }
+            if (p === "/docs/chunked-oversized.html") {
+              let sent = 0;
+              const chunks = [
+                `<!doctype html><html><head><title>Chunked Oversized</title></head><body><p>${"A".repeat(2500)}`,
+                `${"B".repeat(2500)}</p></body></html>`,
+              ];
+              return new Response(
+                new ReadableStream({
+                  pull(controller) {
+                    if (sent < chunks.length) {
+                      controller.enqueue(
+                        new TextEncoder().encode(chunks[sent++]!),
+                      );
+                    } else {
+                      controller.close();
+                    }
+                  },
+                }),
+                { headers: { "Content-Type": "text/html; charset=utf-8" } },
+              );
+            }
+            if (p.startsWith("/docs/slow-redirect/")) {
+              const hop = Number(p.slice("/docs/slow-redirect/".length));
+              slowRedirectMaxHop = Math.max(slowRedirectMaxHop, hop);
+              await Bun.sleep(350);
+              if (hop < 4) {
+                return new Response(null, {
+                  status: 302,
+                  headers: { Location: `/docs/slow-redirect/${hop + 1}` },
+                });
+              }
+              return html(
+                "Slow Redirect Target",
+                "<h1>Slow Redirect Target</h1><p>Should not be reached within shared timeout.</p>",
+              );
+            }
+            if (p === "/retry/index.html") {
+              return html(
+                "Retry Root",
+                '<h1>Retry Root</h1><p>Unchanged root linking to transient child.</p><a href="/retry/child.html">Child</a>',
+              );
+            }
+            if (p === "/retry/child.html") {
+              return retryChildFail
+                ? new Response("Service Unavailable", { status: 503 })
+                : html(
+                    "Retry Child",
+                    "<h1>Retry Child</h1><p>Recovered after transient 503 outage.</p>",
+                  );
+            }
+            if (p === "/docs/redirect-allowed") {
+              return new Response(null, {
+                status: 302,
+                headers: { Location: "/docs/redirect-target.html" },
+              });
+            }
+            if (p === "/docs/redirect-target.html") {
+              return html(
+                "Redirect Allowed Target",
+                "<h1>Redirect Allowed Target</h1><p>Reached through an in-scope redirect.</p>",
+              );
+            }
+            if (p === "/docs/redirect-bad-path") {
+              return new Response(null, {
+                status: 302,
+                headers: { Location: "/private/secret.html" },
+              });
+            }
+            if (p === "/private/secret.html") {
+              return html(
+                "Private Secret",
+                "<h1>Private Secret</h1><p>Must never be crawled outside prefix.</p>",
+              );
+            }
+            if (p === "/docs/redirect-bad-host") {
+              return new Response(null, {
+                status: 302,
+                headers: {
+                  Location: `http://127.0.0.1:${disallowedUp.port}/outside.html`,
+                },
+              });
+            }
+            if (p === "/docs/asset.json") {
+              return Response.json({ kind: "non-html-asset" });
+            }
+            if (p === "/docs/oversized.html") {
+              return html(
+                "Oversized Page",
+                `<h1>Oversized</h1><p>${"X".repeat(6000)}</p>`,
+              );
+            }
+            if (p === "/docs/removable.html") {
+              return removableExists
+                ? html(
+                    "Removable Page",
+                    "<h1>Removable Page</h1><p>Present on round one and removed on round two.</p>",
+                  )
+                : new Response("Not Found", { status: 404 });
+            }
+            if (p === "/docs/deep/leaf.html") {
+              return html(
+                "Deep Leaf",
+                "<h1>Deep Leaf</h1><p>Depth two documentation page.</p>",
+              );
+            }
+            return new Response("Not Found", { status: 404 });
+          },
+        });
+
+        const prevAllowPrivate = process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+        const origin = `http://127.0.0.1:${site.port}`;
+        const startUrl = `${origin}/docs/start.html`;
+
+        try {
+          process.env.ALLOW_PRIVATE_NETWORK_FETCH = "false";
+          try {
+            const ipErr = await assertSafeOutboundUrl(startUrl).then(
+              () => null,
+              (err: unknown) => err,
+            );
+            expect(ipErr instanceof Error).toBe(true);
+            expect(String(ipErr)).toMatch(/Blocked outbound request/u);
+            const localErr = await assertSafeOutboundUrl(
+              `http://localhost:${site.port}/docs/start.html`,
+            ).then(
+              () => null,
+              (err: unknown) => err,
+            );
+            expect(localErr instanceof Error).toBe(true);
+            expect(String(localErr)).toMatch(/Blocked outbound request/u);
+            const blockedIpTest = await webCrawlConnectorPlugin.testConnection(
+              webCrawlConnectorPlugin.validateConfig({ seedUrls: [startUrl] }),
+            );
+            expect(blockedIpTest.ok).toBe(false);
+            expect(String(blockedIpTest.message)).toMatch(
+              /Blocked outbound request/u,
+            );
+            const blockedLocalTest =
+              await webCrawlConnectorPlugin.testConnection(
+                webCrawlConnectorPlugin.validateConfig({
+                  seedUrls: [`http://localhost:${site.port}/docs/start.html`],
+                }),
+              );
+            expect(blockedLocalTest.ok).toBe(false);
+            expect(String(blockedLocalTest.message)).toMatch(
+              /Blocked outbound request/u,
+            );
+          } finally {
+            if (prevAllowPrivate === undefined) {
+              delete process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+            } else {
+              process.env.ALLOW_PRIVATE_NETWORK_FETCH = prevAllowPrivate;
+            }
+          }
+
+          process.env.ALLOW_PRIVATE_NETWORK_FETCH = "true";
+
+          const badHostTest = await webCrawlConnectorPlugin.testConnection(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [`${origin}/docs/redirect-bad-host`],
+              allowedPathPrefixes: ["/docs"],
+            }),
+          );
+          expect(badHostTest.ok).toBe(false);
+          expect(String(badHostTest.message)).toContain("outside allowedHosts");
+
+          const badPathTest = await webCrawlConnectorPlugin.testConnection(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [`${origin}/docs/redirect-bad-path`],
+              allowedPathPrefixes: ["/docs"],
+            }),
+          );
+          expect(badPathTest.ok).toBe(false);
+          expect(String(badPathTest.message)).toContain(
+            "outside allowedPathPrefixes",
+          );
+
+          const goodRedirectTest = await webCrawlConnectorPlugin.testConnection(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [`${origin}/docs/redirect-allowed`],
+              allowedPathPrefixes: ["/docs"],
+            }),
+          );
+          expect(goodRedirectTest.ok).toBe(true);
+
+          includeBadRedirects = true;
+          const badRedirectFetch = await webCrawlConnectorPlugin.fetchChanges(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [startUrl],
+              allowedPathPrefixes: ["/docs"],
+              maxDepth: 1,
+              maxPages: 20,
+            }),
+            null,
+            "full",
+          );
+          includeBadRedirects = false;
+          expect(badRedirectFetch.truncated).toBe(true);
+          expect(badRedirectFetch.truncationReason).toBe("transient_failure");
+          const badRedirectUris = badRedirectFetch.added.map(
+            (i) => i.externalUri,
+          );
+          expect(
+            badRedirectUris.some(
+              (u) => u.includes("/private/") || u.includes("/outside.html"),
+            ),
+          ).toBe(false);
+
+          const depthZero = await webCrawlConnectorPlugin.fetchChanges(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [startUrl],
+              allowedPathPrefixes: ["/docs"],
+              maxDepth: 0,
+              maxPages: 10,
+            }),
+            null,
+            "full",
+          );
+          expect(depthZero.truncated).toBe(false);
+          expect(depthZero.added.map((i) => i.externalUri)).toEqual([startUrl]);
+          expect(depthZero.presentExternalUris).toEqual([startUrl]);
+
+          const bfsResult = await webCrawlConnectorPlugin.fetchChanges(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [startUrl],
+              allowedPathPrefixes: ["/docs"],
+              maxDepth: 2,
+              maxPages: 20,
+            }),
+            null,
+            "full",
+          );
+          expect(bfsResult.truncated).toBe(false);
+          expect(
+            bfsResult.added.map((i) => new URL(i.externalUri).pathname),
+          ).toEqual([
+            "/docs/start.html",
+            "/docs/alpha.html",
+            "/docs/guide.html",
+            "/docs/redirect-target.html",
+            "/docs/removable.html",
+            "/docs/zeta.html",
+            "/docs/deep/leaf.html",
+          ]);
+
+          includeOversizedLink = true;
+          const oversizedFetch = await webCrawlConnectorPlugin.fetchChanges(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [startUrl],
+              allowedPathPrefixes: ["/docs"],
+              maxDepth: 1,
+              maxPages: 20,
+              maxPageBytes: 4096,
+            }),
+            null,
+            "full",
+          );
+          includeOversizedLink = false;
+          expect(oversizedFetch.truncated).toBe(true);
+          expect(oversizedFetch.truncationReason).toBe("transient_failure");
+          expect(
+            oversizedFetch.added.some((i) =>
+              i.externalUri.includes("/docs/oversized.html"),
+            ),
+          ).toBe(false);
+
+          const chunkedErr = await safeFetchWithPolicy(
+            `${origin}/docs/chunked-oversized.html`,
+            { maxBytes: 4096 },
+          ).then(
+            () => null,
+            (err: unknown) => err,
+          );
+          expect(chunkedErr instanceof Error).toBe(true);
+          expect(String(chunkedErr)).toContain(
+            "Response body exceeded limit of 4096 bytes",
+          );
+          expect(String(chunkedErr)).not.toContain("Content-Length");
+
+          includeChunkedOversizedLink = true;
+          const chunkedOversizedFetch =
+            await webCrawlConnectorPlugin.fetchChanges(
+              webCrawlConnectorPlugin.validateConfig({
+                seedUrls: [startUrl],
+                allowedPathPrefixes: ["/docs"],
+                maxDepth: 1,
+                maxPages: 20,
+                maxPageBytes: 4096,
+              }),
+              null,
+              "full",
+            );
+          includeChunkedOversizedLink = false;
+          expect(chunkedOversizedFetch.truncated).toBe(true);
+          expect(chunkedOversizedFetch.truncationReason).toBe(
+            "transient_failure",
+          );
+          expect(
+            chunkedOversizedFetch.added.some((i) =>
+              i.externalUri.includes("/docs/chunked-oversized.html"),
+            ),
+          ).toBe(false);
+
+          slowRedirectMaxHop = 0;
+          const redirectTimeoutErr = await safeFetchWithPolicy(
+            `${origin}/docs/slow-redirect/1`,
+            { timeoutMs: 1000, maxRedirects: 5 },
+          ).then(
+            () => null,
+            (err: unknown) => err,
+          );
+          expect(redirectTimeoutErr instanceof Error).toBe(true);
+          expect(slowRedirectMaxHop).toBeLessThan(4);
+
+          slowRedirectMaxHop = 0;
+          const redirectTimeoutTest =
+            await webCrawlConnectorPlugin.testConnection(
+              webCrawlConnectorPlugin.validateConfig({
+                seedUrls: [`${origin}/docs/slow-redirect/1`],
+                allowedPathPrefixes: ["/docs"],
+                timeoutMs: 1000,
+              }),
+            );
+          expect(redirectTimeoutTest.ok).toBe(false);
+          expect(slowRedirectMaxHop).toBeLessThan(4);
+
+          const invalidPortConfigs = [
+            {
+              seedUrls: ["http://example.org/docs/"],
+              allowedHosts: ["example.org:443"],
+            },
+            {
+              seedUrls: ["https://example.org:8443/docs/"],
+              allowedHosts: ["example.org:443"],
+            },
+            {
+              seedUrls: ["https://example.org/docs/"],
+              allowedHosts: ["example.org:80"],
+            },
+            {
+              seedUrls: ["http://example.org:8080/docs/"],
+              allowedHosts: ["example.org:80"],
+            },
+          ];
+          const httpsDefaultPortCfg = webCrawlConnectorPlugin.validateConfig({
+            seedUrls: ["https://example.org/docs/"],
+            allowedHosts: ["example.org:443"],
+          });
+          expect(httpsDefaultPortCfg.allowedHosts).toEqual(["example.org:443"]);
+          expect(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: ["https://example.org:443/docs/"],
+              allowedHosts: ["example.org:443"],
+            }).allowedHosts,
+          ).toEqual(["example.org:443"]);
+          const httpDefaultPortCfg = webCrawlConnectorPlugin.validateConfig({
+            seedUrls: ["http://example.org/docs/"],
+            allowedHosts: ["example.org:80"],
+          });
+          expect(httpDefaultPortCfg.allowedHosts).toEqual(["example.org:80"]);
+          expect(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: ["http://example.org:80/docs/"],
+              allowedHosts: ["example.org:80"],
+            }).allowedHosts,
+          ).toEqual(["example.org:80"]);
+          for (const badCfg of invalidPortConfigs) {
+            const portErr = await Promise.resolve()
+              .then(() => webCrawlConnectorPlugin.validateConfig(badCfg))
+              .then(
+                () => null,
+                (err: unknown) => err,
+              );
+            expect(portErr instanceof Error).toBe(true);
+            expect(String(portErr)).toMatch(/outside allowedHosts/u);
+          }
+
+          for (const unusablePath of [
+            "/docs/empty.html",
+            "/docs/blank-heading.html",
+            "/docs/title-only-spa.html",
+            "/docs/hidden-loading.html",
+          ]) {
+            const unusableErr = await webCrawlConnectorPlugin
+              .fetchChanges(
+                webCrawlConnectorPlugin.validateConfig({
+                  seedUrls: [`${origin}${unusablePath}`],
+                  allowedPathPrefixes: ["/docs"],
+                  maxDepth: 0,
+                  maxPages: 5,
+                }),
+                null,
+                "full",
+              )
+              .then(
+                () => null,
+                (err: unknown) => err,
+              );
+            expect(unusableErr instanceof Error).toBe(true);
+            expect(String(unusableErr)).toContain("no usable seed URL");
+            expect(String(unusableErr)).toContain("Empty HTML content");
+          }
+
+          const mixedNonHtmlFetch = await webCrawlConnectorPlugin.fetchChanges(
+            webCrawlConnectorPlugin.validateConfig({
+              seedUrls: [startUrl, `${origin}/docs/asset.json`],
+              allowedPathPrefixes: ["/docs"],
+              maxDepth: 0,
+              maxPages: 5,
+            }),
+            null,
+            "full",
+          );
+          expect(mixedNonHtmlFetch.truncated).toBe(true);
+          expect(mixedNonHtmlFetch.truncationReason).toBe("transient_failure");
+          expect(mixedNonHtmlFetch.presentExternalUris).toBeUndefined();
+          expect(mixedNonHtmlFetch.added.map((i) => i.externalUri)).toEqual([
+            startUrl,
+          ]);
+
+          const preservedCursor = {
+            version: 1,
+            items: { prev_seed: "prev_hash" },
+          };
+          for (const unusablePath of [
+            "/docs/empty.html",
+            "/docs/blank-heading.html",
+            "/docs/title-only-spa.html",
+            "/docs/hidden-loading.html",
+          ]) {
+            const mixedUnusableFetch =
+              await webCrawlConnectorPlugin.fetchChanges(
+                webCrawlConnectorPlugin.validateConfig({
+                  seedUrls: [startUrl, `${origin}${unusablePath}`],
+                  allowedPathPrefixes: ["/docs"],
+                  maxDepth: 0,
+                  maxPages: 5,
+                }),
+                preservedCursor,
+                "full",
+              );
+            expect(mixedUnusableFetch.truncated).toBe(true);
+            expect(mixedUnusableFetch.truncationReason).toBe(
+              "transient_failure",
+            );
+            expect(mixedUnusableFetch.presentExternalUris).toBeUndefined();
+            expect(mixedUnusableFetch.nextCursor).toEqual(preservedCursor);
+            expect(mixedUnusableFetch.added.map((i) => i.externalUri)).toEqual([
+              startUrl,
+            ]);
+          }
+
+          const omittedHeadEndFetch =
+            await webCrawlConnectorPlugin.fetchChanges(
+              webCrawlConnectorPlugin.validateConfig({
+                seedUrls: [`${origin}/docs/omitted-head-end.html`],
+                allowedPathPrefixes: ["/docs"],
+                maxDepth: 0,
+                maxPages: 5,
+              }),
+              null,
+              "full",
+            );
+          expect(omittedHeadEndFetch.truncated).toBe(false);
+          expect(omittedHeadEndFetch.added).toHaveLength(1);
+          expect(omittedHeadEndFetch.added[0]?.externalUri).toBe(
+            `${origin}/docs/omitted-head-end.html`,
+          );
+          expect(omittedHeadEndFetch.added[0]?.title).toBe("Docs");
+          expect(omittedHeadEndFetch.added[0]?.content).toContain(
+            "Getting started",
+          );
+
+          for (const [usablePath, expectedContent] of [
+            ["/docs/hidden-p-optional-end.html", "Getting started"],
+            ["/docs/hidden-li-optional-end.html", "Two"],
+          ] as const) {
+            const usableFetch = await webCrawlConnectorPlugin.fetchChanges(
+              webCrawlConnectorPlugin.validateConfig({
+                seedUrls: [`${origin}${usablePath}`],
+                allowedPathPrefixes: ["/docs"],
+                maxDepth: 0,
+                maxPages: 5,
+              }),
+              null,
+              "full",
+            );
+            expect(usableFetch.truncated).toBe(false);
+            expect(usableFetch.added).toHaveLength(1);
+            expect(usableFetch.added[0]?.externalUri).toBe(
+              `${origin}${usablePath}`,
+            );
+            expect(usableFetch.presentExternalUris).toEqual([
+              `${origin}${usablePath}`,
+            ]);
+            expect(usableFetch.added[0]?.content).toContain(expectedContent);
+          }
+
+          const b = await harness.boot("okfkb-e2e-w4-webcrawl-", {
+            NODE_ENV: "test",
+            AUTH_REQUIRED: "false",
+            SERVER_ROLE: "all",
+            DEV_API_KEY: DEV_KEY,
+            WORKER_POLL_MS: "100",
+          });
+          const bApi = createClient(b.baseUrl, { token: DEV_KEY });
+          const waitJob = async (jobId: string) => {
+            for (const end = Date.now() + 20_000; Date.now() < end;) {
+              const job = asRecord(
+                (await bApi.get(`/api/v1/jobs/${jobId}`)).job,
+              );
+              if (job.status === "complete" || job.status === "failed") {
+                return job;
+              }
+              await Bun.sleep(100);
+            }
+            throw new Error(`Timed out waiting for compile job ${jobId}`);
+          };
+
+          const crawlKbId = await bApi.createKb({
+            name: "Web Crawl Lifecycle KB",
+            mode: "docs",
+            language: "en",
+          });
+          const conn = asRecord(
+            (
+              await bApi.post(
+                kb(crawlKbId, "/sync-connections"),
+                {
+                  type: "web-crawl",
+                  name: "Fixture Docs Crawl",
+                  syncMode: "incremental",
+                  autoCompile: true,
+                  autoGenerateScenarios: false,
+                  syncDeletions: true,
+                  config: {
+                    seedUrls: [startUrl],
+                    allowedPathPrefixes: ["/docs"],
+                    maxDepth: 2,
+                    maxPages: 20,
+                  },
+                },
+                201,
+              )
+            ).connection,
+          );
+          const connId = String(conn.id);
+          const connPath = kb(crawlKbId, `/sync-connections/${connId}`);
+
+          const run1 = asRecord(
+            (await bApi.post(`${connPath}/run`, {})).syncRun,
+          );
+          expect(run1.status).toBe("success");
+          expect(run1.itemsAdded).toBe(7);
+          expect(run1.itemsUpdated).toBe(0);
+          expect(run1.itemsDeleted).toBe(0);
+          expect(typeof run1.compileJobId).toBe("string");
+          expect((await waitJob(String(run1.compileJobId))).status).toBe(
+            "complete",
+          );
+
+          const run2 = asRecord(
+            (await bApi.post(`${connPath}/run`, {})).syncRun,
+          );
+          expect(run2.status).toBe("success");
+          expect(run2.itemsAdded).toBe(0);
+          expect(run2.itemsUpdated).toBe(0);
+          expect(run2.itemsDeleted).toBe(0);
+          expect(run2.itemsSkipped).toBe(7);
+
+          guideRevision = 2;
+          const run3 = asRecord(
+            (await bApi.post(`${connPath}/run`, {})).syncRun,
+          );
+          expect(run3.status).toBe("success");
+          expect(run3.itemsAdded).toBe(0);
+          expect(run3.itemsUpdated).toBe(1);
+          expect(run3.itemsDeleted).toBe(0);
+          expect(run3.itemsSkipped).toBe(6);
+          expect(typeof run3.compileJobId).toBe("string");
+          expect((await waitJob(String(run3.compileJobId))).status).toBe(
+            "complete",
+          );
+
+          removableExists = false;
+          guideRevision = 3;
+          await bApi.patch(connPath, { config: { maxPages: 4 } });
+          const run4 = asRecord(
+            (await bApi.post(`${connPath}/run`, {})).syncRun,
+          );
+          expect(run4.status).toBe("partial");
+          expect(run4.itemsUpdated).toBe(1);
+          expect(run4.itemsDeleted).toBe(0);
+
+          const connAfterBudget = recs(
+            (await bApi.get(kb(crawlKbId, "/sync-connections"))).connections,
+          ).find((c) => c.id === connId);
+          expect(connAfterBudget?.lastSyncStatus).toBe("partial");
+          expect(asRecord(connAfterBudget?.lastSyncSummary).truncated).toBe(
+            true,
+          );
+          expect(
+            asRecord(connAfterBudget?.lastSyncSummary).truncationReason,
+          ).toBe("page_budget");
+
+          const sourcesAfterBudget = recs(
+            (await bApi.get(kb(crawlKbId, "/sources"))).sources,
+          );
+          expect(sourcesAfterBudget).toHaveLength(7);
+          expect(
+            sourcesAfterBudget.some((s) =>
+              String(s.uri).endsWith("/docs/removable.html"),
+            ),
+          ).toBe(true);
+
+          expect(
+            await b.runtime.syncService.tickScheduledSyncs(
+              new Date(Date.now() + 3_600_000),
+            ),
+          ).toBe(0);
+
+          const staleConnBeforeRaise =
+            await b.runtime.db.getExternalSyncConnection(crawlKbId, connId);
+          expect(staleConnBeforeRaise).not.toBeNull();
+          const staleEncryptedConfig = staleConnBeforeRaise!.encryptedConfig;
+
+          const raisedConn = asRecord(
+            (await bApi.patch(connPath, { config: { maxPages: 20 } }))
+              .connection,
+          );
+          const raisedSummary = asRecord(raisedConn.lastSyncSummary);
+          expect(raisedSummary.truncationReason).toBeUndefined();
+          expect(raisedSummary.needsReconcile).toBe(true);
+          expect(raisedSummary.needsRetry).toBe(true);
+
+          const raisedStored = await b.runtime.db.getExternalSyncConnection(
+            crawlKbId,
+            connId,
+          );
+          expect(raisedStored?.encryptedConfig).not.toBe(staleEncryptedConfig);
+
+          await b.runtime.db.updateExternalSyncConnectionOutcome(
+            crawlKbId,
+            connId,
+            {
+              expectedEncryptedConfig: staleEncryptedConfig,
+              lastSyncAt: new Date().toISOString(),
+              lastSyncStatus: "partial",
+              updateCursor: false,
+              clearNeedsReconcile: true,
+              lastSyncSummary: {
+                itemsAdded: 0,
+                itemsUpdated: 0,
+                itemsDeleted: 0,
+                itemsSkipped: 4,
+                driftIssueCount: 0,
+                compileJobId: null,
+                truncated: true,
+                truncationReason: "page_budget",
+                totalDiscovered: 7,
+              },
+              errorMessage: null,
+              markError: false,
+              clearError: true,
+            },
+          );
+          const afterStaleOutcome =
+            await b.runtime.db.getExternalSyncConnection(crawlKbId, connId);
+          expect(afterStaleOutcome?.needsReconcile).toBe(true);
+          expect(
+            afterStaleOutcome?.lastSyncSummary?.truncationReason,
+          ).toBeUndefined();
+          expect(afterStaleOutcome?.lastSyncSummary?.needsReconcile).toBe(true);
+          expect(afterStaleOutcome?.lastSyncSummary?.needsRetry).toBe(true);
+
+          expect(
+            await b.runtime.syncService.tickScheduledSyncs(
+              new Date(Date.now() + 3_600_000),
+            ),
+          ).toBe(1);
+
+          const waitLatestLog = async (
+            targetConnPath: string,
+            prevLogId: string,
+          ) => {
+            for (const end = Date.now() + 20_000; Date.now() < end;) {
+              const latest = recs(
+                (await bApi.get(`${targetConnPath}/logs?page=1&pageSize=1`))
+                  .logs,
+              )[0];
+              if (
+                latest &&
+                String(latest.id) !== prevLogId &&
+                latest.status !== "running"
+              ) {
+                return latest;
+              }
+              await Bun.sleep(100);
+            }
+            throw new Error(
+              `Timed out waiting for scheduled recovery run on ${targetConnPath}`,
+            );
+          };
+
+          const run5 = await waitLatestLog(connPath, String(run4.id));
+          expect(run5.status).toBe("success");
+          expect(run5.itemsDeleted).toBe(1);
+          expect(typeof run5.compileJobId).toBe("string");
+          expect((await waitJob(String(run5.compileJobId))).status).toBe(
+            "complete",
+          );
+
+          const sourcesAfterReconcile = recs(
+            (await bApi.get(kb(crawlKbId, "/sources"))).sources,
+          );
+          expect(sourcesAfterReconcile).toHaveLength(6);
+          expect(
+            sourcesAfterReconcile.some((s) =>
+              String(s.uri).endsWith("/docs/removable.html"),
+            ),
+          ).toBe(false);
+          const connAfterReconcile = recs(
+            (await bApi.get(kb(crawlKbId, "/sync-connections"))).connections,
+          ).find((c) => c.id === connId);
+          expect(connAfterReconcile?.lastSyncStatus).toBe("success");
+          expect(asRecord(connAfterReconcile?.lastSyncSummary).truncated).toBe(
+            false,
+          );
+          expect(
+            await b.runtime.syncService.tickScheduledSyncs(
+              new Date(Date.now() + 7_200_000),
+            ),
+          ).toBe(0);
+
+          const retryKbId = await bApi.createKb({
+            name: "Web Crawl Transient Retry KB",
+            mode: "docs",
+            language: "en",
+          });
+          const retryConnId = String(
+            asRecord(
+              (
+                await bApi.post(
+                  kb(retryKbId, "/sync-connections"),
+                  {
+                    type: "web-crawl",
+                    name: "Zero Mutation Retry Crawl",
+                    syncMode: "incremental",
+                    syncSchedule: null,
+                    autoCompile: false,
+                    autoGenerateScenarios: false,
+                    syncDeletions: true,
+                    config: {
+                      seedUrls: [`${origin}/retry/index.html`],
+                      allowedPathPrefixes: ["/retry"],
+                      maxDepth: 1,
+                      maxPages: 10,
+                    },
+                  },
+                  201,
+                )
+              ).connection,
+            ).id,
+          );
+          const retryConnPath = kb(
+            retryKbId,
+            `/sync-connections/${retryConnId}`,
+          );
+          const retryRun1 = asRecord(
+            (await bApi.post(`${retryConnPath}/run`, {})).syncRun,
+          );
+          expect(retryRun1.status).toBe("success");
+          expect(retryRun1.itemsAdded).toBe(2);
+
+          retryChildFail = true;
+          const retryRun2 = asRecord(
+            (await bApi.post(`${retryConnPath}/run`, {})).syncRun,
+          );
+          expect(retryRun2.status).toBe("partial");
+          expect(retryRun2.itemsAdded).toBe(0);
+          expect(retryRun2.itemsUpdated).toBe(0);
+          expect(retryRun2.itemsDeleted).toBe(0);
+          expect(retryRun2.itemsSkipped).toBe(1);
+
+          const retryConnPartial = recs(
+            (await bApi.get(kb(retryKbId, "/sync-connections"))).connections,
+          ).find((c) => c.id === retryConnId);
+          expect(retryConnPartial?.lastSyncStatus).toBe("partial");
+          expect(
+            asRecord(retryConnPartial?.lastSyncSummary).truncationReason,
+          ).toBe("transient_failure");
+          expect(asRecord(retryConnPartial?.lastSyncSummary).needsRetry).toBe(
+            true,
+          );
+
+          expect(
+            await b.runtime.syncService.tickScheduledSyncs(
+              new Date(Date.now() + 60_000),
+            ),
+          ).toBe(0);
+
+          retryChildFail = false;
+          expect(
+            await b.runtime.syncService.tickScheduledSyncs(
+              new Date(Date.now() + 6 * 60_000),
+            ),
+          ).toBe(1);
+
+          const retryRun3 = await waitLatestLog(
+            retryConnPath,
+            String(retryRun2.id),
+          );
+          expect(retryRun3.status).toBe("success");
+          const retryConnRecovered = recs(
+            (await bApi.get(kb(retryKbId, "/sync-connections"))).connections,
+          ).find((c) => c.id === retryConnId);
+          expect(retryConnRecovered?.lastSyncStatus).toBe("success");
+          expect(asRecord(retryConnRecovered?.lastSyncSummary).truncated).toBe(
+            false,
+          );
+          expect(
+            asRecord(retryConnRecovered?.lastSyncSummary).truncationReason,
+          ).toBeUndefined();
+          expect(
+            await b.runtime.syncService.tickScheduledSyncs(
+              new Date(Date.now() + 12 * 60_000),
+            ),
+          ).toBe(0);
+
+          const mixedKbId = await bApi.createKb({
+            name: "Web Crawl Unusable Seed Preservation KB",
+            mode: "docs",
+            language: "en",
+          });
+          flakySeedMode = "html";
+          const mixedConnId = String(
+            asRecord(
+              (
+                await bApi.post(
+                  kb(mixedKbId, "/sync-connections"),
+                  {
+                    type: "web-crawl",
+                    name: "Mixed Seed Preservation Crawl",
+                    syncMode: "incremental",
+                    autoCompile: false,
+                    autoGenerateScenarios: false,
+                    syncDeletions: true,
+                    config: {
+                      seedUrls: [startUrl, `${origin}/docs/flaky-seed.html`],
+                      allowedPathPrefixes: ["/docs"],
+                      maxDepth: 0,
+                      maxPages: 5,
+                    },
+                  },
+                  201,
+                )
+              ).connection,
+            ).id,
+          );
+          const mixedConnPath = kb(
+            mixedKbId,
+            `/sync-connections/${mixedConnId}`,
+          );
+          const mixedRun1 = asRecord(
+            (await bApi.post(`${mixedConnPath}/run`, {})).syncRun,
+          );
+          expect(mixedRun1.status).toBe("success");
+          expect(mixedRun1.itemsAdded).toBe(2);
+
+          flakySeedMode = "json";
+          const mixedRun2 = asRecord(
+            (await bApi.post(`${mixedConnPath}/run`, {})).syncRun,
+          );
+          expect(mixedRun2.status).toBe("partial");
+          expect(mixedRun2.itemsDeleted).toBe(0);
+          const mixedConnAfterJson = recs(
+            (await bApi.get(kb(mixedKbId, "/sync-connections"))).connections,
+          ).find((c) => c.id === mixedConnId);
+          expect(
+            asRecord(mixedConnAfterJson?.lastSyncSummary).truncationReason,
+          ).toBe("transient_failure");
+          const sourcesAfterNonHtmlSeed = recs(
+            (await bApi.get(kb(mixedKbId, "/sources"))).sources,
+          );
+          expect(sourcesAfterNonHtmlSeed).toHaveLength(2);
+          expect(
+            sourcesAfterNonHtmlSeed.some((s) =>
+              String(s.uri).endsWith("/docs/flaky-seed.html"),
+            ),
+          ).toBe(true);
+
+          for (const degradedMode of [
+            "empty",
+            "blank-heading",
+            "title-only-spa",
+            "hidden-loading",
+          ] as const) {
+            flakySeedMode = degradedMode;
+            const degradedRun = asRecord(
+              (await bApi.post(`${mixedConnPath}/run`, {})).syncRun,
+            );
+            expect(degradedRun.status).toBe("partial");
+            expect(degradedRun.itemsDeleted).toBe(0);
+            const degradedConn = recs(
+              (await bApi.get(kb(mixedKbId, "/sync-connections"))).connections,
+            ).find((c) => c.id === mixedConnId);
+            expect(
+              asRecord(degradedConn?.lastSyncSummary).truncationReason,
+            ).toBe("transient_failure");
+            const remainingSources = recs(
+              (await bApi.get(kb(mixedKbId, "/sources"))).sources,
+            );
+            expect(remainingSources).toHaveLength(2);
+            expect(
+              remainingSources.some((s) =>
+                String(s.uri).endsWith("/docs/flaky-seed.html"),
+              ),
+            ).toBe(true);
+          }
+          await bApi.patch(mixedConnPath, { status: "paused" });
+
+          const secretQueryToken = "secret_query_val_999";
+          const compactAuthKey = "compact_secret_777";
+          const secretKbId = await bApi.createKb({
+            name: "Web Crawl Query Redaction KB",
+            mode: "docs",
+            language: "en",
+          });
+          const secretConnId = String(
+            asRecord(
+              (
+                await bApi.post(
+                  kb(secretKbId, "/sync-connections"),
+                  {
+                    type: "web-crawl",
+                    name: "Query Credential Redaction Crawl",
+                    syncMode: "incremental",
+                    autoCompile: false,
+                    autoGenerateScenarios: false,
+                    syncDeletions: true,
+                    config: {
+                      seedUrls: [
+                        `${origin}/docs/token-guide.html?token=${secretQueryToken}&tab=overview`,
+                        `${origin}/docs/token-guide.html?authkey=${compactAuthKey}&tab=compact`,
+                      ],
+                      allowedPathPrefixes: ["/docs"],
+                      maxDepth: 0,
+                      maxPages: 5,
+                    },
+                  },
+                  201,
+                )
+              ).connection,
+            ).id,
+          );
+          const secretConnPath = kb(
+            secretKbId,
+            `/sync-connections/${secretConnId}`,
+          );
+          const secretRun1 = asRecord(
+            (await bApi.post(`${secretConnPath}/run`, {})).syncRun,
+          );
+          expect(secretRun1.status).toBe("success");
+          expect(secretRun1.itemsAdded).toBe(2);
+          expect(seenTokenQueries).toContain(
+            `?token=${secretQueryToken}&tab=overview`,
+          );
+          expect(seenTokenQueries).toContain(
+            `?authkey=${compactAuthKey}&tab=compact`,
+          );
+
+          const dbSources = await b.runtime.db.listDataSources(secretKbId);
+          expect(dbSources).toHaveLength(2);
+          for (const dbSource of dbSources) {
+            expect(JSON.stringify(dbSource)).not.toContain(secretQueryToken);
+            expect(JSON.stringify(dbSource)).not.toContain(compactAuthKey);
+            expect(String(dbSource.uri)).not.toContain("authkey=");
+            expect(String(dbSource.uri)).toContain("_redacted=");
+            expect(String(dbSource.metadata.url)).not.toContain(
+              secretQueryToken,
+            );
+            expect(String(dbSource.metadata.url)).not.toContain(compactAuthKey);
+            expect(String(dbSource.metadata.url)).toContain("_redacted=");
+            expect(String(dbSource.metadata.externalUri)).not.toContain(
+              secretQueryToken,
+            );
+            expect(String(dbSource.metadata.externalUri)).not.toContain(
+              compactAuthKey,
+            );
+            expect(String(dbSource.metadata.externalUri)).toContain(
+              "_redacted=",
+            );
+
+            const storedDoc =
+              await b.runtime.kbService.storageManager.readSourceDocument(
+                secretKbId,
+                dbSource.id,
+                typeof dbSource.metadata.sourceDocObjectKey === "string"
+                  ? dbSource.metadata.sourceDocObjectKey
+                  : undefined,
+              );
+            expect(JSON.stringify(storedDoc)).not.toContain(secretQueryToken);
+            expect(JSON.stringify(storedDoc)).not.toContain(compactAuthKey);
+          }
+          expect(
+            dbSources.some((s) => String(s.uri).includes("tab=overview")),
+          ).toBe(true);
+          expect(
+            dbSources.some((s) => String(s.uri).includes("tab=compact")),
+          ).toBe(true);
+
+          const apiSourcesRes = await bApi.get(kb(secretKbId, "/sources"));
+          expect(JSON.stringify(apiSourcesRes)).not.toContain(secretQueryToken);
+          expect(JSON.stringify(apiSourcesRes)).not.toContain(compactAuthKey);
+          const apiSources = recs(apiSourcesRes.sources);
+          expect(apiSources).toHaveLength(2);
+          for (const apiSource of apiSources) {
+            expect(String(apiSource.uri)).toContain("_redacted=");
+            expect(String(asRecord(apiSource.metadata).url)).toContain(
+              "_redacted=",
+            );
+            expect(String(asRecord(apiSource.metadata).externalUri)).toContain(
+              "_redacted=",
+            );
+          }
+
+          const secretRun2 = asRecord(
+            (await bApi.post(`${secretConnPath}/run`, {})).syncRun,
+          );
+          expect(secretRun2.status).toBe("success");
+          expect(secretRun2.itemsAdded).toBe(0);
+          expect(secretRun2.itemsUpdated).toBe(0);
+          expect(secretRun2.itemsDeleted).toBe(0);
+          expect(secretRun2.itemsSkipped).toBe(2);
+        } finally {
+          if (prevAllowPrivate === undefined) {
+            delete process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+          } else {
+            process.env.ALLOW_PRIVATE_NETWORK_FETCH = prevAllowPrivate;
+          }
+          site.stop(true);
+          disallowedUp.stop(true);
+        }
+      },
+    );
+
+    test(
+      "Wave 4 web-crawl provisioning: async REST provision, dedup across seed order & maxPages, CLI --wait completion & partial exit code 1",
+      { timeout: 60_000 },
+      async () => {
+        let releaseGate!: () => void;
+        const crawlGate = new Promise<void>((resolve) => {
+          releaseGate = resolve;
+        });
+        let gateArmed = true;
+        let markDrainReached!: () => void;
+        const drainReached = new Promise<void>((resolve) => {
+          markDrainReached = resolve;
+        });
+        let releaseDrainGate!: () => void;
+        const drainGate = new Promise<void>((resolve) => {
+          releaseDrainGate = resolve;
+        });
+
+        const site = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(req) {
+            const p = new URL(req.url).pathname;
+            const html = (title: string, body: string) =>
+              new Response(
+                `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`,
+                { headers: { "Content-Type": "text/html; charset=utf-8" } },
+              );
+            if (p === "/guide/index.html") {
+              if (gateArmed) {
+                gateArmed = false;
+                await Promise.race([crawlGate, Bun.sleep(5_000)]);
+              }
+              return html(
+                "Platform Integration Guide",
+                '<h1>Platform Integration Guide</h1><h2>Authentication Flow</h2><p>Clients authenticate with workspace HMAC-SHA256 tokens before invoking sync or search routes.</p><a href="/guide/billing.html">Billing</a><a href="/guide/webhooks.html">Webhooks</a>',
+              );
+            }
+            if (p === "/guide/billing.html") {
+              return html(
+                "Settlement Clearing Rules",
+                '<h1>Settlement Clearing Rules</h1><h2>Batch Window</h2><p>Cross-border clearing batches settle every T+1 business day with idempotent ledger reconciliation.</p><a href="/guide/index.html">Back</a>',
+              );
+            }
+            if (p === "/guide/webhooks.html") {
+              return html(
+                "Signed Webhooks",
+                "<h1>Signed Webhooks</h1><h2>Signature Verification</h2><p>Webhook deliveries sign raw payloads using HMAC-SHA256 with constant-time validation.</p>",
+              );
+            }
+            if (p === "/cli-ok/index.html") {
+              return html(
+                "CLI Crawl Home",
+                '<h1>CLI Crawl Home</h1><h2>Overview</h2><p>CLI provisioned documentation entry point with deterministic crawl scope.</p><a href="/cli-ok/runbook.html">Runbook</a>',
+              );
+            }
+            if (p === "/cli-ok/runbook.html") {
+              return html(
+                "CLI Crawl Runbook",
+                "<h1>CLI Crawl Runbook</h1><h2>Recovery Steps</h2><p>Operators inspect sync run logs and compile job progress through okfkb CLI.</p>",
+              );
+            }
+            if (p === "/cli-partial/index.html") {
+              return html(
+                "CLI Partial Root",
+                '<h1>CLI Partial Root</h1><h2>Index</h2><p>Links to child pages exceeding a one-page crawl budget.</p><a href="/cli-partial/child.html">Child</a>',
+              );
+            }
+            if (p === "/cli-partial/child.html") {
+              return html(
+                "CLI Partial Child",
+                "<h1>CLI Partial Child</h1><p>Unvisited when maxPages is one.</p>",
+              );
+            }
+            if (p === "/stop-drain/index.html") {
+              markDrainReached();
+              await Promise.race([drainGate, Bun.sleep(5_000)]);
+              return html(
+                "Stop Drain Page",
+                "<h1>Stop Drain Page</h1><p>Completed before SyncService.stop resolved.</p>",
+              );
+            }
+            return new Response("Not Found", { status: 404 });
+          },
+        });
+
+        const prevAllowPrivate = process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+        process.env.ALLOW_PRIVATE_NETWORK_FETCH = "true";
+
+        try {
+          const b = await harness.boot("okfkb-e2e-w4-webcrawl-prov-", {
+            NODE_ENV: "test",
+            AUTH_REQUIRED: "false",
+            SERVER_ROLE: "all",
+            DEV_API_KEY: DEV_KEY,
+            WORKER_POLL_MS: "100",
+          });
+          const bApi = createClient(b.baseUrl, { token: DEV_KEY });
+          const origin = `http://127.0.0.1:${site.port}`;
+          const seedA = `${origin}/guide/index.html`;
+          const seedB = `${origin}/guide/billing.html`;
+          const isTerminal = (st: unknown) =>
+            st === "completed" || st === "partial" || st === "failed";
+          const waitOp = async (opId: string) => {
+            let op: Rec = {};
+            for (const end = Date.now() + 30_000; Date.now() < end;) {
+              op = asRecord(
+                (
+                  await bApi.get(
+                    `${WS}/sync/operations/${encodeURIComponent(opId)}`,
+                  )
+                ).operation,
+              );
+              if (isTerminal(op.status)) return op;
+              await Bun.sleep(100);
+            }
+            return op;
+          };
+
+          const prov1 = await bApi.post(
+            `${WS}/sync/provision`,
+            {
+              type: "web-crawl",
+              name: "Async Web Crawl KB",
+              language: "en",
+              autoCompile: true,
+              autoGenerateScenarios: true,
+              config: {
+                seedUrls: [seedB, seedA],
+                allowedPathPrefixes: ["/guide"],
+                maxDepth: 1,
+                maxPages: 10,
+              },
+            },
+            202,
+          );
+          expect(prov1.deduplicated).toBe(false);
+          expect(prov1.syncRun).toBeNull();
+          expect(prov1.compileJob).toBeNull();
+          const op1 = asRecord(prov1.operation);
+          expect(["queued", "syncing"]).toContain(String(op1.status));
+
+          const prov2 = await bApi.post(
+            `${WS}/sync/provision`,
+            {
+              type: "web-crawl",
+              autoCompile: true,
+              autoGenerateScenarios: true,
+              config: {
+                seedUrls: [seedA, seedB],
+                allowedPathPrefixes: ["/guide"],
+                maxDepth: 1,
+                maxPages: 25,
+              },
+            },
+            200,
+          );
+          expect(prov2.deduplicated).toBe(true);
+          expect(asRecord(prov2.operation).id).toBe(op1.id);
+          expect(asRecord(prov2.kb).id).toBe(asRecord(prov1.kb).id);
+          expect(asRecord(prov2.connection).id).toBe(
+            asRecord(prov1.connection).id,
+          );
+
+          releaseGate();
+          const doneOp1 = await waitOp(String(op1.id));
+          expect(doneOp1.status).toBe("completed");
+          expect(asRecord(asRecord(doneOp1.stages).sync).status).toBe(
+            "completed",
+          );
+          expect(asRecord(asRecord(doneOp1.stages).compile).status).toBe(
+            "completed",
+          );
+          expect(asRecord(asRecord(doneOp1.stages).scenarios).status).toBe(
+            "completed",
+          );
+          expect(Number(doneOp1.generatedScenarioCount)).toBeGreaterThanOrEqual(
+            1,
+          );
+
+          const provKbId = String(asRecord(prov1.kb).id);
+          const compiledPages = recs(
+            (await bApi.get(kb(provKbId, "/pages"))).pages,
+          );
+          expect(compiledPages.length).toBeGreaterThanOrEqual(2);
+          const scenarios = recs(
+            (await bApi.get(kb(provKbId, "/scenarios"))).items,
+          );
+          expect(scenarios.length).toBeGreaterThanOrEqual(1);
+
+          const prov3 = await bApi.post(
+            `${WS}/sync/provision`,
+            {
+              type: "web-crawl",
+              autoCompile: true,
+              autoGenerateScenarios: false,
+              config: {
+                seedUrls: [seedA, seedB],
+                allowedPathPrefixes: ["/guide"],
+                maxDepth: 1,
+                maxPages: 15,
+              },
+            },
+            202,
+          );
+          expect(prov3.deduplicated).toBe(false);
+          expect(asRecord(prov3.kb).id).toBe(provKbId);
+          expect(asRecord(prov3.connection).id).toBe(
+            asRecord(prov1.connection).id,
+          );
+          expect(asRecord(prov3.operation).reusedKb).toBe(true);
+          expect(asRecord(prov3.operation).reusedConnection).toBe(true);
+          expect(
+            asRecord(asRecord(prov3.connection).configSummary).maxPages,
+          ).toBe(15);
+          expect(
+            (await waitOp(String(asRecord(prov3.operation).id))).status,
+          ).toBe("completed");
+
+          const cliEnv = cleanEnv({
+            OKFKB_CONFIG_DIR: harness.tmpDir("okfkb-w4-cli-cfg-"),
+            OKFKB_SERVER_URL: b.baseUrl,
+            OKFKB_API_KEY: DEV_KEY,
+            NO_COLOR: "1",
+          });
+          const cliOkRes = await runCliAsync(
+            [
+              "sync",
+              "provision",
+              "web-crawl",
+              "--workspace",
+              "ws-default",
+              "--name",
+              "CLI Web Crawl Complete",
+              "--seed-url",
+              `${origin}/cli-ok/index.html`,
+              "--path-prefix",
+              "/cli-ok",
+              "--max-depth",
+              "1",
+              "--max-pages",
+              "10",
+              "--wait",
+              "--interval",
+              "150",
+              "--json",
+            ],
+            rootTmpDir,
+            cliEnv,
+          );
+          expect(cliOkRes.exitCode).toBe(0);
+          const cliOkJson = JSON.parse(cliOkRes.stdout) as Rec;
+          expect(asRecord(cliOkJson.operation).status).toBe("completed");
+          expect(asRecord(cliOkJson.connection).type).toBe("web-crawl");
+          expect(
+            asRecord(asRecord(cliOkJson.connection).configSummary).maxPages,
+          ).toBe(10);
+
+          const cliPartialRes = await runCliAsync(
+            [
+              "sync",
+              "provision",
+              "web-crawl",
+              "--workspace",
+              "ws-default",
+              "--name",
+              "CLI Web Crawl Partial",
+              "--seed-url",
+              `${origin}/cli-partial/index.html`,
+              "--path-prefix",
+              "/cli-partial",
+              "--max-depth",
+              "1",
+              "--max-pages",
+              "1",
+              "--wait",
+              "--interval",
+              "150",
+              "--json",
+            ],
+            rootTmpDir,
+            cliEnv,
+          );
+          expect(cliPartialRes.exitCode).toBe(1);
+          const cliPartialJson = JSON.parse(cliPartialRes.stdout) as Rec;
+          expect(asRecord(cliPartialJson.operation).status).toBe("partial");
+
+          const drainProv = await bApi.post(
+            `${WS}/sync/provision`,
+            {
+              type: "web-crawl",
+              name: "SyncService Stop Drain KB",
+              language: "en",
+              autoCompile: false,
+              autoGenerateScenarios: false,
+              config: {
+                seedUrls: [`${origin}/stop-drain/index.html`],
+                allowedPathPrefixes: ["/stop-drain"],
+                maxDepth: 0,
+                maxPages: 5,
+              },
+            },
+            202,
+          );
+          const drainOpId = String(asRecord(drainProv.operation).id);
+          const drainKbId = String(asRecord(drainProv.kb).id);
+          await drainReached;
+
+          let stopResolved = false;
+          const stopPromise = b.runtime.syncService.stop(5_000).then(() => {
+            stopResolved = true;
+          });
+          await Bun.sleep(100);
+          expect(stopResolved).toBe(false);
+          releaseDrainGate();
+          await stopPromise;
+          expect(stopResolved).toBe(true);
+
+          const drainOpAfterStop = asRecord(
+            (
+              await bApi.get(
+                `${WS}/sync/operations/${encodeURIComponent(drainOpId)}`,
+              )
+            ).operation,
+          );
+          expect(drainOpAfterStop.status).toBe("completed");
+          expect(asRecord(asRecord(drainOpAfterStop.stages).sync).status).toBe(
+            "completed",
+          );
+          const drainSources = recs(
+            (await bApi.get(kb(drainKbId, "/sources"))).sources,
+          );
+          expect(drainSources).toHaveLength(1);
+        } finally {
+          releaseGate();
+          releaseDrainGate();
+          if (prevAllowPrivate === undefined) {
+            delete process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+          } else {
+            process.env.ALLOW_PRIVATE_NETWORK_FETCH = prevAllowPrivate;
+          }
+          site.stop(true);
+        }
+      },
+    );
+
+    test(
+      "Wave 4 sync security & RBAC: credential destination binding, Feishu mode switch, and viewer sync status visibility",
+      { timeout: 45_000 },
+      async () => {
+        const feishuAuthBodies: Rec[] = [];
+        const feishuAuthHeaders: string[] = [];
+
+        const upA = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(req) {
+            const p = new URL(req.url).pathname;
+            if (p === "/repos/acme/payments-docs") {
+              return Response.json({
+                id: 42,
+                name: "payments-docs",
+                full_name: "acme/payments-docs",
+                default_branch: "main",
+              });
+            }
+            if (p === "/api/v4/projects/9001") {
+              return Response.json({
+                id: 9001,
+                name: "risk-engine",
+                path_with_namespace: "core/risk-engine",
+                default_branch: "main",
+              });
+            }
+            if (p === "/open-apis/auth/v3/tenant_access_token/internal") {
+              const authBody = asRecord(await req.json());
+              feishuAuthBodies.push(authBody);
+              if (authBody.app_id === "cli_leak_test") {
+                return Response.json({
+                  code: 0,
+                  tenant_access_token: "t-secret-exchanged-token",
+                  expire: 7200,
+                });
+              }
+              return Response.json({
+                code: 0,
+                tenant_access_token: "t-exchanged-feishu-token",
+                expire: 7200,
+              });
+            }
+            if (p === "/open-apis/wiki/v2/spaces/spc_leak_http/nodes") {
+              return new Response(
+                "Upstream auth error: Authorization Bearer t-secret-exchanged-token (raw=t-secret-exchanged-token)",
+                { status: 401 },
+              );
+            }
+            if (p === "/open-apis/wiki/v2/spaces/spc_leak_api/nodes") {
+              return Response.json({
+                code: 99991663,
+                msg: "Invalid tenant token Bearer t-secret-exchanged-token",
+              });
+            }
+            if (p === "/open-apis/wiki/v2/spaces/spc_ops_01/nodes") {
+              feishuAuthHeaders.push(req.headers.get("authorization") ?? "");
+              return Response.json({
+                code: 0,
+                data: { items: [], has_more: false },
+              });
+            }
+            if (p === "/crawl/index.html") {
+              return new Response(
+                '<!doctype html><html><head><title>Partial Crawl</title></head><body><h1>Root</h1><a href="/crawl/next.html">Next</a></body></html>',
+                { headers: { "Content-Type": "text/html; charset=utf-8" } },
+              );
+            }
+            if (p === "/crawl/next.html") {
+              return new Response(
+                "<!doctype html><html><head><title>Next</title></head><body><h1>Next</h1></body></html>",
+                { headers: { "Content-Type": "text/html; charset=utf-8" } },
+              );
+            }
+            return new Response("Not Found", { status: 404 });
+          },
+        });
+        const upB = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch() {
+            return Response.json({ ok: true });
+          },
+        });
+
+        const prevAllowPrivate = process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+        process.env.ALLOW_PRIVATE_NETWORK_FETCH = "true";
+
+        try {
+          const b = await harness.boot("okfkb-e2e-w4-sync-sec-", {
+            NODE_ENV: "test",
+            AUTH_REQUIRED: "false",
+            SERVER_ROLE: "api",
+            DEV_API_KEY: DEV_KEY,
+          });
+          const bApi = createClient(b.baseUrl, { token: DEV_KEY });
+          const originA = `http://127.0.0.1:${upA.port}`;
+          const originB = `http://127.0.0.1:${upB.port}`;
+
+          const secKbId = await bApi.createKb({
+            name: "Sync Credential Binding KB",
+            mode: "docs",
+            language: "en",
+          });
+
+          const ghConnId = String(
+            asRecord(
+              (
+                await bApi.post(
+                  kb(secKbId, "/sync-connections"),
+                  {
+                    type: "github",
+                    name: "Bound GitHub",
+                    autoCompile: false,
+                    config: {
+                      baseUrl: originA,
+                      owner: "acme",
+                      repo: "payments-docs",
+                      branch: "main",
+                      token: "ghp_bound_origin_secret_001",
+                    },
+                  },
+                  201,
+                )
+              ).connection,
+            ).id,
+          );
+          const ghDenied = await bApi.patch(
+            kb(secKbId, `/sync-connections/${ghConnId}`),
+            { config: { baseUrl: originB } },
+            400,
+          );
+          expect(String(asRecord(ghDenied.error).message)).toContain(
+            "Explicit credentials",
+          );
+          const ghUpdated = asRecord(
+            (
+              await bApi.patch(kb(secKbId, `/sync-connections/${ghConnId}`), {
+                config: {
+                  baseUrl: originB,
+                  token: "ghp_rebound_origin_secret_002",
+                },
+              })
+            ).connection,
+          );
+          expect(asRecord(ghUpdated.configSummary).hasToken).toBe(true);
+
+          const glConnId = String(
+            asRecord(
+              (
+                await bApi.post(
+                  kb(secKbId, "/sync-connections"),
+                  {
+                    type: "gitlab",
+                    name: "Bound GitLab",
+                    autoCompile: false,
+                    config: {
+                      baseUrl: originA,
+                      projectId: "9001",
+                      branch: "main",
+                      token: "glpat_bound_origin_secret_001",
+                    },
+                  },
+                  201,
+                )
+              ).connection,
+            ).id,
+          );
+          const glDenied = await bApi.patch(
+            kb(secKbId, `/sync-connections/${glConnId}`),
+            { config: { baseUrl: originB } },
+            400,
+          );
+          expect(String(asRecord(glDenied.error).message)).toContain(
+            "Explicit credentials",
+          );
+          const glUpdated = asRecord(
+            (
+              await bApi.patch(kb(secKbId, `/sync-connections/${glConnId}`), {
+                config: {
+                  baseUrl: originB,
+                  token: "glpat_rebound_origin_secret_002",
+                },
+              })
+            ).connection,
+          );
+          expect(asRecord(glUpdated.configSummary).hasToken).toBe(true);
+
+          const fsConn = asRecord(
+            (
+              await bApi.post(
+                kb(secKbId, "/sync-connections"),
+                {
+                  type: "feishu",
+                  name: "Bound Feishu",
+                  autoCompile: false,
+                  config: {
+                    baseUrl: originA,
+                    spaceId: "spc_ops_01",
+                    accessToken: "t-old-static-feishu-token",
+                  },
+                },
+                201,
+              )
+            ).connection,
+          );
+          const fsConnId = String(fsConn.id);
+          const fsPath = kb(secKbId, `/sync-connections/${fsConnId}`);
+          expect(asRecord(fsConn.configSummary).hasToken).toBe(true);
+          expect(asRecord(fsConn.configSummary).hasAppSecret).toBe(false);
+
+          const fsTestBefore = await bApi.post(`${fsPath}/test`, {});
+          expect(fsTestBefore.ok).toBe(true);
+          expect(feishuAuthHeaders.at(-1)).toBe(
+            "Bearer t-old-static-feishu-token",
+          );
+
+          await bApi.patch(fsPath, { config: { baseUrl: originB } }, 400);
+          await bApi.patch(
+            fsPath,
+            { config: { appId: "cli_only_appid" } },
+            400,
+          );
+
+          const fsSwitched = asRecord(
+            (
+              await bApi.patch(fsPath, {
+                config: {
+                  appId: "cli_switched_app",
+                  appSecret: "sec_switched_feishu_secret",
+                },
+              })
+            ).connection,
+          );
+          expect(asRecord(fsSwitched.configSummary).hasAppSecret).toBe(true);
+          expect(asRecord(fsSwitched.configSummary).hasToken).toBe(false);
+          expect(asRecord(fsSwitched.configSummary).appId).toBe(
+            "cli_switched_app",
+          );
+
+          const fsTestAfter = await bApi.post(`${fsPath}/test`, {});
+          expect(fsTestAfter.ok).toBe(true);
+          expect(feishuAuthBodies.at(-1)).toEqual({
+            app_id: "cli_switched_app",
+            app_secret: "sec_switched_feishu_secret",
+          });
+          expect(feishuAuthHeaders.at(-1)).toBe(
+            "Bearer t-exchanged-feishu-token",
+          );
+          await bApi.patch(
+            fsPath,
+            { config: { appId: "cli_another_app" } },
+            400,
+          );
+
+          const exchangedToken = "t-secret-exchanged-token";
+          const leakAppSecret = "sec_feishu_leak_secret_99";
+          for (const leakSpace of ["spc_leak_http", "spc_leak_api"]) {
+            const adHocLeakTest = await bApi.post(
+              kb(secKbId, "/sync-connections/test"),
+              {
+                type: "feishu",
+                config: {
+                  baseUrl: originA,
+                  spaceId: leakSpace,
+                  appId: "cli_leak_test",
+                  appSecret: leakAppSecret,
+                },
+              },
+            );
+            expect(adHocLeakTest.ok).toBe(false);
+            expect(JSON.stringify(adHocLeakTest)).not.toContain(exchangedToken);
+            expect(JSON.stringify(adHocLeakTest)).not.toContain(leakAppSecret);
+            expect(String(adHocLeakTest.message)).toContain("[REDACTED]");
+
+            const leakConnId = String(
+              asRecord(
+                (
+                  await bApi.post(
+                    kb(secKbId, "/sync-connections"),
+                    {
+                      type: "feishu",
+                      name: `Feishu Leak Check ${leakSpace}`,
+                      autoCompile: false,
+                      config: {
+                        baseUrl: originA,
+                        spaceId: leakSpace,
+                        appId: "cli_leak_test",
+                        appSecret: leakAppSecret,
+                      },
+                    },
+                    201,
+                  )
+                ).connection,
+              ).id,
+            );
+            const leakRunRes = await bApi.req(
+              kb(secKbId, `/sync-connections/${leakConnId}/run`),
+              { method: "POST", body: {} },
+            );
+            expect(leakRunRes.status).toBeGreaterThanOrEqual(400);
+            expect(leakRunRes.text).not.toContain(exchangedToken);
+            expect(leakRunRes.text).not.toContain(leakAppSecret);
+
+            const directRunErr = await b.runtime.syncService
+              .runSync(
+                workspaceSystemPrincipal("ws-default", "e2e-feishu-redaction"),
+                secKbId,
+                leakConnId,
+              )
+              .then(
+                () => null,
+                (err: unknown) => err,
+              );
+            expect(directRunErr instanceof Error).toBe(true);
+            expect(String(directRunErr)).not.toContain(exchangedToken);
+            expect(String(directRunErr)).not.toContain(leakAppSecret);
+            expect(String(directRunErr)).toContain("[REDACTED]");
+
+            const leakLogs = recs(
+              (
+                await bApi.get(
+                  kb(secKbId, `/sync-connections/${leakConnId}/logs`),
+                )
+              ).logs,
+            );
+            expect(leakLogs[0]?.status).toBe("failed");
+            expect(String(leakLogs[0]?.errorMessage)).not.toContain(
+              exchangedToken,
+            );
+            expect(String(leakLogs[0]?.errorMessage)).not.toContain(
+              leakAppSecret,
+            );
+            expect(String(leakLogs[0]?.errorMessage)).toContain("[REDACTED]");
+
+            const leakConnAfter = recs(
+              (await bApi.get(kb(secKbId, "/sync-connections"))).connections,
+            ).find((c) => c.id === leakConnId);
+            expect(String(leakConnAfter?.errorMessage)).not.toContain(
+              exchangedToken,
+            );
+            expect(String(leakConnAfter?.errorMessage)).not.toContain(
+              leakAppSecret,
+            );
+            expect(String(leakConnAfter?.errorMessage)).toContain("[REDACTED]");
+          }
+
+          const visKbId = await bApi.createKb({
+            name: "Viewer Sync Visibility KB",
+            mode: "docs",
+            language: "en",
+          });
+          await bApi.putPage(
+            visKbId,
+            "guides/policy.md",
+            "---\ntype: concept\ntitle: Policy\nstatus: stable\n---\n\n# Policy\n\nInitial policy document.\n",
+          );
+          await bApi.post(
+            kb(visKbId, "/proposals"),
+            {
+              path: "guides/policy.md",
+              markdown:
+                "---\ntype: concept\ntitle: Policy\nstatus: stable\n---\n\n# Policy\n\nProposed update.\n",
+              summary: "Viewer gating proposal",
+            },
+            201,
+          );
+          await bApi.post(
+            kb(visKbId, "/requests"),
+            { question: "How should viewer counts be gated?" },
+            201,
+          );
+
+          const failConnId = String(
+            asRecord(
+              (
+                await bApi.post(
+                  kb(visKbId, "/sync-connections"),
+                  {
+                    type: "gitlab",
+                    name: "Failing Connection",
+                    autoCompile: false,
+                    config: {
+                      baseUrl: originA,
+                      projectId: "missing-404",
+                      branch: "main",
+                    },
+                  },
+                  201,
+                )
+              ).connection,
+            ).id,
+          );
+          expect(
+            (
+              await bApi.req(
+                kb(visKbId, `/sync-connections/${failConnId}/run`),
+                { method: "POST", body: {} },
+              )
+            ).status,
+          ).toBeGreaterThanOrEqual(400);
+
+          const partConnId = String(
+            asRecord(
+              (
+                await bApi.post(
+                  kb(visKbId, "/sync-connections"),
+                  {
+                    type: "web-crawl",
+                    name: "Partial Connection",
+                    autoCompile: false,
+                    config: {
+                      seedUrls: [`${originA}/crawl/index.html`],
+                      allowedPathPrefixes: ["/crawl"],
+                      maxDepth: 1,
+                      maxPages: 1,
+                    },
+                  },
+                  201,
+                )
+              ).connection,
+            ).id,
+          );
+          const partRun = asRecord(
+            (
+              await bApi.post(
+                kb(visKbId, `/sync-connections/${partConnId}/run`),
+                {},
+              )
+            ).syncRun,
+          );
+          expect(partRun.status).toBe("partial");
+
+          const viewerKey = (
+            await bApi.createKey({
+              name: "Wave 4 Viewer Key",
+              role: "viewer",
+            })
+          ).secretKey;
+          const viewerApi = createClient(b.baseUrl, { token: viewerKey });
+
+          const ownerOvStats = asRecord(
+            recs((await bApi.get(`${WS}/overview`)).kbs).find(
+              (k) => k.id === visKbId,
+            )?.stats,
+          );
+          expect(ownerOvStats.failedConnectionCount).toBe(1);
+          expect(ownerOvStats.partialConnectionCount).toBe(1);
+          expect(ownerOvStats.openProposalCount).toBe(1);
+          expect(ownerOvStats.openRequestCount).toBe(1);
+
+          const viewerOvStats = asRecord(
+            recs((await viewerApi.get(`${WS}/overview`)).kbs).find(
+              (k) => k.id === visKbId,
+            )?.stats,
+          );
+          expect(viewerOvStats.failedConnectionCount).toBe(1);
+          expect(viewerOvStats.partialConnectionCount).toBe(1);
+          expect(viewerOvStats.openProposalCount).toBeUndefined();
+          expect(viewerOvStats.openRequestCount).toBeUndefined();
+          expect(viewerOvStats.openFeedbackCount).toBeUndefined();
+
+          const ownerActivity = await bApi.get(kb(visKbId, "/activity"));
+          expect(ownerActivity.openProposalCount).toBe(1);
+          expect(ownerActivity.openRequestCount).toBe(1);
+
+          const viewerActivity = await viewerApi.get(kb(visKbId, "/activity"));
+          expect(viewerActivity.openProposalCount).toBe(0);
+          expect(viewerActivity.openRequestCount).toBe(0);
+          expect(viewerActivity.openFeedbackCount).toBe(0);
+        } finally {
+          if (prevAllowPrivate === undefined) {
+            delete process.env.ALLOW_PRIVATE_NETWORK_FETCH;
+          } else {
+            process.env.ALLOW_PRIVATE_NETWORK_FETCH = prevAllowPrivate;
+          }
+          upA.stop(true);
+          upB.stop(true);
         }
       },
     );

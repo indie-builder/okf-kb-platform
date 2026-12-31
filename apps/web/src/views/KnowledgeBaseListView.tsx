@@ -41,8 +41,8 @@ interface KnowledgeBaseListViewProps {
   onClearLastRead: () => void;
   onOpenMembers: () => void;
   onOpenAccess: () => void;
-  onOpenCreateKb: () => void;
   onEnterKb: (kbId: string, view?: KbSubView) => void;
+  onOverviewLoaded?: (overview: T.WorkspaceOverview) => void;
   onKbsChanged: () => Promise<void>;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -51,8 +51,6 @@ type ModeFilter = "all" | T.KnowledgeBaseMode;
 type ViewMode = "list" | "grid";
 
 const VIEW_KEY = "okf_kb_list_view_mode_v1";
-const PROVISION_CLI_CMD =
-  "okfkb sync provision github --repo-url <repo> --wait";
 const ACTIVE = new Set("pending planning generating finalizing".split(" "));
 const ACTIVE_PROVISION = new Set<T.ProvisionRunStatus>([
   "queued",
@@ -68,6 +66,7 @@ const CONNECTOR_LABELS: Record<string, string> = {
   gitlab: "GitLab",
   feishu: "飞书",
   lark: "Lark",
+  "web-crawl": "网页抓取",
 };
 const PROVISION_STATUS_META: Record<
   T.ProvisionRunStatus,
@@ -110,6 +109,7 @@ const STAGE_LABELS = [
   ["sync", "同步"],
   ["compile", "编译"],
   ["scenarios", "场景"],
+  ["eval", "评测"],
 ] as const;
 const STAGE_STATUS_META: Record<
   T.ProvisionStageStatus,
@@ -142,13 +142,124 @@ const FILTERS: Array<{ value: ModeFilter; label: string }> = [
     label: MODES[value],
   })),
 ];
-type Task = {
+export type WorkspaceTaskPermissions = {
+  canSyncRead: boolean;
+  canKbRead: boolean;
+  canQuality: boolean;
+  canReview: boolean;
+};
+
+export type WorkspaceTaskGroup = {
   kb: T.KbWithStats;
   view: KbSubView;
   label: string;
   icon: L.LucideIcon;
   failed?: boolean;
 };
+
+export function buildWorkspaceTaskGroups(
+  kbs: readonly T.KbWithStats[],
+  perms: WorkspaceTaskPermissions,
+): WorkspaceTaskGroup[] {
+  const tasks = kbs.flatMap((kb) => {
+    const s = kb.stats;
+    const rows: WorkspaceTaskGroup[] = [];
+    if (
+      perms.canSyncRead &&
+      (s.failedConnectionCount || s.partialConnectionCount)
+    )
+      rows.push({
+        kb,
+        view: "sync",
+        label: [
+          s.failedConnectionCount &&
+            s.failedConnectionCount + " 个连接同步失败",
+          s.partialConnectionCount &&
+            s.partialConnectionCount + " 个连接未同步完整",
+        ]
+          .filter(Boolean)
+          .join("，"),
+        icon: L.Unplug,
+        failed: true,
+      });
+    if (perms.canKbRead && s.errorSourceCount)
+      rows.push({
+        kb,
+        view: "sources",
+        label: s.errorSourceCount + " 份资料接入失败",
+        icon: L.FileWarning,
+        failed: true,
+      });
+    if (perms.canKbRead && !ACTIVE.has(s.lastJobStatus ?? "")) {
+      if (s.lastJobStatus === "failed")
+        rows.push({
+          kb,
+          view: "jobs",
+          label: "编译失败，查看原因",
+          icon: L.CircleAlert,
+          failed: true,
+        });
+      else if (s.pendingSourceCount)
+        rows.push({
+          kb,
+          view: "jobs",
+          label: s.pendingSourceCount + " 份资料待编译",
+          icon: L.Hammer,
+        });
+    }
+    if (
+      perms.canQuality &&
+      (s.claimIssueCount || s.expiredPageCount || s.draftPageCount)
+    )
+      rows.push({
+        kb,
+        view: "quality",
+        label: [
+          s.claimIssueCount && s.claimIssueCount + " 项依据待核对",
+          s.expiredPageCount && s.expiredPageCount + " 篇文档到期",
+          s.draftPageCount && s.draftPageCount + " 篇草稿",
+        ]
+          .filter(Boolean)
+          .join("，"),
+        icon: L.ListChecks,
+      });
+    if (perms.canReview && s.scenarioReviewCount)
+      rows.push({
+        kb,
+        view: "scenarios",
+        label: s.scenarioReviewCount + " 个业务场景需复核",
+        icon: L.Route,
+      });
+    if (perms.canReview && s.openProposalCount)
+      rows.push({
+        kb,
+        view: "review",
+        label: s.openProposalCount + " 条提案待审核",
+        icon: L.GitPullRequest,
+      });
+    if (perms.canReview && s.openRequestCount)
+      rows.push({
+        kb,
+        view: "requests",
+        label: s.openRequestCount + " 条知识需求待回复",
+        icon: L.MessageCircleQuestion,
+      });
+    if (perms.canReview && s.openFeedbackCount)
+      rows.push({
+        kb,
+        view: "feedback",
+        label: s.openFeedbackCount + " 条反馈待处理",
+        icon: L.MessagesSquare,
+      });
+    return rows;
+  });
+  return tasks.sort((a, b) => Number(!!b.failed) - Number(!!a.failed));
+}
+
+export const countWorkspaceTasks = (
+  kbs: readonly T.KbWithStats[],
+  perms: WorkspaceTaskPermissions,
+) => buildWorkspaceTaskGroups(kbs, perms).length;
 
 const loadView = (): ViewMode => {
   try {
@@ -158,9 +269,41 @@ const loadView = (): ViewMode => {
   }
 };
 export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
-  const { config, workspace, refreshTick, onEnterKb, onKbsChanged, onNotify } =
-    p;
+  const {
+    config,
+    workspace,
+    refreshTick,
+    onEnterKb,
+    onOverviewLoaded,
+    onKbsChanged,
+    onNotify,
+  } = p;
   const wsId = workspace?.id;
+  const wsTarget = wsId || "<workspace-id>";
+  const provisionCommands = useMemo(
+    () =>
+      [
+        {
+          id: "github",
+          badge: "GitHub CLI",
+          cmd: `okfkb sync provision github --workspace ${wsTarget} --repo-url <repo> --wait`,
+          copyLabel: "已复制 CLI 命令",
+        },
+        {
+          id: "web-crawl",
+          badge: "网页抓取 CLI",
+          cmd: `okfkb sync provision web-crawl --workspace ${wsTarget} --seed-url <url> --wait`,
+          copyLabel: "已复制网页抓取 CLI 命令",
+        },
+        {
+          id: "mcp",
+          badge: "MCP 工具",
+          cmd: `kb_sync_provision({ "workspaceId": ${JSON.stringify(wsTarget)}, "type": "web-crawl", "config": { "seedUrls": ["<url>"] } })`,
+          copyLabel: "已复制 MCP 调用示例",
+        },
+      ] as const,
+    [wsTarget],
+  );
   const { user, principal } = useAuth();
   const { hasPermission } = usePermissions(workspace?.id);
   const pinKey = `okf-kb.pins.${user?.id ?? principal?.apiKeyId ?? "local"}.${workspace?.id}`;
@@ -182,17 +325,16 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
       onNotify("浏览器未允许保存偏好，固定顺序仅本次有效。", "info");
     }
   };
-  const canCreate = hasPermission("kb:create");
+  const canWsRead = hasPermission("workspace:read");
+  const canKbRead = hasPermission("kb:read");
   const canSyncRead = hasPermission("sync:read");
-  const canSources =
-    hasPermission("source:write") || hasPermission("sync:manage");
-  const canCompile = hasPermission("compile:run");
-  const canQuality = canCompile || hasPermission("page:write");
+  const canQuality =
+    hasPermission("compile:run") || hasPermission("page:write");
   const canDelete = hasPermission("kb:delete");
 
   const [overview, setOverview] = useState<T.WorkspaceOverview | null>(null);
   const [operations, setOperations] = useState<T.ProvisioningOperation[]>([]);
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [unavailable, setUnavailable] = useState(false);
   const query = p.queue ? "" : p.query.trim();
@@ -212,7 +354,6 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const [showTasks, setShowTasks] = useState(false);
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
   const [viewMode, setViewMode] = useState<ViewMode>(loadView);
-  const [compilingId, setCompilingId] = useState<string | null>(null);
   const [delTarget, setDelTarget] = useState<T.KbWithStats | null>(null);
 
   useEffect(() => {
@@ -237,8 +378,9 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   const loadOverview = useCallback(
     async (opts?: { silent?: boolean }) => {
       const reqId = ++overviewReq.current;
-      if (!wsId) {
+      if (!wsId || !canWsRead) {
         setOverview(null);
+        setUnavailable(false);
         setLoading(false);
         return;
       }
@@ -248,6 +390,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         if (overviewReq.current === reqId) {
           setOverview(data);
           setUnavailable(false);
+          onOverviewLoaded?.(data);
         }
       } catch {
         if (overviewReq.current === reqId && !opts?.silent)
@@ -256,12 +399,15 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         if (overviewReq.current === reqId) setLoading(false);
       }
     },
-    [config, wsId],
+    [config, wsId, canWsRead, onOverviewLoaded],
   );
 
   useEffect(() => {
     lastBgRefreshAt.current = Date.now();
     void loadOverview();
+    return () => {
+      overviewReq.current += 1;
+    };
   }, [loadOverview, refreshTick]);
 
   useEffect(() => {
@@ -303,7 +449,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     [],
   );
 
-  const kbs = overview?.kbs ?? [];
+  const kbs = useMemo(() => overview?.kbs ?? [], [overview]);
   const kbById = useMemo(
     () => new Map((overview?.kbs ?? []).map((kb) => [kb.id, kb])),
     [overview],
@@ -328,101 +474,20 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   }, [overview, query, pinned, canQuality, modeFilter]);
 
   const canReview = hasPermission("page:write");
-  const tasks: Task[] = [];
-  for (const kb of kbs) {
-    const s = kb.stats;
-    if (
-      (s.failedConnectionCount || s.partialConnectionCount) &&
-      hasPermission("sync:manage")
-    )
-      tasks.push({
-        kb,
-        view: "sync",
-        label: [
-          s.failedConnectionCount &&
-            s.failedConnectionCount + " 个连接同步失败",
-          s.partialConnectionCount &&
-            s.partialConnectionCount + " 个连接未同步完整",
-        ]
-          .filter(Boolean)
-          .join("，"),
-        icon: L.Unplug,
-        failed: true,
-      });
-    if (canSources && s.errorSourceCount)
-      tasks.push({
-        kb,
-        view: "sources",
-        label: s.errorSourceCount + " 份资料接入失败",
-        icon: L.FileWarning,
-        failed: true,
-      });
-    if (canCompile && !ACTIVE.has(s.lastJobStatus ?? "")) {
-      if (s.lastJobStatus === "failed")
-        tasks.push({
-          kb,
-          view: "jobs",
-          label: "编译失败，查看原因",
-          icon: L.CircleAlert,
-          failed: true,
-        });
-      else if (s.pendingSourceCount)
-        tasks.push({
-          kb,
-          view: "jobs",
-          label: s.pendingSourceCount + " 份资料待编译",
-          icon: L.Hammer,
-        });
-    }
-    if (
-      canQuality &&
-      (s.claimIssueCount || s.expiredPageCount || s.draftPageCount)
-    )
-      tasks.push({
-        kb,
-        view: "quality",
-        label: [
-          s.claimIssueCount && s.claimIssueCount + " 项依据待核对",
-          s.expiredPageCount && s.expiredPageCount + " 篇文档到期",
-          s.draftPageCount && s.draftPageCount + " 篇草稿",
-        ]
-          .filter(Boolean)
-          .join("，"),
-        icon: L.ListChecks,
-      });
-    if (canReview && s.scenarioReviewCount)
-      tasks.push({
-        kb,
-        view: "scenarios",
-        label: s.scenarioReviewCount + " 个业务场景需复核",
-        icon: L.Route,
-      });
-    if (canReview && s.openProposalCount)
-      tasks.push({
-        kb,
-        view: "review",
-        label: s.openProposalCount + " 条提案待审核",
-        icon: L.GitPullRequest,
-      });
-    if (canReview && s.openRequestCount)
-      tasks.push({
-        kb,
-        view: "requests",
-        label: s.openRequestCount + " 条知识需求待回复",
-        icon: L.MessageCircleQuestion,
-      });
-    if (canReview && s.openFeedbackCount)
-      tasks.push({
-        kb,
-        view: "feedback",
-        label: s.openFeedbackCount + " 条反馈待处理",
-        icon: L.MessagesSquare,
-      });
-  }
-  tasks.sort((a, b) => Number(!!b.failed) - Number(!!a.failed));
+  const tasks = useMemo(
+    () =>
+      buildWorkspaceTaskGroups(kbs, {
+        canSyncRead,
+        canKbRead,
+        canQuality,
+        canReview,
+      }),
+    [kbs, canSyncRead, canKbRead, canQuality, canReview],
+  );
   const hasJobs = kbs.some((kb) => ACTIVE.has(kb.stats.lastJobStatus ?? ""));
-  const hasActiveProvision = operations.some((op) =>
-    ACTIVE_PROVISION.has(op.status),
+  const hasActiveProvision = operations.some(
+    (op) =>
+      ACTIVE_PROVISION.has(op.status) || op.stages.eval?.status === "running",
   );
   const kbKey =
     wsId && overview?.workspace.id === wsId
@@ -483,32 +548,23 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     loadOperations,
   ]);
 
-  const onCopyProvisionCmd = async () => {
+  const onCopyProvisionCmd = async (
+    id: string,
+    cmd: string,
+    okLabel: string,
+  ) => {
     try {
-      await navigator.clipboard.writeText(PROVISION_CLI_CMD);
-      setCopiedCmd(true);
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(id);
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => {
-        setCopiedCmd(false);
+        setCopiedCmd(null);
         copyTimer.current = null;
       }, 1800);
-      onNotify("已复制 CLI 命令", "success");
+      onNotify(okLabel, "success");
     } catch {
       onNotify("复制失败，请手动选中命令复制", "error");
     }
-  };
-
-  const onCompile = async (kb: T.KbWithStats) => {
-    setCompilingId(kb.id);
-    await run(async () => {
-      const job = await api.triggerCompile(config, kb.id, {
-        mode: "incremental",
-        language: kb.language,
-      });
-      onNotify(`已触发「${kb.name}」增量编译`, "success");
-      p.onOpenJob(kb.id, job.id);
-    }, "触发编译失败");
-    setCompilingId(null);
   };
 
   const onExport = (kb: T.KbWithStats) =>
@@ -540,8 +596,9 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
     [true, "requests", L.MessageCircleQuestion],
     [true, "ask", L.MessageSquareText],
     [true, "integrations", L.PlugZap],
-    [true, "sources", L.Database],
-    [hasPermission("sync:manage"), "sync", L.Cable],
+    [canSyncRead, "sync", L.Cable],
+    [canKbRead, "sources", L.Database],
+    [canKbRead, "jobs", L.Hammer],
     [hasPermission("kb:update"), "settings", L.Settings],
   ];
 
@@ -571,17 +628,6 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             </DM.DropdownMenuItem>
           ) : null,
         )}
-        {canCompile && kb.stats.sourceCount > 0 && (
-          <DM.DropdownMenuItem
-            disabled={
-              compilingId === kb.id || ACTIVE.has(kb.stats.lastJobStatus ?? "")
-            }
-            onSelect={() => void onCompile(kb)}
-          >
-            <L.Play size={13} aria-hidden />
-            增量编译
-          </DM.DropdownMenuItem>
-        )}
         <DM.DropdownMenuItem onSelect={() => void onExport(kb)}>
           <L.Download size={13} aria-hidden />
           导出知识包
@@ -601,7 +647,20 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
 
   const list = viewMode === "list" || Boolean(query);
   let body: React.ReactNode;
-  if (!overview && loading)
+  if (!canWsRead)
+    body = (
+      <P.PageState
+        className="min-h-[220px]"
+        icon={<L.Shield size={20} />}
+        title="当前凭据不含工作区概览权限"
+        description={
+          canSyncRead
+            ? "当前凭据仅包含同步相关权限，可查看上方自动同步接入记录，或直接打开目标知识库的同步连接视图。"
+            : "当前凭据缺少 workspace:read 权限，无法查看工作区知识库列表。"
+        }
+      />
+    );
+  else if (!overview && loading)
     body = (
       <P.PageLoading
         variant={p.queue ? "list" : "cards"}
@@ -619,25 +678,20 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
   else if (kbs.length === 0)
     body = (
       <P.PageState
-        className="min-h-[360px]"
+        className="min-h-[260px]"
         icon={<L.Library size={21} />}
         title="还没有知识库"
-        description={
-          canCreate
-            ? "从飞书或 GitLab 同步资料，也可以导入已有的 OKF 知识包。"
-            : "请联系工作区管理员创建知识库。"
-        }
+        description="使用上方 CLI 或 MCP（kb_sync_provision）接入 GitHub、GitLab、飞书或网页站点，系统会自动建库、编译 Wiki 并生成业务场景。"
       >
-        {canCreate && (
-          <Button
-            size="sm"
-            className="h-9 px-3.5 text-sm"
-            onClick={p.onOpenCreateKb}
-          >
-            <L.Plus size={15} aria-hidden />
-            新建知识库
-          </Button>
-        )}
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-9 px-3.5 text-sm"
+          onClick={p.onOpenAccess}
+        >
+          <L.PlugZap size={14} aria-hidden />
+          查看 MCP 与 CLI 接入
+        </Button>
       </P.PageState>
     );
   else if (!filtered.length)
@@ -666,16 +720,16 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
         {filtered.map((kb) => {
           const { pageCount, sourceCount, lastJobStatus, pendingSourceCount } =
             kb.stats;
-          const active = canCompile && ACTIVE.has(lastJobStatus ?? "");
+          const active = canKbRead && ACTIVE.has(lastJobStatus ?? "");
           const target =
             active ||
-            (canCompile &&
+            (canKbRead &&
               !pageCount &&
               (pendingSourceCount || lastJobStatus === "failed"))
               ? "jobs"
               : !pageCount && sourceCount
                 ? "sources"
-                : !pageCount && hasPermission("sync:manage")
+                : !pageCount && canSyncRead
                   ? "sync"
                   : "wiki";
           const action = active
@@ -683,14 +737,12 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             : target === "jobs"
               ? "查看编译"
               : target === "sync"
-                ? "配置同步"
+                ? "查看同步"
                 : target === "sources"
                   ? "查看资料"
                   : pageCount
                     ? "阅读"
-                    : canReview
-                      ? "添加内容"
-                      : "打开";
+                    : "打开";
           const isPinned = pinned.has(kb.id);
           return (
             <article
@@ -1105,34 +1157,28 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
           )
         }
         actions={
-          <>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="刷新知识库列表"
-              onClick={() => void onKbsChanged()}
-              disabled={loading}
-            >
-              <L.RefreshCw
-                size={14}
-                className={loading ? "animate-spin" : ""}
-                aria-hidden
-              />
-            </Button>
-            {canCreate && kbs.length > 0 && (
-              <Button
-                size="sm"
-                className="h-9 px-3.5 text-sm"
-                onClick={p.onOpenCreateKb}
-              >
-                <L.Plus size={15} aria-hidden />
-                新建知识库
-              </Button>
-            )}
-          </>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="刷新知识库列表"
+            onClick={() => {
+              if (canKbRead) void onKbsChanged();
+              else {
+                if (canWsRead) void loadOverview();
+                if (canSyncRead) void loadOperations();
+              }
+            }}
+            disabled={loading}
+          >
+            <L.RefreshCw
+              size={14}
+              className={loading ? "animate-spin" : ""}
+              aria-hidden
+            />
+          </Button>
         }
       />
-      {!overview ? (
+      {!overview && canWsRead ? (
         body
       ) : (
         <ScrollArea className="@container min-h-0 flex-1 bg-white">
@@ -1183,34 +1229,48 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
             {!query && (
               <section
                 aria-labelledby="auto-provision-heading"
-                className="overflow-hidden rounded-[10px] border border-[#E4E6EB] bg-white"
+                className={cn(
+                  "overflow-hidden rounded-[10px] border bg-white",
+                  kbs.length === 0
+                    ? "border-[#C9DDFE] shadow-[0_1px_4px_rgba(37,111,232,0.08)]"
+                    : "border-[#E4E6EB]",
+                )}
               >
-                <div className="px-4 py-3.5">
+                <div
+                  className={cn(
+                    "px-4 py-3.5",
+                    kbs.length === 0 && "bg-[#FAFBFD]",
+                  )}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <h2
                         id="auto-provision-heading"
-                        className="flex items-center gap-2 text-[14px] leading-5 font-semibold tracking-[-0.015em] text-[#0F0F10]"
+                        className="flex items-center gap-2 text-[14.5px] leading-5 font-semibold tracking-[-0.015em] text-[#0F0F10]"
                       >
                         <L.Workflow
                           size={15}
-                          className="shrink-0 text-[#5C626E]"
+                          className="shrink-0 text-[#1D63DF]"
                           aria-hidden
                         />
                         外围自动同步接入
                       </h2>
                       <p className="m-0 mt-1 text-[13px] leading-relaxed text-[#474B54]">
-                        支持 GitHub、GitLab、飞书通过 CLI 或 MCP（
+                        支持 GitHub、GitLab、飞书与网页抓取（
+                        <code className="rounded-[4px] border border-[#E4E6EB] bg-[#F7F8FA] px-1 py-0.5 font-mono text-[12px] text-[#0F0F10]">
+                          web-crawl
+                        </code>
+                        ）通过 CLI 或 MCP（
                         <code className="rounded-[4px] border border-[#E4E6EB] bg-[#F7F8FA] px-1 py-0.5 font-mono text-[12px] text-[#0F0F10]">
                           kb_sync_provision
                         </code>
-                        ）自动创建知识库、编译 Wiki 并生成业务场景草稿。
+                        ）自动建库、编译 Wiki、生成业务场景草稿并触发可选评测。
                       </p>
                     </div>
                     <Button
                       variant="outline"
                       size="xs"
-                      className="h-8 gap-1.5 px-2.5 text-[12.5px]"
+                      className="h-8 gap-1.5 bg-white px-2.5 text-[12.5px]"
                       onClick={p.onOpenAccess}
                     >
                       <L.PlugZap
@@ -1226,36 +1286,61 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                       />
                     </Button>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#F7F8FA] px-3 py-2">
-                    <L.Terminal
-                      size={14}
-                      className="shrink-0 text-[#5C626E]"
-                      aria-hidden
-                    />
-                    <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12.5px] leading-5 text-[#0F0F10] select-all">
-                      {PROVISION_CLI_CMD}
-                    </code>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]"
-                      onClick={() => void onCopyProvisionCmd()}
-                    >
-                      {copiedCmd ? (
-                        <L.Check
-                          size={13}
-                          className="text-[#007A33]"
-                          aria-hidden
-                        />
-                      ) : (
-                        <L.Copy
-                          size={13}
-                          className="text-[#5C626E]"
-                          aria-hidden
-                        />
-                      )}
-                      {copiedCmd ? "已复制" : "复制命令"}
-                    </Button>
+                  <div className="mt-3 flex flex-col gap-2">
+                    {provisionCommands.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#E4E6EB] bg-[#F7F8FA] px-3 py-2"
+                      >
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-[#E4E6EB] bg-white px-1.5 py-0.5 text-[11px] font-medium text-[#474B54]">
+                          {item.id === "mcp" ? (
+                            <L.PlugZap
+                              size={11}
+                              className="text-[#1D63DF]"
+                              aria-hidden
+                            />
+                          ) : (
+                            <L.Terminal
+                              size={11}
+                              className="text-[#5C626E]"
+                              aria-hidden
+                            />
+                          )}
+                          {item.badge}
+                        </span>
+                        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12.5px] leading-5 text-[#0F0F10] select-all">
+                          {item.cmd}
+                        </code>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          className="h-7 shrink-0 gap-1.5 bg-white px-2.5 text-[12px]"
+                          aria-label={`复制 ${item.badge} 示例`}
+                          onClick={() =>
+                            void onCopyProvisionCmd(
+                              item.id,
+                              item.cmd,
+                              item.copyLabel,
+                            )
+                          }
+                        >
+                          {copiedCmd === item.id ? (
+                            <L.Check
+                              size={13}
+                              className="text-[#007A33]"
+                              aria-hidden
+                            />
+                          ) : (
+                            <L.Copy
+                              size={13}
+                              className="text-[#5C626E]"
+                              aria-hidden
+                            />
+                          )}
+                          {copiedCmd === item.id ? "已复制" : "复制"}
+                        </Button>
+                      </div>
+                    ))}
                   </div>
                 </div>
                 {operations.length > 0 && (
@@ -1286,10 +1371,21 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                           CONNECTOR_LABELS[op.connectorType] ??
                           op.connectorType;
                         const targetName = kb?.name ?? op.sourceIdentityKey;
-                        const canOpen =
+                        const canOpenWiki =
+                          canKbRead &&
                           Boolean(op.kbId) &&
                           (op.status === "completed" ||
                             op.status === "partial");
+                        const canOpenSync =
+                          !canKbRead && canSyncRead && Boolean(op.kbId);
+                        const canOpenJob =
+                          !canOpenWiki &&
+                          !canOpenSync &&
+                          canKbRead &&
+                          Boolean(op.kbId) &&
+                          Boolean(op.compileJobId);
+                        const clickable =
+                          canOpenWiki || canOpenSync || canOpenJob;
                         const updatedAt =
                           op.finishedAt ?? op.updatedAt ?? op.createdAt;
                         const rowInner = (
@@ -1302,7 +1398,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                                 <span
                                   className={cn(
                                     "min-w-0 truncate text-[13px] font-medium text-[#0F0F10]",
-                                    canOpen && "group-hover:text-[#1D63DF]",
+                                    clickable && "group-hover:text-[#1D63DF]",
                                   )}
                                   title={
                                     kb
@@ -1330,8 +1426,12 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                               </div>
                               <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] tabular-nums">
                                 <span className="inline-flex items-center gap-1.5">
-                                  {STAGE_LABELS.map(([key, label], index) => {
+                                  {STAGE_LABELS.flatMap(([key, label]) => {
                                     const stage = op.stages[key];
+                                    return stage
+                                      ? ([[key, label, stage]] as const)
+                                      : [];
+                                  }).map(([key, label, stage], index) => {
                                     const meta =
                                       STAGE_STATUS_META[stage.status];
                                     const StageIcon = meta.Icon;
@@ -1389,7 +1489,7 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                                 >
                                   {formatRelativeTime(updatedAt)}
                                 </time>
-                                {canOpen && (
+                                {clickable && (
                                   <L.ArrowUpRight
                                     size={13}
                                     className="text-[#5C626E] group-hover:text-[#1D63DF]"
@@ -1408,17 +1508,21 @@ export function KnowledgeBaseListView(p: KnowledgeBaseListViewProps) {
                             )}
                           </div>
                         );
-                        return canOpen ? (
+                        return clickable ? (
                           <button
                             key={op.id}
                             type="button"
                             className="group flex w-full cursor-pointer px-4 py-2.5 text-left transition-colors hover:bg-[#FAFBFD] focus-visible:bg-[#FAFBFD] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                             onClick={() => {
-                              if (kb) onEnterKb(op.kbId, "wiki");
-                              else
-                                void onKbsChanged().finally(() =>
-                                  onEnterKb(op.kbId, "wiki"),
-                                );
+                              const openTarget = () => {
+                                if (canOpenWiki) onEnterKb(op.kbId, "wiki");
+                                else if (canOpenSync)
+                                  onEnterKb(op.kbId, "sync");
+                                else if (op.compileJobId)
+                                  p.onOpenJob(op.kbId, op.compileJobId);
+                              };
+                              if (kb || !canKbRead) openTarget();
+                              else void onKbsChanged().finally(openTarget);
                             }}
                           >
                             {rowInner}

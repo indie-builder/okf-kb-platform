@@ -18,9 +18,14 @@ Subcommands:
   add <type> --name <name> [--auto-scenarios|--no-auto-scenarios] [--auto-eval-suite <suiteId>] [--space-id <id> [--wiki-node <nodeToken>]...] [options]  |  update <connId> [--auto-scenarios|--no-auto-scenarios] [--auto-eval-suite <suiteId>|--clear-auto-eval-suite] [options]  |  pause|resume|delete <connId> [--kb <kbId>] [--json]
   browse|test [<connId> | --type <type> ...] [--parent <id>] [--kb <kbId>] [--json]
   run <connId> [--kb <kbId>] [--mode incremental|full] [--wait] [--interval <ms>] [--max-wait <ms>] [--json]
-  logs <connId> [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]`;
+  logs <connId> [--kb <kbId>] [--page <n>] [--page-size <n>] [--sort-order asc|desc] [--json]
+Web Crawl Options (provision|add|update|test|browse):
+  --seed-url <url>... [--allowed-host <host>...] [--path-prefix <prefix>...] [--deny-path <substring>...]
+  [--max-depth <0-5>] [--max-pages <1-200>] [--max-page-bytes <4096-2097152>] [--timeout-ms <1000-30000>]
+Example (web-crawl):
+  okfkb sync provision web-crawl --seed-url https://docs.example.com/guide --path-prefix /guide --max-depth 2 --max-pages 30 --wait`;
 const CONN =
-  "repo-url:s base-url:s owner:s repo:s project-id:s branch:s:b path:m:p ext:m space-id:s wiki-node:m folder-token:s document-id:m token:s app-id:s app-secret:s access-token:s config-json:s set:m";
+  "repo-url:s base-url:s owner:s repo:s project-id:s branch:s:b path:m:p ext:m space-id:s wiki-node:m folder-token:s document-id:m seed-url:m allowed-host:m path-prefix:m deny-path:m max-depth:s max-pages:s max-page-bytes:s timeout-ms:s token:s app-id:s app-secret:s access-token:s config-json:s set:m";
 const SMAP =
   "repo-url:repoUrl base-url:baseUrl owner:owner repo:repo project-id:projectId branch:branch space-id:spaceId folder-token:folderToken token:token app-id:appId app-secret:appSecret access-token:accessToken"
     .split(" ")
@@ -30,7 +35,31 @@ const MMAP = [
   ["ext", "includeExtensions"],
   ["document-id", "documentIds"],
   ["wiki-node", "wikiNodeTokens"],
+  ["seed-url", "seedUrls"],
+  ["allowed-host", "allowedHosts"],
+  ["path-prefix", "allowedPathPrefixes"],
+  ["deny-path", "deniedPathSubstrings"],
 ] as const;
+const NMAP = [
+  ["max-depth", "maxDepth", 0, 5],
+  ["max-pages", "maxPages", 1, 200],
+  ["max-page-bytes", "maxPageBytes", 4096, 2097152],
+  ["timeout-ms", "timeoutMs", 1000, 30000],
+] as const;
+const parseBoundedInt = (
+  raw: string,
+  flag: string,
+  min: number,
+  max: number,
+) => {
+  const t = raw.trim();
+  const v = Number.parseInt(t, 10);
+  if (!Number.isSafeInteger(v) || String(v) !== t || v < min || v > max)
+    throw new A.CliError(
+      `Option --${flag} must be an integer between ${min} and ${max}.`,
+    );
+  return v;
+};
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const remainingMs = (deadline: number | undefined) =>
   deadline !== undefined ? deadline - Date.now() : undefined;
@@ -209,6 +238,8 @@ function buildCfg(s: Record<string, string>, ms: Record<string, string[]>) {
   }
   for (const [f, k] of SMAP) if (s[f]) cfg[k] = s[f];
   for (const [f, k] of MMAP) if (ms[f]?.length) cfg[k] = ms[f];
+  for (const [f, k, min, max] of NMAP)
+    if (s[f] !== undefined) cfg[k] = parseBoundedInt(s[f], f, min, max);
   return cfg;
 }
 const parseType = (raw?: string) => {

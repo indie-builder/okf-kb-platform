@@ -1,9 +1,9 @@
 import * as I from "lucide-react";
-import { useContext, useState } from "react";
+import { useState } from "react";
 import * as api from "@/api";
 import type * as T from "@/types";
 import type { KbSubView } from "@/lib/router";
-import { UnsavedContext } from "@/lib/unsaved";
+import { usePermissions } from "@/lib/auth-context";
 import { cn, middleTruncate } from "@/lib/utils";
 import { evidenceOrigin, stripFrontmatter } from "@/utils/markdown";
 import { shellArg } from "@/utils/cli";
@@ -21,23 +21,76 @@ import {
   scenarioBody,
   scenarioVersions,
 } from "@okf-kb/shared";
-import {
-  DomainEditor,
-  ScenarioEditor,
-  kindLabel,
-  chainKindLabel,
-  controlKindLabel,
-  stepRefKindLabel,
-  stepDirectionLabel,
-  sharedRefKindLabel,
-  hydrationStateLabel,
-  displayExcerpt,
-} from "@/components/ScenarioEditor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, InputClear, InputGroup } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+
+const displayExcerpt = (text: string) =>
+  text.startsWith("<untrusted-snippet ")
+    ? text
+        .replace(/^<untrusted-snippet [^>]*>|<\/untrusted-snippet>$/gu, "")
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&quot;", '"')
+        .replaceAll("&#39;", "'")
+        .replaceAll("&amp;", "&")
+    : text;
+
+const kindLabel: Record<T.ScenarioStepInput["kind"] & string, string> = {
+  rule: "业务规则",
+  api: "接口",
+  event: "消息事件",
+  config: "配置与实验",
+  data: "数据表",
+  implementation: "代码实现",
+  exception: "异常与补偿",
+};
+
+const chainKindLabel: Record<T.ScenarioChainKind, string> = {
+  sync: "同步主链",
+  async: "异步链路",
+  branch: "条件分支",
+  compensation: "异常补偿",
+  fallback: "降级兜底",
+};
+
+const controlKindLabel: Record<T.ScenarioControlKind, string> = {
+  feature_flag: "功能开关",
+  gray_release: "灰度发布",
+  env: "环境变量",
+  config: "配置项",
+  compat: "兼容策略",
+};
+
+const stepRefKindLabel: Record<T.StepRefKind, string> = {
+  page: "知识文档",
+  scenario: "业务场景",
+  shared_capability: "共享能力",
+};
+
+const stepDirectionLabel: Record<T.StepDirection, string> = {
+  calls: "调用",
+  publishes: "发布事件",
+  consumes: "消费事件",
+  reads: "读取",
+  writes: "写入",
+  compensates: "补偿",
+  gated_by: "受控于",
+};
+
+const sharedRefKindLabel: Record<T.ScenarioSharedRefKind, string> = {
+  scenario: "业务场景",
+  shared_capability: "共享能力",
+};
+
+const hydrationStateLabel: Record<T.ScenarioHydrationState, string> = {
+  confirmed: "已确认",
+  unconfirmed: "待确认",
+  changed: "已变化",
+  missing: "依据缺失",
+};
 
 const pill = (dot: string, text: string, cls: string) => (
   <span
@@ -258,17 +311,11 @@ export function ScenariosView(p: {
   page?: string;
   query: string;
   review: boolean;
-  editMode?: "new" | "edit";
   canWrite: boolean;
   onChange: (
     page?: string,
     query?: string,
     review?: boolean,
-    replace?: boolean,
-  ) => void;
-  onSyncEditMode?: (
-    edit?: "new" | "edit",
-    pagePath?: string,
     replace?: boolean,
   ) => void;
   onOpenPage: (path: string, section?: string, prov?: boolean) => void;
@@ -300,30 +347,9 @@ export function ScenariosView(p: {
   onNotify: Q.NotifyFn;
 }) {
   const { config, kb, canWrite } = p;
-  const unsaved = useContext(UnsavedContext);
-  const [panel, show] = useState<
-    "verify" | "domain" | "rename" | "publish-domain" | null
-  >(null);
-  const [localEditMode, setLocalEditMode] = useState<
-    "new" | "edit" | undefined
-  >(undefined);
-  const activeEditMode = p.onSyncEditMode ? p.editMode : localEditMode;
-  const syncEditMode = (
-    edit?: "new" | "edit",
-    pagePath?: string,
-    replace?: boolean,
-  ) => {
-    if (p.onSyncEditMode) {
-      p.onSyncEditMode(edit, pagePath, replace);
-    } else {
-      setLocalEditMode(edit);
-      if (pagePath !== undefined) p.onChange(pagePath, "", false, replace);
-    }
-  };
-  const closeEditor = (pagePath?: string) => {
-    if (unsaved) unsaved.current = null;
-    syncEditMode(undefined, pagePath);
-  };
+  const { hasPermission } = usePermissions(kb.workspaceId);
+  const canReadSync = hasPermission("sync:read");
+  const [panel, show] = useState<"verify" | "publish-domain" | null>(null);
   const [diff, compare] = useState<{ page: string; from: string }>();
   const [evidence, read] = useState<{ page: string; resource: string }>();
   const [chainFilter, setChainFilter] = useState<{
@@ -373,14 +399,10 @@ export function ScenariosView(p: {
   const active = p.page
     ? filtered.find((c) => c.path === p.page)
     : (filtered.find((c) => c.state === "ready") ?? filtered[0]);
-  const editTarget =
-    activeEditMode === "edit" && p.page
-      ? all.find((c) => c.path === p.page)
-      : undefined;
   const selectedDomain = active
     ? undefined
     : domainMap.get(p.page ?? groups.keys().next().value ?? "");
-  const selected = editTarget ?? active ?? selectedDomain;
+  const selected = active ?? selectedDomain;
   const [res, , pending, failure] = Q.useLoad(
     ctx,
     null,
@@ -440,43 +462,7 @@ export function ScenariosView(p: {
       onCreated={p.onRequested}
     />
   );
-  const create = (
-    <Button size="sm" onClick={() => syncEditMode("new", undefined)}>
-      <I.Plus size={15} />
-      新建场景
-    </Button>
-  );
   const publish = active?.state === "draft";
-  const newDomain = (
-    <Button
-      aria-label="新建业务域"
-      variant="outline"
-      size="sm"
-      onClick={() => show("domain")}
-    >
-      <I.FolderPlus size={15} />
-      新建业务域
-    </Button>
-  );
-  const saved = (
-    savedPath: string,
-    isProposal: boolean,
-    proposalId?: string,
-  ) => {
-    if (unsaved) unsaved.current = null;
-    show(null);
-    if (isProposal) {
-      p.onNotify("修订已提交，批准前保留原版本", "success");
-      void p.onUpdated();
-      if (proposalId && p.onOpenProposal) p.onOpenProposal(proposalId);
-      else p.onView("review");
-    } else {
-      p.onNotify("草稿已保存，核验后即可发布", "success");
-      refresh();
-      syncEditMode(undefined, savedPath);
-      void p.onUpdated();
-    }
-  };
   const onClose = () => show(null);
   const copy = (text: string) =>
     void navigator.clipboard.writeText(text).then(
@@ -541,22 +527,33 @@ export function ScenariosView(p: {
             <I.X size={14} />
           </InputClear>
         </InputGroup>
-        <div className="flex items-center justify-between gap-3 text-xs text-[#5C626E]">
+        <div className="flex items-center justify-between gap-2 text-xs text-[#5C626E]">
           <span className="tabular-nums">
             {groups.size} 个业务域 · {filtered.length} 个场景
           </span>
-          {canWrite && (
+          <div className="flex items-center gap-1">
+            {canWrite && (
+              <Button
+                size="xs"
+                variant={p.review ? "secondary" : "ghost"}
+                aria-pressed={p.review}
+                className="tabular-nums"
+                onClick={() => p.onChange(undefined, p.query, !p.review)}
+              >
+                <I.ListFilter size={13} />
+                需复核 {all.filter((s) => s.state === "review").length}
+              </Button>
+            )}
             <Button
-              size="xs"
-              variant={p.review ? "secondary" : "ghost"}
-              aria-pressed={p.review}
-              className="tabular-nums"
-              onClick={() => p.onChange(undefined, p.query, !p.review)}
+              variant="ghost"
+              size="icon-sm"
+              aria-label="刷新场景"
+              disabled={loading}
+              onClick={refresh}
             >
-              <I.ListFilter size={13} />
-              需复核 {all.filter((s) => s.state === "review").length}
+              <I.RefreshCw size={13} />
             </Button>
-          )}
+          </div>
         </div>
       </div>
       <ScrollArea className="min-h-0 flex-1">
@@ -657,20 +654,6 @@ export function ScenariosView(p: {
           ))}
         </div>
       </ScrollArea>
-      {canWrite && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E6EB] bg-[#FAFBFD] px-3 py-2.5">
-          {newDomain}
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="刷新场景"
-            disabled={loading}
-            onClick={refresh}
-          >
-            <I.RefreshCw size={15} />
-          </Button>
-        </div>
-      )}
     </aside>
   );
 
@@ -721,29 +704,18 @@ export function ScenariosView(p: {
               </button>
             </div>
           </div>
-          {canWrite && selectedDomain.state !== "historical" && (
+          {canWrite && selectedDomain.state === "draft" && (
             <div className="flex flex-wrap gap-2">
               <Button
-                variant="outline"
                 disabled={!loaded}
                 size="sm"
-                onClick={() => show("rename")}
+                onClick={() => {
+                  show("publish-domain");
+                  report("");
+                }}
               >
-                <I.PencilLine size={14} />
-                编辑业务域
+                核验并发布业务域
               </Button>
-              {selectedDomain.state === "draft" && (
-                <Button
-                  disabled={!loaded}
-                  size="sm"
-                  onClick={() => {
-                    show("publish-domain");
-                    report("");
-                  }}
-                >
-                  核验并发布业务域
-                </Button>
-              )}
             </div>
           )}
         </div>
@@ -795,11 +767,9 @@ export function ScenariosView(p: {
           {!all.some((item) => item.domainPath === selectedDomain.path) && (
             <div className="py-6 text-sm leading-6 text-[#5C626E]">
               该业务域还没有场景。
-              {canWrite
-                ? selectedDomain.state === "draft"
-                  ? "先核对业务边界并发布，再添加场景。"
-                  : "可从已有业务文档编纂场景，或手动整理核验步骤。"
-                : null}
+              {selectedDomain.state === "draft" && canWrite
+                ? "先核对业务边界并发布，再通过 CLI / MCP 同步并编纂场景。"
+                : "可通过 CLI / MCP 自动同步接入并编纂业务场景。"}
             </div>
           )}
         </section>
@@ -848,19 +818,6 @@ export function ScenariosView(p: {
                   处理待审修订
                 </Button>
               )}
-              {canWrite &&
-                !active.proposalId &&
-                active.state !== "historical" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => syncEditMode("edit", active.path)}
-                    disabled={!loaded}
-                  >
-                    <I.PencilLine size={14} />
-                    编辑场景
-                  </Button>
-                )}
               {canWrite && canVerify && active.state !== "ready" && (
                 <Button
                   size="sm"
@@ -1629,9 +1586,9 @@ export function ScenariosView(p: {
         {active.evidence.some((entry) => entry.state === "unlinked") && (
           <p className="text-[13px] leading-6 text-[#9A4A00]">
             有来源尚未接入，当前只能核对文档版本。严格核验检索会排除这些场景。
-            {canWrite && (
+            {canReadSync && (
               <Button size="xs" variant="link" onClick={() => p.onView("sync")}>
-                管理同步连接
+                查看同步状态
               </Button>
             )}
           </p>
@@ -1689,218 +1646,61 @@ export function ScenariosView(p: {
     </div>
   );
 
-  if (activeEditMode) {
-    const editorTitle =
-      activeEditMode === "new" ? "新建业务场景" : "编辑业务场景";
-    const backAction = (
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={() => closeEditor(editTarget?.path ?? active?.path)}
-      >
-        <I.ArrowLeft size={14} aria-hidden />
-        返回业务场景
-      </Button>
-    );
-
-    if (!canWrite) {
-      return (
-        <PageShell>
-          <PageHeader title={editorTitle} icon={<I.Route size={17} />} />
-          <PageState
-            icon={<I.Route size={20} />}
-            title="当前角色没有编辑业务场景的权限"
-            description="请联系工作区管理员授予文档写入权限。"
-          >
-            <Button
-              size="sm"
-              onClick={() => closeEditor(editTarget?.path ?? active?.path)}
-            >
-              <I.ArrowLeft size={14} aria-hidden />
-              返回业务场景
-            </Button>
-          </PageState>
-        </PageShell>
-      );
-    }
-
-    if (loading) {
-      return (
-        <PageShell>
-          <PageHeader
-            title={editorTitle}
-            icon={<I.Route size={17} />}
-            actions={backAction}
-          />
-          <PageLoading label="正在加载业务场景" />
-        </PageShell>
-      );
-    }
-
-    if (failed) {
-      return (
-        <PageShell>
-          <PageHeader
-            title={editorTitle}
-            icon={<I.Route size={17} />}
-            actions={backAction}
-          />
-          {failed}
-        </PageShell>
-      );
-    }
-
-    if (activeEditMode === "edit") {
-      if (!editTarget) {
-        return (
-          <PageShell>
-            <PageHeader title={editorTitle} icon={<I.Route size={17} />} />
-            <PageState
-              icon={<I.Route size={20} />}
-              title="未找到该业务场景"
-              description={
-                p.page
-                  ? `路径 ${p.page} 对应的业务场景不存在或已被移除。`
-                  : "未指定要编辑的业务场景，请返回场景列表重新选择。"
-              }
-            >
-              <Button size="sm" onClick={() => closeEditor(undefined)}>
-                <I.ArrowLeft size={14} aria-hidden />
-                返回业务场景
-              </Button>
-            </PageState>
-          </PageShell>
-        );
-      }
-      if (failure) {
-        return (
-          <PageShell>
-            <PageHeader
-              title={editorTitle}
-              icon={<I.Route size={17} />}
-              actions={backAction}
-            />
-            {failure}
-          </PageShell>
-        );
-      }
-      if (!loaded) {
-        return (
-          <PageShell>
-            <PageHeader
-              title={editorTitle}
-              icon={<I.Route size={17} />}
-              actions={backAction}
-            />
-            {!pending && current ? (
-              <PageState title="文档版本已变化" retry={refresh} />
-            ) : (
-              <PageLoading label="正在加载业务场景" />
-            )}
-          </PageShell>
-        );
-      }
-    }
-
-    return (
-      <ScenarioEditor
-        key={
-          activeEditMode === "edit" && editTarget
-            ? `edit:${editTarget.path}:${editTarget.versionHash}`
-            : "new"
-        }
-        {...ctx}
-        layout="page"
-        workspaceId={kb.workspaceId}
-        domains={domains}
-        domain={
-          editTarget?.domainPath ?? selectedDomain?.path ?? active?.domainPath
-        }
-        initial={activeEditMode === "edit" ? editTarget : undefined}
-        body={
-          activeEditMode === "edit" && current
-            ? scenarioBody(stripFrontmatter(current.markdown))
-            : ""
-        }
-        onSaved={saved}
-        onClose={() => closeEditor(editTarget?.path ?? active?.path)}
-        onDocuments={() => {
-          if (unsaved) unsaved.current = null;
-          p.onView("wiki");
-        }}
-      />
-    );
-  }
-
   return (
     <PageShell>
       <PageHeader
         title="业务场景"
         icon={<I.Route size={17} />}
         actions={
-          canWrite && !!(domains.length || all.length) ? (
+          all.length ? (
             <>
-              {!!all.length && (
-                <Button
-                  aria-label="全量自查"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    p.onOpenAudit ? p.onOpenAudit() : p.onView("audits")
-                  }
-                >
-                  <I.ShieldAlert size={15} />
-                  <span className="@max-[490px]/navigation:hidden">
-                    全量自查
-                  </span>
-                  <span className="hidden @max-[490px]/navigation:inline">
-                    自查
-                  </span>
-                </Button>
-              )}
-              {!!all.length && (
-                <Button
-                  aria-label="变更影响"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    p.onOpenGraphImpact
-                      ? p.onOpenGraphImpact({
-                          target: active?.path,
-                          targetKind: active ? "scenario" : undefined,
-                        })
-                      : p.onView("graph")
-                  }
-                >
-                  <I.GitCompare size={15} />
-                  <span className="@max-[490px]/navigation:hidden">
-                    变更影响
-                  </span>
-                  <span className="hidden @max-[490px]/navigation:inline">
-                    影响
-                  </span>
-                </Button>
-              )}
-              {!!all.length && (
-                <Button
-                  aria-label="任务评测"
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    p.onOpenEvals ? p.onOpenEvals() : p.onView("evals")
-                  }
-                >
-                  <I.ListChecks size={15} />
-                  <span className="@max-[490px]/navigation:hidden">
-                    任务评测
-                  </span>
-                  <span className="hidden @max-[490px]/navigation:inline">
-                    评测
-                  </span>
-                </Button>
-              )}
-              {!!domains.length && create}
+              <Button
+                aria-label="全量自查"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  p.onOpenAudit ? p.onOpenAudit() : p.onView("audits")
+                }
+              >
+                <I.ShieldAlert size={15} />
+                <span className="@max-[490px]/navigation:hidden">全量自查</span>
+                <span className="hidden @max-[490px]/navigation:inline">
+                  自查
+                </span>
+              </Button>
+              <Button
+                aria-label="变更影响"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  p.onOpenGraphImpact
+                    ? p.onOpenGraphImpact({
+                        target: active?.path,
+                        targetKind: active ? "scenario" : undefined,
+                      })
+                    : p.onView("graph")
+                }
+              >
+                <I.GitCompare size={15} />
+                <span className="@max-[490px]/navigation:hidden">变更影响</span>
+                <span className="hidden @max-[490px]/navigation:inline">
+                  影响
+                </span>
+              </Button>
+              <Button
+                aria-label="任务评测"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  p.onOpenEvals ? p.onOpenEvals() : p.onView("evals")
+                }
+              >
+                <I.ListChecks size={15} />
+                <span className="@max-[490px]/navigation:hidden">任务评测</span>
+                <span className="hidden @max-[490px]/navigation:inline">
+                  评测
+                </span>
+              </Button>
             </>
           ) : undefined
         }
@@ -1911,13 +1711,9 @@ export function ScenariosView(p: {
         failed ||
         (!all.length && !domains.length && !catalog?.invalid.length ? (
           <PageState
-            title={canWrite ? "先划分业务域" : "还没有业务场景"}
+            title="还没有业务场景"
             icon={<I.Route size={20} />}
-            description={
-              canWrite
-                ? "先写清业务范围和负责团队，再从已有文档编纂场景。"
-                : "可以先查阅 OKF 文档，或向维护者提交需要补充的业务流程。"
-            }
+            description="业务域与场景由 CLI / MCP 自动同步接入并编纂生成。你可以先查阅 OKF 文档、查看同步连接状态，或提交知识需求。"
           >
             <Button
               variant="outline"
@@ -1926,7 +1722,16 @@ export function ScenariosView(p: {
             >
               查阅文档
             </Button>
-            {canWrite ? newDomain : request}
+            {canReadSync && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => p.onView("sync")}
+              >
+                查看同步状态
+              </Button>
+            )}
+            {request}
           </PageState>
         ) : (
           <div className="@container/scenes flex min-h-0 min-w-0 flex-1">
@@ -1953,19 +1758,6 @@ export function ScenariosView(p: {
       {evidence && (
         <EvidenceDialog {...ctx} {...evidence} close={() => read(undefined)} />
       )}
-      {(panel === "domain" || (panel === "rename" && loaded)) && (
-        <DomainEditor
-          {...ctx}
-          onSaved={saved}
-          onClose={onClose}
-          initial={panel === "rename" ? selectedDomain : undefined}
-          body={
-            panel === "rename" && current
-              ? stripFrontmatter(current.markdown).trim()
-              : ""
-          }
-        />
-      )}
       {panel === "publish-domain" && selectedDomain && (
         <Q.Modal
           open
@@ -1987,6 +1779,7 @@ export function ScenariosView(p: {
             <Button
               size="sm"
               disabled={!!busy}
+              data-agent-confirm={`核验并发布业务域「${selectedDomain.title}」`}
               onClick={() =>
                 void run(
                   "domain",
@@ -2046,6 +1839,11 @@ export function ScenariosView(p: {
             <Button
               size="sm"
               disabled={!!busy || (!date && active.reasons.includes("expired"))}
+              data-agent-confirm={
+                publish
+                  ? `核验并发布业务场景「${active.title}」`
+                  : `重新核验业务场景「${active.title}」`
+              }
               onClick={() =>
                 void run(
                   "verify",

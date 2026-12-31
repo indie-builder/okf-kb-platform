@@ -1,12 +1,15 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type * as S from "@okf-kb/shared";
 import {
+  assertHttpBaseUrl,
   type ConnectorPlugin,
   type ConnectorPluginRegistry,
   type ExternalSyncItem,
+  normalizeGitLabApiBaseUrl,
   redactUrlSecrets,
   resolveConnectorSourceIdentity,
   resolveConnectorSourceIdentityFromRaw,
+  sanitizePublishedUrl,
   type SyncBatchWriter,
 } from "../connectors/external/index.js";
 import type { ServerConfig } from "../config.js";
@@ -32,6 +35,7 @@ import {
 } from "./auth.js";
 import type { ClaimsService } from "./claims-service.js";
 import {
+  AppError,
   badRequest,
   conflict,
   errorMessage,
@@ -115,6 +119,131 @@ const isTerminalProvisionStatus = (st: S.ProvisionRunStatus) =>
   st === "completed" || st === "partial" || st === "failed";
 const nonEmptyStr = (v: unknown): v is string =>
   typeof v === "string" && v.trim().length > 0;
+const isBlankSecretValue = (v: unknown): boolean =>
+  v === undefined || (typeof v === "string" && !v.trim());
+const collectConfigSecrets = (
+  plugin: ConnectorPlugin,
+  cfg?: Record<string, unknown> | null,
+): string[] => {
+  if (!cfg) return [];
+  const keys = new Set([
+    "token",
+    "appSecret",
+    "accessToken",
+    "webhookSecret",
+    ...plugin.manifest.configFields
+      .filter((f) => f.type === "secret")
+      .map((f) => f.key),
+  ]);
+  const out = new Set<string>();
+  for (const k of keys) {
+    const v = cfg[k];
+    if (typeof v !== "string") continue;
+    const trimmed = v.trim();
+    if (trimmed.length >= 4) {
+      out.add(trimmed);
+      const encoded = encodeURIComponent(trimmed);
+      if (encoded !== trimmed) out.add(encoded);
+    }
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+};
+const BEARER_TOKEN_RE =
+  /\b(Bearer)\s+["']?([A-Za-z0-9._~+/=%:-]{4,}(?<![.,;:]))["']?/giu;
+const FEISHU_TENANT_TOKEN_RE =
+  /(?<![A-Za-z0-9_-])t-[A-Za-z0-9._-]{6,}(?<![.,;:])/gu;
+const LABELED_TOKEN_RE =
+  /(["']?(?:tenant_access_token|access_token|app_secret)["']?\s*[:=]\s*["']?)(?!\[REDACTED\])([A-Za-z0-9._~+/=%:-]{4,}(?<![.,;:]))/giu;
+const sanitizeSourceMetadata = (
+  meta: Record<string, unknown>,
+): Record<string, unknown> => {
+  const out: Record<string, unknown> = { ...meta };
+  if (typeof out.url === "string") out.url = sanitizePublishedUrl(out.url);
+  if (typeof out.externalUri === "string") {
+    out.externalUri = sanitizePublishedUrl(out.externalUri);
+  }
+  return out;
+};
+const redactErrorText = (
+  raw: string,
+  secrets: readonly string[] = [],
+): string => {
+  let out = redactUrlSecrets(raw)
+    .replace(BEARER_TOKEN_RE, "$1 [REDACTED]")
+    .replace(FEISHU_TENANT_TOKEN_RE, "[REDACTED]")
+    .replace(LABELED_TOKEN_RE, "$1[REDACTED]");
+  for (const sec of secrets) {
+    if (out.includes(sec)) out = out.replaceAll(sec, "[REDACTED]");
+  }
+  return out;
+};
+const redactValue = (value: unknown, secrets: readonly string[]): unknown => {
+  if (typeof value === "string") return redactErrorText(value, secrets);
+  if (Array.isArray(value)) return value.map((v) => redactValue(v, secrets));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, redactValue(v, secrets)]),
+    );
+  }
+  return value;
+};
+const sanitizeCause = (
+  cause: unknown,
+  secrets: readonly string[],
+  seen: WeakSet<object>,
+): unknown => {
+  if (cause instanceof Error) return sanitizeError(cause, secrets, seen);
+  if (typeof cause === "string") return redactErrorText(cause, secrets);
+  if (typeof cause === "object" && cause !== null) {
+    if (seen.has(cause)) return cause;
+    seen.add(cause);
+    return redactValue(cause, secrets);
+  }
+  return cause;
+};
+const sanitizeError = (
+  err: unknown,
+  secrets: readonly string[] = [],
+  seen = new WeakSet<object>(),
+): unknown => {
+  if (err instanceof AppError) {
+    if (seen.has(err)) return err;
+    seen.add(err);
+    const msg = redactErrorText(err.message, secrets);
+    const details =
+      err.details !== undefined ? redactValue(err.details, secrets) : undefined;
+    const cleanCause =
+      err.cause !== undefined
+        ? sanitizeCause(err.cause, secrets, seen)
+        : undefined;
+    if (
+      msg === err.message &&
+      details === err.details &&
+      cleanCause === err.cause
+    )
+      return err;
+    return new AppError(err.status, err.code, msg, {
+      details,
+      isOperational: err.isOperational,
+      cause: cleanCause,
+    });
+  }
+  if (err instanceof Error) {
+    if (seen.has(err)) return err;
+    seen.add(err);
+    const msg = redactErrorText(err.message, secrets);
+    const cleanCause =
+      err.cause !== undefined
+        ? sanitizeCause(err.cause, secrets, seen)
+        : undefined;
+    if (msg === err.message && cleanCause === err.cause) return err;
+    const clean = new Error(msg, { cause: cleanCause });
+    clean.name = err.name;
+    return clean;
+  }
+  return new Error(redactErrorText(String(err), secrets));
+};
+const originOf = (normalizedUrl: string) => new URL(normalizedUrl).origin;
 const isUniqueViolation = (e: unknown): boolean => {
   if (typeof e !== "object" || e === null) return false;
   const { code, errno, cause } = e as Record<string, unknown>;
@@ -206,10 +335,62 @@ type SyncCounts = {
 
 export class SyncService {
   private readonly activeConnections = new Set<string>();
+  private readonly backgroundTasks = new Set<Promise<void>>();
+  private stopping = false;
   constructor(private readonly d: SyncDeps) {
     this.d.kbService.setOnProvisioningOpFinished((kbId, connId) => {
-      void this.drainPendingResync(kbId, connId);
+      this.scheduleFollowUpResync(kbId, connId);
     });
+  }
+  private trackTask(task: Promise<void>, label = "sync_background_task") {
+    const tracked: Promise<void> = task
+      .catch((err: unknown) => {
+        this.d.logger?.error("sync_background_task_failed", {
+          task: label,
+          error: redactErrorText(errorMessage(err)),
+        });
+      })
+      .finally(() => {
+        this.backgroundTasks.delete(tracked);
+      });
+    this.backgroundTasks.add(tracked);
+    return tracked;
+  }
+  private scheduleFollowUpResync(kbId: string, connId: string) {
+    if (this.stopping) return;
+    this.trackTask(
+      this.drainPendingResync(kbId, connId),
+      "pending_resync_drain",
+    );
+  }
+  async stop(timeoutMs = 10_000) {
+    this.stopping = true;
+    const deadline = Date.now() + timeoutMs;
+    try {
+      const drainBackground = async () => {
+        while (this.backgroundTasks.size > 0) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          const snapshot = [...this.backgroundTasks];
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            Promise.allSettled(snapshot),
+            new Promise<void>((r) => {
+              timer = setTimeout(r, remaining);
+            }),
+          ]);
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      };
+      await drainBackground();
+      const remaining = deadline - Date.now();
+      if (remaining > 0) {
+        await this.d.jobQueue.drain(remaining);
+      }
+      await drainBackground();
+    } finally {
+      this.stopping = false;
+    }
   }
   listPlugins = () => this.d.registry.listManifests();
   private perm = (
@@ -241,9 +422,39 @@ export class SyncService {
     const merged: Record<string, unknown> = { ...incoming };
     if (plugin.manifest.id === "feishu" || plugin.manifest.id === "lark") {
       const hasNewAccessToken = nonEmptyStr(incoming.accessToken);
-      const hasNewAppPair =
-        nonEmptyStr(incoming.appId) && nonEmptyStr(incoming.appSecret);
-      if (!hasNewAccessToken && !hasNewAppPair) {
+      const hasNewAppSecret = nonEmptyStr(incoming.appSecret);
+      const prevAppId = nonEmptyStr(previous.appId)
+        ? previous.appId.trim()
+        : "";
+      const nextAppId =
+        "appId" in incoming
+          ? nonEmptyStr(incoming.appId)
+            ? incoming.appId.trim()
+            : ""
+          : prevAppId;
+      const appIdChanged =
+        nonEmptyStr(incoming.appId) && nextAppId !== prevAppId;
+      const hasPrevSecret =
+        nonEmptyStr(previous.appSecret) || nonEmptyStr(previous.accessToken);
+      const hasExplicitNewCreds =
+        hasNewAccessToken || (Boolean(nextAppId) && hasNewAppSecret);
+      if (appIdChanged && hasPrevSecret && !hasExplicitNewCreds) {
+        throw badRequest(
+          "Explicit credentials (accessToken or appId and appSecret) are required when changing the remote server or app identity.",
+        );
+      }
+      if (isBlankSecretValue(merged.appSecret)) delete merged.appSecret;
+      if (isBlankSecretValue(merged.accessToken)) delete merged.accessToken;
+      if (hasNewAccessToken && !hasNewAppSecret) {
+        delete merged.appSecret;
+        return merged;
+      }
+      if (Boolean(nextAppId) && hasNewAppSecret && !hasNewAccessToken) {
+        merged.appId = nextAppId;
+        delete merged.accessToken;
+        return merged;
+      }
+      if (!hasNewAccessToken && !hasNewAppSecret) {
         if (!nonEmptyStr(merged.appSecret) && nonEmptyStr(previous.appSecret)) {
           merged.appSecret = previous.appSecret;
         }
@@ -268,12 +479,7 @@ export class SyncService {
       if (f.type !== "secret") continue;
       const incVal = merged[f.key];
       const prevVal = previous[f.key];
-      if (
-        (incVal === undefined ||
-          (typeof incVal === "string" && incVal.trim() === "")) &&
-        typeof prevVal === "string" &&
-        prevVal.length > 0
-      ) {
+      if (isBlankSecretValue(incVal) && nonEmptyStr(prevVal)) {
         merged[f.key] = prevVal;
       }
     }
@@ -298,27 +504,27 @@ export class SyncService {
     }
   }
   private async drainPendingResync(kbId: string, connId: string) {
-    const rec = await this.d.db.getExternalSyncConnection(kbId, connId);
-    if (!rec || rec.status === "paused" || !rec.pendingResync) return;
-    await this.d.db.reconcileAbandonedProvisioningOperations(
-      rec.id,
-      this.staleBeforeIso(),
-    );
-    if (await this.d.db.findActiveProvisioningOperation(rec.id)) return;
-    const sp = workspaceSystemPrincipal(
-      rec.workspaceId,
-      "okf-kb/sync-followup",
-    );
     try {
+      const rec = await this.d.db.getExternalSyncConnection(kbId, connId);
+      if (!rec || rec.status === "paused" || !rec.pendingResync) return;
+      await this.d.db.reconcileAbandonedProvisioningOperations(
+        rec.id,
+        this.staleBeforeIso(),
+      );
+      if (await this.d.db.findActiveProvisioningOperation(rec.id)) return;
+      const sp = workspaceSystemPrincipal(
+        rec.workspaceId,
+        "okf-kb/sync-followup",
+      );
       await this.runSync(sp, rec.kbId, rec.id, {
         syncMode: rec.syncMode,
         trigger: rec.syncSchedule ? "schedule" : "webhook",
       });
     } catch (err) {
-      this.d.logger.error("pending_resync_drain_failed", {
-        connectionId: rec.id,
-        kbId: rec.kbId,
-        error: redactUrlSecrets(errorMessage(err)),
+      this.d.logger?.error("pending_resync_drain_failed", {
+        connectionId: connId,
+        kbId,
+        error: redactErrorText(errorMessage(err)),
       });
     }
   }
@@ -344,13 +550,15 @@ export class SyncService {
     p: ConnectorPlugin,
     cfg: Record<string, unknown>,
     disc = false,
+    extraSecrets: readonly string[] = [],
   ) {
     try {
       return disc && p.validateDiscoveryConfig
         ? p.validateDiscoveryConfig(cfg)
         : p.validateConfig(cfg);
     } catch (e) {
-      throw badRequest(errorMessage(e));
+      const secrets = [...collectConfigSecrets(p, cfg), ...extraSecrets];
+      throw badRequest(redactErrorText(errorMessage(e), secrets));
     }
   }
   private toPublic(rec: StoredSyncConnection): S.ExternalSyncConnection {
@@ -556,20 +764,150 @@ export class SyncService {
             : {}),
           updatedAt: nowIso(),
         };
+        let releasePageBudgetSummary: Record<string, unknown> | undefined;
+        let setNeedsReconcile = false;
         if (config !== undefined) {
           const previous = this.dec(ex.encryptedConfig);
-          const merged = { ...previous };
+          const prevSecrets = collectConfigSecrets(plugin, previous);
           const sec = new Set(
             plugin.manifest.configFields
               .filter((f) => f.type === "secret")
               .map((f) => f.key),
           );
+          const merged: Record<string, unknown> = { ...previous };
+          for (const k of sec) {
+            delete merged[k];
+          }
           for (const [k, v] of Object.entries(config)) {
-            if (sec.has(k) && (v === undefined || v === "")) continue;
+            if (sec.has(k)) {
+              if (isBlankSecretValue(v)) continue;
+              merged[k] = v;
+              continue;
+            }
             if (v === undefined) delete merged[k];
             else merged[k] = v;
           }
-          const next = this.valCfg(plugin, merged);
+          const isGit =
+            plugin.manifest.id === "github" || plugin.manifest.id === "gitlab";
+          const isFeishu =
+            plugin.manifest.id === "feishu" || plugin.manifest.id === "lark";
+          if (isGit) {
+            const defBase =
+              plugin.manifest.id === "github"
+                ? "https://api.github.com"
+                : "https://gitlab.com";
+            const resolveGitBase = (rawBase: unknown) =>
+              plugin.manifest.id === "gitlab"
+                ? normalizeGitLabApiBaseUrl(
+                    typeof rawBase === "string" ? rawBase : undefined,
+                  )
+                : assertHttpBaseUrl(
+                    typeof rawBase === "string" ? rawBase : undefined,
+                    defBase,
+                  );
+            const prevBase = resolveGitBase(previous.baseUrl);
+            const candidate = this.valCfg(plugin, merged, false, prevSecrets);
+            const nextBase = resolveGitBase(candidate.baseUrl);
+            const baseChanged = originOf(prevBase) !== originOf(nextBase);
+            const hasPrevToken = nonEmptyStr(previous.token);
+            const hasNewToken = nonEmptyStr(config.token);
+            if (baseChanged && hasPrevToken && !hasNewToken) {
+              throw badRequest(
+                "Explicit credentials (token) are required when changing the remote server URL.",
+              );
+            }
+            if (!baseChanged) {
+              for (const k of sec) {
+                if (merged[k] === undefined && nonEmptyStr(previous[k])) {
+                  merged[k] = previous[k];
+                }
+              }
+            }
+          } else if (isFeishu) {
+            const defBase =
+              plugin.manifest.id === "lark"
+                ? "https://open.larksuite.com"
+                : "https://open.feishu.cn";
+            const prevBase = assertHttpBaseUrl(
+              typeof previous.baseUrl === "string"
+                ? previous.baseUrl
+                : undefined,
+              defBase,
+            );
+            let nextBase: string;
+            try {
+              if (
+                merged.baseUrl !== undefined &&
+                typeof merged.baseUrl !== "string"
+              ) {
+                throw new Error("Invalid baseUrl: expected a URL string.");
+              }
+              nextBase = assertHttpBaseUrl(merged.baseUrl, defBase);
+            } catch (e) {
+              throw badRequest(
+                redactErrorText(errorMessage(e), [
+                  ...collectConfigSecrets(plugin, config),
+                  ...prevSecrets,
+                ]),
+              );
+            }
+            const baseChanged = originOf(prevBase) !== originOf(nextBase);
+            const prevAppId = nonEmptyStr(previous.appId)
+              ? previous.appId.trim()
+              : "";
+            if (
+              merged.appId !== undefined &&
+              typeof merged.appId !== "string"
+            ) {
+              throw badRequest("Invalid appId: expected a string.");
+            }
+            const nextAppId = nonEmptyStr(merged.appId)
+              ? merged.appId.trim()
+              : "";
+            const appIdChanged = nextAppId !== prevAppId;
+            const hasPrevSecret =
+              nonEmptyStr(previous.appSecret) ||
+              nonEmptyStr(previous.accessToken);
+            const hasNewAppSecret = nonEmptyStr(config.appSecret);
+            const hasNewAccessToken = nonEmptyStr(config.accessToken);
+            const hasExplicitNewCreds =
+              hasNewAccessToken || (Boolean(nextAppId) && hasNewAppSecret);
+            if (
+              (baseChanged || appIdChanged) &&
+              hasPrevSecret &&
+              !hasExplicitNewCreds
+            ) {
+              throw badRequest(
+                "Explicit credentials (accessToken or appId and appSecret) are required when changing the remote server or app identity.",
+              );
+            }
+            if (hasNewAppSecret && !hasNewAccessToken) {
+              delete merged.accessToken;
+            } else if (hasNewAccessToken && !hasNewAppSecret) {
+              delete merged.appSecret;
+            } else if (
+              !hasNewAppSecret &&
+              !hasNewAccessToken &&
+              !baseChanged &&
+              !appIdChanged
+            ) {
+              for (const k of sec) {
+                if (merged[k] === undefined && nonEmptyStr(previous[k])) {
+                  merged[k] = previous[k];
+                }
+              }
+            }
+            if (typeof merged.appId === "string" && !merged.appId.trim()) {
+              delete merged.appId;
+            }
+          } else {
+            for (const k of sec) {
+              if (merged[k] === undefined && nonEmptyStr(previous[k])) {
+                merged[k] = previous[k];
+              }
+            }
+          }
+          const next = this.valCfg(plugin, merged, false, prevSecrets);
           const nextScopeKey = resolveConnectorSourceIdentity(plugin, next).key;
           if (ex.sourceIdentityKey && nextScopeKey !== ex.sourceIdentityKey) {
             throw conflict(
@@ -580,15 +918,40 @@ export class SyncService {
             plugin,
             previous,
           ).key;
-          if (prevScopeKey !== nextScopeKey) {
+          const scopeChanged = prevScopeKey !== nextScopeKey;
+          if (scopeChanged) {
             patch.lastSyncCursor = null;
+          }
+          if (
+            plugin.manifest.id === "web-crawl" &&
+            ex.lastSyncSummary?.truncationReason === "page_budget"
+          ) {
+            const prevMaxPages =
+              typeof previous.maxPages === "number" ? previous.maxPages : 30;
+            const nextMaxPages =
+              typeof next.maxPages === "number" ? next.maxPages : 30;
+            if (nextMaxPages > prevMaxPages || scopeChanged) {
+              const { truncationReason: _clearedReason, ...restSummary } =
+                ex.lastSyncSummary;
+              releasePageBudgetSummary = {
+                ...restSummary,
+                needsReconcile: true,
+                needsRetry: true,
+              };
+              setNeedsReconcile = true;
+            }
           }
           patch.encryptedConfig = this.enc(next);
         }
-        return {
+        const atomicUpdate = {
           patch,
           ...(inp.autoCompile === false ? { clearNeedsCompile: true } : {}),
+          ...(setNeedsReconcile ? { setNeedsReconcile: true } : {}),
+          ...(releasePageBudgetSummary !== undefined
+            ? { lastSyncSummary: releasePageBudgetSummary }
+            : {}),
         };
+        return atomicUpdate;
       },
     );
     if (!updated) throw noConn(connId);
@@ -619,11 +982,41 @@ export class SyncService {
   private async runTest(
     p: ConnectorPlugin,
     getCfg: () => Record<string, unknown>,
+    initialSecrets: readonly string[] = [],
   ): Promise<S.TestSyncConnectionResponse> {
+    let secrets = initialSecrets;
     try {
-      return await p.testConnection(getCfg());
+      const cfg = getCfg();
+      secrets = collectConfigSecrets(p, cfg);
+      const res = await p.testConnection(cfg);
+      return {
+        ...res,
+        ...(res.message !== undefined
+          ? { message: redactErrorText(res.message, secrets) }
+          : {}),
+        ...(res.details !== undefined
+          ? {
+              details: redactValue(res.details, secrets) as Record<
+                string,
+                unknown
+              >,
+            }
+          : {}),
+      };
     } catch (e) {
-      return { ok: false, message: redactUrlSecrets(errorMessage(e)) };
+      return { ok: false, message: redactErrorText(errorMessage(e), secrets) };
+    }
+  }
+  private async runBrowse(
+    p: ConnectorPlugin,
+    cfg: Record<string, unknown>,
+    parentId?: string,
+  ) {
+    const secrets = collectConfigSecrets(p, cfg);
+    try {
+      return await p.listResources(cfg, parentId);
+    } catch (e) {
+      throw sanitizeError(e, secrets);
     }
   }
   async testConnectionAdHoc(
@@ -637,7 +1030,7 @@ export class SyncService {
       p.validateDiscoveryConfig
         ? p.validateDiscoveryConfig(inp.config)
         : p.validateConfig(inp.config);
-    return this.runTest(p, cfg);
+    return this.runTest(p, cfg, collectConfigSecrets(p, inp.config));
   }
   async testConnectionById(a: AuthActor, kbId: string, connId: string) {
     await this.perm(a, kbId, "sync:manage");
@@ -655,7 +1048,7 @@ export class SyncService {
     if (!inp.type || !inp.config)
       throw badRequest("type and config are required to browse resources.");
     const p = this.reqPlugin(inp.type);
-    return p.listResources(this.valCfg(p, inp.config, true), inp.parentId);
+    return this.runBrowse(p, this.valCfg(p, inp.config, true), inp.parentId);
   }
   async browseResourcesById(
     a: AuthActor,
@@ -665,7 +1058,8 @@ export class SyncService {
   ) {
     await this.perm(a, kbId, "sync:manage");
     const rec = await this.reqConn(kbId, connId);
-    return this.reqPlugin(rec.type).listResources(
+    return this.runBrowse(
+      this.reqPlugin(rec.type),
       this.dec(rec.encryptedConfig),
       parentId,
     );
@@ -742,7 +1136,16 @@ export class SyncService {
       identity = resolveConnectorSourceIdentity(plugin, prevalidatedCfg);
     }
     const principal = toP(actor);
-    const traceId = principal.traceId ?? getRequestContext()?.traceId ?? null;
+    const reqCtx = getRequestContext();
+    const traceId = principal.traceId ?? reqCtx?.traceId ?? null;
+    const requestId = principal.requestId ?? reqCtx?.requestId ?? null;
+    const bgActor: AuthPrincipal = {
+      ...principal,
+      ...(requestId ? { requestId } : {}),
+      ...(traceId ? { traceId } : {}),
+    };
+    const isAsyncProvision = plugin.manifest.id === "web-crawl";
+    const inputSecrets = collectConfigSecrets(plugin, input.config);
     const checkKbPerms = async (
       targetKbId: string,
       requireAutoEvalPerms: boolean,
@@ -1035,7 +1438,7 @@ export class SyncService {
             connectionId: conn.id,
             sourceIdentityKey: identity.key,
             connectorType: plugin.manifest.id,
-            status: "syncing",
+            status: isAsyncProvision ? "queued" : "syncing",
             reusedKb,
             reusedConnection,
             syncRunId: null,
@@ -1047,7 +1450,7 @@ export class SyncService {
             generatedScenarioCount: 0,
             proposalCount: 0,
             stages: {
-              sync: runningStage(opNow),
+              sync: isAsyncProvision ? pendingStage() : runningStage(opNow),
               compile: pendingStage(),
               scenarios: pendingStage(),
               ...(conn.autoEvalSuiteId ? { eval: pendingStage() } : {}),
@@ -1117,104 +1520,147 @@ export class SyncService {
         compileJob: null,
       };
     }
-    try {
-      const { syncRun, compileJob } = await this.runSync(
-        actor,
-        prep.kb.id,
-        prep.connection.id,
-        {
+    const connSecrets = [
+      ...inputSecrets,
+      ...collectConfigSecrets(
+        plugin,
+        this.dec(prep.connection.encryptedConfig),
+      ),
+    ];
+    const executeProvisionSync = async (syncActor: AuthActor) => {
+      try {
+        return await this.runSync(syncActor, prep.kb.id, prep.connection.id, {
           syncMode: input.syncMode ?? prep.connection.syncMode,
           trigger: "manual",
           provisioningOperationId: prep.operation.id,
           compileMode: input.compileMode,
+        });
+      } catch (err) {
+        const msg = redactErrorText(errorMessage(err), connSecrets);
+        await this.d.db
+          .updateProvisioningOperationAtomic(
+            wsId,
+            prep.operation.id,
+            (current) => {
+              if (
+                isTerminalProvisionStatus(current.status) ||
+                current.compileJobId
+              )
+                return null;
+              const failAt = nowIso();
+              const syncDone = current.stages.sync.status === "completed";
+              return {
+                ...current,
+                status: "failed",
+                stages: {
+                  sync: syncDone
+                    ? current.stages.sync
+                    : {
+                        ...current.stages.sync,
+                        status: "failed",
+                        startedAt: current.stages.sync.startedAt ?? failAt,
+                        finishedAt: failAt,
+                        error: msg,
+                      },
+                  compile:
+                    syncDone && current.stages.compile.status === "running"
+                      ? {
+                          ...current.stages.compile,
+                          status: "failed",
+                          finishedAt: failAt,
+                          error: msg,
+                        }
+                      : current.stages.compile.status === "pending"
+                        ? skippedStage(failAt, "Skipped due to failure")
+                        : current.stages.compile,
+                  scenarios:
+                    current.stages.scenarios.status === "running"
+                      ? {
+                          ...current.stages.scenarios,
+                          status: "failed",
+                          finishedAt: failAt,
+                          error: msg,
+                        }
+                      : current.stages.scenarios.status === "pending"
+                        ? skippedStage(failAt, "Skipped due to failure")
+                        : current.stages.scenarios,
+                  ...(current.stages.eval
+                    ? {
+                        eval:
+                          current.stages.eval.status === "running"
+                            ? {
+                                ...current.stages.eval,
+                                status: "failed" as const,
+                                finishedAt: failAt,
+                                error: msg,
+                              }
+                            : current.stages.eval.status === "pending"
+                              ? skippedStage(failAt, "Skipped due to failure")
+                              : current.stages.eval,
+                      }
+                    : {}),
+                },
+                errorMessage: msg,
+                updatedAt: failAt,
+                finishedAt: failAt,
+              };
+            },
+          )
+          .catch(() => undefined);
+        throw sanitizeError(err, connSecrets);
+      }
+    };
+    if (isAsyncProvision) {
+      this.d.jobQueue.enqueue(
+        `provision:${prep.connection.id}`,
+        prep.operation.id,
+        async () => {
+          await this.trackTask(
+            (async () => {
+              const currentOp = await this.d.db.getProvisioningOperation(
+                wsId,
+                prep.operation.id,
+              );
+              if (!currentOp || isTerminalProvisionStatus(currentOp.status)) {
+                return;
+              }
+              await executeProvisionSync(bgActor);
+            })().catch((err: unknown) => {
+              this.d.logger?.error("async_provision_sync_failed", {
+                connectionId: prep.connection.id,
+                kbId: prep.kb.id,
+                operationId: prep.operation.id,
+                connectorType: plugin.manifest.id,
+                error: redactErrorText(errorMessage(err), connSecrets),
+              });
+            }),
+            "async_provision_sync",
+          );
         },
       );
-      const [latestOp, latestConn, latestKb] = await Promise.all([
-        this.d.db.getProvisioningOperation(wsId, prep.operation.id),
-        this.d.db.getExternalSyncConnection(prep.kb.id, prep.connection.id),
-        this.d.db.getKnowledgeBase(prep.kb.id),
-      ]);
       return {
         deduplicated: false,
-        operation: latestOp ?? prep.operation,
-        kb: latestKb ?? prep.kb,
-        connection: this.toPublic(latestConn ?? prep.connection),
-        syncRun,
-        compileJob,
+        operation: prep.operation,
+        kb: prep.kb,
+        connection: this.toPublic(prep.connection),
+        syncRun: null,
+        compileJob: null,
       };
-    } catch (err) {
-      const msg = redactUrlSecrets(errorMessage(err));
-      await this.d.db
-        .updateProvisioningOperationAtomic(
-          wsId,
-          prep.operation.id,
-          (current) => {
-            if (
-              isTerminalProvisionStatus(current.status) ||
-              current.compileJobId
-            )
-              return null;
-            const failAt = nowIso();
-            const syncDone = current.stages.sync.status === "completed";
-            return {
-              ...current,
-              status: "failed",
-              stages: {
-                sync: syncDone
-                  ? current.stages.sync
-                  : {
-                      ...current.stages.sync,
-                      status: "failed",
-                      finishedAt: failAt,
-                      error: msg,
-                    },
-                compile:
-                  syncDone && current.stages.compile.status === "running"
-                    ? {
-                        ...current.stages.compile,
-                        status: "failed",
-                        finishedAt: failAt,
-                        error: msg,
-                      }
-                    : current.stages.compile.status === "pending"
-                      ? skippedStage(failAt, "Skipped due to failure")
-                      : current.stages.compile,
-                scenarios:
-                  current.stages.scenarios.status === "running"
-                    ? {
-                        ...current.stages.scenarios,
-                        status: "failed",
-                        finishedAt: failAt,
-                        error: msg,
-                      }
-                    : current.stages.scenarios.status === "pending"
-                      ? skippedStage(failAt, "Skipped due to failure")
-                      : current.stages.scenarios,
-                ...(current.stages.eval
-                  ? {
-                      eval:
-                        current.stages.eval.status === "running"
-                          ? {
-                              ...current.stages.eval,
-                              status: "failed" as const,
-                              finishedAt: failAt,
-                              error: msg,
-                            }
-                          : current.stages.eval.status === "pending"
-                            ? skippedStage(failAt, "Skipped due to failure")
-                            : current.stages.eval,
-                    }
-                  : {}),
-              },
-              errorMessage: msg,
-              updatedAt: failAt,
-              finishedAt: failAt,
-            };
-          },
-        )
-        .catch(() => undefined);
-      throw err;
     }
+    const { syncRun, compileJob } = await executeProvisionSync(actor);
+    const [latestOp, latestConn, latestKb] = await Promise.all([
+      this.d.db.getProvisioningOperation(wsId, prep.operation.id),
+      this.d.db.getExternalSyncConnection(prep.kb.id, prep.connection.id),
+      this.d.db.getKnowledgeBase(prep.kb.id),
+    ]);
+    return {
+      deduplicated: false,
+      operation: latestOp ?? prep.operation,
+      kb: latestKb ?? prep.kb,
+      connection: this.toPublic(latestConn ?? prep.connection),
+      syncRun,
+      compileJob,
+    };
   }
   async listProvisioningOperations(
     actor: AuthActor,
@@ -1371,36 +1817,62 @@ export class SyncService {
     const {
       filename,
       content,
-      title,
+      title: rawTitle,
       contentHash,
-      externalUri: uri,
+      externalUri: rawUri,
       sourceVersion,
     } = item;
-    const ex = await db.findDataSourceByExternalUris(
-      kbId,
-      [uri, ...(item.legacyExternalUris ?? [])],
-      rec.id,
-    );
+    const uri = sanitizePublishedUrl(rawUri);
+    const title = sanitizePublishedUrl(rawTitle);
+    const sanitizedItemMeta = sanitizeSourceMetadata(item.metadata);
+    const rawLegacy = item.legacyExternalUris ?? [];
+    const lookupUris = [
+      ...new Set(
+        [
+          uri,
+          rawUri,
+          ...rawLegacy,
+          ...rawLegacy.map(sanitizePublishedUrl),
+        ].filter((u) => u.trim().length > 0),
+      ),
+    ];
+    const ex = await db.findDataSourceByExternalUris(kbId, lookupUris, rec.id);
     const priorLegacy = Array.isArray(ex?.metadata.legacyExternalUris)
-      ? ex.metadata.legacyExternalUris.filter(
-          (v): v is string => typeof v === "string" && v.trim().length > 0,
-        )
+      ? ex.metadata.legacyExternalUris
+          .filter(
+            (v): v is string => typeof v === "string" && v.trim().length > 0,
+          )
+          .map(sanitizePublishedUrl)
       : [];
     const legacyExternalUris = [
       ...new Set(
         [
           ...priorLegacy,
-          ...(ex?.uri && ex.uri !== uri ? [ex.uri] : []),
+          ...(ex?.uri ? [sanitizePublishedUrl(ex.uri)] : []),
           ...(typeof ex?.metadata.externalUri === "string" &&
-          ex.metadata.externalUri.trim().length > 0 &&
-          ex.metadata.externalUri !== uri
-            ? [ex.metadata.externalUri]
+          ex.metadata.externalUri.trim().length > 0
+            ? [sanitizePublishedUrl(ex.metadata.externalUri)]
             : []),
         ].filter((u) => u !== uri),
       ),
     ];
     if (ex?.contentHash && ex.contentHash === contentHash) {
-      if (ex.uri !== uri || ex.metadata.externalUri !== uri) {
+      const sanitizedPrevUrl =
+        typeof ex.metadata.url === "string"
+          ? sanitizePublishedUrl(ex.metadata.url)
+          : undefined;
+      const sanitizedItemUrl =
+        typeof sanitizedItemMeta.url === "string"
+          ? sanitizedItemMeta.url
+          : undefined;
+      const metaUrlNeedsUpdate =
+        typeof ex.metadata.url === "string" &&
+        ex.metadata.url !== (sanitizedItemUrl ?? sanitizedPrevUrl);
+      if (
+        ex.uri !== uri ||
+        ex.metadata.externalUri !== uri ||
+        metaUrlNeedsUpdate
+      ) {
         const now = nowIso();
         const conn = { connectorType: rec.type, externalConnectionId: rec.id };
         const prevDocKey = sourceDocKeyFromMetadata(ex.metadata);
@@ -1414,15 +1886,17 @@ export class SyncService {
             upgradeVersionKey,
           );
         }
-        const { legacyExternalUris: _prevLegacy, ...prevMeta } = ex.metadata;
+        const { legacyExternalUris: _prevLegacy, ...rawPrevMeta } = ex.metadata;
+        const prevMeta = sanitizeSourceMetadata(rawPrevMeta);
         try {
           await db.upsertDataSource({
             ...ex,
+            name: ex.name === rawTitle ? title : sanitizePublishedUrl(ex.name),
             uri,
             config: { ...ex.config, ...conn, filename },
             metadata: {
               ...prevMeta,
-              ...item.metadata,
+              ...sanitizedItemMeta,
               ...conn,
               externalUri: uri,
               ...(legacyExternalUris.length ? { legacyExternalUris } : {}),
@@ -1500,7 +1974,7 @@ export class SyncService {
         config: { ...conn, filename },
         contentHash,
         metadata: {
-          ...item.metadata,
+          ...sanitizedItemMeta,
           ...conn,
           externalUri: uri,
           ...(legacyExternalUris.length ? { legacyExternalUris } : {}),
@@ -1563,7 +2037,7 @@ export class SyncService {
     }).catch((err: unknown) => {
       logger.warn("sync_scenario_audit_failed", {
         kbId: kb.id,
-        error: redactUrlSecrets(errorMessage(err)),
+        error: redactErrorText(errorMessage(err)),
       });
     });
   }
@@ -1662,7 +2136,7 @@ export class SyncService {
       !locked.value.queuedFollowUp &&
       locked.value.syncRun?.status === "success"
     ) {
-      void this.drainPendingResync(kbId, initialRec.id);
+      this.scheduleFollowUpResync(kbId, initialRec.id);
     }
     return locked.value;
   }
@@ -1740,6 +2214,7 @@ export class SyncService {
       };
       const runLogId = uid("srun");
       const decCfg = this.dec(rec.encryptedConfig);
+      const syncSecrets = collectConfigSecrets(plugin, decCfg);
       const isAutoTrigger = trigger === "webhook" || trigger === "schedule";
       let provOpId = opts.provisioningOperationId ?? null;
       let existingActive = await db.findActiveProvisioningOperation(rec.id);
@@ -1874,6 +2349,26 @@ export class SyncService {
           mutate,
         );
       };
+      if (provOpId) {
+        await updateProvOp((op) => {
+          if (op.status !== "queued" && op.stages.sync.status !== "pending") {
+            return null;
+          }
+          return {
+            ...op,
+            syncRunId: op.syncRunId ?? runLog.id,
+            status: op.status === "queued" ? "syncing" : op.status,
+            stages: {
+              ...op.stages,
+              sync:
+                op.stages.sync.status === "pending"
+                  ? runningStage(runLog.startedAt)
+                  : op.stages.sync,
+            },
+            updatedAt: runLog.startedAt,
+          };
+        });
+      }
       const finish = async (
         lp: Partial<S.SyncRunLog>,
         outcome: {
@@ -1954,9 +2449,17 @@ export class SyncService {
           };
           for (const uri of fetched.deleted) {
             const legacy = fetched.deletedLegacyUris?.[uri] ?? [];
+            const lookup = [
+              ...new Set([
+                sanitizePublishedUrl(uri),
+                uri,
+                ...legacy.map(sanitizePublishedUrl),
+                ...legacy,
+              ]),
+            ];
             const ex = await db.findDataSourceByExternalUris(
               kb.id,
-              [uri, ...legacy],
+              lookup,
               rec.id,
             );
             if (!ex || ex.config.externalConnectionId !== rec.id) continue;
@@ -1964,7 +2467,9 @@ export class SyncService {
           }
           if (fetched.presentExternalUris !== undefined) {
             const presentExact = new Set(
-              fetched.presentExternalUris.map((u) => u.trim()).filter(Boolean),
+              fetched.presentExternalUris
+                .map((u) => sanitizePublishedUrl(u.trim()))
+                .filter(Boolean),
             );
             const presentGitNorm = new Set(
               [...presentExact]
@@ -1973,6 +2478,9 @@ export class SyncService {
             );
             const matchesPresent = (candidate: string) => {
               if (presentExact.has(candidate)) return true;
+              const sanitized = sanitizePublishedUrl(candidate);
+              if (sanitized !== candidate && presentExact.has(sanitized))
+                return true;
               const norm = normalizeGitPrefixUri(candidate);
               return norm !== null && presentGitNorm.has(norm);
             };
@@ -2130,13 +2638,21 @@ export class SyncService {
           compileJobId: compileJob?.id ?? null,
         };
         const status = fetched.truncated ? "partial" : "success";
+        const needsTransientRetry =
+          status === "partial" &&
+          fetched.truncationReason === "transient_failure";
         const lastSyncSummary = {
           ...sum,
           ...pickDef({
             truncated: fetched.truncated,
+            truncationReason: fetched.truncationReason,
             totalDiscovered: fetched.totalDiscovered,
           }),
-          ...(status === "partial" && markedNeedsCompile
+          ...(needsTransientRetry ? { needsRetry: true } : {}),
+          ...(status === "partial" &&
+          (markedNeedsCompile ||
+            needsTransientRetry ||
+            claimedPendingSeq !== undefined)
             ? {
                 failedPendingResyncSeq:
                   claimedPendingSeq ?? rec.pendingResyncSeq ?? 0,
@@ -2178,12 +2694,17 @@ export class SyncService {
             .setExternalSyncConnectionNeedsCompile(kb.id, rec.id, true)
             .catch(() => undefined);
         }
-        const msg = redactUrlSecrets(errorMessage(error));
-        const baseSummary = rec.lastSyncSummary ?? {
-          ...cnt,
-          driftIssueCount: 0,
-          compileJobId: compileJob?.id ?? null,
-        };
+        const msg = redactErrorText(errorMessage(error), syncSecrets);
+        const { truncationReason: _prevTruncationReason, ...rawBaseSummary } =
+          rec.lastSyncSummary ?? {
+            ...cnt,
+            driftIssueCount: 0,
+            compileJobId: compileJob?.id ?? null,
+          };
+        const baseSummary = redactValue(rawBaseSummary, syncSecrets) as Record<
+          string,
+          unknown
+        >;
         await finish(
           { ...cnt, status: "failed", errorMessage: msg },
           {
@@ -2237,7 +2758,7 @@ export class SyncService {
             finishedAt: failAt,
           };
         }).catch(() => undefined);
-        throw error;
+        throw sanitizeError(error, syncSecrets);
       }
       if (provOpId && !fetchedTruncated && !compileJob) {
         const syncDoneAt = nowIso();
@@ -2306,7 +2827,7 @@ export class SyncService {
             });
           } catch (scenErr) {
             const scenFailAt = nowIso();
-            const scenMsg = redactUrlSecrets(errorMessage(scenErr));
+            const scenMsg = redactErrorText(errorMessage(scenErr), syncSecrets);
             await updateProvOp((op) => ({
               ...op,
               status: "failed",
@@ -2324,7 +2845,7 @@ export class SyncService {
               updatedAt: scenFailAt,
               finishedAt: scenFailAt,
             })).catch(() => undefined);
-            throw scenErr;
+            throw sanitizeError(scenErr, syncSecrets);
           }
         } else {
           await updateProvOp((op) => ({
@@ -2451,30 +2972,53 @@ export class SyncService {
       const hasNewerPendingEvent =
         c.pendingResync === true &&
         (failedSeq === undefined || (c.pendingResyncSeq ?? 0) > failedSeq);
-      const inFailedCompileCooldown =
-        Boolean(c.needsCompile && c.autoCompile) &&
+      const isPageBudgetTruncated =
+        c.lastSyncSummary?.truncationReason === "page_budget";
+      const isTransientPartial =
+        c.lastSyncStatus === "partial" &&
+        c.lastSyncSummary?.truncationReason === "transient_failure";
+      const hasRetryFlag =
+        !isPageBudgetTruncated &&
+        (c.lastSyncSummary?.needsRetry === true || isTransientPartial);
+      const retryCooldownElapsed =
+        Number.isNaN(lastSyncMs) ||
+        now.getTime() - lastSyncMs >= NEEDS_COMPILE_RETRY_COOLDOWN_MS;
+      const inRetryCooldown =
+        (Boolean(c.needsCompile && c.autoCompile) || hasRetryFlag) &&
+        !isPageBudgetTruncated &&
         (c.status === "error" ||
           c.lastSyncStatus === "failed" ||
           c.lastSyncStatus === "partial") &&
-        !Number.isNaN(lastSyncMs) &&
-        now.getTime() - lastSyncMs < NEEDS_COMPILE_RETRY_COOLDOWN_MS;
-      if (inFailedCompileCooldown && !hasNewerPendingEvent) continue;
+        !retryCooldownElapsed;
+      if (inRetryCooldown && !hasNewerPendingEvent) continue;
       const dueBySchedule =
         c.status === "active" &&
         Boolean(c.syncSchedule) &&
         isScheduleDue(c.syncSchedule!, c.lastSyncAt, now);
-      const dueByPending = Boolean(c.pendingResync);
-      const retryCooldownElapsed =
-        Number.isNaN(lastSyncMs) ||
-        now.getTime() - lastSyncMs >= NEEDS_COMPILE_RETRY_COOLDOWN_MS;
+      const dueByPending = isPageBudgetTruncated
+        ? hasNewerPendingEvent
+        : Boolean(c.pendingResync);
       const dueByNeedsCompile =
         Boolean(c.needsCompile) &&
         c.autoCompile &&
+        !isPageBudgetTruncated &&
         ((c.status !== "error" &&
           c.lastSyncStatus !== "failed" &&
           c.lastSyncStatus !== "partial") ||
           retryCooldownElapsed);
-      if (!dueBySchedule && !dueByPending && !dueByNeedsCompile) continue;
+      const dueByNeedsRetry =
+        hasRetryFlag &&
+        ((c.status !== "error" &&
+          c.lastSyncStatus !== "failed" &&
+          c.lastSyncStatus !== "partial") ||
+          retryCooldownElapsed);
+      if (
+        !dueBySchedule &&
+        !dueByPending &&
+        !dueByNeedsCompile &&
+        !dueByNeedsRetry
+      )
+        continue;
       await this.d.db.reconcileAbandonedProvisioningOperations(
         c.id,
         this.staleBeforeIso(),
@@ -2543,15 +3087,15 @@ export class SyncService {
               anyChanged = true;
             if (compileJob) anyCompileJob = true;
             if (syncRun.status === "success") {
-              void this.drainPendingResync(c.kbId, c.id);
+              this.scheduleFollowUpResync(c.kbId, c.id);
             }
           })
           .catch((e) => {
             resolveAcquired(false);
-            this.d.logger.error("scheduled_sync_failed", {
+            this.d.logger?.error("scheduled_sync_failed", {
               connectionId: c.id,
               kbId: c.kbId,
-              error: redactUrlSecrets(errorMessage(e)),
+              error: redactErrorText(errorMessage(e)),
             });
           });
         if (await acquiredPromise) {
@@ -2560,23 +3104,28 @@ export class SyncService {
         }
       }
       if (!tasks.length) continue;
-      void Promise.all(tasks).then(async () => {
-        if (multiRepo && anyChanged) {
-          const kb = await this.d.db.getKnowledgeBase(kbId);
-          if (kb) {
-            await this.postSyncScenarioCheck(
-              kb,
-              "okf-kb/scheduler",
-              anyCompileJob,
-            ).catch((e) => {
-              this.d.logger.warn("scheduled_post_sync_review_failed", {
+      this.trackTask(
+        Promise.all(tasks).then(async () => {
+          if (multiRepo && anyChanged) {
+            try {
+              const kb = await this.d.db.getKnowledgeBase(kbId);
+              if (kb) {
+                await this.postSyncScenarioCheck(
+                  kb,
+                  "okf-kb/scheduler",
+                  anyCompileJob,
+                );
+              }
+            } catch (e) {
+              this.d.logger?.warn("scheduled_post_sync_review_failed", {
                 kbId,
-                error: redactUrlSecrets(errorMessage(e)),
+                error: redactErrorText(errorMessage(e)),
               });
-            });
+            }
           }
-        }
-      });
+        }),
+        "scheduled_sync_batch",
+      );
     }
     return triggered;
   }

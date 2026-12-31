@@ -1,10 +1,12 @@
+import { redactUrlSecrets } from "../connectors/external/index.js";
 import type { Logger } from "../lib/logger.js";
 import { tickScheduledScenarioAudits } from "../services/kb/audit-ops.js";
 import type { KbService } from "../services/kb-service.js";
 import type { SyncService } from "../services/sync-service.js";
 import type { JobQueue } from "./queue.js";
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errMsg = (e: unknown) =>
+  redactUrlSecrets(e instanceof Error ? e.message : String(e));
 
 export class CompileWorker {
   private readonly staleSec: number;
@@ -51,7 +53,11 @@ export class CompileWorker {
     this.running = false;
     this.timers.forEach(clearInterval);
     this.timers = [];
-    await this.deps.jobQueue.drain(timeoutMs);
+    const deadline = Date.now() + timeoutMs;
+    if (this.deps.syncService) {
+      await this.deps.syncService.stop(Math.max(0, deadline - Date.now()));
+    }
+    await this.deps.jobQueue.drain(Math.max(0, deadline - Date.now()));
     this.deps.logger.info("compile_worker_stopped");
   }
 

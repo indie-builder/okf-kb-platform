@@ -13,10 +13,13 @@ import {
   BenchmarkArmSchema,
   BenchmarkExecutionModeSchema,
   BenchmarkTaskSpecSchema,
+  BrowseSyncResourcesInputSchema,
   BusinessGraphQuerySchema,
   CheckDiffRequestSchema,
   ContextPackRequestSchema,
+  CreateKnowledgeBaseInputSchema,
   CreateProposalInputSchema,
+  CreateSyncConnectionInputSchema,
   FirstDivergenceKindSchema,
   GenerateEvalSuiteInputSchema,
   ImpactAnalysisQuerySchema,
@@ -41,11 +44,17 @@ import {
   ScenarioAuditRequestSchema,
   ScenarioCompileSchema,
   SharePatternInputSchema,
+  SyncModeSchema,
+  TestSyncConnectionInputSchema,
+  TriggerCompileJobInputSchema,
+  UpdateSyncConnectionInputSchema,
   VerificationLedgerStatusSchema,
   VerifyPageInputSchema,
 } from "@okf-kb/shared";
 import type { Context } from "hono";
 import { z } from "zod";
+import { redactUrlSecrets } from "../connectors/external/plugin.js";
+import { paginateItems } from "../lib/pagination.js";
 import type { AppVariables } from "../services/auth.js";
 import {
   badRequest,
@@ -93,8 +102,12 @@ async function runTool(work: () => Promise<unknown>): Promise<CallToolResult> {
   } catch (e) {
     const body =
       e instanceof HttpError
-        ? { error: e.code, status: e.status, message: e.message }
-        : { error: "tool_error", message: errorMessage(e) };
+        ? {
+            error: e.code,
+            status: e.status,
+            message: redactUrlSecrets(e.message),
+          }
+        : { error: "tool_error", message: redactUrlSecrets(errorMessage(e)) };
     return { isError: true, content: [{ type: "text", text: toJson(body) }] };
   }
 }
@@ -150,6 +163,112 @@ const optKbOf = <T extends z.ZodRawShape>(schema: z.ZodObject<T>) => {
 };
 const SCOPED_BATCH_READ = BatchReadRequestSchema.extend({
   items: z.array(BatchReadItemInputSchema.extend(optKb)).min(1).max(30),
+});
+const trimId = z.string().trim().min(1);
+const SYNC_UPDATE_KEYS = [
+  "name",
+  "config",
+  "status",
+  "syncMode",
+  "syncSchedule",
+  "autoCompile",
+  "autoGenerateScenarios",
+  "autoEvalSuiteId",
+  "syncDeletions",
+] as const;
+const SyncUpsertBodySchema = z
+  .object({
+    connectionId: trimId.optional(),
+    type: CreateSyncConnectionInputSchema.shape.type.optional(),
+    ...UpdateSyncConnectionInputSchema.shape,
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.connectionId === undefined) {
+      if (v.type === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["type"],
+          message: "type is required when creating a sync connection.",
+        });
+      }
+      if (v.name === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["name"],
+          message: "name is required when creating a sync connection.",
+        });
+      }
+      if (v.config === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["config"],
+          message: "config is required when creating a sync connection.",
+        });
+      }
+      if (v.status !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["status"],
+          message:
+            "status is only allowed when updating an existing sync connection.",
+        });
+      }
+      return;
+    }
+    if (v.type !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["type"],
+        message:
+          "type cannot be specified when updating an existing sync connection.",
+      });
+    }
+    if (!SYNC_UPDATE_KEYS.some((k) => v[k] !== undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "At least one mutable field must be provided when updating a sync connection.",
+      });
+    }
+  });
+const SyncTestBodySchema = z
+  .object({
+    connectionId: trimId.optional(),
+    type: TestSyncConnectionInputSchema.shape.type.optional(),
+    config: TestSyncConnectionInputSchema.shape.config.optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    const hasId = v.connectionId !== undefined;
+    const hasType = v.type !== undefined;
+    const hasConfig = v.config !== undefined;
+    const hasAdHoc = hasType || hasConfig;
+    if (hasId && hasAdHoc) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Provide either connectionId or type and config, not both.",
+      });
+      return;
+    }
+    if (!hasId && !hasAdHoc) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Provide either connectionId or both type and config.",
+      });
+      return;
+    }
+    if (hasAdHoc && (!hasType || !hasConfig)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [hasType ? "config" : "type"],
+        message:
+          "Both type and config are required when omitting connectionId.",
+      });
+    }
+  });
+const SyncBrowseBodySchema = SyncTestBodySchema.safeExtend({
+  parentId: BrowseSyncResourcesInputSchema.shape.parentId,
 });
 const TOOL_SCHEMAS = {
   ...MCP_TOOL_SCHEMAS,
@@ -283,6 +402,31 @@ const TOOL_SCHEMAS = {
     connectionId: s1.optional(),
     ...pageArgs,
   }),
+  kb_list_connector_plugins: z.object({}).strict(),
+  kb_sync_list: kbObj({
+    ...pageArgs,
+    q: sOpt(500),
+    sortBy: z.enum(["createdAt", "updatedAt", "name", "type"]).optional(),
+    sortOrder: z.enum(["asc", "desc"]).optional(),
+  }).strict(),
+  kb_sync_upsert: SyncUpsertBodySchema.safeExtend({ kbId: s1 }),
+  kb_sync_test: SyncTestBodySchema.safeExtend({ kbId: s1 }),
+  kb_sync_browse: SyncBrowseBodySchema.safeExtend({ kbId: s1 }),
+  kb_sync_run: kbObj({
+    connectionId: trimId,
+    syncMode: SyncModeSchema.optional(),
+  }).strict(),
+  kb_sync_logs: kbObj({
+    connectionId: trimId,
+    ...pageArgs,
+  }).strict(),
+  kb_sync_delete: kbObj({
+    connectionId: trimId,
+  }).strict(),
+  kb_create: CreateKnowledgeBaseInputSchema.extend({
+    workspaceId: s1.optional(),
+  }).strict(),
+  kb_compile: TriggerCompileJobInputSchema.extend({ kbId: s1 }).strict(),
 };
 
 const TOOL_DESC: Record<string, string> = Object.fromEntries(
@@ -336,8 +480,18 @@ const TOOL_DESC: Record<string, string> = Object.fromEntries(
     "kb_eval_run: Run a saved standardized evaluation suite against the current knowledge base revision with pre-execution leakage checks, revision drift guards, and atomic persistence.",
     "kb_list_computations: List OKF v0.3 Attested Computation contracts from the pinned committed HEAD of a knowledge base, including runtime, parameters, digests, freshness, and platform definition approval status.",
     "kb_attest_computation: Attest an execution jobId against a committed OKF v0.3 Attested Computation contract and authoritative execution receipt, returning an attestation verdict and 4-row gateDecision (allow, warn_stale, or deny).",
-    "kb_sync_provision: Auto-provision or incrementally re-sync an OKF knowledge base from an external source (GitHub, GitLab, Feishu/Lark), triggering compilation and grounded scenario draft generation.",
+    "kb_sync_provision: Auto-provision or incrementally re-sync an OKF knowledge base from an external source (GitHub, GitLab, Feishu/Lark, Web Crawl), triggering compilation and grounded scenario draft generation.",
     "kb_sync_provision_status: Inspect a specific external auto-provisioning operation by operationId, or list recent provisioning operations in a workspace filtered by kbId or connectionId.",
+    "kb_list_connector_plugins: List built-in and registered external connector plugin manifests (including github, gitlab, feishu, lark, and web-crawl) with capabilities and config field definitions.",
+    "kb_sync_list: List external sync connections for a knowledge base with optional search, sorting (createdAt, updatedAt, name, type), and pagination.",
+    "kb_sync_upsert: Create a new external sync connection (omit connectionId; requires type, name, and config) or update an existing sync connection (provide connectionId with at least one mutable field; never creates a replacement for a missing connectionId).",
+    "kb_sync_test: Test connectivity for either a saved sync connection (connectionId) or an ad-hoc connector configuration (type and config), returning ok, optional message, and details.",
+    "kb_sync_browse: Browse remote external resources (optionally under parentId) for either a saved sync connection (connectionId) or an ad-hoc connector configuration (type and config).",
+    "kb_sync_run: Manually trigger an external sync run for an existing sync connection with optional syncMode (incremental or full), returning syncRun and any spawned compileJob.",
+    "kb_sync_logs: List newest-first sync run logs for an external sync connection with pagination.",
+    "kb_sync_delete: Delete an external sync connection from a knowledge base. Deleting a connection cascades its sync logs and provisioning operations while keeping already-imported sources.",
+    "kb_create: Create a new OKF knowledge base in a workspace (requires kb:create permission, unrestricted KB scope, and a non-single-KB MCP endpoint).",
+    "kb_compile: Trigger an async OKF v0.3 compile, sync, or verify job for a knowledge base (supports full/incremental/init/update modes and resumeJobId). WARNING: force=true bypasses human-verified and stable page protection.",
   ].map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)]),
 );
 const RES_META: Record<string, string[]> = Object.fromEntries(
@@ -424,7 +578,14 @@ export function createScopedMcpServer(
   const allowed = MCP_PROFILE_TOOLS[profile];
   const s = kbService;
   const kb0 = defaultKbId;
+  const originalActor = mcpOpts?.rawActor ?? auth;
   const kb = (id?: string) => id?.trim() || kb0 || fail("kbId is required.");
+  const resolveWsId = (requested?: string) => {
+    const req = requested?.trim();
+    if (workspaceId && req && req !== workspaceId)
+      fail("workspaceId does not match the scoped MCP workspace.");
+    return workspaceId || req || fail("workspaceId is required.");
+  };
   const listKbs = (wsId?: string) =>
     s
       .listKnowledgeBases(auth, workspaceId ?? wsId)
@@ -665,14 +826,23 @@ export function createScopedMcpServer(
     (k, i) => s.attestComputation(auth, k, i),
     AttestComputationInputSchema.safeExtend(optKb),
   );
+  add("kb_create", async ({ workspaceId: reqWsId, ...input }) => {
+    if (kb0) {
+      throw forbidden(
+        "KB-scoped MCP endpoints cannot create new knowledge bases.",
+      );
+    }
+    if (toPrincipal(originalActor).allowedKbIds != null) {
+      throw forbidden(
+        "API keys restricted to specific knowledge bases cannot create new knowledge bases.",
+      );
+    }
+    const wsId = resolveWsId(reqWsId);
+    return wrap("kb", s.createKnowledgeBase(originalActor, wsId, input));
+  });
+  skb("kb_compile", (k, i) => wrap("job", s.triggerCompile(auth, k, i)));
   if (syncService) {
-    const provisionActor = kb0 ? auth : (mcpOpts?.rawActor ?? auth);
-    const resolveWsId = (requested?: string) => {
-      const req = requested?.trim();
-      if (workspaceId && req && req !== workspaceId)
-        fail("workspaceId does not match the scoped MCP workspace.");
-      return workspaceId ?? req ?? fail("workspaceId is required.");
-    };
+    const provisionActor = kb0 ? auth : originalActor;
     add("kb_sync_provision", (a) => {
       const { workspaceId: reqWsId, ...input } = a;
       return syncService.provisionFromExternal(
@@ -707,6 +877,125 @@ export function createScopedMcpServer(
           ...(a.connectionId ? { connectionId: a.connectionId } : {}),
         },
       );
+    });
+    add("kb_list_connector_plugins", async () => ({
+      plugins: syncService.listPlugins(),
+    }));
+    skb("kb_sync_list", async (k, i) => {
+      const all = await syncService.listConnections(auth, k);
+      const page = i.page ?? 1;
+      const pageSize = i.pageSize ?? 20;
+      const sortBy = i.sortBy ?? "createdAt";
+      const sortOrder = i.sortOrder ?? "desc";
+      const q = i.q?.trim() || undefined;
+      const cmp = (
+        key: "createdAt" | "updatedAt" | "name" | "type",
+        a: (typeof all)[number],
+        b: (typeof all)[number],
+      ) => String(a[key] ?? "").localeCompare(String(b[key] ?? ""));
+      const { items, pagination } = paginateItems(
+        all,
+        {
+          page,
+          pageSize,
+          offset: (page - 1) * pageSize,
+          sortBy,
+          sortOrder,
+          ...(q ? { q } : {}),
+        },
+        {
+          filterText: (c) => `${c.id} ${c.name} ${c.type} ${c.status}`,
+          sorters: {
+            createdAt: (a, b) => cmp("createdAt", a, b),
+            updatedAt: (a, b) => cmp("updatedAt", a, b),
+            name: (a, b) => cmp("name", a, b),
+            type: (a, b) => cmp("type", a, b),
+          },
+          defaultSortBy: "createdAt",
+        },
+      );
+      return { connections: items, pagination };
+    });
+    skb(
+      "kb_sync_upsert",
+      async (k, { connectionId, ...rest }) => {
+        if (connectionId !== undefined) {
+          const connection = await syncService.updateConnection(
+            auth,
+            k,
+            connectionId,
+            UpdateSyncConnectionInputSchema.parse(rest),
+          );
+          return { connection };
+        }
+        const connection = await syncService.createConnection(
+          auth,
+          k,
+          CreateSyncConnectionInputSchema.parse(rest),
+        );
+        return { connection };
+      },
+      SyncUpsertBodySchema.safeExtend(optKb),
+    );
+    skb(
+      "kb_sync_test",
+      (k, { connectionId, type, config }) =>
+        connectionId !== undefined
+          ? syncService.testConnectionById(auth, k, connectionId)
+          : syncService.testConnectionAdHoc(
+              auth,
+              k,
+              TestSyncConnectionInputSchema.parse({ type, config }),
+            ),
+      SyncTestBodySchema.safeExtend(optKb),
+    );
+    skb(
+      "kb_sync_browse",
+      async (k, { connectionId, type, config, parentId }) => ({
+        items:
+          connectionId !== undefined
+            ? await syncService.browseResourcesById(
+                auth,
+                k,
+                connectionId,
+                parentId,
+              )
+            : await syncService.browseResourcesAdHoc(
+                auth,
+                k,
+                BrowseSyncResourcesInputSchema.parse({
+                  type,
+                  config,
+                  ...(parentId !== undefined ? { parentId } : {}),
+                }),
+              ),
+      }),
+      SyncBrowseBodySchema.safeExtend(optKb),
+    );
+    skb("kb_sync_run", async (k, { connectionId, syncMode }) => {
+      const { syncRun, compileJob } = await syncService.runSync(
+        auth,
+        k,
+        connectionId,
+        {
+          ...(syncMode !== undefined ? { syncMode } : {}),
+          trigger: "manual",
+        },
+      );
+      return { syncRun, compileJob };
+    });
+    skb("kb_sync_logs", (k, { connectionId, page = 1, pageSize = 20 }) =>
+      syncService.listRunLogsPaginated(auth, k, connectionId, {
+        page,
+        pageSize,
+        offset: (page - 1) * pageSize,
+        sortBy: "startedAt",
+        sortOrder: "desc",
+      }),
+    );
+    skb("kb_sync_delete", async (k, { connectionId }) => {
+      await syncService.deleteConnection(auth, k, connectionId);
+      return { deleted: true };
     });
   }
   const reqKb = (v: Vars) =>
