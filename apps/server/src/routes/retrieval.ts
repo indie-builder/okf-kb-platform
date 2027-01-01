@@ -20,7 +20,12 @@ const elapsedMs = (t0: number) =>
   Math.round((performance.now() - t0) * 100) / 100;
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const L = S.RETRIEVAL_LIMITS;
-const { s1, os, ob, tstr: t1, intMax, mode: Mode } = H.Z;
+const s1 = z.string().min(1);
+const os = z.string().optional();
+const ob = z.boolean().optional();
+const t1 = (m: number) => z.string().trim().min(1).max(m);
+const intMax = (m: number) => z.number().int().min(1).max(m).optional();
+const Mode = z.enum(["auto", "claude-agent-sdk", "fallback"]).optional();
 const os1 = s1.optional();
 const optPaths = z
   .array(s1.max(L.sourcePathCharacters))
@@ -75,7 +80,6 @@ export function createRetrievalRoutes(
     providedChat ??
     new ChatService({ db: kb.db, kbService: kb, authService: kb.authService });
   const r = H.createRouter();
-  const { pj } = H.bind(r);
   const checkQuota = async (
     a: H.Actor,
     sc: { workspaceId?: string; kbId?: string; kbIds?: string[] },
@@ -106,12 +110,14 @@ export function createRetrievalRoutes(
       md,
       mt,
     );
-  pj("/ask", AskBody, async (a, _, d, _2, c) => {
+  r.post("/ask", async (c) => {
+    const a = c.get("principal") ?? c.get("auth");
+    const d = await H.parseBody(c, AskBody);
     const { conversationHistory, stream: want, ...rest } = d;
     const ask = { ...rest, history: conversationHistory ?? d.history };
     const acc = (c.req.header("accept") ?? "").toLowerCase();
     const isSse = want ?? acc.includes("text/event-stream");
-    if (!isSse) return kb.runAsk(a, ask);
+    if (!isSse) return c.json(await kb.runAsk(a, ask));
     const { kbs, wsIds } = await checkQuota(a, ask);
     const ports = kb.buildQaSearchPort(a, kbs);
     const { ac, cleanup } = linkedAbort(c.req.raw.signal);
@@ -156,7 +162,9 @@ export function createRetrievalRoutes(
     });
     return new Response(stream, { status: 200, headers: SSE_HDR });
   });
-  pj("/chat", ChatBody, async (a, _, d, _2, c) => {
+  r.post("/chat", async (c) => {
+    const a = c.get("principal") ?? c.get("auth");
+    const d = await H.parseBody(c, ChatBody);
     const { question, history } = extractChatInput(d.messages);
     const traceId = c.get("traceId");
     const requestedKbIds = [

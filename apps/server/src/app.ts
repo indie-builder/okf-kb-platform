@@ -22,10 +22,17 @@ import {
   createSecurityHeadersMiddleware,
 } from "./middleware/security.js";
 import { buildOpenApiSpec, renderOpenApiDocsHtml } from "./openapi.js";
-import { protectedOrpcRouter } from "./orpc/contract-router.js";
+import {
+  AUTH_PRE_DECODE_GUARDS,
+  PUBLIC_AUTH_RATE_LIMITED_PATHS,
+} from "./orpc/auth.js";
+import {
+  protectedOrpcRouter,
+  publicOrpcRouter,
+} from "./orpc/contract-router.js";
 import { mountOrpcRouterOnHono } from "./orpc/handler.js";
 import { SectionIndexer } from "./rag/indexer.js";
-import { createAuthRoutes } from "./routes/auth.js";
+import type { Ctx } from "./routes/helpers.js";
 import { createKbRoutes } from "./routes/kbs.js";
 import { createRetrievalRoutes } from "./routes/retrieval.js";
 import { createWebhookRoutes } from "./routes/sync.js";
@@ -33,6 +40,7 @@ import {
   type AppVariables,
   AuthService,
   createAuthMiddleware,
+  createAuthRateLimitMiddleware,
   isLocalDevOrigin,
 } from "./services/auth.js";
 import { ChatService } from "./services/chat-service.js";
@@ -323,34 +331,44 @@ export function assembleHttpApp(
     getRedis: () => jobQueue.getRedisClient(),
   });
   const authMiddleware = createAuthMiddleware(authService);
+  const authRateLimitMiddleware = createAuthRateLimitMiddleware(authService);
+  const publicAuthRateLimitMap = new Map(
+    [...PUBLIC_AUTH_RATE_LIMITED_PATHS].map((routeKey) => [
+      routeKey,
+      authRateLimitMiddleware,
+    ]),
+  );
   const idempotencyMiddleware = createIdempotencyMiddleware({
     ttlSec: config.idempotencyTtlSec,
     getRedis: () => jobQueue.getRedisClient(),
+  });
+  const makeOrpcContext = (c: Ctx) => ({
+    c,
+    config,
+    logger,
+    db,
+    authService,
+    kbService,
+    chatService,
+    syncService,
   });
 
   const apiV1 = new Hono<{ Variables: AppVariables }>();
   apiV1.use("*", bodySizeMiddleware);
   apiV1.use("*", timeoutMiddleware);
   apiV1.use("*", rateLimitMiddleware);
-  apiV1.route("/", createAuthRoutes({ db, config, authService, logger }));
+  mountOrpcRouterOnHono(apiV1, publicOrpcRouter, makeOrpcContext, {
+    prefix: "/api/v1",
+    routeMiddleware: publicAuthRateLimitMap,
+    preDecodeGuards: AUTH_PRE_DECODE_GUARDS,
+  });
   apiV1.route("/", createWebhookRoutes(syncService));
   apiV1.use("*", authMiddleware);
   apiV1.use("*", idempotencyMiddleware);
-  mountOrpcRouterOnHono(
-    apiV1,
-    protectedOrpcRouter,
-    (c) => ({
-      c,
-      config,
-      logger,
-      db,
-      authService,
-      kbService,
-      chatService,
-      syncService,
-    }),
-    { prefix: "/api/v1" },
-  );
+  mountOrpcRouterOnHono(apiV1, protectedOrpcRouter, makeOrpcContext, {
+    prefix: "/api/v1",
+    preDecodeGuards: AUTH_PRE_DECODE_GUARDS,
+  });
   apiV1.route("/", createKbRoutes(kbService));
   apiV1.route("/", createRetrievalRoutes(kbService, chatService));
 

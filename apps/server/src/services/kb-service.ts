@@ -2079,7 +2079,7 @@ export class KbService {
     );
     const verifiedAt = new Date().toISOString();
     const note = input.note?.trim() || undefined;
-    const staleAfter = input.staleAfter?.trim();
+    const staleAfter = input.staleAfter?.trim() || undefined;
     if (staleAfter && (okf.parseOkfTimestampMs(staleAfter) ?? 0) <= Date.now())
       throw badRequest(
         "staleAfter must be a future ISO 8601 timestamp or YYYY-MM-DD date.",

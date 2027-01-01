@@ -1085,7 +1085,13 @@ export const kbsContract = oc.router({
         params: KbParamsSchema,
         query: z
           .object({
-            view: z.enum(["issues"]).optional(),
+            view: z
+              .string()
+              .meta({
+                description:
+                  'Set to "issues" to return only grounding issues; other values return full claims and issues.',
+              })
+              .optional(),
           })
           .optional(),
       }),
@@ -1408,7 +1414,13 @@ export const kbsContract = oc.router({
         }),
         query: z
           .object({
-            scope: z.enum(["mine", "team"]).optional(),
+            scope: z
+              .string()
+              .meta({
+                description:
+                  'Optional visibility scope ("mine" or "team"); other values fall back to default visibility.',
+              })
+              .optional(),
           })
           .optional(),
       }),

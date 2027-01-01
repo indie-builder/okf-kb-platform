@@ -1,6 +1,6 @@
 import type { RedisClient } from "bun";
 import type { MiddlewareHandler } from "hono";
-import type { AppVariables } from "../services/auth.js";
+import { type AppVariables, tagMiddleware } from "../services/auth.js";
 import { badRequest, conflict } from "../services/errors.js";
 
 const IDEMPOTENT_POST_RE =
@@ -73,7 +73,7 @@ export function createIdempotencyMiddleware(
     return new Response(cached.body, { status: cached.status, headers });
   };
 
-  return async (c, next) => {
+  return tagMiddleware(async (c, next) => {
     const rawKey =
       c.req.method.toUpperCase() === "POST"
         ? c.req.header("idempotency-key")?.trim()
@@ -169,5 +169,5 @@ export function createIdempotencyMiddleware(
           .catch(() => undefined);
       }
     }
-  };
+  }, "idempotency");
 }

@@ -13938,5 +13938,242 @@ describe(
         }
       }
     });
+
+    test("Wave O3 Auth & KB oRPC wire compatibility: pre-decode 403, conditional 304, If-Match 412, dynamic 200/201, query errors, and fallback parity", async () => {
+      const rawFetch = async (
+        method: string,
+        pathname: string,
+        rawBody?: string,
+        headers: Record<string, string> = {},
+      ) => {
+        const res = await fetch(`${baseUrl}${pathname}`, {
+          method,
+          headers,
+          ...(rawBody !== undefined ? { body: rawBody } : {}),
+        });
+        const text = await res.text();
+        return {
+          status: res.status,
+          headers: res.headers,
+          text,
+          json: text.trim().startsWith("{") ? (JSON.parse(text) as Rec) : null,
+        };
+      };
+      const devHeaders = { Authorization: `Bearer ${DEV_KEY}` };
+
+      const pubStatus = await rawFetch("GET", "/api/v1/auth/status");
+      expect(pubStatus.status).toBe(200);
+      expect(typeof pubStatus.json?.authRequired).toBe("boolean");
+
+      const patchMe = await rawFetch("PATCH", "/api/v1/users/me", "{bad", {
+        ...devHeaders,
+        "Content-Type": "application/json",
+      });
+      expect(patchMe.status).toBe(403);
+      expect(asRecord(patchMe.json?.error).code).toBe("forbidden");
+
+      const postPass = await rawFetch(
+        "POST",
+        "/api/v1/users/me/password",
+        "{bad",
+        {
+          ...devHeaders,
+          "Content-Type": "application/json",
+        },
+      );
+      expect(postPass.status).toBe(403);
+      expect(asRecord(postPass.json?.error).code).toBe("forbidden");
+
+      const viewerKeyInfo = await api.createKey({
+        name: `O3 PreDecode Viewer ${Date.now()}`,
+        role: "viewer",
+      });
+      let tempKbId = "";
+      try {
+        const headAdminDenied = await rawFetch(
+          "HEAD",
+          "/api/v1/admin/users?pageSize=999",
+          undefined,
+          { Authorization: `Bearer ${viewerKeyInfo.secretKey}` },
+        );
+        expect(headAdminDenied.status).toBe(403);
+        expect(headAdminDenied.text).toBe("");
+
+        tempKbId = await api.createKb({
+          name: `O3 Wire Compat KB ${Date.now()}`,
+          mode: "docs",
+          language: "en",
+        });
+
+        const pagePath = "concepts/o3-wire-page.md";
+        const putRes = await api.go(
+          "PUT",
+          kb(tempKbId, "/pages/content"),
+          200,
+          {
+            path: pagePath,
+            markdown:
+              "---\ntype: concept\ntitle: O3 Wire Page\nstatus: stable\n---\n\n# O3 Wire Page\n\nLegacy claim alpha.\n",
+          },
+        );
+        const putEtag = putRes.headers.get("etag");
+        expect(putEtag && putEtag.length > 0).toBe(true);
+
+        const conflictPut = await api.go(
+          "PUT",
+          kb(tempKbId, "/pages/content"),
+          412,
+          {
+            path: pagePath,
+            markdown:
+              "---\ntype: concept\ntitle: O3 Wire Page\nstatus: stable\n---\n\n# O3 Wire Page\n\nConflicting edit.\n",
+          },
+          { headers: { "If-Match": '"wrong-etag"' } },
+        );
+        const conflictErr = asRecord(conflictPut.json?.error);
+        expect(conflictErr.code).toBe("version_conflict");
+        expect(typeof conflictErr.currentVersionHash).toBe("string");
+        expect(String(conflictErr.currentVersionHash).length).toBeGreaterThan(
+          0,
+        );
+
+        const content200 = await rawFetch(
+          "GET",
+          `${kb(tempKbId, "/pages/content")}?path=${encodeURIComponent(pagePath)}`,
+          undefined,
+          devHeaders,
+        );
+        expect(content200.status).toBe(200);
+        const contentEtag = content200.headers.get("etag");
+        expect(contentEtag && contentEtag.length > 0).toBe(true);
+
+        const content304 = await rawFetch(
+          "GET",
+          `${kb(tempKbId, "/pages/content")}?path=${encodeURIComponent(pagePath)}`,
+          undefined,
+          { ...devHeaders, "If-None-Match": contentEtag! },
+        );
+        expect(content304.status).toBe(304);
+        expect(content304.text).toBe("");
+        expect(content304.headers.get("etag")).toBe(contentEtag);
+
+        const export200 = await rawFetch(
+          "GET",
+          kb(tempKbId, "/export/okf"),
+          undefined,
+          devHeaders,
+        );
+        expect(export200.status).toBe(200);
+        const exportEtag = export200.headers.get("etag");
+        expect(exportEtag && exportEtag.length > 0).toBe(true);
+
+        const export304 = await rawFetch(
+          "GET",
+          kb(tempKbId, "/export/okf"),
+          undefined,
+          { ...devHeaders, "If-None-Match": exportEtag! },
+        );
+        expect(export304.status).toBe(304);
+        expect(export304.text).toBe("");
+        expect(export304.headers.get("etag")).toBe(exportEtag);
+
+        const sweepDry = await api.go(
+          "POST",
+          kb(tempKbId, "/facts/sweep"),
+          200,
+          {
+            targetPath: pagePath,
+            staleClaim: "Legacy claim alpha.",
+            newFact: "Updated claim beta.",
+            applyAsProposals: false,
+          },
+        );
+        expect(sweepDry.json?.applied).toBe(false);
+        expect(asArray(sweepDry.json?.createdProposals)).toHaveLength(0);
+
+        const missingContentPath = await api.go(
+          "GET",
+          kb(tempKbId, "/pages/content"),
+          400,
+        );
+        const missingContentErr = asRecord(missingContentPath.json?.error);
+        expect(missingContentErr.code).toBe("bad_request");
+        expect(missingContentErr.message).toBe(
+          "Query parameter 'path' is required.",
+        );
+
+        const missingDeletePath = await api.go(
+          "DELETE",
+          kb(tempKbId, "/pages/content"),
+          400,
+        );
+        const missingDeleteErr = asRecord(missingDeletePath.json?.error);
+        expect(missingDeleteErr.code).toBe("bad_request");
+        expect(missingDeleteErr.message).toBe(
+          "Query parameter 'path' is required.",
+        );
+
+        const missingDiffFrom = await api.go(
+          "GET",
+          `${kb(tempKbId, "/pages/diff")}?path=${encodeURIComponent(pagePath)}`,
+          400,
+        );
+        const missingDiffErr = asRecord(missingDiffFrom.json?.error);
+        expect(missingDiffErr.code).toBe("bad_request");
+        expect(missingDiffErr.message).toBe(
+          "Query parameters 'path' and 'from' are required.",
+        );
+
+        const claimsFallback = await api.get(
+          `${kb(tempKbId, "/claims")}?view=other`,
+          200,
+        );
+        expect(Array.isArray(claimsFallback.pages)).toBe(true);
+        expect(Array.isArray(claimsFallback.issues)).toBe(true);
+
+        const createdReq = asRecord(
+          (
+            await api.post(
+              kb(tempKbId, "/requests"),
+              { question: "Wave O3 scope fallback check?" },
+              201,
+            )
+          ).request,
+        );
+        const reqFallback = await api.get(
+          `${kb(tempKbId, `/requests/${String(createdReq.id)}`)}?scope=other`,
+          200,
+        );
+        expect(asRecord(reqFallback.request).id).toBe(createdReq.id);
+
+        const badReqCursor = await api.go(
+          "GET",
+          `${kb(tempKbId, "/requests")}?cursor=bad&status=invalid`,
+          400,
+        );
+        expect(asRecord(badReqCursor.json?.error).code).toBe("bad_request");
+        expect(asRecord(badReqCursor.json?.error).message).toBe(
+          "Invalid pagination cursor.",
+        );
+
+        const badReqStatus = await api.go(
+          "GET",
+          `${kb(tempKbId, "/requests")}?status=invalid`,
+          400,
+        );
+        const badReqStatusErr = asRecord(badReqStatus.json?.error);
+        expect(badReqStatusErr.code).toBe("validation_error");
+        const badReqStatusIssues = recs(
+          asRecord(badReqStatusErr.details).issues,
+        );
+        expect(badReqStatusIssues[0]?.path).toBe("");
+        expect(badReqStatusIssues[0]?.code).toBe("invalid_value");
+      } finally {
+        if (tempKbId) {
+          await api.del(kb(tempKbId), 200);
+        }
+        await api.del(`${WS}/api-keys/${viewerKeyInfo.id}`, 200);
+      }
+    });
   },
 );

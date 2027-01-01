@@ -22,13 +22,18 @@ import {
   ResponseHeadersPlugin,
 } from "@orpc/server/plugins";
 import type { StandardHandlerInterceptor } from "@orpc/server/standard";
-import type { Hono } from "hono";
+import type { Hono, MiddlewareHandler } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import type { Ctx } from "../routes/helpers.js";
 import type { AppVariables } from "../services/auth.js";
 import { badRequest } from "../services/errors.js";
 import type { OrpcHttpContext } from "./context.js";
-import { encodeOrpcErrorResponseBody, toOrpcHttpError } from "./errors.js";
+import {
+  encodeOrpcErrorResponseBody,
+  normalizeOrpcFailure,
+  toOrpcHttpError,
+} from "./errors.js";
 
 const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
 const INVALID_JSON_MESSAGE = "Request body must be valid JSON.";
@@ -72,6 +77,11 @@ export interface MountOrpcRouterOptions<
   prefix?: `/${string}`;
   handler?: OpenAPIHandler<T>;
   handlerOptions?: CreateOrpcHttpHandlerOptions<T>;
+  routeMiddleware?: ReadonlyMap<
+    string,
+    MiddlewareHandler<{ Variables: AppVariables }>
+  >;
+  preDecodeGuards?: ReadonlyMap<string, (context: T) => void>;
 }
 
 function joinHttpPath(prefix: string | undefined, routePath: string): string {
@@ -343,15 +353,37 @@ export function mountOrpcRouterOnHono<
 
   return procedures.map((entry) => {
     const honoPath = toHonoPath(entry.fullPath, options?.prefix);
+    const routeKey = `${entry.method} ${entry.fullPath}`;
+    const middleware = options?.routeMiddleware?.get(routeKey);
+    const guards = options?.preDecodeGuards;
     const routeHandler = async (c: Ctx) => {
-      const result = await handler.handle(c.req.raw, {
-        context: makeContext(c),
-      });
+      const context = makeContext(c);
+      if (guards) {
+        const rawMethod = c.req.method.toUpperCase();
+        const guardMethod = rawMethod === "HEAD" ? "GET" : rawMethod;
+        const guard = guards.get(`${guardMethod} ${entry.fullPath}`);
+        if (guard) {
+          try {
+            guard(context);
+          } catch (error) {
+            const failure = await normalizeOrpcFailure(error, context);
+            return c.json(
+              failure.envelope,
+              failure.status as ContentfulStatusCode,
+            );
+          }
+        }
+      }
+      const result = await handler.handle(c.req.raw, { context });
       if (!result.matched) return c.notFound();
       return c.newResponse(result.response.body, result.response);
     };
     ORPC_MOUNT_HANDLERS.add(routeHandler);
-    hono.on(entry.method, honoPath, routeHandler);
+    if (middleware) {
+      hono.on(entry.method, honoPath, middleware, routeHandler);
+    } else {
+      hono.on(entry.method, honoPath, routeHandler);
+    }
     return { ...entry, honoPath };
   });
 }

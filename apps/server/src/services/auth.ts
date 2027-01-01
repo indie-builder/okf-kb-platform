@@ -722,9 +722,25 @@ export function assertWorkspaceAccess(
     throw wsScopeErr(auth.workspaceId, wsId);
   assertRole(auth, min);
 }
-export const createAuthMiddleware =
-  (svc: AuthService): MiddlewareHandler<{ Variables: AppVariables }> =>
-  async (c, next) => {
+const MIDDLEWARE_KIND_SYMBOL = Symbol.for("okf.middleware.kind");
+type MiddlewareKind =
+  | "bodySize"
+  | "timeout"
+  | "rateLimit"
+  | "auth"
+  | "authRateLimit"
+  | "idempotency";
+
+export function tagMiddleware<
+  T extends MiddlewareHandler<{ Variables: AppVariables }>,
+>(mw: T, kind: MiddlewareKind): T {
+  return Object.assign(mw, { [MIDDLEWARE_KIND_SYMBOL]: kind });
+}
+
+export const createAuthMiddleware = (
+  svc: AuthService,
+): MiddlewareHandler<{ Variables: AppVariables }> =>
+  tagMiddleware(async (c, next) => {
     const {
       principal: p,
       refreshedCookieToken: tok,
@@ -744,10 +760,11 @@ export const createAuthMiddleware =
       actorRole: auth.role,
     });
     await next();
-  };
-export const createAuthRateLimitMiddleware =
-  (svc: AuthService): MiddlewareHandler<{ Variables: AppVariables }> =>
-  async (c, next) => {
+  }, "auth");
+export const createAuthRateLimitMiddleware = (
+  svc: AuthService,
+): MiddlewareHandler<{ Variables: AppVariables }> =>
+  tagMiddleware(async (c, next) => {
     const { allowed, retryAfterSec: wait } = await svc.checkAuthIpRateLimit(
       c.req.raw,
     );
@@ -758,4 +775,4 @@ export const createAuthRateLimitMiddleware =
       );
     }
     await next();
-  };
+  }, "authRateLimit");

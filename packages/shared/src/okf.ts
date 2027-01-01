@@ -154,7 +154,7 @@ export const ReadScenarioEvidenceSchema = o(
 );
 export type ReadScenarioEvidence = I<typeof ReadScenarioEvidenceSchema>;
 export const ScenarioEvidenceResultSchema = o(
-  "text:s startLine:pi endLine:pi totalLines:nni",
+  "text:s startLine:nni endLine:nni totalLines:nni",
   { evidence: EvidenceSchema, untrusted: lit(true) },
 );
 export type ScenarioEvidenceResult = I<typeof ScenarioEvidenceResultSchema>;

@@ -1,6 +1,10 @@
 import type { RedisClient } from "bun";
 import type { MiddlewareHandler } from "hono";
-import { type AppVariables, SESSION_COOKIE_NAME } from "../services/auth.js";
+import {
+  type AppVariables,
+  SESSION_COOKIE_NAME,
+  tagMiddleware,
+} from "../services/auth.js";
 
 const WINDOW_MS = 60_000;
 const RATE_LIMIT_LUA =
@@ -70,7 +74,7 @@ export function createRateLimitMiddleware(
     }
   };
 
-  return async (c, next) => {
+  return tagMiddleware(async (c, next) => {
     if (options.limitRpm <= 0 || c.req.method === "OPTIONS") return next();
     const now = Date.now();
     const key = deriveRateLimitKey(c.req.raw, options.trustProxy);
@@ -101,7 +105,7 @@ export function createRateLimitMiddleware(
       );
     }
     return next();
-  };
+  }, "rateLimit");
 }
 
 function deriveRateLimitKey(request: Request, trustProxy: boolean): string {

@@ -46,20 +46,38 @@ const EXPECTED_MULTI_HANDLER_COUNTS = new Map<string, number>([
   ["POST /api/v1/auth/login", 2],
   ["POST /api/v1/auth/register", 2],
   ["POST /api/v1/auth/invitations/{token}/accept", 2],
-  ["GET /api/v1/auth/me", 2],
-  ["POST /api/v1/auth/logout", 2],
-  ["POST /api/v1/auth/logout-all", 2],
-  ["GET /api/v1/auth/sessions", 2],
-  ["DELETE /api/v1/auth/sessions/{sessionId}", 2],
-  ["PATCH /api/v1/users/me", 2],
-  ["POST /api/v1/users/me/password", 2],
-  ["GET /api/v1/admin/users", 2],
-  ["PATCH /api/v1/admin/users/{userId}", 2],
 ]);
 const EXPECTED_WILDCARD_MIDDLEWARE_COUNTS = new Map<string, number>([
   ["/*", 3],
   ["/api/v1/*", 5],
 ]);
+const EXPECTED_PUBLIC_ORPC_ROUTES = new Set([
+  "GET /api/v1/auth/status",
+  "POST /api/v1/auth/setup",
+  "POST /api/v1/auth/login",
+  "POST /api/v1/auth/register",
+  "GET /api/v1/auth/invitations/{token}",
+  "POST /api/v1/auth/invitations/{token}/accept",
+]);
+const EXPECTED_PUBLIC_V1_ROUTES = new Set([
+  ...EXPECTED_PUBLIC_ORPC_ROUTES,
+  "POST /api/v1/webhooks/sync/{connId}",
+]);
+const EXPECTED_PUBLIC_AUTH_RATE_LIMITED_ROUTES = new Set([
+  "POST /api/v1/auth/setup",
+  "POST /api/v1/auth/login",
+  "POST /api/v1/auth/register",
+  "POST /api/v1/auth/invitations/{token}/accept",
+]);
+const EXPECTED_V1_WILDCARD_MIDDLEWARE_CHAIN = [
+  "bodySize",
+  "timeout",
+  "rateLimit",
+  "auth",
+  "idempotency",
+] as const;
+const MIDDLEWARE_KIND_SYMBOL = Symbol.for("okf.middleware.kind");
+const HIDDEN_ROUTER_CONTRACT_SYMBOL = Symbol.for("ORPC_HIDDEN_ROUTER_CONTRACT");
 const STANDARD_ERROR_REF = "#/components/schemas/StandardErrorEnvelope";
 const MCP_JSONRPC_ERROR_REF = "#/components/schemas/McpJsonRpcErrorResponse";
 const SCHEMA_REF_PREFIX = "#/components/schemas/";
@@ -232,10 +250,10 @@ const REQUIRED_OPERATION_RULES: Readonly<
 };
 const WORKSPACE_DIST_RE = /[\\/]packages[\\/][^\\/]+[\\/]dist[\\/]/u;
 const EXPECTED_ORPC_COUNT = 144;
-const EXPECTED_LIVE_ORPC_COUNT = 74;
-const EXPECTED_AUTH_HONO_COUNT = 15;
-const EXPECTED_KBS_HONO_COUNT = 55;
-const EXPECTED_REMAINING_HONO_V1_COUNT = 78;
+const EXPECTED_PUBLIC_ORPC_COUNT = 6;
+const EXPECTED_PROTECTED_ORPC_COUNT = 138;
+const EXPECTED_PUBLIC_V1_COUNT = 7;
+const EXPECTED_PROTECTED_V1_COUNT = 145;
 const EXPECTED_CACHED_COUNT = 3;
 const EXPECTED_CLIENT_COUNT = 147;
 const EXPECTED_NATIVE_VERSIONED_COUNT = 8;
@@ -604,6 +622,26 @@ function joinHttpPath(prefix: string | undefined, routePath: string): string {
   return `/${raw.replace(/^\/+/u, "").replace(/\/+/gu, "/")}`;
 }
 
+function getMiddlewareKind(handler: unknown): string | undefined {
+  if (typeof handler !== "function") return undefined;
+  const kind = (handler as { [MIDDLEWARE_KIND_SYMBOL]?: unknown })[
+    MIDDLEWARE_KIND_SYMBOL
+  ];
+  return typeof kind === "string" ? kind : undefined;
+}
+
+function getHiddenRouterContract(router: unknown): unknown {
+  if (
+    (typeof router !== "object" || router === null) &&
+    typeof router !== "function"
+  ) {
+    return undefined;
+  }
+  return (router as Record<PropertyKey, unknown>)[
+    HIDDEN_ROUTER_CONTRACT_SYMBOL
+  ];
+}
+
 export function validateLiveRoutes(
   routes: readonly LiveRouteLike[],
   modeLabel: string,
@@ -611,6 +649,8 @@ export function validateLiveRoutes(
     isOrpcMountHandler?: (handler: unknown) => boolean;
     expectedOrpcOps?: ReadonlySet<string>;
     expectedHonoV1Ops?: ReadonlySet<string>;
+    expectedPublicV1Ops?: ReadonlySet<string>;
+    expectedProtectedV1Ops?: ReadonlySet<string>;
   },
 ): {
   liveSet: Set<string>;
@@ -621,6 +661,7 @@ export function validateLiveRoutes(
   const isOrpcMountHandler = opts?.isOrpcMountHandler;
   const errors: string[] = [];
   const wildcardCounts = new Map<string, number>();
+  const v1Wildcards: Array<{ index: number; kind: string | undefined }> = [];
   const groupedLive = new Map<
     string,
     {
@@ -630,14 +671,22 @@ export function validateLiveRoutes(
       terminals: number;
       orpcTerminals: number;
       honoTerminals: number;
+      handlers: Array<{
+        index: number;
+        kind: string | undefined;
+        isOrpc: boolean;
+        isTerminal: boolean;
+      }>;
     }
   >();
-  for (const route of routes) {
+  for (let routeIndex = 0; routeIndex < routes.length; routeIndex += 1) {
+    const route = routes[routeIndex]!;
     const method = route.method.toUpperCase();
     const isOrpc = isOrpcMountHandler
       ? isOrpcMountHandler(route.handler)
       : false;
     const isTerminal = route.handler.length < 2;
+    const kind = getMiddlewareKind(route.handler);
     if (route.path.includes("*")) {
       if (method !== "ALL") {
         errors.push(
@@ -652,6 +701,9 @@ export function validateLiveRoutes(
           route.path,
           (wildcardCounts.get(route.path) ?? 0) + 1,
         );
+        if (route.path === "/api/v1/*") {
+          v1Wildcards.push({ index: routeIndex, kind });
+        }
       }
       if (isTerminal) {
         errors.push(
@@ -679,8 +731,10 @@ export function validateLiveRoutes(
       terminals: 0,
       orpcTerminals: 0,
       honoTerminals: 0,
+      handlers: [],
     };
     cur.registrations += 1;
+    cur.handlers.push({ index: routeIndex, kind, isOrpc, isTerminal });
     if (isTerminal) {
       cur.terminals += 1;
       if (isOrpc) cur.orpcTerminals += 1;
@@ -701,10 +755,57 @@ export function validateLiveRoutes(
     }
   }
 
+  const actualV1Chain = v1Wildcards.map((w) => w.kind ?? "<untagged>");
+  if (
+    actualV1Chain.length !== EXPECTED_V1_WILDCARD_MIDDLEWARE_CHAIN.length ||
+    EXPECTED_V1_WILDCARD_MIDDLEWARE_CHAIN.some(
+      (expectedKind, idx) => actualV1Chain[idx] !== expectedKind,
+    )
+  ) {
+    errors.push(
+      `${modeLabel}: /api/v1/* wildcard middleware chain is [${actualV1Chain.join(", ")}], expected [${EXPECTED_V1_WILDCARD_MIDDLEWARE_CHAIN.join(", ")}]`,
+    );
+  }
+
   for (const key of EXPECTED_MULTI_HANDLER_COUNTS.keys()) {
     if (!groupedLive.has(key)) {
       errors.push(
         `${modeLabel}: expected multi-handler live route ${key} not found`,
+      );
+    }
+  }
+
+  for (const key of EXPECTED_PUBLIC_AUTH_RATE_LIMITED_ROUTES) {
+    const info = groupedLive.get(key);
+    if (!info) {
+      errors.push(
+        `${modeLabel}: expected rate-limited public auth route ${key} missing from live routes`,
+      );
+      continue;
+    }
+    const [first, second] = info.handlers;
+    if (
+      info.handlers.length !== 2 ||
+      !first ||
+      !second ||
+      first.kind !== "authRateLimit" ||
+      first.isTerminal ||
+      !second.isOrpc ||
+      !second.isTerminal
+    ) {
+      const actualSeq = info.handlers
+        .map((h) =>
+          h.isOrpc
+            ? "orpcMountTerminal"
+            : h.kind
+              ? h.kind
+              : h.isTerminal
+                ? "<terminal>"
+                : "<untagged-mw>",
+        )
+        .join(", ");
+      errors.push(
+        `${modeLabel}: rate-limited public auth route ${key} has handler sequence [${actualSeq}], expected [authRateLimit, orpcMountTerminal]`,
       );
     }
   }
@@ -803,10 +904,129 @@ export function validateLiveRoutes(
         liveHonoV1Ops,
         expectedHonoV1Set,
         "live-hono-v1",
-        "expected-hono-v1(15-auth+55-kb+8-native)",
+        "expected-native-v1",
         modeLabel,
       ),
     );
+  }
+
+  if (opts?.expectedPublicV1Ops || opts?.expectedProtectedV1Ops) {
+    const authMatches = v1Wildcards.filter((w) => w.kind === "auth");
+    const idempotencyMatches = v1Wildcards.filter(
+      (w) => w.kind === "idempotency",
+    );
+    if (authMatches.length !== 1) {
+      errors.push(
+        `${modeLabel}: expected exactly 1 tagged auth middleware on ALL /api/v1/*, found ${authMatches.length}`,
+      );
+    }
+    if (idempotencyMatches.length !== 1) {
+      errors.push(
+        `${modeLabel}: expected exactly 1 tagged idempotency middleware on ALL /api/v1/*, found ${idempotencyMatches.length}`,
+      );
+    }
+    const authIndex = authMatches[0]?.index;
+    const idempotencyIndex = idempotencyMatches[0]?.index;
+    if (authIndex !== undefined && idempotencyIndex !== undefined) {
+      if (idempotencyIndex <= authIndex) {
+        errors.push(
+          `${modeLabel}: idempotency middleware (index ${idempotencyIndex}) must run after auth middleware (index ${authIndex})`,
+        );
+      }
+      const preAuthEnd = v1Wildcards
+        .filter((w) => w.index < authIndex)
+        .at(-1)?.index;
+
+      const publicSet = opts.expectedPublicV1Ops
+        ? new Set(opts.expectedPublicV1Ops)
+        : new Set<string>();
+      const protectedSet = opts.expectedProtectedV1Ops
+        ? new Set(opts.expectedProtectedV1Ops)
+        : new Set<string>();
+
+      const boundaryOverlap = [...publicSet]
+        .filter((key) => protectedSet.has(key))
+        .sort();
+      if (boundaryOverlap.length > 0) {
+        errors.push(
+          `${modeLabel}: overlap between public and protected v1 routes (${boundaryOverlap.length}): ${boundaryOverlap.join(", ")}`,
+        );
+      }
+
+      const livePublicV1BeforeAuth = new Set<string>();
+      const liveProtectedV1AfterAuth = new Set<string>();
+
+      for (const [key, info] of groupedLive.entries()) {
+        if (!key.includes(" /api/v1/")) continue;
+        const indices = info.handlers.map((h) => h.index);
+        const allBeforeAuth = indices.every(
+          (idx) =>
+            idx < authIndex && (preAuthEnd === undefined || idx > preAuthEnd),
+        );
+        const allAfterAuthAndIdempotency = indices.every(
+          (idx) => idx > authIndex && idx > idempotencyIndex,
+        );
+        if (allBeforeAuth) {
+          livePublicV1BeforeAuth.add(key);
+        } else if (allAfterAuthAndIdempotency) {
+          liveProtectedV1AfterAuth.add(key);
+        } else {
+          errors.push(
+            `${modeLabel}: live v1 route ${key} registered at invalid middleware boundary indices [${indices.join(", ")}] (preAuthEnd=${String(preAuthEnd)}, auth=${authIndex}, idempotency=${idempotencyIndex})`,
+          );
+        }
+      }
+
+      if (opts.expectedPublicV1Ops) {
+        if (livePublicV1BeforeAuth.size !== publicSet.size) {
+          errors.push(
+            `${modeLabel}: expected ${publicSet.size} live public v1 routes before auth, found ${livePublicV1BeforeAuth.size}`,
+          );
+        }
+        errors.push(
+          ...diffSets(
+            livePublicV1BeforeAuth,
+            publicSet,
+            "live-public-v1-before-auth",
+            "expected-public-v1",
+            modeLabel,
+          ),
+        );
+      }
+
+      if (opts.expectedProtectedV1Ops) {
+        if (liveProtectedV1AfterAuth.size !== protectedSet.size) {
+          errors.push(
+            `${modeLabel}: expected ${protectedSet.size} live protected v1 routes after auth+idempotency, found ${liveProtectedV1AfterAuth.size}`,
+          );
+        }
+        errors.push(
+          ...diffSets(
+            liveProtectedV1AfterAuth,
+            protectedSet,
+            "live-protected-v1-after-auth",
+            "expected-protected-v1",
+            modeLabel,
+          ),
+        );
+      }
+
+      if (opts.expectedPublicV1Ops && opts.expectedProtectedV1Ops) {
+        const liveV1Keys = new Set(
+          [...liveSet].filter((key) => key.includes(" /api/v1/")),
+        );
+        const accountedV1 = new Set([...publicSet, ...protectedSet]);
+        errors.push(
+          ...diffSets(
+            liveV1Keys,
+            accountedV1,
+            "live-v1",
+            "public+protected-v1",
+            modeLabel,
+          ),
+        );
+      }
+    }
   }
 
   return { liveSet, liveOrpcOps, liveHonoOps, errors };
@@ -823,11 +1043,12 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
   contract: TContract;
   router: TRouter;
   expectedCount: number;
+  label?: string;
   enumerateImplementedProceduresAsync: (
     router: TRouter,
   ) => Promise<readonly ImplementedProcedureLike[]>;
   walkProcedureContractsSync: (
-    target: TContract | TRouter,
+    target: unknown,
     cb: (proc: unknown, path: readonly string[]) => void,
   ) => readonly { path: readonly string[] }[] | void;
   resolveContractedProcedure: (
@@ -841,11 +1062,14 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
     contract,
     router,
     expectedCount,
+    label = "orpc",
     enumerateImplementedProceduresAsync,
     walkProcedureContractsSync,
     resolveContractedProcedure,
     getOpenAPIMeta,
   } = opts;
+  const contractLabel = `${label}Contract`;
+  const routerLabel = `${label}Router`;
   const errors: string[] = [];
 
   const implemented = await enumerateImplementedProceduresAsync(router);
@@ -856,27 +1080,29 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
     const segName = entry.path.join(".");
     const key = `${entry.method.toUpperCase()} ${entry.fullPath}`;
     if (implementedByPath.has(segName)) {
-      errors.push(`concrete oRPC duplicate procedure path "${segName}"`);
+      errors.push(`${routerLabel} duplicate procedure path "${segName}"`);
     }
     implementedByPath.set(segName, key);
     if (concreteKeys.has(key)) {
-      errors.push(`concrete oRPC duplicate route key "${key}" at "${segName}"`);
+      errors.push(
+        `${routerLabel} duplicate route key "${key}" at "${segName}"`,
+      );
     }
     concreteKeys.add(key);
   }
 
   if (implemented.length !== expectedCount) {
     errors.push(
-      `expected ${expectedCount} concrete oRPC procedures from enumerateImplementedProceduresAsync, found ${implemented.length}`,
+      `expected ${expectedCount} ${routerLabel} concrete procedures from enumerateImplementedProceduresAsync, found ${implemented.length}`,
     );
   }
   if (concreteKeys.size !== expectedCount) {
     errors.push(
-      `expected ${expectedCount} unique concrete oRPC route keys, found ${concreteKeys.size}`,
+      `expected ${expectedCount} unique ${routerLabel} concrete route keys, found ${concreteKeys.size}`,
     );
   }
 
-  const collectWalked = (target: TContract | TRouter, label: string) => {
+  const collectWalked = (target: unknown, targetLabel: string) => {
     const entries: Array<{
       proc: unknown;
       segs: readonly string[];
@@ -890,41 +1116,61 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
       const segName = segs.join(".");
       if (!meta?.path || !meta.method) {
         errors.push(
-          `${label} procedure "${segName}" missing OpenAPI method/path`,
+          `${targetLabel} procedure "${segName}" missing OpenAPI method/path`,
         );
         return;
       }
       const key = `${meta.method.toUpperCase()} ${joinHttpPath(meta.prefix, meta.path)}`;
       if (byPath.has(segName)) {
-        errors.push(`${label} duplicate procedure "${segName}"`);
+        errors.push(`${targetLabel} duplicate procedure "${segName}"`);
       }
       byPath.set(segName, key);
       if (keys.has(key)) {
-        errors.push(`${label} duplicate route key "${key}" at "${segName}"`);
+        errors.push(
+          `${targetLabel} duplicate route key "${key}" at "${segName}"`,
+        );
       }
       keys.add(key);
       entries.push({ proc, segs: [...segs], segName, key });
     });
     if (lazyResults && lazyResults.length > 0) {
       errors.push(
-        `${label} contains unexpected lazy contract entries: ${lazyResults.map((item) => item.path.join(".")).join(", ")}`,
+        `${targetLabel} contains unexpected lazy contract entries: ${lazyResults.map((item) => item.path.join(".")).join(", ")}`,
       );
     }
     if (entries.length !== expectedCount) {
       errors.push(
-        `expected ${expectedCount} ${label} procedures, found ${entries.length}`,
+        `expected ${expectedCount} ${targetLabel} procedures, found ${entries.length}`,
       );
     }
     if (keys.size !== expectedCount) {
       errors.push(
-        `expected ${expectedCount} unique ${label} route keys, found ${keys.size}`,
+        `expected ${expectedCount} unique ${targetLabel} route keys, found ${keys.size}`,
       );
     }
     return { entries, byPath, keys };
   };
 
-  const declared = collectWalked(contract, "protectedOrpcContract");
-  const routerContract = collectWalked(router, "protectedOrpcRouter.contract");
+  const declared = collectWalked(contract, contractLabel);
+  const hiddenContract = getHiddenRouterContract(router);
+  const routerContract =
+    hiddenContract === undefined
+      ? (() => {
+          errors.push(
+            `${routerLabel} is missing hidden router contract (${String(HIDDEN_ROUTER_CONTRACT_SYMBOL)})`,
+          );
+          return {
+            entries: [] as Array<{
+              proc: unknown;
+              segs: readonly string[];
+              segName: string;
+              key: string;
+            }>,
+            byPath: new Map<string, string>(),
+            keys: new Set<string>(),
+          };
+        })()
+      : collectWalked(hiddenContract, `${routerLabel}.contract`);
 
   const verifyResolution = async (
     entries: readonly {
@@ -933,7 +1179,7 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
       segName: string;
       key: string;
     }[],
-    label: string,
+    sourceLabel: string,
   ) => {
     for (const item of entries) {
       const resolved = await resolveContractedProcedure(
@@ -950,7 +1196,7 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
             ? resolved.error.message
             : String(resolved.error);
         errors.push(
-          `concrete oRPC resolution failed for ${label} "${item.segName}" (${item.key}): ${detail}`,
+          `concrete oRPC resolution failed for ${sourceLabel} "${item.segName}" (${item.key}): ${detail}`,
         );
         continue;
       }
@@ -958,13 +1204,13 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
       const resolvedMeta = getOpenAPIMeta(resolved.value);
       if (!resolvedMeta?.path || !resolvedMeta.method) {
         errors.push(
-          `resolved concrete oRPC procedure "${item.segName}" missing OpenAPI method/path`,
+          `resolved ${routerLabel} procedure "${item.segName}" missing OpenAPI method/path`,
         );
       } else {
         const resolvedKey = `${resolvedMeta.method.toUpperCase()} ${joinHttpPath(resolvedMeta.prefix, resolvedMeta.path)}`;
         if (resolvedKey !== item.key) {
           errors.push(
-            `concrete oRPC route mismatch for "${item.segName}": ${label} ${item.key} != resolved ${resolvedKey}`,
+            `${routerLabel} route mismatch for "${item.segName}": ${sourceLabel} ${item.key} != resolved ${resolvedKey}`,
           );
         }
       }
@@ -972,31 +1218,28 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
       const implementedKey = implementedByPath.get(item.segName);
       if (implementedKey === undefined) {
         errors.push(
-          `${label} procedure "${item.segName}" (${item.key}) missing from enumerateImplementedProceduresAsync`,
+          `${sourceLabel} procedure "${item.segName}" (${item.key}) missing from enumerateImplementedProceduresAsync`,
         );
       } else if (implementedKey !== item.key) {
         errors.push(
-          `concrete oRPC enumerated route mismatch for "${item.segName}": ${label} ${item.key} != enumerated ${implementedKey}`,
+          `${routerLabel} enumerated route mismatch for "${item.segName}": ${sourceLabel} ${item.key} != enumerated ${implementedKey}`,
         );
       }
     }
   };
 
-  await verifyResolution(declared.entries, "protectedOrpcContract");
-  await verifyResolution(
-    routerContract.entries,
-    "protectedOrpcRouter.contract",
-  );
+  await verifyResolution(declared.entries, contractLabel);
+  await verifyResolution(routerContract.entries, `${routerLabel}.contract`);
 
   for (const [segName, key] of declared.byPath.entries()) {
     const routerKey = routerContract.byPath.get(segName);
     if (routerKey === undefined) {
       errors.push(
-        `protectedOrpcContract procedure "${segName}" (${key}) missing from protectedOrpcRouter attached contract`,
+        `${contractLabel} procedure "${segName}" (${key}) missing from ${routerLabel} attached contract`,
       );
     } else if (routerKey !== key) {
       errors.push(
-        `protectedOrpcRouter attached contract mismatch for "${segName}": contract ${key} != router ${routerKey}`,
+        `${routerLabel} attached contract mismatch for "${segName}": contract ${key} != router ${routerKey}`,
       );
     }
   }
@@ -1005,44 +1248,44 @@ export async function verifyConcreteOrpcRouter<TRouter, TContract>(opts: {
     ...diffSets(
       new Set(implementedByPath.keys()),
       new Set(declared.byPath.keys()),
-      "enumerated-orpc-router",
-      "protectedOrpcContract",
-      "concrete-orpc-paths",
+      `enumerated-${routerLabel}`,
+      contractLabel,
+      `${label}-concrete-paths`,
     ),
     ...diffSets(
       concreteKeys,
       declared.keys,
-      "enumerated-orpc-router",
-      "protectedOrpcContract",
-      "concrete-orpc-routes",
+      `enumerated-${routerLabel}`,
+      contractLabel,
+      `${label}-concrete-routes`,
     ),
     ...diffSets(
       new Set(routerContract.byPath.keys()),
       new Set(declared.byPath.keys()),
-      "router-attached-contract",
-      "protectedOrpcContract",
-      "router-contract-paths",
+      `${routerLabel}-attached-contract`,
+      contractLabel,
+      `${label}-router-contract-paths`,
     ),
     ...diffSets(
       routerContract.keys,
       declared.keys,
-      "router-attached-contract",
-      "protectedOrpcContract",
-      "router-contract-routes",
+      `${routerLabel}-attached-contract`,
+      contractLabel,
+      `${label}-router-contract-routes`,
     ),
     ...diffSets(
       new Set(routerContract.byPath.keys()),
       new Set(implementedByPath.keys()),
-      "router-attached-contract",
-      "enumerated-orpc-router",
-      "router-contract-vs-implemented-paths",
+      `${routerLabel}-attached-contract`,
+      `enumerated-${routerLabel}`,
+      `${label}-router-contract-vs-implemented-paths`,
     ),
     ...diffSets(
       routerContract.keys,
       concreteKeys,
-      "router-attached-contract",
-      "enumerated-orpc-router",
-      "router-contract-vs-implemented-routes",
+      `${routerLabel}-attached-contract`,
+      `enumerated-${routerLabel}`,
+      `${label}-router-contract-vs-implemented-routes`,
     ),
   );
 
@@ -2037,67 +2280,146 @@ async function checkOpenApiRouteParity() {
     );
   }
 
-  const concreteOrpcCheck = await verifyConcreteOrpcRouter({
-    contract: contractRouterMod.protectedOrpcContract,
-    router: contractRouterMod.protectedOrpcRouter,
-    expectedCount: EXPECTED_LIVE_ORPC_COUNT,
-    enumerateImplementedProceduresAsync:
-      orpcHandlerMod.enumerateImplementedProceduresAsync,
-    walkProcedureContractsSync: serverPkg.walkProcedureContractsSync,
-    resolveContractedProcedure: serverPkg.resolveContractedProcedure,
-    getOpenAPIMeta: openapiPkg.getOpenAPIMeta,
-  });
-  errors.push(...concreteOrpcCheck.errors);
+  const [publicOrpcCheck, protectedOrpcCheck] = await Promise.all([
+    verifyConcreteOrpcRouter({
+      contract: contractRouterMod.publicOrpcContract,
+      router: contractRouterMod.publicOrpcRouter,
+      expectedCount: EXPECTED_PUBLIC_ORPC_COUNT,
+      label: "publicOrpc",
+      enumerateImplementedProceduresAsync:
+        orpcHandlerMod.enumerateImplementedProceduresAsync,
+      walkProcedureContractsSync: serverPkg.walkProcedureContractsSync,
+      resolveContractedProcedure: serverPkg.resolveContractedProcedure,
+      getOpenAPIMeta: openapiPkg.getOpenAPIMeta,
+    }),
+    verifyConcreteOrpcRouter({
+      contract: contractRouterMod.protectedOrpcContract,
+      router: contractRouterMod.protectedOrpcRouter,
+      expectedCount: EXPECTED_PROTECTED_ORPC_COUNT,
+      label: "protectedOrpc",
+      enumerateImplementedProceduresAsync:
+        orpcHandlerMod.enumerateImplementedProceduresAsync,
+      walkProcedureContractsSync: serverPkg.walkProcedureContractsSync,
+      resolveContractedProcedure: serverPkg.resolveContractedProcedure,
+      getOpenAPIMeta: openapiPkg.getOpenAPIMeta,
+    }),
+  ]);
+  errors.push(...publicOrpcCheck.errors, ...protectedOrpcCheck.errors);
 
-  const authEntries = walkContract(contractMod.authContract, "authContract");
-  const kbsEntries = walkContract(contractMod.kbsContract, "kbsContract");
-  if (authEntries.length !== EXPECTED_AUTH_HONO_COUNT) {
-    errors.push(
-      `expected ${EXPECTED_AUTH_HONO_COUNT} authContract procedures, found ${authEntries.length}`,
-    );
-  }
-  if (kbsEntries.length !== EXPECTED_KBS_HONO_COUNT) {
-    errors.push(
-      `expected ${EXPECTED_KBS_HONO_COUNT} kbsContract procedures, found ${kbsEntries.length}`,
-    );
-  }
-
-  const expectedHonoV1Keys = [
-    ...authEntries.map((e) => e.key),
-    ...kbsEntries.map((e) => e.key),
-    ...contractMod.NATIVE_VERSIONED_OPERATIONS.map(
-      (op) => `${op.method} ${op.path}`,
+  errors.push(
+    ...diffSets(
+      publicOrpcCheck.concreteKeys,
+      EXPECTED_PUBLIC_ORPC_ROUTES,
+      "publicOrpcRouter",
+      "EXPECTED_PUBLIC_ORPC_ROUTES",
+      "public-orpc-routes",
     ),
-  ];
+  );
+
+  const publicProtectedOverlap = [...publicOrpcCheck.concreteKeys]
+    .filter((key) => protectedOrpcCheck.concreteKeys.has(key))
+    .sort();
+  if (publicProtectedOverlap.length > 0) {
+    errors.push(
+      `overlap between publicOrpcRouter and protectedOrpcRouter (${publicProtectedOverlap.length}): ${publicProtectedOverlap.join(", ")}`,
+    );
+  }
+
+  const allConcreteOrpcKeys = new Set([
+    ...publicOrpcCheck.concreteKeys,
+    ...protectedOrpcCheck.concreteKeys,
+  ]);
+  if (allConcreteOrpcKeys.size !== EXPECTED_ORPC_COUNT) {
+    errors.push(
+      `expected ${EXPECTED_ORPC_COUNT} combined concrete oRPC procedures (6 public + 138 protected), found ${allConcreteOrpcKeys.size}`,
+    );
+  }
+  errors.push(
+    ...diffSets(
+      allConcreteOrpcKeys,
+      new Set(orpcEntries.map((e) => e.key)),
+      "public+protected-orpc-routers",
+      "orpcContract",
+      "full-orpc-parity",
+    ),
+  );
+
   const expectedHonoV1Set = new Set<string>();
-  for (const key of expectedHonoV1Keys) {
+  const publicNativeV1Ops = new Set<string>();
+  const protectedNativeV1Ops = new Set<string>();
+  for (const op of contractMod.NATIVE_VERSIONED_OPERATIONS) {
+    const key = `${op.method} ${op.path}`;
     if (expectedHonoV1Set.has(key)) {
-      errors.push(`duplicate expected remaining Hono v1 route ${key}`);
+      errors.push(`duplicate native v1 route ${key}`);
     }
     expectedHonoV1Set.add(key);
+    if (op.public || Boolean(op.security)) {
+      publicNativeV1Ops.add(key);
+    } else {
+      protectedNativeV1Ops.add(key);
+    }
   }
-  if (expectedHonoV1Set.size !== EXPECTED_REMAINING_HONO_V1_COUNT) {
+  if (expectedHonoV1Set.size !== EXPECTED_NATIVE_VERSIONED_COUNT) {
     errors.push(
-      `expected ${EXPECTED_REMAINING_HONO_V1_COUNT} remaining Hono v1 operations (15 auth + 55 KB + 8 native), found ${expectedHonoV1Set.size}`,
+      `expected ${EXPECTED_NATIVE_VERSIONED_COUNT} native v1 operations, found ${expectedHonoV1Set.size}`,
     );
   }
 
-  const orpcHonoOverlap = [...concreteOrpcCheck.concreteKeys]
+  const orpcHonoOverlap = [...allConcreteOrpcKeys]
     .filter((key) => expectedHonoV1Set.has(key))
     .sort();
   if (orpcHonoOverlap.length > 0) {
     errors.push(
-      `overlap between concrete oRPC and expected Hono v1 routes (${orpcHonoOverlap.length}): ${orpcHonoOverlap.join(", ")}`,
+      `overlap between concrete oRPC and native v1 routes (${orpcHonoOverlap.length}): ${orpcHonoOverlap.join(", ")}`,
     );
   }
 
   const partitionedV1Set = new Set([
-    ...concreteOrpcCheck.concreteKeys,
+    ...allConcreteOrpcKeys,
     ...expectedHonoV1Set,
   ]);
   if (partitionedV1Set.size !== EXPECTED_VERSIONED_TOTAL) {
     errors.push(
-      `expected ${EXPECTED_VERSIONED_TOTAL} partitioned v1 routes (74 orpc + 78 hono), found ${partitionedV1Set.size}`,
+      `expected ${EXPECTED_VERSIONED_TOTAL} partitioned v1 routes (144 orpc + 8 native), found ${partitionedV1Set.size}`,
+    );
+  }
+
+  const expectedPublicV1Ops = EXPECTED_PUBLIC_V1_ROUTES;
+  const expectedProtectedV1Ops = new Set(
+    [...partitionedV1Set].filter((key) => !expectedPublicV1Ops.has(key)),
+  );
+  const derivedPublicV1Ops = new Set([
+    ...publicOrpcCheck.concreteKeys,
+    ...publicNativeV1Ops,
+  ]);
+  const derivedProtectedV1Ops = new Set([
+    ...protectedOrpcCheck.concreteKeys,
+    ...protectedNativeV1Ops,
+  ]);
+  errors.push(
+    ...diffSets(
+      derivedPublicV1Ops,
+      expectedPublicV1Ops,
+      "derived-public-v1",
+      "EXPECTED_PUBLIC_V1_ROUTES",
+      "public-v1-partition",
+    ),
+    ...diffSets(
+      derivedProtectedV1Ops,
+      expectedProtectedV1Ops,
+      "derived-protected-v1",
+      "expected-protected-v1",
+      "protected-v1-partition",
+    ),
+  );
+  if (expectedPublicV1Ops.size !== EXPECTED_PUBLIC_V1_COUNT) {
+    errors.push(
+      `expected ${EXPECTED_PUBLIC_V1_COUNT} public v1 routes (6 public auth + 1 webhook), found ${expectedPublicV1Ops.size}`,
+    );
+  }
+  if (expectedProtectedV1Ops.size !== EXPECTED_PROTECTED_V1_COUNT) {
+    errors.push(
+      `expected ${EXPECTED_PROTECTED_V1_COUNT} protected v1 routes (138 protected oRPC + 7 protected native), found ${expectedProtectedV1Ops.size}`,
     );
   }
 
@@ -2120,7 +2442,7 @@ async function checkOpenApiRouteParity() {
 
   let schemaCount = 0;
   let liveOrpcCount = 0;
-  let liveHonoV1Count = 0;
+  let liveNativeV1Count = 0;
   let unversionedWithMetrics = 0;
   let unversionedWithoutMetrics = 0;
 
@@ -2149,29 +2471,32 @@ async function checkOpenApiRouteParity() {
       syncService: stubService(),
     };
     const app = appMod.assembleHttpApp(deps);
+
     const liveCheck = validateLiveRoutes(app.routes, modeLabel, {
       isOrpcMountHandler: orpcHandlerMod.isOrpcMountHandler,
-      expectedOrpcOps: concreteOrpcCheck.concreteKeys,
+      expectedOrpcOps: allConcreteOrpcKeys,
       expectedHonoV1Ops: expectedHonoV1Set,
+      expectedPublicV1Ops,
+      expectedProtectedV1Ops,
     });
     errors.push(...liveCheck.errors);
 
     const liveHonoV1Ops = new Set(
       [...liveCheck.liveHonoOps].filter((key) => key.includes(" /api/v1/")),
     );
-    if (liveCheck.liveOrpcOps.size !== EXPECTED_LIVE_ORPC_COUNT) {
+    if (liveCheck.liveOrpcOps.size !== EXPECTED_ORPC_COUNT) {
       errors.push(
-        `${modeLabel}: expected ${EXPECTED_LIVE_ORPC_COUNT} live oRPC routes on app, found ${liveCheck.liveOrpcOps.size}`,
+        `${modeLabel}: expected ${EXPECTED_ORPC_COUNT} live oRPC routes on app, found ${liveCheck.liveOrpcOps.size}`,
       );
     }
-    if (liveHonoV1Ops.size !== EXPECTED_REMAINING_HONO_V1_COUNT) {
+    if (liveHonoV1Ops.size !== EXPECTED_NATIVE_VERSIONED_COUNT) {
       errors.push(
-        `${modeLabel}: expected ${EXPECTED_REMAINING_HONO_V1_COUNT} live Hono v1 routes on app, found ${liveHonoV1Ops.size}`,
+        `${modeLabel}: expected ${EXPECTED_NATIVE_VERSIONED_COUNT} live native v1 routes on app, found ${liveHonoV1Ops.size}`,
       );
     }
     if (metricsEnabled) {
       liveOrpcCount = liveCheck.liveOrpcOps.size;
-      liveHonoV1Count = liveHonoV1Ops.size;
+      liveNativeV1Count = liveHonoV1Ops.size;
     }
 
     const liveV1Set = new Set(
@@ -2187,7 +2512,7 @@ async function checkOpenApiRouteParity() {
         liveV1Set,
         partitionedV1Set,
         "live-v1",
-        "74-orpc+78-hono",
+        "144-orpc+8-native",
         modeLabel,
       ),
     );
@@ -2261,7 +2586,7 @@ async function checkOpenApiRouteParity() {
 
   return {
     name: "openapi-route-parity",
-    detail: `${EXPECTED_TOTAL_WITH_METRICS}/${EXPECTED_TOTAL_WITHOUT_METRICS} ops (${liveOrpcCount} orpc live + ${liveHonoV1Count} hono v1 + ${unversionedWithMetrics}/${unversionedWithoutMetrics} unversioned) == live == OpenAPI 3.1.0 (${schemaCount} schemas)`,
+    detail: `${EXPECTED_TOTAL_WITH_METRICS}/${EXPECTED_TOTAL_WITHOUT_METRICS} ops (${liveOrpcCount} orpc live (${publicOrpcCheck.count} public + ${protectedOrpcCheck.count} protected) + ${liveNativeV1Count} native v1 + ${unversionedWithMetrics}/${unversionedWithoutMetrics} unversioned) == live == OpenAPI 3.1.0 (${schemaCount} schemas)`,
     errors,
   };
 }

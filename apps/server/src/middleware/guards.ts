@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from "hono";
-import type { AppVariables } from "../services/auth.js";
+import { type AppVariables, tagMiddleware } from "../services/auth.js";
 import { gatewayTimeout, payloadTooLarge } from "../services/errors.js";
 
 export interface BodySizeGuardOptions {
@@ -18,7 +18,7 @@ const BUNDLE_TRANSFER_PATH_RE =
 export function createBodySizeLimitMiddleware(
   options: BodySizeGuardOptions,
 ): MiddlewareHandler<{ Variables: AppVariables }> {
-  return async (c, next) => {
+  return tagMiddleware(async (c, next) => {
     const m = c.req.method.toUpperCase();
     if (m === "GET" || m === "HEAD" || m === "OPTIONS") return next();
     const isMultipart = (c.req.header("content-type") ?? "")
@@ -57,13 +57,13 @@ export function createBodySizeLimitMiddleware(
       }
     }
     return next();
-  };
+  }, "bodySize");
 }
 
 export function createRequestTimeoutMiddleware(
   options: RequestTimeoutOptions,
 ): MiddlewareHandler<{ Variables: AppVariables }> {
-  return async (c, next) => {
+  return tagMiddleware(async (c, next) => {
     if (options.timeoutMs <= 0 || STREAM_EXEMPT.has(c.req.path)) return next();
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
@@ -84,5 +84,5 @@ export function createRequestTimeoutMiddleware(
     } finally {
       if (timer) clearTimeout(timer);
     }
-  };
+  }, "timeout");
 }

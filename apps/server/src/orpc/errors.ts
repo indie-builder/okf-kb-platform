@@ -4,6 +4,7 @@ import {
   ChatFeedbackRatingSchema,
   ChatGovernanceStatusSchema,
   ERROR_CODES,
+  RequestStatusSchema,
   type StandardErrorEnvelope,
   VerificationLedgerStatusSchema,
 } from "@okf-kb/shared";
@@ -12,6 +13,7 @@ import {
   type OrpcErrorCode,
 } from "@okf-kb/shared/contract";
 import { type AnyORPCError, ORPCError, ValidationError } from "@orpc/server";
+import { z } from "zod";
 import { parsePaginationQuery } from "../lib/pagination.js";
 import {
   AppError,
@@ -20,6 +22,7 @@ import {
   type NormalizedError,
   normalizeError,
 } from "../services/errors.js";
+import { normalizePagePath } from "../services/kb/text-utils.js";
 import {
   PageVersionConflictError,
   ProposalRequiredError,
@@ -45,12 +48,17 @@ const WORKSPACE_KBS_PATH_RE = /^\/api\/v1\/workspaces\/[^/]+\/kbs$/u;
 const WORKSPACE_API_KEYS_PATH_RE = /^\/api\/v1\/workspaces\/[^/]+\/api-keys$/u;
 const KB_SYNC_CONNECTIONS_PATH_RE =
   /^\/api\/v1\/kbs\/[^/]+\/sync-connections$/u;
+const KB_PAGE_HISTORY_PATH_RE = /^\/api\/v1\/kbs\/[^/]+\/pages\/history$/u;
+const KB_PAGE_CONTENT_PATH_RE = /^\/api\/v1\/kbs\/[^/]+\/pages\/content$/u;
+const KB_PAGE_DIFF_PATH_RE = /^\/api\/v1\/kbs\/[^/]+\/pages\/diff$/u;
+const KB_REQUESTS_PATH_RE = /^\/api\/v1\/kbs\/[^/]+\/requests$/u;
 const AUDIT_LOGS_PATH_RE = /^\/api\/v1\/workspaces\/[^/]+\/audit-logs$/u;
 const KB_FEEDBACK_PATH_RE = /^\/api\/v1\/kbs\/[^/]+\/feedback$/u;
 const KB_LEDGERS_PATH_RE = /^\/api\/v1\/kbs\/[^/]+\/ledgers$/u;
 const KB_BUSINESS_GRAPH_PATH_RE = /^\/api\/v1\/kbs\/[^/]+\/business-graph$/u;
 const SYNC_DRAFT_BROWSE_PATH_RE =
   /^\/api\/v1\/kbs\/[^/]+\/sync-connections\/browse$/u;
+const REQUEST_SCOPE_SCHEMA = z.enum(["mine", "team"]);
 const ERROR_CODE_SET = new Set<string>(ERROR_CODES);
 const INVALID_JSON_MESSAGE = "Request body must be valid JSON.";
 
@@ -200,14 +208,13 @@ async function normalizeInputValidationFailure(
   const reqPath = context.c.req.path;
   const qKeys = queryIssueKeys(validationError.issues);
 
-  const hasCursor = Boolean(context.c.req.query("cursor")?.trim());
   if (
     [...qKeys].some((key) => PAGINATION_QUERY_KEYS.has(key)) ||
-    (hasCursor &&
-      method === "GET" &&
+    (method === "GET" &&
       (AUDIT_LOGS_PATH_RE.test(reqPath) ||
         KB_FEEDBACK_PATH_RE.test(reqPath) ||
-        KB_LEDGERS_PATH_RE.test(reqPath)))
+        KB_LEDGERS_PATH_RE.test(reqPath) ||
+        KB_REQUESTS_PATH_RE.test(reqPath)))
   ) {
     if (method === "GET") {
       try {
@@ -229,6 +236,14 @@ async function normalizeInputValidationFailure(
             context.c.req.param("kbId") ?? "",
             "sync:read",
           );
+        } else if (KB_PAGE_HISTORY_PATH_RE.test(reqPath)) {
+          await context.kbService.requireKbPermission(
+            actorOf(context),
+            context.c.req.param("kbId") ?? "",
+            "kb:read",
+          );
+          const rawPagePath = context.c.req.query("path") || undefined;
+          if (rawPagePath) normalizePagePath(rawPagePath);
         }
       } catch (permissionError) {
         return normalizeOrpcFailure(permissionError, context);
@@ -238,6 +253,47 @@ async function normalizeInputValidationFailure(
       parsePaginationQuery(context.c.req.url);
     } catch (paginationError) {
       return normalizeOrpcFailure(paginationError, context);
+    }
+  }
+
+  if (
+    (method === "GET" || method === "DELETE") &&
+    KB_PAGE_CONTENT_PATH_RE.test(reqPath) &&
+    !context.c.req.query("path")
+  ) {
+    return normalizeOrpcFailure(
+      badRequest("Query parameter 'path' is required."),
+      context,
+    );
+  }
+
+  if (
+    method === "GET" &&
+    KB_PAGE_DIFF_PATH_RE.test(reqPath) &&
+    (!context.c.req.query("path") || !context.c.req.query("from"))
+  ) {
+    return normalizeOrpcFailure(
+      badRequest("Query parameters 'path' and 'from' are required."),
+      context,
+    );
+  }
+
+  if (
+    method === "GET" &&
+    KB_REQUESTS_PATH_RE.test(reqPath) &&
+    (qKeys.has("status") || qKeys.has("scope"))
+  ) {
+    const statusResult = RequestStatusSchema.optional().safeParse(
+      context.c.req.query("status"),
+    );
+    if (!statusResult.success) {
+      return normalizeOrpcFailure(statusResult.error, context);
+    }
+    const scopeResult = REQUEST_SCOPE_SCHEMA.optional().safeParse(
+      context.c.req.query("scope"),
+    );
+    if (!scopeResult.success) {
+      return normalizeOrpcFailure(scopeResult.error, context);
     }
   }
 
