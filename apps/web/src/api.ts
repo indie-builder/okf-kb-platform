@@ -11,6 +11,15 @@ import {
 import { getOpenAPIMeta } from "@orpc/openapi";
 import { OpenAPILink } from "@orpc/openapi/fetch";
 import { OpenAPILinkCodec } from "@orpc/openapi/standard";
+import {
+  type WireHeaderMap,
+  extractErrorEnvelopeFields,
+  extractRequestIdFromStandardHeaders,
+  extractTraceparentTraceId,
+  normalizeBaseUrl,
+  readStandardHeader,
+  serializePaginationQuery,
+} from "@okf-kb/shared/client";
 import { CHAT_PATH, clientContractRoutes } from "@okf-kb/shared/client-routes";
 import type { ClientContract } from "@okf-kb/shared/contract";
 import type * as T from "./types";
@@ -18,7 +27,6 @@ import type * as T from "./types";
 type C = T.ApiConfig;
 type S = string;
 type Pg = { page?: number; pageSize?: number };
-type HeaderRecord = Record<S, S | S[] | undefined>;
 
 interface CallMeta {
   reqEpoch: number;
@@ -79,10 +87,8 @@ let authSessionEpoch = 0;
 
 const urlCodec = new OpenAPILinkCodec(clientContractRoutes);
 
-const baseUrl = (c: C) => c.serverUrl.trim().replace(/\/+$/, "");
-
 export function getApiConnectionScope(c: C): S {
-  const origin = baseUrl(c);
+  const origin = normalizeBaseUrl(c.serverUrl);
   const key = c.apiKey.trim();
   let id = apiKeyIds.get(key);
   if (id === undefined) {
@@ -95,18 +101,14 @@ export function getApiConnectionScope(c: C): S {
 
 const readCallOptions = (o?: ApiReadOptions) =>
   o?.signal ? { signal: o.signal } : undefined;
-const str = (v: unknown) =>
-  typeof v === "string" && v.trim() ? v.trim() : undefined;
 const optStr = (v?: S) => {
   const s = v?.trim();
   return s || undefined;
 };
-const optNum = (v?: number) => (v === undefined ? undefined : String(v));
 const trimList = (v?: readonly S[]) => {
   const items = v?.map((x) => x.trim()).filter(Boolean);
   return items?.length ? items : undefined;
 };
-const firstHeader = (v: S | S[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 const keyHeaders = (k: S, extra?: Record<S, S>): Record<S, S> =>
   k ? { ...extra, Authorization: `Bearer ${k}`, "X-API-Key": k } : { ...extra };
@@ -114,44 +116,34 @@ const keyHeaders = (k: S, extra?: Record<S, S>): Record<S, S> =>
 const authHeaders = (c: C, extra?: Record<S, S>): Record<S, S> =>
   keyHeaders(c.apiKey.trim(), extra);
 
-function parseErr(payload: unknown, fb: S, rHdr?: S | null, tHdr?: S | null) {
-  const req0 = rHdr?.trim() || undefined;
-  const tp = tHdr?.trim().split("-");
-  const tr0 =
-    tp && tp.length >= 4 && /^[0-9a-f]{32}$/i.test(tp[1] ?? "")
-      ? tp[1]
-      : undefined;
-  if (typeof payload === "string" && payload.trim())
-    return { message: payload.trim(), requestId: req0, traceId: tr0 };
-  if (payload && typeof payload === "object") {
-    const r = payload as Record<S, unknown>;
-    const requestId = str(r.requestId) ?? req0;
-    const traceId = str(r.traceId) ?? tr0;
-    if (r.error && typeof r.error === "object") {
-      const n = r.error as Record<S, unknown>;
-      return {
-        message: str(n.message) ?? fb,
-        code: str(n.code),
-        requestId: str(n.requestId) ?? requestId,
-        traceId: str(n.traceId) ?? traceId,
-        details: n.details ?? payload,
-      };
-    }
-    const msg = str(r.error) ?? str(r.message);
-    if (msg) return { message: msg, requestId, traceId, details: payload };
-  }
-  return { message: fb, requestId: req0, traceId: tr0, details: payload };
+function parseErr(payload: unknown, fb: S, rHdr?: S, tHdr?: S) {
+  const fields = extractErrorEnvelopeFields(payload);
+  const isRawText = typeof payload === "string" && Boolean(fields.message);
+  return {
+    message: fields.message ?? fb,
+    code: fields.code,
+    requestId: fields.requestId ?? rHdr,
+    traceId: fields.traceId ?? tHdr,
+    ...(isRawText ? {} : { details: fields.details ?? payload }),
+  };
 }
+
+const WEB_PG_QUERY_OPTIONS = {
+  trim: true,
+  allowBothPageSizeAndLimit: true,
+};
 
 function decodeApiError(
   body: unknown,
-  response: { status: number; headers: HeaderRecord },
+  response: { status: number; headers: WireHeaderMap },
 ) {
   const info = parseErr(
     body,
     `Request failed (${response.status})`,
-    firstHeader(response.headers["x-request-id"]),
-    firstHeader(response.headers.traceparent),
+    extractRequestIdFromStandardHeaders(response.headers),
+    extractTraceparentTraceId(
+      readStandardHeader(response.headers, "traceparent"),
+    ),
   );
   return new ApiClientError(response.status, info.message, info);
 }
@@ -295,7 +287,7 @@ async function normalizeErrorResponse(res: Response): Promise<Response> {
 let cachedClient: { key: S; client: ApiClient } | undefined;
 
 function api(c: C): ApiClient {
-  const origin = baseUrl(c);
+  const origin = normalizeBaseUrl(c.serverUrl);
   const apiKey = c.apiKey.trim();
   const configKey = `${origin}\0${apiKey}`;
   if (cachedClient?.key === configKey) return cachedClient.client;
@@ -482,36 +474,6 @@ function unwrap200<B>(res: { status: 200; body: B } | { status: 304 }): B {
   return res.body;
 }
 
-function toPgQuery(q: Partial<T.PaginationQuery> = {}) {
-  const out: {
-    page?: S;
-    pageSize?: S;
-    limit?: S;
-    offset?: S;
-    cursor?: S;
-    q?: S;
-    sortBy?: S;
-    sortOrder?: S;
-  } = {};
-  const page = optNum(q.page);
-  if (page !== undefined) out.page = page;
-  const pageSize = optNum(q.pageSize);
-  if (pageSize !== undefined) out.pageSize = pageSize;
-  const limit = optNum(q.limit);
-  if (limit !== undefined) out.limit = limit;
-  const offset = optNum(q.offset);
-  if (offset !== undefined) out.offset = offset;
-  const cursor = optStr(q.cursor);
-  if (cursor !== undefined) out.cursor = cursor;
-  const query = optStr(q.q);
-  if (query !== undefined) out.q = query;
-  const sortBy = optStr(q.sortBy);
-  if (sortBy !== undefined) out.sortBy = sortBy;
-  const sortOrder = optStr(q.sortOrder);
-  if (sortOrder !== undefined) out.sortOrder = sortOrder;
-  return Object.keys(out).length ? out : undefined;
-}
-
 async function collectPages<V>(
   fetchPage: (
     page: S,
@@ -598,7 +560,7 @@ export async function getHealthReady(
   opts?: ApiReadOptions,
 ): Promise<T.HealthReadyResponse> {
   const reqAuthEpoch = authSessionEpoch;
-  const origin = baseUrl(c);
+  const origin = normalizeBaseUrl(c.serverUrl);
   const headers = keyHeaders(c.apiKey.trim());
   const res = await fetch(`${origin}/health/ready`, {
     credentials: "include",
@@ -629,8 +591,8 @@ export async function getHealthReady(
       const info = parseErr(
         fbParsed ?? fbText,
         `Health probe failed (${fbRes.status})`,
-        fbRes.headers.get("x-request-id"),
-        fbRes.headers.get("traceparent"),
+        fbRes.headers.get("x-request-id")?.trim() || undefined,
+        extractTraceparentTraceId(fbRes.headers.get("traceparent")),
       );
       throw new ApiClientError(fbRes.status, info.message, info);
     }
@@ -648,8 +610,8 @@ export async function getHealthReady(
   const info = parseErr(
     parsed ?? text,
     `Health probe failed (${res.status})`,
-    res.headers.get("x-request-id"),
-    res.headers.get("traceparent"),
+    res.headers.get("x-request-id")?.trim() || undefined,
+    extractTraceparentTraceId(res.headers.get("traceparent")),
   );
   throw new ApiClientError(res.status, info.message, info);
 }
@@ -755,7 +717,14 @@ export const listPlatformUsers = async (
   unwrapPaginated(
     await api(c).auth.listAdminUsers(
       {
-        query: toPgQuery({ page, q: q || undefined, pageSize: 25 }),
+        query: serializePaginationQuery(
+          {
+            page,
+            q: q || undefined,
+            pageSize: 25,
+          },
+          WEB_PG_QUERY_OPTIONS,
+        ),
       },
       readCallOptions(opts),
     ),
@@ -786,11 +755,14 @@ export const listAuditLogs = async (
       {
         params: { wsId: id },
         query: {
-          ...toPgQuery({
-            page: o.page ?? 1,
-            pageSize: o.pageSize ?? 25,
-            q: o.q,
-          }),
+          ...serializePaginationQuery(
+            {
+              page: o.page ?? 1,
+              pageSize: o.pageSize ?? 25,
+              q: o.q,
+            },
+            WEB_PG_QUERY_OPTIONS,
+          ),
           ...(o.role ? { role: o.role } : {}),
           ...(o.authType ? { authType: o.authType } : {}),
         },
@@ -1011,7 +983,7 @@ export const listScenarioAudits = (
   api(c).livex.listScenarioAudits(
     {
       params: { kbId: id },
-      query: toPgQuery(q),
+      query: serializePaginationQuery(q, WEB_PG_QUERY_OPTIONS),
     },
     readCallOptions(opts),
   );
@@ -1032,7 +1004,7 @@ export const listLedgers = (
   opts?: ApiReadOptions,
 ) => {
   const query = {
-    ...toPgQuery(q),
+    ...serializePaginationQuery(q, WEB_PG_QUERY_OPTIONS),
     ...(optStr(q.taskKey) ? { taskKey: optStr(q.taskKey) } : {}),
     ...(q.status ? { status: q.status } : {}),
     ...(optStr(q.scenarioPath) ? { scenarioPath: optStr(q.scenarioPath) } : {}),
@@ -1060,7 +1032,7 @@ export const getBusinessGraph = (
   const edgeTypes = trimList(q.edgeTypes);
   const nodeKinds = trimList(q.nodeKinds);
   const rootId = optStr(q.rootId);
-  const depth = optNum(q.depth);
+  const depth = q.depth === undefined ? undefined : String(q.depth);
   const query = {
     ...(q.includeWorkspace !== undefined
       ? { includeWorkspace: String(q.includeWorkspace) }
@@ -1102,7 +1074,10 @@ export const listBenchmarks = (
   opts?: ApiReadOptions,
 ) =>
   api(c).livex.listBenchmarks(
-    { params: { kbId: id }, query: toPgQuery(q) },
+    {
+      params: { kbId: id },
+      query: serializePaginationQuery(q, WEB_PG_QUERY_OPTIONS),
+    },
     readCallOptions(opts),
   );
 export const getBenchmark = (c: C, id: S, runId: S, opts?: ApiReadOptions) =>
@@ -1126,7 +1101,10 @@ export const listEvalSuites = (
   opts?: ApiReadOptions,
 ) =>
   api(c).livex.listEvalSuites(
-    { params: { kbId: id }, query: toPgQuery(q) },
+    {
+      params: { kbId: id },
+      query: serializePaginationQuery(q, WEB_PG_QUERY_OPTIONS),
+    },
     readCallOptions(opts),
   );
 export const runEvalSuite = (
@@ -1335,7 +1313,7 @@ export const listSourceChunks = async (
   const res = await api(c).kbs.listSourceChunks(
     {
       params: { kbId: k, sourceId: id },
-      query: toPgQuery(o),
+      query: serializePaginationQuery(o, WEB_PG_QUERY_OPTIONS),
     },
     readCallOptions(readOpts),
   );
@@ -1451,7 +1429,7 @@ export const readKbSections = (
     signal ? { signal } : undefined,
   );
 export const getChatEndpointConfig = (c: C) => ({
-  api: `${baseUrl(c)}${CHAT_PATH}`,
+  api: `${normalizeBaseUrl(c.serverUrl)}${CHAT_PATH}`,
   headers: authHeaders(c),
 });
 
@@ -1463,7 +1441,7 @@ export const listChatSessions = async (
 ) => {
   const kbId = optStr(o.kbId);
   const query = {
-    ...toPgQuery(o),
+    ...serializePaginationQuery(o, WEB_PG_QUERY_OPTIONS),
     ...(kbId ? { kbId } : {}),
   };
   return unwrapPaginated(
@@ -1526,7 +1504,7 @@ export const listKnowledgeRequests = (
   opts?: ApiReadOptions,
 ) => {
   const query = {
-    ...toPgQuery(o),
+    ...serializePaginationQuery(o, WEB_PG_QUERY_OPTIONS),
     ...(o.scope ? { scope: o.scope } : {}),
     ...(o.status ? { status: o.status } : {}),
   };
@@ -1588,7 +1566,7 @@ export const listKbFeedback = async (
 ) => {
   const feedbackId = optStr(o.feedbackId);
   const query = {
-    ...toPgQuery(o),
+    ...serializePaginationQuery(o, WEB_PG_QUERY_OPTIONS),
     ...(o.status ? { status: o.status } : {}),
     ...(feedbackId ? { feedbackId } : {}),
     ...(o.rating ? { rating: o.rating } : {}),
@@ -1629,7 +1607,7 @@ export async function listKbProposals(
   readOpts?: ApiReadOptions,
 ): Promise<T.KbProposalListResponse> {
   const query = {
-    ...toPgQuery(p),
+    ...serializePaginationQuery(p, WEB_PG_QUERY_OPTIONS),
     ...(p.status ? { status: p.status } : {}),
   };
   const d: T.KbProposalListResponse | T.KbProposal[] = await api(
@@ -1701,7 +1679,7 @@ export const listSyncConnections = async (
     await api(c).sync.listConnections(
       {
         params: { kbId: id },
-        query: toPgQuery(o),
+        query: serializePaginationQuery(o, WEB_PG_QUERY_OPTIONS),
       },
       readCallOptions(readOpts),
     ),
@@ -1719,7 +1697,7 @@ export const listSyncLogs = async (
     await api(c).sync.listRunLogs(
       {
         params: { kbId: k, connId: id },
-        query: toPgQuery(o),
+        query: serializePaginationQuery(o, WEB_PG_QUERY_OPTIONS),
       },
       readCallOptions(readOpts),
     ),
@@ -1739,7 +1717,7 @@ export const listProvisioningOperations = (
   const kbId = optStr(opts.kbId);
   const connectionId = optStr(opts.connectionId);
   const query = {
-    ...toPgQuery(opts),
+    ...serializePaginationQuery(opts, WEB_PG_QUERY_OPTIONS),
     ...(kbId ? { kbId } : {}),
     ...(connectionId ? { connectionId } : {}),
   };
@@ -1760,7 +1738,7 @@ export async function listKbFaqs(
   readOpts?: ApiReadOptions,
 ): Promise<T.KbFaqListResponse> {
   const query = {
-    ...toPgQuery(p),
+    ...serializePaginationQuery(p, WEB_PG_QUERY_OPTIONS),
     ...(p.enabledOnly !== undefined
       ? { enabledOnly: String(p.enabledOnly) }
       : {}),

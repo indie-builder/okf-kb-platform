@@ -1,6 +1,26 @@
 import type * as S from "@okf-kb/shared";
 
 export type * from "@okf-kb/shared";
+export type {
+  AcceptInvitationResponse,
+  AuditLog,
+  ChatSessionDetailResponse,
+  CreateInvitationResponse,
+  CreateKbFaqFromFeedbackInput,
+  FactSweepCreatedProposal,
+  FactSweepHistoricalRecord,
+  FactSweepInput,
+  FactSweepPlannedEdit,
+  FactSweepResponse,
+  InvitationPreviewResponse,
+  KbReindexResult,
+  LoginResponse,
+  OkfLintReportResponse,
+  OkfWantedPage,
+  RegisterResponse,
+  SetupResponse,
+  WorkspaceDetailResponse,
+} from "@okf-kb/shared/client";
 
 export type ListLedgersQuery = S.PaginationQuery & {
   taskKey?: string;
@@ -17,21 +37,6 @@ export interface PaginationMeta {
   hasMore?: boolean;
   hasPrev: boolean;
   nextCursor: string | null;
-}
-
-export interface ChatSessionDetailResponse {
-  session: S.ChatSession;
-  messages: S.ChatMessage[];
-}
-
-export interface CreateKbFaqFromFeedbackInput {
-  feedbackId: string;
-  question?: string;
-  answer: string;
-  similarQuestions?: string[];
-  sourcePage?: string;
-  tags?: string[];
-  resolveFeedback?: boolean;
 }
 
 export interface KbProposalListResponse {
@@ -134,61 +139,6 @@ export interface KbClaimsResponse {
   issues: S.GroundingIssue[];
 }
 
-export interface OkfWantedPage {
-  target: string;
-  count: number;
-  referencedBy: string[];
-}
-
-export interface OkfLintReportResponse {
-  pageCount: number;
-  warnings: S.OkfLintWarningDto[];
-  wantedPages: OkfWantedPage[];
-}
-
-export interface FactSweepInput {
-  targetPath: string;
-  staleClaim: string;
-  newFact: string;
-  applyAsProposals?: boolean;
-  replaceRestatementsWithLink?: boolean;
-  summary?: string;
-}
-
-export interface FactSweepPlannedEdit {
-  path: string;
-  classification: "authoritative" | "restatement";
-  matchCount: number;
-  baseVersionHash?: string;
-  diffText: string;
-}
-
-export interface FactSweepHistoricalRecord {
-  path: string;
-  reason: string;
-  matchCount: number;
-}
-
-export type FactSweepCreatedProposal = S.KbProposal & {
-  classification: "authoritative" | "restatement";
-};
-
-export interface FactSweepResponse {
-  kbId: string;
-  applied: boolean;
-  targetPath: string;
-  targetTitle: string;
-  staleClaim: string;
-  newFact: string;
-  totalScanned: number;
-  totalAffected: number;
-  authoritative: FactSweepPlannedEdit | null;
-  restatements: FactSweepPlannedEdit[];
-  plannedEdits: FactSweepPlannedEdit[];
-  historicalPreserved: FactSweepHistoricalRecord[];
-  createdProposals: FactSweepCreatedProposal[];
-}
-
 export interface HealthResponse {
   status: string;
   runtime?: string;
@@ -206,12 +156,6 @@ export interface HealthCheckStatus {
   detail?: string;
 }
 
-export interface KbReindexResult {
-  kbId: string;
-  pageCount: number;
-  sectionCount: number;
-}
-
 export interface HealthReadyResponse {
   status: "ok" | "degraded";
   runtime?: string;
@@ -224,63 +168,6 @@ export interface HealthReadyResponse {
     docreader?: HealthCheckStatus;
     objectStore?: HealthCheckStatus;
   };
-}
-
-export interface WorkspaceDetailResponse {
-  workspace: S.Workspace;
-  members: S.WorkspaceMember[];
-}
-
-export interface AuditLog {
-  id: string;
-  workspaceId: string;
-  actorKeyId: string | null;
-  actorUserId?: string | null;
-  actorEmail?: string | null;
-  authType?: S.AuthType;
-  actorRole: S.RbacRole;
-  action: string;
-  resourceType: string;
-  resourceId: string | null;
-  requestId: string | null;
-  traceId?: string | null;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-}
-
-export interface SetupResponse {
-  user: S.User;
-  workspace: S.Workspace;
-}
-
-export interface LoginResponse {
-  user: S.User;
-  workspaces: S.AuthMeWorkspace[];
-  token?: string;
-}
-
-export interface RegisterResponse {
-  user: S.User;
-  workspace: S.Workspace;
-}
-
-export interface InvitationPreviewResponse {
-  workspaceName: string;
-  role: S.InvitationRole;
-  emailMasked: string;
-  expiresAt: string;
-  userExists: boolean;
-}
-
-export interface AcceptInvitationResponse {
-  user: S.User;
-  workspace: S.Workspace;
-  member: S.WorkspaceMember;
-}
-
-export interface CreateInvitationResponse {
-  invitation: S.WorkspaceInvitation;
-  inviteUrl: string;
 }
 
 export interface ApiConfig {

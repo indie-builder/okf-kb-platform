@@ -2108,6 +2108,55 @@ async function checkClientRoutesSource() {
   };
 }
 
+async function checkSharedClientSource() {
+  const errors: string[] = [];
+  const clientPath = "packages/shared/src/client.ts";
+  const clientFile = Bun.file(path.join(ROOT, clientPath));
+  if (!(await clientFile.exists())) {
+    errors.push(`missing ${clientPath}`);
+    return {
+      name: "shared-client-zero-runtime-imports",
+      detail: `${clientPath} missing`,
+      errors,
+    };
+  }
+  const src = await clientFile.text();
+  const transpiler = new Bun.Transpiler({ loader: "ts" });
+  const runtimeImports = transpiler.scanImports(src);
+  for (const imp of runtimeImports) {
+    errors.push(
+      `${clientPath}: forbidden runtime import "${imp.path}" (${imp.kind}); only "import type" is allowed`,
+    );
+  }
+  const zodImportMatches = [
+    ...src.matchAll(
+      /(?:from|import|require\s*\()\s*["'](zod(?:\/[^"']*)?)["']/gu,
+    ),
+  ];
+  for (const match of zodImportMatches) {
+    errors.push(`${clientPath}: forbidden zod import "${match[1]}"`);
+  }
+  const sharedPkg = (await Bun.file(
+    path.join(ROOT, "packages/shared/package.json"),
+  ).json()) as {
+    exports?: Record<string, { types?: string; import?: string } | undefined>;
+  };
+  const clientExport = sharedPkg.exports?.["./client"];
+  if (
+    clientExport?.import !== "./dist/client.js" ||
+    clientExport?.types !== "./dist/client.d.ts"
+  ) {
+    errors.push(
+      'packages/shared/package.json must export "./client" pointing to ./dist/client.{js,d.ts}',
+    );
+  }
+  return {
+    name: "shared-client-zero-runtime-imports",
+    detail: `${clientPath} has ${runtimeImports.length} runtime imports, 0 zod imports, export verified`,
+    errors,
+  };
+}
+
 function registerWorkspaceSrcPlugin() {
   const resolvedWorkspacePaths: string[] = [];
   const distLoadedPaths: string[] = [];
@@ -2276,6 +2325,25 @@ async function checkClientRoutesArtifacts() {
       }
       parts.push(`${actualCodec.size} routes matched`);
     }
+  }
+
+  const clientDistPath = "packages/shared/dist/client.js";
+  const clientDistFile = Bun.file(path.join(ROOT, clientDistPath));
+  if (!(await clientDistFile.exists())) {
+    errors.push(
+      `missing built artifact ${clientDistPath} (run bun run build first)`,
+    );
+  } else {
+    const clientDistSrc = await clientDistFile.text();
+    const clientDistImports = new Bun.Transpiler({ loader: "js" }).scanImports(
+      clientDistSrc,
+    );
+    for (const imp of clientDistImports) {
+      errors.push(
+        `${clientDistPath}: forbidden runtime import "${imp.path}" (${imp.kind})`,
+      );
+    }
+    parts.push(`${clientDistPath} (0 runtime imports)`);
   }
 
   const indexHtmlFile = Bun.file(path.join(ROOT, "apps/web/dist/index.html"));
@@ -2918,6 +2986,7 @@ if (import.meta.main) {
     cfg,
     ex,
     clientRoutesSource,
+    sharedClientSource,
     openApiParity,
   ] = await Promise.all([
     Bun.file(path.join(ROOT, "apps/web/package.json")).json() as Promise<
@@ -2931,6 +3000,7 @@ if (import.meta.main) {
     read("apps/server/src/config.ts"),
     read(".env.example"),
     checkClientRoutesSource(),
+    checkSharedClientSource(),
     checkOpenApiRouteParity(),
   ]);
 
@@ -3008,6 +3078,7 @@ if (import.meta.main) {
       errors: webContractErrs,
     },
     clientRoutesSource,
+    sharedClientSource,
     parity(
       "migration-table-parity",
       new Set([...schema.matchAll(/pgTable\(\s*"(\w+)"/gu)].map((m) => m[1]!)),

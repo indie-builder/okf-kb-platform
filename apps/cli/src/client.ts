@@ -1,6 +1,14 @@
 import { errMsg, isRecord } from "@okf-kb/okf-core";
 import * as S from "@okf-kb/shared";
 import {
+  extractRequestIdFromStandardHeaders,
+  extractTraceIdFromHeaders,
+  extractTraceIdFromStandardHeaders,
+  normalizeBaseUrl,
+  serializePaginationQuery,
+  type PaginationQueryInput,
+} from "@okf-kb/shared/client";
+import {
   clientContract,
   type ContractPaginationQuery,
   type IngestSourceJsonRequestSchema,
@@ -13,7 +21,6 @@ import {
   createORPCClient,
   MalformedResponseError,
   ORPCError,
-  type StandardHeaders,
   type StandardLazyResponse,
 } from "@orpc/client";
 import {
@@ -62,8 +69,6 @@ type CliRpcContext = {
   signal?: AbortSignal;
   captureLegacyClaims?: { pages?: LegacyKbClaimsPages };
 };
-
-type PaginationQueryInput = S.PaginationQuery | ContractPaginationQuery;
 
 const enc = encodeURIComponent;
 
@@ -115,19 +120,6 @@ const getTimeout = () => {
   const v = Number.parseInt(process.env.OKFKB_TIMEOUT_MS?.trim() ?? "", 10);
   return Number.isFinite(v) && v > 0 ? v : undefined;
 };
-
-const TP_RE = /^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/iu;
-const traceOf = (h: Headers) =>
-  h.get("x-trace-id")?.trim() ||
-  TP_RE.exec(h.get("traceparent")?.trim() ?? "")?.[1];
-const stdHeader = (h: StandardHeaders, name: string) => {
-  const v = h[name] ?? h[name.toLowerCase()];
-  const s = Array.isArray(v) ? v[0] : v;
-  return s?.trim() || undefined;
-};
-const traceOfStd = (h: StandardHeaders) =>
-  stdHeader(h, "x-trace-id") ||
-  TP_RE.exec(stdHeader(h, "traceparent") ?? "")?.[1];
 
 const sseData = (b: string) =>
   b
@@ -186,8 +178,8 @@ function decodeCliError(body: unknown, response: StandardLazyResponse): Error {
   const info = parseErr(
     raw,
     response.status,
-    stdHeader(response.headers, "x-request-id"),
-    traceOfStd(response.headers),
+    extractRequestIdFromStandardHeaders(response.headers),
+    extractTraceIdFromStandardHeaders(response.headers),
   );
   return new CliError(info.message, 1, info);
 }
@@ -213,17 +205,10 @@ const contractPathOf = (path: readonly string[]) => {
 export function toContractPaginationQuery(
   query?: PaginationQueryInput,
 ): ContractPaginationQuery | undefined {
-  if (!query) return undefined;
-  const out: ContractPaginationQuery = {};
-  if (query.page !== undefined) out.page = String(query.page);
-  if (query.pageSize !== undefined) out.pageSize = String(query.pageSize);
-  else if (query.limit !== undefined) out.limit = String(query.limit);
-  if (query.offset !== undefined) out.offset = String(query.offset);
-  if (query.cursor !== undefined) out.cursor = query.cursor;
-  if (query.q !== undefined) out.q = query.q;
-  if (query.sortBy !== undefined) out.sortBy = query.sortBy;
-  if (query.sortOrder !== undefined) out.sortOrder = query.sortOrder;
-  return Object.keys(out).length ? out : undefined;
+  return serializePaginationQuery(query, {
+    trim: false,
+    allowBothPageSizeAndLimit: false,
+  });
 }
 
 export class OkfKbClient {
@@ -236,7 +221,7 @@ export class OkfKbClient {
     cfg: Pick<CliConfig, "serverUrl"> & { apiKey?: string; token?: string },
     opts?: { timeoutMs?: number },
   ) {
-    this.url = cfg.serverUrl.replace(/\/+$/u, "");
+    this.url = normalizeBaseUrl(cfg.serverUrl);
     this.tok = (cfg.token ?? cfg.apiKey ?? "").trim();
     this.ms = opts?.timeoutMs;
     const link = new OpenAPILink<CliRpcContext>(clientContract, {
@@ -439,7 +424,7 @@ export class OkfKbClient {
         await res.text(),
         res.status,
         res.headers.get("x-request-id")?.trim() || undefined,
-        traceOf(res.headers),
+        extractTraceIdFromHeaders(res.headers),
       );
       throw new CliError(info.message, 1, info);
     }
@@ -795,7 +780,12 @@ export class OkfKbClient {
       };
     if (res.ok && j.ok)
       throw new CliError("Unexpected response from /health/ready.");
-    const info = parseErr(txt, res.status, requestId, traceOf(res.headers));
+    const info = parseErr(
+      txt,
+      res.status,
+      requestId,
+      extractTraceIdFromHeaders(res.headers),
+    );
     throw new CliError(info.message, 1, info);
   }
 

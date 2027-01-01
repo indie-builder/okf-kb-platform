@@ -18,6 +18,10 @@
       "types": "./dist/contract/index.d.ts",
       "import": "./dist/contract/index.js"
     },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
     "./client-routes": {
       "types": "./dist/contract/client-routes.d.ts",
       "import": "./dist/contract/client-routes.js"
