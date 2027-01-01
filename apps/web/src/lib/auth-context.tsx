@@ -146,9 +146,10 @@ export function AuthProvider({
       } catch (err) {
         if (seq !== requestSeqRef.current) return null;
         if (err instanceof ApiClientError && err.status === 401) {
+          const wasAnon = prevIdentityRef.current === "anon";
           prevIdentityRef.current = "anon";
           clearIdentity();
-          void resetAppQueryState(queryClient);
+          if (!wasAnon) void resetAppQueryState(queryClient);
         } else {
           if (authenticatedScopeRef.current !== scope) {
             prevIdentityRef.current = null;

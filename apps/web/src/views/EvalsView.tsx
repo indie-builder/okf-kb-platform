@@ -319,7 +319,6 @@ const scanBenchmarkSummary = async (
         ? cachedData
         : await api.listBenchmarks(config, kbId, pageParams, {
             signal,
-            skipLegacyCache: true,
           });
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     if (cachedData === undefined) {

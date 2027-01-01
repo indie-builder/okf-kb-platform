@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useUnsavedChanges } from "@/lib/unsaved";
 import {
   ArrowLeft,
@@ -14,10 +15,11 @@ import {
   Trash2,
   User as UserIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   changeMyPassword,
-  listSessions,
+  getApiConnectionScope,
+  getAuthSessionEpoch,
   logoutAll,
   revokeSession,
   updateMyProfile,
@@ -55,6 +57,14 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useAuth } from "@/lib/auth-context";
+import {
+  authSessionsQuery,
+  invalidateQueryFamily,
+  isTerminalAccessError,
+  purgeQueryData,
+  purgeQueryFamily,
+  qk,
+} from "@/lib/queries";
 import { cn, formatInitials } from "@/lib/utils";
 import type { ApiConfig, SessionInfo } from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
@@ -158,6 +168,7 @@ export function AccountView({
   onNotify,
 }: AccountViewProps) {
   const { principal, user, refreshAuth, clearSession } = useAuth();
+  const queryClient = useQueryClient();
 
   const [displayName, setDisplayName] = useState(user?.name ?? "");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -167,9 +178,6 @@ export function AccountView({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [changingPassword, setChangingPassword] = useState(false);
 
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [loadingSessions, setLoadingSessions] = useState(false);
-  const [sessionError, setSessionError] = useState("");
   const [pendingRevokeSession, setPendingRevokeSession] =
     useState<SessionInfo | null>(null);
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
@@ -184,28 +192,61 @@ export function AccountView({
     setDisplayName(user?.name ?? "");
   }, [user?.name]);
 
-  const loadSessions = useCallback(async () => {
-    if (!isSessionAuth) {
-      setSessions([]);
-      return;
-    }
-    setLoadingSessions(true);
-    setSessionError("");
-    try {
-      const list = await listSessions(config);
-      setSessions(list);
-    } catch (err) {
-      setSessionError(
-        err instanceof Error ? err.message : "暂时无法读取记录。",
-      );
-    } finally {
-      setLoadingSessions(false);
-    }
-  }, [config, isSessionAuth]);
+  const sessionsQuery = useQuery({
+    ...authSessionsQuery(config),
+    enabled: isSessionAuth,
+  });
+  const scope = getApiConnectionScope(config);
+  const terminalSessionError =
+    isSessionAuth &&
+    sessionsQuery.isError &&
+    isTerminalAccessError(sessionsQuery.error);
+  const hasSessionsData =
+    isSessionAuth && !terminalSessionError && sessionsQuery.data !== undefined;
+  const sessions = hasSessionsData ? sessionsQuery.data : [];
+  const loadingSessions =
+    isSessionAuth &&
+    !hasSessionsData &&
+    (sessionsQuery.isPending || sessionsQuery.isFetching);
+  const sessionError =
+    isSessionAuth &&
+    !sessionsQuery.isFetching &&
+    sessionsQuery.isError &&
+    (!hasSessionsData || terminalSessionError)
+      ? sessionsQuery.error instanceof Error
+        ? sessionsQuery.error.message
+        : "暂时无法读取记录。"
+      : "";
+  const sessionRefreshWarning =
+    hasSessionsData && sessionsQuery.isError && !terminalSessionError
+      ? sessionsQuery.error instanceof Error
+        ? sessionsQuery.error.message
+        : "暂时无法读取记录。"
+      : "";
+
+  const configRef = useRef(config);
+  configRef.current = config;
+  const revokingAllRef = useRef(revokingAll);
+  revokingAllRef.current = revokingAll;
+  const lastTerminalSigRef = useRef("");
+  const terminalSig =
+    terminalSessionError && !sessionsQuery.isFetching
+      ? `${scope}:${sessionsQuery.errorUpdatedAt}:${sessionsQuery.errorUpdateCount}`
+      : "";
 
   useEffect(() => {
-    void loadSessions();
-  }, [loadSessions]);
+    if (!terminalSig) {
+      lastTerminalSigRef.current = "";
+      return;
+    }
+    if (lastTerminalSigRef.current === terminalSig) return;
+    lastTerminalSigRef.current = terminalSig;
+    const sessionsKey = qk.authSessions(configRef.current);
+    purgeQueryData(queryClient, sessionsKey);
+    purgeQueryFamily(queryClient, sessionsKey);
+    setPendingRevokeSession(null);
+    if (!revokingAllRef.current) setRevokeAllOpen(false);
+  }, [terminalSig, queryClient]);
 
   const isProfileDirty =
     Boolean(user) && displayName.trim() !== (user?.name ?? "").trim();
@@ -218,12 +259,16 @@ export function AccountView({
   const handleSaveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!displayName.trim() || !isProfileDirty) return;
+    const authEpoch = getAuthSessionEpoch();
     setSavingProfile(true);
     try {
       await updateMyProfile(config, { name: displayName.trim() });
+      if (getAuthSessionEpoch() !== authEpoch) return;
       await refreshAuth();
+      if (getAuthSessionEpoch() !== authEpoch) return;
       onNotify("个人资料已更新", "success");
     } catch (err) {
+      if (getAuthSessionEpoch() !== authEpoch) return;
       onNotify(
         err instanceof Error ? err.message : "更新个人资料失败",
         "error",
@@ -244,15 +289,18 @@ export function AccountView({
       onNotify("两次输入的新密码不一致", "error");
       return;
     }
+    const authEpoch = getAuthSessionEpoch();
     setChangingPassword(true);
     try {
       await changeMyPassword(config, { currentPassword, newPassword });
+      if (getAuthSessionEpoch() !== authEpoch) return;
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      await loadSessions();
+      void invalidateQueryFamily(queryClient, qk.authSessions(config));
       onNotify("密码已更新，其他设备会话已自动失效", "success");
     } catch (err) {
+      if (getAuthSessionEpoch() !== authEpoch) return;
       onNotify(
         err instanceof Error
           ? err.message.startsWith("Current password is incorrect")
@@ -267,32 +315,90 @@ export function AccountView({
   };
 
   const handleRevokeSession = async (session: SessionInfo) => {
+    const authEpoch = getAuthSessionEpoch();
+    const startScope = getApiConnectionScope(config);
     try {
       await revokeSession(config, session.id);
+      if (
+        getApiConnectionScope(configRef.current) !== startScope ||
+        getAuthSessionEpoch() !== authEpoch
+      ) {
+        return;
+      }
       if (session.current) {
-        await clearSession();
-        await refreshAuth();
+        const clearing = clearSession();
+        const postClearEpoch = getAuthSessionEpoch();
+        await clearing;
+        if (
+          getApiConnectionScope(configRef.current) !== startScope ||
+          getAuthSessionEpoch() !== postClearEpoch
+        ) {
+          return;
+        }
+        const refreshed = await refreshAuth();
+        if (
+          getApiConnectionScope(configRef.current) !== startScope ||
+          getAuthSessionEpoch() !== postClearEpoch ||
+          refreshed !== null
+        ) {
+          return;
+        }
         onSignedOut();
         onNotify("当前会话已吊销", "info");
         return;
       }
-      await loadSessions();
+      void invalidateQueryFamily(queryClient, qk.authSessions(config));
       onNotify("已吊销指定会话", "info");
     } catch (err) {
+      if (
+        getApiConnectionScope(configRef.current) !== startScope ||
+        getAuthSessionEpoch() !== authEpoch
+      ) {
+        return;
+      }
       onNotify(err instanceof Error ? err.message : "吊销会话失败", "error");
     }
   };
 
   const handleRevokeAllSessions = async () => {
+    const authEpoch = getAuthSessionEpoch();
+    const startScope = getApiConnectionScope(config);
     setRevokingAll(true);
     try {
       await logoutAll(config);
+      if (
+        getApiConnectionScope(configRef.current) !== startScope ||
+        getAuthSessionEpoch() !== authEpoch + 1
+      ) {
+        return;
+      }
       setRevokeAllOpen(false);
-      await clearSession();
-      await refreshAuth();
+      const clearing = clearSession();
+      const postClearEpoch = getAuthSessionEpoch();
+      await clearing;
+      if (
+        getApiConnectionScope(configRef.current) !== startScope ||
+        getAuthSessionEpoch() !== postClearEpoch
+      ) {
+        return;
+      }
+      const refreshed = await refreshAuth();
+      if (
+        getApiConnectionScope(configRef.current) !== startScope ||
+        getAuthSessionEpoch() !== postClearEpoch ||
+        refreshed !== null
+      ) {
+        return;
+      }
       onSignedOut();
       onNotify("已退出并吊销所有活跃会话", "info");
     } catch (err) {
+      if (
+        getApiConnectionScope(configRef.current) !== startScope ||
+        getAuthSessionEpoch() !== authEpoch
+      ) {
+        return;
+      }
       onNotify(
         err instanceof Error ? err.message : "吊销全部会话失败",
         "error",
@@ -510,12 +616,16 @@ export function AccountView({
                 <Button
                   variant="outline"
                   size="xs"
-                  disabled={loadingSessions}
-                  onClick={() => void loadSessions()}
+                  disabled={loadingSessions || sessionsQuery.isFetching}
+                  onClick={() => void sessionsQuery.refetch()}
                 >
                   <RefreshCw
                     size={12}
-                    className={loadingSessions ? "animate-spin" : ""}
+                    className={
+                      loadingSessions || sessionsQuery.isFetching
+                        ? "animate-spin"
+                        : ""
+                    }
                     aria-hidden="true"
                   />
                   刷新
@@ -540,6 +650,29 @@ export function AccountView({
               </>
             }
           >
+            {sessionRefreshWarning && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-3 py-2 text-xs text-warn"
+              >
+                <span
+                  className="min-w-0 truncate"
+                  title={sessionRefreshWarning}
+                >
+                  登录会话刷新失败，当前保留上次内容
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="h-6 shrink-0 bg-surface px-2"
+                  disabled={sessionsQuery.isFetching}
+                  onClick={() => void sessionsQuery.refetch()}
+                >
+                  重试
+                </Button>
+              </div>
+            )}
             {loadingSessions ? (
               <div className="divide-y divide-border-subtle">
                 {["s1", "s2", "s3"].map((id) => (
@@ -556,7 +689,7 @@ export function AccountView({
               <PageState
                 title="未能加载登录记录"
                 description={sessionError}
-                retry={() => void loadSessions()}
+                retry={() => void sessionsQuery.refetch()}
               />
             ) : sessions.length === 0 ? (
               <div className="py-8 text-center text-[13px] text-muted-foreground">

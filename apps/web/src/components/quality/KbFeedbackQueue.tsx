@@ -223,7 +223,6 @@ export function KbFeedbackQueue(p: KbFeedbackQueueProps) {
         const seq = sessionSeqRef.current;
         await getChatSession(config, item.sessionId, {
           signal: controller.signal,
-          skipLegacyCache: true,
         })
           .then(
             ({ messages }) => {

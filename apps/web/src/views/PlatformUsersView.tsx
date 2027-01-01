@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
@@ -8,8 +9,14 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { listPlatformUsers, updatePlatformUser } from "@/api";
+import { useEffect, useRef, useState } from "react";
+import {
+  ApiClientError,
+  getApiConnectionScope,
+  getAuthSessionEpoch,
+  type listPlatformUsers,
+  updatePlatformUser,
+} from "@/api";
 import {
   PageHeader,
   PageShell,
@@ -23,6 +30,13 @@ import { Button } from "@/components/ui/button";
 import { Input, InputGroup, InputClear } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/lib/auth-context";
+import {
+  invalidateQueryFamily,
+  isTerminalAccessError,
+  platformUsersQuery,
+  purgeQueryFamily,
+  qk,
+} from "@/lib/queries";
 import type { AdminUpdateUserInput, ApiConfig, User } from "@/types";
 import { formatRelativeTime } from "@/utils/markdown";
 
@@ -40,66 +54,152 @@ export default function PlatformUsersView({
   config: ApiConfig;
   onNotify: (message: string, tone: "success" | "error") => void;
 }) {
-  const { user } = useAuth();
+  const { user, refreshAuth } = useAuth();
+  const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [page, setPage] = useState(1);
-  const [tick, reload] = useState(0);
-  const [data, setData] =
-    useState<Awaited<ReturnType<typeof listPlatformUsers>>>();
-  const [failure, setFailure] = useState("");
-  const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [mutationDenied, setMutationDenied] = useState<{
+    scope: string;
+    status: 401 | 403;
+  } | null>(null);
+
   useEffect(() => {
-    let stale = false;
-    setLoading(true);
-    setFailure("");
-    const id = window.setTimeout(
-      () => {
-        void listPlatformUsers(config, page, query.trim()).then(
-          (d) => {
-            if (stale) return;
-            setData(d);
-            setLoading(false);
-          },
-          (e) => {
-            if (stale) return;
-            setLoading(false);
-            setFailure(
-              e instanceof Error ? e.message : "暂时无法获取平台账号。",
-            );
-          },
-        );
-      },
-      query ? 230 : 0,
-    );
-    return () => {
-      stale = true;
-      window.clearTimeout(id);
-    };
-  }, [config, page, query, tick]);
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQ("");
+      return;
+    }
+    const id = window.setTimeout(() => setDebouncedQ(trimmed), 230);
+    return () => window.clearTimeout(id);
+  }, [query]);
+
+  const usersQuery = useQuery(
+    platformUsersQuery(config, { page, q: debouncedQ || undefined }),
+  );
+  const scope = getApiConnectionScope(config);
+  const terminalError =
+    usersQuery.isError && isTerminalAccessError(usersQuery.error);
+  const activeMutationDenied =
+    mutationDenied && mutationDenied.scope === scope && !usersQuery.isFetching
+      ? mutationDenied
+      : null;
+  const data =
+    terminalError || activeMutationDenied ? undefined : usersQuery.data;
+  const loading =
+    !data &&
+    !activeMutationDenied &&
+    (usersQuery.isPending || usersQuery.isFetching);
+  const failure =
+    !usersQuery.isFetching && usersQuery.isError && (!data || terminalError)
+      ? usersQuery.error instanceof Error
+        ? usersQuery.error.message
+        : "暂时无法获取平台账号。"
+      : "";
+  const refreshWarning =
+    usersQuery.isError && Boolean(data) && !terminalError
+      ? usersQuery.error instanceof Error
+        ? usersQuery.error.message
+        : "暂时无法获取平台账号。"
+      : "";
+
+  const configRef = useRef(config);
+  configRef.current = config;
+  const lastTerminalSigRef = useRef("");
+  const terminalSig =
+    terminalError && !usersQuery.isFetching
+      ? `${scope}:${usersQuery.errorUpdatedAt}:${usersQuery.errorUpdateCount}`
+      : "";
+
+  useEffect(() => {
+    setMutationDenied((prev) => (prev && prev.scope !== scope ? null : prev));
+  }, [scope]);
+
+  useEffect(() => {
+    if (
+      mutationDenied?.scope === scope &&
+      usersQuery.isSuccess &&
+      !usersQuery.isFetching &&
+      !usersQuery.isError
+    ) {
+      setMutationDenied(null);
+    }
+  }, [
+    mutationDenied,
+    scope,
+    usersQuery.isSuccess,
+    usersQuery.isFetching,
+    usersQuery.isError,
+  ]);
+
+  const retryAfterDenied = () => {
+    setMutationDenied(null);
+    void usersQuery.refetch();
+    void refreshAuth();
+  };
+
+  useEffect(() => {
+    if (!terminalSig) {
+      lastTerminalSigRef.current = "";
+      return;
+    }
+    if (lastTerminalSigRef.current === terminalSig) return;
+    lastTerminalSigRef.current = terminalSig;
+    purgeQueryFamily(queryClient, qk.platformUsers(configRef.current));
+    setAction(null);
+    setError("");
+  }, [terminalSig, queryClient]);
 
   const apply = async () => {
     if (!action || busy) return;
+    const authEpoch = getAuthSessionEpoch();
+    const startScope = getApiConnectionScope(config);
+    const target = action;
     setBusy(true);
     setError("");
     try {
       const updated = await updatePlatformUser(
         config,
-        action.account.id,
-        action.patch,
+        target.account.id,
+        target.patch,
       );
-      setData(
+      if (getAuthSessionEpoch() !== authEpoch) return;
+      queryClient.setQueriesData<Awaited<ReturnType<typeof listPlatformUsers>>>(
+        { queryKey: qk.platformUsers(config) },
         (old) =>
-          old && {
-            ...old,
-            users: old.users.map((u) => (u.id === updated.id ? updated : u)),
-          },
+          old
+            ? {
+                ...old,
+                users: old.users.map((row) =>
+                  row.id === updated.id ? updated : row,
+                ),
+              }
+            : old,
       );
+      void invalidateQueryFamily(queryClient, qk.platformUsers(config));
       setAction(null);
-      onNotify(`${updated.email} · ${action.label}成功`, "success");
+      onNotify(`${updated.email} · ${target.label}成功`, "success");
     } catch (e) {
+      if (
+        getAuthSessionEpoch() !== authEpoch ||
+        getApiConnectionScope(configRef.current) !== startScope
+      ) {
+        return;
+      }
+      if (
+        e instanceof ApiClientError &&
+        (e.status === 401 || e.status === 403)
+      ) {
+        setAction(null);
+        setError("");
+        purgeQueryFamily(queryClient, qk.platformUsers(config));
+        setMutationDenied({ scope: startScope, status: e.status });
+        void refreshAuth();
+        return;
+      }
       const message = e instanceof Error ? e.message : "更新失败，请重试。";
       setError(
         message.includes("last active platform administrator")
@@ -124,10 +224,17 @@ export default function PlatformUsersView({
             variant="ghost"
             size="icon"
             aria-label="刷新平台账号"
-            disabled={loading}
-            onClick={() => reload((n) => n + 1)}
+            disabled={loading || usersQuery.isFetching}
+            onClick={() =>
+              activeMutationDenied
+                ? retryAfterDenied()
+                : void usersQuery.refetch()
+            }
           >
-            <RefreshCw size={15} />
+            <RefreshCw
+              size={15}
+              className={usersQuery.isFetching ? "animate-spin" : undefined}
+            />
           </Button>
         }
       />
@@ -141,6 +248,7 @@ export default function PlatformUsersView({
               value={query}
               onValueChange={(v) => {
                 setQuery(v);
+                if (!v.trim()) setDebouncedQ("");
                 setPage(1);
               }}
             />
@@ -158,12 +266,62 @@ export default function PlatformUsersView({
         />
         这里的变更影响整个平台。要调整一个团队的权限，请前往该工作区的成员与权限。
       </div>
-      {failure ? (
+      {refreshWarning && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-7 py-2 text-xs text-warn max-[860px]:px-4"
+        >
+          <span className="min-w-0 truncate" title={refreshWarning}>
+            平台账号刷新失败，当前保留上次内容
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-6 shrink-0 bg-surface px-2"
+            disabled={usersQuery.isFetching}
+            onClick={() => void usersQuery.refetch()}
+          >
+            重试
+          </Button>
+        </div>
+      )}
+      {activeMutationDenied ? (
+        <PageState
+          icon={<Shield size={20} />}
+          title={
+            activeMutationDenied.status === 401
+              ? "登录状态已失效"
+              : "无权执行平台账号操作"
+          }
+          description={
+            activeMutationDenied.status === 401
+              ? "刚才的操作返回未授权（401）。请重试以重新验证登录状态，或重新登录。"
+              : "刚才的操作被拒绝（403）。请确认当前账号仍具备平台管理员权限后重试。"
+          }
+          retry={retryAfterDenied}
+        />
+      ) : failure ? (
         <PageState
           title="无法加载平台账号"
           description={failure}
-          retry={() => reload((n) => n + 1)}
-        />
+          retry={() => void usersQuery.refetch()}
+        >
+          {page > 1 &&
+            usersQuery.isError &&
+            !usersQuery.data &&
+            !terminalError && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setPage(page - 1)}
+              >
+                <ChevronLeft size={14} aria-hidden />
+                上一页
+              </Button>
+            )}
+        </PageState>
       ) : loading ? (
         <PageLoading variant="table" label="正在加载账号" />
       ) : !data?.users.length ? (
@@ -175,6 +333,7 @@ export default function PlatformUsersView({
               onClick={() => {
                 setPage(1);
                 setQuery("");
+                setDebouncedQ("");
               }}
             >
               清空筛选

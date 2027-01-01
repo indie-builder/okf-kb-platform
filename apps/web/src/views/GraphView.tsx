@@ -2737,7 +2737,7 @@ export function GraphView(p: GraphViewProps) {
                       {impactData.impactedDomains.map((d) => (
                         <div
                           key={d.nodeId}
-                          className="inline-flex max-w-full items-center gap-0.5 rounded-[6px] border border-accent-border bg-accent text-xs font-medium text-accent-foreground"
+                          className="inline-flex max-w-full items-stretch overflow-hidden rounded-[6px] border border-accent-border bg-accent text-xs font-medium text-accent-foreground"
                         >
                           <Button
                             type="button"
@@ -2749,11 +2749,13 @@ export function GraphView(p: GraphViewProps) {
                                 ? openWikiPage(d.path)
                                 : openExternalWiki(d.kbId, d.path)
                             }
-                            className="h-auto min-w-0 shrink justify-start gap-1 rounded-[6px] px-2 py-1 text-left text-xs font-medium text-accent-foreground hover:bg-accent hover:text-accent-foreground hover:underline"
+                            className="h-auto min-w-0 flex-1 flex-wrap justify-start gap-x-1 gap-y-0.5 whitespace-normal rounded-none px-2 py-1 text-left text-xs font-medium text-accent-foreground hover:bg-accent hover:text-accent-foreground hover:underline"
                           >
-                            <span className="truncate">{d.title}</span>
+                            <span className="max-w-full break-words">
+                              {d.title}
+                            </span>
                             {d.kbName && d.kbId !== kb.id && (
-                              <span className="shrink-0 opacity-85">
+                              <span className="max-w-full truncate opacity-85">
                                 · {d.kbName}
                               </span>
                             )}
@@ -2781,7 +2783,7 @@ export function GraphView(p: GraphViewProps) {
                               aria-label={`在图谱中定位 ${d.title}`}
                               title="在图谱中定位"
                               onClick={() => locateOnCanvas(d.nodeId)}
-                              className="size-6 shrink-0 rounded-none rounded-r-[6px] border-l border-accent-border text-accent-foreground hover:bg-accent hover:text-accent-foreground"
+                              className="h-auto min-h-6 w-6 shrink-0 self-stretch rounded-none border-l border-accent-border text-accent-foreground hover:bg-accent hover:text-accent-foreground"
                             >
                               <Crosshair size={11} aria-hidden />
                             </Button>
@@ -3019,7 +3021,7 @@ export function GraphView(p: GraphViewProps) {
                       {impactData.impactedSharedCapabilities.map((cap) => (
                         <div
                           key={cap.nodeId}
-                          className="inline-flex max-w-full items-center gap-0.5 rounded-[6px] border border-ok-border bg-ok-bg text-xs font-medium text-ok"
+                          className="inline-flex max-w-full items-stretch overflow-hidden rounded-[6px] border border-ok-border bg-ok-bg text-xs font-medium text-ok"
                         >
                           <Button
                             type="button"
@@ -3031,11 +3033,13 @@ export function GraphView(p: GraphViewProps) {
                                 ? openWikiPage(cap.path)
                                 : openExternalWiki(cap.kbId, cap.path)
                             }
-                            className="h-auto min-w-0 shrink justify-start gap-1 rounded-[6px] px-2 py-1 text-left text-xs font-medium text-ok hover:bg-[#D1FAE5]/70 hover:text-ok hover:underline"
+                            className="h-auto min-w-0 flex-1 flex-wrap justify-start gap-x-1 gap-y-0.5 whitespace-normal rounded-none px-2 py-1 text-left text-xs font-medium text-ok hover:bg-[#D1FAE5]/70 hover:text-ok hover:underline"
                           >
-                            <span className="truncate">{cap.title}</span>
+                            <span className="max-w-full break-words">
+                              {cap.title}
+                            </span>
                             {cap.kbId !== kb.id && (
-                              <span className="shrink-0 opacity-85">
+                              <span className="max-w-full truncate opacity-85">
                                 ({cap.kbName ?? cap.kbId})
                               </span>
                             )}
@@ -3058,7 +3062,7 @@ export function GraphView(p: GraphViewProps) {
                               aria-label={`在图谱中定位 ${cap.title}`}
                               title="在图谱中定位"
                               onClick={() => locateOnCanvas(cap.nodeId)}
-                              className="size-6 shrink-0 rounded-none rounded-r-[6px] border-l border-ok-border text-ok hover:bg-[#D1FAE5] hover:text-ok"
+                              className="h-auto min-h-6 w-6 shrink-0 self-stretch rounded-none border-l border-ok-border text-ok hover:bg-[#D1FAE5] hover:text-ok"
                             >
                               <Crosshair size={11} aria-hidden />
                             </Button>

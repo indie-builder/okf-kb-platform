@@ -27,17 +27,24 @@ import {
   getSourceContent,
   getSourceSample,
   getWorkspaceOverview,
+  getWorkspaceUsage,
+  getWorkspaceWithMembers,
+  type ListAuditLogsParams,
   type ListKbFaqsParams,
   type ListKbFeedbackParams,
   type ListKbProposalsParams,
   type ListKnowledgeRequestsParams,
+  type ListPlatformUsersParams,
   type ListProvisioningOperationsParams,
   type ListSourceChunksParams,
   type ListSyncConnectionsParams,
   type ListSyncLogsParams,
   lintKnowledgeBase,
+  listApiKeys,
+  listAuditLogs,
   listBenchmarks,
   listEvalSuites,
+  listInvitations,
   listJobsPage,
   listJobsWithTotal,
   listKbFaqs,
@@ -47,10 +54,12 @@ import {
   listKnowledgeRequests,
   listLedgers,
   listPages,
+  listPlatformUsers,
   listProvisioningOperations,
   listRawFiles,
   listScenarioAudits,
   listScenarios,
+  listSessions,
   listSourceChunks,
   listSources,
   listSyncConnections,
@@ -94,6 +103,39 @@ export const qk = {
     [getApiConnectionScope(config), "workspace", wsId, "overview"] as const,
   workspaceKbs: (config: ApiConfig, wsId: string) =>
     [getApiConnectionScope(config), "workspace", wsId, "kbs"] as const,
+  workspaceMembers: (config: ApiConfig, wsId: string) =>
+    [getApiConnectionScope(config), "workspace", wsId, "members"] as const,
+  workspaceInvitations: (config: ApiConfig, wsId: string) =>
+    [getApiConnectionScope(config), "workspace", wsId, "invitations"] as const,
+  workspaceApiKeys: (config: ApiConfig, wsId: string) =>
+    [getApiConnectionScope(config), "workspace", wsId, "api-keys"] as const,
+  workspaceAuditLogs: (
+    config: ApiConfig,
+    wsId: string,
+    params?: ListAuditLogsParams,
+  ) =>
+    params
+      ? ([
+          getApiConnectionScope(config),
+          "workspace",
+          wsId,
+          "audit-logs",
+          params,
+        ] as const)
+      : ([
+          getApiConnectionScope(config),
+          "workspace",
+          wsId,
+          "audit-logs",
+        ] as const),
+  workspaceUsage: (config: ApiConfig, wsId: string, days: number) =>
+    [getApiConnectionScope(config), "workspace", wsId, "usage", days] as const,
+  platformUsers: (config: ApiConfig, params?: ListPlatformUsersParams) =>
+    params
+      ? ([getApiConnectionScope(config), "platform-users", params] as const)
+      : ([getApiConnectionScope(config), "platform-users"] as const),
+  authSessions: (config: ApiConfig) =>
+    [getApiConnectionScope(config), "auth", "sessions"] as const,
   workspaceProvisioningOps: (
     config: ApiConfig,
     wsId: string,
@@ -443,33 +485,90 @@ export const qk = {
 export const healthReadyQuery = (config: ApiConfig) =>
   queryOptions({
     queryKey: qk.healthReady(config),
-    queryFn: ({ signal }) =>
-      getHealthReady(config, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getHealthReady(config, { signal }),
     staleTime: 0,
   });
 
 export const workspacesQuery = (config: ApiConfig) =>
   queryOptions({
     queryKey: qk.workspaces(config),
-    queryFn: ({ signal }) =>
-      listWorkspaces(config, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listWorkspaces(config, { signal }),
     staleTime: 1_200,
   });
 
 export const workspaceOverviewQuery = (config: ApiConfig, wsId: string) =>
   queryOptions({
     queryKey: qk.workspaceOverview(config, wsId),
-    queryFn: ({ signal }) =>
-      getWorkspaceOverview(config, wsId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getWorkspaceOverview(config, wsId, { signal }),
     staleTime: 1_200,
   });
 
 export const workspaceKbsQuery = (config: ApiConfig, wsId: string) =>
   queryOptions({
     queryKey: qk.workspaceKbs(config, wsId),
-    queryFn: ({ signal }) =>
-      listKbs(config, wsId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listKbs(config, wsId, { signal }),
     staleTime: 1_200,
+  });
+
+export const workspaceMembersQuery = (config: ApiConfig, wsId: string) =>
+  queryOptions({
+    queryKey: qk.workspaceMembers(config, wsId),
+    queryFn: ({ signal }) => getWorkspaceWithMembers(config, wsId, { signal }),
+    staleTime: 0,
+  });
+
+export const workspaceInvitationsQuery = (config: ApiConfig, wsId: string) =>
+  queryOptions({
+    queryKey: qk.workspaceInvitations(config, wsId),
+    queryFn: ({ signal }) => listInvitations(config, wsId, { signal }),
+    staleTime: 0,
+  });
+
+export const workspaceApiKeysQuery = (config: ApiConfig, wsId: string) =>
+  queryOptions({
+    queryKey: qk.workspaceApiKeys(config, wsId),
+    queryFn: ({ signal }) => listApiKeys(config, wsId, { signal }),
+    staleTime: 0,
+  });
+
+export const workspaceAuditLogsQuery = (
+  config: ApiConfig,
+  wsId: string,
+  params?: ListAuditLogsParams,
+) =>
+  queryOptions({
+    queryKey: qk.workspaceAuditLogs(config, wsId, params),
+    queryFn: ({ signal }) => listAuditLogs(config, wsId, params, { signal }),
+    staleTime: 0,
+  });
+
+export const workspaceUsageQuery = (
+  config: ApiConfig,
+  wsId: string,
+  days: number,
+) =>
+  queryOptions({
+    queryKey: qk.workspaceUsage(config, wsId, days),
+    queryFn: ({ signal }) => getWorkspaceUsage(config, wsId, days, { signal }),
+    staleTime: 1_200,
+  });
+
+export const platformUsersQuery = (
+  config: ApiConfig,
+  params?: ListPlatformUsersParams,
+) =>
+  queryOptions({
+    queryKey: qk.platformUsers(config, params),
+    queryFn: ({ signal }) =>
+      listPlatformUsers(config, params?.page ?? 1, params?.q ?? "", { signal }),
+    staleTime: 0,
+  });
+
+export const authSessionsQuery = (config: ApiConfig) =>
+  queryOptions({
+    queryKey: qk.authSessions(config),
+    queryFn: ({ signal }) => listSessions(config, { signal }),
+    staleTime: 0,
   });
 
 export const workspaceProvisioningOpsQuery = (
@@ -480,42 +579,35 @@ export const workspaceProvisioningOpsQuery = (
   queryOptions({
     queryKey: qk.workspaceProvisioningOps(config, wsId, params),
     queryFn: ({ signal }) =>
-      listProvisioningOperations(config, wsId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      listProvisioningOperations(config, wsId, params, { signal }),
     staleTime: 0,
   });
 
 export const kbActivityQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbActivity(config, kbId),
-    queryFn: ({ signal }) =>
-      getKbActivity(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getKbActivity(config, kbId, { signal }),
     staleTime: 0,
   });
 
 export const kbSourcesQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbSources(config, kbId),
-    queryFn: ({ signal }) =>
-      listSources(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listSources(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
 export const kbPagesQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbPages(config, kbId),
-    queryFn: ({ signal }) =>
-      listPages(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listPages(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
 export const kbJobsQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbJobs(config, kbId),
-    queryFn: ({ signal }) =>
-      listJobsWithTotal(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listJobsWithTotal(config, kbId, { signal }),
     staleTime: 0,
   });
 
@@ -523,44 +615,35 @@ export const kbLatestJobHeadQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbLatestJobHead(config, kbId),
     queryFn: ({ signal }) =>
-      listJobsPage(
-        config,
-        kbId,
-        { page: 1, pageSize: 1 },
-        { signal, skipLegacyCache: true },
-      ),
+      listJobsPage(config, kbId, { page: 1, pageSize: 1 }, { signal }),
     staleTime: 0,
   });
 
 export const kbJobQuery = (config: ApiConfig, jobId: string) =>
   queryOptions({
     queryKey: qk.kbJob(config, jobId),
-    queryFn: ({ signal }) =>
-      getJob(config, jobId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getJob(config, jobId, { signal }),
     staleTime: 1_000,
   });
 
 export const kbClaimsQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbClaims(config, kbId),
-    queryFn: ({ signal }) =>
-      getClaims(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getClaims(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
 export const kbClaimIssuesQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbClaimIssues(config, kbId),
-    queryFn: ({ signal }) =>
-      getClaimIssues(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getClaimIssues(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
 export const kbRawFilesQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbRawFiles(config, kbId),
-    queryFn: ({ signal }) =>
-      listRawFiles(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listRawFiles(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
@@ -572,10 +655,7 @@ export const sourceContentQuery = (
   queryOptions({
     queryKey: qk.sourceContent(config, kbId, sourceId),
     queryFn: ({ signal }) =>
-      getSourceContent(config, kbId, sourceId, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      getSourceContent(config, kbId, sourceId, { signal }),
     staleTime: 1_200,
   });
 
@@ -588,10 +668,7 @@ export const sourceChunksQuery = (
   queryOptions({
     queryKey: qk.sourceChunks(config, kbId, sourceId, params),
     queryFn: ({ signal }) =>
-      listSourceChunks(config, kbId, sourceId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      listSourceChunks(config, kbId, sourceId, params, { signal }),
     staleTime: 1_200,
   });
 
@@ -603,10 +680,7 @@ export const kbSyncConnectionsQuery = (
   queryOptions({
     queryKey: qk.kbSyncConnections(config, kbId, params),
     queryFn: ({ signal }) =>
-      listSyncConnections(config, kbId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      listSyncConnections(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -619,10 +693,7 @@ export const syncRunLogsQuery = (
   queryOptions({
     queryKey: qk.syncRunLogs(config, kbId, connId, params),
     queryFn: ({ signal }) =>
-      listSyncLogs(config, kbId, connId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      listSyncLogs(config, kbId, connId, params, { signal }),
     staleTime: 0,
   });
 
@@ -633,8 +704,7 @@ export const pageContentQuery = (
 ) =>
   queryOptions({
     queryKey: qk.pageContent(config, kbId, path),
-    queryFn: ({ signal }) =>
-      getPageContent(config, kbId, path, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getPageContent(config, kbId, path, { signal }),
     staleTime: 1_200,
   });
 
@@ -645,8 +715,7 @@ export const pageHistoryQuery = (
 ) =>
   queryOptions({
     queryKey: qk.pageHistory(config, kbId, path),
-    queryFn: ({ signal }) =>
-      getPageHistory(config, kbId, path, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getPageHistory(config, kbId, path, { signal }),
     staleTime: 1_200,
   });
 
@@ -660,26 +729,21 @@ export const pageDiffQuery = (
   queryOptions({
     queryKey: qk.pageDiff(config, kbId, path, from, to),
     queryFn: ({ signal }) =>
-      getPageDiff(config, kbId, path, from, to, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      getPageDiff(config, kbId, path, from, to, { signal }),
     staleTime: 1_200,
   });
 
 export const kbPageLinksQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbPageLinks(config, kbId),
-    queryFn: ({ signal }) =>
-      getPageLinks(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getPageLinks(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
 export const kbQaProfileQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbQaProfile(config, kbId),
-    queryFn: ({ signal }) =>
-      getKbQaProfile(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getKbQaProfile(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
@@ -690,8 +754,7 @@ export const kbFaqsQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbFaqs(config, kbId, params),
-    queryFn: ({ signal }) =>
-      listKbFaqs(config, kbId, params, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listKbFaqs(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -702,8 +765,7 @@ export const kbProposalsQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbProposals(config, kbId, params),
-    queryFn: ({ signal }) =>
-      listKbProposals(config, kbId, params, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listKbProposals(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -715,10 +777,7 @@ export const kbProposalQuery = (
   queryOptions({
     queryKey: qk.kbProposal(config, kbId, proposalId),
     queryFn: ({ signal }) =>
-      getKbProposal(config, kbId, proposalId, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      getKbProposal(config, kbId, proposalId, { signal }),
     staleTime: 0,
   });
 
@@ -729,16 +788,14 @@ export const kbFeedbackQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbFeedback(config, kbId, params),
-    queryFn: ({ signal }) =>
-      listKbFeedback(config, kbId, params, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listKbFeedback(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
 export const kbLintQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbLint(config, kbId),
-    queryFn: ({ signal }) =>
-      lintKnowledgeBase(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => lintKnowledgeBase(config, kbId, { signal }),
     staleTime: 0,
   });
 
@@ -750,10 +807,7 @@ export const kbRequestsQuery = (
   queryOptions({
     queryKey: qk.kbRequests(config, kbId, params),
     queryFn: ({ signal }) =>
-      listKnowledgeRequests(config, kbId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      listKnowledgeRequests(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -766,18 +820,14 @@ export const kbRequestQuery = (
   queryOptions({
     queryKey: qk.kbRequest(config, kbId, requestId, scope),
     queryFn: ({ signal }) =>
-      getKnowledgeRequest(config, kbId, requestId, scope, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      getKnowledgeRequest(config, kbId, requestId, scope, { signal }),
     staleTime: 0,
   });
 
 export const kbScenariosQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbScenarios(config, kbId),
-    queryFn: ({ signal }) =>
-      listScenarios(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listScenarios(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
@@ -789,26 +839,21 @@ export const kbScenarioEvidenceQuery = (
   queryOptions({
     queryKey: qk.kbScenarioEvidence(config, kbId, params),
     queryFn: ({ signal }) =>
-      readScenarioEvidence(config, kbId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      readScenarioEvidence(config, kbId, params, { signal }),
     staleTime: 1_200,
   });
 
 export const kbPageSampleQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbPageSample(config, kbId),
-    queryFn: ({ signal }) =>
-      getPageSample(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getPageSample(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
 export const kbSourceSampleQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbSourceSample(config, kbId),
-    queryFn: ({ signal }) =>
-      getSourceSample(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getSourceSample(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
@@ -820,10 +865,7 @@ export const kbAuditsQuery = (
   queryOptions({
     queryKey: qk.kbAudits(config, kbId, params),
     queryFn: ({ signal }) =>
-      listScenarioAudits(config, kbId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      listScenarioAudits(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -835,10 +877,7 @@ export const kbAuditQuery = (
   queryOptions({
     queryKey: qk.kbAudit(config, kbId, auditId),
     queryFn: ({ signal }) =>
-      getScenarioAudit(config, kbId, auditId, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      getScenarioAudit(config, kbId, auditId, { signal }),
     staleTime: 0,
   });
 
@@ -849,8 +888,7 @@ export const kbLedgersQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbLedgers(config, kbId, params),
-    queryFn: ({ signal }) =>
-      listLedgers(config, kbId, params, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listLedgers(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -861,16 +899,14 @@ export const kbLedgerQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbLedger(config, kbId, ledgerId),
-    queryFn: ({ signal }) =>
-      getLedger(config, kbId, ledgerId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getLedger(config, kbId, ledgerId, { signal }),
     staleTime: 0,
   });
 
 export const kbWikiGraphQuery = (config: ApiConfig, kbId: string) =>
   queryOptions({
     queryKey: qk.kbWikiGraph(config, kbId),
-    queryFn: ({ signal }) =>
-      getGraph(config, kbId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getGraph(config, kbId, { signal }),
     staleTime: 1_200,
   });
 
@@ -881,11 +917,7 @@ export const kbBusinessGraphQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbBusinessGraph(config, kbId, params),
-    queryFn: ({ signal }) =>
-      getBusinessGraph(config, kbId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+    queryFn: ({ signal }) => getBusinessGraph(config, kbId, params, { signal }),
     staleTime: 1_200,
   });
 
@@ -896,8 +928,7 @@ export const kbImpactQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbImpact(config, kbId, params),
-    queryFn: ({ signal }) =>
-      analyzeImpact(config, kbId, params, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => analyzeImpact(config, kbId, params, { signal }),
     staleTime: 1_200,
   });
 
@@ -908,8 +939,7 @@ export const kbEvalSuitesQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbEvalSuites(config, kbId, params),
-    queryFn: ({ signal }) =>
-      listEvalSuites(config, kbId, params, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listEvalSuites(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -921,10 +951,7 @@ export const kbScenarioEvaluationsQuery = (
   queryOptions({
     queryKey: qk.kbScenarioEvaluations(config, kbId, params),
     queryFn: ({ signal }) =>
-      getScenarioEvaluations(config, kbId, params, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      getScenarioEvaluations(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -936,10 +963,7 @@ export const kbScenarioEvaluationQuery = (
   queryOptions({
     queryKey: qk.kbScenarioEvaluation(config, kbId, evalId),
     queryFn: ({ signal }) =>
-      getScenarioEvaluation(config, kbId, evalId, {
-        signal,
-        skipLegacyCache: true,
-      }),
+      getScenarioEvaluation(config, kbId, evalId, { signal }),
     staleTime: 0,
   });
 
@@ -950,8 +974,7 @@ export const kbBenchmarksQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbBenchmarks(config, kbId, params),
-    queryFn: ({ signal }) =>
-      listBenchmarks(config, kbId, params, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => listBenchmarks(config, kbId, params, { signal }),
     staleTime: 0,
   });
 
@@ -962,15 +985,18 @@ export const kbBenchmarkQuery = (
 ) =>
   queryOptions({
     queryKey: qk.kbBenchmark(config, kbId, runId),
-    queryFn: ({ signal }) =>
-      getBenchmark(config, kbId, runId, { signal, skipLegacyCache: true }),
+    queryFn: ({ signal }) => getBenchmark(config, kbId, runId, { signal }),
     staleTime: 0,
   });
+
+export type WorkspaceGovLock = "manage_revoked" | "access_revoked";
 
 let globalResetEpoch = 0;
 const kbPurgeEpochs = new Map<string, number>();
 const pageWriteDeniedScopes = new Set<string>();
 const pageWriteDeniedListeners = new Set<() => void>();
+const workspaceGovLocks = new Map<string, WorkspaceGovLock>();
+const workspaceGovLockListeners = new Set<() => void>();
 
 function bumpKbPurgeEpoch(scope: string): void {
   kbPurgeEpochs.set(scope, (kbPurgeEpochs.get(scope) ?? 0) + 1);
@@ -980,6 +1006,44 @@ function notifyPageWriteDenied(): void {
   pageWriteDeniedListeners.forEach((listener) => {
     listener();
   });
+}
+
+function notifyWorkspaceGovLock(): void {
+  workspaceGovLockListeners.forEach((listener) => {
+    listener();
+  });
+}
+
+export function subscribeWorkspaceGovLock(listener: () => void): () => void {
+  workspaceGovLockListeners.add(listener);
+  return () => {
+    workspaceGovLockListeners.delete(listener);
+  };
+}
+
+export function getWorkspaceGovLock(
+  config: ApiConfig,
+  wsId: string,
+): WorkspaceGovLock | null {
+  return (
+    workspaceGovLocks.get(`${getApiConnectionScope(config)}:${wsId}`) ?? null
+  );
+}
+
+export function setWorkspaceGovLock(
+  config: ApiConfig,
+  wsId: string,
+  lock: WorkspaceGovLock | null,
+): void {
+  const key = `${getApiConnectionScope(config)}:${wsId}`;
+  if (lock !== null) {
+    bumpKbPurgeEpoch(key);
+    if (workspaceGovLocks.get(key) === lock) return;
+    workspaceGovLocks.set(key, lock);
+    notifyWorkspaceGovLock();
+  } else if (workspaceGovLocks.delete(key)) {
+    notifyWorkspaceGovLock();
+  }
 }
 
 export function subscribeKbPageWriteDenied(listener: () => void): () => void {
@@ -1267,15 +1331,33 @@ export async function invalidateKbData(
   await Promise.all(tasks);
 }
 
+export function purgeWorkspacePrivilegedCaches(
+  queryClient: QueryClient,
+  config: ApiConfig,
+  wsId: string,
+  includeWorkspaceRead: boolean,
+): void {
+  purgeQueryFamily(queryClient, qk.workspaceInvitations(config, wsId));
+  purgeQueryFamily(queryClient, qk.workspaceApiKeys(config, wsId));
+  purgeQueryFamily(queryClient, qk.workspaceAuditLogs(config, wsId));
+  if (includeWorkspaceRead) {
+    purgeQueryFamily(queryClient, qk.workspaceMembers(config, wsId));
+    purgeQueryFamily(queryClient, qk.workspaceUsage(config, wsId, 30));
+  }
+}
+
 export function clearAppQueryCache(queryClient: QueryClient): void {
   globalResetEpoch += 1;
   kbPurgeEpochs.clear();
   const hadDenied = pageWriteDeniedScopes.size > 0;
   pageWriteDeniedScopes.clear();
+  const hadGovLocks = workspaceGovLocks.size > 0;
+  workspaceGovLocks.clear();
   resetAuthSessionCaches();
   void queryClient.cancelQueries();
   queryClient.clear();
   if (hadDenied) notifyPageWriteDenied();
+  if (hadGovLocks) notifyWorkspaceGovLock();
 }
 
 export async function resetAppQueryState(
@@ -1285,8 +1367,11 @@ export async function resetAppQueryState(
   kbPurgeEpochs.clear();
   const hadDenied = pageWriteDeniedScopes.size > 0;
   pageWriteDeniedScopes.clear();
+  const hadGovLocks = workspaceGovLocks.size > 0;
+  workspaceGovLocks.clear();
   resetAuthSessionCaches();
   await queryClient.cancelQueries();
   queryClient.clear();
   if (hadDenied) notifyPageWriteDenied();
+  if (hadGovLocks) notifyWorkspaceGovLock();
 }

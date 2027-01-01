@@ -34,13 +34,11 @@ interface CallMeta {
 
 export type ApiReadOptions = {
   signal?: AbortSignal;
-  skipLegacyCache?: boolean;
 };
 
 type WebCallContext = {
   clear?: boolean;
   resetAuth?: boolean;
-  skipLegacyCache?: boolean;
   _meta?: CallMeta;
 };
 
@@ -75,8 +73,6 @@ export class ApiClientError extends Error {
 export const ApiError = ApiClientError;
 
 const etagCache = new Map<S, { etag: S; data: unknown }>();
-const inflight = new Map<S, Promise<unknown>>();
-const recentGets = new Map<S, { exp: number; data: unknown }>();
 const unauthCbs = new Set<() => void>();
 const apiKeyIds = new Map<S, number>();
 let nextApiKeyId = 0;
@@ -102,15 +98,8 @@ export function getApiConnectionScope(c: C): S {
   return `${origin}#k${id}`;
 }
 
-const readCallOptions = (
-  o?: ApiReadOptions,
-): { signal?: AbortSignal; context?: WebCallContext } | undefined => {
-  if (!o?.signal && !o?.skipLegacyCache) return undefined;
-  return {
-    ...(o.signal ? { signal: o.signal } : {}),
-    ...(o.skipLegacyCache ? { context: { skipLegacyCache: true } } : {}),
-  };
-};
+const readCallOptions = (o?: ApiReadOptions) =>
+  o?.signal ? { signal: o.signal } : undefined;
 const str = (v: unknown) =>
   typeof v === "string" && v.trim() ? v.trim() : undefined;
 const optStr = (v?: S) => {
@@ -180,8 +169,6 @@ export const onApiUnauthorized = (h: () => void): (() => void) => {
 export const clearApiCaches = (): void => {
   cacheEpoch += 1;
   etagCache.clear();
-  recentGets.clear();
-  inflight.clear();
 };
 
 export const resetAuthSessionCaches = (): void => {
@@ -207,28 +194,6 @@ const SELF_AUTH = new Set([
   "/api/v1/auth/register",
   "/api/v1/auth/setup",
 ]);
-const NO_PRE = [
-  "/api/v1/jobs/",
-  "/health",
-  "/api/v1/auth/",
-  "/api/v1/users/me",
-  "/api/v1/chat/",
-];
-const NO_SUB = [
-  "/chat/sessions",
-  "/proposals",
-  "/faqs",
-  "/usage",
-  "/lint",
-  "/ledgers",
-  "/scenarios/audits",
-  "/benchmarks",
-  "/eval-suites",
-  "/sync/operations",
-  "/jobs",
-];
-const cacheable = (p: S) =>
-  !NO_PRE.some((x) => p.startsWith(x)) && !NO_SUB.some((x) => p.includes(x));
 
 const parseBody = (t: S, ct: S): unknown => {
   const trimmed = t.trim();
@@ -251,16 +216,6 @@ function isGetProcedure(path: S[]): boolean {
   const proc = getRouterContract(clientContract, path);
   if (!(proc instanceof ProcedureContract)) return false;
   return (getOpenAPIMeta(proc)?.method ?? "POST").toUpperCase() === "GET";
-}
-
-function stableSerialize(v: unknown): S {
-  if (v === null || v === undefined) return "";
-  if (typeof v !== "object") return JSON.stringify(v);
-  if (Array.isArray(v)) return `[${v.map(stableSerialize).join(",")}]`;
-  const entries = Object.entries(v as Record<S, unknown>)
-    .filter(([, val]) => val !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${stableSerialize(val)}`).join(",")}}`;
 }
 
 async function normalizeSuccessResponse(res: Response): Promise<Response> {
@@ -372,6 +327,7 @@ function api(c: C): ApiClient {
         meta.etag = res.headers.get("etag");
       }
       if (res.status >= 400) {
+        const normalized = await normalizeErrorResponse(res);
         const reqPath =
           (meta?.reqPath ?? new URL(url, "http://okf.local").pathname).split(
             "?",
@@ -382,9 +338,24 @@ function api(c: C): ApiClient {
           !SELF_AUTH.has(reqPath) &&
           !reqPath.startsWith("/api/v1/auth/invitations/")
         ) {
-          for (const h of unauthCbs) h();
+          let wrongCurrentPassword = false;
+          if (reqPath === "/api/v1/users/me/password") {
+            const err = parseErr(
+              parseBody(
+                await normalized.clone().text(),
+                normalized.headers.get("content-type") ?? "",
+              ),
+              "",
+            );
+            wrongCurrentPassword =
+              err.code === "unauthorized" &&
+              err.message === "Current password is incorrect.";
+          }
+          if (!wrongCurrentPassword && reqAuthEpoch === authSessionEpoch) {
+            for (const h of unauthCbs) h();
+          }
         }
-        return normalizeErrorResponse(res);
+        return normalized;
       }
       if (res.status >= 200 && res.status < 300) {
         return normalizeSuccessResponse(res);
@@ -396,7 +367,7 @@ function api(c: C): ApiClient {
   });
 
   const link: ClientLink<WebCallContext> = {
-    call: (
+    call: async (
       path: S[],
       input: unknown,
       options: ClientOptions<WebCallContext>,
@@ -404,95 +375,61 @@ function api(c: C): ApiClient {
       const reqEpoch = cacheEpoch;
       const reqAuthEpoch = authSessionEpoch;
       const isGet = isGetProcedure(path);
-      const skipLegacyCache = Boolean(options.context.skipLegacyCache);
-      if (!isGet) recentGets.clear();
+      const encoded = await urlCodec.encodeInput(input, path, options);
+      const reqPath = encoded.url;
+      const key = `${origin}${reqPath}\0${apiKey}`;
 
-      const inflightKey =
-        isGet && !options.signal && !skipLegacyCache
-          ? `${reqAuthEpoch}\0${reqEpoch}\0${origin}\0${apiKey}\0${path.join(".")}\0${stableSerialize(input)}`
-          : undefined;
-      if (inflightKey !== undefined) {
-        const inf = inflight.get(inflightKey);
-        if (inf) return inf;
-      }
-
-      const exec = async (): Promise<unknown> => {
-        const encoded = await urlCodec.encodeInput(input, path, options);
-        const reqPath = encoded.url;
-        const key = `${origin}${reqPath}\0${apiKey}`;
-
-        if (
-          isGet &&
-          !options.signal &&
-          !skipLegacyCache &&
-          reqEpoch === cacheEpoch &&
-          reqAuthEpoch === authSessionEpoch &&
-          cacheable(reqPath)
-        ) {
-          const rec = recentGets.get(key);
-          if (rec && rec.exp > Date.now()) return rec.data;
-          recentGets.delete(key);
-        }
-
-        const meta: CallMeta = {
-          reqEpoch,
-          reqAuthEpoch,
-          reqPath,
-          isGet,
-          cached:
-            isGet &&
-            reqEpoch === cacheEpoch &&
-            reqAuthEpoch === authSessionEpoch
-              ? etagCache.get(key)
-              : undefined,
-          status: 0,
-          etag: null,
-        };
-        const output = await rawLink.call(path, input, {
-          ...options,
-          context: { ...options.context, _meta: meta },
-        });
-        if (meta.status === 304) {
-          if (!meta.cached) {
-            throw new ApiClientError(
-              304,
-              "Unexpected 304 Not Modified without cached response",
-            );
-          }
-          if (reqEpoch === cacheEpoch && reqAuthEpoch === authSessionEpoch) {
-            setEtagEntry(key, meta.cached);
-            if (isGet && !skipLegacyCache && cacheable(reqPath)) {
-              recentGets.set(key, {
-                exp: Date.now() + 1200,
-                data: meta.cached.data,
-              });
-            }
-          }
-          return meta.cached.data;
-        }
-        if (isGet) {
-          if (reqEpoch === cacheEpoch && reqAuthEpoch === authSessionEpoch) {
-            if (meta.etag) {
-              setEtagEntry(key, { etag: meta.etag, data: output });
-            }
-            if (!skipLegacyCache && cacheable(reqPath)) {
-              recentGets.set(key, { exp: Date.now() + 1200, data: output });
-            }
-          }
-        } else if (options.context.resetAuth) {
-          resetAuthSessionCaches();
-        } else if (options.context.clear) {
-          clearApiCaches();
-        }
-        return output;
+      const meta: CallMeta = {
+        reqEpoch,
+        reqAuthEpoch,
+        reqPath,
+        isGet,
+        cached:
+          isGet && reqEpoch === cacheEpoch && reqAuthEpoch === authSessionEpoch
+            ? etagCache.get(key)
+            : undefined,
+        status: 0,
+        etag: null,
       };
-
-      if (inflightKey === undefined) return exec();
-      const p = exec().finally(() => {
-        if (inflight.get(inflightKey) === p) inflight.delete(inflightKey);
+      const output = await rawLink.call(path, input, {
+        ...options,
+        context: { ...options.context, _meta: meta },
       });
-      inflight.set(inflightKey, p);
-      return p;
+      if (isGet && authSessionEpoch !== reqAuthEpoch) {
+        throw new ApiClientError(409, "会话已切换，请求已取消", {
+          code: "AUTH_SESSION_CHANGED",
+        });
+      }
+      if (meta.status === 304) {
+        if (!meta.cached) {
+          throw new ApiClientError(
+            304,
+            "Unexpected 304 Not Modified without cached response",
+          );
+        }
+        if (reqEpoch === cacheEpoch) {
+          setEtagEntry(key, meta.cached);
+        }
+        return meta.cached.data;
+      }
+      if (isGet) {
+        if (reqEpoch === cacheEpoch && meta.etag) {
+          setEtagEntry(key, { etag: meta.etag, data: output });
+        }
+      } else if (options.context.resetAuth) {
+        if (authSessionEpoch !== reqAuthEpoch) {
+          if (reqPath.split("?")[0] === "/api/v1/auth/logout-all") {
+            throw new ApiClientError(409, "会话已切换，请求已取消", {
+              code: "AUTH_SESSION_CHANGED",
+            });
+          }
+        } else {
+          resetAuthSessionCaches();
+        }
+      } else if (options.context.clear) {
+        clearApiCaches();
+      }
+      return output;
     },
   };
 
@@ -584,7 +521,7 @@ async function collectPages<V>(
   fetchPage: (
     page: S,
     pageSize: S,
-    callOpts?: { signal?: AbortSignal; context?: WebCallContext },
+    callOpts?: { signal?: AbortSignal },
   ) => Promise<{ items: V[]; pagination?: T.PaginationMeta }>,
   opts?: ApiReadOptions,
 ): Promise<{ items: V[]; total: number }> {
@@ -734,8 +671,11 @@ export const logout = (c: C) =>
 export const logoutAll = (c: C) =>
   api(c).auth.logoutAll(undefined, { context: { resetAuth: true } });
 export const getAuthMe = (c: C) => api(c).auth.me();
-export const listSessions = async (c: C) =>
-  unwrapList<T.SessionInfo>(await api(c).auth.listSessions(), "sessions");
+export const listSessions = async (c: C, opts?: ApiReadOptions) =>
+  unwrapList<T.SessionInfo>(
+    await api(c).auth.listSessions(undefined, readCallOptions(opts)),
+    "sessions",
+  );
 export const revokeSession = async (c: C, id: S) => {
   await api(c).auth.revokeSession({ params: { sessionId: id } });
 };
@@ -792,9 +732,12 @@ export const transferWorkspaceOwnership = async (
     }),
     "members",
   );
-export const listInvitations = async (c: C, id: S) =>
+export const listInvitations = async (c: C, id: S, opts?: ApiReadOptions) =>
   unwrapList<T.WorkspaceInvitation>(
-    await api(c).workspaces.listInvitations({ params: { wsId: id } }),
+    await api(c).workspaces.listInvitations(
+      { params: { wsId: id } },
+      readCallOptions(opts),
+    ),
     "invitations",
   );
 export const createInvitation = (
@@ -807,11 +750,20 @@ export const revokeInvitation = async (c: C, w: S, id: S) => {
     params: { wsId: w, inviteId: id },
   });
 };
-export const listPlatformUsers = async (c: C, page: number, q: string) =>
+export type ListPlatformUsersParams = { page?: number; q?: string };
+export const listPlatformUsers = async (
+  c: C,
+  page: number,
+  q: string,
+  opts?: ApiReadOptions,
+) =>
   unwrapPaginated(
-    await api(c).auth.listAdminUsers({
-      query: toPgQuery({ page, q: q || undefined, pageSize: 25 }),
-    }),
+    await api(c).auth.listAdminUsers(
+      {
+        query: toPgQuery({ page, q: q || undefined, pageSize: 25 }),
+      },
+      readCallOptions(opts),
+    ),
     "users",
   );
 export const updatePlatformUser = async (
@@ -823,24 +775,33 @@ export const updatePlatformUser = async (
     await api(c).auth.updateAdminUser({ params: { userId: id }, body: patch }),
     "user",
   );
+export type ListAuditLogsParams = Pg & {
+  q?: string;
+  role?: T.RbacRole;
+  authType?: T.AuthType;
+};
 export const listAuditLogs = async (
   c: C,
   id: S,
-  o: Pg & { q?: string; role?: T.RbacRole; authType?: T.AuthType } = {},
+  o: ListAuditLogsParams = {},
+  opts?: ApiReadOptions,
 ) =>
   unwrapPaginated(
-    await api(c).workspaces.listAuditLogs({
-      params: { wsId: id },
-      query: {
-        ...toPgQuery({
-          page: o.page ?? 1,
-          pageSize: o.pageSize ?? 25,
-          q: o.q,
-        }),
-        ...(o.role ? { role: o.role } : {}),
-        ...(o.authType ? { authType: o.authType } : {}),
+    await api(c).workspaces.listAuditLogs(
+      {
+        params: { wsId: id },
+        query: {
+          ...toPgQuery({
+            page: o.page ?? 1,
+            pageSize: o.pageSize ?? 25,
+            q: o.q,
+          }),
+          ...(o.role ? { role: o.role } : {}),
+          ...(o.authType ? { authType: o.authType } : {}),
+        },
       },
-    }),
+      readCallOptions(opts),
+    ),
     "logs",
   );
 
@@ -1855,11 +1816,19 @@ export async function createKbFaqFromFeedback(
   })) as { faq?: T.KbFaq; feedback?: T.ChatFeedback } & Partial<T.KbFaq>;
   return { faq: d.faq ?? (d as T.KbFaq), feedback: d.feedback };
 }
-export const getWorkspaceUsage = async (c: C, id: S, days = 30) =>
+export const getWorkspaceUsage = async (
+  c: C,
+  id: S,
+  days = 30,
+  opts?: ApiReadOptions,
+) =>
   unwrapKey<T.WorkspaceUsageSummary>(
-    await api(c).workspaces.usage({
-      params: { wsId: id },
-      query: { days: String(days) },
-    }),
+    await api(c).workspaces.usage(
+      {
+        params: { wsId: id },
+        query: { days: String(days) },
+      },
+      readCallOptions(opts),
+    ),
     "usage",
   );

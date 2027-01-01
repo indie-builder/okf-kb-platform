@@ -661,7 +661,7 @@ function QaWorkbenchInner(p: InnerProps) {
             page,
             pageSize: 50,
           },
-          { signal: controller.signal, skipLegacyCache: true },
+          { signal: controller.signal },
         );
         if (
           request !== listRequest.current ||
@@ -785,7 +785,6 @@ function QaWorkbenchInner(p: InnerProps) {
       try {
         const detail = await api.getChatSession(config, sid, {
           signal: controller.signal,
-          skipLegacyCache: true,
         });
         if (
           request !== detailRequest.current ||

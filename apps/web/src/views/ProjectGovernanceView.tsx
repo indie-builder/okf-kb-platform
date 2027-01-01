@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useUnsavedChanges } from "@/lib/unsaved";
 import {
   API_KEY_SCOPES,
@@ -8,7 +9,14 @@ import {
 } from "@okf-kb/shared";
 import * as L from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import * as api from "@/api";
 import * as PS from "@/components/layout/PageShell";
 import * as AD from "@/components/ui/alert-dialog";
@@ -29,6 +37,22 @@ import { Skeleton } from "@/components/ui/skeleton";
 import * as Tbl from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth, usePermissions } from "@/lib/auth-context";
+import {
+  getWorkspaceGovLock,
+  invalidateQueryFamily,
+  isTerminalAccessError,
+  purgeQueryFamily,
+  purgeWorkspacePrivilegedCaches,
+  qk,
+  setWorkspaceGovLock,
+  subscribeWorkspaceGovLock,
+  type WorkspaceGovLock,
+  workspaceApiKeysQuery,
+  workspaceAuditLogsQuery,
+  workspaceInvitationsQuery,
+  workspaceMembersQuery,
+  workspaceUsageQuery,
+} from "@/lib/queries";
 import type { GovernanceSubView } from "@/lib/router";
 import { cn, formatInitials } from "@/lib/utils";
 import type * as T from "@/types";
@@ -52,6 +76,7 @@ type RowData = { key: string; cells: ReactNode[] };
 type Busy = "" | "inv" | "key" | "xfer" | "save" | "del";
 type Expiry = "30d" | "90d" | "365d" | "never";
 type ConfirmSpec = {
+  kind: "member" | "invite" | "key";
   title: string;
   desc: string;
   label: string;
@@ -447,12 +472,35 @@ function SubView(p: {
   );
 }
 
+const refreshBanner = (
+  message: string,
+  onRetry: () => void,
+  className?: string,
+) => (
+  <div
+    role="alert"
+    className={cn(
+      "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warn-border bg-warn-bg px-6 py-2 text-[12.5px] text-warn",
+      className,
+    )}
+  >
+    <span className="inline-flex min-w-0 items-center gap-1.5 wrap-anywhere">
+      {ic(L.AlertTriangle, 13, "shrink-0")}
+      {message}
+    </span>
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      className="h-6 shrink-0 bg-surface px-2"
+      onClick={onRetry}
+    >
+      重试
+    </Button>
+  </div>
+);
+
 const INIT = {
-  members: [] as T.WorkspaceMember[],
-  invites: [] as T.WorkspaceInvitation[],
-  loadingMembers: false,
-  apiKeys: [] as T.ApiKey[],
-  loadingKeys: false,
   busy: "" as Busy,
   modal: "" as "" | "inv" | "key" | "del",
   invEmail: "",
@@ -468,24 +516,16 @@ const INIT = {
   secret: null as string | null,
   ...DEFAULT_KEY,
   copiedId: null as string | null,
-  auditLogs: [] as T.AuditLog[],
-  auditMeta: null as T.PaginationMeta | null,
-  loadingAudit: false,
-  auditError: null as string | null,
   auditPage: 1,
   auditSize: 25,
   auditQ: "",
   auditTerm: "",
   auditEntry: null as T.AuditLog | null,
-  loadError: "",
   auditAuth: "all" as "all" | T.AuthType,
   auditRole: "all" as "all" | T.RbacRole,
   wsName: "",
   wsDesc: "",
   delSlug: "",
-  usage: null as T.WorkspaceUsageSummary | null,
-  loadingUsage: false,
-  usageError: null as string | null,
 };
 type State = typeof INIT;
 const mergeState = (
@@ -493,9 +533,15 @@ const mergeState = (
   p: Partial<State> | ((x: State) => Partial<State>),
 ): State => ({ ...s, ...(typeof p === "function" ? p(s) : p) });
 
-function UsageRows({ s }: { s: State }) {
+function UsageRows(p: {
+  loading: boolean;
+  error: string;
+  warning: string;
+  usage: T.WorkspaceUsageSummary | undefined;
+  onRetry: () => void;
+}) {
   const { PageSettingRow: Row } = PS;
-  if (s.loadingUsage && !s.usage) {
+  if (p.loading && !p.usage) {
     return (
       <>
         {[
@@ -510,16 +556,26 @@ function UsageRows({ s }: { s: State }) {
       </>
     );
   }
-  if (s.usageError || !s.usage) {
+  if (p.error) {
     return (
-      <Row label={s.usageError ? "统计状态" : "调用与 Token 消耗"}>
+      <PS.PageState
+        title="未能加载用量统计"
+        description={p.error}
+        retry={p.onRetry}
+        className="py-6"
+      />
+    );
+  }
+  if (!p.usage) {
+    return (
+      <Row label="调用与 Token 消耗">
         <span className="text-[12.5px] text-muted-foreground">
-          {s.usageError ?? "暂无用量记录"}
+          暂无用量记录
         </span>
       </Row>
     );
   }
-  const u = s.usage;
+  const u = p.usage;
   const m = new Map(u.byKind.map((e) => [e.kind, e.totalTokens]));
   const kinds: [string, number][] = [
     ["编译", m.get("compile") ?? 0],
@@ -533,6 +589,12 @@ function UsageRows({ s }: { s: State }) {
   const fm = "font-mono font-medium tabular-nums";
   return (
     <>
+      {p.warning &&
+        refreshBanner(
+          `用量统计刷新失败，当前保留上次内容（${p.warning}）`,
+          p.onRetry,
+          "mb-2 rounded-[8px] border px-3",
+        )}
       <Row
         label="调用与 Token 消耗"
         description="包含知识编译与智能问答产生的累计调用与 Token。"
@@ -593,21 +655,23 @@ function UsageRows({ s }: { s: State }) {
 }
 
 function AuditFooter(p: {
-  s: State;
+  page: number;
+  size: number;
+  total: number;
+  loading: boolean;
   set: (patch: Partial<State>) => void;
   totalPages: number;
 }) {
-  const { s, set, totalPages } = p;
+  const { page, size, total, loading, set, totalPages } = p;
   return (
     <div className="flex h-[48px] shrink-0 flex-wrap items-center justify-between gap-3 border-t border-border bg-surface-subtle px-6 max-[860px]:h-auto max-[860px]:px-4 max-[860px]:py-2">
       <div className="flex items-center gap-3">
         <span className={MONO_M}>
-          第 {s.auditMeta?.page ?? s.auditPage} / {totalPages} 页 · 共{" "}
-          {s.auditMeta?.total ?? s.auditLogs.length} 条
+          第 {page} / {totalPages} 页 · 共 {total} 条
         </span>
         {sel(
           PAGE_OPTS,
-          `${s.auditSize}`,
+          `${size}`,
           (v) => set({ auditSize: +v, auditPage: 1 }),
           "审计日志每页条数",
           "h-7 w-[104px] bg-surface text-[12px]",
@@ -616,9 +680,9 @@ function AuditFooter(p: {
       {totalPages > 1 && (
         <Pg.Pagination
           aria-label="审计日志分页导航"
-          page={s.auditPage}
+          page={page}
           pageCount={totalPages}
-          disabled={s.loadingAudit}
+          disabled={loading}
           onPageChange={(auditPage) => set({ auditPage })}
         >
           <Pg.PaginationList>
@@ -948,8 +1012,21 @@ export function ProjectGovernanceView({
   onWorkspaceDeleted,
   onNotify,
 }: ProjectGovernanceViewProps) {
+  const queryClient = useQueryClient();
+  const configRef = useRef(config);
+  configRef.current = config;
   const { user, refreshAuth, principal } = useAuth();
   const { role: wsRole, hasPermission } = usePermissions(workspace?.id);
+  const wsId = workspace?.id ?? "";
+  const apiScope = api.getApiConnectionScope(config);
+  const currentScope = `${apiScope}:${wsId}`;
+  const currentScopeRef = useRef(currentScope);
+  currentScopeRef.current = currentScope;
+  const govLock = useSyncExternalStore(
+    subscribeWorkspaceGovLock,
+    () => (wsId ? getWorkspaceGovLock(config, wsId) : null),
+    () => null,
+  );
   const callerW = ROLE_WEIGHT[wsRole ?? "viewer"];
   const can = {
     mem: hasPermission("member:manage"),
@@ -958,8 +1035,16 @@ export function ProjectGovernanceView({
     upd: hasPermission("workspace:update"),
     del: hasPermission("workspace:delete"),
     xfer: hasPermission("workspace:transfer"),
+    kbRead: hasPermission("kb:read"),
   };
+  const effectiveCanManageMembers = can.mem && govLock === null;
+  const effectiveCanUpd = can.upd && govLock === null;
+  const effectiveCanDel = can.del && govLock === null;
+  const membersUnverified = can.mem && govLock === "manage_revoked";
+  const keysUnverified = can.key && govLock === "manage_revoked";
+  const auditUnverified = can.audit && govLock === "manage_revoked";
   const canSettings = can.upd || can.del;
+  const settingsUnverified = canSettings && govLock === "manage_revoked";
   const memberRoles = useMemo(
     () => ROLE_OPTS.filter(([r]) => ROLE_WEIGHT[r] <= callerW),
     [callerW],
@@ -983,122 +1068,336 @@ export function ProjectGovernanceView({
     });
   }, [workspace?.id, workspace?.name, workspace?.description]);
 
+  const membersEnabled =
+    Boolean(workspace) &&
+    activeView === "members" &&
+    can.mem &&
+    govLock !== "access_revoked";
+  const invitationsEnabled =
+    Boolean(workspace) && activeView === "members" && effectiveCanManageMembers;
+  const keysEnabled =
+    Boolean(workspace) &&
+    activeView === "api-keys" &&
+    can.key &&
+    govLock === null;
+  const auditEnabled =
+    Boolean(workspace) &&
+    activeView === "audit" &&
+    can.audit &&
+    govLock === null;
+  const usageEnabled =
+    Boolean(workspace) &&
+    activeView === "settings" &&
+    canSettings &&
+    can.kbRead &&
+    govLock !== "access_revoked";
+
+  const auditParams = useMemo(
+    () => ({
+      page: s.auditPage,
+      pageSize: s.auditSize,
+      q: s.auditTerm || undefined,
+      authType: s.auditAuth === "all" ? undefined : s.auditAuth,
+      role: s.auditRole === "all" ? undefined : s.auditRole,
+    }),
+    [s.auditPage, s.auditSize, s.auditTerm, s.auditAuth, s.auditRole],
+  );
+
+  const membersQuery = useQuery({
+    ...workspaceMembersQuery(config, wsId),
+    enabled: membersEnabled,
+  });
+  const invitationsQuery = useQuery({
+    ...workspaceInvitationsQuery(config, wsId),
+    enabled: invitationsEnabled,
+  });
+  const apiKeysQuery = useQuery({
+    ...workspaceApiKeysQuery(config, wsId),
+    enabled: keysEnabled,
+  });
+  const auditLogsQuery = useQuery({
+    ...workspaceAuditLogsQuery(config, wsId, auditParams),
+    enabled: auditEnabled,
+  });
+  const usageQuery = useQuery({
+    ...workspaceUsageQuery(config, wsId, 30),
+    enabled: usageEnabled,
+  });
+
+  const membersTerminal =
+    membersEnabled &&
+    membersQuery.isError &&
+    isTerminalAccessError(membersQuery.error);
+  const invitesTerminal =
+    invitationsEnabled &&
+    invitationsQuery.isError &&
+    isTerminalAccessError(invitationsQuery.error);
+  const membersBlocked = membersTerminal || invitesTerminal;
+  const keysTerminal =
+    keysEnabled &&
+    apiKeysQuery.isError &&
+    isTerminalAccessError(apiKeysQuery.error);
+  const auditTerminal =
+    auditEnabled &&
+    auditLogsQuery.isError &&
+    isTerminalAccessError(auditLogsQuery.error);
+  const usageTerminal =
+    usageEnabled &&
+    usageQuery.isError &&
+    isTerminalAccessError(usageQuery.error);
+
+  const membersData =
+    membersTerminal || govLock === "access_revoked"
+      ? undefined
+      : membersQuery.data;
+  const invitesData =
+    invitesTerminal || !effectiveCanManageMembers
+      ? undefined
+      : invitationsQuery.data;
+  const members = membersData?.members ?? [];
+  const invites = useMemo(
+    () => (invitesData ?? []).filter((i) => !i.acceptedAt && !i.revokedAt),
+    [invitesData],
+  );
+  const keysData =
+    keysTerminal || govLock !== null ? undefined : apiKeysQuery.data;
+  const apiKeys = keysData ?? [];
+  const auditData =
+    auditTerminal || govLock !== null ? undefined : auditLogsQuery.data;
+  const auditLogs = auditData?.logs ?? [];
+  const auditMeta = auditData?.pagination ?? null;
+  const usageData =
+    usageTerminal || govLock === "access_revoked" ? undefined : usageQuery.data;
+
+  const membersSettledTerminal =
+    (membersTerminal && !membersQuery.isFetching) ||
+    (invitesTerminal && !invitationsQuery.isFetching);
+  const membersFetching =
+    membersQuery.isFetching ||
+    (invitationsEnabled && invitationsQuery.isFetching);
+  const membersInitialLoading =
+    membersEnabled &&
+    !membersSettledTerminal &&
+    (((membersQuery.isPending || membersQuery.isFetching) &&
+      membersData === undefined) ||
+      (invitationsEnabled &&
+        (invitationsQuery.isPending ||
+          (invitesTerminal && invitationsQuery.isFetching)) &&
+        invitesData === undefined));
+  const membersInitialError =
+    membersSettledTerminal ||
+    (membersEnabled &&
+      !membersQuery.isFetching &&
+      membersQuery.isError &&
+      membersData === undefined);
+  const membersErrorMsg =
+    membersTerminal && !membersQuery.isFetching
+      ? errMsg(membersQuery.error, "加载工作区成员失败")
+      : invitesTerminal && !invitationsQuery.isFetching
+        ? errMsg(invitationsQuery.error, "加载工作区邀请失败")
+        : errMsg(membersQuery.error, "加载工作区成员失败");
+  const membersRefreshWarning =
+    membersEnabled && !membersBlocked && membersData !== undefined
+      ? !membersQuery.isFetching && membersQuery.isError
+        ? `成员列表刷新失败，当前保留上次内容（${errMsg(membersQuery.error, "加载工作区成员失败")}）`
+        : invitationsEnabled &&
+            !invitationsQuery.isFetching &&
+            invitationsQuery.isError
+          ? invitesData !== undefined
+            ? `邀请列表刷新失败，当前保留上次内容（${errMsg(invitationsQuery.error, "加载工作区邀请失败")}）`
+            : `待接受邀请加载失败（${errMsg(invitationsQuery.error, "加载工作区邀请失败")}）`
+          : ""
+      : "";
+
+  const keysSettledTerminal = keysTerminal && !apiKeysQuery.isFetching;
+  const keysInitialLoading =
+    keysEnabled &&
+    !keysSettledTerminal &&
+    (apiKeysQuery.isPending || apiKeysQuery.isFetching) &&
+    keysData === undefined;
+  const keysInitialError =
+    keysSettledTerminal ||
+    (keysEnabled &&
+      !apiKeysQuery.isFetching &&
+      apiKeysQuery.isError &&
+      keysData === undefined);
+  const keysErrorMsg = errMsg(apiKeysQuery.error, "加载 API 密钥失败");
+  const keysRefreshWarning =
+    keysEnabled &&
+    !keysTerminal &&
+    !apiKeysQuery.isFetching &&
+    apiKeysQuery.isError &&
+    keysData !== undefined
+      ? `API 密钥列表刷新失败，当前保留上次内容（${keysErrorMsg}）`
+      : "";
+
+  const auditSettledTerminal = auditTerminal && !auditLogsQuery.isFetching;
+  const auditInitialLoading =
+    auditEnabled &&
+    !auditSettledTerminal &&
+    (auditLogsQuery.isPending || auditLogsQuery.isFetching) &&
+    auditData === undefined;
+  const auditInitialError =
+    auditEnabled &&
+    !auditSettledTerminal &&
+    !auditLogsQuery.isFetching &&
+    auditLogsQuery.isError &&
+    auditData === undefined;
+  const auditErrorMsg = errMsg(auditLogsQuery.error, "加载审计日志失败");
+  const auditRefreshWarning =
+    auditEnabled &&
+    !auditTerminal &&
+    !auditLogsQuery.isFetching &&
+    auditLogsQuery.isError &&
+    auditData !== undefined
+      ? `审计日志刷新失败，当前保留上次内容（${auditErrorMsg}）`
+      : "";
+
+  const usageSettledTerminal = usageTerminal && !usageQuery.isFetching;
+  const usageInitialLoading =
+    usageEnabled &&
+    !usageSettledTerminal &&
+    (usageQuery.isPending || usageQuery.isFetching) &&
+    usageData === undefined;
+  const usageErrorMsg =
+    usageSettledTerminal ||
+    (usageEnabled &&
+      !usageQuery.isFetching &&
+      usageQuery.isError &&
+      usageData === undefined)
+      ? errMsg(usageQuery.error, "加载用量统计失败")
+      : "";
+  const usageRefreshWarning =
+    usageEnabled &&
+    !usageTerminal &&
+    !usageQuery.isFetching &&
+    usageQuery.isError &&
+    usageData !== undefined
+      ? errMsg(usageQuery.error, "加载用量统计失败")
+      : "";
+
+  const lastPurgedMembersRef = useRef("");
+  const lastPurgedInvitesRef = useRef("");
+  const lastPurgedKeysRef = useRef("");
+  const lastPurgedAuditRef = useRef("");
+  const lastPurgedUsageRef = useRef("");
+
+  const membersPurgeSig =
+    membersTerminal && !membersQuery.isFetching
+      ? `${apiScope}:${wsId}:${membersQuery.errorUpdatedAt}:${membersQuery.errorUpdateCount}`
+      : "";
+  const invitesPurgeSig =
+    invitesTerminal && !invitationsQuery.isFetching
+      ? `${apiScope}:${wsId}:${invitationsQuery.errorUpdatedAt}:${invitationsQuery.errorUpdateCount}`
+      : "";
+  const keysPurgeSig =
+    keysTerminal && !apiKeysQuery.isFetching
+      ? `${apiScope}:${wsId}:${apiKeysQuery.errorUpdatedAt}:${apiKeysQuery.errorUpdateCount}`
+      : "";
+  const auditPurgeSig =
+    auditTerminal && !auditLogsQuery.isFetching
+      ? `${apiScope}:${wsId}:${auditLogsQuery.errorUpdatedAt}:${auditLogsQuery.errorUpdateCount}`
+      : "";
+  const usagePurgeSig =
+    usageTerminal && !usageQuery.isFetching
+      ? `${apiScope}:${wsId}:${usageQuery.errorUpdatedAt}:${usageQuery.errorUpdateCount}`
+      : "";
+
+  useEffect(() => {
+    if (!membersPurgeSig) {
+      lastPurgedMembersRef.current = "";
+      return;
+    }
+    if (membersPurgeSig === lastPurgedMembersRef.current) return;
+    lastPurgedMembersRef.current = membersPurgeSig;
+    purgeQueryFamily(queryClient, qk.workspaceMembers(config, wsId));
+    set((x) => ({
+      xferTarget: null,
+      createdInv: null,
+      modal: x.modal === "inv" ? "" : x.modal,
+      confirm:
+        x.confirm?.kind === "member" || x.confirm?.kind === "invite"
+          ? null
+          : x.confirm,
+    }));
+  }, [membersPurgeSig, queryClient, config, wsId]);
+
+  useEffect(() => {
+    if (!invitesPurgeSig) {
+      lastPurgedInvitesRef.current = "";
+      return;
+    }
+    if (invitesPurgeSig === lastPurgedInvitesRef.current) return;
+    lastPurgedInvitesRef.current = invitesPurgeSig;
+    purgeQueryFamily(queryClient, qk.workspaceInvitations(config, wsId));
+    set((x) => ({
+      xferTarget: null,
+      createdInv: null,
+      modal: x.modal === "inv" ? "" : x.modal,
+      confirm:
+        x.confirm?.kind === "member" || x.confirm?.kind === "invite"
+          ? null
+          : x.confirm,
+    }));
+  }, [invitesPurgeSig, queryClient, config, wsId]);
+
+  useEffect(() => {
+    if (!keysPurgeSig) {
+      lastPurgedKeysRef.current = "";
+      return;
+    }
+    if (keysPurgeSig === lastPurgedKeysRef.current) return;
+    lastPurgedKeysRef.current = keysPurgeSig;
+    purgeQueryFamily(queryClient, qk.workspaceApiKeys(config, wsId));
+    set((x) => ({
+      secret: null,
+      modal: x.modal === "key" ? "" : x.modal,
+      confirm: x.confirm?.kind === "key" ? null : x.confirm,
+    }));
+  }, [keysPurgeSig, queryClient, config, wsId]);
+
+  useEffect(() => {
+    if (!auditPurgeSig) {
+      lastPurgedAuditRef.current = "";
+      return;
+    }
+    if (auditPurgeSig === lastPurgedAuditRef.current) return;
+    lastPurgedAuditRef.current = auditPurgeSig;
+    purgeQueryFamily(queryClient, qk.workspaceAuditLogs(config, wsId));
+    set({ auditEntry: null });
+  }, [auditPurgeSig, queryClient, config, wsId]);
+
+  useEffect(() => {
+    if (!usagePurgeSig) {
+      lastPurgedUsageRef.current = "";
+      return;
+    }
+    if (usagePurgeSig === lastPurgedUsageRef.current) return;
+    lastPurgedUsageRef.current = usagePurgeSig;
+    purgeQueryFamily(queryClient, qk.workspaceUsage(config, wsId, 30));
+  }, [usagePurgeSig, queryClient, config, wsId]);
+
+  const refetchMembersTab = useCallback(() => {
+    if (!membersEnabled) return;
+    void membersQuery.refetch();
+    if (invitationsEnabled) void invitationsQuery.refetch();
+  }, [membersEnabled, invitationsEnabled, membersQuery, invitationsQuery]);
+
   const run = useCallback(
-    (
-      fn: () => Promise<unknown>,
-      fb: string,
-      busy?: Busy,
-      lk?: "loadingMembers" | "loadingKeys",
-    ) => {
+    (fn: (authEpoch: number) => Promise<unknown>, fb: string, busy?: Busy) => {
+      const authEpoch = api.getAuthSessionEpoch();
       if (busy) set({ busy });
-      if (lk) set({ [lk]: true, loadError: "" });
-      return fn()
-        .catch((e: unknown) =>
-          lk
-            ? set({ loadError: errMsg(e, fb) })
-            : onNotify(errMsg(e, fb), "error"),
-        )
+      return fn(authEpoch)
+        .catch((e: unknown) => {
+          if (api.getAuthSessionEpoch() === authEpoch)
+            onNotify(errMsg(e, fb), "error");
+        })
         .finally(() => {
           if (busy) set({ busy: "" });
-          if (lk) set({ [lk]: false });
         });
     },
     [onNotify],
   );
-
-  const loadMembers = useCallback(() => {
-    if (!workspace || !can.mem)
-      return Promise.resolve(set({ members: [], invites: [] }));
-    return run(
-      async () => {
-        const [d, ls] = await Promise.all([
-          api.getWorkspaceWithMembers(config, workspace.id),
-          api.listInvitations(config, workspace.id),
-        ]);
-        set({
-          members: d.members ?? [],
-          invites: ls.filter((i) => !i.acceptedAt && !i.revokedAt),
-        });
-      },
-      "加载工作区成员失败",
-      undefined,
-      "loadingMembers",
-    );
-  }, [workspace, config, can.mem, run]);
-
-  const loadKeys = useCallback(() => {
-    if (!workspace || !can.key) return Promise.resolve(set({ apiKeys: [] }));
-    return run(
-      async () => set({ apiKeys: await api.listApiKeys(config, workspace.id) }),
-      "加载 API 密钥失败",
-      undefined,
-      "loadingKeys",
-    );
-  }, [workspace, config, can.key, run]);
-
-  const auditRequest = useRef(0);
-  const loadAudit = useCallback(() => {
-    if (!workspace || !can.audit)
-      return set({ auditLogs: [], auditMeta: null });
-    const current = ++auditRequest.current;
-    set({ loadingAudit: true, auditError: null });
-    void api
-      .listAuditLogs(config, workspace.id, {
-        page: s.auditPage,
-        pageSize: s.auditSize,
-        q: s.auditTerm || undefined,
-        authType: s.auditAuth === "all" ? undefined : s.auditAuth,
-        role: s.auditRole === "all" ? undefined : s.auditRole,
-      })
-      .then(
-        (r) =>
-          current === auditRequest.current &&
-          set({
-            auditLogs: r.logs,
-            auditMeta: r.pagination ?? null,
-            loadingAudit: false,
-          }),
-        (e: unknown) =>
-          current === auditRequest.current &&
-          set({
-            auditLogs: [],
-            auditMeta: null,
-            loadingAudit: false,
-            auditError: errMsg(e, "加载审计日志失败"),
-          }),
-      );
-  }, [
-    workspace,
-    can.audit,
-    config,
-    s.auditPage,
-    s.auditSize,
-    s.auditTerm,
-    s.auditAuth,
-    s.auditRole,
-  ]);
-
-  const loadUsage = useCallback(() => {
-    if (!workspace || !canSettings)
-      return set({ usage: null, usageError: null });
-    set({ loadingUsage: true, usageError: null });
-    void api.getWorkspaceUsage(config, workspace.id, 30).then(
-      (usage) => set({ usage, loadingUsage: false }),
-      (e: unknown) =>
-        set({
-          usage: null,
-          loadingUsage: false,
-          usageError: errMsg(e, "加载用量统计失败"),
-        }),
-    );
-  }, [workspace, canSettings, config]);
-
-  useEffect(() => {
-    if (activeView === "members") void loadMembers();
-    if (activeView === "api-keys") void loadKeys();
-    if (activeView === "settings") loadUsage();
-    if (activeView === "audit") loadAudit();
-  }, [activeView, loadMembers, loadKeys, loadAudit, loadUsage]);
 
   useEffect(() => {
     if (s.auditQ.trim() === s.auditTerm) return;
@@ -1131,36 +1430,40 @@ export function ProjectGovernanceView({
       1800,
     );
   };
-  const after = async (
-    reload: () => Promise<unknown>,
-    msg: string,
-    tone: "info" | "success" = "success",
-  ) => {
-    await reload();
-    loadAudit();
-    onNotify(msg, tone);
-  };
+  const invalidateAfter = (
+    id: string,
+    ...keys: readonly (readonly unknown[])[]
+  ) =>
+    Promise.all([
+      ...keys.map((key) => invalidateQueryFamily(queryClient, key)),
+      invalidateQueryFamily(queryClient, qk.workspaceAuditLogs(config, id)),
+    ]);
   const ask = (
+    kind: ConfirmSpec["kind"],
     title: string,
     desc: string,
     label: string,
     agent: string,
     fn: (id: string) => Promise<unknown>,
-    reload: () => Promise<unknown>,
+    keys: (id: string) => readonly (readonly unknown[])[],
     okMsg: string,
     fb: string,
   ) =>
     set({
       confirm: {
+        kind,
         title,
         desc,
         label,
         agent,
         run: () =>
-          run(async () => {
+          run(async (authEpoch) => {
             if (!workspace) return;
             await fn(workspace.id);
-            await after(reload, okMsg, "info");
+            if (api.getAuthSessionEpoch() !== authEpoch) return;
+            await invalidateAfter(workspace.id, ...keys(workspace.id));
+            if (api.getAuthSessionEpoch() !== authEpoch) return;
+            onNotify(okMsg, "info");
           }, fb),
       },
     });
@@ -1168,50 +1471,266 @@ export function ProjectGovernanceView({
     e: FormEvent,
     ok: unknown,
     key: Busy,
-    fn: (id: string) => Promise<void>,
+    fn: (id: string, authEpoch: number) => Promise<void>,
     fb: string,
   ) => {
     e.preventDefault();
-    if (workspace && ok) void run(() => fn(workspace.id), fb, key);
+    if (workspace && ok)
+      void run((authEpoch) => fn(workspace.id, authEpoch), fb, key);
   };
 
+  const isSameRefreshOutcome = (
+    me: T.AuthMeResponse | null,
+    startConnScope: string,
+    beforeRefreshEpoch: number,
+    initiatingUserId: string | undefined,
+  ) => {
+    const afterRefreshEpoch = api.getAuthSessionEpoch();
+    if (api.getApiConnectionScope(configRef.current) !== startConnScope)
+      return false;
+    if (afterRefreshEpoch > beforeRefreshEpoch + 1) return false;
+    if (me === null) return afterRefreshEpoch === beforeRefreshEpoch;
+    return !initiatingUserId || me.user?.id === initiatingUserId;
+  };
+  const losesMemberManage = (nextRole?: T.RbacRole) =>
+    principal?.systemRole !== "platform_admin" &&
+    nextRole !== "owner" &&
+    nextRole !== "admin";
+  const lockGovernanceAccess = (
+    targetWsId: string,
+    targetScope: string,
+    lock: WorkspaceGovLock,
+  ) => {
+    purgeWorkspacePrivilegedCaches(
+      queryClient,
+      config,
+      targetWsId,
+      lock === "access_revoked",
+    );
+    setWorkspaceGovLock(config, targetWsId, lock);
+    if (currentScopeRef.current !== targetScope) return;
+    set({
+      xferTarget: null,
+      createdInv: null,
+      secret: null,
+      auditEntry: null,
+      modal: "",
+      confirm: null,
+    });
+  };
+  const applyGovernanceRefreshOutcome = (
+    me: T.AuthMeResponse | null,
+    targetWsId: string,
+    targetScope: string,
+    beforeRefreshEpoch: number,
+    fallbackLock: WorkspaceGovLock,
+  ) => {
+    if (me === null) {
+      if (getWorkspaceGovLock(config, targetWsId) !== fallbackLock) {
+        lockGovernanceAccess(targetWsId, targetScope, fallbackLock);
+      }
+      return {
+        stillCanManageMembers: false,
+        stillCanReadWorkspace: fallbackLock !== "access_revoked",
+      };
+    }
+    const wsPerms =
+      me.workspaces?.find((w) => w.id === targetWsId)?.permissions ?? [];
+    const stillCanManageMembers = wsPerms.includes("member:manage");
+    const stillCanReadWorkspace =
+      wsPerms.includes("workspace:read") || stillCanManageMembers;
+    if (stillCanManageMembers) {
+      setWorkspaceGovLock(config, targetWsId, null);
+      return { stillCanManageMembers: true, stillCanReadWorkspace: true };
+    }
+    if (api.getAuthSessionEpoch() === beforeRefreshEpoch) {
+      const nextLock: WorkspaceGovLock = stillCanReadWorkspace
+        ? "manage_revoked"
+        : "access_revoked";
+      if (getWorkspaceGovLock(config, targetWsId) !== nextLock) {
+        lockGovernanceAccess(targetWsId, targetScope, nextLock);
+      }
+    }
+    return { stillCanManageMembers: false, stillCanReadWorkspace };
+  };
+  const retryVerifyGovernanceAccess = async () => {
+    if (!workspace) return;
+    const targetWsId = workspace.id;
+    const startConnScope = api.getApiConnectionScope(config);
+    const targetScope = `${startConnScope}:${targetWsId}`;
+    const beforeRefreshEpoch = api.getAuthSessionEpoch();
+    const initiatingUserId = user?.id;
+    const fallbackLock =
+      getWorkspaceGovLock(config, targetWsId) ?? "manage_revoked";
+    const me = await refreshAuth();
+    if (
+      !isSameRefreshOutcome(
+        me,
+        startConnScope,
+        beforeRefreshEpoch,
+        initiatingUserId,
+      )
+    )
+      return;
+    applyGovernanceRefreshOutcome(
+      me,
+      targetWsId,
+      targetScope,
+      beforeRefreshEpoch,
+      fallbackLock,
+    );
+  };
+  const afterMemberMutation = async (
+    targetWsId: string,
+    member: T.WorkspaceMember,
+    authEpoch: number,
+    startConnScope: string,
+    initiatingUserId: string | undefined,
+    okMsg: string,
+    tone: "info" | "success",
+    nextRole?: T.RbacRole,
+    isRemove = false,
+  ) => {
+    if (
+      api.getAuthSessionEpoch() !== authEpoch ||
+      api.getApiConnectionScope(configRef.current) !== startConnScope
+    )
+      return;
+    const isSelf = Boolean(
+      initiatingUserId && member.userId === initiatingUserId,
+    );
+    if (!isSelf) {
+      await invalidateAfter(
+        targetWsId,
+        qk.workspaceMembers(config, targetWsId),
+      );
+      if (
+        api.getApiConnectionScope(configRef.current) !== startConnScope ||
+        api.getAuthSessionEpoch() !== authEpoch
+      )
+        return;
+      onNotify(okMsg, tone);
+      return;
+    }
+    const targetScope = `${startConnScope}:${targetWsId}`;
+    const isSelfRemoval = isRemove;
+    if (isSelfRemoval) {
+      lockGovernanceAccess(targetWsId, targetScope, "access_revoked");
+    } else if (losesMemberManage(nextRole)) {
+      lockGovernanceAccess(targetWsId, targetScope, "manage_revoked");
+    }
+    const fallbackLock: WorkspaceGovLock = isSelfRemoval
+      ? "access_revoked"
+      : "manage_revoked";
+    const beforeRefreshEpoch = api.getAuthSessionEpoch();
+    const me = await refreshAuth();
+    if (
+      !isSameRefreshOutcome(
+        me,
+        startConnScope,
+        beforeRefreshEpoch,
+        initiatingUserId,
+      )
+    )
+      return;
+    const { stillCanManageMembers, stillCanReadWorkspace } =
+      applyGovernanceRefreshOutcome(
+        me,
+        targetWsId,
+        targetScope,
+        beforeRefreshEpoch,
+        fallbackLock,
+      );
+    if (api.getAuthSessionEpoch() === beforeRefreshEpoch) {
+      if (stillCanManageMembers) {
+        await invalidateAfter(
+          targetWsId,
+          qk.workspaceMembers(config, targetWsId),
+          qk.workspaceInvitations(config, targetWsId),
+        );
+      } else if (stillCanReadWorkspace) {
+        await invalidateQueryFamily(
+          queryClient,
+          qk.workspaceMembers(config, targetWsId),
+        );
+      }
+      if (
+        api.getApiConnectionScope(configRef.current) !== startConnScope ||
+        api.getAuthSessionEpoch() !== beforeRefreshEpoch
+      )
+        return;
+    }
+    onNotify(okMsg, tone);
+  };
   const onRoleChange = (m: T.WorkspaceMember, r: T.RbacRole) =>
     workspace &&
     m.role !== r &&
-    void run(async () => {
-      await api.updateWorkspaceMemberRole(config, workspace.id, m.id, r);
-      await after(loadMembers, `已将 ${m.email} 角色调整为 ${RL[r] ?? r}`);
+    void run(async (authEpoch) => {
+      const targetWsId = workspace.id;
+      const startConnScope = api.getApiConnectionScope(config);
+      const initiatingUserId = user?.id;
+      await api.updateWorkspaceMemberRole(config, targetWsId, m.id, r);
+      await afterMemberMutation(
+        targetWsId,
+        m,
+        authEpoch,
+        startConnScope,
+        initiatingUserId,
+        `已将 ${m.email} 角色调整为 ${RL[r] ?? r}`,
+        "success",
+        r,
+      );
     }, "更新角色失败");
   const askRemove = (m: T.WorkspaceMember) =>
-    ask(
-      `移除成员「${m.email}」？`,
-      "该成员将失去当前工作区的访问权限（系统自动保护最后一位所有者不被误删）。",
-      "确认移除",
-      `从工作区中移除成员 ${m.email}`,
-      (id) => api.removeWorkspaceMember(config, id, m.id),
-      loadMembers,
-      `已移除成员 ${m.email}`,
-      "移除成员失败",
-    );
+    set({
+      confirm: {
+        kind: "member",
+        title: `移除成员「${m.email}」？`,
+        desc: "该成员将失去当前工作区的访问权限（系统自动保护最后一位所有者不被误删）。",
+        label: "确认移除",
+        agent: `从工作区中移除成员 ${m.email}`,
+        run: () =>
+          run(async (authEpoch) => {
+            if (!workspace) return;
+            const targetWsId = workspace.id;
+            const startConnScope = api.getApiConnectionScope(config);
+            const initiatingUserId = user?.id;
+            await api.removeWorkspaceMember(config, targetWsId, m.id);
+            await afterMemberMutation(
+              targetWsId,
+              m,
+              authEpoch,
+              startConnScope,
+              initiatingUserId,
+              `已移除成员 ${m.email}`,
+              "info",
+              undefined,
+              true,
+            );
+          }, "移除成员失败"),
+      },
+    });
   const askRevokeInv = (it: T.WorkspaceInvitation) =>
     ask(
+      "invite",
       `撤销对「${it.email}」的邀请？`,
       "撤销后原有邀请链接将立即失效，对方无法再通过该链接加入工作区。",
       "确认撤销",
       `撤销发送给 ${it.email} 的工作区邀请`,
       (id) => api.revokeInvitation(config, id, it.id),
-      loadMembers,
+      (id) => [qk.workspaceInvitations(config, id)],
       `已撤销 ${it.email} 的邀请`,
       "撤销邀请失败",
     );
   const askRevokeKey = (k: T.ApiKey) =>
     ask(
+      "key",
       `吊销 API 密钥「${k.name}」？`,
       `吊销后使用 ${k.prefix}... 的客户端将立即失去 REST 与 MCP 访问权限。`,
       "确认吊销",
       `永久吊销 API 密钥 ${k.name}`,
       (id) => api.deleteApiKey(config, id, k.id),
-      loadKeys,
+      (id) => [qk.workspaceApiKeys(config, id)],
       `已吊销 API 密钥「${k.name}」`,
       "吊销 API 密钥失败",
     );
@@ -1220,11 +1739,12 @@ export function ProjectGovernanceView({
       e,
       s.invEmail.trim(),
       "inv",
-      async (id) => {
+      async (id, authEpoch) => {
         const r = await api.createInvitation(config, id, {
           email: s.invEmail.trim(),
           role: s.invRole,
         });
+        if (api.getAuthSessionEpoch() !== authEpoch) return;
         set({
           modal: "",
           invEmail: "",
@@ -1235,7 +1755,9 @@ export function ProjectGovernanceView({
             url: fullUrl(r.inviteUrl),
           },
         });
-        await after(loadMembers, `已生成成员邀请链接（${r.invitation.email}）`);
+        await invalidateAfter(id, qk.workspaceInvitations(config, id));
+        if (api.getAuthSessionEpoch() !== authEpoch) return;
+        onNotify(`已生成成员邀请链接（${r.invitation.email}）`, "success");
       },
       "创建成员邀请失败",
     );
@@ -1252,7 +1774,7 @@ export function ProjectGovernanceView({
       e,
       validKey && s.busy !== "key",
       "key",
-      async (id) => {
+      async (id, authEpoch) => {
         const r = await api.createApiKey(config, id, {
           name: s.keyName.trim(),
           role: s.keyRole,
@@ -1260,12 +1782,15 @@ export function ProjectGovernanceView({
           allowedKbIds: s.keyLimited ? s.keyKbIds : undefined,
           expiresAt: expiresIso(s.keyExpiry),
         });
+        if (api.getAuthSessionEpoch() !== authEpoch) return;
         set({
           secret: r.secretKey,
           ...DEFAULT_KEY,
           modal: "",
         });
-        await after(loadKeys, `已创建 API 密钥「${r.apiKey.name}」`);
+        await invalidateAfter(id, qk.workspaceApiKeys(config, id));
+        if (api.getAuthSessionEpoch() !== authEpoch) return;
+        onNotify(`已创建 API 密钥「${r.apiKey.name}」`, "success");
       },
       "创建 API 密钥失败",
     );
@@ -1273,39 +1798,107 @@ export function ProjectGovernanceView({
     Boolean(workspace) &&
     (s.wsName.trim() !== (workspace?.name ?? "").trim() ||
       s.wsDesc.trim() !== (workspace?.description ?? "").trim());
-  useUnsavedChanges(activeView === "settings" && isDirty ? "工作区设置" : null);
+  useUnsavedChanges(
+    activeView === "settings" && effectiveCanUpd && isDirty
+      ? "工作区设置"
+      : null,
+  );
   const onSaveWs = (e: FormEvent) =>
     sub(
       e,
-      s.wsName.trim() && isDirty,
+      s.wsName.trim() && isDirty && effectiveCanUpd,
       "save",
-      async (id) => {
+      async (id, authEpoch) => {
         await api.updateWorkspace(config, id, {
           name: s.wsName.trim(),
           description: s.wsDesc.trim() || undefined,
         });
+        if (api.getAuthSessionEpoch() !== authEpoch) return;
         await refreshAuth();
-        await after(
-          () => Promise.resolve(onWorkspaceUpdated?.()),
-          "工作区信息已更新",
+        if (api.getAuthSessionEpoch() !== authEpoch) return;
+        await invalidateAfter(
+          id,
+          qk.workspaceMembers(config, id),
+          ...(onWorkspaceUpdated
+            ? []
+            : [qk.workspaces(config), qk.workspaceOverview(config, id)]),
         );
+        if (api.getAuthSessionEpoch() !== authEpoch) return;
+        if (onWorkspaceUpdated) {
+          await onWorkspaceUpdated();
+          if (api.getAuthSessionEpoch() !== authEpoch) return;
+        }
+        onNotify("工作区信息已更新", "success");
       },
       "更新工作区信息失败",
     );
   const onTransfer = () => {
     const t = s.xferTarget;
     if (!workspace || !t) return;
+    const demoteSelfTo = s.xferDemote;
     void run(
-      async () => {
-        await api.transferWorkspaceOwnership(config, workspace.id, {
+      async (authEpoch) => {
+        const targetWsId = workspace.id;
+        const startConnScope = api.getApiConnectionScope(config);
+        const targetScope = `${startConnScope}:${targetWsId}`;
+        const initiatingUserId = user?.id;
+        await api.transferWorkspaceOwnership(config, targetWsId, {
           targetMemberId: t.id,
-          demoteSelfTo: s.xferDemote,
+          demoteSelfTo,
         });
-        set({ xferTarget: null });
-        await after(
-          () => Promise.all([refreshAuth(), loadMembers()]),
-          `已将工作区所有权转让给 ${t.email}`,
-        );
+        if (
+          api.getAuthSessionEpoch() !== authEpoch ||
+          api.getApiConnectionScope(configRef.current) !== startConnScope
+        )
+          return;
+        if (losesMemberManage(demoteSelfTo)) {
+          lockGovernanceAccess(targetWsId, targetScope, "manage_revoked");
+        } else if (currentScopeRef.current === targetScope) {
+          set({ xferTarget: null });
+        }
+        const beforeRefreshEpoch = api.getAuthSessionEpoch();
+        const me = await refreshAuth();
+        if (
+          !isSameRefreshOutcome(
+            me,
+            startConnScope,
+            beforeRefreshEpoch,
+            initiatingUserId,
+          )
+        )
+          return;
+        const { stillCanManageMembers, stillCanReadWorkspace } =
+          applyGovernanceRefreshOutcome(
+            me,
+            targetWsId,
+            targetScope,
+            beforeRefreshEpoch,
+            "manage_revoked",
+          );
+        if (api.getAuthSessionEpoch() === beforeRefreshEpoch) {
+          if (stillCanManageMembers) {
+            await invalidateAfter(
+              targetWsId,
+              qk.workspaceMembers(config, targetWsId),
+              qk.workspaces(config),
+              qk.workspaceInvitations(config, targetWsId),
+            );
+          } else if (stillCanReadWorkspace) {
+            await Promise.all([
+              invalidateQueryFamily(
+                queryClient,
+                qk.workspaceMembers(config, targetWsId),
+              ),
+              invalidateQueryFamily(queryClient, qk.workspaces(config)),
+            ]);
+          }
+          if (
+            api.getApiConnectionScope(configRef.current) !== startConnScope ||
+            api.getAuthSessionEpoch() !== beforeRefreshEpoch
+          )
+            return;
+        }
+        onNotify(`已将工作区所有权转让给 ${t.email}`, "success");
       },
       "转让所有权失败",
       "xfer",
@@ -1313,20 +1906,63 @@ export function ProjectGovernanceView({
   };
   const onDeleteWs = () =>
     workspace &&
+    effectiveCanDel &&
     void run(
-      async () => {
-        await api.deleteWorkspace(config, workspace.id);
+      async (authEpoch) => {
+        const targetWsId = workspace.id;
+        const targetWsName = workspace.name;
+        const startConnScope = api.getApiConnectionScope(config);
+        const initiatingUserId = user?.id;
+        await api.deleteWorkspace(config, targetWsId);
+        if (
+          api.getAuthSessionEpoch() !== authEpoch ||
+          api.getApiConnectionScope(configRef.current) !== startConnScope
+        )
+          return;
         set({ modal: "", delSlug: "" });
-        await refreshAuth();
+        const beforeRefreshEpoch = api.getAuthSessionEpoch();
+        const me = await refreshAuth();
+        if (
+          !isSameRefreshOutcome(
+            me,
+            startConnScope,
+            beforeRefreshEpoch,
+            initiatingUserId,
+          )
+        )
+          return;
         await onWorkspaceDeleted?.();
-        onNotify(`已永久删除工作区「${workspace.name}」`, "info");
+        if (
+          api.getApiConnectionScope(configRef.current) !== startConnScope ||
+          api.getAuthSessionEpoch() > beforeRefreshEpoch + 1
+        )
+          return;
+        if (api.getAuthSessionEpoch() === beforeRefreshEpoch) {
+          await Promise.all([
+            invalidateQueryFamily(queryClient, qk.workspaces(config)),
+            invalidateQueryFamily(
+              queryClient,
+              qk.workspaceMembers(config, targetWsId),
+            ),
+            invalidateQueryFamily(
+              queryClient,
+              qk.workspaceOverview(config, targetWsId),
+            ),
+          ]);
+          if (
+            api.getApiConnectionScope(configRef.current) !== startConnScope ||
+            api.getAuthSessionEpoch() !== beforeRefreshEpoch
+          )
+            return;
+        }
+        onNotify(`已永久删除工作区「${targetWsName}」`, "info");
       },
       "删除工作区失败",
       "del",
     );
 
   const wsTitle = workspace?.name ?? "默认工作区";
-  const totalPages = Math.max(1, s.auditMeta?.totalPages ?? 1);
+  const totalPages = Math.max(1, auditMeta?.totalPages ?? 1);
   const rfBtn = (on: boolean, click: () => void) => (
     <Button variant="outline" size="sm" disabled={on} onClick={click}>
       {ic(L.RefreshCw, 13, on ? "animate-spin" : "")}刷新
@@ -1373,29 +2009,53 @@ export function ProjectGovernanceView({
   );
 
   const renderPage = () => {
-    if (s.loadError && (activeView === "members" || activeView === "api-keys"))
+    if (govLock === "access_revoked") {
+      const tabHeader: Record<
+        GovernanceSubView,
+        readonly [L.LucideIcon, string]
+      > = {
+        members: [L.Users, "成员与权限"],
+        "api-keys": [L.KeyRound, "API 密钥"],
+        audit: [L.ScrollText, "审计日志"],
+        settings: [L.Settings, "工作区设置"],
+      };
+      const [TabIcon, tabTitle] = tabHeader[activeView];
       return (
         <>
-          <PS.PageHeader
-            title={activeView === "members" ? "成员与权限" : "API 密钥"}
-          />
+          <PS.PageHeader icon={ic(TabIcon, 16)} title={tabTitle} />
           <PS.PageState
-            title={
-              activeView === "members"
-                ? "未能加载成员与邀请"
-                : "未能加载 API 密钥"
-            }
-            description={s.loadError}
-            retry={() =>
-              void (activeView === "members" ? loadMembers() : loadKeys())
-            }
+            title="未能确认工作区访问权限"
+            description="权限刷新失败，已隐藏工作区数据并禁用管理操作，请重试确认当前权限。"
+            retry={() => void retryVerifyGovernanceAccess()}
           />
         </>
       );
+    }
+
     if (activeView === "members") {
-      const rows = s.members.map((m) => {
-        const canEdit = can.mem && callerW >= ROLE_WEIGHT[m.role];
-        const canXfer = can.xfer && m.role !== "owner" && m.userId !== user?.id;
+      if (membersInitialError)
+        return (
+          <>
+            <PS.PageHeader icon={ic(L.Users, 16)} title="成员与权限" />
+            <PS.PageState
+              title="未能加载成员与邀请"
+              description={membersErrorMsg}
+              retry={
+                membersUnverified
+                  ? () => void retryVerifyGovernanceAccess()
+                  : refetchMembersTab
+              }
+            />
+          </>
+        );
+      const rows = members.map((m) => {
+        const canEdit =
+          effectiveCanManageMembers && callerW >= ROLE_WEIGHT[m.role];
+        const canXfer =
+          effectiveCanManageMembers &&
+          can.xfer &&
+          m.role !== "owner" &&
+          m.userId !== user?.id;
         return tr(
           m.id,
           <div className="flex min-w-0 max-w-[240px] items-center gap-2.5 @max-[920px]:max-w-none">
@@ -1450,23 +2110,31 @@ export function ProjectGovernanceView({
       });
       return (
         <SubView
-          allowed={can.mem}
+          allowed={effectiveCanManageMembers || membersUnverified}
           icon={L.Users}
           title="成员与权限"
-          count={s.members.length}
+          count={membersData ? members.length : undefined}
           meta={wsTitle}
           actions={
-            <>
-              {rfBtn(s.loadingMembers, () => void loadMembers())}
-              {inviteRoles.length > 0 && (
-                <Button size="sm" onClick={() => set({ modal: "inv" })}>
-                  {ic(L.UserPlus, 14)}邀请成员
-                </Button>
-              )}
-            </>
+            effectiveCanManageMembers ? (
+              <>
+                {rfBtn(membersFetching, refetchMembersTab)}
+                {inviteRoles.length > 0 && (
+                  <Button size="sm" onClick={() => set({ modal: "inv" })}>
+                    {ic(L.UserPlus, 14)}邀请成员
+                  </Button>
+                )}
+              </>
+            ) : undefined
           }
         >
-          {s.createdInv &&
+          {membersUnverified &&
+            refreshBanner(
+              "权限刷新失败，已隐藏待接受邀请并禁用成员管理操作，请重试确认当前权限。",
+              () => void retryVerifyGovernanceAccess(),
+            )}
+          {effectiveCanManageMembers &&
+            s.createdInv &&
             banner(
               "invite-link",
               `邀请链接已生成（仅展示一次，受邀人 ${s.createdInv.email} · ${RL[s.createdInv.role]}）：`,
@@ -1475,25 +2143,27 @@ export function ProjectGovernanceView({
               "关闭邀请链接横幅",
               () => set({ createdInv: null }),
             )}
+          {membersRefreshWarning &&
+            refreshBanner(membersRefreshWarning, refetchMembersTab)}
           <ScrollArea className="min-h-0 flex-1 bg-surface">
             <DataTable
               cols={COLS.mem}
-              loading={s.loadingMembers}
+              loading={membersInitialLoading}
               rows={rows}
               empty={
-                !s.members.length && (
+                !members.length && (
                   <div className={EMPTY_CLS}>
                     当前工作区暂无成员，可邀请同事并分配角色。
                   </div>
                 )
               }
             />
-            {s.invites.length > 0 && (
+            {effectiveCanManageMembers && invites.length > 0 && (
               <div className="border-t border-border">
                 <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle px-6 py-2.5">
                   <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold tabular-nums text-text-secondary">
                     {ic(L.Mail, 13, "text-muted-foreground")}待接受邀请 (
-                    {s.invites.length})
+                    {invites.length})
                   </span>
                   <span className="text-xs text-muted-foreground">
                     邀请链接有效期 7 天，接受后自动加入成员列表
@@ -1502,7 +2172,7 @@ export function ProjectGovernanceView({
                 <DataTable
                   cols={COLS.inv}
                   hideHeader
-                  rows={s.invites.map((it) =>
+                  rows={invites.map((it) =>
                     tr(
                       it.id,
                       <span
@@ -1531,7 +2201,29 @@ export function ProjectGovernanceView({
     }
 
     if (activeView === "api-keys") {
-      const rows = s.apiKeys.map((k) => {
+      if (keysUnverified)
+        return (
+          <>
+            <PS.PageHeader icon={ic(L.KeyRound, 16)} title="API 密钥" />
+            <PS.PageState
+              title="未能确认 API 密钥管理权限"
+              description="权限刷新失败，已隐藏 API 密钥列表并禁用管理操作，请重试确认当前权限。"
+              retry={() => void retryVerifyGovernanceAccess()}
+            />
+          </>
+        );
+      if (keysInitialError)
+        return (
+          <>
+            <PS.PageHeader icon={ic(L.KeyRound, 16)} title="API 密钥" />
+            <PS.PageState
+              title="未能加载 API 密钥"
+              description={keysErrorMsg}
+              retry={() => void apiKeysQuery.refetch()}
+            />
+          </>
+        );
+      const rows = apiKeys.map((k) => {
         const n = k.allowedKbIds?.length ?? 0;
         return tr(
           k.id,
@@ -1564,7 +2256,7 @@ export function ProjectGovernanceView({
           allowed={can.key}
           icon={L.KeyRound}
           title="API 密钥"
-          count={s.apiKeys.length}
+          count={keysData ? apiKeys.length : undefined}
           meta={`${wsTitle} · REST / MCP / CLI 鉴权凭据`}
           actions={
             <>
@@ -1597,7 +2289,10 @@ export function ProjectGovernanceView({
                   </Menu.DropdownMenu>
                 )
               )}
-              {rfBtn(s.loadingKeys, () => void loadKeys())}
+              {rfBtn(
+                apiKeysQuery.isFetching,
+                () => void apiKeysQuery.refetch(),
+              )}
               <Button
                 size="sm"
                 onClick={() =>
@@ -1625,13 +2320,18 @@ export function ProjectGovernanceView({
               "关闭密钥明文横幅",
               () => set({ secret: null }),
             )}
+          {keysRefreshWarning &&
+            refreshBanner(
+              keysRefreshWarning,
+              () => void apiKeysQuery.refetch(),
+            )}
           <ScrollArea className="min-h-0 flex-1 bg-surface">
             <DataTable
               cols={COLS.key}
-              loading={s.loadingKeys}
+              loading={keysInitialLoading}
               rows={rows}
               empty={
-                !s.apiKeys.length && (
+                !apiKeys.length && (
                   <div className={EMPTY_CLS}>
                     当前工作区尚未创建 API 密钥，点击右上角「创建 API
                     密钥」生成。
@@ -1645,6 +2345,28 @@ export function ProjectGovernanceView({
     }
 
     if (activeView === "audit") {
+      if (auditUnverified)
+        return (
+          <>
+            <PS.PageHeader icon={ic(L.ScrollText, 16)} title="审计日志" />
+            <PS.PageState
+              title="未能确认审计日志访问权限"
+              description="权限刷新失败，已隐藏审计日志并禁用相关操作，请重试确认当前权限。"
+              retry={() => void retryVerifyGovernanceAccess()}
+            />
+          </>
+        );
+      if (auditSettledTerminal)
+        return (
+          <>
+            <PS.PageHeader icon={ic(L.ScrollText, 16)} title="审计日志" />
+            <PS.PageState
+              title="未能加载审计记录"
+              description={auditErrorMsg}
+              retry={() => void auditLogsQuery.refetch()}
+            />
+          </>
+        );
       const entry = s.auditEntry;
       const targets: Record<string, string> = {
         workspace: "工作区",
@@ -1673,9 +2395,12 @@ export function ProjectGovernanceView({
           allowed={can.audit}
           icon={L.ScrollText}
           title="审计日志"
-          count={s.auditMeta?.total ?? s.auditLogs.length}
+          count={auditData ? (auditMeta?.total ?? auditLogs.length) : undefined}
           meta={`${wsTitle} · 全链路 Request ID & Trace ID`}
-          actions={rfBtn(s.loadingAudit, loadAudit)}
+          actions={rfBtn(
+            auditLogsQuery.isFetching,
+            () => void auditLogsQuery.refetch(),
+          )}
         >
           <PS.PageToolbar
             left={
@@ -1720,15 +2445,32 @@ export function ProjectGovernanceView({
               </>
             }
           />
-          {s.auditError ? (
+          {auditRefreshWarning &&
+            refreshBanner(
+              auditRefreshWarning,
+              () => void auditLogsQuery.refetch(),
+            )}
+          {auditInitialError ? (
             <PS.PageState
               title="未能加载审计记录"
-              description={s.auditError}
-              retry={loadAudit}
-            />
-          ) : s.loadingAudit ? (
+              description={auditErrorMsg}
+              retry={() => void auditLogsQuery.refetch()}
+            >
+              {s.auditPage > 1 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    set((x) => ({ auditPage: Math.max(1, x.auditPage - 1) }))
+                  }
+                >
+                  上一页
+                </Button>
+              )}
+            </PS.PageState>
+          ) : auditInitialLoading ? (
             <PS.PageLoading variant="table" label="正在加载审计记录" />
-          ) : !s.auditLogs.length ? (
+          ) : !auditLogs.length ? (
             <PS.PageState
               icon={<L.ScrollText size={20} />}
               title={hasFilter ? "没有匹配的审计记录" : "工作区还没有审计记录"}
@@ -1748,7 +2490,7 @@ export function ProjectGovernanceView({
                 <span>操作时间</span>
               </div>
               <div className="divide-y divide-border-subtle">
-                {s.auditLogs.map((l) => (
+                {auditLogs.map((l) => (
                   <Button
                     variant="ghost"
                     key={l.id}
@@ -1871,8 +2613,15 @@ export function ProjectGovernanceView({
               </Dlg.DialogContent>
             )}
           </Dlg.Dialog>
-          {!s.auditError && s.auditLogs.length > 0 && (
-            <AuditFooter s={s} set={set} totalPages={totalPages} />
+          {!auditInitialError && auditLogs.length > 0 && (
+            <AuditFooter
+              page={auditMeta?.page ?? s.auditPage}
+              size={s.auditSize}
+              total={auditMeta?.total ?? auditLogs.length}
+              loading={auditLogsQuery.isFetching}
+              set={set}
+              totalPages={totalPages}
+            />
           )}
         </SubView>
       );
@@ -1886,7 +2635,7 @@ export function ProjectGovernanceView({
         title="工作区设置"
         meta={wsTitle}
         actions={
-          can.upd ? (
+          effectiveCanUpd ? (
             <>
               {isDirty && <Badge variant="warning">未保存修改</Badge>}
               <Button
@@ -1904,6 +2653,11 @@ export function ProjectGovernanceView({
           )
         }
       >
+        {settingsUnverified &&
+          refreshBanner(
+            "权限刷新失败，已禁用工作区修改与删除操作，请重试确认当前权限。",
+            () => void retryVerifyGovernanceAccess(),
+          )}
         <PS.PageSettingBody>
           <form
             id="workspace-settings-form"
@@ -1922,7 +2676,7 @@ export function ProjectGovernanceView({
                   aria-label="工作区名称"
                   value={s.wsName}
                   onValueChange={(wsName) => set({ wsName })}
-                  disabled={!can.upd}
+                  disabled={!effectiveCanUpd}
                   required
                 />
               </Row>
@@ -1944,13 +2698,13 @@ export function ProjectGovernanceView({
                   rows={3}
                   value={s.wsDesc}
                   onValueChange={(wsDesc) => set({ wsDesc })}
-                  disabled={!can.upd}
+                  disabled={!effectiveCanUpd}
                   placeholder="沉淀团队架构设计、产品文档与核心代码知识库..."
                 />
               </Row>
             </Section>
           </form>
-          {workspace && (
+          {workspace && can.kbRead && (
             <Section
               title="用量与配额（近 30 天）"
               description="统计当前工作区近 30 天的模型调用次数、Token 消耗及月度配额使用状态。"
@@ -1959,17 +2713,27 @@ export function ProjectGovernanceView({
                   variant="ghost"
                   size="icon-sm"
                   aria-label="刷新工作区用量统计"
-                  disabled={s.loadingUsage}
-                  onClick={loadUsage}
+                  disabled={usageQuery.isFetching}
+                  onClick={() => void usageQuery.refetch()}
                 >
-                  {ic(L.RefreshCw, 13, s.loadingUsage ? "animate-spin" : "")}
+                  {ic(
+                    L.RefreshCw,
+                    13,
+                    usageQuery.isFetching ? "animate-spin" : "",
+                  )}
                 </Button>
               }
             >
-              <UsageRows s={s} />
+              <UsageRows
+                loading={usageInitialLoading}
+                error={usageErrorMsg}
+                warning={usageRefreshWarning}
+                usage={usageData}
+                onRetry={() => void usageQuery.refetch()}
+              />
             </Section>
           )}
-          {can.del && workspace && (
+          {effectiveCanDel && workspace && (
             <Section
               title="危险操作"
               description="以下操作仅工作区所有者可执行，删除后数据不可恢复。"
@@ -1998,79 +2762,84 @@ export function ProjectGovernanceView({
   };
 
   const isKeyDlg = s.modal === "key";
-  const alert = s.confirm
-    ? {
-        title: s.confirm.title,
-        desc: s.confirm.desc as ReactNode,
-        label: s.confirm.label,
-        agent: s.confirm.agent,
-        busy: undefined as boolean | undefined,
-        busyLabel: "",
-        disabled: false,
-        body: null as ReactNode,
-        close: () => set({ confirm: null }),
-        confirm: () => {
-          const c = s.confirm;
-          set({ confirm: null });
-          if (c) void c.run();
-        },
-      }
-    : s.xferTarget
-      ? {
-          title: `确认将所有权转让给「${s.xferTarget.email}」？`,
-          desc: `对方将成为「${workspace?.name ?? "当前工作区"}」的新所有者，您的角色将调整为下方所选角色。` as ReactNode,
-          label: "确认转让所有权",
-          busyLabel: "转让中...",
-          busy: s.busy === "xfer",
-          disabled: false,
-          agent: `将工作区 ${workspace?.name ?? ""} 的所有权转让给 ${s.xferTarget.email}`,
-          body: fld(
-            "transferDemoteSelfTo",
-            "转让后您的角色",
-            sel(DEMOTE_OPTS, s.xferDemote, (xferDemote) => set({ xferDemote })),
-          ),
-          close: () => set({ xferTarget: null }),
-          confirm: onTransfer,
-        }
-      : s.modal === "del"
+  const alert =
+    govLock !== null
+      ? null
+      : s.confirm
         ? {
-            title: `永久删除工作区「${workspace?.name ?? ""}」？`,
-            desc: (
-              <>
-                此操作将不可逆地删除该工作区下的所有知识库、文档、原始资料、成员与
-                API 密钥。请输入工作区标识{" "}
-                <code className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-foreground">
-                  {workspace?.slug ?? ""}
-                </code>{" "}
-                以确认删除。
-              </>
-            ),
-            label: "确认永久删除",
-            busyLabel: "删除中...",
-            busy: s.busy === "del",
-            disabled: !workspace || s.delSlug.trim() !== workspace.slug,
-            agent: `永久删除工作区 ${workspace?.name ?? ""} (${workspace?.slug ?? ""})`,
-            body: fld(
-              "deleteWorkspaceSlugConfirm",
-              "确认工作区标识 (Slug)",
-              <Input
-                value={s.delSlug}
-                onValueChange={(delSlug) => set({ delSlug })}
-                placeholder={workspace?.slug ?? ""}
-                className="font-mono"
-              />,
-            ),
-            close: () => set({ modal: "" }),
-            confirm: onDeleteWs,
+            title: s.confirm.title,
+            desc: s.confirm.desc as ReactNode,
+            label: s.confirm.label,
+            agent: s.confirm.agent,
+            busy: undefined as boolean | undefined,
+            busyLabel: "",
+            disabled: false,
+            body: null as ReactNode,
+            close: () => set({ confirm: null }),
+            confirm: () => {
+              const c = s.confirm;
+              set({ confirm: null });
+              if (c) void c.run();
+            },
           }
-        : null;
+        : s.xferTarget
+          ? {
+              title: `确认将所有权转让给「${s.xferTarget.email}」？`,
+              desc: `对方将成为「${workspace?.name ?? "当前工作区"}」的新所有者，您的角色将调整为下方所选角色。` as ReactNode,
+              label: "确认转让所有权",
+              busyLabel: "转让中...",
+              busy: s.busy === "xfer",
+              disabled: false,
+              agent: `将工作区 ${workspace?.name ?? ""} 的所有权转让给 ${s.xferTarget.email}`,
+              body: fld(
+                "transferDemoteSelfTo",
+                "转让后您的角色",
+                sel(DEMOTE_OPTS, s.xferDemote, (xferDemote) =>
+                  set({ xferDemote }),
+                ),
+              ),
+              close: () => set({ xferTarget: null }),
+              confirm: onTransfer,
+            }
+          : s.modal === "del"
+            ? {
+                title: `永久删除工作区「${workspace?.name ?? ""}」？`,
+                desc: (
+                  <>
+                    此操作将不可逆地删除该工作区下的所有知识库、文档、原始资料、成员与
+                    API 密钥。请输入工作区标识{" "}
+                    <code className="rounded-[5px] border border-border bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-foreground">
+                      {workspace?.slug ?? ""}
+                    </code>{" "}
+                    以确认删除。
+                  </>
+                ),
+                label: "确认永久删除",
+                busyLabel: "删除中...",
+                busy: s.busy === "del",
+                disabled: !workspace || s.delSlug.trim() !== workspace.slug,
+                agent: `永久删除工作区 ${workspace?.name ?? ""} (${workspace?.slug ?? ""})`,
+                body: fld(
+                  "deleteWorkspaceSlugConfirm",
+                  "确认工作区标识 (Slug)",
+                  <Input
+                    value={s.delSlug}
+                    onValueChange={(delSlug) => set({ delSlug })}
+                    placeholder={workspace?.slug ?? ""}
+                    className="font-mono"
+                  />,
+                ),
+                close: () => set({ modal: "" }),
+                confirm: onDeleteWs,
+              }
+            : null;
 
   return (
     <PS.PageShell>
       {renderPage()}
 
       <Dlg.Dialog
-        open={s.modal === "inv" || isKeyDlg}
+        open={govLock === null && (s.modal === "inv" || isKeyDlg)}
         onOpenChange={(o) => !o && set({ modal: "" })}
       >
         <Dlg.DialogBackdrop />
