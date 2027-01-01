@@ -2039,11 +2039,78 @@ function collectRefs(
   }
 }
 
-async function checkOpenApiRouteParity() {
+const CODEC_OPENAPI_KEYS = [
+  "method",
+  "path",
+  "prefix",
+  "inputStructure",
+  "outputStructure",
+  "queryStyles",
+  "paramsStyles",
+  "requestBodyHint",
+  "responseBodyHint",
+] as const;
+const ZOD_RUNTIME_RE = /\$ZodError\b|\bZodError\b|zod\/v4/u;
+
+const normalizeCodecMeta = (raw: unknown): JsonRecord => {
+  const oa = isRecord(raw) ? raw : {};
+  const entries = CODEC_OPENAPI_KEYS.flatMap<readonly [string, unknown]>(
+    (key) => {
+      const val = oa[key];
+      if (val === undefined) return [];
+      if (key === "queryStyles" || key === "paramsStyles") {
+        if (!isRecord(val)) return [];
+        const styleEntries = Object.entries(val)
+          .filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          )
+          .sort(([a], [b]) => a.localeCompare(b));
+        return styleEntries.length > 0
+          ? [[key, Object.fromEntries(styleEntries)]]
+          : [];
+      }
+      return [[key, val]];
+    },
+  );
+  return Object.fromEntries(entries);
+};
+
+async function checkClientRoutesSource() {
   const errors: string[] = [];
+  const emitScriptPath = "packages/shared/scripts/emit-client-routes.ts";
+  if (!(await Bun.file(path.join(ROOT, emitScriptPath)).exists())) {
+    errors.push(`missing ${emitScriptPath}`);
+  }
+  const sharedPkg = (await Bun.file(
+    path.join(ROOT, "packages/shared/package.json"),
+  ).json()) as {
+    exports?: Record<string, { types?: string; import?: string } | undefined>;
+    scripts?: Record<string, string | undefined>;
+  };
+  const clientRoutesExport = sharedPkg.exports?.["./client-routes"];
+  if (
+    clientRoutesExport?.import !== "./dist/contract/client-routes.js" ||
+    clientRoutesExport?.types !== "./dist/contract/client-routes.d.ts"
+  ) {
+    errors.push(
+      'packages/shared/package.json must export "./client-routes" pointing to ./dist/contract/client-routes.{js,d.ts}',
+    );
+  }
+  if (!sharedPkg.scripts?.build?.includes("emit-client-routes.ts")) {
+    errors.push(
+      "packages/shared/package.json build script must run emit-client-routes.ts",
+    );
+  }
+  return {
+    name: "client-routes-source",
+    detail: "emit script, export, and build hook verified",
+    errors,
+  };
+}
+
+function registerWorkspaceSrcPlugin() {
   const resolvedWorkspacePaths: string[] = [];
   const distLoadedPaths: string[] = [];
-
   Bun.plugin({
     name: "arch-guard-workspace-src",
     setup(build) {
@@ -2059,6 +2126,223 @@ async function checkOpenApiRouteParity() {
       });
     },
   });
+  return { resolvedWorkspacePaths, distLoadedPaths };
+}
+
+async function checkClientRoutesArtifacts() {
+  const errors: string[] = [];
+  const { distLoadedPaths } = registerWorkspaceSrcPlugin();
+  const serverDir = path.join(ROOT, "apps/server");
+  const [contractMod, openapiPkg, serverPkg] = await Promise.all([
+    import("../packages/shared/src/contract/index.ts"),
+    import(Bun.resolveSync("@orpc/openapi", serverDir)) as Promise<{
+      getOpenAPIMeta: (proc: unknown) => OpenApiMetaLike | undefined;
+    }>,
+    import(Bun.resolveSync("@orpc/server", serverDir)) as Promise<{
+      walkProcedureContractsSync: (
+        router: unknown,
+        cb: (proc: unknown, path: readonly string[]) => void,
+      ) => readonly { path: readonly string[] }[];
+    }>,
+  ]);
+  if (distLoadedPaths.length > 0) {
+    errors.push(
+      `workspace imports loaded from dist/: ${[...new Set(distLoadedPaths)].join(", ")}`,
+    );
+  }
+
+  const expectedClientCodec = new Map<string, JsonRecord>();
+  serverPkg.walkProcedureContractsSync(
+    contractMod.clientContract,
+    (proc, segs) => {
+      expectedClientCodec.set(
+        segs.join("."),
+        normalizeCodecMeta(openapiPkg.getOpenAPIMeta(proc)),
+      );
+    },
+  );
+  const expectedChatPath = contractMod.NATIVE_VERSIONED_OPERATIONS.find(
+    (op) => op.operationId === "retrieval.chat",
+  )?.path;
+
+  const parts: string[] = [];
+  const emittedFile = Bun.file(
+    path.join(ROOT, "packages/shared/dist/contract/client-routes.js"),
+  );
+  if (!(await emittedFile.exists())) {
+    errors.push(
+      "missing built artifact packages/shared/dist/contract/client-routes.js (run bun run build first)",
+    );
+  } else {
+    const src = await emittedFile.text();
+    const match =
+      /^export const clientContractRoutes = (\{[\s\S]*\});\nexport const CHAT_PATH = ("(?:\\.|[^"\\])*");\n$/u.exec(
+        src,
+      );
+    if (!match) {
+      errors.push(
+        "packages/shared/dist/contract/client-routes.js must contain only static clientContractRoutes and CHAT_PATH JSON exports with zero imports",
+      );
+    } else {
+      const actualRoutes = JSON.parse(match[1]!) as unknown;
+      const actualChatPath = JSON.parse(match[2]!) as unknown;
+      if (actualChatPath !== expectedChatPath) {
+        errors.push(
+          `client-routes CHAT_PATH mismatch: expected ${JSON.stringify(expectedChatPath)}, found ${JSON.stringify(actualChatPath)}`,
+        );
+      }
+      const actualCodec = new Map<string, JsonRecord>();
+      const walkEmitted = (node: unknown, segs: string[]) => {
+        if (!isRecord(node)) {
+          errors.push(
+            `client-routes invalid non-object node at ${segs.join(".") || "<root>"}`,
+          );
+          return;
+        }
+        if ("~orpc" in node) {
+          const segName = segs.join(".");
+          const orpc = node["~orpc"];
+          if (
+            !isRecord(orpc) ||
+            !isRecord(orpc.errorMap) ||
+            !isRecord(orpc.meta) ||
+            (orpc.inputSchemas !== undefined &&
+              !Array.isArray(orpc.inputSchemas)) ||
+            (orpc.outputSchemas !== undefined &&
+              !Array.isArray(orpc.outputSchemas))
+          ) {
+            errors.push(
+              `client-routes leaf "${segName}" does not satisfy ProcedureContract shape`,
+            );
+            return;
+          }
+          if (
+            orpc.inputSchemas !== undefined ||
+            orpc.outputSchemas !== undefined
+          ) {
+            errors.push(
+              `client-routes leaf "${segName}" must not include runtime schemas`,
+            );
+          }
+          const extraMetaKeys = Object.keys(orpc.meta).filter(
+            (k) => k !== "~openapi",
+          );
+          if (extraMetaKeys.length > 0) {
+            errors.push(
+              `client-routes leaf "${segName}" has unexpected meta keys: ${extraMetaKeys.join(", ")}`,
+            );
+          }
+          const oa = isRecord(orpc.meta["~openapi"])
+            ? orpc.meta["~openapi"]
+            : {};
+          const extraOpenApiKeys = Object.keys(oa).filter(
+            (k) => !(CODEC_OPENAPI_KEYS as readonly string[]).includes(k),
+          );
+          if (extraOpenApiKeys.length > 0) {
+            errors.push(
+              `client-routes leaf "${segName}" leaked non-codec OpenAPI keys: ${extraOpenApiKeys.join(", ")}`,
+            );
+          }
+          actualCodec.set(segName, normalizeCodecMeta(oa));
+          return;
+        }
+        for (const [k, v] of Object.entries(node)) walkEmitted(v, [...segs, k]);
+      };
+      walkEmitted(actualRoutes, []);
+      if (actualCodec.size !== EXPECTED_CLIENT_COUNT) {
+        errors.push(
+          `expected ${EXPECTED_CLIENT_COUNT} client-routes procedures, found ${actualCodec.size}`,
+        );
+      }
+      errors.push(
+        ...diffSets(
+          new Set(expectedClientCodec.keys()),
+          new Set(actualCodec.keys()),
+          "clientContract",
+          "client-routes.js",
+          "client-routes-keys",
+        ),
+      );
+      for (const [segName, expMeta] of expectedClientCodec) {
+        const actMeta = actualCodec.get(segName);
+        if (!actMeta) continue;
+        const expJson = JSON.stringify(expMeta);
+        const actJson = JSON.stringify(actMeta);
+        if (expJson !== actJson) {
+          errors.push(
+            `client-routes codec metadata mismatch for "${segName}": expected ${expJson}, found ${actJson}`,
+          );
+        }
+      }
+      parts.push(`${actualCodec.size} routes matched`);
+    }
+  }
+
+  const indexHtmlFile = Bun.file(path.join(ROOT, "apps/web/dist/index.html"));
+  if (!(await indexHtmlFile.exists())) {
+    errors.push(
+      "missing built artifact apps/web/dist/index.html (run bun run build first)",
+    );
+  } else {
+    const html = await indexHtmlFile.text();
+    const initialRefs = [
+      ...html.matchAll(/<script\b[^>]*\bsrc="([^"]+\.js)"[^>]*>/giu),
+      ...html.matchAll(
+        /<link\b[^>]*\brel="modulepreload"[^>]*\bhref="([^"]+\.js)"[^>]*>/giu,
+      ),
+    ].map((m) => m[1]!.replace(/^\/+/u, ""));
+    const jsTranspiler = new Bun.Transpiler({ loader: "js" });
+    const distDir = path.join(ROOT, "apps/web/dist");
+    const visited = new Set<string>();
+    const queue = [...initialRefs];
+    while (queue.length > 0) {
+      const rel = queue.shift()!;
+      if (visited.has(rel)) continue;
+      visited.add(rel);
+      const abs = path.resolve(distDir, rel);
+      const chunkFile = Bun.file(abs);
+      if (!(await chunkFile.exists())) {
+        errors.push(`apps/web/dist initial chunk missing: ${rel}`);
+        continue;
+      }
+      if (/zod/iu.test(path.basename(rel))) {
+        errors.push(
+          `apps/web/dist initial JS graph includes zod chunk: ${rel}`,
+        );
+      }
+      const code = await chunkFile.text();
+      if (ZOD_RUNTIME_RE.test(code)) {
+        errors.push(
+          `apps/web/dist initial JS chunk contains Zod runtime code: ${rel}`,
+        );
+      }
+      for (const imp of jsTranspiler.scanImports(code)) {
+        if (
+          (imp.kind === "import-statement" || imp.kind === "require-call") &&
+          imp.path.startsWith(".")
+        ) {
+          const nextRel = path.relative(
+            distDir,
+            path.resolve(path.dirname(abs), imp.path),
+          );
+          if (!visited.has(nextRel)) queue.push(nextRel);
+        }
+      }
+    }
+    parts.push(`${visited.size} initial web chunks checked (0 zod)`);
+  }
+
+  return {
+    name: "client-routes-artifacts-zero-zod",
+    detail: parts.join(", "),
+    errors,
+  };
+}
+
+async function checkOpenApiRouteParity() {
+  const errors: string[] = [];
+  const { resolvedWorkspacePaths, distLoadedPaths } =
+    registerWorkspaceSrcPlugin();
 
   const serverDir = path.join(ROOT, "apps/server");
   const [
@@ -2593,6 +2877,20 @@ async function checkOpenApiRouteParity() {
 
 if (import.meta.main) {
   const t0 = performance.now();
+  const artifactsOnly = process.argv.includes("--artifacts");
+  if (artifactsOnly) {
+    const r = await checkClientRoutesArtifacts();
+    const ms = Math.round(performance.now() - t0);
+    if (!r.errors.length) {
+      console.log(`[PASS] ${r.name} (${r.detail})`);
+      console.log(`arch-guard --artifacts passed: 1/1 rules passed (${ms}ms)`);
+      process.exit(0);
+    }
+    console.error(`[FAIL] ${r.name}`);
+    for (const e of r.errors) console.error(`  - ${e}`);
+    console.error(`arch-guard --artifacts failed: 1/1 rules failed (${ms}ms)`);
+    process.exit(1);
+  }
   const web = await Promise.all(
     (await glob("apps/web/src/**/*.{ts,tsx}")).map(async (p) => ({
       path: p,
@@ -2610,20 +2908,31 @@ if (import.meta.main) {
       [...s.matchAll(STR_RE)].map((m) => m[1] ?? m[2] ?? "").filter(Boolean),
     );
 
-  const [pkg, css, schema, pg, pSrc, lSrc, cfg, ex, openApiParity] =
-    await Promise.all([
-      Bun.file(path.join(ROOT, "apps/web/package.json")).json() as Promise<
-        Record<string, unknown>
-      >,
-      read("apps/web/src/styles.css"),
-      read("apps/server/src/db/schema/postgres.ts"),
-      tables("apps/server/migrations/postgres/*.sql"),
-      read("packages/shared/src/proposal.ts"),
-      read("packages/okf-core/src/linter.ts"),
-      read("apps/server/src/config.ts"),
-      read(".env.example"),
-      checkOpenApiRouteParity(),
-    ]);
+  const [
+    pkg,
+    css,
+    schema,
+    pg,
+    pSrc,
+    lSrc,
+    cfg,
+    ex,
+    clientRoutesSource,
+    openApiParity,
+  ] = await Promise.all([
+    Bun.file(path.join(ROOT, "apps/web/package.json")).json() as Promise<
+      Record<string, unknown>
+    >,
+    read("apps/web/src/styles.css"),
+    read("apps/server/src/db/schema/postgres.ts"),
+    tables("apps/server/migrations/postgres/*.sql"),
+    read("packages/shared/src/proposal.ts"),
+    read("packages/okf-core/src/linter.ts"),
+    read("apps/server/src/config.ts"),
+    read(".env.example"),
+    checkClientRoutesSource(),
+    checkOpenApiRouteParity(),
+  ]);
 
   const radixErrs = scan(RADIX_RE, "Radix import");
   for (const sec of "dependencies devDependencies peerDependencies optionalDependencies".split(
@@ -2658,6 +2967,22 @@ if (import.meta.main) {
   );
   const miss = [...sk].filter((k) => !ek.has(k) && !ENV_ALLOW.has(k)).sort();
 
+  const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
+  const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });
+  const webContractErrs = web.flatMap((f) => {
+    const transpiler = f.path.endsWith(".tsx") ? tsxTranspiler : tsTranspiler;
+    return transpiler
+      .scanImports(f.text)
+      .filter(
+        (imp) =>
+          imp.path === "@okf-kb/shared/contract" ||
+          imp.path.startsWith("@okf-kb/shared/contract/"),
+      )
+      .map(
+        (imp) =>
+          `${f.path}: forbidden runtime import "${imp.path}" (${imp.kind}); use "import type" or "@okf-kb/shared/client-routes"`,
+      );
+  });
   const results = [
     {
       name: "zero-radix",
@@ -2677,6 +3002,12 @@ if (import.meta.main) {
       detail: `scanned ${web.length} web files`,
       errors: scan(SERVER_RE, "server import"),
     },
+    {
+      name: "web-contract-type-only",
+      detail: `scanned ${web.length} web files`,
+      errors: webContractErrs,
+    },
+    clientRoutesSource,
     parity(
       "migration-table-parity",
       new Set([...schema.matchAll(/pgTable\(\s*"(\w+)"/gu)].map((m) => m[1]!)),

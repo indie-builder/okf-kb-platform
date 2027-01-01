@@ -11,10 +11,8 @@ import {
 import { getOpenAPIMeta } from "@orpc/openapi";
 import { OpenAPILink } from "@orpc/openapi/fetch";
 import { OpenAPILinkCodec } from "@orpc/openapi/standard";
-import {
-  clientContract,
-  NATIVE_VERSIONED_OPERATIONS,
-} from "@okf-kb/shared/contract";
+import { CHAT_PATH, clientContractRoutes } from "@okf-kb/shared/client-routes";
+import type { ClientContract } from "@okf-kb/shared/contract";
 import type * as T from "./types";
 
 type C = T.ApiConfig;
@@ -42,7 +40,7 @@ type WebCallContext = {
   _meta?: CallMeta;
 };
 
-type ApiClient = RouterContractClient<typeof clientContract, WebCallContext>;
+type ApiClient = RouterContractClient<ClientContract, WebCallContext>;
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -79,10 +77,7 @@ let nextApiKeyId = 0;
 let cacheEpoch = 0;
 let authSessionEpoch = 0;
 
-const urlCodec = new OpenAPILinkCodec(clientContract);
-const CHAT_PATH =
-  NATIVE_VERSIONED_OPERATIONS.find((op) => op.operationId === "retrieval.chat")
-    ?.path ?? "/api/v1/chat";
+const urlCodec = new OpenAPILinkCodec(clientContractRoutes);
 
 const baseUrl = (c: C) => c.serverUrl.trim().replace(/\/+$/, "");
 
@@ -213,7 +208,7 @@ const parseBody = (t: S, ct: S): unknown => {
 };
 
 function isGetProcedure(path: S[]): boolean {
-  const proc = getRouterContract(clientContract, path);
+  const proc = getRouterContract(clientContractRoutes, path);
   if (!(proc instanceof ProcedureContract)) return false;
   return (getOpenAPIMeta(proc)?.method ?? "POST").toUpperCase() === "GET";
 }
@@ -306,7 +301,7 @@ function api(c: C): ApiClient {
   if (cachedClient?.key === configKey) return cachedClient.client;
   const staticHeaders = keyHeaders(apiKey);
 
-  const rawLink = new OpenAPILink<WebCallContext>(clientContract, {
+  const rawLink = new OpenAPILink<WebCallContext>(clientContractRoutes, {
     origin,
     headers: () => ({ ...staticHeaders }),
     fetch: async (url, init, options) => {

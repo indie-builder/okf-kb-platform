@@ -59,6 +59,9 @@ jobs:
       - name: Architecture & contract guard
         run: bun scripts/arch-guard.ts
 
+      - name: Built artifact guard
+        run: bun run guard:artifacts
+
       - name: Offline retrieval evaluation
         run: bun run eval:retrieval
 

@@ -17,10 +17,14 @@
     "./contract": {
       "types": "./dist/contract/index.d.ts",
       "import": "./dist/contract/index.js"
+    },
+    "./client-routes": {
+      "types": "./dist/contract/client-routes.d.ts",
+      "import": "./dist/contract/client-routes.js"
     }
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && bun scripts/emit-client-routes.ts",
     "typecheck": "bun check --no-script"
   },
   "dependencies": {

@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import * as L from "lucide-react";
 import {
+  Component,
   type ComponentType,
   lazy,
   type MouseEvent,
@@ -42,7 +43,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import * as Sh from "@/components/ui/sheet";
 import { notifyToast, Toaster } from "@/components/ui/toast";
 import * as Tip from "@/components/ui/tooltip";
-import { WorkspaceFinder } from "@/components/WorkspaceFinder";
 import { AuthProvider, useAuth, usePermissions } from "@/lib/auth-context";
 import {
   clearAppQueryCache,
@@ -69,12 +69,128 @@ import {
 import { UnsavedContext } from "@/lib/unsaved";
 import { cn, formatInitials } from "@/lib/utils";
 import type * as T from "@/types";
-import * as Auth from "@/views/AuthViews";
 import {
   countWorkspaceTasks,
   KnowledgeBaseListView,
   type WorkspaceTaskPermissions,
 } from "@/views/KnowledgeBaseListView";
+
+const AuthScreen = lazy(() =>
+  import("@/views/AuthViews").then((m) => ({
+    default: function AuthScreen(
+      props:
+        | {
+            view: "setup";
+            config: T.ApiConfig;
+            onSuccess: (workspaceId?: string) => Promise<void>;
+          }
+        | {
+            view: "invite";
+            config: T.ApiConfig;
+            token: string;
+            onSuccess: (workspaceId?: string) => Promise<void>;
+            onNavigateLogin: () => void;
+          }
+        | {
+            view: "register";
+            config: T.ApiConfig;
+            status: T.AuthStatus | null;
+            onSuccess: (workspaceId?: string) => Promise<void>;
+            onNavigateLogin: () => void;
+          }
+        | {
+            view: "login";
+            config: T.ApiConfig;
+            status: T.AuthStatus | null;
+            redirect?: string;
+            onSuccess: (redirect?: string) => Promise<void>;
+            onNavigateRegister: () => void;
+            onNavigateSetup: () => void;
+          },
+    ) {
+      switch (props.view) {
+        case "setup":
+          return (
+            <m.SetupView config={props.config} onSuccess={props.onSuccess} />
+          );
+        case "invite":
+          return (
+            <m.InviteAcceptView
+              config={props.config}
+              token={props.token}
+              onSuccess={props.onSuccess}
+              onNavigateLogin={props.onNavigateLogin}
+            />
+          );
+        case "register":
+          return (
+            <m.RegisterView
+              config={props.config}
+              status={props.status}
+              onSuccess={props.onSuccess}
+              onNavigateLogin={props.onNavigateLogin}
+            />
+          );
+        case "login":
+          return (
+            <m.LoginView
+              config={props.config}
+              status={props.status}
+              redirect={props.redirect}
+              onSuccess={props.onSuccess}
+              onNavigateRegister={props.onNavigateRegister}
+              onNavigateSetup={props.onNavigateSetup}
+            />
+          );
+      }
+    },
+  })),
+);
+const loadWorkspaceFinder = () =>
+  lazy(() =>
+    import("@/components/WorkspaceFinder")
+      .then((m) => ({
+        default: m.WorkspaceFinder,
+      }))
+      .catch((err: unknown) => {
+        WorkspaceFinder = loadWorkspaceFinder();
+        throw err;
+      }),
+  );
+let WorkspaceFinder = loadWorkspaceFinder();
+
+class FinderErrorBoundary extends Component<
+  { children: ReactNode; onClose: () => void; onRetry: () => void },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError = () => ({ failed: true });
+  componentDidCatch(error: Error) {
+    console.error("[WorkspaceFinder]", error);
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <D.Dialog open onOpenChange={(o) => !o && this.props.onClose()}>
+        <D.DialogBackdrop instant />
+        <D.DialogContent instant className="max-w-sm">
+          <D.DialogTitle>快速查找加载失败</D.DialogTitle>
+          <D.DialogDescription>
+            无法加载快速查找面板，请检查网络或刷新页面后重试。
+          </D.DialogDescription>
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={this.props.onClose}>
+              关闭
+            </Button>
+            <Button size="sm" onClick={this.props.onRetry}>
+              重试
+            </Button>
+          </div>
+        </D.DialogContent>
+      </D.Dialog>
+    );
+  }
+}
 
 const AccountView = lazy(() =>
   import("@/views/AccountView").then((m) => ({ default: m.AccountView })),
@@ -533,6 +649,7 @@ function AppContent(p: {
     page: string;
   }>();
   const [finding, setFinding] = useState(false);
+  const [finderAttempt, setFinderAttempt] = useState(0);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [immersive, setImmersive] = useState(false);
   const [modal, setModal] = useState<Modal>(INIT_MODAL);
@@ -2439,9 +2556,10 @@ function AppContent(p: {
 
   const standalone =
     auth.status?.setupRequired || route.section === "setup" ? (
-      <Auth.SetupView config={config} onSuccess={onAuthOk} />
+      <AuthScreen view="setup" config={config} onSuccess={onAuthOk} />
     ) : route.section === "invite" ? (
-      <Auth.InviteAcceptView
+      <AuthScreen
+        view="invite"
         config={config}
         token={route.token}
         onSuccess={onAuthOk}
@@ -2449,14 +2567,16 @@ function AppContent(p: {
       />
     ) : auth.status?.authRequired && !auth.authenticated ? (
       route.section === "register" ? (
-        <Auth.RegisterView
+        <AuthScreen
+          view="register"
           config={config}
           status={auth.status}
           onSuccess={onAuthOk}
           onNavigateLogin={() => navigate({ section: "login" })}
         />
       ) : (
-        <Auth.LoginView
+        <AuthScreen
+          view="login"
           config={config}
           status={auth.status}
           redirect={route.section === "login" ? route.redirect : undefined}
@@ -2469,7 +2589,11 @@ function AppContent(p: {
   if (standalone)
     return (
       <>
-        {standalone}
+        <Suspense
+          fallback={<PageLoading label="正在加载页面" variant="list" />}
+        >
+          {standalone}
+        </Suspense>
         <Toaster />
       </>
     );
@@ -4259,15 +4383,51 @@ function AppContent(p: {
         )}
 
         {activeWs && finding && (
-          <WorkspaceFinder
-            config={config}
-            workspace={activeWs}
-            kbs={kbs}
-            activeKb={activeKb}
-            lastRead={lastRead?.reader === reader ? lastRead : undefined}
+          <FinderErrorBoundary
+            key={finderAttempt}
             onClose={() => setFinding(false)}
-            navigate={navigate}
-          />
+            onRetry={() => setFinderAttempt((n) => n + 1)}
+          >
+            <Suspense
+              fallback={
+                <D.Dialog
+                  open
+                  onOpenChange={(next) => {
+                    if (!next) setFinding(false);
+                  }}
+                >
+                  <D.DialogBackdrop instant />
+                  <D.DialogContent
+                    instant
+                    className="top-[min(14dvh,132px)] max-w-[620px] translate-y-0 flex-row items-center gap-3 px-4 py-3.5 text-sm text-muted-foreground max-[520px]:top-3"
+                  >
+                    <D.DialogTitle className="sr-only">
+                      正在加载快速查找
+                    </D.DialogTitle>
+                    <D.DialogDescription className="sr-only">
+                      正在加载快速查找面板
+                    </D.DialogDescription>
+                    <L.Loader2
+                      size={15}
+                      className="shrink-0 animate-spin"
+                      aria-hidden
+                    />
+                    <span>正在加载快速查找…</span>
+                  </D.DialogContent>
+                </D.Dialog>
+              }
+            >
+              <WorkspaceFinder
+                config={config}
+                workspace={activeWs}
+                kbs={kbs}
+                activeKb={activeKb}
+                lastRead={lastRead?.reader === reader ? lastRead : undefined}
+                onClose={() => setFinding(false)}
+                navigate={navigate}
+              />
+            </Suspense>
+          </FinderErrorBoundary>
         )}
 
         <D.Dialog

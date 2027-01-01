@@ -3,15 +3,13 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "@/App";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { connectWebMcp } from "@/lib/agent";
 import { createAppQueryClient } from "@/lib/queries";
 import "@/styles.css";
 
-connectWebMcp();
-
 const queryClient = createAppQueryClient();
 const rootElement = document.getElementById("root");
-if (rootElement) {
+const renderApp = () => {
+  if (!rootElement) return;
   createRoot(rootElement).render(
     <StrictMode>
       <ErrorBoundary label="OKF-KB 控制台">
@@ -21,4 +19,20 @@ if (rootElement) {
       </ErrorBoundary>
     </StrictMode>,
   );
+};
+
+if (
+  typeof document !== "undefined" &&
+  typeof (document as Document & { modelContext?: { registerTool?: unknown } })
+    .modelContext?.registerTool === "function"
+) {
+  const bootstrap = async () => {
+    await import("@/lib/agent")
+      .then(({ connectWebMcp }) => connectWebMcp())
+      .catch(() => {});
+    renderApp();
+  };
+  void bootstrap();
+} else {
+  renderApp();
 }

@@ -1,124 +1,88 @@
 import { MessageCirclePlus } from "lucide-react";
-import { useState } from "react";
-import { submitKnowledgeRequest } from "@/api";
-import {
-  filterSelect,
-  Modal,
-  useBusy,
-  type NotifyFn,
-} from "@/components/quality/QualitySectionShell";
+import { Component, lazy, type ReactNode, Suspense, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import * as D from "@/components/ui/dialog";
 import type { ApiConfig, KnowledgeBase } from "@/types";
+
+const loadKnowledgeRequestModal = () =>
+  lazy(() =>
+    import("./KnowledgeRequestModal")
+      .then((m) => ({
+        default: m.KnowledgeRequestModal,
+      }))
+      .catch((err: unknown) => {
+        KnowledgeRequestModal = loadKnowledgeRequestModal();
+        throw err;
+      }),
+  );
+let KnowledgeRequestModal = loadKnowledgeRequestModal();
+
+class RequestModalErrorBoundary extends Component<
+  { children: ReactNode; onClose: () => void; onRetry: () => void },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError = () => ({ failed: true });
+  componentDidCatch(error: Error) {
+    console.error("[KnowledgeRequestModal]", error);
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <D.Dialog open onOpenChange={(o) => !o && this.props.onClose()}>
+        <D.DialogBackdrop instant />
+        <D.DialogContent instant className="max-w-sm">
+          <D.DialogTitle>知识需求表单加载失败</D.DialogTitle>
+          <D.DialogDescription>
+            无法加载提交表单，请检查网络或刷新页面后重试。
+          </D.DialogDescription>
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={this.props.onClose}>
+              关闭
+            </Button>
+            <Button size="sm" onClick={this.props.onRetry}>
+              重试
+            </Button>
+          </div>
+        </D.DialogContent>
+      </D.Dialog>
+    );
+  }
+}
 
 export function KnowledgeRequestButton(p: {
   config: ApiConfig;
   kbs: readonly KnowledgeBase[];
   initial?: string;
-  onNotify: NotifyFn;
+  onNotify: (m: string, t?: "info" | "success" | "error") => void;
   onCreated: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [kbId, select] = useState("");
-  const [question, setQuestion] = useState("");
-  const [busy, run] = useBusy(p.onNotify);
-  const target = p.kbs.length === 1 ? p.kbs[0]?.id : kbId;
+  const [attempt, setAttempt] = useState(0);
   return (
     <>
-      <Button
-        size="sm"
-        onClick={() => {
-          select("");
-          setQuestion(p.initial ?? "");
-          setOpen(true);
-        }}
-        disabled={!p.kbs.length}
-      >
+      <Button size="sm" onClick={() => setOpen(true)} disabled={!p.kbs.length}>
         <MessageCirclePlus size={15} aria-hidden />
         提交知识需求
       </Button>
-      <Modal
-        title="提交知识需求"
-        open={open}
-        busy={!!busy}
-        onClose={() => setOpen(false)}
-        closeLabel="关闭知识需求表单"
-        desc="问题会发给所选知识库的维护者。请去掉密钥、客户信息等敏感内容。"
-      >
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!target || !question.trim()) return;
-            void run(
-              "submit",
-              async () => {
-                await submitKnowledgeRequest(p.config, target, {
-                  question: question.trim(),
-                });
-                setOpen(false);
-                p.onNotify("已提交，可在「知识需求」查看回复", "success");
-                p.onCreated(target);
-              },
-              "提交知识需求失败",
-            );
-          }}
+      {open && (
+        <RequestModalErrorBoundary
+          key={attempt}
+          onClose={() => setOpen(false)}
+          onRetry={() => setAttempt((n) => n + 1)}
         >
-          <div className="flex flex-col gap-1.5 text-[13px]">
-            <span className="font-medium text-foreground">提交到</span>
-            {p.kbs.length === 1 ? (
-              <span className="wrap-anywhere text-text-secondary">
-                {p.kbs[0]?.name}
-              </span>
-            ) : (
-              filterSelect(
-                kbId,
-                select,
-                [
-                  ["", "选择知识库"],
-                  ...p.kbs.map((k) => [k.id, k.name] as const),
-                ],
-                "选择知识库",
-                "h-9 w-full",
-                !!busy,
-              )
-            )}
-          </div>
-          <label className="flex flex-col gap-1.5 text-[13px] font-medium text-foreground">
-            需要补充什么内容？
-            <Textarea
-              aria-label="需要补充什么内容"
-              rows={5}
-              maxLength={2000}
-              value={question}
-              onValueChange={setQuestion}
-              required
-              disabled={!!busy}
-              placeholder="描述你想解决的问题，可补充使用场景和适用范围。"
+          <Suspense fallback={null}>
+            <KnowledgeRequestModal
+              config={p.config}
+              kbs={p.kbs}
+              initial={p.initial}
+              onNotify={p.onNotify}
+              onClose={() => setOpen(false)}
+              onCreated={p.onCreated}
             />
-          </label>
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!!busy}
-              onClick={() => setOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={
-                !!busy || !target || !question.trim() || question.length > 2000
-              }
-            >
-              {busy ? "正在提交…" : "提交给维护者"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
+          </Suspense>
+        </RequestModalErrorBoundary>
+      )}
     </>
   );
 }
